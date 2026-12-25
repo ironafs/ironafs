@@ -3,11 +3,16 @@
 
 # Rx transport and the null security class
 
-Status: draft (2026-12-08). Raised in issue #55. The first version was
-written from documents only. This second version records the stage A
-observations of run `P20261208T150938Z-c5e368826004`. ADR 0006's test 14,
-the sender-dependent cases and the keepalive receipt remain due (Q1).
-The `ironafs-rx` crate waits as Q1 says.
+Status: draft (2026-12-24). Raised in issue #55. The first version was
+written from documents only. The second version records the stage A
+observations of run `P20261208T150938Z-c5e368826004`. This version adds
+the runs of a lab prototype (12.1, SB1 to SB7) and gates the
+`ironafs-rx` crate claim by claim (Q1). It also records the second
+stage A campaign, run `P20261212T115248Z-485b3400dc54` (12.1, SC1 to
+SC23), and what the prototype's recordings show of its acknowledgements
+(SB8). ADR 0006's test 14, the
+sender-dependent cases and the keepalive receipt remain due, for the
+rows of Q1 that name them.
 
 Kind: protocol. Class: S. Every reply, callback and abort the client
 receives passes through this layer first, any host that can reach the
@@ -21,10 +26,15 @@ by its headings, in quotation marks.
 
 **The Rx wire facts marked OBSERVED apply to the cases in 12.1.** They
 cover the header layout, DATA and ACK fields and flags, call numbering,
-plain ACK layout and exchanges, and the idle type-`0x0d` traffic.
+plain ACK layout and exchanges, and the idle type-`0x0d` traffic. From
+the second campaign they also cover a client's restarts, parallel
+calls, the acknowledgements around lost packets, a silent server and
+one refused datagram.
 The community draft X1 is a lead under README, "Sources and provenance",
 rules 12 and 14. The rest of the Rx wire facts stay UNVERIFIED. Nothing
 is coded from an UNVERIFIED point ([README](README.md), "Labelling claims").
+Section 13, Q1 says for each group of claims what may be coded, what is
+refused meanwhile, and what waits for which observation.
 
 ## 1. What this implements
 
@@ -354,11 +364,11 @@ from the start of the UDP payload unless stated otherwise.
 
    | Offset | Width | Field | Meaning |
    |---|---|---|---|
-   | 0 | 4 | epoch word | Stable within each observed DATA/ACK call `[X1 "Rx Connections": OBSERVED (12.1 SA2)]`. Bit 31 is set on those words `[SA2: OBSERVED (12.1 SA2)]`. The ignore-source meaning of bit 31 and the choice of the lower 31 bits are `[X1 "Rx Connections": UNVERIFIED]`. |
-   | 4 | 4 | connection word | A second identity word in the observed calls `[X1 "Rx Connections": OBSERVED (12.1 SA3)]`. Its low two bits are clear in those calls `[SA3: OBSERVED (12.1 SA3)]`. The division into a 30-bit connection id and a 2-bit channel is `[X1 "Rx Connections": UNVERIFIED]`. |
+   | 0 | 4 | epoch word | Stable within each observed DATA/ACK call `[X1 "Rx Connections": OBSERVED (12.1 SA2)]`. Bit 31 is set on those words `[SA2: OBSERVED (12.1 SA2)]`. A stock client used a new word in each of three lifetimes `[SC2: OBSERVED (12.1 SC2)]`. The ignore-source meaning of bit 31 and the choice of the lower 31 bits are `[X1 "Rx Connections": UNVERIFIED]`. |
+   | 4 | 4 | connection word | A second identity word in the observed calls `[X1 "Rx Connections": OBSERVED (12.1 SA3)]`. Its low two bits are clear in those calls `[SA3: OBSERVED (12.1 SA3)]`. In a stock client's parallel calls the low two bits take the values 0, 1 and 2, with one serial count per sender over the words that share their upper 30 bits and a separate call-number count for each low-bit value `[SC5: OBSERVED (12.1 SC5)]`. That fits X1's division and does not prove it: three channels, or a count added to a word that ends in 00, read the same. The division, the value 3 and a fileserver's use of values other than 0 are `[X1 "Rx Connections": UNVERIFIED]`. |
    | 8 | 4 | call number | Distinguishes observed DATA/ACK calls on repeated identities `[X1 "Rx Connections": OBSERVED (12.1 SA4)]`. The general use of zero for connection-level packets is `[X1 "Rx Connections", "Packet Types": UNVERIFIED]`. |
    | 12 | 4 | sequence | Positions from 1 independently in each observed DATA direction and 0 on the observed ACKs `[X1 "Rx Connections": OBSERVED (12.1 SA6)]`. The type-`0x0d` probes during the 003 idle interval carry zero `[SA27: OBSERVED (12.1 SA27)]`. Sequences on other types are `[X1 "Rx Connections": UNVERIFIED]`. |
-   | 16 | 4 | serial | A sender's packet number across DATA, ACK and successive calls on an observed identity `[X1 "Rx Connections": OBSERVED (12.1 SA7)]`. Serials can be received out of numeric order `[SA7: OBSERVED (12.1 SA7)]`. Peer allocation order, numbering on retransmission and wrap are `[X1 "Rx Connections": UNVERIFIED]`. |
+   | 16 | 4 | serial | A sender's packet number across DATA, ACK and successive calls on an observed identity `[X1 "Rx Connections": OBSERVED (12.1 SA7)]`. Serials can be received out of numeric order `[SA7: OBSERVED (12.1 SA7, SC22)]`. A resent DATA packet carries a new, higher serial `[X1 "Rx Connections": OBSERVED (12.1 SC15, SC17, SC19)]`. Peer allocation order in general and wrap are `[X1 "Rx Connections": UNVERIFIED]`. |
    | 20 | 1 | type | Distinguishes observed DATA, ACK and type `0x0d` (point 2 and SA8). |
    | 21 | 1 | flags | The observed bits and their associations are in point 3. |
    | 22 | 1 | user status | service-specific, 0 unless a service defines it `[X1 "Rx Connections": UNVERIFIED]` |
@@ -413,7 +423,9 @@ from the start of the UDP payload unless stated otherwise.
    it as the packet's **direction** for lookup. Bit 1 requests an ACK
    on the paired reply DATA in 002
    `[X1 "Rx Connections": OBSERVED (12.1 SA10)]`. It also appears on
-   the captured ACK pings `[SA25: OBSERVED (12.1 SA25)]`. Bit 2 marks
+   the captured ACK pings `[SA25: OBSERVED (12.1 SA25)]`, and on every
+   DATA packet that was sent again, a client's request included
+   `[SC15, SC17: OBSERVED (12.1 SC15, SC17, SC18)]`. Bit 2 marks
    final DATA in the observed call directions
    `[X1 "Rx Connections": OBSERVED (12.1 SA11)]`. Bit 3 appears on
    some nonfinal DATA `[SA12: OBSERVED (12.1 SA12)]`. Bit 5 appears on
@@ -448,14 +460,25 @@ from the start of the UDP payload unless stated otherwise.
    three zero octets and four big-endian words at 21 + N
    `[X1 "Packet Formats and Protocol Constants", "Call Layer": OBSERVED (12.1 SA23, SA24)]`.
    In 002, bytes 0–3 are zero `[SA19: OBSERVED (12.1 SA19)]`.
-   Where N is positive, the words at 4 and 8 bound the reported run in
-   the observed read ACKs `[X1 "Call Layer": OBSERVED (12.1 SA20)]`.
+   Where N is positive, the word at 4 starts the reported run in the
+   observed read ACKs, and in the first campaign's read, which lost no
+   packet, the word at 8 is its last sequence
+   `[X1 "Call Layer": OBSERVED (12.1 SA20)]`. Under loss the word at 8
+   is not a bound of the run (SC12).
    Each entry in 002 is `01` for one received sequence
-   `[X1 "Call Layer": OBSERVED (12.1 SA20)]`. The serial at offset 12
+   `[X1 "Call Layer": OBSERVED (12.1 SA20)]`. Under loss a stock client
+   also sends `00` entries, each for a sequence it reports again as
+   `01` once the packet has been resent
+   `[X1 "Call Layer": OBSERVED (12.1 SC11)]`. The serial at offset 12
    echoes a packet in the code-1, code-7 and code-9 cases and is zero
    in the code-6 and code-8 cases in 002
-   `[X1 "Call Layer": OBSERVED (12.1 SA21)]`. The four trailer meanings
-   and the buffer-space and skew meanings remain UNVERIFIED.
+   `[X1 "Call Layer": OBSERVED (12.1 SA21)]`. It also echoes a DATA
+   packet in the code-2 and code-3 cases `[SC13, SC14: OBSERVED (12.1
+   SC13, SC14)]`. The word at offset 8 holds the sequence of the echoed
+   DATA on the code-1, code-3 and code-9 ACKs, which need not be the
+   highest sequence held `[SC12: OBSERVED (12.1 SC12)]`. The four
+   trailer meanings and the buffer-space and skew meanings remain
+   UNVERIFIED.
 
    The trailer start can be unaligned
    `[X1 "Call Layer": OBSERVED (12.1 SA23)]`. X1 says a short payload
@@ -469,13 +492,25 @@ from the start of the UDP payload unless stated otherwise.
    the corresponding exchanges in the captures `[X1 "Packet Formats
    and Protocol Constants": OBSERVED (12.1 SA22, SA25)]`. Codes 8 and 9
    distinguish ACK patterns in the read `[SA22: OBSERVED (12.1 SA22)]`.
-   X1's names for 8 and 9 (delay and idle) and the assignments of 2
-   (duplicate), 3 (out of sequence), 4 (exceeds window) and 5 (no space)
-   are `[X1 "Packet Formats and Protocol Constants": UNVERIFIED]`.
+   A stock client's code-9 ACK echoes a DATA packet 2 above the highest
+   sequence its ACK before named (13,832 of 13,833 over both
+   campaigns). Its code-8 ACK has no echo, and inside a reply a first
+   packet 3 above that of its ACK before (7,144 of 7,145)
+   `[SC8, SC9: OBSERVED (12.1 SC8, SC9)]`. That describes the ACKs
+   sent, not what triggers them (Q15). Each captured code-2 ACK echoes
+   a packet whose sequence was sent before, and each code-3 ACK a
+   packet beyond a sequence it reports missing
+   `[X1 "Packet Formats and Protocol Constants": OBSERVED (12.1 SC13, SC14)]`.
+   X1's names for 8 and 9 (delay and idle) and the assignments of 4
+   (exceeds window) and 5 (no space), which no capture holds, are
+   `[X1 "Packet Formats and Protocol Constants": UNVERIFIED]`.
 
    The meaning of SACK octet i (0 ≤ i < N, and i < 256): its least
    significant bit is 1 if the packet with sequence first packet + i was
-   received, 0 if not `[X1 "Call Layer": UNVERIFIED]`. With the
+   received, 0 if not. The captured octets are `01` and `00` and are
+   used that way `[X1 "Call Layer": OBSERVED (12.1 SA20, SC11)]`; the
+   reading of an octet's other bits is
+   `[X1 "Call Layer": UNVERIFIED]`. With the
    extended-SACK flag, the other bits of the octet describe packets 256
    and more beyond `[X1 "Packet Formats and Protocol Constants":
    UNVERIFIED]`; IronAFS never needs them (5.7, point 6).
@@ -659,7 +694,7 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    IronAFS does depends on the field on non-DATA packets.
 10. **Serial** is never an acceptance condition (ADR 0006, item 2).
     Same-call ACKs were captured with serials 29 then 28
-    `[SA7: OBSERVED (12.1 SA7)]`. There is no drop for a gap or decrease
+    `[SA7: OBSERVED (12.1 SA7, SC22)]`. There is no drop for a gap or decrease
     in header serials, and DATA order comes from sequence. The header
     serial is read to echo in an ACK (5.7, points 9 and 12). The
     separate ACK body serial can match a packet IronAFS sent (5.7,
@@ -890,7 +925,10 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    Bit 31 is clear on connections IronAFS initiates. That leaves 61
    bits in the outgoing identity if X1's reading of the epoch word is
    right `[X1 "Rx Connections": UNVERIFIED]`, and 60 under ADR 0006's
-   caveat otherwise.
+   caveat otherwise. One file service answered calls on connections
+   drawn this way, and kept the word with the bit clear `[SB1, SB2:
+   OBSERVED (12.1 SB1, SB2)]`. The provenance of those runs is
+   incomplete, which keeps outgoing calls refused (Q1, row 5).
 2. **Retirement.** An outgoing connection retires when its user closes
    it, or when it has had no live call for the time its user set when
    opening it. On retirement its epoch and connection id pair is
@@ -903,15 +941,22 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
 3. **Channels and call numbers.** Within each observed identity the
    call starts increase by one
    `[X1 "Rx Connections": OBSERVED (12.1 SA4)]`. The low
-   connection-word bits are 00 `[SA3: OBSERVED (12.1 SA3)]`. Four-channel
-   operation, the limit of one call at a time per channel, channel
-   reuse and acceptance of a first call above 1 remain
-   `[X1 "Rx Connections": UNVERIFIED]`.
+   connection-word bits are 00 in the first campaign
+   `[SA3: OBSERVED (12.1 SA3)]`. A stock client's parallel calls use
+   the values 0, 1 and 2, one call at a time on each word, with call
+   numbers from 1 and rising by 1 for each value, and reuse each word
+   for call after call `[SC5: OBSERVED (12.1 SC5)]`. A
+   stock client served a first call numbered 3 or 4 on a connection new
+   to it `[SC4: OBSERVED (12.1 SC4)]`. The fourth channel, a
+   fileserver's use of any channel but 0, and a server's acceptance of
+   a first call above 1 remain `[X1 "Rx Connections": UNVERIFIED]`.
    - X1 describes four channels per connection, 0 to 3, with one call
-     at a time on each channel `[X1 "Rx Connections": UNVERIFIED]`;
+     at a time on each channel `[X1 "Rx Connections": UNVERIFIED]` for
+     the fourth and as a rule; three were seen in use at once (SC5);
    - X1 says call numbers on a channel strictly increase, the first
      may be any positive value and each later one is usually the
-     previous plus 1 `[X1 "Rx Connections": UNVERIFIED]`;
+     previous plus 1 `[X1 "Rx Connections": UNVERIFIED]` beyond the
+     cases of SA4, SC4 and SC5;
    - **outgoing:** the first call number on each channel is 1: not a
      fact of X1 but ADR 0006, item 4's fallback, kept until the test cell
      accepts a random first call number (section 13, Q2); each later
@@ -944,8 +989,16 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    calls `[X1 "Rx Connections": OBSERVED (12.1 SA7)]`. Same-call ACKs
    were captured with serials 29 then 28 on both sides of the hop
    `[SA7: OBSERVED (12.1 SA7)]`. IronAFS accepts either order subject
-   to the other packet checks (5.4, point 10). Peer allocation order,
-   retransmission and wrap stay `[X1 "Rx Connections": UNVERIFIED]`.
+   to the other packet checks (5.4, point 10). In the order of a
+   sender's serials first packet never falls within a captured call
+   `[SC22: OBSERVED (12.1 SC22)]`. A stock client and fileserver count
+   one serial sequence over the connection words that differ only in
+   their low two bits `[SC5: OBSERVED (12.1 SC5)]`,
+   and give each resent packet a new serial
+   `[X1 "Rx Connections": OBSERVED (12.1 SC15, SC17)]`. While IronAFS
+   sends only words whose low two bits are clear (Q1, row 6) its
+   counter per connection is such a count. Peer allocation order in
+   general and wrap stay `[X1 "Rx Connections": UNVERIFIED]`.
 5. **Incoming connections** keep the identity their initiator chose. They
    are never redrawn, never checked against point 1's uniqueness, and
    are told apart from outgoing ones by direction (ADR 0006 D2.1). An
@@ -1008,11 +1061,14 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    reply to a drop `[OWN]`. The draft says the acceptor waits for a
    complete request `[X1 "RPC Layer": UNVERIFIED]`.
 5. **Completion.** The call completes when every reply packet up to and
-   including the one with the last-packet flag is received `[X1 "RPC
-   Layer": UNVERIFIED]`; IronAFS then sends an ACK covering them at once
-   (point 9). The observed ACKs after final DATA use different codes
+   including the one with the last-packet flag is received. In every
+   captured reply the flag is on the highest sequence and on no other,
+   and nothing of a reply to a client follows the client's last ACK
+   `[X1 "RPC Layer": OBSERVED (12.1 SA11, SC10)]`. IronAFS then sends an
+   ACK covering them at once (point 9; Q1, row 12a). The observed ACKs after final DATA use different codes
    and report the final sequence in two forms
-   `[SA26: OBSERVED (12.1 SA26)]`. Reply bytes beyond `rx.call.reply_max`
+   `[SA26: OBSERVED (12.1 SA26)]`, and a stock fileserver resent
+   nothing after either `[SC10: OBSERVED (12.1 SC10)]`. Reply bytes beyond `rx.call.reply_max`
    fail the call with `ReplyTooLarge`. The RPC layer checks whether
    the reply holds exactly the expected bytes (section 2). The outcome
    reports the connection's security class and level and the receiving
@@ -1036,7 +1092,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
      `[OWN]`.
    - For each interpreted SACK octet, its least significant bit is the
      report for `F + i` at offset `i`, where `0 ≤ i < min(N, 256)`
-     `[X1 "Call Layer": UNVERIFIED]`. A set bit with `F + i ≥ S` drops
+     `[X1 "Call Layer": OBSERVED (12.1 SA20, SC11)]` for the octets
+     `01` and `00`. A set bit with `F + i ≥ S` drops
      the whole ACK as `ack_invalid`, since the packet it claims was
      never sent. A clear bit outside the sent range contributes no
      report. Use the same interpreted octets in both formats under 5.4,
@@ -1052,17 +1109,22 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
      covered range `A ≤ s < F`, release those buffers as applicable and
      set `A` to `F`. This is the local use of the draft’s cumulative
      acknowledgement below first packet `[X1 "Call Layer": UNVERIFIED]`.
+     It is observed for a whole reply: a peer that has every packet
+     sends first packet one past the last, and is sent nothing of the
+     reply again `[X1 "Call Layer": OBSERVED (12.1 SC10)]`.
      Pass reports for `F ≤ s < S` to the SACK rules. With `N = 0` there
      are no selective reports. The draft describes a positive entry as a
      soft acknowledgement that retains the buffer and suppresses
-     retransmission, and a negative entry as a request for
-     retransmission subject to flow control
-     `[X1 "Call Layer": UNVERIFIED]`. Merge, withdrawal, timeout and
-     negative-ACK counting for reordered reports remain subject to Q26.
-     A well-formed ACK with `F = A` passes classification even when it
-     arrives with a lower header serial, a shorter reported run or
-     different trailers. Apply point 7 to its trailers and use Q26 for
-     the outstanding questions about reordered ACK effects.
+     retransmission, and a negative entry as a request for retransmission subject
+     to flow control `[X1 "Call Layer": UNVERIFIED]`. A stock fileserver
+     resent the sequences a client's ACKs reported with `00` entries,
+     often more than once, in 467 of 477 resends `[SC15: OBSERVED (12.1
+     SC15)]`. Merge, withdrawal, timeout and negative-ACK counting for
+     reordered reports remain subject to Q26. A well-formed ACK with `F
+     = A` passes classification even when it arrives with a lower header
+     serial, a shorter reported run or different trailers. Apply point 7
+     to its trailers and use Q26 for the outstanding questions about
+     reordered ACK effects.
 
    The previous-packet field contributes no comparison or state update
    `[OWN]`. The reported range and the local send cursors suffice. Only
@@ -1089,7 +1151,11 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
      overhead + 1 is ignored; a value above `rx.packet_max` is read as
      `rx.packet_max` `[OWN]`;
    - receive window: the transmit window is at most this, and at most
-     `rx.send_window_max` `[X1 "Call Layer": UNVERIFIED]`; 0 is read as 1
+     `rx.send_window_max` `[X1 "Call Layer": UNVERIFIED]`. In one
+     window, under an advertised 32, no packet a stock fileserver sent
+     for the first time was more than 31 above first packet of the
+     client's latest ACK `[SC15: OBSERVED (12.1 SC15)]`; that the
+     word set this bound is not shown (Q12). 0 is read as 1
      `[OWN]`, so a call still progresses one packet at a time and ends at
      its deadline if the peer never opens the window;
    - packets per jumbogram: ignored `[OWN]` (5.5, point 6).
@@ -1138,8 +1204,13 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    subject to the send budget. Newly kept DATA beyond a gap draws at
    most one ACK of reason out of sequence. These specific feedback
    reasons take precedence over the general ACK-request response in
-   point 9 `[OWN]`. The peer meanings of those three reasons remain
-   `[X1 "Packet Formats and Protocol Constants", "Call Layer": UNVERIFIED]`.
+   point 9 `[OWN]`. A stock client's code-2 ACKs echo packets whose
+   sequence was sent before, and its code-3 ACKs packets beyond a
+   sequence they report missing; whether every such packet draws one is
+   not shown `[X1 "Packet Formats and Protocol Constants", "Call Layer":
+   OBSERVED (12.1 SC13, SC14)]`. The exceeds-window reason, which no
+   capture holds, remains `[X1 "Packet Formats and Protocol Constants",
+   "Call Layer": UNVERIFIED]`.
    A feedback classification adds no ordinary drop count `[OWN]`.
 9. **Sending ACKs.** A PING follows point 12. For other packets eligible
    for a response, answer an ACK request at once and echo the packet’s
@@ -1148,8 +1219,11 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    the single feedback response, subject to its send-budget rule
    `[OWN]`. The paired ACK requests on reply DATA in 002 draw
    code 1 with that echo `[X1 "Call Layer": OBSERVED (12.1 SA10, SA21, SA22)]`.
-   The code and echo for the three bit-1 reply DATA packets in 001
-   and other ACK request cases stay `[X1 "Call Layer": UNVERIFIED]`.
+   Every captured code-1 ACK answers a DATA packet that carries bit 1,
+   in 001 too `[X1 "Call Layer": OBSERVED (12.1 SC7)]`; a resent one drew
+   code 1, code 2 or no ACK that echoes it `[SC14: OBSERVED (12.1 SC14)]`.
+   ACK requests on other types than DATA and the ping stay
+   `[X1 "Call Layer": UNVERIFIED]`.
    IronAFS sends reason delay after `rx.ack_delay` while received
    DATA is unacknowledged. It sends at once when the last reply packet
    completes an outgoing call, with reason requested if asked and delay
@@ -1159,7 +1233,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    only what its window allows. The captures show codes 8 and 9 during
    the read `[SA28: OBSERVED (12.1 SA28)]` and after final DATA
    `[SA26: OBSERVED (12.1 SA26)]`.
-   The peer's triggers and timer values remain open (Q15).
+   The peer's triggers and timer values remain open (Q15), and so is what
+   a server does when no ACK comes inside a long reply (Q1, row 12a).
 10. **ACKALL.** Require a live-call match and an empty ACKALL payload
     under 5.4, point 14. ACKALL has no ACK body. Skip the decoder in
     5.4, point 12 and enter point 6 at its range checks with `F = S`,
@@ -1188,8 +1263,13 @@ wire fact, since it governs only what IronAFS sends.
       `rx.rto_max`; `rx.rto_initial` before any sample. Each consecutive
       timeout of the same packet doubles it, up to `rx.rto_max`.
     - A packet not positively acknowledged for the timeout is sent again,
-      with a new serial and the same sequence `[X1 "Rx Connections":
-      UNVERIFIED]`.
+      with a new serial and the same sequence
+      `[X1 "Rx Connections": OBSERVED (12.1 SC15, SC17, SC18, SC19)]`.
+      A stock fileserver did so about 220 ms after the first send in
+      the 11 cases where no ACK named the sequence (SC15, SC19).
+      The stock senders also set the request-ack flag on it (SC15);
+      whether IronAFS should is open (Q19). Q1, row 11 still keeps a
+      packet from being sent again.
     - Packets in flight never exceed the smallest of the transmit window
       (point 7), the congestion window, and `rx.send_window_max`.
       First sends also obey the sequence span in section 6, point 2.
@@ -1204,8 +1284,11 @@ wire fact, since it governs only what IronAFS sends.
 12. **Keepalive and timeout**, per live call, with T its idle timeout and
     KT = T ÷ 6. The captured active-call code-6 ACKs draw code-7 ACKs
     echoing the ping's serial `[X1 "Call Layer": OBSERVED (12.1 SA25)]`.
-    The idle type-`0x0d` series is a separate pattern (SA27). Periodic
-    live-call ping cadence and timeout behaviour stay
+    The idle type-`0x0d` series is a separate pattern (SA27). A stock
+    client that heard nothing on a call sent bit-1 code-6 ACKs, and the
+    fileserver, once thawed, answered each with code 7 and the echo
+    `[X1 "Call Layer": OBSERVED (12.1 SC17, SC18)]`. The rule behind
+    their times and the peer's timeout stay
     `[X1 "Call Layer" ("Keepalive and Timeout"): UNVERIFIED]`.
     - if nothing has been received on the call for KT, and no PING was
       sent in the last KT, IronAFS sends an ACK of reason ping with the
@@ -1243,7 +1326,10 @@ wire fact, since it governs only what IronAFS sends.
     connection keeps serving its other calls and new ones; neither a
     timeout nor a hint closes it (ADR 0006 D1.2).
 
-**Incoming calls (IronAFS is the acceptor).**
+**Incoming calls (IronAFS is the acceptor).** Q1, row 14 narrows point
+14: only a one-packet reply that fits the send budget at once is open.
+A longer reply, a peer that must be verified first and the replacement
+of a live call wait for a design of their own (Q28).
 
 14. An incoming call is opened as 5.10 says. Its request DATA is received
     by point 8, up to the service's request cap. Rx moves contiguous
@@ -2029,7 +2115,7 @@ Every value read from a packet is untrusted (coding standards rule 2).
    | `ReplyTooLarge` | 5.7, point 5 | `sent_any` |
    | `ProtocolViolation` | the machine's own encoder refused a packet (5.5, point 9) | `sent_any` |
    | `IdentityExhausted` | 5.6, point 1 (an open, not a call) | the reason |
-   | `StartRefused` | a keepalive start on a connection with no unused channel (5.6, point 3); nothing was sent | none |
+   | `StartRefused` | a keepalive start on a connection with no unused channel (5.6, point 3), or a start that section 13, Q1 refuses while one of its rows is narrowed or waits; nothing was sent | none |
    | `DeadlineInvalid` | section 6, point 7 | none |
 
 3. **No content in errors** `[OWN]`, from coding standards rule 8: an
@@ -2603,6 +2689,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 - Peer behaviour is OBSERVED only for the cases in 12.1. The remaining
   capture work and reduced fixtures are in Q1.
 - Q26 gates transmit-window and retransmission work on reordered ACKs.
+- The cases and vectors of a claim that waits in Q1 are written with
+  that claim's code, once its row opens. Until then the tests of a
+  narrowed or waiting row assert its refusal.
 - ADR 0006's test 14 is the test cell's, not this crate's.
 - A13 and A14 need the driver and the callback service; until both
   exist they run against the simulator's driver model.
@@ -2690,6 +2779,8 @@ This specification's own choices:
 | D4 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 7, 8, 15 and 20 | 5.2, 5.4, 6, 7, 10 |
 | D5 | DECISION | [xdr.md](xdr.md): the codec the RPC layer runs over Rx's delivered bytes | 2 |
 | SA1–SA28 | OBSERVED | Stage A black-box campaign, 2026-12-08. Venue, run and record locators in 12.1. | 3, 5, 9, 10, 13 |
+| SB1–SB8 | OBSERVED | Five recorded runs of an unshipped lab prototype against released servers, 2026-12-22 and the night after. Records and limits in 12.1. | 5.6, 13 |
+| SC1–SC23 | OBSERVED | Second stage A black-box campaign, 2026-12-12. Run, windows and method in 12.1. | 5, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7, 8, 9, 10 |
 
 No other implementation's source, test data or interface definitions
@@ -2749,8 +2840,10 @@ offsets are decimal, zero-based from the start of the UDP payload.
    peers and calls. Bit 31 is set on every such DATA/ACK packet,
    including on calls the fileservers start. See 001 C1–82 / S1–88,
    including C10–15,44–55 / S13–18,50–61, and 002 C5–1327 / S3–1325
-   and 003 C77–79 / S87–89, bytes 0–3 and type byte 20. The choice of
-   the lower bits and the effect of bit 31 remain open (Q4 and Q17).
+   and 003 C77–79 / S87–89, bytes 0–3 and type byte 20. "One word"
+   holds for one client lifetime: a restarted client uses another
+   (SC2). The choice of the lower bits and the effect of bit 31 remain
+   open (Q4 and Q17).
 3. **SA3. Connection word.** Bytes 4–7 distinguish the two initiators
    talking on the same peer pair in 001 C41–43,50–51 / S44–46,56–57
    and C44–49 / S50–55. Two client-initiated words to one peer
@@ -2758,8 +2851,10 @@ offsets are decimal, zero-based from the start of the UDP payload.
    on the DATA/ACK calls in 001 C1–82 / S1–88, 002 C5–1327 / S3–1325
    and 003 C77–79 / S87–89. The endpoint pair and both words in
    001 C80–82 / S86–88 recur in 002 C5–9 / S3–7, with call 4 followed
-   by call 5 across the gap. See bytes 0–11. Connection lifetime and
-   the division of the word into id and channel remain open (Q17).
+   by call 5 across the gap. See bytes 0–11. The second campaign
+   shows one identity continuing across its windows while the client
+   was not restarted (SC3), and low two bits of 1 and 2 on parallel
+   calls (SC5). A fourth channel and other peers remain open (Q17).
 4. **SA4. Call number.** In 001 the six client-facing DATA/ACK
    identities each start with observed call number 1 and increase
    by 1 within the identity (C1–82 / S1–88). DATA replies and ACKs
@@ -2791,9 +2886,14 @@ offsets are decimal, zero-based from the start of the UDP payload.
    carry 29 then 28 on both sides. This contradicts a strict +1 rule
    in wire order. On the same fileserver-initiated endpoint pair
    and words, the client answer carries 2 at 001 C14 / S17 and 1
-   at 003 C78 / S88. The gap leaves the cause open. See bytes 0–21,
-   especially 16–19. Allocation order, retransmission and wrap
-   remain open (Q17 and Q18).
+   at 003 C78 / S88. The gap leaves the cause open. A restarted
+   client answers a fileserver's old connection with serial 1 (SC4);
+   whether this client had been restarted is not recorded. See bytes
+   0–21, especially 16–19. The pair 29 then 28 is a matter of capture
+   order: in serial order first packet never falls (SC22). "Separate for
+   each identity" holds for identities whose connection words differ
+   above the low two bits: words that differ only there share one count
+   (SC5). Wrap and allocation by other peers remain open (Q17 and Q18).
 8. **SA8. Type byte.** Byte 20 distinguishes DATA (`01`), ACK
    (`02`) and `0d`. For the DATA and ACK sequence and body
    differences, see 002 C10–22 / S8–20, bytes 12–15 and 28 onward.
@@ -2815,7 +2915,11 @@ offsets are decimal, zero-based from the start of the UDP payload.
     85–139 µs on C (C407→409 and C14→16) and 111–153 µs on S
     (S405→407 and S89→91). Examples are C11,13,14 → C12,15,16 /
     S9,11,12 → S10,13,14. See DATA bytes 12–21 and ACK bytes
-    40–44. The code-6 ACK ping also sets bit 1 (SA25).
+    40–44. The code-6 ACK ping also sets bit 1 (SA25). "1, 2 and 3"
+    is the pattern of a long reply without loss: shorter replies set
+    fewer, a reply restarted after a lost first packet sets five, and
+    every resent packet sets it (SC6, SC15). A resent packet can draw
+    code 1, code 2 or neither (SC14).
 11. **SA11. Final DATA flag.** The captured requests each have one
     DATA packet with sequence 1 and bit 2 set. See 001 C1–80 /
     S1–86, 002 C5–1014 / S3–1012 and 003 C77 / S87, filtering on
@@ -2871,9 +2975,11 @@ offsets are decimal, zero-based from the start of the UDP payload.
     C181 / S179 reports 23 sequences from 35 through 57. See DATA
     bytes 12–15 and ACK bytes 32–39 and 45 onward. At a constant
     first-packet value the upper endpoint goes from 23 to 21 at
-    C51→52 / S50→51, bytes 32–39. Negative entries, higher SACK
-    bits and release of sequences below the run remain open
-    (Q13 and Q14).
+    C51→52 / S50→51, bytes 32–39. Those two ACKs were captured
+    against the order of their serials (SA7, SC22). On codes 1, 3 and 9
+    the word at 36 is the echoed DATA's sequence, not a bound (SC12).
+    Negative entries are in SC11. Higher SACK bits and release of
+    sequences below the run remain open (Q13 and Q14).
 21. **SA21. ACK echo.** Bytes 40–43 echo the DATA serial in all 15
     code-1 and 340 code-9 ACKs in 002. The one code-7 ACK echoes
     the code-6 ACK's serial. All 168 code-8 ACKs and the code-6
@@ -2881,21 +2987,25 @@ offsets are decimal, zero-based from the start of the UDP payload.
     C18→21, C6→7 and C8→9 / S9→10, S16→19, S4→5 and S6→7,
     header bytes 16–21 and ACK bytes 40–44. The echoed DATA
     sequence equals the word at 36 in those DATA cases. The
-    code-7 ACK carries zero at 36 before any reply DATA.
+    code-7 ACK carries zero at 36 before any reply DATA. Codes 2 and
+    3 also echo a DATA serial, and under loss the word at 36 is not
+    always the echoed sequence or the last entry (SC12 to SC14).
 22. **SA22. ACK codes.** At byte 44 in 002, the client sends code 1
     15 times, 7 once, 8 168 times and 9 340 times. The single
     fileserver ACK uses 6. See 002 C6–1327 / S4–1325, type `02`.
     Code 1 answers flagged DATA (SA10), and 7 answers 6 (SA25).
     Code 8 has zero echo and code 9 echoes DATA in the read
-    (SA21). The triggers for codes 8 and 9 and the roles of codes
-    2–5 remain open (Q13 and Q15).
-23. **SA23. ACK count and padding.** Byte 45 gives N. N bytes
-    start at 46 and the next three bytes are zero. All 525 ACKs
-    on each side in 002 have UDP payload length 65 + N. N ranges
-    from 0 to 23 in the sample. The same layout appears in 001
-    C3–82 / S3–88 (type `02`) and 003 C79 / S89. See 002
-    C7,12,22,181 / S5,10,20,179, bytes 45 onward. Short, partial
-    and extended forms remain open (Q14).
+    (SA21). Codes 2 and 3 appear in the second campaign (SC13, SC14).
+    The triggers for codes 8 and 9 and the roles of codes 4 and 5
+    remain open (Q13 and Q15).
+23. **SA23. ACK count and padding.** Byte 45 gives N. N bytes start at
+    46 and the next three bytes are zero. All 525 ACKs on each side in
+    002 have UDP payload length 65 + N. N ranges from 0 to 23 in the
+    sample. The same layout appears in 001 C3–82 / S3–88 (type `02`) and
+    003 C79 / S89. See 002 C7,12,22,181 / S5,10,20,179, bytes 45 onward.
+    The second campaign has N up to 32 and two ACKs of 576 bytes, the 65
+    followed by zero octets (SC11, SC17, SC18). Short, partial and
+    extended forms remain open (Q14).
 24. **SA24. ACK trailer.** Four big-endian words start at 49 + N.
     In 002 the client sends 5692, 1444, 32, 4 (C7,12,22,181 /
     S5,10,20,179), and the fileserver sends 1444, 1444, 16, 1
@@ -2910,7 +3020,9 @@ offsets are decimal, zero-based from the start of the UDP payload.
     C8→9 / S8→9 and C42→43 / S45→46 they are 125 / 144 and
     105 / 123 µs. See bytes 8–11, 16–21 and 40–45. These pairs
     occur around active requests. A periodic live-call ACK ping
-    series was not seen.
+    series was not seen in this campaign. The second campaign holds a
+    client's pings on a silent call (SC17, SC18) and twelve more of a
+    fileserver's (SC16).
 26. **SA26. ACK after final DATA.** Each final reply DATA in 002
     has a following same-call ACK. In calls 5, 7 and 9 the last
     observed ACK is code 8 with first packet one past the final
@@ -2920,8 +3032,9 @@ offsets are decimal, zero-based from the start of the UDP payload.
     1325→1327 / S79→85,706→707,1322→1325). The intervals between
     final DATA and the last ACK range from 82 to 246 µs on C
     and 97 to 264 µs on S. See DATA bytes 12–21 and ACK bytes
-    32 onward. A separate delay timer and the sender's completion
-    rule remain open (Q15).
+    32 onward. Under loss three calls end with a code-1 or code-2
+    ACK (SC10). A separate
+    delay timer and the sender's completion rule remain open (Q15).
 27. **SA27. Idle type `0x0d`.** In the 600 s between markers in 003,
     the client sends 58 such datagrams, 29 to each fileserver, with
     about 20.48 s between sends to each. The datagram has a repeated
@@ -2944,16 +3057,542 @@ offsets are decimal, zero-based from the start of the UDP payload.
     Code 8 also occurs during the read (C33,37 / S33,35). These
     cases leave a general cadence and timer rule open (Q15).
 
+**Runs of a lab prototype (SB1 to SB8). EXECUTED.** On 2026-12-22 and
+in the night after it, a program that is never shipped and never
+merges read one known 40-byte file in the same lab: by its identifier
+in two recorded runs, and by its identifier and by a volume and file
+name in three more
+([first record](../reviews/2026-12-22-462-first-file-read.md),
+[second record](../reviews/2026-12-23-462-second-read.md)). Every run
+started from freshly reset machines. The servers were released
+software run as a black box. The sender was IronAFS's own, so only
+what a server accepted or sent is an observation here; the program's
+own bytes show no layout. A separate checker compared each recording
+with the program's log, and no model read a recording. "(program)"
+marks what rests on the program's own checks alone. SB8 was added
+later from reduced tables of the same recordings.
+
+The limits are those of the two records. One server release, one client
+address, no loss reported, the null class, no reply longer than two
+packets. The second session's checker had not passed its last review,
+and the maintainer ruled that its result counts. Neither record settles
+ADR 0006's test 14 or #236, and neither qualifies a sender.
+
+The records mark the release and the tools MISSING. The sessions' own
+logs were read afterwards, by fixed patterns, and hold most of it:
+
+| | By identifier, both runs | By name, all three runs |
+|---|---|---|
+| File servers called | the second: 1.8.16.1-1 (Debian package) | both: 1.8.16.1-1 (Debian package) |
+| Volume location server | not called | its release is MISSING |
+| Client's system | kernel 7.1.8+deb14-amd64; the distribution's version is MISSING | the same |
+| Capture tool | tcpdump 4.99.6 with libpcap 1.10.6 | the same |
+
+1. **SB1. A drawn identity is accepted.** In every run the file
+   service served calls on a connection whose epoch and connection id
+   the program had drawn at random (program). In the by-name reads,
+   two connections with different draws were served, by two servers.
+   The recordings of the five runs bear out the part a server could
+   see: their eleven connections carry eleven different epoch words and
+   eleven different connection words.
+2. **SB2. Bit 31 clear.** In three runs the second file server served
+   three calls on a connection whose epoch word has bit 31 clear. No
+   packet of that connection from either side had the bit set, and
+   the server sent no abort. The volume location service was not
+   tried with the bit clear, and the endpoint was not varied.
+3. **SB3. Call numbers.** Calls numbered from 1 and rising by 1, up
+   to 5, were served on one channel.
+4. **SB4. Serials.** The program numbered its packets from 1 per
+   connection, rising by 1 (program). Nothing shows that a server
+   checks them.
+5. **SB5. Replies.** Every packet between the program and a server
+   was DATA or ACK and belonged to a known call. Replies of one
+   packet and, in the reads by name, of two packets were complete
+   when every packet up to the last was there.
+6. **SB6. The acknowledgement of a complete reply.** The program
+   acknowledged each complete reply at once with code 8 (program),
+   and later calls on the same connection were served. Whether a
+   server needs that acknowledgement is not shown.
+7. **SB7. A call from the file server.** Each file server opened a
+   connection of its own to the program and made at least one call
+   with no arguments, which the program answered. Whether further
+   calls came is MISSING in the records; the reduced tables of SB8
+   show it. Each of the eight connections carried two calls: a request
+   of 32 bytes, answered with 468, and one of 76, answered with 28.
+   The server sent one ACK for each reply: reason 8, first 2, N 0.
+8. **SB8. The acknowledgements the program sent.** A program reduced
+   the five recordings to header and ACK-body fields, as for the second
+   stage A campaign below. In every run each fileserver the program
+   called sent the ping of SA25 in the first call, and the program
+   answered it with reason 7, the echo, first 1, N 0 and the trailer
+   words 5692, 1444, 16, 4 (8 cases). After each of the 33 one-packet
+   replies it sent reason 8 with first 2 and N 0. The three two-packet
+   replies began with a DATA carrying bit 1, which the program
+   answered with reason 1, the echo, first 1 and one `01` entry, and
+   ended with reason 8, first 3 and N 0. Its other ACKs carry 5692,
+   1444, 32, 4. No server resent a packet, none sent anything after the
+   program's last ACK, and later calls on each connection were served.
+   These are the forms and trailer values a stock client sends (SA24,
+   SA26). The forms of 5.5, point 4 that differ from them, its trailer
+   values and a first packet already advanced on the reason-1 ACK,
+   have not been sent to a server.
+
+**The second stage A campaign (SC1 to SC23). EXECUTED.** The owner
+signed the record for run `P20261212T115248Z-485b3400dc54` on
+2026-12-12 UTC, from 11:52:47Z to about 12:36:42Z. The venue, the
+guests, the server and client release (Debian's OpenAFS 1.8.16.1-1
+packages), the capture tool and the two capture sides are those of the
+first campaign above. The stock client was again run as a black box,
+with synthetic data, and all client-facing traffic used the null
+security class.
+
+| Window | Observation id | Stimulus |
+|---|---|---|
+| 001 | `OBS-bdb283d303cc1df5-001` | Cold start and directory listing |
+| 002 | `OBS-bdb283d303cc1df5-002` | Five serial reads of unread files of 704, 2,128, 3,536, 10,624 and 65,536 bytes |
+| 003 | `OBS-bdb283d303cc1df5-003` | Three client lifetimes: the client service stopped and started twice, with reads before and after, and 25 s of idle inside the second lifetime |
+| 004 | `OBS-bdb283d303cc1df5-004` | Two batches of parallel reads of 4 MiB files: four readers on one fileserver, then three on each of two |
+| 005 | `OBS-bdb283d303cc1df5-005` | One 65,536-byte read while the hop's client-side link had MTU 1280 |
+| 006 | `OBS-bdb283d303cc1df5-006` | One 65,536-byte read from a fileserver whose service was frozen before the read began and thawed about 42 s into it |
+
+A program read the recordings and wrote reduced tables: the header
+fields of every UDP datagram, the fields of each ACK body, and the
+first body word of DATA. The observations below were drawn from those
+tables. No raw capture was put before a model, and no protocol analyser
+decoded Rx. The program's record counts equal the capture tool's own
+in all twelve files. The 112, 139, 262, 52,292, 116 and 130
+client-facing UDP datagrams of the six windows match byte for byte
+across the hop after IP reassembly, except one datagram that the hop
+refused in 005 (SC19). Run on the first campaign, the same program
+reproduces the 110, 1353 and 75 datagrams above.
+
+The counts were then made again by two counting programs in two
+languages that share no code. Each reads the tables of both capture
+sides, of both campaigns and of the prototype's five runs, parses every
+octet of every ACK table, and prints what it leaves out: datagrams that
+do not involve the client, and type `0x0d`. No call was left out. The
+two agree on each of their 608 figures, and both report the same change
+when a table is altered on purpose. They read the reduced tables, so an
+error of the reducing program would reach both. They bear out:
+
+- SC6: reply sizes and which first copies carry bit 1;
+- SC7: every code-1 ACK that names a DATA answers one with bit 1;
+- SC8 and SC9: the distances, with their exceptions;
+- SC10, but for the delays;
+- SC11: the entry octets, the 538 ACKs, first packet against the lowest
+  missing sequence, the largest N, bytes 28–31 and the lengths;
+- SC12: the counts by reason;
+- SC13 and SC14: how many ACKs of each reason, and how the resent
+  packets were answered;
+- SC15: the numbers of resends, their serials, lengths and bit 1, and
+  the distance above first packet;
+- SC16: twelve pings, each answered before reply DATA;
+- SC22: first packet in serial order;
+- SC23, and the ACKs counted in SB8.
+
+An earlier second parser gave the same types, trailers, serial ranges
+of SC5 and packets of SC17 to SC19. All else below rests on one
+program: SC2 to SC4, the rest of SC5, the delays, the order of calls in
+SC10, SC14's split by what had been reported, SC15's times and flag
+changes, and SC21.
+
+The limits are those of the first campaign: one venue, one server
+release, one client release, the null class. No loss was imposed. The
+lost packets in 004 were lost after the hop, at the client, on their
+own, so what was lost is known only from the client's reports. C, S,
+record indices and offsets are as above. "First" is the word at
+offset 32, "w36" the word at 36, "echo" the word at 40, "reason" the
+octet at 44 and N the octet at 45. "T+" is seconds after the window's
+planned start on the hop's clock.
+
+1. **SC1. Types.** The six windows hold 30,797 client-facing DATA on
+   the client side (one more on the server side, SC19), 22,074 ACK and
+   180 type-`0x0d` datagrams and no other type value:
+   not when the client stops (003), not under loss (004), not when a
+   datagram is refused for its size (005), not toward a frozen server
+   (006). So no ABORT and no abort code was captured. The type-`0x0d`
+   datagrams have the form of SA27, go only from the client to the two
+   fileservers every 20.48 s, restart with the client (003: intervals
+   of 31.07 s and 26.05 s across the two restarts) and are never
+   answered. Octet 22 is zero and bits 4, 6 and 7 of the flags are clear
+   in every datagram. Bit 5 is set on every ACK and on no DATA.
+2. **SC2. The epoch word across client lifetimes.** In 003 the client
+   uses one epoch word in each of its three lifetimes and a different
+   one in each (C5–C36, C37–C139, C142–C242 / S3–S34, S35–S159,
+   S160–S266, bytes 0–3). Bit 31 is set in all three and in the two
+   fileservers' words. The three words are not in rising order. How
+   the lower bits are chosen remains open (Q17).
+3. **SC3. Connection words within and across lifetimes.** Each lifetime
+   starts from a new connection word, and each further connection of
+   the lifetime uses the previous word plus 4 (10 of 10 new connections
+   in this campaign, 3 of 3 in the first; for example 003 C37, C43,
+   C72, C84, bytes 4–7). Every new connection starts with call 1 and
+   serial 1. Within a lifetime the identity continues: one word to one
+   fileserver carries calls 1–4 in 001, 5–9 in 002 and 10–11 in 003,
+   with client serials 1–11, 12–58 and 59–73, and the lab's log records
+   no client restart between them. After 25 s of idle the second
+   lifetime uses the same word with the next call number (003 C122).
+   The third lifetime's words are still in use in 006, 21 minutes
+   later. When it stops, the client sends nothing: no datagram lies
+   between 003 C36 and C37 or between C139 and C142.
+4. **SC4. A fileserver's calls to a restarted client.** After each of
+   the two restarts, each of the two fileservers first makes its next
+   call on the connection it already had to that client: call 4 or
+   call 3, with serial 7 or 5 (003 C46, C73, C149, C176 / S44, S74,
+   S167, S197). The restarted client answers that call with serial 1
+   (C47, C74, C150, C177). The fileserver's next call uses a new
+   connection word, the old one plus 4, with call 1 and serial 1 and
+   the same epoch word (C49, C76, C152, C179). Four cases. So a stock
+   client served a first call numbered 3 or 4 on a connection it had
+   not seen before.
+5. **SC5. Parallel calls.** In 004 the four first calls of the first
+   batch leave within 423 µs on three connection words that differ
+   only in their low two bits (values 0, 1 and 2) and on one new word
+   (C1, C2, C3, C5 / S1, S2, S4, S5). The second batch uses low bits
+   0, 1 and 2 toward each fileserver (C20516, C20655, C20657 and the
+   first batch's three words). Of the 52,262 DATA and ACK datagrams,
+   26,720, 14,667 and 10,875 carry low bits 0, 1 and 2, and none
+   carries 3. On both sides, at most three calls are open at once on
+   words with the same upper 30 bits. Each sender's serials run in one
+   count over such words: the client's serials 27, 28 and 29 open the
+   three words, and its 13,766 datagrams on them carry 27 to 13,792,
+   each value once; the fileserver's 18,702 carry 22 to 18,723. The
+   second fileserver's connection shows the same (6,501 and 9,117
+   datagrams). The fourth word counts from 1 on its own. Call numbers
+   run separately for each low-bit value (8–62, 1–19 and 1–31 on the
+   three words), always by 1, and a call on a word starts only after
+   every DATA of the previous call on that word (226 of 226 pairs in
+   the campaign; 166 in 004). The calls the fileservers started use
+   low bits 0 only (60 datagrams). Every first word of a connection
+   has low bits 00, so a count of 0 to 2 added to that word and a
+   two-bit field read the same here, and three channels with the
+   fourth value unused fit as well as four. Why the value 3 is unused
+   is open (Q17).
+6. **SC6. Reply sizes and the request-ack flag.** The five reads of 002
+   draw replies of 1, 2, 3, 8 and 47 DATA packets (C3–C115 / S3–S117).
+   Bit 1 is set on no packet of a one-packet reply (64 in the
+   campaign), on sequence 1 of a two-packet reply (6), on sequences 1
+   and 2 of the three-packet reply, and on sequences 1, 2 and 3 of 143
+   of the 144 longer replies that had no resend on the server side.
+   The other sets it on 1 and 3. In the two replies whose first packet
+   was sent again after about 220 ms (SC15, SC19) sequences 1 to 5
+   carry it, and it is on every resent packet (SC15).
+7. **SC7. Reason 1.** Every reason-1 ACK in the two campaigns echoes
+   the serial of a DATA packet that carries bit 1 (641 of 641; 623 in
+   this campaign, of which 82 answer a resent packet: 80 from the
+   client and one from a fileserver in 004, and one from the client
+   in 005). In 002 the delay
+   from that DATA to the ACK is 95 to 153 µs on C. Not every bit-1
+   DATA draws one: SC14 has the resent copies, and one first send in
+   004 drew no ACK that echoes its serial.
+8. **SC8. Reason 9.** Taken in the order of the client's serials, each
+   reason-9 ACK echoes a DATA whose sequence is 2 above the highest
+   sequence named in the client's previous ACK of the call, whatever
+   that ACK's reason: 13,492 of 13,493 cases, calls with negative
+   entries included, and 340 of 340 in the first campaign's 002. The
+   exception, 4 above, is 004 C13370 and follows SC9's. The echoed
+   DATA carries flags `00`, `08` or `04`. How often a DATA at that
+   distance drew no reason-9 ACK was not counted. The spacings of 3 and
+   4 in SA28 are those with a reason-8 ACK between two reason-9 ACKs.
+9. **SC9. Reason 8.** The echo is zero on all 7,138 reason-8 ACKs from
+   the client. In serial order, a reason-8 ACK whose first is at or
+   below the final sequence has first exactly 3 above first of the
+   client's previous ACK of the call in 7,144 of 7,145 cases over both
+   campaigns. The exception is 004 C13367: equal first, N 1, after a
+   reason-9 ACK with N 3. Example: 006 C49, C51, C56, C63 with first
+   11, 14, 19, 23 after ACKs with first 8, 11, 16, 20. The reason-8
+   ACK with first one past the final sequence comes 1 to 27 above the
+   previous first in the 112 of 180 such calls, over both campaigns,
+   that had an earlier client ACK; the other 68 are one-packet replies
+   it alone acknowledged. First can move on by more than 3 with
+   no reason-8 ACK while reason-9 ACKs report it (002 C76–C98: 17 to
+   32).
+10. **SC10. The last ACK of a reply.** Of the 241 client calls with
+    reply DATA, the client's last ACK by serial is reason 8 with first
+    one past the final sequence and N = 0 in 158, and reason 9 with a
+    positive entry for the final sequence and first at or below it in 80
+    (002 C113→C115: first 46, w36 47, N 2 after final sequence 47). The
+    other three, in calls with resends in 004, end with reason 1 or 2.
+    In 82 calls no ACK with first one past the final sequence was sent
+    at all. On the server side no reply DATA of any of the 241 calls
+    follows the client's last ACK by serial, for 270 s in 002, 253 s in
+    005 and 185 s in 006 (C103 to C132). In all 266 replies to a
+    client's calls in both campaigns the last-packet flag is on the
+    highest sequence only, on every copy of it, and every lower sequence
+    was sent. In the 80 the entries are all `01` and end at the final
+    sequence. The 26 calls the fileservers started hold a one-packet
+    request, a one-packet reply and one fileserver ACK (reason 8, first
+    2, N 0) each, and no client ACK. In 17 of them a request of 32 bytes
+    drew a reply of 468, and in 9 a request of 76 bytes a reply of 28.
+    Each of the 8 new connections among them begins with a call of the
+    first kind, and its second call is of the second kind. Outside 004 the last ACK follows the final
+    DATA by 61 to 385 µs on C (66 calls); in 004 by up to 4.5 ms.
+11. **SC11. ACK bodies under loss.** In 004 the client's ACKs hold
+    145,695 entry octets `01` and 1,399 entry octets `00` and no other
+    value. 538 ACKs in 24 of the 175 calls hold a `00`. The six `00`
+    entries for sequences 72 to 77 at S25429–S25465 become `01` one at
+    a time as the client acknowledges the resent packets of those
+    sequences (S25505–S25521). No `00` entry names a sequence that an
+    earlier ACK of the call reported received. First is the lowest
+    missing sequence in 265 of the 538, and below it in 273. N reaches
+    32 and no more. Bytes 28–31 are zero in all 22,074 ACKs. Every ACK
+    has UDP payload length 65 + N except the two of SC17 and SC18.
+12. **SC12. The word at 36.** It equals the sequence of the echoed DATA
+    on every reason 1, 3 and 9 ACK that echoes a DATA serial (14,877
+    in both campaigns). So it falls when a low resent packet is
+    acknowledged while higher ones are held (004 S25505: first 62,
+    w36 72, N 32). On the client's reason-8 ACKs it is the last
+    entry's sequence, or first less 1 when N = 0, in 7,003 of 7,138,
+    and another value in 135. On reason-2 ACKs it equals the echoed
+    packet's sequence in 54 cases and another value in 311.
+13. **SC13. Reason 3.** 403 ACKs, all from the client in 004. Each
+    echoes a DATA packet sent for the first time whose sequence is the
+    last entry of the ACK, and each holds a `00` entry for a lower
+    sequence (S1806–S1820, S25429–S25465).
+14. **SC14. Reason 2, and the answers to resent packets.** 363 ACKs
+    from the client in 004 and 2 from a fileserver in 006. Each echoes
+    a packet whose sequence had been sent before on the call. Of the
+    477 reply packets resent in 004 (SC15), 363 drew reason 2, each
+    for a sequence an ACK of a lower serial had reported received; 80
+    drew reason 1, 70 for a sequence an ACK had shown as `00` and 10
+    for one no ACK had named; 34 drew no ACK that echoes their serial.
+15. **SC15. Reply DATA sent again.** In 004 the fileservers resend 477
+    DATA packets of 80 call-and-sequence pairs. Each resend has the same
+    sequence and length and a new serial, higher than that of the
+    earlier copy. Its flags gain bit 1: `00`→`02` (93), `00`→`0a` (79),
+    `08`→`02` (115), `08`→`0a` (188), `02`→`02` (1), `04`→`06` (1). 467
+    of them come when at least as many ACKs with a `00` entry for their
+    sequence had passed the server-side capture point, 0.3 to 50 ms
+    after the sequence was first sent (median 3.0 ms). One sequence is
+    resent up to 14 times within 2 ms. The other 10 follow no ACK that
+    names their sequence and come 220.3 to 224.8 ms after it was first
+    sent: the first packet of one reply (S45541) and the last nine of
+    another (S50120–S50261), with nothing sent after them. There the
+    fileserver resent one packet, then one, two, three and two more,
+    each group after the reason-1 ACKs of the one before. In 004, in
+    server-side order, none of the 29,775 reply DATA the fileservers
+    sent for the first time has a sequence more than 31 above first of
+    the client's ACK of the call with the highest serial captured by
+    then, ping answers included. For the 173 with no such ACK yet, first
+    is taken as 1 (at most 3 above). The other windows of both campaigns
+    reach at most 30. In 004, 29,602 of the sends followed an ACK of the
+    call; its third trailer word was 32 for 29,601 of them and 16 for
+    the other. The client acknowledged throughout, so this does not tell
+    the advertised value from a limit of the server's own. Every one of
+    the 175 calls completes.
+16. **SC16. A fileserver's ping.** Twelve times a fileserver sends a
+    bit-1 reason-6 ACK inside a client's call (flags `22`, first 1,
+    w36 1, N 1, 66 bytes), 111 to 399 µs after the request (once only
+    after the thaw of SC17), and the client answers with reason 7
+    echoing its serial (first 1, w36 0, N 0), as in SA25. Each falls in
+    the first call to that fileserver after at least 184 s without DATA
+    or ACK between the two, or at first contact, or in a second call, on
+    another connection word, that reached the fileserver before the
+    client's answer to the first ping did (004 S5 before S7). The
+    client's answer follows the ping by 62 to 199 µs on C. None follows
+    a quiet time of 3 s (4 calls) or 25 to 26 s (2 calls). The volume
+    location server sends none (quiet up to 666 s).
+17. **SC17. A call to a frozen fileserver.** In 006 the client sends
+    its one-packet request at T+30.191541 (C5 / S9, serial 6514, flags
+    `05`) and hears nothing for 42.431 s. It sends: at +1.132 s a
+    reason-6 ACK with flags `23`, first 1, w36 0, N 0, of 576 bytes,
+    which is the usual 65 followed by 511 zero octets (C6 / S10); at
+    +8.812 s and +25.708 s the request again, with sequence 1, the
+    next serial of the connection and flags `07` (C11, C15 / S13,
+    S17); at +24.684 s and +41.068 s reason-6 ACKs of 65 bytes with
+    flags `23` (C14, C16 / S16, S22). Once thawed, the fileserver
+    sends its own ping (SC16) and then one ACK with flags `20` for
+    each of those five, in order: reason 7 echoing each ping and reason
+    2 echoing each resent request, each with first 1, w36 1, N 1
+    (C17–C22 / S23–S28). The 47-packet reply follows and the read
+    returns the whole file. The client gave nothing up in 42.4 s; its
+    limit was not reached. The gaps between the client's five sends
+    are 15, 31, 2 and 30 times 0.512 s, each within 1 ms; the gap in
+    SC18 is 10 times, and the type-`0x0d` interval is 40 times.
+18. **SC18. A request that drew no answer.** In 004 one request crosses
+    the hop (C1117 / S1118) and draws no visible response; whether it
+    reached the server process is not shown. At +1.207 s the client
+    sends the 576-byte ping of SC17 (C15645). The fileserver answers in
+    311 µs with flags `20`, reason 7, the echo, first 1, w36 0 and
+    N 0 (C15646). The client resends the request at +6.327 s with the
+    next serial and flags `07` (C15649 / S15651). The fileserver
+    answers with flags `20`, reason 1, the echo and N 1 (C15650), and
+    the reply begins 48 µs later.
+19. **SC19. One datagram refused for its size.** In 005 the first reply
+    DATA of the read (S20: sequence 1, serial 18726, UDP payload 1444,
+    IP length 1472, don't-fragment set) does not leave the hop, which
+    answers the fileserver with an ICMP "fragmentation needed" naming
+    1280 (S21). After 220.5 ms the fileserver sends sequence 1 again
+    with the next serial, the same flags, first body word and UDP
+    payload length, as two IP fragments (S22–S23 / C22–C23). The other
+    45 full-size DATA of the call travel the same way. Sequences 1 to 5
+    carry bit 1. The largest DATA payload stays 1444, bit 5 is on no
+    DATA, and the trailer words of both sides are those of SC20. The
+    read completes in 225 ms.
+20. **SC20. Trailers.** The client sends 5692, 1444, 32, 4 on 22,031
+    ACKs and 5692, 1444, 16, 4 on four, each of the four being its
+    reason-7 answer with serial 2 on a new connection (001 C9, C43;
+    003 C45; 004 C8). The fileservers send 1444, 1444, 16, 1 on calls
+    the client started and 1444, 1444, 32, 1 on calls they started.
+21. **SC21. Bytes 24–25.** 27 more null-class ACKs from the fileservers
+    carry nonzero bytes there: 8 ACKs of one fileserver on client
+    calls, and 10 and 9 of the two on their own calls, with one value
+    for each of the three groups. One more ACK of the last group
+    carries zero (004 C16), as one does in the first campaign.
+22. **SC22. Serial order.** Taken in the order of the sender's
+    serials, first never decreases within a call in any window of
+    either campaign. Datagrams captured after one with a higher serial
+    of the same sender and connection, within a second: none in 003,
+    170 in 004 and 1 in the first campaign (the pair of SA7). The
+    measures of this campaign that depend on the order of two packets
+    at a capture point name their side.
+23. **SC23. What a fileserver sent before it had an ACK.** In
+    server-side order, over both campaigns and the prototype's five
+    runs. In every call in which a fileserver sent its ping (SC16), it
+    sent no reply DATA until the client's reason-7 answer had passed
+    the capture point: 23 of 23 calls, 15 of a stock client and 8 of
+    the prototype. The first contact with each fileserver in each
+    campaign and in each of the prototype's runs is among them (12 of
+    12); a restarted client's first calls, seconds after its earlier
+    traffic, mostly drew none (SC16). Of a reply of two packets or
+    more, the fileserver sent only sequence 1 before the client's
+    first ACK for the reply, its pings and ping answers aside, in 187
+    of 188 replies (12 of 12 two-packet replies, 3 of them the prototype's;
+    in two, sequence 1 twice, about 220 ms apart); the exception is
+    004 `2481e3b0` call 15, where sequences 1 to 4 came first. The
+    volume location server sent no ping, and its 31 one-packet replies
+    came before any ACK. No client that withholds an ACK was captured,
+    so what a server does when none comes is not observed.
+
+
 ## 13. Open questions
 
-- **Q1. Capture-backed revision.** Section 12.1 records stage A.
-  ADR 0006's test 14 at the test cell, the sender-dependent cases in
-  #236 and the keepalive receipt on #81 remain due. Record those
-  results, relabel or correct the claims they settle and add reduced,
-  synthetic fixtures with provenance under
-  `crates/ironafs-rx/tests/fixtures/`. #55 and work on the
-  `ironafs-rx` crate wait on this work. Q26 also gates the crate's
-  transmit-window and retransmission work.
+- **Q1. The gate, claim by claim.** Section 12.1 records stage A (SA1
+  to SA28), the prototype's runs (SB1 to SB8) and the second stage A
+  campaign (SC1 to SC23). The table below says
+  what the `ironafs-rx` crate may hold for each group of claims. A row
+  is in one of three states:
+  - **open:** every wire fact its code reads or writes is OBSERVED in
+    12.1, or the row is IronAFS's own choice or an ADR's decision and
+    needs no fact about a peer. Its code may be written and merged.
+  - **narrowed:** part of it is OBSERVED. That part is open. The rest
+    is kept out by the refusal in the row, which is a rule of this
+    specification for as long as the row is narrowed `[OWN]`: each
+    refusal fails closed, and none reads a field or sends a value
+    that rests on an UNVERIFIED claim, or on SB observations alone
+    while their provenance is MISSING (condition 3).
+  - **waits:** no observation covers it. None of it is coded, and the
+    refusal in the row holds meanwhile `[OWN]`.
+
+  A row changes state only by a revision of this specification, at
+  class S, that records the new observation in 12.1 and relabels the
+  claims it settles. Evidence may narrow a refusal. Nothing else may.
+
+  These conditions hold for every row:
+
+  1. An OBSERVED claim holds for its recorded cases: one lab, one
+     server release, the null class (README, "Sources and provenance",
+     rule 4). Code written from it claims no more, and every trigger
+     of section 11 stands.
+  2. Code merges together with a reduced, synthetic fixture for each
+     wire fact it reads or writes, under
+     `crates/ironafs-rx/tests/fixtures/`, inspected by a person before
+     it is added, with its fixture provenance (README, rules 4 and 14;
+     ADR 0001, "Test tools and test data"). Nothing merges from a
+     fact that has no such fixture.
+  3. A fact that rests on SB observations alone also needs complete
+     fixture provenance (README, rule 4) for the run and the server it
+     rests on: the server release, the client's operating system and
+     version, and the capture tool and its version. 12.1 lists what
+     each run has. What an SB entry marks "(program)" also needs a
+     check that does not rest on the program alone. While anything of
+     this is MISSING, no row is open on such a fact. What one run
+     lacks is never taken from another.
+  4. This gate stands beside README, "Status", and lifts no part of
+     it. A fired "Revisit if" of ADR 0006 keeps the rows it affects
+     waiting until the triggered decision is resolved.
+
+  | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
+  |---|---|---|---|---|---|
+  | 1 | The header: its 28-byte boundary, the offsets of 5.1, point 1 other than the division of the connection word, and network byte order; the size checks; peer normalisation (5.4, points 1 to 3, 9 and 16; 5.5, point 1 but for the epoch word) | SA1, SA6, SA7, SA15, SA16, SA18; X2 for the mapped prefix | open | none | — |
+  | 2 | The types DATA (1) and ACK (2); the drop of every other type value; the drop of a DATA or ACK with call number 0 (5.1, point 2 for these two types; 5.4, point 4, and point 5 for these two types) | SA4, SA8, SA27; SB5 | open | none; types 3 to 7 follow row 3 | — |
+  | 3 | BUSY, ABORT, ACKALL, CHALLENGE and RESPONSE: their type values, payloads and contexts, and everything done on receiving or sending one (5.1, point 2 for these types, and point 4; 5.4, point 5 for these types, and points 13 and 14; 5.5, points 5 and 7; 5.7, points 10 and 15, point 12's clause on other control packets, and point 14's BUSY; 5.8, points 8 and 9; 5.9, points 1 to 3, the last paragraph of point 4, and points 5 to 8 and 10; section 7's `Aborted`) | none: SA8's inventory and the SB runs hold no such packet, and nor does SC1's, through a client's stops, lost packets, a refused datagram and a silent server | waits | A received packet of type 3 to 7 is dropped before lookup and counted `unused_type`, as 5.4, point 4 drops types 8 to 13. None is sent: a cancelled or refused call ends locally, and a higher start that 5.7, point 14 would answer with BUSY is dropped and counted `unmatched`. No call ends `Aborted`: a peer's abort costs the call its timeout (5.4, point 13's reason). While this row waits for ABORT, row 7's refusal of a keepalive start is not lifted, so no server's callback trust is raised while its aborts go unheard (ADR 0006 D1.6 and D2.5). | For an ABORT with a call number: reads that a server refuses to a stock client (a volume that does not exist, a file another client removed, a refused permission), captured on both sides and each repeated, giving the type, flags, call number, payload length, code and source endpoint. For BUSY, a call-0 ABORT and the answer to an unknown procedure: #236's crafted requests. For CHALLENGE and RESPONSE: a campaign under a class other than null. ACKALL is recorded if a campaign shows one. Test 14 repeats these at the test cell (Q22). |
+  | 4 | The flags on DATA and ACK: direction, request-ack and last-packet. Every other bit is ignored on receipt, but for bit 3 on an ACK (row 9); a jumbo DATA is dropped; IronAFS sets no other bit on DATA (5.1, point 3; 5.4, points 6 and 11; 5.5, points 2 and 6) | SA9 to SA14 | open | none | Q10 and Q20 for the meanings, which no open code depends on |
+  | 5 | The wire identity: the whole epoch word and the connection word, the common lookup and the call lookup as row 6 narrows them, the unmatched drop and the mismatch diagnostic, the draw and the reservation of ADR 0006 D2.1, and bit 31 clear on outgoing connections (5.4, points 7 and 8; the epoch word in 5.5, point 1; 5.6, points 1, 2 and 5 to 7) | SA2, SA3 for the two words and for matching a received packet. That a server takes a drawn identity, and a word with bit 31 clear: SB1 and SB2 alone. That the identities differed is read from the recordings, not from the program. Of their provenance the version of the client's distribution is MISSING in every run, and the release of the volume location server in each run that called it. No volume location server was sent a word with bit 31 clear | narrowed | Matching received packets and incoming connections are open. The draw, the reservation and bit 31 clear are ADR 0006's decisions (D1.1, D2.1): their code may be written, tested and merged. Every call start on an outgoing connection is refused with `StartRefused`, so no packet leaves under a drawn identity (condition 3). | One service at a time. For calls to the file service: the version of the client's distribution, recorded in 12.1 for the runs of SB2, or a new run with full provenance in which a file server serves a drawn identity with bit 31 clear. For calls to the volume location service: such a new run toward that service; the recorded runs cannot supply it. Any other service: the same for it. After that, triggers and not a gate: test 14's random identities at the test cell; Q4's endpoint trial. A reply that changed the word fails the whole-word match, so a peer that does not take it costs the call and no more |
+  | 6 | The division of the connection word into a 30-bit id and a 2-bit channel, four channels, and one call at a time on each (that clause of 5.1, point 1; the channel clauses of 5.6, point 3; the choice of a channel in 5.7, point 1) | SA3 for words whose low two bits are clear; SC5 for a stock client's overlapping calls to one file server on low bits 0, 1 and 2, with one serial count over them and call numbers apart, which fits X1's division and also three channels or a count added to the word | narrowed | IronAFS sends only connection words whose low two bits are clear, and runs one call at a time on an outgoing connection; a further call waits inside its deadline or takes another connection. Where 5.6, points 6 and 7 compare the connection id and the channel, the whole connection word is compared instead. A word that differs only in its low two bits is another connection: unmatched on the outgoing side, and on the incoming side a connection record of its own under the same caps. This matches packets rightly whether or not X1's division holds. Open, not a refusal: on such incoming records IronAFS would count serials apart, where a stock peer counts them together (SC5); no file server's call used low bits other than 0, and nothing shows that a peer reads the serials it is sent (row 8). | A file server's overlapping calls to one client, and a stock client's parallel reads beyond three on one file server (does the fourth value appear), with the connection words compared on both sides (Q17). A later revision may then narrow the outgoing refusal to low bits 0 to 2, with fixture `rx-sc05` |
+  | 7 | Call numbers: an ordinary call starts at 1 and each later one adds 1 (the call-number clauses of 5.6, point 3; section 6, point 5) | SA4; SB3; SC3 and SC5 for counts from 1 on each connection and low-bit value | narrowed | The first call number is 1 (Q2). A keepalive start, whose call number would be drawn above 1, is refused with `StartRefused`. That refusal is lifted only when test 14's keepalive case is recorded and row 3 is open for ABORT. | Test 14's keepalive case, whose receipt #81 owes, and its trial of a random first call number |
+  | 8 | Serials: IronAFS's own counter, and no acceptance rule on a received serial (5.5, point 3; 5.6, point 4; 5.4, point 10; section 6, point 4) | SA7; SB4; SC5, SC15 and SC22 for a stock peer's count | open | none | Q18 for wrap and for other peers' allocation, which no open code depends on |
+  | 9 | The plain ACK body in the one length captured: its fixed fields, the count, the base table, three octets and four trailer words, and the range rules by which an ACK is accepted (5.1, point 5; 5.4, point 12; 5.7, point 6 but for its use of the reports; section 6, points 2 and 3) | SA19 to SA24; SC11 and SC12 for `00` entries and the word at 8, with N up to 32; SC17 and SC18 for a plain ACK followed by 511 zero octets, which 5.4, point 12, rule 2 reads as a plain ACK | narrowed | A received ACK with bit 3 set is dropped and counted `ack_trailer_count`: the extended form waits (5.4, point 12, rule 3; section 6, point 3's clauses for it; G5; the extended cases of R8 and R8a), and bit 3 is clear on every captured ACK (SA12). A plain ACK whose body is shorter than 21 + N + 16 bytes is dropped and counted `ack_short`: short and partial forms wait, with 5.4, point 12, rule 2's and section 6, point 3's clauses for absent and partial trailer words (SA23; Q14). | A campaign in which a peer reports a span that needs the extended form, and one that shows a short or partial plain ACK, or the record that no stimulus produced one (Q14). The second campaign's 22,074 ACKs have bit 3 clear, none is shorter than 21 + N + 16, and N stops at 32: such a record for a window of 32 |
+  | 10 | Receiving DATA: placement, the receive window, assembly in order, completion at the last-packet flag, and when the peer counts as heard (5.4, point 15; 5.7, points 3 to 5, point 8 but for its feedback ACKs, and point 12's rules on hearing and on `Timeout`; section 6, point 1) | SA6, SA11, SA26, SC10; SB5 | open | none; the feedback ACKs of 5.7, point 8 follow row 12b, and the completion ACK of 5.7, point 5 follows row 12a | — |
+  | 11 | Sending DATA. One packet in a direction: a request, or a reply to an incoming call (5.7, point 1 but for its choice of a channel, and point 2; the sending of the reply in point 14). More than one packet, with the transmit window, release by the reports, trailers applied, the defaults for absent trailers, RTT, retransmission and congestion (5.1, point 6; 5.5, point 8; 5.7, point 2's multi-packet part, point 6's use of the reports, and points 7 and 11; section 6, point 7's sentence on RTT, and point 8) | One packet: SA6, SA11; SB1 for requests. More, from IronAFS: none. As stock peers send it: SC15 and SC19 for reply DATA sent again, after negative entries and after about 220 ms without any, and the ACKs around it; SC17 and SC18 for a one-packet request sent again. Every captured request is one packet (SA11; none longer in the second campaign) | narrowed | A start whose `rx.call.request_max` is above `rx.payload_max` less the class's overhead is refused with `StartRefused`. A service's reply above that size is refused as 5.7, point 14 refuses one over its cap (`reply_refused`). The one packet is sent once and never again: a lost request or reply costs the call its timeout. An accepted ACK is checked by 5.7, point 6's range rules and counts as hearing from the peer; its reports and trailers change no send. Row 14 narrows the reply to an incoming call further. | A stock client's store of a file of several packets, both sides captured, for a request of more than one packet. The resent packet's sequence, serial and flags, and the ACKs around it, are in SC15 to SC19; what they do not give is the rule of the timers (Q16, Q19). A later revision may let the one packet be sent again, with fixtures `rx-sc17` and `rx-sc15`. Then Q26's reordering campaign |
+  | 12a | ACKs IronAFS sends: the layout of 5.5, point 4 with its four trailer values and its previous-packet word; code 1 in answer to DATA that asks for one; the ACK when a reply is complete; the ACK after `rx.ack_delay`; code 7 in answer to a code-6 ping (5.5, point 4 but for its exception; 5.7, point 9, and point 12's answer to a ping) | The layout and the codes 1, 7 and 8 in the exchanges seen: SA10, SA13, SA21 to SA26. Not shown: IronAFS's own four trailer values, which no server has been sent and whose meanings are open (Q12); that a server takes IronAFS's previous-packet word, first packet and `00` entries as 5.5, point 4 forms them (a stock client's are in SC11 and SC12); a delay timer (SA28, Q15). SB6's program sent the stock client's recorded values, not these. The second campaign and the prototype's recordings add the stock client's own ACKs field by field: one form after a one-packet reply (81 stock replies), one on a reply's first bit-1 packet (157 of 157 replies of two packets or more without a resend in either direction, both campaigns) and one after a two-packet reply (9), and its answer to a file server's ping (SC6, SC7, SC10, SC16, SC20). The prototype sent those same forms and was served (SB8), but with the stock client's trailer words 5692, 1444, 32 or 16, and 4 in all 47 of its ACKs, never IronAFS's own. Those words advertise a packet size and a count per jumbogram that 5.2 and 5.4, points 1 and 6 make IronAFS drop, so they are not sent, and the forms have not been accepted with any other trailer | waits | IronAFS sends no ACK. A complete reply goes unacknowledged; a packet the peer sends again is a duplicate under 5.7, point 8 only while the call is live, and after the call has ended it is dropped as `unmatched` (5.4, point 15); a received ping is not answered. Whether a server serves the next call of such a client is not shown. This covers every ACK: for a reply, as feedback (row 12b), and in answer to a ping. A stock file server sent no reply DATA before its ping was answered, sent only the first packet of a longer reply before an ACK for it (187 of 188 replies), sent unacknowledged packets again after about 220 ms and in 004 sent no new packet more than 31 above first packet of the client's latest ACK (SC15, SC19, SC23); a client that sends no ACK has not been observed. | The prototype's reads, of one packet, of two packets and of the lab's 64 KiB and 1 MiB files, sending exactly the ACKs of 5.5, point 4 and 5.7, point 9 with IronAFS's own trailer values (Q12, Q15), on outgoing calls. ACKs on incoming calls wait for Q28 too. If a server serves the forms of SC6 to SC16 with that trailer, a later revision may open them first, for outgoing calls only and each once per call; for an entry that reports a missing packet, the hop campaign of row 11 (Q13) |
+  | 12b | The feedback ACKs for a duplicate, a packet beyond a gap and a packet beyond the window, whose codes are X1's alone (the feedback ACKs of 5.7, point 8) | SC14 for a stock receiver's code-2 ACKs, which echo packets whose sequence was sent before, and SC13 for its code-3 ACKs, which echo packets beyond a sequence they report missing; none for a packet beyond the window. Their first packet, entries and previous packet follow the receiver's state, so the recordings give no one form to send for a short reply, and no sender of IronAFS's has sent either | waits | The classification of 5.7, point 8 stands. No feedback ACK is sent, and no other ACK at once in its place, also when the packet carries request-ack. | After row 12a: runs in which a duplicate and a gap each arise and draw IronAFS's own ACK, with what the peer does next recorded. A clean read shows neither, and SC13 and SC14 give only the stock receiver's codes. For a packet beyond the window: #236's crafted sender (Q13) |
+  | 12c | A ping of IronAFS's own on a silent call, and the 46-byte reachability PING with the verification it gives (5.7, point 12, first item; 5.5, point 4's exception; 5.10, point 7's reachability test and its residual) | none from a sender of IronAFS's. SC17 and SC18 hold a stock client's pings on a call that had no reply: the first of a call 576 bytes long, later ones 65, at times that follow no known rule, on connections already in use. In SC18 the request drew no visible response, and the server answered the ping at once. Every other captured ping came from a file server (SA25, SC16) | waits | Neither is sent. A call that hears nothing for T fails with `Timeout`. No incoming peer becomes verified, so what is sent to it stays within `rx.unverified_factor`. While row 11 sends no packet again, an answered ping could keep alive a call whose request was lost, which is one possible reading of SC18, so this row does not open before a packet may be sent again. | The prototype's reads of row 12a first, then a ping of IronAFS's own on a silent call, with row 11 open for sending the request again; the paired PING forms of Q7; for the times, a server held silent past the client's own limit (Q16) |
+  | 13 | The security-class interface and the null class (5.8, points 1 to 7 and 10; 5.1, point 7) | SA16, SA17 for the null class; the interface is IronAFS's own | open | none; points 8 and 9 follow row 3 | Q11 for other classes, which are not this version's |
+  | 14 | The acceptor role: registration, charges, admission, the overload event, the hold, the pause, what is sent to an unverified source and its budget, deadlines and retirement (5.10, points 1 to 6, point 7's first three items, and points 8 to 10; 5.7, point 14 but for its BUSY and the sending of its reply) | SA2, SA4, SA9 and SA11 for calls a file server starts and their header-only final reply; SC4 for the calls a file server makes after the client restarts; SC10 for 26 whole calls: one-packet request, one-packet reply, and one ACK with first packet 2 and no entry; SB7 adds 16 of the same form, answered by the prototype. None for a longer reply, for a second call while one is live, or for how a file server is verified | narrowed | Open for a request answered by one reply packet that fits the budget of 5.10, point 7 when the service submits it. Such a call completes at an accepted ACK with first packet 2 (5.7, point 6) and otherwise ends at its deadline or by row 3's rules. A longer reply, and one that does not fit, is refused at submission (`reply_refused`): no reply waits for a verification that row 12c keeps from happening. A higher start on a channel whose call is live is dropped and counted `unmatched`, whatever the state of the reply: no BUSY and no replacement. So a lost ACK, or an ACK that reports the reply only by an `01` entry, keeps that channel closed until `rx.in.reply_deadline`. Rows 3, 6, 11, 12a, 12b and 12c bound what it sends | The design of Q28, then the runs it names |
+  | 15 | IronAFS's own machinery, which reads no fact about a peer: the caps (5.2) and the absence of versions (5.3), the bounded drop of what does not match (5.9, point 4 but for its last paragraph), ICMP and socket errors as hints (5.9, point 9), the encoder's refusals (5.5, point 9), no retry by Rx (5.7, point 13), counters and events (5.11), the driver interface (5.12), arithmetic (section 6, point 6, point 7 but for its sentence on RTT, and point 9) and outcomes (section 7 but for `Aborted`) | decisions and `[OWN]` points | open | none | Q6 for the operating systems, which gates the driver and not the machine; Q25 and Q27 as they say |
+
+  Rows 1, 2, 4, 8, 10, 13 and 15 are open, rows 5, 6, 7, 9, 11 and 14
+  narrowed, and rows 3, 12a, 12b and 12c wait. Open code still merges
+  only with its fixtures (condition 2).
+
+  **Outgoing calls.** While row 5 is narrowed the machine starts none.
+  Once it opens for a service, a read-only client could send that
+  service its requests and receive the replies: every request of
+  [vl-fs-read.md](vl-fs-read.md), 5.2 is at most 512 bytes and so one
+  DATA packet. It could not yet acknowledge a reply, answer a ping,
+  report a server's abort, survive a lost packet or run two calls on one
+  connection. The recordings support little for such a client (SC23): a
+  one-packet reply on a call in which the server sends no ping, as the
+  volume location server's were. A file server pinged at the first
+  contact of every campaign and run (12 of 12), sent no reply DATA
+  before the answer, and sent only the first packet of a longer reply
+  before an ACK for it (187 of 188 replies). So neither a first status
+  call to a file server nor a directory page is supported until row 12a
+  opens.
+
+  **Incoming calls.** The one-packet replies of the callback service are
+  possible under row 14 only in part. An empty reply is one header of 28
+  bytes and fits the budget of any request: by
+  [callbacks.md](callbacks.md), 5.5, points 1 and 2 that is the answer to
+  a break, a reset and a probe. An answer that carries the client's
+  identity does not fit: a request of 32 bytes earns 64, a stock client
+  answered it with 468 (SC10), and IronAFS's shorter form would add at
+  least a UUID to the header, 44 bytes if the layout in
+  [vl-fs-read.md](vl-fs-read.md), 5.1.3, point 6 holds. Every new
+  connection a file server opened, 8 to a stock client and 8 to the
+  prototype, began with that question (SC10, SB7). Its answer is
+  refused, its call then holds the channel until `rx.in.reply_deadline`,
+  and a later call on that channel is dropped meanwhile. **So the callback
+  service cannot meet a file server's first contact before Q28 is
+  settled.** Refusals wait with row 3. What a file server does when its
+  question goes unanswered is not observed.
+
+  On conditions 2 and 3 for the two kinds of evidence. A fact that rests
+  on SA or SC observations has its fixture provenance in 12.1 (venue,
+  releases, operating system, capture tool, date), so condition 3 does
+  not hold it; it still owes its fixture under condition 2. A fact that
+  rests on SB observations alone is held by condition 3: today that is
+  row 5's outgoing part. The rows the second campaign touches owe these
+  fixtures. None is in the tree yet; each is reduced to the header and
+  ACK body fields named, with synthetic identities, and is inspected by
+  a person first:
+
+  | Fixture | Holds | For |
+  |---|---|---|
+  | `rx-sc06` | a file server's bit-1 code-6 ACK and the client's code-7 answer, once with third trailer word 16 and once with 32; a one-packet reply and its code-8 ACK; a two-packet reply's bit-1 first packet, the code-1 ACK that echoes it, the last packet and the code-8 ACK (SC6, SC7, SC10, SC16, SC20) | row 12a, when it opens; row 9 for decoding a server's ping |
+  | `rx-sc17` | a client's 576-byte and 65-byte code-6 ACKs, a resent request, and a server's code-7 and code-2 answers | row 9, for a plain ACK followed by zero octets; rows 11 and 12c, when they open |
+  | `rx-sc11` | ACK bodies with `00` and `01` entries around one missing sequence, before and after it is filled | row 9 |
+  | `rx-sc13` | a code-3 ACK and a code-2 ACK with the DATA they echo | row 12b, when it opens |
+  | `rx-sc15` | a reply DATA packet and its resent copy | row 11, if a packet may be sent again |
+  | `rx-sc05` | three call starts on connection words that differ in their low two bits, with one serial count | row 6, if its outgoing refusal is narrowed |
+  | `rx-sc04` | a server's call numbered 4 on a connection the acceptor has not seen, and the answer | row 14 |
+
+  Still due under this question: ADR 0006's test 14 at the test cell,
+  the sender-dependent cases in #236 and the keepalive receipt on #81.
+  Record those results, relabel or correct the claims they settle and
+  add their fixtures. #55 stays open until they are folded in. Q26
+  keeps gating the waiting part of row 11.
 - **Q2. Random first call number** for calls other than the keepalive
   (ADR 0006, item 4): 1 until the test cell shows peers accept a random
   start; then drawn from `Rng` in 1 to 2³⁰.
@@ -2974,9 +3613,11 @@ offsets are decimal, zero-based from the start of the UDP payload.
   An IronAFS-initiated connection has bit 31 clear. A peer's reply
   that changes only that bit would fail the comparison. The
   unanswered type-`0x0d` probes in the 003 idle interval have bit 31
-  clear (SA27). They leave replies to clear-bit call starts open.
-  Observe those replies. Vary the bit and the endpoint separately
-  in the isolated lab to test the proposed ignore-source meaning.
+  clear (SA27). One file service release answered clear-bit call
+  starts with the word unchanged (SB2). Observe the same toward the
+  volume location service and on another release. Vary the bit and
+  the endpoint separately in the isolated lab to test the proposed
+  ignore-source meaning.
 - **Q5. Rx's own abort codes.** MISSING: X1 names a protocol-error abort
   but gives no code values for it or for Rx's other failures (call dead,
   timeout). The error registry the claim record cites as `[DES-055]`
@@ -3021,6 +3662,14 @@ offsets are decimal, zero-based from the start of the UDP payload.
   four words with packet sizes, sends in flight and aggregation. Omit
   one advertisement at a time and measure the peer’s effective value to
   test omission and default behaviour.
+  The second campaign lowered the hop's MTU alone. Both sides' words
+  stayed as they were, and the delivered datagrams stayed 1444 bytes
+  through IP fragmentation (SC19), so that run does not test whether
+  the first two words follow what is received. A client's third word
+  is 16 only on four ping answers, each the first ACK of a new
+  connection (SC20). SC15 bounds a file server's first sends in one
+  window under an advertised 32. Still to do: lower the MTU of the
+  client's own link, read twice, and vary the window.
 - **Q13. ACK fields, entries and codes.** Vary reorder and receive
   capacity separately to explain bytes 28–31 (SA19). Create and fill a
   known hole and record the base entries and any extended reports to
@@ -3034,6 +3683,12 @@ offsets are decimal, zero-based from the start of the UDP payload.
   measure whether moving first packet backwards, keeping it equal or
   advancing it changes the ensuing sends. A genuine peer ACK with zero
   first packet triggers the §11 revisit.
+  The second campaign gives the positive and negative entries (SC11),
+  codes 2 and 3 with their stimuli (SC13, SC14), the word at 36 (SC12)
+  and first packet in ACKs sent before any reply DATA (1 in SC16 to
+  SC18). No ACK has first packet zero. Still open: bytes 28–31, which
+  stayed zero under loss; codes 4 and 5, which need a crafted sender
+  (#236); and what a sender does with sequences below first packet.
 - **Q14. Alternate ACK layouts.** In a registered isolated test venue,
   vary the reported span, including around 255 and 256 if the peer can
   produce it. Capture flags, body length, `N`, all three post-table
@@ -3052,11 +3707,26 @@ offsets are decimal, zero-based from the start of the UDP payload.
   SA10, SA22, SA26 and SA28.
   Measure completion with cumulative and selective final
   acknowledgements.
+  The second campaign captured replies of 1, 2, 3, 8 and 47 packets
+  (SC6) and counts what the stock client's ACKs of codes 1, 8 and 9
+  echo and how far each lies from the ACK before (SC7 to SC9). It does
+  not show what triggers codes 8 and 9. A file server resent nothing
+  after either ending, the selective one included (SC10). Still open:
+  the triggers, any timer, the paused reply, and
+  the pace IronAFS must keep inside a long reply (Q1, row 12a), which
+  the prototype's read of a 64 KiB file measures.
 - **Q16. Live-call keepalive and give-up.** Keep a call open and
   silent for multiple intervals. Compare answered and unanswered
   pings through the timeout with the active pairs in SA25. Cut each
   direction alone on an outstanding call and measure give-up on both
   sides over repeated runs.
+  The second campaign kept one call silent for 42.4 s by freezing the
+  file server (SC17) and holds one request that drew no visible
+  response (SC18): the client's pings, its resent request, the
+  server's answers and the call's normal end. Neither side gave up.
+  Gaps between the client's later sends are multiples of 0.512 s
+  (SC17). Still open: the client's limit, the rule behind the times, and a
+  server's limit on a call it started.
 - **Q17. Allocation and channel reuse.** Capture both sides from
   before several explicit restarts and through idle and reopen. Run
   sequential and overlapping calls to one peer. Compare bytes 0–19
@@ -3064,6 +3734,14 @@ offsets are decimal, zero-based from the start of the UDP payload.
   known fresh identities and first call numbers including above 1,
   varying epoch zero and connection id zero separately. Compare
   outcomes with SA2–SA7 (Q2, Q4 and #236).
+  The second campaign answers this for a stock client: a new epoch
+  word and connection-word base in each lifetime, the next word by 4,
+  calls and serials from 1, the identity kept through idle and across
+  windows (SC2, SC3), low bits 0 to 2 on overlapping calls with one
+  serial count (SC5), and a file server's calls after the client
+  restarts (SC4). Still open: the fourth low-bit value, a file
+  server's overlapping calls, how the words are chosen, and fresh
+  identities and first call numbers of IronAFS's own toward a server.
 - **Q18. Serial allocation and counter limits.** Capture known
   retransmissions and both senders' counters near wrap. Track call
   numbers and DATA sequence near their limits to distinguish signed
@@ -3074,12 +3752,24 @@ offsets are decimal, zero-based from the start of the UDP payload.
   first-packet and SACK fields around the signed boundary and wrap. The
   local byte-cap argument settles arithmetic for this proposal. Evidence
   of a required peer boundary behaviour triggers a revisit.
+  Known retransmissions are in SC15, SC17 and SC19: each takes a
+  new, higher serial. The counters near wrap remain to be seen.
 - **Q19. Retransmission and window growth.** Compare two-sided
   captures of a fixed transfer under imposed delay or loss with the
   read in 002. Measure retransmission, backoff and window growth.
+  The second campaign holds a stock file server's resends after
+  negative entries, within 50 ms of the first send (SC15), eleven
+  resends about 220 ms after a first send that no ACK had named
+  (SC15, SC19), and a client's
+  resent request at 8.8 s and 25.7 s, and at 6.3 s in another call
+  (SC17, SC18). No series long enough to show a backoff rule or window
+  growth was captured, and no loss was imposed.
 - **Q20. Aggregation.** Vary MTU and aggregation independently to
   locate the first jumbogram, the flags it uses and the preceding
   advertisement. Compare with SA13 and SA24.
+  With the hop's MTU at 1280 no DATA exceeded 1444 bytes, none carried
+  bit 5 and the advertisements did not change (SC19). No aggregate has
+  been seen in either campaign.
 - **Q21. Type `0x0d`, VERSION and DEBUG.** Trace labelled stock
   version and debug queries and their replies to identify their
   bodies. Compare bytes 20–28 of the version query and the reply
@@ -3090,6 +3780,8 @@ offsets are decimal, zero-based from the start of the UDP payload.
   genuine ABORT, BUSY, ACKALL, CHALLENGE and RESPONSE when elicited,
   including call-0 ABORTs and CHALLENGEs on outgoing calls. Compare
   bytes 8–11, 20–28 and the bodies with the inventory in SA8 (Q1).
+  A client's stop, lost packets, a refused datagram and a silent
+  server elicited none of them (SC1).
 - **Q23. Anonymous calls.** Compare independent anonymous accesses
   to world-readable and private objects. Record which calls
   succeed, the error on refusal and any security exchange. Use the
@@ -3130,14 +3822,33 @@ offsets are decimal, zero-based from the start of the UDP payload.
   count, timeout recovery, trailer value actually used and effective
   size and window. The crate's transmit-window and retransmission work
   waits on this question. This revision can proceed.
+  The captured pair was out of order only at the capture point. In
+  the order of the sender's serials first packet never fell, in either
+  campaign (SC22), but one ACK with an equal first packet reports a
+  shorter run than the ACK before it (SC9's exception). So a later
+  serial does not show that an ACK subsumes an earlier report, and the
+  question stands.
 - **Q27. Catalogue sink mapping.** When the catalogue entry is defined,
   pass a maximum-size redacted report through each generated sink
   mapping. Verify row numbers, flags, aggregate and audience. A sink
   that cannot carry the typed projection requires a mapping decision
   under O1 before publication.
 
+- **Q28. The design of incoming calls.** Three things wait for one
+  design: a reply of more than one packet, or one above the send budget;
+  a peer that must be verified first; and a higher start while a call is
+  live. It decides when such a call is complete, what a higher start
+  does before and after that, and how an unverified peer gets a longer
+  reply. Until then the wording of 5.7, point 14 and 5.10, points 3 and
+  7 stands under the refusals of Q1, row 14, and nothing beyond those
+  refusals is coded from it. Settled by the reviewed design, #236's
+  crafted sender for the overlapping starts, and a run in which a file
+  server gets IronAFS's one-packet and longer replies.
+
 ## 14. Review
 
 - [First version review record](../reviews/2026-11-21-m2a-55-rx.md)
 - [Stage A review record](../reviews/2026-12-08-55-rx-stage-a.md)
 - [DATA validation and admission review record](../reviews/2026-12-10-55-data-admission.md)
+- [Gate by claim review record](../reviews/2026-12-24-55-gates-by-claim.md)
+- [Second campaign and gates review record](../reviews/2026-12-24-55-rx-facts.md)

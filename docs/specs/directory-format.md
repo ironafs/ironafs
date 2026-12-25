@@ -3,7 +3,7 @@
 
 # AFS directory format
 
-Status: draft (2026-12-22). Raised in issue #56.
+Status: draft (2026-12-24). Raised in issue #56.
 
 Kind: protocol. Class: S. A fileserver, or anyone on the path while the
 null security class is in use, controls every byte of a directory object,
@@ -14,14 +14,17 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (I1, F1, D1 and
 so on) are in section 12.
 
-**The observation in 12.1 covers only `..` at three volume roots.**
-No published source found so far settles the layout (section 12). Every
-layout fact in 5.1 is UNVERIFIED, and nothing is coded from it (ADR
+**The observations in 12.1 cover `..` at three volume roots (B1) and
+one page that a lab prototype fetched and searched (B2).**
+No published source found so far settles the layout (section 12). A
+layout fact in 5.1 is UNVERIFIED unless 5.1, point 15 says that page
+bears it out, and nothing is coded from an UNVERIFIED fact (ADR
 0004, C6, point 4; N31, point 3). The reader's checks in 5.4 are IronAFS's
 own and hold whatever values the layout is confirmed to have. A revision
 backed by black-box captures from the observation lab (#51) confirms or
-corrects each layout fact; code written from this specification merges
-only after that revision is reviewed (section 13, Q1).
+corrects each remaining layout fact. Section 13, Q1 says for each group
+of claims what may be coded, what is refused meanwhile, and what waits
+for which observation.
 
 ## 1. What this implements
 
@@ -199,8 +202,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
 ### 5.1 Layout
 
 Every point in this section is a lead from I1, in IronAFS's own words. It
-is UNVERIFIED: nothing is coded from it until the capture-backed revision
-confirms it (section 13, Q1). The constant names are IronAFS's own.
+is UNVERIFIED, and nothing is coded from it, except as far as point 15
+records that an observation bears it out (section 13, Q1). The constant
+names are IronAFS's own.
 
 1. A directory object is between 1 and `dir.pages_max` = 1023 pages
    `[I1 §4: UNVERIFIED]`.
@@ -279,6 +283,27 @@ confirms it (section 13, Q1). The constant names are IronAFS's own.
     section 13, Q7. F1's count of about 64,000 entries is consistent
     with point 13's figure, but F1 is itself a lead, so it corroborates
     nothing.
+15. **What one fetched page bears out** `[B2: OBSERVED (12.1)]`. In
+    three recorded runs a program fetched a directory object of 2,048
+    octets from a released file server and found a file's name in it,
+    reading the object as points 2, 4, 6, 8 and 11 say; a separate
+    checker found the same entry in the recorded page; and the file
+    server then served that file under the two identifier words of
+    the entry. For that one page and that entry this shows: the page
+    and record sizes of point 2; the page count and the tag of point
+    4, at their offsets and most significant octet first; the bucket
+    heads of point 6; and, of point 8, the two identifier words in
+    their order and the start of the name, each most significant
+    octet first as point 11 supposes. The entry's `next` was read at
+    its offset; whether it was other than 0 is not recorded. The rule of point
+    12 gave the bucket of every name that the page's chains reach
+    (program); which branch of the rule those names took, and whether
+    any held an octet of 128 or more, is not recorded. Not shown: a
+    second page (points 1, 3 and 7), the slots of point 5 below the
+    bucket heads, a chain of two entries, a name beyond its first
+    record (points 9, 10, 13 and 14), a page count other than 1, the fields
+    of 5.4, point 5, and which identifier word is the vnode, which
+    rests on I1 alone.
 
 ### 5.2 Caps
 
@@ -336,6 +361,11 @@ a cap that rests on an UNVERIFIED value is UNVERIFIED with it.
    - `dir.object_max` and `dir.budget` fit in `usize` on every target,
      and `dir.records_max` is at most 65,536, since no record index the
      object can hold is larger.
+5. **While a row of section 13, Q1 waits or is narrowed,** a constant that rests on
+   it takes the value that row's refusal states: `dir.pages_max` is 1,
+   a name is searched for 16 octets only, and no record index is in
+   range for a `next`. The relations of point 4 hold for those values
+   too `[OWN]`.
 
 ### 5.3 Versions
 
@@ -604,7 +634,7 @@ refused.
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2, 5.4, 6, 7; the compile-time assertions of 5.2, point 4 | the fuzz target (10.4); `decode_rejects_*` cases of 10.3 |
 | C4, point 1: `ironafs-proto` is pure, has no I/O and no `unsafe`, and is fuzzed | the decoder is a function of bytes, the own identifier and `is_volume_root` (5.4) | the pure-crate check of `cargo xtask check` (#46); the fuzz target (10.4) |
 | C6, points 1 and 3: no code before this specification is reviewed | Status line; README "Status" | review: no decoder merges while the status is `draft` |
-| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, every point UNVERIFIED; section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
+| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1's labels and its point 15; section 13, Q1's rows | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
 | L1, point 2, and L25, point 2: no empty or short listing in place of an error | 5.4, points 13 to 15; 5.6, point 4; 7, point 4 | `decode_rejects_whole_object_on_one_bad_entry` (10.3, R23) |
 | L1, point 5, and L29, point 1: raw octets, never normalised | 5.4, point 10; 5.6, point 3 | `decode_keeps_name_octets_exactly` (10.1, G6) |
 
@@ -731,9 +761,13 @@ fixtures (section 13, Q1).
 
 ### 10.6 Gaps
 
-- Every test above checks the decoder against UNVERIFIED values until
-  section 13, Q1 closes (#51).
+- Every test above checks the decoder against UNVERIFIED values, but
+  for those of 5.1, point 15, until section 13, Q1's rows open (#51).
 - No fixture from a real fileserver yet (#51).
+- The vectors and cases of a claim that waits in section 13, Q1 (G5,
+  G7, G9 and G12 among them) are written with that claim's code, once
+  its row opens. Until then the tests of a waiting row assert its
+  refusal.
 
 ## 11. Revisit if
 
@@ -772,6 +806,7 @@ This specification's own choices:
 | D4 | DECISION | [XDR profile](xdr.md), 5.2, point 9, for the ledger's method | 5.2 |
 | D5 | DECISION | The namespace specification (#80) owns the root's identity. Its rule is MISSING (Q6). | 5.4, 5.6, 13 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, directory row and “Limits” | 5.4, 12.1, 13 |
+| B2 | OBSERVED | [Second lab session](../reviews/2026-12-23-462-second-read.md), 2026-12-23, “Runs”, “How it was checked”, the directory rows of “What the runs say about the specifications” and “Limits”: three recorded reads by name | 5.1, 5.2, 12.1, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 No source code, test data or interface definitions of any AFS
@@ -798,6 +833,28 @@ not exercise directories. B1 gives no verified release number, client
 system or capture tool for the earlier readings. A reduced directory
 fixture is MISSING (Q1).
 
+**B2 (EXECUTED).** In the night after 2026-12-22, a program that is
+never shipped and never merges read one known file by a volume name
+and a file name, in three recorded runs in the same lab, each from
+freshly reset machines. It fetched the whole directory, 2,048
+octets, before it first asked for the file. The file server
+was released software run as a black box, so the directory's bytes
+are that server's. A separate checker compared each recording with
+the program's log: the identifier the program asked for is the one
+the checker itself found in the recorded page. No model read a
+recording. 5.1, point 15 says what this shows and what it does not.
+
+Its limits are the record's own. The record marks the release and the
+tools MISSING. The session's own logs, read afterwards by fixed patterns,
+hold most of it, the same in all three runs: both file servers ran
+1.8.16.1-1 (Debian package), the capture tool was tcpdump 4.99.6 with
+libpcap 1.10.6, and the client's kernel was 7.1.8+deb14-amd64. The
+version of the client's distribution is MISSING. The checker had not
+passed its last review, and the maintainer ruled that its result counts.
+One page, one server release, and names of at most 19 octets in the
+program's own tests. Neither the program nor the checker applies the
+rules for `.` and `..`.
+
 The capture-backed revision uses synthetic cell names, users, keys and
 data in the observation lab (#51). Read raw bytes first. Use a protocol
 analyser only as a later cross-check.
@@ -805,15 +862,84 @@ analyser only as a later cross-check.
 ## 13. Open questions
 
 Each question below is answered by observation in the lab (#51) unless it
-says otherwise. Q1 blocks all code written from this specification; the
-others block the point they name.
+says otherwise. Q1 says which code written from this specification may
+merge, and which waits for what; the others block the point they name.
 
-- **Q1. Corroborate the layout.** Every point of 5.1 is UNVERIFIED. The
-  capture-backed revision confirms or corrects each, from reduced
-  black-box fixtures: directories of one and of several pages, short and
-  long names, names on one chain, names with octets of 0x80 and more, an
-  empty directory, a volume's root directory. Until then nothing is coded
-  from 5.1, and the decoder does not merge.
+- **Q1. The gate, claim by claim.** Section 12.1 holds B1 and the
+  prototype's reads by name, B2. The table below says what the decoder
+  may hold for each group of claims. A row is in one of three states:
+  - **open:** every layout fact its code reads is OBSERVED in 12.1, or
+    the row is IronAFS's own choice and needs no fact about a peer.
+    Its code may be written and merged.
+  - **narrowed:** part of it is OBSERVED. That part is open. The rest
+    is kept out by the refusal in the row, which is a rule of this
+    specification for as long as the row is narrowed `[OWN]`: each
+    refusal fails closed with an error of section 7, and none reads a
+    field that rests on an UNVERIFIED claim.
+  - **waits:** no observation covers it: none of it is coded. Or an
+    observation covers it whose provenance is MISSING (condition 3): its
+    code may be written, and does not merge. Either way the refusal in
+    the row holds meanwhile `[OWN]`.
+
+  A row changes state only by a revision of this specification, at
+  class S, that records the new observation in 12.1 and relabels the
+  claims it settles. Evidence may narrow a refusal. Nothing else may.
+
+  These conditions hold for every row:
+
+  1. An OBSERVED claim holds for its recorded cases: one lab, one
+     server release, one page (README, "Sources and provenance",
+     rule 4). Code written from it claims no more, and every trigger
+     of section 11 stands.
+  2. Code merges together with a reduced, synthetic fixture for each
+     layout fact it reads, under
+     `crates/ironafs-proto/tests/fixtures/directory/`, inspected by a
+     person before it is added, with its fixture provenance (README,
+     rules 4 and 14; ADR 0001, "Test tools and test data"). Nothing
+     merges from a fact that has no such fixture.
+  3. A fact that rests on B2 also needs what 12.1 still marks MISSING
+     for it: the version of the client's distribution (README, rule 4).
+     A fact that rests on B1 needs the server release, the client's
+     operating system and version and the capture tool and its version
+     for B1, and the difference between the written rule on raw captures
+     and the permission B1 was read under resolved by the owner. What a
+     record marks "(program)" also needs a check that does not rest on
+     the program alone. Until 12.1 records all of this, no row that
+     rests on B1 or B2 is open or narrowed.
+  4. This gate stands beside README, "Status", and lifts no part of
+     it.
+  5. ADR 0004, C6, point 3 (Firm) stands beside this gate: the table
+     of wire time fields ([wire-time.md](wire-time.md)) is written and
+     reviewed before any code of `ironafs-proto` merges, and this
+     specification, the incarnation evidence and the callback
+     procedures before the cache, whatever the state of a row here.
+
+  | Row | Claims | Evidence | State | Refusal while narrowed or waiting | Settled by |
+  |---|---|---|---|---|---|
+  | 1 | The first page: a page of 2048 octets in records of 32; page 0's count and tag; the bucket heads; the slots of page 0 (5.1, points 2 and 4 to 6) | B2, for one page | waits | The decoder does not merge. Once condition 3 is met the row is narrowed, with this refusal. 5.1, point 5 is not shown: that slots 1 to 4 belong to the header, and that entries start at slot 13. The reader refuses an index into slots 1 to 12 of page 0 as 5.4, point 6 says (`IndexIntoHeader`), which fails closed if entries may start earlier. | To narrow it: condition 3 for B2. To open it: a page 0 whose entries fill it, listed by the stock client (stage B) |
+  | 2 | More than one page: record indexes across pages, the headers of later pages, the count against the length, and `dir.pages_max` (5.1, points 1, 3 and 7; 5.4, points 3 and 4 for later pages) | none | waits | `dir.pages_max` is 1: an object longer than one page is `BadLength` (5.4, point 2). | The stock client's listing of directories of 2, 3 and many pages, with the fetched bytes captured (Q4) |
+  | 3 | An entry's first record: the two identifier words and the start of the name, each most significant octet first; `next` (5.1, points 8 and 11; 5.4, point 8) | B2, for the one entry looked up. Not shown: which identifier word is the vnode, and a `next` other than 0 | waits | The decoder does not merge. Once condition 3 is met the row is narrowed, with these refusals. The decoder hands on the two identifier words in the entry's order and no code names either the vnode or the uniquifier. An entry whose `next` is not 0 fails the decode with `IndexOutOfRange`: while no chain of two entries is observed, no record index is in range for it. | To narrow it: condition 3 for B2. To open it: a directory with two names on one chain, and an entry whose target's vnode and uniquifier are known and differ (stage B; Q2, Q9) |
+  | 4 | A name of 16 octets or more: the rest of the first record, continuation records, spans, the 16 to 19 octet case where the leads disagree, and `dir.name_max` (5.1, points 9, 10, 13 and 14; 5.4, point 9; section 6, point 4) | none | waits | The search for a name's end stops after the 16th octet from the name's start, at offset 27 of its first record: a name with no zero octet by then is `NameUnterminated`. Both leads agree that a name of up to 15 octets and its terminator lie there. | Names of 15, 16, 19, 20, 21 and 40 octets, and the longest that fits, created and listed by the stock client (Q7) |
+  | 5 | The bucket of a name, and the check that an entry is on its name's chain (5.1, point 12; 5.4, point 11; section 6, point 5) | B2: the rule placed every name that one page's chains reach (program). Which of the rule's two branches those names took, and whether any had an octet of 128 or more, is not recorded | waits | None is stated: the decoder does not merge without this check, so the decoder as a whole waits on this row. | First, without a new run: for each name of that page, its length, whether it holds an octet of 128 or more and whether its 32-bit value is 2³¹ or more, and the bucket it is in, read from the recorded page by a program that shares nothing with the prototype. Then crafted names, `baacy` and names with high octets among them (Q5) |
+  | 6 | `.` and `..` (5.4, point 13) | B1, for `..` at three volume roots | waits | As 5.4, point 13 says: while the root's identity is MISSING, the caller passes false and a root whose `..` names itself is `SelfEntry`. | Condition 3 for B1; Q6, and the namespace specification's rule for a root's identity (#80) |
+  | 7 | The legacy format (5.3) | none | waits | As 5.4, point 3 says: `LegacyFormat`. | Q3 |
+  | 8 | The reader's own checks, results and errors, which hold whatever the layout's values are (5.1, point 15's record; 5.2, points 1 to 5, with a waiting or narrowed constant at the value its row states; 5.4, points 1 and 2, points 3 and 4 for page 0, and points 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | `[OWN]` points | open | none | — |
+
+  The decoder is one function. It merges when row 8 is open, rows 1, 3
+  and 5 are open or narrowed, rows 2, 4, 6 and 7 are open or under their
+  refusals, and conditions 2, 3 and 5 are met. Today rows 1 to 7 wait:
+  rows 1, 3 and 5 on B2, row 6 on B1, and rows 2, 4 and 7 on new
+  observations. The parts that rest on B2 may be written and tested against this
+  specification, and nothing of the decoder merges. When B2's provenance
+  is complete, its fixtures are in place, condition 5 is met and row 5's
+  first step shows a branch of the rule, the decoder may merge for
+  one-page directories whose names are at most 15 octets and lie one to
+  a chain; rows 1 to 4 then need one campaign of crafted directories.
+
+  **What stage B still owes.** Reduced black-box fixtures of:
+  directories of one and of several pages, short and long names, names
+  on one chain, names with octets of 0x80 and more, an empty
+  directory, a volume's root directory and a directory below it.
 - **Q2. Byte order** of `next`, the vnode, the uniquifier and the bucket
   heads (5.1, point 11). Settled by directories whose entries have known
   vnode numbers above 255.
@@ -872,3 +998,6 @@ others block the point they name.
 
 The review record is
 [2026-11-21-m2a-56-directory-format](../reviews/2026-11-21-m2a-56-directory-format.md).
+The gate by claim has
+[its own record](../reviews/2026-12-24-55-gates-by-claim.md),
+continued [here](../reviews/2026-12-24-55-rx-facts.md).
