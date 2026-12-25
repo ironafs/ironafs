@@ -245,10 +245,15 @@ number and is marked retired; new rules are appended.
           `.cargo`, may be a symbolic link.
         - It does not see a name that is assembled from parts, spelled
           with escapes or held in a UTF-16 file without a byte order mark,
-          or code that changes or drops an accepted 0 before nextest gets
-          it. Nor does it read a file that git ignores, a repository nested
-          in this one, a script elsewhere that a command runs, a file that
-          cargo's `--config <file>` names, or settings outside the
+          code that changes or drops an accepted 0 before nextest gets it,
+          or anything that runs nextest again after a failure, such as a
+          loop or a workflow action. Nor does it read a file that git
+          ignores, a repository nested in this one, the nextest
+          configuration of another workspace in this repository, such as
+          `fuzz/`, a cargo configuration outside a `.cargo` directory,
+          which `CARGO_HOME` or cargo's `--config <file>` can name, a
+          script elsewhere that a command runs, Rust code from outside the
+          xtask package that is built into it, or settings outside the
           repository.
       - Nextest terminates a test that runs too long, so a deadlock fails
         instead of hanging (`.config/nextest.toml`).

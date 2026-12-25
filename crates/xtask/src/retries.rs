@@ -28,10 +28,18 @@
 //! cannot see a name that a command puts together from parts or spells with
 //! escapes, or that a UTF-16 file without a byte order mark holds. None of
 //! those commands is run, so code that changes or drops an accepted 0
-//! before nextest gets it goes unnoticed. Nor does it read a file that
-//! git ignores, a repository nested in this one, a script elsewhere that a
-//! command runs, a file that cargo's `--config <file>` names, or settings
-//! outside the repository.
+//! before nextest gets it goes unnoticed, and so does anything that runs
+//! nextest again after a failure, such as a loop or a workflow action. Nor
+//! does it read:
+//!
+//! - a file that git ignores, or a repository nested in this one;
+//! - the nextest configuration of another workspace in this repository,
+//!   such as `fuzz/`;
+//! - a cargo configuration outside a `.cargo` directory, which
+//!   `CARGO_HOME` or cargo's `--config <file>` can name;
+//! - a script elsewhere that a command runs, or Rust code from outside the
+//!   xtask package that is built into it;
+//! - settings outside the repository.
 
 mod self_test;
 
