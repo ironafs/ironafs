@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ironafs_netgen::{Cause, DUMP_DEADLINE, Loss, Move, Side, Stopped};
+use ironafs_netgen::{Cause, Change, DUMP_DEADLINE, Loss, Move, Side, Stopped};
 use ironafs_os::{Ready, RouteError, Sent, Waited};
 use ironafs_time::ClockKind;
 
 use super::Rig;
-use super::script::{Reply, SentRequest, ack, refusal, route};
+use super::script::{Reply, SentRequest, ack, interrupted, refusal, route};
 use crate::monitor::startup::Running;
 use crate::monitor::state::Pair;
 use crate::monitor::worker::{Checked, Dispatched, Look, RECEIVE_BATCH, ROUTE_WAIT_HORIZON};
@@ -456,7 +456,15 @@ fn an_unexplained_flag_or_a_failed_wait_ends_the_live_attempt_and_renews_the_soc
                 }
                 assert_eq!(rig.script.receives(side), receives + usize::from(read));
                 assert!(!rig.is_live(side), "{context}");
-                assert_eq!(rig.told.losses(), [Loss::Resumed, Loss::Failed]);
+                assert_eq!(
+                    rig.told.causes(),
+                    [
+                        Cause::Snapshot,
+                        Cause::Lost(Loss::Resumed),
+                        Cause::Lost(Loss::Failed)
+                    ],
+                    "{context}"
+                );
                 assert!(rig.reader.current().is_err());
                 let made = rig.script.made(side);
                 rig.worker(side).turn().unwrap();
@@ -493,25 +501,37 @@ fn an_idle_request_socket_s_losses_never_add_up_to_a_stop() {
 #[test]
 fn a_request_socket_s_overflow_abandons_the_live_barrier_uncounted() {
     for answered_first in [true, false] {
-        let (mut rig, look) = outstanding(Side::Notify);
-        let idle = rig.request.look().unwrap();
-        rig.script.reply(Side::Notify, Reply::Datagram(ack(2)));
-        rig.script.reply(Side::Request, Reply::Error(overflow()));
-        assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(true));
-        if answered_first {
-            rig.notify.receive(&look).unwrap();
+        let mut rig = Rig::started();
+        rig.resumed();
+        // More than the failures that stop the source, and no snapshot
+        // completed between them.
+        for round in 1..=10_u32 {
+            rig.dumps();
+            let look = rig.notify.look().unwrap();
+            rig.notify.dispatch(&look).unwrap();
+            assert!(rig.is_live(Side::Notify));
+            let idle = rig.request.look().unwrap();
+            assert!(idle.send.is_none());
+            rig.script.reply(Side::Request, Reply::Error(overflow()));
+            assert_eq!(rig.request.act(&Ok(Waited::Ready(ERROR))), Ok(true));
+            // The barrier's answer is queued already.
+            if answered_first {
+                rig.notify.receive(&look).unwrap();
+            }
+            rig.request.receive(&idle).unwrap();
+            assert!(!rig.is_live(Side::Notify));
+            if !answered_first {
+                rig.notify.receive(&look).unwrap();
+            }
+            assert!(rig.reader.current().is_err(), "{answered_first} {round}");
+            let losses = rig.told.losses();
+            assert_eq!(losses.len(), usize::try_from(round).unwrap() + 1);
+            assert_eq!(losses.last(), Some(&Loss::Overflow));
+            let made = rig.script.made(Side::Request);
+            rig.request.turn().unwrap();
+            assert_eq!(rig.script.made(Side::Request), made + 1);
+            assert_eq!(rig.script.made(Side::Notify), 1);
         }
-        rig.request.receive(&idle).unwrap();
-        assert!(!rig.is_live(Side::Notify));
-        if !answered_first {
-            rig.notify.receive(&look).unwrap();
-        }
-        assert!(rig.reader.current().is_err(), "{answered_first}");
-        assert_eq!(rig.told.losses(), [Loss::Resumed, Loss::Overflow]);
-        let made = rig.script.made(Side::Request);
-        rig.request.turn().unwrap();
-        assert_eq!(rig.script.made(Side::Request), made + 1);
-        assert_eq!(rig.script.made(Side::Notify), 1);
         rig.recover();
         assert_eq!(
             rig.told.causes().last(),
@@ -692,53 +712,189 @@ fn a_send_abandoned_or_stopped_after_its_commit_is_made_and_its_failure_discarde
 }
 
 #[test]
-fn a_failed_send_or_socket_waits_before_the_next_try() {
+fn a_failed_request_send_or_socket_waits_on_the_wake_alone_before_the_next_try() {
     // Eight failures in one instant must not stop the source.
     let mut rig = Rig::new();
     rig.script
         .send_returns(Side::Request, Err(RouteError::WouldBlock));
     rig.request.turn().unwrap();
-    assert_eq!(rig.script.timeouts(Side::Request), [ROUTE_WAIT_HORIZON]);
+    assert_eq!(rig.script.pauses(Side::Request), [ROUTE_WAIT_HORIZON]);
     rig.script.fail(|faults| faults.sockets.request = true);
     rig.request.turn().unwrap();
-    assert_eq!(rig.script.timeouts(Side::Request), [ROUTE_WAIT_HORIZON; 2]);
+    assert_eq!(rig.script.pauses(Side::Request), [ROUTE_WAIT_HORIZON; 2]);
+    assert_eq!(rig.script.timeouts(Side::Request), []);
     rig.script.fail(|faults| faults.sockets.request = false);
+    rig.recover();
+    assert_eq!(rig.script.pauses(Side::Request).len(), 2);
+}
+
+#[test]
+fn a_failed_barrier_send_waits_on_the_notify_socket_too_and_still_reads_it() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    rig.dumps();
+    let waits = rig.script.timeouts(Side::Notify).len();
+    rig.script
+        .send_returns(Side::Notify, Err(RouteError::WouldBlock));
+    rig.script.reply(Side::Notify, Reply::Datagram(route()));
+    rig.notify.turn().unwrap();
+    assert_eq!(
+        rig.script.timeouts(Side::Notify)[waits..],
+        [ROUTE_WAIT_HORIZON]
+    );
+    assert_eq!(rig.script.pauses(Side::Notify), []);
+    assert_eq!(
+        rig.told.causes().last(),
+        Some(&Cause::Changed(Change::Route))
+    );
+    assert_eq!(rig.script.made(Side::Notify), 1);
+    rig.recover();
+}
+
+/// What a request socket that is to be made again, and cannot be, still
+/// reports.
+#[derive(Clone, Copy, Debug)]
+enum Stale {
+    /// Datagrams, an overflow and a bad sender among them.
+    Queued,
+    Flag(Ready),
+    /// Every wait on it fails.
+    Broken,
+}
+
+#[test]
+fn nothing_the_old_request_socket_reports_shortens_the_wait_or_counts_again() {
+    for stale in [
+        Stale::Queued,
+        Stale::Flag(ERROR),
+        Stale::Flag(HANGUP),
+        Stale::Broken,
+    ] {
+        // After a failed renewal, and after a failed send.
+        for sockets in [true, false] {
+            let mut rig = Rig::started();
+            rig.resumed();
+            rig.script.set_silent(true);
+            for _ in 0..RECEIVE_BATCH {
+                rig.script.reply(Side::Request, Reply::Datagram(route()));
+                rig.script
+                    .reply(Side::Request, Reply::Error(RouteError::BadSender));
+                rig.script.reply(Side::Request, Reply::Error(overflow()));
+            }
+            for _ in 0..3 {
+                match stale {
+                    Stale::Queued => {}
+                    Stale::Flag(ready) => rig
+                        .script
+                        .wait_returns(Side::Request, Ok(Waited::Ready(ready))),
+                    Stale::Broken => rig.script.wait_returns(
+                        Side::Request,
+                        Err(RouteError::Wait(io::Error::other("scripted"))),
+                    ),
+                }
+            }
+            let failures = if sockets {
+                // Abandons the dump: its socket is to be made again.
+                rig.request.look().unwrap();
+                rig.resumed();
+                rig.script.fail(|faults| faults.sockets.request = true);
+                3
+            } else {
+                rig.script
+                    .send_returns(Side::Request, Err(RouteError::WouldBlock));
+                1
+            };
+            let losses = rig.told.losses().len();
+            let (waits, receives) = (
+                rig.script.timeouts(Side::Request).len(),
+                rig.script.receives(Side::Request),
+            );
+            for _ in 0..failures {
+                rig.request.turn().unwrap();
+            }
+            // One failure and one whole horizon a turn, and nothing else.
+            let context = format!("{stale:?} {sockets}");
+            assert_eq!(rig.told.losses().len(), losses + failures, "{context}");
+            assert_eq!(
+                rig.script.pauses(Side::Request),
+                vec![ROUTE_WAIT_HORIZON; failures],
+                "{context}"
+            );
+            assert_eq!(rig.script.timeouts(Side::Request).len(), waits);
+            assert_eq!(rig.script.receives(Side::Request), receives);
+        }
+    }
+}
+
+#[test]
+fn a_wait_on_the_wake_alone_that_fails_adds_nothing_to_the_failure_before_it() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    rig.script.fail(|faults| faults.sockets.request = true);
+    // The second resume ends a dump, so the socket must be made again.
+    rig.request.look().unwrap();
+    rig.resumed();
+    let broken = || Err(RouteError::Wait(io::Error::other("scripted")));
+    for round in 1..=8 {
+        rig.script.pause_returns(Side::Request, broken());
+        let ended = rig.request.turn();
+        // The eighth failure, not the fourth.
+        assert_eq!(ended.is_ok(), round < 8, "{round}");
+    }
+    assert_eq!(rig.told.stops(), 1);
+}
+
+#[test]
+fn an_interrupted_dump_waits_a_horizon_uncounted_then_is_asked_for_on_a_fresh_socket() {
+    let mut rig = Rig::started();
+    rig.resumed();
+    rig.script.set_silent(true);
+    let sent = rig.script.sends().len();
+    let made = rig.script.made(Side::Request);
+    // More than the failures that stop the source.
+    for round in 0..10_u32 {
+        // The first dump after the resume is the socket's third request.
+        let sequence = if round == 0 { 3 } else { 1 };
+        rig.script
+            .reply(Side::Request, Reply::Datagram(interrupted(sequence)));
+        rig.request.turn().unwrap();
+        let rounds = usize::try_from(round).unwrap() + 1;
+        assert_eq!(rig.script.sends().len(), sent + rounds);
+        assert_eq!(
+            rig.script.pauses(Side::Request),
+            vec![ROUTE_WAIT_HORIZON; rounds]
+        );
+        assert_eq!(rig.told.losses().len(), rounds + 1);
+        assert_eq!(rig.told.losses().last(), Some(&Loss::Interrupted));
+        // The socket, and only then the dump.
+        rig.request.turn().unwrap();
+        assert_eq!(rig.script.made(Side::Request), made + round + 1);
+        assert_eq!(rig.script.sends().len(), sent + rounds);
+    }
+    rig.script.set_silent(false);
     rig.recover();
 }
 
 #[test]
-fn what_the_replaced_socket_still_holds_does_not_shorten_the_wait_for_the_next_try() {
-    // An overflow and a bad sender among them: nothing on that socket is
-    // read as news any more.
+fn an_interrupted_dump_whose_wait_fails_is_counted_and_the_eighth_stops_the_source() {
     let mut rig = Rig::started();
     rig.resumed();
     rig.script.set_silent(true);
-    rig.request.turn().unwrap();
-    for _ in 0..RECEIVE_BATCH {
-        rig.script.reply(Side::Request, Reply::Datagram(route()));
+    for round in 1..=8 {
+        let sequence = if round == 1 { 3 } else { 1 };
         rig.script
-            .reply(Side::Request, Reply::Error(RouteError::BadSender));
-        rig.script.reply(Side::Request, Reply::Error(overflow()));
+            .reply(Side::Request, Reply::Datagram(interrupted(sequence)));
+        rig.script.pause_returns(
+            Side::Request,
+            Err(RouteError::Wait(io::Error::other("scripted"))),
+        );
+        let ended = rig.request.turn();
+        assert_eq!(ended.is_ok(), round < 8, "{round}");
+        if round < 8 {
+            rig.request.turn().unwrap();
+        }
     }
-    // Abandons the dump: its socket is to be made again, and cannot be.
-    rig.resumed();
-    rig.script.fail(|faults| faults.sockets.request = true);
-    let losses = rig.told.losses().len();
-    let made = rig.script.made(Side::Request);
-    for _ in 0..3 {
-        rig.request.clear().unwrap();
-        let look = rig.request.look().unwrap();
-        assert!(look.renew);
-        rig.request.turn().unwrap();
-        let waited = rig.request.wait(&look, ROUTE_WAIT_HORIZON).unwrap();
-        assert!(matches!(waited, Waited::TimedOut), "{waited:?}");
-    }
-    // One failure a turn, and nothing else.
-    assert_eq!(rig.told.losses().len(), losses + 3);
-    rig.script.fail(|faults| faults.sockets.request = false);
-    rig.script.set_silent(false);
-    rig.recover();
-    assert_eq!(rig.script.made(Side::Request), made + 1);
+    assert_eq!(rig.told.stops(), 1);
 }
 
 #[test]

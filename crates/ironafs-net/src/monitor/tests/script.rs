@@ -43,6 +43,12 @@ pub(super) fn route() -> Vec<u8> {
     message(ROUTE, 0, 0, &[0; 12])
 }
 
+/// The end of the dump of `sequence`, which the kernel marked inconsistent
+/// (`NLM_F_MULTI | NLM_F_DUMP_INTR`).
+pub(super) fn interrupted(sequence: u32) -> Vec<u8> {
+    message(DONE, 0x12, sequence, &0_i32.to_ne_bytes())
+}
+
 /// The end of the dump of `sequence`.
 pub(super) fn done(sequence: u32) -> Vec<u8> {
     message(DONE, 2, sequence, &0_i32.to_ne_bytes())
@@ -93,6 +99,9 @@ struct Script {
     send_results: Pair<VecDeque<Result<Sent, RouteError>>>,
     wait_results: Pair<VecDeque<Result<Waited, RouteError>>>,
     timeouts: Pair<Vec<Duration>>,
+    /// What waits on a wake alone return, and the timeouts they were given.
+    pause_results: Pair<VecDeque<Result<Waited, RouteError>>>,
+    pauses: Pair<Vec<Duration>>,
     receives: Pair<usize>,
     signalled: Pair<bool>,
     signals: Pair<usize>,
@@ -243,6 +252,11 @@ impl Scripted {
         self.script().wait_results.of_mut(side).push_back(waited);
     }
 
+    /// Queues what `side`'s next wait on its wake alone returns.
+    pub(super) fn pause_returns(&self, side: Side, waited: Result<Waited, RouteError>) {
+        self.script().pause_results.of_mut(side).push_back(waited);
+    }
+
     /// Queues what `side`'s next send returns.
     pub(super) fn send_returns(&self, side: Side, sent: Result<Sent, RouteError>) {
         self.script().send_results.of_mut(side).push_back(sent);
@@ -282,6 +296,11 @@ impl Scripted {
 
     pub(super) fn timeouts(&self, side: Side) -> Vec<Duration> {
         self.script().timeouts.of(side).clone()
+    }
+
+    /// The timeouts of `side`'s waits on its wake alone.
+    pub(super) fn pauses(&self, side: Side) -> Vec<Duration> {
+        self.script().pauses.of(side).clone()
     }
 
     pub(super) fn receives(&self, side: Side) -> usize {
@@ -440,6 +459,34 @@ impl Site for Scripted {
                 .wait(script)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    fn pause(&self, wake: &Wake, timeout: Duration) -> Result<Waited, RouteError> {
+        assert_eq!(wake.maker, thread::current().id());
+        assert!(
+            !self.state.is_held_here(),
+            "a wait made under the state lock"
+        );
+        let mut script = self.script();
+        script.pauses.of_mut(wake.side).push(timeout);
+        if let Some(result) = script.pause_results.of_mut(wake.side).pop_front() {
+            return result;
+        }
+        while script.blocking && !script.timed_out && !*script.signalled.of(wake.side) {
+            script = self
+                .shared
+                .1
+                .wait(script)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        Ok(if *script.signalled.of(wake.side) {
+            Waited::Ready(Ready {
+                woken: true,
+                ..Ready::default()
+            })
+        } else {
+            Waited::TimedOut
+        })
     }
 
     fn signal(&self, wake: &Wake) -> Result<(), RouteError> {

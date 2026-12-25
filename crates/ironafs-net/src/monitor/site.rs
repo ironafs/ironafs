@@ -39,6 +39,8 @@ pub(crate) trait Site: Send + Sync + 'static {
         wake: &Self::Wake,
         timeout: Duration,
     ) -> Result<Waited, RouteError>;
+    /// Waits until `wake` is reported, on no socket, for at most `timeout`.
+    fn pause(&self, wake: &Self::Wake, timeout: Duration) -> Result<Waited, RouteError>;
     fn signal(&self, wake: &Self::Wake) -> Result<(), RouteError>;
     fn clear(&self, wake: &Self::Wake) -> Result<(), RouteError>;
     /// Starts the thread of `side`'s worker.
@@ -78,6 +80,14 @@ impl<W> WakeOwner<W> {
         timeout: Duration,
     ) -> Result<Waited, RouteError> {
         site.wait(socket, &self.wake, timeout)
+    }
+
+    pub(crate) fn pause<S: Site<Wake = W>>(
+        &self,
+        site: &S,
+        timeout: Duration,
+    ) -> Result<Waited, RouteError> {
+        site.pause(&self.wake, timeout)
     }
 }
 
@@ -123,6 +133,10 @@ impl Site for Route {
         timeout: Duration,
     ) -> Result<Waited, RouteError> {
         socket.wait(wake, timeout)
+    }
+
+    fn pause(&self, wake: &Self::Wake, timeout: Duration) -> Result<Waited, RouteError> {
+        wake.wait(timeout)
     }
 
     fn signal(&self, wake: &Self::Wake) -> Result<(), RouteError> {

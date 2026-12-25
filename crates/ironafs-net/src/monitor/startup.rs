@@ -29,6 +29,15 @@ pub(crate) enum Decision {
 /// signal, or why it has none.
 pub(crate) type Handoff<S> = Result<WakeSignal<<S as Site>::Wake>, RouteError>;
 
+/// Where one worker sends its handoff, and where it arrives.
+pub(crate) type HandoffChannel<S> = (SyncSender<Handoff<S>>, Receiver<Handoff<S>>);
+
+/// The channel of one worker's handoff, with room for its one message, so
+/// the worker's send never waits.
+pub(crate) fn handoff<S: Site>() -> HandoffChannel<S> {
+    sync_channel(1)
+}
+
 /// Workers that have started and wait for the decision. Until "start" it,
 /// and no handle, owns their threads: dropped before that, it decides
 /// "abort", which every worker reaches, only then joins them, and stops the
@@ -66,8 +75,7 @@ impl<S: Site> Startup<S> {
 
     /// Starts `side`'s worker: where its handoff arrives.
     fn worker(&mut self, side: Side) -> Result<Receiver<Handoff<S>>, MonitorError> {
-        // Room for its one message, so the worker's send never waits.
-        let (handoff, arrival) = sync_channel(1);
+        let (handoff, arrival) = handoff::<S>();
         let shared = Arc::clone(&self.shared);
         let decision = Arc::clone(&self.decision);
         let body = Box::new(move || enter(side, shared, &handoff, &decision));

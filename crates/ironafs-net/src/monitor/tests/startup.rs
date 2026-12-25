@@ -7,7 +7,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, sync_channel};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ironafs_netgen::{Cause, Move, Reader, Side, Stopped};
@@ -17,7 +17,7 @@ use super::script::{Reply, Scripted, ThreadFault, route};
 use super::{Told, claim, made};
 use crate::monitor::MonitorError;
 use crate::monitor::site::WakeOwner;
-use crate::monitor::startup::{Decision, Running, Startup, enter};
+use crate::monitor::startup::{Decision, Running, Startup, enter, handoff};
 use crate::monitor::state::{Claim, Shared};
 
 /// The parts of a monitor about to start.
@@ -327,7 +327,7 @@ fn a_handoff_never_waits_whether_or_not_its_receiver_is_still_held() {
     // On this thread: a send that waited would leave the test waiting.
     for held in [true, false] {
         let start = Start::new();
-        let (handoff, arrival) = sync_channel(1);
+        let (handoff, arrival) = handoff::<Scripted>();
         let decision = OnceLock::new();
         let arrival = held.then_some(arrival);
         if held {

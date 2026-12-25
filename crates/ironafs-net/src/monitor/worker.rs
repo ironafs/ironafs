@@ -28,10 +28,6 @@ pub(crate) const ROUTE_WAIT_HORIZON: Duration = Duration::from_secs(1);
 /// an expiry.
 pub(crate) const RECEIVE_BATCH: usize = 16;
 
-/// The most datagrams dropped in one turn from a socket that could not be
-/// replaced.
-pub(crate) const DISCARD_BATCH: usize = 1_024;
-
 /// A worker: the only sender, receiver and maker of its side's socket.
 pub(crate) struct Worker<S: Site> {
     side: Side,
@@ -73,6 +69,15 @@ pub(crate) enum Checked {
     Again,
     /// Wait, for at most this long.
     Wait(Duration),
+    /// Wait on the wake alone, then make the socket again.
+    Pause,
+}
+
+/// Whether the failure before a wait on the wake alone was counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Counted {
+    Yes,
+    No,
 }
 
 impl<S: Site> Worker<S> {
@@ -104,25 +109,49 @@ impl<S: Site> Worker<S> {
             match self.dispatch(&look)? {
                 Dispatched::Made(due) => self.check(due)?,
                 Dispatched::Ended => self.next(&self.shared.clock.sample())?,
-                // The next try is a horizon away, unless a signal comes
-                // first.
-                Dispatched::Failed => Checked::Wait(ROUTE_WAIT_HORIZON),
+                Dispatched::Failed => self.after_failed_send(),
             }
         };
-        let timeout = match checked {
-            Checked::Renew if self.renew()? => return Ok(()),
-            // No socket could be made: the next try is a horizon away too.
-            // What the old one still holds must not end that wait.
+        match checked {
+            Checked::Again => Ok(()),
             Checked::Renew => {
-                self.discard(&look);
-                ROUTE_WAIT_HORIZON
+                if !self.renew()? {
+                    self.pause(Counted::Yes)?;
+                }
+                Ok(())
             }
-            Checked::Again => return Ok(()),
-            Checked::Wait(timeout) => timeout,
-        };
-        let waited = self.wait(&look, timeout);
-        if self.act(&waited)? {
-            self.receive(&look)?;
+            Checked::Pause => self.pause(Counted::Yes),
+            Checked::Wait(timeout) => {
+                let waited = self.wait(&look, timeout);
+                if self.act(&waited)? && self.receive(&look)? {
+                    self.pause(Counted::No)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The next try is a horizon away, unless a signal comes first. The
+    /// request socket is to be made again, so nothing on it may end that
+    /// wait; the notify socket stays, and is still read.
+    fn after_failed_send(&self) -> Checked {
+        match self.side {
+            Side::Notify => Checked::Wait(ROUTE_WAIT_HORIZON),
+            Side::Request => Checked::Pause,
+        }
+    }
+
+    /// Waits a horizon on the wake alone, before the socket is made again.
+    /// The generation is unavailable already, and what made it so may have
+    /// been counted: a failure of this wait then adds nothing. Otherwise it
+    /// is a failed wait, so a wake that ends each of these waits at once
+    /// still stops the source.
+    pub(crate) fn pause(&self, counted: Counted) -> Result<(), Stopped> {
+        let waited = self.wake.pause(&self.shared.site, ROUTE_WAIT_HORIZON);
+        if waited.is_err() && counted == Counted::No {
+            self.shared.hold(Some(self.side), |state| {
+                state.monitor.wait_failed(self.side)
+            })?;
         }
         Ok(())
     }
@@ -179,20 +208,6 @@ impl<S: Site> Worker<S> {
             Ok(())
         })?;
         Ok(true)
-    }
-
-    /// Drops what is queued on a socket that is to be made again and could
-    /// not be: no attempt is live on it, and the generation is unavailable
-    /// until a dump on a fresh one, so none of it is news.
-    fn discard(&mut self, look: &Look<S>) {
-        for _ in 0..DISCARD_BATCH {
-            if matches!(
-                self.shared.site.receive(&look.socket, &mut self.buffer),
-                Ok(Receipt::NothingQueued | Receipt::Interrupted)
-            ) {
-                break;
-            }
-        }
     }
 
     /// Makes the send `look` committed, if any.
@@ -283,22 +298,25 @@ impl<S: Site> Worker<S> {
 
     /// Receives, and hands each outcome over in a hold of its own, until
     /// nothing is queued, the batch is done, or the socket must be made
-    /// again.
-    pub(crate) fn receive(&mut self, look: &Look<S>) -> Result<(), Stopped> {
+    /// again: whether that is to wait first.
+    pub(crate) fn receive(&mut self, look: &Look<S>) -> Result<bool, Stopped> {
         for _ in 0..RECEIVE_BATCH {
             let receipt = self.shared.site.receive(&look.socket, &mut self.buffer);
             let received = outcome(&receipt, &self.buffer);
-            let more = self.shared.hold(Some(self.side), |state| {
+            let (more, pause) = self.shared.hold(Some(self.side), |state| {
                 let now = self.shared.clock.sample();
                 let monitor = &mut state.monitor;
                 monitor.received(self.side, look.instance, &now, received)?;
-                Ok(!monitor.must_renew(self.side))
+                Ok((
+                    !monitor.must_renew(self.side),
+                    monitor.must_pause(self.side),
+                ))
             })?;
             if !more || matches!(received, Received::Nothing | Received::Interrupted) {
-                break;
+                return Ok(pause);
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
