@@ -11,28 +11,38 @@ Class I. The change has no issue number yet. Implementation commit
 Fix round 1 is `76c3318cef28bf73493eeb1b5a494b47f48c052c`
 (tree `09f422f893b0bf928e7644206092e9a56632cc01`).
 
-**State.** One review seat has run, and its findings are fixed. MISSING: the
-verification of fix round 1, the second family's check of the verdict lines
+Fix round 2 is `0b9437bc83eb5de46b728b080c681c085abec1a4`. The merge
+`e8812c2bc8e814239659ebb7f429feb18e5413f0`
+(tree `974677aa9cb70f17ff609b008cb369d1f809a09b`) joins `main` at
+`a01dd6f392b1269168c7cdaf2a52fde4c07a40d6`, without a conflict. Fix round 3
+changes only this record, the issue text and the pull request text.
+
+**State.** Three review rounds have run, and their findings are settled below.
+MISSING: the verification of fix round 3, verdict lines at the merged head and
+their check by a second family (see [Consistency pass](#consistency-pass)),
 and the full `cargo xtask check` at the final head.
 
 ## What the change does
 
 `reuse_report_plants_enforce_verdicts` ran 50 planted cases in sequence and
-reached the test runner's limit of 60 seconds in at least three full checks
-on a busy Mac. The cases are now in eight groups, each with its own repository,
+reached the test runner's limit of 60 seconds in five recorded runs of the
+whole test suite on a busy Mac. The cases are now in eight groups, each with its own repository,
 scratch directory and test. The limit, the names of the cases and their
 expected results are unchanged. What a case finds in its repository before it
 starts is not: see [Starting state](#starting-state).
 
 | Seat | Agent, served model and effort | Result |
 |---|---|---|
-| Implementation and fix round 1 | `claude-code`, `claude-opus-5-6`, the lane's default effort | Implemented the two commits above |
+| Implementation and fix rounds 1 to 3 | `claude-code`, `claude-opus-5-6`, the lane's default effort | The commits above |
 | Round 1, code review and consistency pass (writer) | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/1/2 (blocker/major/minor) at `67bebac1`; uncalibrated on IronAFS |
+| Round 2, check of the verdict lines, and of the issue text | `codex`, `gpt-6.2-sol`, xhigh effort | at `e0bf3fb3`: verdict lines FAIL 0/0/5, issue text FAIL 0/4/4 |
+| Round 3, verdict lines written anew, fix round 2 verified, issue and pull request texts | `gemini`, `gemini-4-neon-high`, high effort, through the Antigravity CLI | FAIL 0/3/4 at `0b9437bc`, all on the two texts; no finding on the code |
 
 ## Measurements
 
-EXECUTED on macOS Arm64 on 2026-12-24, at `460585f9`. Fix round 1 adds file
-writes to two groups and starts no process (INSPECTED). A wrapper in front of `git` and
+EXECUTED on macOS Arm64 on 2026-12-24, at `460585f9` and again at the merge
+`e8812c2b`, with the same counts. The old test was built from the merge with
+the files of `reuse_report` as on `main`. A wrapper in front of `git` and
 `cargo` counted the processes.
 
 | Test | Git | `cargo metadata` |
@@ -51,14 +61,27 @@ writes to two groups and starts no process (INSPECTED). A wrapper in front of `g
 the 16 seconds of the counted run. Only a few of these processes are set-up.
 The rest belong to the check under test, so none was removed.
 
-Other builds ran on the machine, with a load average between 67 and 84. The
-old test alone took 21.5, 10.6 and 10.6 seconds. A few minutes later the
-slowest new test took 5.1, 5.2 and 5.7 seconds, with all of the self-test's
-tests running side by side. MISSING: a time on a quiet machine.
+At the merge, the self-test's tests of the old and the new code ran in turn
+under nextest, with `--retries 0`, while other builds ran (load average between
+25 and 33). `verdict_groups_hold_every_case_once` and the three tests that
+this change leaves alone are not in the table.
 
-In 85 recorded runs of the old test on this machine the times were between
-3.3 and 60 seconds, with a median of 10.7. Fourteen took more than 40, and
-three of those reached the limit.
+| Run | Old test | Slowest new test |
+|---|---|---|
+| 1 | 15.1 s | 4.7 s |
+| 2 | 9.7 s | 4.6 s |
+| 3 | 9.5 s | 2.0 s |
+
+At `460585f9`, with a load average between 67 and 84, the old test took 21.5,
+10.6 and 10.6 seconds, and a few minutes later the slowest new test took 5.1,
+5.2 and 5.7. This shows a margin. It does not prove that no load can reach the
+limit. MISSING: a time on a quiet machine.
+
+Logs are kept of 29 runs of the whole test suite on this Mac, on several
+branches, that ran the old test. It took between 5.5 and 60 seconds, with a
+median of 8.1. Nine runs took more than 40, and five of those reached the
+limit. These numbers replace a count of 85 runs that this record gave before:
+its list of runs was not kept, and it could not be made again.
 
 ## Evidence
 
@@ -77,6 +100,26 @@ EXECUTED at `460585f9`; the runs of fix round 1 are under
 | the group `Edits` without a test, its cases taken off the full list | `verdict_groups_hold_every_case_once` failed |
 
 Each planted fault was removed again before the commit.
+
+EXECUTED again at the merge `e8812c2b`, on macOS Arm64 on 2026-12-24, with
+`cargo nextest run -p xtask --retries 0 --no-tests fail` on the tests of
+`reuse_report::self_test`, or as named:
+
+| What | Result |
+|---|---|
+| no fault, all tests that match `reuse_report` | 55 passed |
+| no fault, `cargo test -p xtask reuse_report::self_test`: all groups in one process | 12 passed |
+| every group's test given the same directory name, the same command, three times | 7, 8 and 8 of the eight group tests failed |
+| the same fault under nextest, which gives each test its own process | 12 passed: nextest does not see it |
+| the groups of the command given one directory | the command exited 1 at `two records` |
+| one wrong expected result planted in each group | all eight group tests failed; the command exited 1 and named every planted case |
+| `finding` in no group; `finding` in two groups; `Edits` without a test | `verdict_groups_hold_every_case_once` failed each time |
+| `reuse_report/diff.rs` changed to accept only status `A` for a record | the threshold test and the label test failed, the other 10 passed |
+| no fault, `cargo xtask reuse-report --self-test` | exit 0; the line is the one in the code on `main` |
+| `cargo clippy --all-targets -p xtask`, `cargo fmt --all --check`, `cargo xtask check-length` | no warnings, exit 0 |
+
+The 50 names in `verdict_groups_hold_every_case_once` are those of the old
+test on `main`, compared as sorted lists.
 
 ## Starting state
 
@@ -138,7 +181,70 @@ EXECUTED on macOS Arm64 on 2026-12-24:
 | `cargo xtask reuse-report --self-test` | exit 0, the same line as before |
 | `cargo clippy --all-targets -p xtask`, `cargo fmt --all --check`, `cargo xtask check-length` | no warnings, exit 0 |
 
+### Round 2 and fix round 2
+
+Findings of the second family on the verdict lines, all minor:
+
+4. **Origin: the change as first written; kind: consistency between parts.
+   Fixed in fix round 2, in part refuted.** `Cases::verdicts` and
+   `Cases::commits` put a complete record together again, as `Cases::sections`
+   does, and `Cases::commits` wrote the stale heading inline. `record_parts`
+   now returns the whole record, and the stale heading comes from `heading`.
+   Refuted: sharing the set-up of the two repositories. It is one commit and
+   one call of `report` in `Cases::reports` and `Cases::verdicts`, and two
+   commits in `Cases::sections` and `Cases::commits`; a helper would only name
+   a pair of calls. Round 3 agreed.
+5. **Origin: this record; kind: consistency between parts. Fixed in fix
+   round 3.** The cut counts, two line numbers in the reasons and the reason of
+   `record_parts` (three findings). The counts are corrected below. The reasons
+   go with the lines that a reviewer has to write anew.
+
+On the issue text, four major and four minor:
+
+6. **Fixed before round 3:** the two opening lines, the assertions without a
+   case name, the nine cases with modified records, the comparison of each
+   test's cases with its own list, the skipped optional checks, and the claim
+   about every other test.
+7. **Fixed in fix round 3:** distinct directories, the valid controls that the
+   test in the note on scope skips, and the measured claims, which now come
+   from logs that are kept. The logs hold private paths and are not attached.
+8. **Refuted: a load that makes the old test time out again, as a condition of
+   acceptance.** It strains a shared machine, and one load proves nothing for
+   another. The criterion now compares each test with the old one under the
+   same recorded load, and can fail.
+9. **Refuted: a separate run of `cargo nextest list` against the groups.**
+   `verdict_groups!` makes the test and the entry in `VERDICT_GROUPS` from one
+   line, and `verdict_groups_hold_every_case_once` compares those entries with
+   `requirement::GROUPS`. The planted group without a test failed it.
+
+### Round 3 and fix round 3
+
+All seven findings are on the issue text and the pull request text. No code
+changed.
+
+10. **Major; origin: the texts; kind: missing acceptance evidence. Fixed.** The
+    criterion on processes and time had no result that fails. It now asks for
+    fewer processes than the old test, a shorter time and the limit.
+11. **Major; origin: the texts; kind: missing acceptance evidence. Fixed.** No
+    criterion covered two tests that share a directory, and nextest cannot see
+    it. The groups now also run in one process; the red and green runs are in
+    [Evidence](#evidence).
+12. **Major; origin: the texts; kind: other (evidence labels). Fixed.** The pull
+    request text named no revision. The checks were run again at the merge.
+13. **Four minor; origin: the texts; kind: other. Fixed.** The load, the claim
+    that single cases are isolated (only groups are), the valid controls in the
+    note on scope, and the platform, revision and commands in the issue text.
+
 ## Consistency pass
+
+**These lines are out of date.** They hold for the commit named here, not for
+the merged head, so `cargo xtask reuse-report --require` refuses them. A
+reviewer has to write them again. The report at `e8812c2b` has the same 22
+definitions. Twelve have a new position: the eleven from `record_parts` to
+`Cases::edits`, and `run` in `requirement.rs`. `run` in `self_test.rs` has a new
+candidate from `main`, `retries/self_test.rs:261 - run`, with a score of 80. In
+`fixture.rs` the join moved `with_fresh_dir` to line 416, `test_dir` to 436,
+`remove_dir` to 490 and `git` to 495.
 
 Commit: 76c3318cef28bf73493eeb1b5a494b47f48c052c
 
@@ -154,9 +260,13 @@ Commit: 76c3318cef28bf73493eeb1b5a494b47f48c052c
   - `Cases::sections` and `Cases::verdicts`: only the line number of
     `Cases::refuse` in the reason.
 - **Verifier:** MISSING. A second family checks all 22 lines.
-- **Report:** floor 40, cap 5. Seven definitions have no candidate. The highest
-  score is 98.
-- **Findings:** finding 2 above, on two lines; fixed. None is open.
+- **Report** at `e8812c2b`: floor 40, cap 5. Seven definitions have no
+  candidate. The highest score is 98. Candidates cut: 72 for `run` in
+  `self_test.rs`, 63 for `run` in `requirement.rs`, 35 for `heading`, 4 for
+  `check_group`, 3 each for `reports`, `scores`, `labels`, `sections` and
+  `verdicts`, and 2 each for `commits`, `ranges` and `edits`.
+- **Findings:** 2, 4 and 5 above; the code is fixed. The lines are open, as
+  said above.
 
 - [extends] crates/xtask/src/reuse_report/self_test.rs:526 - run	fn	18445..19308 | Extends reuse_report self_test::run to iterate requirement::GROUPS inside fixture::with_fresh_dir (crates/xtask/src/fixture.rs:403), as fuzz_deny/self_test.rs:116 - run and deps/self_test.rs:3417 - run do; compared also fuzz/self_test.rs:302 - run, fuzz_deny/self_test.rs:120 - run_in, length/self_test.rs:92 - run and bans/self_test.rs:309 - run (distinct checks).
 - [new] crates/xtask/src/reuse_report/self_test/requirement.rs:18 - UPSTREAM	const	733..777 | Extracts the upstream fixture source previously inlined in requirement::run; compared neighbouring constants PAIR, FIRST, SECOND and STRANGER in requirement.rs:12-17, no equivalent constant exists.
