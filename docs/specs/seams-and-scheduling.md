@@ -1098,7 +1098,7 @@ encoding is the simulator's specification's.
      deadline as `NotSent(Deadline)`. Once the first packet was accepted,
      no send error gives `NotSent`. The model network scripts all three
      kinds.
-   - There is no retryable "busy" result. A local refusal is
+   - There is no retryable "busy" result. An admission refusal is
      `NotSent(Admission)` (point 8). A peer's Rx BUSY is not evidence
      that the call was rejected; how an unprotected BUSY may act is the
      Rx specification's and ADR 0006's, and the call then ends by the
@@ -2514,20 +2514,23 @@ Mutations listed with a case are each run and must be caught.
      hook with a retransmission, and with an approved RESPONSE, in the
      hold: accepted before `close` returns. For all three packets, with
      the held send made to return "would block": nothing is accepted,
-     before the return or at the retry, and the queued call settles
-     `NotSent(Closed)`. The log records acceptance by the transport, not
-     delivery on the wire.
+     before the return or after it, and the queued call settles
+     `NotSent(Closed)`, also when its retry runs before the owner
+     processes the close message. The log records acceptance by the
+     transport, not delivery on the wire.
      Mutations: the fence set only by the control-lane message; the
      fence left out of the arbitration; `close` firing the fence outside
      the send lock; a later datagram sent without the fence read; the
-     send lock released between the checks and the send;
+     send lock released between the checks and the send; a retry made
+     without the checks;
    - a send error of each kind: "would block" and an error not on the
      list of local refusals leave the call queued, and it is sent at a
      later attempt or ends `NotSent(Deadline)`; a local refusal settles
-     `NotSent(Unreachable)` at once; no attempt is made without a wait
-     between, also when the socket stays writable and every send fails.
-     Each kind again on a later packet, after the first was accepted: the
-     call stays handed and never ends `NotSent`;
+     `NotSent(Unreachable)` at once; when the socket stays writable and
+     every send fails, the attempts keep the waits of
+     [rx.md](rx.md), 5.12, point 4. Each kind again on a later
+     packet, after the first was accepted: the call stays handed and
+     never ends `NotSent`;
    - a clock failure during the wait, queued and handed;
    - a security failure before and after sending; a reply over its cap:
      `NoReply(ReplyTooLarge)`, and a fetch that meets it fails at once,
@@ -3016,9 +3019,10 @@ real platforms.
   2), for Linux, macOS and Windows separately. An error enters a system's
   list only with that system's own documentation for the three properties
   of 5.4, point 2, and a test that provokes it there; until then the list
-  is empty and the call stays queued. Its assumptions about UDP sockets
-  wait for [rx.md](rx.md), section 13, Q6. Blocks: the production `rx`
-  loop. Tracked in issue #71 until `ironafs-net`'s issue is filed.
+  is empty and the call stays queued. The other classes of send error
+  have the same condition ([rx.md](rx.md), section 13, Q6), and the
+  design's assumptions about UDP sockets wait for that question.
+  Blocks: the production `rx` loop. Tracked in issue #71 until `ironafs-net`'s issue is filed.
 - **Q15. Golden trace fixtures.** Exact trace bytes per seed (5.6, point
   11), capped at 256 KiB per seed. If the first run shows a seed over the
   cap, that seed falls back to a 64-bit FNV-1a hash of the whole trace

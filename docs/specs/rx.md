@@ -1428,7 +1428,8 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
      since a restarted peer challenges again `[OWN]`;
    - fewer than `rx.responses_per_handshake` RESPONSEs have been sent on
      the connection since a DATA or ACK of a call on it was last
-     accepted, and the last was at least `rx.response_interval` ago;
+     accepted, and the last was at least `rx.response_interval` ago; a
+     RESPONSE whose send failed counts too (5.12, point 4);
    - the class (5.8, point 8) returns a RESPONSE;
    - the user permits it: Rx hands `ChallengeReceived` to the user, who
      runs N7's predicate with the credential generation and fences then
@@ -1913,17 +1914,18 @@ call, so an event the queue does not hold never loses an outcome.
    - Acceptance of the first send of DATA `S` advances `S` by one. For
      request DATA 1 it also sets `sent_any`.
    - A discarded or failed send changes neither `S` nor `sent_any`.
-   - After a failed send, DATA and a RESPONSE stay queued. After "would
-     block" the driver tries again when the socket is writable or at the
-     machine's next timer, whichever is first. After any other error it
-     tries again only when a timer expires, since the socket may be
-     writable all the time: the timer is the call's retransmission
-     timeout (5.7, point 11), or `rx.rto_initial` for a RESPONSE, doubled
-     at each further failure up to `rx.rto_max`. It does not touch the
-     congestion window. Each try makes every check again, for a call's
-     first packet the call owner's arbitration too.
-   - Any other packet whose send fails is dropped and counts as lost on
-     the way: its timers and rate limits run as if it had been sent.
+   - DATA whose first send failed stays queued, and the driver tries
+     again when a timer expires. The timer is the call's retransmission
+     timeout (5.7, point 11), doubled each time it runs out, up to
+     `rx.rto_max`. It does not touch the congestion window. After one
+     "would block" the driver tries sooner if the socket is reported
+     writable first. After a second failure in a row it waits for the
+     timer, since the socket may be reported writable all the time. Each
+     try makes every check again, for a call's first packet the call
+     owner's arbitration too.
+   - Any other packet whose send fails, a retransmission or a RESPONSE
+     included, is dropped and counts as lost on the way: its timers and
+     rate limits run as if it had been sent.
    - A local refusal (seams-and-scheduling.md, 5.4, point 2) of request
      DATA 1 makes the user cancel the call in the same step. It ends as
      `Cancelled` with `sent_any` false, and no ABORT is sent (5.7, point
@@ -2318,8 +2320,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   the send (A21); no identity
   match, or a right epoch and connection id with a wrong peer address,
   port, local endpoint or direction: no RESPONSE; call number 1: no
-  RESPONSE. On the null class: no RESPONSE ever, `challenge_refused`
-  counted, and no `ChallengeReceived` event.
+  RESPONSE. A RESPONSE whose send fails is not tried again, and a
+  CHALLENGE inside `rx.response_interval` of it draws none. On the null
+  class: no RESPONSE ever, `challenge_refused` counted, and no
+  `ChallengeReceived` event.
 - **A9 Identity generation** (test 9). Over many seeded connections each
   epoch and connection id is the `Rng`'s output except where redrawn,
   and the ignore-source flag is clear. With `rx.identity_redraws` at
@@ -2415,7 +2419,11 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   deadline with `sent_any` false; a local refusal of DATA 1 ends the call
   as `Cancelled` at once, with no ABORT, and other calls go on; every
   kind of error on DATA 2, after DATA 1 was accepted, leaves `sent_any`
-  true and `S = 2`, and DATA 3 is not handed to the socket.
+  true and `S = 2`, and DATA 3 is not handed to the socket. "Would
+  block" on every try of DATA 1: the second try may follow the writable
+  report, and each later one comes only after the timer. A
+  retransmission whose send fails is not tried again before the next
+  retransmission timeout, and not at all if an ACK covers it first.
 - **A17 Null class.** Every outcome on a null-class connection reports
   index 0 and level "none". Vary bytes 24–25 independently in a
   matching DATA and a matching ACK. The data delivery, ACK processing
@@ -2444,9 +2452,11 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   turn, a hook stops the driver between the check and the socket's answer
   while the user raises the generation. If the socket accepts, the
   transport's log shows the acceptance before the raise returns. If it
-  answers "would block", the raise returns, the retry is discarded, and
-  the log shows no acceptance. The log is of acceptance, not of delivery
-  on the wire. Mutations: the check made before the lock is taken; the
+  answers "would block", the raise returns and the log shows no
+  acceptance: the retry of the request DATA, made before the machine
+  handles the fence, is discarded. The log is of acceptance, not of
+  delivery on the wire. Mutations: the check made before the lock is
+  taken; the
   raise made without the lock; the retry made without the check.
 - **A22 Charges fit.** The test asserts that the incoming connection and
   call records' sizes are within `rx.in.conn_charge` and
@@ -2641,6 +2651,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | At an incoming cap, `E = 5`, no final marker. Independently send valid DATA 4, 37 or 5 | No ordinary drop at receipt. DATA 4 and 37 take duplicate and exceeds-window feedback and earn credit. DATA 5 takes the A12 or A13 overload path, with no feedback or credit. If held, it counts `overload_dropped` only on confirmation. |
   | First ACK before any DATA send, `A = S = 1`. Separately test `(F,N) = (0,0)`, `(2,0)` and `(1,0)` | `ack_invalid` for the first two. Accept `(1,0)` without a drop or buffer release. It refreshes liveness and can carry a PING exchange. Repeat the valid case on the incoming reachability path with a correct ACK body echo. |
   | `A = 1`, the request is DATA 1 and 2, both queued earlier in the same read batch. Receive `F = 2, N = 0` before any send, again after the send of DATA 1 returned "would block", and again after DATA 1 was accepted. After the "would block", also receive reply DATA 1 | The first two are `ack_invalid`: `S` stays 1, DATA 1 stays queued and DATA 2 is not handed to the socket. The reply DATA is `early_reply`. Acceptance advances `S` once, to 2, and a retransmission of DATA 1 leaves it there. The third is accepted without a drop, advances `A` to 2 and releases DATA 1. A permit-discarded send leaves the ACK invalid. |
+  | The same request, with DATA 1 accepted and `A = 1`, `S = 2`. Receive reply DATA 1 after the send of DATA 2 returned "would block", and again after DATA 2 was accepted | `early_reply` for the first: `A` and `S` stay, and DATA 2 stays queued. Acceptance advances `S` to 3. The second is accepted without a drop and advances `A` to 3. |
   | `A = 3, S = 6`. In separate runs, send `F = 2` with a positive entry for sequence 2 and `F = 2` with a positive entry for sequence 6 | `ack_backwards` for the former, even though sequence 2’s buffer was released. `ack_invalid` for the latter, which takes precedence over backwards. |
   | `A = 3, S = 6`. Independently test `F = 0`, `F = 2³² − 1`, `F = 6` with a positive entry at offset 0, and `F = 6` with two clear entries | `ack_invalid` for the first three. The last is accepted, ignores both clear entries outside the sent range and releases sequences 3–5 cumulatively. |
   | A short ACK with invalid first packet on a matched live call. Repeat with a wrong call number | `ack_short` on the live call and `unmatched` on the mismatched call below the rate limit. Neither reaches ACK range classification. |
@@ -3045,8 +3056,10 @@ offsets are decimal, zero-based from the start of the UDP payload.
   kernel drops during a flood as an overload). For sends, each error is
   put in one class per system: would block; possibly a delayed report
   about an earlier datagram; a local refusal; or unknown, which is
-  treated as the second (5.12, point 4). It is also open whether a send
-  that returns an error can still have put its datagram on the wire. If
+  treated as the second (5.12, point 4). An error enters one of the first
+  three classes on a system only with that system's own documentation and
+  a test that provokes it there; until then it is unknown. It is
+  also open whether a send that returns an error can still have put its datagram on the wire. If
   it can for some error, a call that met it must not end as `NotSent`
   ([seams-and-scheduling.md](seams-and-scheduling.md), 7, point 3). The
   measurement: provoke each error on each system, by its documentation,
