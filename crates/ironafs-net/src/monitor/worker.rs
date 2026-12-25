@@ -78,13 +78,6 @@ pub(crate) enum Checked {
     Pause,
 }
 
-/// Whether the failure before a wait on the wake alone was counted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Counted {
-    Yes,
-    No,
-}
-
 impl<S: Site> Worker<S> {
     pub(crate) fn new(side: Side, shared: Arc<Shared<S>>, wake: WakeOwner<S::Wake>) -> Self {
         Self {
@@ -121,17 +114,17 @@ impl<S: Site> Worker<S> {
         match checked {
             Checked::Renew => {
                 if !self.renew()? {
-                    self.pause(Counted::Yes)?;
+                    self.pause()?;
                 }
                 Ok(())
             }
-            Checked::Pause => self.pause(Counted::Yes),
+            Checked::Pause => self.pause(),
             Checked::Wait(timeout) => {
                 let waited = self.wait(&look, timeout);
                 if let Some(flagged) = self.act(&waited)?
                     && self.receive(&look, flagged)?
                 {
-                    self.pause(Counted::No)?;
+                    self.pause()?;
                 }
                 Ok(())
             }
@@ -158,11 +151,11 @@ impl<S: Site> Worker<S> {
     /// unless the source has stopped meanwhile; without a clock to tell that
     /// time, it ends.
     ///
-    /// The generation is unavailable already, and what made it so may have
-    /// been counted: a failure of this wait then adds nothing. Otherwise it
-    /// is a failed wait, so a wake that ends each of these waits at once
-    /// still stops the source.
-    pub(crate) fn pause(&self, counted: Counted) -> Result<(), Stopped> {
+    /// The generation is unavailable already. A failure of this wait is
+    /// reported whatever made it so: the monitor knows whether that was
+    /// counted, and counts this one if not, so a wake that ends each of these
+    /// waits at once still stops the source.
+    pub(crate) fn pause(&self) -> Result<(), Stopped> {
         self.clear()?;
         self.shared.hold(Some(self.side), |_| Ok(()))?;
         let sample = self.shared.clock.sample();
@@ -182,12 +175,12 @@ impl<S: Site> Worker<S> {
                         _ => return Ok(()),
                     }
                 }
-                Err(_) if counted == Counted::No => {
+                Err(_) => {
                     return self.shared.hold(Some(self.side), |state| {
                         state.monitor.wait_failed(self.side)
                     });
                 }
-                Ok(Waited::Ready(_) | Waited::TimedOut) | Err(_) => return Ok(()),
+                Ok(Waited::Ready(_) | Waited::TimedOut) => return Ok(()),
             }
         }
     }

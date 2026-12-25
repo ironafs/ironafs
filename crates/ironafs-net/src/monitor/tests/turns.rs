@@ -18,9 +18,7 @@ use super::Rig;
 use super::script::{Reply, SentRequest, ack, broken, interrupted, refusal, route};
 use crate::monitor::startup::Running;
 use crate::monitor::state::Pair;
-use crate::monitor::worker::{
-    Checked, Counted, Dispatched, Look, RECEIVE_BATCH, ROUTE_WAIT_HORIZON,
-};
+use crate::monitor::worker::{Checked, Dispatched, Look, RECEIVE_BATCH, ROUTE_WAIT_HORIZON};
 
 const SIDES: [Side; 2] = [Side::Notify, Side::Request];
 
@@ -978,7 +976,7 @@ fn a_stop_before_a_wait_on_the_wake_alone_ends_the_worker_without_it() {
     let shared = Arc::clone(&rig.shared);
     rig.script
         .at_clear(Side::Request, move || shared.stop(None));
-    assert_eq!(rig.request.pause(Counted::Yes), Err(Stopped));
+    assert_eq!(rig.request.pause(), Err(Stopped));
     assert_eq!(rig.script.pauses(Side::Request), []);
 }
 
@@ -992,7 +990,7 @@ fn a_stop_whose_signal_failed_ends_an_interrupted_wait_on_the_wake_alone() {
     });
     rig.script
         .pause_returns(Side::Request, Ok(Waited::Interrupted));
-    assert_eq!(rig.request.pause(Counted::Yes), Err(Stopped));
+    assert_eq!(rig.request.pause(), Err(Stopped));
     assert_eq!(rig.script.pauses(Side::Request), [ROUTE_WAIT_HORIZON]);
 }
 
@@ -1005,7 +1003,7 @@ fn an_awake_clock_regression_ends_an_interrupted_pause() {
     });
     rig.script
         .pause_returns(Side::Request, Ok(Waited::Interrupted));
-    rig.request.pause(Counted::No).unwrap();
+    rig.request.pause().unwrap();
     assert_eq!(rig.script.pauses(Side::Request), [ROUTE_WAIT_HORIZON]);
 }
 
@@ -1022,7 +1020,7 @@ fn an_interrupted_wait_on_the_wake_alone_is_made_again_for_the_time_then_left() 
                 .pause_returns(Side::Request, Ok(Waited::Interrupted));
         }
         rig.clock.set_failing(ClockKind::Awake, clock_fails);
-        rig.request.pause(Counted::No).unwrap();
+        rig.request.pause().unwrap();
         let expected = if clock_fails {
             vec![1_000]
         } else {
