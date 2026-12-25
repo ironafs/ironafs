@@ -1,0 +1,210 @@
+<!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# The read path's layouts, from the stock client's recordings (#65, #56)
+
+Draft record. Class S. Part of
+[#65](https://github.com/ironafs/ironafs/issues/65) and
+[#56](https://github.com/ironafs/ironafs/issues/56). It uses the evidence of
+[#51](https://github.com/ironafs/ironafs/issues/51) and follows the
+[gate by claim](2026-12-24-55-gates-by-claim.md), whose row 6 of
+`vl-fs-read.md` Q1 named this as its first step, without a new lab run.
+
+The observation lab recorded the stock client against released servers
+twice: the stage A campaign of 2026-12-08, already in `rx.md` 12.1 for its
+packets, and a second campaign on 2026-12-12 that nobody had analysed. This
+change reads the procedure bodies and the directory pages out of both and
+writes what they show into `vl-fs-read.md` (5.1, 12.1, 12.2 and the rows of
+Q1 that change) and `directory-format.md` (5.1, 12.1 and Q1). Only
+specification text changes. No code and no fixture is added.
+
+**Nothing here is reviewed.** Seats, findings, fix rounds, the security
+seat and the whole-change read are all open. The author is
+`claude-code:claude-mythos-5-2`, so every seat must come from another
+family. This change sits on the gate-by-claim change, which is itself
+unreviewed; if that change's rows move, these must be read again.
+
+## How the recordings were read
+
+- A program read the raw recordings: Python's standard library, no
+  protocol analyser. It joined each call's request and reply from the DATA
+  packets under `rx.md` 5.1's header and printed reduced tables: call
+  lengths, the words under study with their offsets, a table of each
+  directory page's header fields, chains and entries, and the SHA-256 of
+  the counted octets of each fetched file.
+- The model that wrote the program read those tables and the lab's own
+  logs of what it did. No model read a recording. File contents were
+  compared by digest only. The contents of five mount objects, of 10 to
+  20 octets, and the names in seven directory pages were printed, as
+  fields under study; all are the lab's synthetic names.
+- Each layout was derived from the tables against the lab's known
+  values before the two earlier readings of the first campaign were
+  opened. The comparison followed: they agree with this reading at every
+  position they cover. The second campaign had no earlier reading.
+- Both capture sides gave the same bytes for every call in all nine
+  windows. All 292 calls were complete, and no abort was recorded.
+- The maintainer allowed models to read this lab's recordings on
+  2026-12-08, and repeated it for this work on 2026-12-24. ADR 0001 and
+  the specifications' README, rule 4, still state the stricter rule.
+  The route used here keeps raw captures out of every model prompt, as
+  rule 4 says; the reduced tables are kept privately, outside the
+  repository.
+- No source, header, file name or identifier of another AFS or Rx
+  implementation was used, and no web source. Where a word's likely role
+  could only be guessed, the specification names it by position and
+  labels its role MISSING.
+
+## What the recordings contradict
+
+| Specification | Text | Recorded |
+|---|---|---|
+| `vl-fs-read.md` 5.1.3, point 5; 5.4, point 11 | a volume id of 0 means the version does not exist (a lead) | An entry carried nonzero second and third ids for versions that did not exist. A flag word differed between the volume with a read-only version and the one without (L3) |
+| `vl-fs-read.md` 5.4; Q1, row 5 | every reply follows XDR's strict rules; a count that is not a multiple of four is refused | The counted octets of a data reply have no fill: counts of 10 and 11 (L10) |
+| `vl-fs-read.md` 5.4, point 11 | a site with an unnamed flag bit is unusable | One bit is set on every recorded site, eight sites, and tracks nothing the lab varied (L3). Known before for seven |
+| `vl-fs-read.md` 5.1.3, point 5 | a site names its server by address or by identity | Every recorded site row held an identity; the address form was not seen (L3) |
+| `directory-format.md` 5.4, point 13 | a `..` that names the directory itself is `SelfEntry` unless the caller knows it is a root | `.` and `..` both name the directory itself in all seven pages, four roots (P6). Known before for three |
+| `directory-format.md` 5.1, point 14 | the leads disagree on how many records a name of 16 to 19 octets takes | One 17-octet name ended in its first record and had two slots marked: the reference page's count, not the draft's field layout (P7) |
+
+None of these loosens a rule. The first adds a sentence to 5.4, point 11:
+a nonzero id is never taken as evidence that a version exists. The second
+narrows row 5's refusal to the one case still unseen. The others are
+recorded where they bear, and their refusals stand.
+
+## What changed
+
+**`vl-fs-read.md`.**
+
+- 12.1 gains B4 and B5, the two campaigns, with their windows, known
+  values, how they were read, and eleven numbered observations L1 to L11
+  with window and record locators.
+- 5.1.1: the data reply is a zero word, a count, the counted octets with no
+  fill, and 120 octets.
+- 5.1.2: 65536 is OBSERVED beside the four numbers already shown.
+- 5.1.3: the status record is 21 words, with the kind, the length and the
+  mode tied to words, and every other word named by position; the callback
+  promise is 3 words and the volume sync record 6; the VL entry is 262
+  words, with a layout table; the stock client's identity form in
+  `vl.get_addrs` is recorded, with octets of 128 and more.
+- 5.1.4: the request and reply of each of the five recorded procedures.
+- 5.4: the counted octets are not an XDR opaque; a nonzero id is no
+  evidence of a version; the eighth site.
+- 12.2: eleven rows relabelled, and one added for 65536.
+- Q1: row 3 gains 65536, and row 4 loses it. Row 5 stays narrowed with
+  smaller refusals. Row 6 moves from waits to narrowed. Rows 7 and 8 gain
+  evidence and keep their states. Section 7 widens the "When" of
+  `RangeNotSupported` for row 6's refusal; no error kind is added.
+
+**`directory-format.md`.**
+
+- 12.1 gains B3, the seven pages, with observations P1 to P7.
+- 5.1 gains point 16, what the seven pages bear out, and a sentence in
+  point 14.
+- 5.4, point 13 counts four roots.
+- Q1: rows 1, 3, 4 and 6 gain evidence. Row 5, the bucket rule, moves from
+  waits to narrowed: both branches are shown for 30 names, and a name with
+  an octet of 128 or more is refused as `WrongBucket`. Q5, Q6 and Q7 say
+  what is now seen.
+
+## Each position, and how many cases bear it
+
+"Cases" are calls unless said otherwise. One lab, one server release, the
+null class, an anonymous caller, IPv4.
+
+| Position | Cases | Varied against a known value | Would settle the rest |
+|---|---|---|---|
+| Lookup request: number, length, name, zero fill | 17 calls, 5 names | lengths 8 and 9 | names of 10 and 11 octets |
+| VL entry: name words, site count, identity rows, ids | 17 replies, 4 volumes | names; 1, 2 and 3 sites; two servers; four pairs of ids | a name with a high octet |
+| VL entry: flag bits for the read/write and a read-only site; the entry flag for a read-only version | 15 site rows; 1 volume without a read-only version against 3 with | the site's kind in the lab's listing | one volume before a read-only site is added, after, and after release; a backup version |
+| VL entry: the tables at w209 and w222, bit 0x10, w64, w251 | 17 replies | nothing | the same, and a site on a second partition |
+| `vl.get_addrs` request and reply | 8 calls, 4 identities | the identity; two servers' addresses | a server with two addresses; a sign-extended request |
+| File id as three words | 229 single requests, 23 bulk items | 4 volumes, 39 objects | values of 2³¹ and above (Q6) |
+| Records of 21, 3 and 6 words | 252 copies | bulk calls of 3 and of 20 | — |
+| Status w1 (kind) | 39 objects | 27 files, 7 directories, 5 mount objects | one ordinary symbolic link |
+| Status w3 (length) | 39 objects | 12 lengths | an object past 2³² octets |
+| Status w9 (mode) | 39 objects | 0o600 on 27 files, by the client's listing | each mode bit set in turn (Q7) |
+| Status w4 | 39 objects | 6 directory states | one file rewritten once |
+| Status w0, w2, w5 to w8, w10 to w20 | 252 copies | nothing separates them | a second link, another owner and group, set times, a directory below a root; one ACL right at a time; another caller |
+| Promise and volume record words | 252 copies | read-only against read/write volume; seconds elapsed | #66's and #78's own experiments |
+| Fetch request: offset and length words | 191 calls | 16 offsets; 2 lengths | an offset past 2³² |
+| Fetch reply: zero word, count, octets, 120 octets | 191 calls | 11 counts; digests of 25 files | a count of 4*k* + 1; an object past 2³² |
+| Inline bulk request and reply | 2 calls, 23 items | 3 and 20 items | an item that fails; a list over two volumes; the server's limit (Q5) |
+| Directory page: sizes, count, tag, heads, `next`, two words, name | 7 pages, 48 entries | 30 names; 3 chains of two | several pages; values of 256 and more |
+| Bucket rule | 30 names | both branches | high octets; a result of 128 |
+| `.` and `..` | 7 pages, 4 roots | nothing below a root | a directory below a root |
+| Records per name | 1 name of 17 octets, 5 of 15 | — | names of 16, 19, 20, 21 and 40 octets |
+
+## What still needs a lab run
+
+1. One campaign of small changes to one file and one volume: a rewrite, a
+   second link, a new owner, group and mode, set times, a file in a
+   directory below a root, an ordinary symbolic link, a file of 41 octets,
+   volumes named with 10 and 11 octets. It ties the remaining status words
+   to roles and closes row 5.
+2. Site and release states: one volume before a read-only site is added,
+   after, after release, with a backup version, on a second partition; a
+   server with two addresses (Q8). Until then no site qualifies and a
+   lookup that reaches site selection fails with `offline`.
+3. Access: one ACL right at a time, each mode bit, a second caller (Q7).
+4. Refused calls, for the abort codes (Q10).
+5. Crafted directories: several pages, long names, high octets, the name
+   whose rule result is 128, an empty directory, a directory below a root.
+6. Past 2³²: one sparse file, one read (Q3).
+7. The numbers 526, 155, 130 and 149, if a stock client still sends them.
+
+Without a run: the version line of the servers, read from a session's own
+log, which every fixture's provenance still lacks.
+
+## Limits
+
+- The release is the lab's build record's and the two signed records':
+  Debian's OpenAFS 1.8.16.1-1 packages. Neither run's logs print a version
+  line. Q1's condition 3 keeps that a merge condition.
+- The capture tool's version was not re-read for the second campaign.
+- No reduced fixture is in the repository. A set is proposed privately,
+  with synthetic names, identities, addresses, times and contents put into
+  recorded bodies, and two directory pages as recorded; a person inspects
+  each before it is added. Until then Q1's condition 2 lets nothing merge.
+- The calls a file service makes to the client (65538, 213, 214) and the
+  client's 65540 were recorded and counted (L1). `callbacks.md` owns them
+  and is not changed here.
+- Mount objects (L11) are recorded for the namespace specification (#80).
+  This change gives them no rule, and row 6 refuses kind 3.
+- `rx.md` is not touched. The second campaign's packets are another
+  reading's work.
+
+## What the author is least sure of
+
+1. **Row 6's refusal of status words 15 to 20.** It keeps a decoder
+   inside the recorded cases, where those six words were zero, because an
+   upper half of the length may lie there. It also refuses any object with
+   a nonzero word there for another reason, a group id perhaps. A reviewer
+   may prefer no merge of the status decoder until the words have roles.
+2. **Refusing kind 3.** It is all the recordings support, and it means no
+   mount object can be read, so no path crosses a volume. The other
+   reading takes 3 as the symbolic-link kind on five mount objects.
+3. **Reading the bucket rule as OBSERVED for octets below 128.** Thirty
+   names is a small sample of a 32-bit rule. The check that rests on it
+   fails closed, and a wrong rule would refuse real directories, not
+   accept false ones.
+4. **Narrowing row 5 from the absence of fill at counts of 10 and 11.**
+   Three replies. The case 4*k* + 1 stays refused.
+5. **Whether the first campaign's facts needed a third reading.** They did
+   not change. The second campaign's are read once, by one program and one
+   model family.
+6. **Row 6's consequence for the data version.** With no word tied to
+   it for a file, 5.4, point 9 lets nothing be cached and no object be
+   read in more than one fetch. That is a statement of what the existing
+   rule implies, and a reviewer should check it is not a new one.
+7. **Sentences that mix labels.** Several points now hold an OBSERVED
+   sentence beside an UNVERIFIED one. Row citations are by point, so a
+   point may be cited too widely.
+
+## Checks
+
+`reuse lint` and the text checks that need no build were run by the author;
+their results are in the pull request. The full local check is the
+controller's.
+
+## Seats
+
+None yet.
