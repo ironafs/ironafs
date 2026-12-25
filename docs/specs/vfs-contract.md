@@ -650,12 +650,16 @@ C13.2, C13.3: Firm].
    store still progresses (C9, point 3). Otherwise use the proposed result.
 
    Mark the entry claimed with that result and remove it from the
-   deadline index. This decides completion. Only the writer claims
-   read success. In that hold take the next submission number
-   (section 6, point 4), mark it in flight and record every reply
-   node as held. Errors and replies without entries take neither
-   nodes nor numbers. Unless closing, other claimants queue their
-   result without waiting, replacing any queued offer in place.
+   deadline index. This decides completion.
+
+   An **offer** is a read's data, or its error that rests on cached or
+   fetched state: an absent name, a denied right, a missing attribute,
+   an offset past the end or a server's refusal. Only the writer claims
+   an offer (5.9, point 2). In that hold take the next submission number
+   (section 6, point 4), mark it in flight and record every node the
+   reply hands over as held. Other errors and replies without entries
+   take neither nodes nor numbers. Unless closing, their claimants queue
+   the result without waiting, replacing any queued offer in place.
 5. **Writing.** Each in-process binding has one writer. It waits
    unlocked on a `Signal` with `Clock::wait` when idle. Signal it
    after unlocking on enqueue or closing. The codec session lock
@@ -752,12 +756,16 @@ See point 7 for other processes and section 13, Q10 for mutations.
         3). Check freshness under its point 5, including promise expiry,
         the validation time against T, the trust deadline, network,
         episode, hold and lowering count as the branch requires.
+      - An offered error needs no grant for the right it denies.
+        A server's refusal needs no grant or fresh entry. Compare its
+        send ticket's tuple instead.
       - Reject stale nodes, gates on needed state and pending overflow.
    4. Apply 5.8, point 4 at step 2's sample. Expiry wins even on
       check failure. Take the error straight to step 5. Otherwise
-      claim success if step 3 passed. If it failed in time, discard
+      claim the offer if step 3 passed. If it failed in time, discard
       only the offer. Keep the entry open, both ids, the reserved
-      slot and its unspent token. Unlock both, signal `Fenced` and stop.
+      slot and its unspent token. Unlock both, signal `Fenced`, or
+      `NotReady` if only a condition of point 6 failed, and stop.
    5. In the same hold retire the core id and take the token with
       the winning result. Release the fence lock. Encode with that
       token once. On encoder refusal use the returned token for an
@@ -804,7 +812,7 @@ See point 7 for other processes and section 13, Q10 for mutations.
    overflow in every in-process binding (5.10, point 9). For a pause,
    fold unseen raises into overflow here before recording a ticket.
    Only a failed sample or an odd counter prevents recording on
-   these clock and pause checks.
+   these clock and pause checks. Without a ticket no call is sent.
    Housekeeping polls both counters and folds raises even when idle.
    Wake housekeeping after release to queue the purges.
 
@@ -816,21 +824,33 @@ See point 7 for other processes and section 13, Q10 for mutations.
 4. **The drain.** At delivery the notifier reads the binding's next
    number under the fence lock. After release use `Clock::wait` for
    every lower number still in flight, whatever the node. At most
-   one read qualifies. Errors and later submissions cannot extend
-   the wait. Purge only after the drain. On clock failure or timeout
-   (5.10, point 8) neither purge nor acknowledge. Fail the delivery,
-   including all held nodes under overflow. Later drains cover the write.
+   one offer qualifies. Other errors and later submissions cannot
+   extend the wait. Purge only after the drain. On clock failure or
+   timeout neither purge, acknowledge nor report a failure
+   (5.10, point 8). Later drains cover the write.
 5. **Gated nodes.** From the moment a change is recorded until the binding
    acknowledges its revision, the node's gate in that binding fails step 3
-   for a reply that needs the purged state, and new operations needing it
-   wait for acknowledgement only to their deadline or a purge failure
-   (5.10, point 5) [ADR 0004 C16.5: Firm].
-6. **Retries.** After a failed install or `Fenced` the worker retries
-   only while open and within the original deadline. Discard failed
-   replies. After three attempts in all try to claim `Stale` [OWN,
-   C16, point 2]. A wait ending in expiry, clock failure or cancellation
-   goes to 5.8, points 4 and 7, never to retry. Read back a fenced
-   mutation's outcome without repeating it (C28, point 4).
+   for a reply that needs the purged state, and operations needing it
+   wait as point 6 says [ADR 0004 C16.5: Firm]. An open needs all of it,
+   since a new mapping could reach old pages without a request [OWN].
+6. **Attempts.** Before each attempt the worker waits unlocked with
+   `Clock::wait` until the binding can take its reply: no overflow is
+   pending, both pause counters are even, its handle is not suspended
+   (C14, point 1), and every gate it needs is open, those that stopped
+   its last attempt included. Whoever ends one of these conditions or
+   the wait signals after unlocking. For a counter housekeeping's poll
+   signals. The wait ends at once with `Stale` if a node it needs is
+   stale (5.10, point 5) or its credential generation is retired, and
+   with the handle's own error if its handle is revoked.
+
+   Start an attempt only while open and within the original deadline.
+   Discard failed replies. One that only these conditions stopped, at
+   recording or as `NotReady`, does not count. Every other failure
+   does, at install or as `Fenced`. After three counted attempts try to
+   claim `Stale` [OWN, C16, point 2]. A wait ending in expiry, clock
+   failure or cancellation goes to 5.8, points 4 and 7, never to retry.
+   Read back a fenced mutation's outcome without repeating it (C28,
+   point 4).
 7. **Out of process, the fence epoch carries the fence tuple** [ADR 0004
    C16.6: Firm]. A binding in its own process cannot run step 3's fence
    check, so this page owns telling it that a value of the check changed
@@ -907,7 +927,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 
    Keep the failed node's gate closed. Housekeeping offers that
    binding a purge of every effect on that node one second
-   after the last delivery closes, never while it is open. Use a new
+   after the last delivery closes, never while it is open. An overflow
+   that expired is offered again as an overflow. Use a new
    revision and deadline each time. Repeat until acknowledged or the
    binding ends. Keep the node stale until every failing binding has
    done so.
@@ -956,9 +977,12 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    for all where it cannot tell contexts apart (FUSE's kernel caches are
    shared, L5) [ADR 0004 C17.3: Working].
 8. **The event's deadline.** One request interval from delivery (5.8,
-   point 3). At expiry close an unanswered delivery as failed. For an
-   open overflow fail every node not already reported. No acknowledgement
-   of a closed delivery can clear anything (point 6).
+   point 3). At expiry or on clock failure housekeeping closes an
+   unanswered delivery. This demonstrates no purge failure, so no node
+   goes stale and no handle is revoked (C24, point 6). The gates or the
+   overflow stay closed to replies, and the same effects are offered
+   again as in point 5 [OWN]. No late answer to a closed delivery has
+   any effect (point 6).
 9. **Overflow.** When a binding's pending slots reach their byte bound
    (C39, point 3; proposed: 1 MiB of slot state per binding), the binding
    gets one `Overflow`: every node it holds is gated and purged, or
@@ -974,7 +998,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
     drain reading per in-process binding (even without targets).
     A binding answers after its drain (5.9, point 4) and acknowledgement
     of every target revision. Even under acknowledged overflow a failed
-    node needs a successful retry.
+    node needs a successful retry. So does an expired delivery.
     Out of process require C16, point 6. Succeed only with all answers.
     Retirement stands. The wait and effect of connection end are open (Q10).
 
@@ -1187,7 +1211,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    torn down [OWN: unreachable in practice, and never a wrap that would let
    an old acknowledgement clear a new effect].
 4. Submission numbers start at zero. Advance the next number by one
-   with checked `u64` addition per read success (5.8, point 4).
+   with checked `u64` addition per claimed offer (5.8, point 4).
    Start teardown before a claim would wrap it.
 5. `forget` counts: subtraction saturating at zero, with the excess counted
    (5.6, point 4).
@@ -1209,8 +1233,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 4. Clock failures follow 5.8, points 2 and 4.
 5. Every failure path fails closed: an uncertain fence, an unacknowledged
    purge, a drain that did not finish, an unreadable deadline and an
-   unknown critical extension all end in a refusal or a purge failure,
-   never in a served reply or an applied purge.
+   unknown critical extension all end in a refusal, a purge failure or a
+   gate that stays closed, never in a served reply or an applied purge.
 
 ## 8. Security
 
@@ -1222,7 +1246,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
 | The same | to hold locks or subscriptions without limit | 5.2, point 9 |
-| The same | to withhold a purge answer | 5.10, points 5 and 8 bound each wait. Repeated failures can keep a node stale |
+| The same | to withhold a purge answer | 5.10, point 8: its own gates stay closed and requests there end at their deadline. Only a reported failure makes a node stale elsewhere (5.10, point 5) |
 | A local user | to read data after a revocation through a reply already in flight | 5.9: check through claim under one lock, then drain before purge (5.10, point 11) |
 | A slow or hostile server | to hang a process | 5.8, points 4 to 6 bound the claim even with a stuck worker |
 | The same | to send an oversized reply | 5.12, point 7 |
@@ -1241,10 +1265,10 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | C9, point 4 | 5.6, point 2 | `ironafs-client`: `binding::release_never_fails` (including a stale cap) |
 | C9, point 5 | 5.8, point 4; 5.12, point 6 | `ironafs-client`: `commit::not_yet_stored_at_deadline`, `commit::deadline_claim_by_worker_is_not_yet_stored` (M3) |
 | C13, point 2 | 5.3, point 3; 5.5 | `ironafs-client`: `handle::lost_right_refused_kept_right_works` |
-| C16, point 2 | 5.9, points 2 and 6 | `ironafs-client`: `read::break_before_submission_is_fenced` (the seams specification's) |
-| C16, point 3 | 5.9, points 1 to 3 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::generation_change_before_claim` |
+| C16, point 2 | 5.9, points 2 and 6 | `ironafs-client`: `read::break_before_submission_is_fenced` (the seams specification's), `read::wait_is_not_an_attempt` |
+| C16, point 3 | 5.9, points 1 to 3 | `ironafs-client`: `submit::break_after_claim_is_delivered`, `submit::parent_break_fences_lookup`, `submit::parent_break_fences_not_found`, `submit::generation_change_before_claim` |
 | C16, point 5 | 5.9, points 3 and 5 | `ironafs-client`: `binding::gate_set_when_recorded` |
-| C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::drain_timeout_is_purge_failure`, `binding::ack_only_after_purge` |
+| C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::expired_delivery_revokes_nothing`, `binding::ack_only_after_purge` |
 | C39, point 2 | 5.8, point 8 | `ironafs-client`: `ingress::executor_full_is_busy_and_counted` |
 | C39, point 4 | 5.8, points 5 and 6; 5.9, points 1 and 2 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::session_before_fence` (lock-order check in the simulator) |
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
@@ -1321,7 +1345,10 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
    submission's claim. Result: break first, the reply is fenced and
    retried; claim first, the reply is delivered and the notifier's drain
    waits for its write before the purge. Repeated for a `lookup` with the
-   break on the parent, then a volume break naming another file.
+   break on the parent, then a volume break naming another file. Repeat
+   with a cached absent name and a cached denial, breaking the parent and
+   the node between the decision and the claim. Neither error is written.
+   The next attempt answers from the new state.
    A credential change cannot fit between check and claim either.
    Test step 3 of 5.9, point 2 with anonymous handles and no epoch.
    Both `read` and `read_directory` pass. Install a token before the
@@ -1361,10 +1388,13 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 13. **Reserved operations.** Each of N46, point 1's operations answers
     `NotSupported` per request, and the next request of the same kind
     reaches the core again (no `ENOSYS`, N43).
-14. **Drain timeout.** Fail a clock sample while the drain waits on a
-    write. The drain expires. No purge runs. Failed nodes answer `Stale`.
+14. **An expired delivery.** Fail a clock sample while the drain waits on
+    a write. No purge runs. Separately suspend the host past the deadline
+    of an overflow whose purge is under way. Each delivery closes. No node
+    goes stale, no handle is revoked, and nothing gated is served.
     Restore the clock. A second binding can purge. Return from the write.
-    Retry succeeds. Check spacing after a report and after expiry.
+    The next delivery succeeds and an old handle reads.
+    Check spacing after a report and after expiry.
     An old acknowledgement clears nothing. Under overflow a node
     failure alone cannot start a retry while delivery stays open.
 15. **Closing.** Leave a sent mutation open. Setting `closing` claims
@@ -1381,6 +1411,13 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     with dequeue and retry. Try expiry on both sides of the sample. Check
     at most one claim and one token use. Fill both queue shares. No insertion
     after closing. Fail a write. Its nodes stay held through a purge (Q10).
+19. **Waiting is not an attempt.** Hold in turn, for longer than three
+    round trips, an overflow, a gate, an odd pause counter and a suspended
+    handle, before an attempt and during one. Include a lookup whose child
+    alone is gated. No call is sent while waiting. The read succeeds once
+    the condition ends. End other waits by a purge failure (`Stale`), the
+    deadline (`TimedOut`) and a cancel (`Interrupted`). A break in each of
+    three attempts still gives `Stale`.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
@@ -1543,6 +1580,13 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   - One purge must never strand another behind a blocked notification
     on that binding. Whether they can block each other must be measured
     before choosing the notifier's schedule (#92).
+  - Nothing that ends a wait of 5.9, point 6 may itself wait for a
+    request in that wait, or for the executor worker it occupies.
+    Measure whether an inode or entry purge returns while a request on
+    that inode or its directory is unanswered (#92). libfuse warns of
+    such a deadlock (ADR 0004, C17, "Why"). Name the thread that fetches
+    the rights which resume a handle (C14, point 2). This blocks that
+    wait and Linux mount release (#92).
   - Never start a device write after `closing`, free or reuse state
     the writer can still touch, or wait for a write without a boot-clock
     deadline during teardown. No teardown, logout or revocation may block

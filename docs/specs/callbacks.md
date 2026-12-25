@@ -446,7 +446,8 @@ is broken.
 - **Pause generation:** the two per-socket counters that Rx's drivers
   raise before they stop reading and again before they read after a pause
   ([rx.md](rx.md), 5.12, point 5), taken together: a tuple holds both.
-  While either is odd, a socket is paused, and no tuple matches.
+  While either is odd, a socket is paused, no tuple matches and none is
+  recorded, so no call that needs one is sent.
 - **Resume generation:** the client-wide counter for clock episodes
   (vfs-contract.md, 5.9, point 3).
 - **Local volume epoch:** a context's epoch for a volume, kept by the
@@ -1304,7 +1305,7 @@ sees the calls (ADR 0004, O23; ADR 0006, "Context").
 | Making stale data look fresh with a forged probe, reply or identity call | nothing the service receives raises trust (5.6, point 9, row I1, and point 11; C24, point 7) |
 | Destroying cached data or pending writes with forged breaks | a break only suspends, revokes grants and marks entries suspect; nothing is evicted, no handle or journal record is retired (5.6, point 9; C24, points 3 and 6) |
 | Hiding a genuine break by flooding | apply the break or advance before answering (5.6, points 7 and 8). See vfs-contract.md, Q10 for losses during overload |
-| Forcing the client to check all its cached data again | not stopped. One source, at any address, does it when its traffic goes over one of Rx's caps or the service's rate limit (rows O1 and B3); from a known server's address, one malformed break is enough (row M1). *Cost:* at its next use each cached chunk is fetched again whole, also when its data version is unchanged (volume-incarnation.md, 5.6, point 6); data that is not used costs nothing. A fetch fails its fence if an advance falls anywhere between the recording of its tuple and its last check, waits in the client included; after C16, point 2's retries the read ends in `Stale`. While a socket is paused, no read passes its fence, on either family. *How often at most:* one advance per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7); and two raises of each socket's pause generation in that time, since confirmations, and so resumes, happen only at ticks |
+| Forcing the client to check all its cached data again | not stopped. One source, at any address, does it when its traffic goes over one of Rx's caps or the service's rate limit (rows O1 and B3); from a known server's address, one malformed break is enough (row M1). *Cost:* at its next use each cached chunk is fetched again whole, also when its data version is unchanged (volume-incarnation.md, 5.6, point 6); data that is not used costs nothing. A fetch fails its fence if an advance falls anywhere between the recording of its tuple and its last check, waits in the client included; after C16, point 2's retries the read ends in `Stale`. Each advance is also an overflow in every in-process binding, and reads there wait for its purge (vfs-contract.md, 5.9, points 3 and 6). If purges take longer than the time between advances, reads can end in `TimedOut`. While a socket is paused, reads wait, on either family. *How often at most:* one advance per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7); and two raises of each socket's pause generation in that time, since confirmations, and so resumes, happen only at ticks |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id; to reach a whole volume, the volume's number is enough (next row). A forged break can cost refetches, and here a failed read of that file or volume; it raises no trust and destroys nothing (section 13, Q10) |
 | Keeping a whole volume's fetches failing, from any address | not stopped: a break naming vnode 0 covers a volume of any type, from any source (5.4, point 6; rows B1 and B2). Anyone who can reach the client's port and knows or guesses a volume's number can make reads of that volume repeat, or fail with `Stale`, in every context the break covers. From an address that matches no known server the bound is `cb.unmatched.units`; beyond it every epoch moves (row B3). One unit reaches one volume in one cell: all its fetches in flight and all its cached entries. So the budget allows at most 1 024 such volume breaks per second from one source and 4 096 from all together, after the bursts. One break in each round trip is enough to hold a volume: at a round trip of 50 ms that is 20 units per second, so one source can hold about 50 volumes and all sources together about 200. That counts calls that each name many volumes, and a client that knows one cell: a call costs one unit, and each file id one more in every cell it is looked up in (5.4, point 6). With one volume in each call the figures halve; with more cells they fall further. The budget bounds the client's work, not this harm. A forged break raises no trust and destroys nothing (section 13, Q10) |
 | Keeping one file's fetches failing, from any address | as the row above, for the files named (row B2), within the same budget |
@@ -1499,18 +1500,21 @@ with a callback state record on the family named.
 - **C7 The pause fence** (row P1; ADR 0006 is not involved). Entries of
   two servers on the IPv4 socket and one on IPv6 are validated; Rx
   pauses the IPv4 socket; with no event handled, a serve of each of the
-  three finds it suspect. A tick runs; then a call on IPv6 fetches file B
-  while the IPv4 socket is still paused: it fails its fence. The kernel
+  three finds it suspect. A tick runs. A fetch of file B on IPv6 recorded
+  before the pause fails its fence. While the IPv4 socket is paused no
+  fetch or keepalive is sent on either family. The kernel
   drops a break on the IPv4 socket that names B; after the resume no
   entry or tuple from before it is current. A keepalive sent before a
   raise does not raise trust when its reply arrives after it.
 - **C8 Sustained flood from one source.** For 60 simulated seconds,
   over-limit breaks and overloads from one address arrive at a high rate,
   below the threshold of a pause, while a reader reads with a round trip
-  of 50 ms: every epoch advances at most 61 times, and with C16, point 2's
+  of 50 ms and the binding acknowledges each overflow within 100 ms:
+  every epoch advances at most 61 times, and with C16, point 2's
   retry bound at 3 every read completes. The same with one malformed break
   a second from a known server's address. With a round trip above
-  `cb.advance_interval`, reads end in `Stale`.
+  `cb.advance_interval`, reads end in `Stale`. With acknowledgements
+  slower than it, reads can end in `TimedOut`. No handle is revoked.
 - **C9 The same from an unmatched address.** C8's flood from an address
   that matches no known server has the same result; known servers' breaks
   keep their latency, within one `cb.advance_interval` of the run without

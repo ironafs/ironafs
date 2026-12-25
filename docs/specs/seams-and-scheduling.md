@@ -2140,7 +2140,7 @@ encoding is the simulator's specification's.
    | `rx` | `ironafs-net`'s loop over the endpoint | its sockets, with a timeout and the wake path of 5.4, point 9; never a core lock (C30, point 2) |
    | callbacks | the callback service loop | `Rpc::accept` |
    | housekeeping | the housekeeping loop | `Clock::wait` to the next expiry |
-   | store pool, executor | the worker loops | `Queue::pop`, `Rpc`, `Disk`, the wait in 5.8 |
+   | store pool, executor | the worker loops | `Queue::pop`, `Rpc`, `Disk`, the two waits in 5.8 |
    | notifiers | the notifier loop | `Queue::pop`, the drain, the binding |
    | one writer per in-process binding | vfs-contract.md, 5.8, point 5 | `Clock::wait`, its device |
    | layer readers | the layer | its device; `Queue::push` never blocks (C39, point 2) |
@@ -2157,47 +2157,67 @@ encoding is the simulator's specification's.
 An in-process worker reads one chunk. Names are illustrative.
 
 ```rust
-/// One attempt. `None`: the fetch failed its fence and was discarded.
+/// `Offer` carries a `Fenced<Answer>`: bytes, or an error that rests on the
+/// ticket's state. `Fenced`: the fetch failed its fence and was discarded.
+/// `NotReady`: no ticket could be recorded (vfs-contract.md, 5.9, point 6).
+pub enum Attempt { Offer(Fenced<Answer>), Fenced, NotReady }
+
+/// One attempt.
 pub fn read_chunk<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadRequest)
-    -> Result<Option<Fenced<Bytes>>, VfsError>
+    -> Result<Attempt, VfsError>
 {
     // A pure decision under a lock, released before any yield (5.3, point 6).
-    let (plan, ticket) = cx.plan_read(req)?;
+    let Some((plan, ticket)) = cx.plan_read(req)? else { return Ok(Attempt::NotReady) };
+    if let ReadPlan::Refuse(e) = plan {
+        return Ok(Attempt::Offer(Fenced::new(Answer::Error(e), ticket)));   // checked like data
+    }
     if let ReadPlan::TryChunk(path) = &plan {
         if let Ok(bytes) = cx.disk.read(path, ReadRange::Whole { max: CHUNK_CAP }) { // yield
             if let Ok(chunk) = cache::chunk::decode(&bytes, &ticket) {               // pure
-                return Ok(Some(Fenced::new(chunk.slice(req.range)?, ticket)));    // checked at submission
+                return Ok(Attempt::Offer(Fenced::new(chunk.answer(req.range), ticket))); // checked at submission
             }
         } // an unreadable or bad chunk is a miss (C27, point 2)
     }
     // Record the fetch ticket at hand-off (callbacks.md, 5.6, point 3).
-    let ticket = cx.record_fetch(req)?;
+    let Some(ticket) = cx.record_fetch(req)? else { return Ok(Attempt::NotReady) };
     let conn = cx.conns.for_key(&ticket.conn_key(), &cx.rpc)?;          // `open`: no wait
     let request = proto::fs::fetch_data::encode(&ticket.fetch_args())?;  // pure
-    let reply = cx.rpc.call(conn, &request, FETCH_REPLY_CAP, req.deadline, &req.cancel.watch()) // yield
-        .map_err(|e| errors::for_fetch(e, ticket.server()))?;           // C46, point 3
+    let reply = match cx.rpc.call(conn, &request, FETCH_REPLY_CAP, req.deadline, &req.cancel.watch()) { // yield
+        Ok(reply) => reply,
+        // C46, point 3. A server's refusal is an answer. Any other error is `Err`.
+        Err(e) => return errors::for_fetch(e, ticket),
+    };
     let data = proto::fs::fetch_data::decode(&reply.bytes)?;            // pure, fuzzed
     // Check and install under volume-incarnation.md, 5.6, point 1.
     // Count callback lifetime from the boot time in reply.first_sent.
     // No stamp means no promise (C26, point 2).
     let Some(install) = cx.finish_fetch(ticket, &data, reply.first_sent) else {
-        return Ok(None);                                                // discarded, never served
+        return Ok(Attempt::Fenced);                                     // discarded, never served
     };
     if let Some(p) = install.cache_plan() {                             // the clean chunk plan
         if let Err(e) = disk::run(&cx.disk, &p) { cx.events.cache_write_skipped(e); } // yields
     }
-    Ok(Some(install.reply(req.range)?))                                 // never short (C46, point 4)
+    Ok(Attempt::Offer(install.answer(req.range)))                       // never short (C46, point 4)
 }
 
 pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadRequest,
     binding: &dyn Binding) -> Result<(), VfsError>
 {
-    for _ in 0..cx.limits.fence_retries {                               // C16, point 2: bounded
-        if !req.open_and_in_time() { return binding.settle(req) }
-        let Some(reply) = read_chunk(cx, req)? else { continue };
+    let mut fenced = 0;
+    while fenced < cx.limits.fence_retries {                            // C16, point 2: bounded
+        match binding.wait_ready(req)? {                                // yield
+            Ready::Open => {}
+            Ready::WaitEnded => return binding.settle(req),
+        }
+        let reply = match read_chunk(cx, req)? {
+            Attempt::Offer(reply) => reply,
+            Attempt::Fenced => { fenced += 1; continue }
+            Attempt::NotReady => continue,                              // wait again, not counted
+        };
         match binding.offer_and_wait(req, reply) {                      // yield
             Outcome::Claimed => return Ok(()),
-            Outcome::Fenced => continue,
+            Outcome::Fenced => fenced += 1,
+            Outcome::NotReady => {}                                     // the same
             Outcome::WaitEnded => return binding.settle(req),
         }
     }
@@ -2206,15 +2226,17 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
 ```
 
 1. **Yields:** `disk.read`, `rpc.call`, each call inside `disk::run`, and
-   `offer_and_wait` through `Clock::wait`. Errors go to the ordinary
-   error claim. `settle` resolves expiry or cancellation against the
-   same entry (vfs-contract.md, 5.8, points 4 and 7).
+   `wait_ready` and `offer_and_wait` through `Clock::wait`. An `Err`
+   goes to the ordinary error claim. `settle` resolves expiry or
+   cancellation against the same entry (vfs-contract.md, 5.8, points 4
+   and 7).
 
 2. **Submission.** Follow vfs-contract.md, 5.9, point 2 in process
    and point 7 out of process (Q9 and Q10 there).
 
 3. **Attempts.** Install and submission share the budget and
-   deadline of vfs-contract.md, 5.9, point 6.
+   deadline of vfs-contract.md, 5.9, point 6, which also says what
+   `wait_ready` waits for.
 
 ### 5.9 Conformance and the fault feature
 
@@ -2698,7 +2720,7 @@ Mutations listed with a case are each run and must be caught.
    The lock excludes it. Check the order of locks at refetch and that
    submission takes no object or server lock. Stall the device call.
    A break answers at once. No page may predate its node's last
-   acknowledged purge. Exercise vfs-contract.md, 10.5, points 14, 16 and 18.
+   acknowledged purge. Exercise vfs-contract.md, 10.5, points 14, 16, 18 and 19.
 
    Let submission see a jump first. Fail its sample. Put a suspend on
    either side of the step. Check the resume generation before any
@@ -2711,6 +2733,8 @@ Mutations listed with a case are each run and must be caught.
    epoch. Sample before locking. Retry an unanswered delivery.
    Compare before loading a pause counter. Record before folding it.
    Ignore a handle's epoch. Write ready bytes after a timeout claim.
+   Claim an absent name without the check. Count a wait as an attempt.
+   Revoke on an expired delivery.
    Require a failing order for each.
 
 ### 10.6 Gaps
