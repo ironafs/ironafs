@@ -7,6 +7,14 @@ use std::ffi::OsString;
 
 use super::{CellCommand, Task, TrailerMode, UsageError, parse};
 
+/// Requires each case's arguments to be read as it says.
+#[track_caller]
+fn parses<const N: usize>(cases: [(&[&str], Result<Task, UsageError>); N]) {
+    for (args, expected) in cases {
+        assert_eq!(parse(args.iter().map(OsString::from)), expected, "{args:?}");
+    }
+}
+
 #[test]
 fn parse_rejects_unknown_command() {
     assert_eq!(
@@ -21,6 +29,17 @@ fn parse_requires_hooks_subcommand() {
         parse(["hooks"].into_iter().map(OsString::from)),
         Err(UsageError::MissingHookSubcommand)
     );
+}
+
+#[test]
+fn parse_pre_push_takes_no_argument() {
+    parses([
+        (&["pre-push"], Ok(Task::PrePush)),
+        (
+            &["pre-push", "origin"],
+            Err(UsageError::UnexpectedArgument("origin".into())),
+        ),
+    ]);
 }
 
 #[test]
@@ -95,113 +114,121 @@ fn parse_rejects_missing_unknown_and_extra_trailer_arguments() {
 
 #[test]
 fn parse_routes_rule_checks_with_and_without_self_test() {
-    for (args, task) in [
-        (&["check-deps"][..], Task::CheckDeps { self_test: false }),
+    parses([
+        (&["check-deps"], Ok(Task::CheckDeps { self_test: false })),
         (
-            &["check-deps", "--self-test"][..],
-            Task::CheckDeps { self_test: true },
+            &["check-deps", "--self-test"],
+            Ok(Task::CheckDeps { self_test: true }),
         ),
         (
-            &["check-fuzz-deny"][..],
-            Task::CheckFuzzDeny { self_test: false },
+            &["check-fuzz-deny"],
+            Ok(Task::CheckFuzzDeny { self_test: false }),
         ),
         (
-            &["check-fuzz-deny", "--self-test"][..],
-            Task::CheckFuzzDeny { self_test: true },
+            &["check-fuzz-deny", "--self-test"],
+            Ok(Task::CheckFuzzDeny { self_test: true }),
         ),
         (
-            &["check-fuzz-manifest"][..],
-            Task::CheckFuzzManifest { self_test: false },
+            &["check-fuzz-manifest"],
+            Ok(Task::CheckFuzzManifest { self_test: false }),
         ),
         (
-            &["check-fuzz-manifest", "--self-test"][..],
-            Task::CheckFuzzManifest { self_test: true },
+            &["check-fuzz-manifest", "--self-test"],
+            Ok(Task::CheckFuzzManifest { self_test: true }),
         ),
         (
-            &["check-grants"][..],
-            Task::CheckGrants { self_test: false },
+            &["check-grants"],
+            Ok(Task::CheckGrants { self_test: false }),
         ),
         (
-            &["check-grants", "--self-test"][..],
-            Task::CheckGrants { self_test: true },
+            &["check-grants", "--self-test"],
+            Ok(Task::CheckGrants { self_test: true }),
         ),
         (
-            &["check-length"][..],
-            Task::CheckLength { self_test: false },
+            &["check-length"],
+            Ok(Task::CheckLength { self_test: false }),
         ),
         (
-            &["check-length", "--self-test"][..],
-            Task::CheckLength { self_test: true },
+            &["check-length", "--self-test"],
+            Ok(Task::CheckLength { self_test: true }),
         ),
-        (&["check-bans"][..], Task::CheckBans { self_test: false }),
+        (&["check-bans"], Ok(Task::CheckBans { self_test: false })),
         (
-            &["check-bans", "--self-test"][..],
-            Task::CheckBans { self_test: true },
+            &["check-bans", "--self-test"],
+            Ok(Task::CheckBans { self_test: true }),
         ),
-        (&["check-pure"][..], Task::CheckPure { self_test: false }),
-        (&["fuzz"][..], Task::Fuzz { self_test: false }),
-        (&["fuzz", "--self-test"][..], Task::Fuzz { self_test: true }),
+        (&["check-pure"], Ok(Task::CheckPure { self_test: false })),
+        (&["fuzz"], Ok(Task::Fuzz { self_test: false })),
+        (&["fuzz", "--self-test"], Ok(Task::Fuzz { self_test: true })),
         (
-            &["check-pure", "--self-test"][..],
-            Task::CheckPure { self_test: true },
+            &["check-pure", "--self-test"],
+            Ok(Task::CheckPure { self_test: true }),
         ),
-        (&["check-os"][..], Task::CheckOs { self_test: false }),
         (
-            &["check-os", "--self-test"][..],
-            Task::CheckOs { self_test: true },
+            &["check-retries"],
+            Ok(Task::CheckRetries { self_test: false }),
         ),
-        (&["check-seams"][..], Task::CheckSeams { self_test: false }),
         (
-            &["check-seams", "--self-test"][..],
-            Task::CheckSeams { self_test: true },
+            &["check-retries", "--self-test"],
+            Ok(Task::CheckRetries { self_test: true }),
         ),
-    ] {
-        assert_eq!(parse(args.iter().map(OsString::from)), Ok(task));
-    }
+        (&["check-os"], Ok(Task::CheckOs { self_test: false })),
+        (
+            &["check-os", "--self-test"],
+            Ok(Task::CheckOs { self_test: true }),
+        ),
+        (&["check-seams"], Ok(Task::CheckSeams { self_test: false })),
+        (
+            &["check-seams", "--self-test"],
+            Ok(Task::CheckSeams { self_test: true }),
+        ),
+    ]);
 }
 
 #[test]
 fn parse_rejects_extra_rule_check_arguments() {
-    for (args, error) in [
+    parses([
         (
-            &["check-deps", "--force"][..],
-            UsageError::UnexpectedArgument("--force".into()),
+            &["check-deps", "--force"],
+            Err(UsageError::UnexpectedArgument("--force".into())),
         ),
         (
-            &["check-grants", "--self-test", "extra"][..],
-            UsageError::UnexpectedArgument("extra".into()),
+            &["check-grants", "--self-test", "extra"],
+            Err(UsageError::UnexpectedArgument("extra".into())),
         ),
         (
-            &["check-fuzz-deny", "--all"][..],
-            UsageError::UnexpectedArgument("--all".into()),
+            &["check-fuzz-deny", "--all"],
+            Err(UsageError::UnexpectedArgument("--all".into())),
         ),
         (
-            &["check-fuzz-manifest", "--all"][..],
-            UsageError::UnexpectedArgument("--all".into()),
+            &["check-fuzz-manifest", "--all"],
+            Err(UsageError::UnexpectedArgument("--all".into())),
         ),
         (
-            &["check-length", "--all"][..],
-            UsageError::UnexpectedArgument("--all".into()),
+            &["check-length", "--all"],
+            Err(UsageError::UnexpectedArgument("--all".into())),
         ),
         (
-            &["check-length", "--self-test", "extra"][..],
-            UsageError::UnexpectedArgument("extra".into()),
+            &["check-length", "--self-test", "extra"],
+            Err(UsageError::UnexpectedArgument("extra".into())),
         ),
         (
-            &["check-bans", "--all"][..],
-            UsageError::UnexpectedArgument("--all".into()),
+            &["check-bans", "--all"],
+            Err(UsageError::UnexpectedArgument("--all".into())),
         ),
         (
-            &["check-pure", "--all"][..],
-            UsageError::UnexpectedArgument("--all".into()),
+            &["check-pure", "--all"],
+            Err(UsageError::UnexpectedArgument("--all".into())),
         ),
         (
-            &["check-seams", "--all"][..],
-            UsageError::UnexpectedArgument("--all".into()),
+            &["check-retries", "--all"],
+            Err(UsageError::UnexpectedArgument("--all".into())),
         ),
-    ] {
-        assert_eq!(parse(args.iter().map(OsString::from)), Err(error));
-    }
+        (
+            &["check-seams", "--all"],
+            Err(UsageError::UnexpectedArgument("--all".into())),
+        ),
+    ]);
 }
 
 #[test]
@@ -324,6 +351,17 @@ fn parse_cell_pin() {
 }
 
 #[test]
+fn parse_cell_smoke_takes_no_option() {
+    parses([
+        (&["cell", "smoke"], Ok(Task::Cell(CellCommand::Smoke))),
+        (
+            &["cell", "smoke", "--keep"],
+            Err(UsageError::UnexpectedArgument("--keep".into())),
+        ),
+    ]);
+}
+
+#[test]
 fn parse_cell_unknown_subcommand_reports_usage() {
     for (args, error) in [
         (&["cell"][..], UsageError::MissingCellSubcommand),
@@ -345,7 +383,7 @@ fn usage_names_the_cell_command() {
     let usage = UsageError::MissingCellSubcommand.to_string();
 
     assert_eq!(usage.lines().next(), Some("missing cell subcommand"));
-    assert!(usage.ends_with(" | cell pin"));
+    assert!(usage.ends_with(" | cell pin | cell smoke"));
 }
 
 #[test]
@@ -389,30 +427,28 @@ fn parse_workflow_lint_requires_both_tools_and_only_allows_self_test() {
 fn parse_routes_workflow_modes_and_rejects_mixed_options() {
     use crate::workflows::Mode;
 
-    for (arguments, expected) in [
+    parses([
         (
-            &["check-workflows"][..],
+            &["check-workflows"],
             Ok(Task::CheckWorkflows(Mode::Inspect)),
         ),
         (
-            &["check-workflows", "--self-test"][..],
+            &["check-workflows", "--self-test"],
             Ok(Task::CheckWorkflows(Mode::SelfTest)),
         ),
         (
-            &["check-workflows", "--manifest", "input.json"][..],
+            &["check-workflows", "--manifest", "input.json"],
             Ok(Task::CheckWorkflows(Mode::Admit("input.json".into()))),
         ),
         (
-            &["check-workflows", "--manifest"][..],
+            &["check-workflows", "--manifest"],
             Err(UsageError::MissingWorkflowManifest),
         ),
         (
-            &["check-workflows", "--self-test", "--manifest"][..],
+            &["check-workflows", "--self-test", "--manifest"],
             Err(UsageError::UnexpectedArgument("--manifest".into())),
         ),
-    ] {
-        assert_eq!(parse(arguments.iter().map(OsString::from)), expected);
-    }
+    ]);
 }
 
 #[test]

@@ -81,6 +81,13 @@ pub(crate) enum Arch {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Digest(pub(crate) [u8; 32]);
 
+impl Definition {
+    /// The packages pinned for `arch`, in the pin file's order.
+    pub(crate) fn packages_for(&self, arch: Arch) -> impl Iterator<Item = &PackagePin> {
+        self.packages.iter().filter(move |pin| pin.arch == arch)
+    }
+}
+
 /// The dated snapshot archive the packages come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
@@ -215,10 +222,6 @@ impl Arch {
 
     /// The architecture this xtask was built for, if the cell has pins
     /// for it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "TODO(#47): `cell up` installs for the host")
-    )]
     pub(crate) fn host() -> Option<Self> {
         match std::env::consts::ARCH {
             "x86_64" => Some(Self::Amd64),

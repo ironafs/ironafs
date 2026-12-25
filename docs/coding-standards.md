@@ -220,14 +220,64 @@ number and is marked retired; new rules are appended.
         repository.
       - No dependence on test order; tests are safe to run in parallel.
     - **No retries, and a hang is a failure.**
-      - The runner's profiles retry nothing: a retry that passes hides a
-        determinism bug. Acceptance runs pass `--retries 0` explicitly,
-        because a command-line option or environment variable overrides the
-        profile.
+      - No test is ever retried: a retry that passes hides a determinism
+        bug. Acceptance runs pass `--retries 0` explicitly, because a
+        command-line option or environment variable overrides the profile.
+      - `cargo xtask check-retries` checks the places in the repository that
+        CI and `cargo xtask check` take retries from:
+        - In `.config/nextest.toml`, a `retries` key may only say
+          `retries = 0`, on its own line.
+        - Every file under `.github/`, each `.cargo/config` and
+          `.cargo/config.toml`, and every file of the xtask package are
+          read as text, comments included. These are the files git tracks,
+          and the untracked ones it does not ignore; their names are
+          compared without regard to case. `--retries` must have 0 after
+          it in one of three forms: `--retries 0` or `--retries=0`, each
+          with white space or the end of the file next, or
+          `"--retries", "0"` in a list. Every other spelling is refused,
+          such as `"--retries=0"` in quotes, `--retries "0"` and
+          `.arg("--retries").arg("0")`. So is a file that starts with a
+          UTF-16 byte order mark.
+        - Those files may not name `NEXTEST_RETRIES`, or select another
+          nextest configuration with `--config-file`, `--tool-config-file`
+          or `NEXTEST_CONFIG_FILE`. A cargo configuration may not include
+          another. None of the files, nor `.github`, `crates/xtask` or a
+          `.cargo`, may be a symbolic link.
+        - It does not see a name that is assembled from parts, spelled
+          with escapes or held in a UTF-16 file without a byte order mark,
+          code that changes or drops an accepted 0 before nextest gets it,
+          or anything that runs nextest again after a failure, such as a
+          loop or a workflow action. Nor does it read a file that git
+          ignores, a repository nested in this one, the nextest
+          configuration of another workspace in this repository, such as
+          `fuzz/`, a script elsewhere that a command runs, Rust code from
+          outside the xtask package that is built into it, or settings
+          outside the repository. It does not follow `CARGO_HOME` or
+          cargo's `--config <file>` to find more input. A file they name
+          still gets the ordinary text scan if it is one of the files
+          selected for that scan.
       - Nextest terminates a test that runs too long, so a deadlock fails
         instead of hanging (`.config/nextest.toml`).
+      - A timeout override cites the measured times it rests on. Heavy
+        tests join a thread-capped test group instead of getting a longer
+        timeout. A crate that runs the simulator has a per-test override
+        that terminates a test after a stated number of slow periods.
       - Doc-tests run outside nextest. They get a deadline from their CI step;
         by hand, a run that does not finish is a failure.
+    - **A flaky test is a bug** (`docs/specs/testing.md`, 5.4, point 6).
+      - A test that passes and fails on the same revision gets an issue
+        with the seed, the machine and both runs. If one of the runs was a
+        scheduled job, the issue holds only what 5.5, point 2, of that
+        specification lets leave the job.
+      - The pull request that exposed it waits until the test is fixed, or
+        until the issue is linked as a blocker the owner accepts.
+      - A diagnostic re-run is a separate run and never changes the first
+        result. A simulator seed that fails is a reproducer, never flaky.
+      - Quarantine means ignoring or skipping a test, never retrying it. It
+        needs an issue and the owner's decision. A quarantined test stays
+        in the test inventory (5.4, point 5), marked with its issue. No
+        check enforces this yet; the inventory check will, and until then
+        review does.
     - **Platforms.** Code behind an OS `cfg` is tested on that OS. CI runs
       the tests on Linux and lints the Windows and macOS targets from Linux;
       the change that adds the first code behind a Windows or macOS `cfg`

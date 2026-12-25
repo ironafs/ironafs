@@ -10,6 +10,7 @@ use super::{
 };
 use ironafs_test_support::{Property, Source};
 
+use crate::cell::archive::tests::APT_OPTIONS;
 use crate::cell::definition::{CaPin, Digest};
 use crate::cell::index::parse_packages;
 use crate::cell::runtime::tests::committed_definition;
@@ -128,17 +129,7 @@ fn check_index_refuses_a_record_other_than_pinned() {
 fn apt_options_scope_the_bundle_to_the_snapshot_host() {
     let definition = committed_definition();
 
-    assert_eq!(
-        apt_options(&definition),
-        [
-            "-o",
-            "Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem",
-            "-o",
-            "Acquire::https::snapshot.debian.org::Verify-Peer=true",
-            "-o",
-            "Acquire::https::snapshot.debian.org::Verify-Host=true",
-        ]
-    );
+    assert_eq!(apt_options(&definition), APT_OPTIONS);
 }
 
 #[test]

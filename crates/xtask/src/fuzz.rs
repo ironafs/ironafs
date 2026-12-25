@@ -380,6 +380,11 @@ pub(crate) fn is_git_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Whether `id`, a full object id, is Git's stand-in for no object.
+pub(crate) fn is_zero_id(id: &str) -> bool {
+    id.bytes().all(|byte| byte == b'0')
+}
+
 /// The tracked seeds of one target, sorted, as paths relative to the fuzz
 /// crate: each regular file git's index holds under its seed directory,
 /// read in `fuzz_dir`. Any entry there that the working tree holds
@@ -396,18 +401,27 @@ fn seeds(fuzz_dir: &Path, target: &str) -> Result<Result<Vec<PathBuf>, Violation
     Ok(seed_list(target, &tracked, &stray))
 }
 
-/// Git, run in `dir` on the repository that holds it: a hook's exported
-/// `GIT_DIR` and its kin would otherwise name another one, or the same one
-/// relative to another directory.
+/// What a hook exports to name its repository. A command run elsewhere
+/// would read another one there, or the same one relative to another
+/// directory.
+pub(crate) const REPOSITORY_ENV: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Git, run in `dir` on the repository that holds it.
 pub(crate) fn git_in(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    command_in(Path::new("git"), dir)
+}
+
+/// `program`, run in `dir` without [`REPOSITORY_ENV`], so that the Git it
+/// is or starts reads the repository that holds `dir`.
+pub(crate) fn command_in(program: &Path, dir: &Path) -> Command {
+    let mut command = Command::new(program);
     command.current_dir(dir);
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-    ] {
+    for name in REPOSITORY_ENV {
         command.env_remove(name);
     }
     command
@@ -430,6 +444,20 @@ pub(crate) fn git_ls_files(
         .map_err(Error::io(COMMAND))?;
     Error::check_status(COMMAND, output.status)?;
     Ok(output.stdout)
+}
+
+/// What [`git_ls_files`] prints, as text.
+///
+/// # Errors
+///
+/// As [`git_ls_files`], or if the listing is not UTF-8.
+pub(crate) fn git_ls_files_text(
+    fuzz_dir: &Path,
+    options: &[&str],
+    dir: &Path,
+) -> Result<String, Error> {
+    String::from_utf8(git_ls_files(fuzz_dir, options, dir)?)
+        .map_err(|_| Error::UnexpectedOutput("git ls-files"))
 }
 
 /// The path and object id of a regular stage-zero index entry, or the
