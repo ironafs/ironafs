@@ -13,7 +13,7 @@ Base: `7098942a10568b6e2d29c7bf0ba99f879f8171b1`.
 
 [The specifications' README](../specs/README.md), "Status": code that implements a `draft` specification was not to merge, except a spike. Now it merges when the sections it implements, and those they rest on, have passed every seat of their class as they land, with no finding open, and it does not ship until the whole specification is `reviewed`. The other gates stay.
 
-These texts named the old rule or relied on it. `directory-format.md` and `volume-incarnation.md` now cite ADR 0004, C6, point 3, which is the gate that holds them. `local-ipc-windows.md`, Q4, now blocks the merge itself, because it contradicts a Firm line of the ADR. The register's row E77 now holds further code too. The research note on the spike no longer quotes the old sentence. `testing.md`, 5.5, now has the check before a release. The README's sentence on review before code speaks of sections, and a record moves a specification out of `draft` only when it covers every section. The README and the template keep section numbers once merged code cites them; the same sentence in the specifications themselves is weaker and stays.
+These texts named the old rule or relied on it. `directory-format.md` and `volume-incarnation.md` now cite ADR 0004, C6, point 3, which is the gate that holds them. `local-ipc-windows.md`, Q4, now blocks the merge itself, because it contradicts a Firm line of the ADR. The register's row E77 now holds further code too. The research note on the spike no longer quotes the old sentence. `testing.md`, 5.5, now has the check before a build or a crate is handed out. The wire-format skill puts the specification, and its review, before the code. The README's sentence on review before code speaks of sections, and a record moves a specification out of `draft` only when it covers every section. The README and the template keep section numbers once merged code cites them; the same sentence in the specifications themselves is weaker and stays.
 
 ## Why
 
@@ -30,7 +30,7 @@ The rule was not kept. After the plan's order of 2026-11-28 (#41), which repeate
 
 | Round | Seat | Read | Verdict |
 |---|---|---|---|
-| 1 | `gemini:gemini-4-neon-high`, uncalibrated for rule texts | the first text (any draft could carry merged code) | FAIL 2/4/1 |
+| 1 | `gemini:gemini-4-neon-high`, uncalibrated on IronAFS | the first text (any draft could carry merged code) | FAIL 2/4/1 |
 | 2 | `gemini:gemini-4-neon-high`, as above | 60bc106d, the present form | FAIL 3/3/0 |
 | 2 | `glm:glm-5.3` at max, uncalibrated on IronAFS | 60bc106d | FAIL 1/1/4 |
 | 3 | `gemini:gemini-4-neon-high`, as above | 3e81ebb0, the fixes | FAIL 0/2/3 |
@@ -48,7 +48,18 @@ Round 2, by what was done:
 
 Round 3. Fixed: a section changed after its review is read again by every seat, however small the change; the security review is asked for in class S and R only; a published crate counts as shipped, and the check in `testing.md` comes before anything is handed out; the wire-format skill puts the specification's review before the code; one commit in the list above merged no code and is out. GLM asked for the security review and for the convergence note below.
 
-**Convergence.** Gemini went from 2 blockers and 4 majors to 3 and 3 to 0 and 2; GLM from 1 and 1 to none. Round 1 asked what may merge at all, round 2 who reads which text, round 3 the width of single words. None of round 3's findings comes from a mechanism that a fix added. The fix after round 3 is past the second. The owner left such rounds to the controller on 2026-12-24: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". The effort of the Gemini seats is part of their model id; quota headroom was not reported.
+Round 4, Gemini. Fixed: whoever reviews the code reads a changed section again too, and the code against it; the wire-format skill no longer puts the specification under "in the same commit"; this record's list of changed texts, its labels and the convergence note, which said that round 3 asked about single words only.
+
+**Convergence** (blockers, majors, minors; every finding but the ones named "not taken" was confirmed and is fixed):
+
+| Seat | Round 1 | Round 2 | Round 3 | Round 4 |
+|---|---|---|---|---|
+| Gemini | 2/4/1 | 3/3/0 | 0/2/3 | 0/3/2 |
+| GLM | - | 1/1/4 | 0/0/2 | MISSING |
+
+Fix round 2 brought in two of Gemini's five findings of round 3 (the security review asked of every class; the reach of "ships") and a wrong claim about the workflow in this record. Of round 4, one major is in the rule and was there since round 2; the other two majors are this record's own statements. The findings went from what may merge, to who reads which text, to one missing reader and this record. All are consistency or contract findings; none asks for a mechanism.
+
+The fixes after rounds 3 and 4 are past the second. `docs/workflow.md`, section 3, step 7, wants the owner's permission for each change by name. The controller did not ask: on 2026-12-24 the owner left the decision to it for every change, "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". That is a departure from the step's words, and the owner sees it before the merge. The controller went on because the blockers were gone and each fix was a sentence. The effort of the Gemini seats is part of their model id; quota headroom was not reported.
 
 ## Checks
 

@@ -33,23 +33,24 @@ follows this skill. Coding standards rules 1–3 and 9 apply too.
 - **Reserved fields stay reserved.** They are never repurposed. A new meaning
   needs a new field or a version.
 
-## Every format change carries, in the same commit
+## Every format change
 
-1. **The spec** in `docs/specs/`, reviewed before the code is written from
-   it: layout, field types and order, caps,
-   tolerance decisions, and the sources it rests on (ADRs 0001 and 0007:
-   facts only, in IronAFS's own words).
-2. **Round-trip property tests**, where an encoder exists: decode(encode(x))
+It rests on **the spec** in `docs/specs/`, reviewed before the code is
+written from it: layout, field types and order, caps, tolerance decisions,
+and the sources it rests on (ADRs 0001 and 0007: facts only, in IronAFS's
+own words). The code carries, in the same commit:
+
+1. **Round-trip property tests**, where an encoder exists: decode(encode(x))
    == x for every value the encoder accepts, and encode(decode(b)) == b for
    every *canonical* input b. For accepted non-canonical inputs (tolerated
    padding or trailing bytes), test the decoded value and the canonical
    re-encoding. Read-only parsers are tested against independent fixtures and
    their invariants.
-3. **A fuzz target** for the decoder, in the top-level `fuzz/` crate
+2. **A fuzz target** for the decoder, in the top-level `fuzz/` crate
    (coding standards rule 20). Fuzzing needs nightly Rust and runs on Linux
    and macOS.
-4. **A reject corpus:** inputs that must fail, each with the reason.
-5. **Golden vectors with independent expected bytes**, derived from the spec,
+3. **A reject corpus:** inputs that must fail, each with the reason.
+4. **Golden vectors with independent expected bytes**, derived from the spec,
    or from captures reduced to what the test needs, with synthetic identities
    and keys, inspected before they are added (ADR 0001). Never from another
    implementation's test files. Snapshots made by IronAFS's own encoder are

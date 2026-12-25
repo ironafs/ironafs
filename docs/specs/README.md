@@ -118,11 +118,11 @@ Rules:
 - Code that implements a `draft` specification merges only when the sections
   it implements, and those they rest on, have passed every seat their class
   requires (for class S and R, the security review too), with no finding
-  open. The seats read the text as it lands: a section changed after its
-  review is read again by each of them, however small the change. The review
-  record names the sections, the pull request names the record, and the
-  code's reviews check both. A spike that says so and is not shipped is the
-  one exception.
+  open. These seats, and those that review the code, read the text as it
+  lands: a section changed after its review is read again by each of them,
+  however small the change, and the code against it. The review record names
+  the sections, the pull request names the record, and the code's reviews
+  check both. A spike that says so and is not shipped is the one exception.
   - Every other gate stays: an ADR's (ADR 0004, C6, and N31), an open
     question's, the register's.
   - Such code does not ship: nothing that the project hands out, a build or
