@@ -302,11 +302,14 @@ the message, because every item is a whole number of units
    value of it encodes to no bytes: void, a fixed-length opaque of length
    0, a fixed-length array of 0 elements, and a structure or fixed-length
    array made only of such types. Such a type may not be the element type
-   of an array, fixed or variable. The generator computes `s_min` for
-   every type and refuses a definition that breaks this `[OWN]`: an array
-   of zero-width elements would let a count drive a loop that no input
-   bytes back (5.2, point 6). Every other type's `s_min` is a whole number
-   of units, so at least 4 bytes `[X1 §3: CONFIRMED]`. Structures have at
+   of an array, fixed or variable `[OWN]`. Otherwise a count could drive a
+   loop that no input bytes back (5.2, point 6). A generator computes
+   each type's `s_min` and rejects such arrays. For handwritten codecs,
+   review checks element widths and the stated minima (10.6).
+   `Decoder::array` and `Decoder::fixed_array` require `S_MIN` ≥ 4 at
+   compile time. On encode, sizing checks the width of each element it
+   visits (5.5). A positive `s_min` is a whole number of units, so at
+   least 4 bytes `[X1 §3: CONFIRMED]`. Structures have at
    least one component `[X1 §6.3: CONFIRMED]`. A union whose selected arm
    is void still encodes its 4-byte discriminant `[X1 §4.15: CONFIRMED]`.
 6. **Strings are bytes.** XDR defines a string's bytes as ASCII
@@ -332,7 +335,7 @@ the message, because every item is a whole number of units
      key's bytes into any field, not only the secret one. Every opaque
      and string field, fixed or variable, is borrowed from the input, and
      so is every integer, hyper and open enumeration: the decoded value
-     holds a reference to its 4 or 8 bytes, and the generated accessor
+     holds a reference to its 4 or 8 bytes, and the field's accessor
      converts them when the caller reads the field. A closed enumeration
      or a boolean is checked and held as the declared value it names. No
      copy of an input byte outlives a failed decode (5.4, point 13); the
@@ -369,14 +372,13 @@ the message, because every item is a whole number of units
      component, the refusal by the entry point that returns the
      encoder's own buffer, and the decoder's redaction of errors
      (section 7, point 2) all read the type's one flag, so they cannot
-     disagree. The generator sets each type's own flag from the rows of
-     its cap table marked in the Secret column, field rows capped or not
-     and a named type's own row, and combines it with the flags of its
-     components, elements and arms (5.2, point 5, "Which type's
-     flag a marked row sets"). So every message that can
-     hold a secret, directly, through a generic caller or as a
-     component of another message, is refused at build time by the
-     entry point that returns the encoder's own buffer;
+     disagree. Secret marks on field rows, capped or not, and on a
+     named type's row set the declaring type's own flag. The codec
+     combines it with the flags of the type's components, elements and
+     arms (5.2, point 5, "Which type's flag a marked row sets").
+     So every message that can hold a secret, directly, through a generic
+     caller or as a component of another message, is refused at build
+     time by the entry point that returns the encoder's own buffer;
    - **decoding takes everything from the type.** The decode entry
      points take the message's type and no descriptor: the message cap,
      the memory budget and the secrecy all come from the type, so a type
@@ -388,7 +390,7 @@ the message, because every item is a whole number of units
      (5.2, point 9.2, "One decode, one ledger");
    - redaction covers the whole decoded value, not only the secret
      field, for the same reason: misframing can put a key's bytes in any
-     field. The generated type of a secret-bearing message, every
+     field. The type of a secret-bearing message, every
      structure, union and array inside it, and the wrapper that each of
      its field accessors returns, borrowed bytes and integers alike, have
      a `Debug` that prints the type and field names only, never a value,
@@ -432,8 +434,8 @@ the message, because every item is a whole number of units
 ### 5.2 Caps
 
 1. **Every variable-length item has a cap.** Each variable-length opaque,
-   string and variable-length array field in an IronAFS definition carries
-   a named cap. A variable-length item without one is refused, by the
+   string and variable-length array field carries a named cap.
+   A variable-length item without one is refused, by the
    generator or in the review of a handwritten codec `[OWN]`, from
    coding standards rule 3 and ADR 0004's constraint 4. An absent declared bound means 2³² − 1
    `[X1 §4.10, §4.11, §4.13: CONFIRMED]`, so without a cap a peer could
@@ -521,8 +523,7 @@ the message, because every item is a whole number of units
    has an item row of its own: its cap name is `<interface>.<type>`, its
    Field names the type, its Kind is the type's own kind, its Cap and
    Declared bound are "none", and its Secret is yes. Such a row sets
-   that named type's own flag and emits no cap constant; like a secret
-   field's row with no cap, it records only the flag.
+   only the named type's own flag. It has no cap constant.
 
    The codec carries each cap as a named constant derived from
    the cap name, and the tests that check it cite the name. A cap name is
@@ -550,8 +551,9 @@ the message, because every item is a whole number of units
    row: the type has one flag (5.1, point 8), so the field is secret in
    every message that reaches it, through any path. Every row, in any
    message's table, that reaches the same field of the same declaring
-   type carries the same Secret mark; the generator refuses tables that
-   disagree `[OWN]`. A mark does not set the flag of the field's own
+   type carries the same Secret mark. A generator rejects a mismatch,
+   as does review for handwritten codecs (10.6) `[OWN]`.
+   A mark does not set the flag of the field's own
    type, nor clear it. That type keeps the flag its own rows and its
    components give it: an integer type stays plain, so a parent with a
    secret integer field says so through its own flag, and a field whose
@@ -636,7 +638,7 @@ the message, because every item is a whole number of units
       handwritten decoder. The entry points do redact what such a
       decoder returns (section 7, point 2), which is a guarantee about
       the returned error only.
-   3. **The static proof.** The generator also computes, for each type T,
+   3. **The static proof.** For each decoded type T the codec states
       a heap ratio r(T): an upper bound on the bytes requested for a
       decoded value of T per byte of its encoding. Integers, enumerations,
       booleans, hypers, fixed-length opaque data held inline and void
@@ -691,7 +693,7 @@ the message, because every item is a whole number of units
       request outside the ledger.
    5. **Not measured.** The allocator's per-allocation overhead and any
       capacity it gives beyond a request are outside the budget. So the
-      generator also bounds how many reservations a decode makes, as a
+      codec also bounds the number of reservations per decode, as a
       count per unit of encoding, q(T), alongside r(T) and in the same
       checked arithmetic (section 6, A8): q = 0 for a type that reserves
       nothing; q = 1 for a variable-length opaque or string, one
@@ -736,13 +738,15 @@ the message, because every item is a whole number of units
        storage that already holds them, and either way their number is
        exactly the declared length. In a secret-bearing message, 5.1,
        point 8, binds it as well.
-       A definition may also mark a union arm or a structure component
-       out of line, held in a one-element buffer reserved the same way.
-       That is how a type with a large arm meets point 1. The generator
-       refuses to hold out of line a type whose `s_min` is 0 (5.1,
-       point 5), such as a void arm: no encoded bytes would back its
-       reservation (points 9.3 and 9.5). Before it reserves the slot,
-       the decoder checks, through the bounded cursor, that `s_min` of
+       A union arm or structure component may also be held out of line.
+       On decode it uses a one-element buffer reserved the same way. That is how
+       a type with a large arm meets point 1. A type with `s_min` of 0,
+       such as a void arm (5.1, point 5), is never held out of line.
+       No bytes would back its reservation (points 9.3 and 9.5).
+       A generator rejects such a reservation. `Decoder::out_of_line`
+       requires `S_MIN` ≥ 4 at compile time, and review checks the
+       stated minimum (10.6). Before it reserves the slot, the decoder
+       checks, through the bounded cursor, that `s_min` of
        the held type fits within the tightest limit and the bytes
        remaining, as for a one-element array (5.4, point 2), so a
        truncated input never reserves a slot that no input bytes back;
@@ -1550,8 +1554,7 @@ over the test types above.
   value gives `NonZeroPadding` at that byte's offset.
 - **P8** A decode of `sealed` copies nothing from the input: every byte
   and integer field of the decoded value refers into the input buffer
-  (checked by comparing addresses, through test-only accessors of the
-  generated value that return the references it holds), and
+  (the test compares addresses through `reveal` and `reveal_bytes`), and
   the hook records no request for a byte field (5.1, point 8). For any
   two accepted inputs of `sealed`, the `Debug` text of the decoded value,
   and of the wrapper each field accessor returns, is the same, so no

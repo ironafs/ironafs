@@ -524,7 +524,7 @@ declared bound found by observation and lowers a cap that exceeds it
 
 | Cap name | Field | Kind | Declared bound | Cap | Direction | Memory budget | Secret | Why |
 |---|---|---|---|---|---|---|---|---|
-| `ka.request` | message | message | MISSING | 4 bytes | out | 4 bytes | | the procedure number alone (5.1.3); the capture-backed version raises it only if the procedure has arguments |
+| `ka.request` | message | message | MISSING | 4 bytes | out | — | | the procedure number alone (5.1.3); the capture-backed version raises it only if the procedure has arguments |
 | `ka.reply` | message | message | MISSING | 64 bytes | in | 64 bytes | | a fixed-size reply holding one time (5.1.4); 64 bytes is sixteen 32-bit words, far above any time encoding, and is also the call's `rx.call.reply_max`, so Rx buffers no more |
 
 Other limits `[OWN]`:

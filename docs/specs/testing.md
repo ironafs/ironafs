@@ -641,12 +641,14 @@ Everything in 5.2.1, plus:
    request that adds a codec plants in it those of the two defects above
    that it can have, and shows its tests red.
 
-   No census reads handwritten tests, and CI has nothing to regenerate. So
-   a message that never calls the helper, a field without its D4 case in
-   each direction the message has, a secret-bearing message without D8, or
-   a padding byte, reserved byte or discriminant left out of D6 is found
-   by review only, which compares the tests with the cap table, message by
-   message and field by field.
+   No census reads handwritten tests, and CI has nothing to regenerate.
+   Review alone checks the tests against the cap table, message by
+   message and field by field. Check D4 for the message cap and each
+   field cap in every supported direction, and D8 for every secret-bearing
+   message. For each decoded message, check that the tests call the
+   helper, run D10 on a largest valid input within the message cap and
+   cover every padding byte, reserved byte and discriminant in D6.
+   If the message also has an encoder, check D3 both ways.
    For a message that is only encoded, no test here shows its nesting
    depth, or that a long fixed-length opaque is out of line. The XDR
    profile, 10.6, gives both to review.

@@ -894,7 +894,7 @@ inline_fits!(
 );
 
 // What a codec's generator or author proves for every decoded message
-// (docs/specs/xdr.md, 5.2, points 9.3 and 10), from the constants above.
+// (docs/specs/xdr.md, 5.2, points 9.3, 9.5 and 10), from the constants above.
 const _: () = assert!(proven::<Shade>());
 const _: () = assert!(proven::<Shaded>());
 const _: () = assert!(proven::<Flag>());
