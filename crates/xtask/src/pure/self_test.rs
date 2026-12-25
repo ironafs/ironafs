@@ -176,6 +176,18 @@ fn is_source_in(violation: &Violation, file: &str, line: usize, name: &str) -> b
         if found == Path::new(file) && *at == line && named == name)
 }
 
+/// Whether the violation refuses the test-support path `name` in the planted
+/// unit-test module at `line`, with its reason and its whole message.
+fn is_test_support(violation: &Violation, line: usize, name: &str) -> bool {
+    let expected =
+        "a pure crate's library source may use only Property and Source from ironafs-test-support";
+    is_source_in(violation, TOP_TESTS, line, name)
+        && matches!(violation, Violation::Source { reason, .. } if *reason == expected)
+        && violation.to_string()
+            == format!("{TOP_TESTS}:{line}: names {name}: {expected} (testing.md §5.1)")
+                .replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
 /// A file of the planted crate outside its library's directory.
 fn is_extern_in(violation: &Violation, file: &str, line: usize) -> bool {
     matches!(violation, Violation::Extern { file: found, line: at }
@@ -255,17 +267,31 @@ const CASES: &[Case] = &[
                 Some("use ironafs_test_support::SeededClock;\n"),
             );
         },
-        expect: &[|found| {
-            is_source_in(found, TOP_TESTS, 1, "ironafs_test_support::SeededClock")
-                && matches!(found, Violation::Source { reason, .. }
-                    if *reason == "a pure crate's library source may use only Property and Source \
-                                   from ironafs-test-support")
-                && found.to_string()
-                    == "crates/ironafs-xdr/src/tests.rs:1: names ironafs_test_support::SeededClock: \
-                        a pure crate's library source may use only Property and Source from \
-                        ironafs-test-support (testing.md §5.1)"
-                        .replace('/', std::path::MAIN_SEPARATOR_STR)
-        }],
+        expect: &[|found| is_test_support(found, 1, "ironafs_test_support::SeededClock")],
+    },
+    Case {
+        name: "SeededClock after a shift, after a macro marker and by a bare crate name",
+        plant: |fixture| {
+            fixture.file(
+                TOP,
+                "src/tests.rs",
+                Some(
+                    "macro_rules! run { (go $e:expr) => { $e }; }\n\
+                     fn shifted(x: u64) -> bool {\n\
+                         x << 1 > ::ironafs_test_support::SeededClock::from_seed(1)\n\
+                     }\n\
+                     fn marked() {\n\
+                         let _ = run!(go ::ironafs_test_support::SeededClock::from_seed(1));\n\
+                         support!(. ironafs_test_support);\n\
+                     }\n",
+                ),
+            );
+        },
+        expect: &[
+            |found| is_test_support(found, 3, "ironafs_test_support::SeededClock::from_seed"),
+            |found| is_test_support(found, 6, "ironafs_test_support::SeededClock::from_seed"),
+            |found| is_test_support(found, 7, "ironafs_test_support"),
+        ],
     },
     Case {
         name: "extern crate std in a pure crate",

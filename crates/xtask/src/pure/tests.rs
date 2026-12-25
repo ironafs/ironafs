@@ -323,6 +323,62 @@ fn library_names_allow_property_source_and_unrelated_names() {
 }
 
 #[test]
+fn library_names_refuse_test_support_after_a_closing_angle_or_a_macro_marker() {
+    // Lines 15 to 18 select allowed exports or stand outside a macro.
+    let source = "let _ = x << 1 > ::ironafs_test_support::SeededClock::from_seed(1);\n\
+                  let _ = x as Alias<u8> << 1 > ::ironafs_test_support::SeededClock::from_seed(1);\n\
+                  let _ = if x << 1 >= 2 { 1 } else { 2 } > ::ironafs_test_support::SeededClock::from_seed(1);\n\
+                  let _ = match v { _ if x << 1 > 0 => n > ::ironafs_test_support::SeededClock::from_seed(1), _ => false };\n\
+                  macro_rules! run { (go $e:expr) => { $e }; }\n\
+                  let _ = run!(go ::ironafs_test_support::SeededClock::from_seed(1));\n\
+                  let _ = run!(other::ironafs_test_support::SeededClock);\n\
+                  let _ = run!(ironafs_test_support::Property ::ironafs_test_support::SeededClock::from_seed(1));\n\
+                  run!(use ironafs_test_support::Property ::ironafs_test_support::SeededClock::from_seed(1));\n\
+                  run!(use x as ::ironafs_test_support::SeededClock::from_seed(1));\n\
+                  run!(extern crate ironafs_test_support ::ironafs_test_support::SeededClock::from_seed(1));\n\
+                  let _ = run!(. ironafs_test_support::SeededClock::from_seed(1));\n\
+                  let _ = outer!(inner!(x), go ::ironafs_test_support::SeededClock::from_seed(1));\n\
+                  type Local = Local<<T as LocalTrait>::ironafs_test_support>;\n\
+                  let _ = x << 1 > ::ironafs_test_support::Source::from_seed(1);\n\
+                  let _ = run!(go ::ironafs_test_support::Property::new(\"x\"));\n\
+                  cfg_if! { if #[cfg(unix)] { use ironafs_test_support::{Property, Source}; } }\n\
+                  type Clock = other::ironafs_test_support::SeededClock;\n\
+                  let _ = run!(value.ironafs_test_support);\n\
+                  let _ = run!(value.ironafs_test_support::<u8>());\n\
+                  type Spaced = Local< <T as LocalTrait>::ironafs_test_support>;\n\
+                  impl<T> ::ironafs_test_support::SeededClock for Local<T> {}\n\
+                  grab!(use ironafs_test_support::{});\n";
+    assert_eq!(
+        names(source, None),
+        [
+            (1, "ironafs_test_support::SeededClock::from_seed".into()),
+            (2, "ironafs_test_support::SeededClock::from_seed".into()),
+            (3, "ironafs_test_support::SeededClock::from_seed".into()),
+            (4, "ironafs_test_support::SeededClock::from_seed".into()),
+            (6, "ironafs_test_support::SeededClock::from_seed".into()),
+            (7, "ironafs_test_support::SeededClock".into()),
+            (8, "ironafs_test_support::SeededClock::from_seed".into()),
+            (9, "ironafs_test_support::SeededClock::from_seed".into()),
+            (10, "ironafs_test_support::SeededClock::from_seed".into()),
+            (11, "extern".into()),
+            (
+                11,
+                "ironafs_test_support::ironafs_test_support::SeededClock::from_seed".into()
+            ),
+            (11, "ironafs_test_support::SeededClock::from_seed".into()),
+            (12, "ironafs_test_support::SeededClock::from_seed".into()),
+            (13, "ironafs_test_support::SeededClock::from_seed".into()),
+            (14, "ironafs_test_support".into()),
+            (19, "ironafs_test_support".into()),
+            (20, "ironafs_test_support".into()),
+            (21, "ironafs_test_support".into()),
+            (22, "ironafs_test_support::SeededClock".into()),
+            (23, "ironafs_test_support".into()),
+        ]
+    );
+}
+
+#[test]
 fn library_names_refuse_macro_names_anywhere() {
     let source = "#![no_std]\n\
                   macro_rules! pull { ($bang:tt $name:ident) => { $name $bang(\"x\"); }; }\n\

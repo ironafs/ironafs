@@ -284,35 +284,6 @@ fn std_paths_find_absolute_roots_after_operators_and_where() {
 }
 
 #[test]
-fn std_paths_ignore_names_after_angle_bracket_path_tails() {
-    let source = "let _ = Local::<Option<u8>>::std;\n\
-                  let _ = ConstLocal::<{ 8 >> 1 }>::std;\n\
-                  let _ = <fn() -> u8 as LocalTrait>::std;\n\
-                  let _ = <*const &&u8 as LocalTrait>::std;\n\
-                  let _ = Local::<u8, u16>::std;\n\
-                  let _ = <Local<u8, u16> as LocalTrait>::std;\n";
-
-    assert_eq!(paths(source), []);
-}
-
-#[test]
-fn std_paths_ignore_qualified_function_pointer_tails() {
-    let source = r"trait LocalTrait {
-    #[expect(non_upper_case_globals)]
-    const std: () = ();
-}
-impl<T> LocalTrait for T {}
-fn local_items() {
-    let _ = <fn(&u8) -> &&u8 as LocalTrait>::std;
-    let _ = <for<'a> fn(&'a u8) -> &'a &'a u8 as LocalTrait>::std;
-    let _ = <u8 as LocalTrait>::std;
-}";
-
-    // The bare declaration on line 3 is collected.
-    assert_eq!(paths(source), [("std".into(), 3)]);
-}
-
-#[test]
 fn std_paths_find_absolute_roots_after_higher_ranked_binders() {
     let source = r"fn higher_ranked_trait<F>()
 where
@@ -340,6 +311,92 @@ fn logical(n: usize) {
             ("std::slice::Iter".into(), 8),
             ("std::sync::Arc".into(), 13),
             ("std::mem::size_of".into(), 17),
+        ]
+    );
+}
+
+#[test]
+fn std_paths_find_every_absolute_root_after_a_closing_angle() {
+    // Lines 13 and 14 name a local associated item: the price of a rule
+    // that does not guess which `>` closes a generic list.
+    let source = "let _ = n > ::std::fs::read(p);\n\
+                  let _ = x << 1 > ::std::fs::read(p);\n\
+                  let _ = if x << 1 < 2 { 1 } else { 2 } > ::std::fs::read(p);\n\
+                  let _ = match v { _ if x << 1 < 0 => n > ::std::fs::read(p), _ => false };\n\
+                  if x < 1 { return false; } n > ::std::fs::read(p)\n\
+                  while x < 1 { x += 1; } n > ::std::fs::read(p)\n\
+                  let _ = 0 < 1 .. 2 > ::std::fs::read(p);\n\
+                  let _ = s < |x: usize| x > ::std::fs::read(p);\n\
+                  impl<T> ::std::fs::read for Local<T> {}\n\
+                  impl<'a> ::std::fs::read for Local<'a> {}\n\
+                  let _ = \"a\" < \"b\" && n > ::std::fs::read(p);\n\
+                  let _ = a < b? && n > ::std::fs::read(p);\n\
+                  let _ = Local::<u8>::std;\n\
+                  let _ = <fn() -> u8 as LocalTrait>::std;\n";
+
+    let mut expected: Vec<(String, usize)> = (1..=12)
+        .map(|line| ("std::fs::read".to_owned(), line))
+        .collect();
+    expected.extend((13..=14).map(|line| ("std".to_owned(), line)));
+    assert_eq!(paths(source), expected);
+}
+
+#[test]
+fn std_paths_find_roots_after_any_marker_inside_a_macro() {
+    // Lines 15, 18 and 19 are outside a macro: none of them names the
+    // standard library.
+    let source = "macro_rules! run { (go $e:expr) => { $e }; }\n\
+                  let _ = run!(go ::std::mem::size_of::<u8>());\n\
+                  let _ = run!((go ::std::fs::read(p)));\n\
+                  let _ = run!(other::std::net::Thing);\n\
+                  let _ = run![tag ::std::time::Instant::now()];\n\
+                  run! { tag ::std::env::var(\"X\") }\n\
+                  let _ = r#match!(go ::std::process::exit(1));\n\
+                  let _ = run!(std::thread ::std::fs::read(p));\n\
+                  run!(use std::thread ::std::fs::read(p));\n\
+                  run!(use x as ::std::fs::read(p));\n\
+                  run!(extern crate std ::std::fs::read(p));\n\
+                  cfg_if! { if #[cfg(unix)] { use std::{fs, net}; } }\n\
+                  let _ = run!(. std::fs::read(\"x\"));\n\
+                  let _ = outer!(inner!(x), go ::std::fs::read(p));\n\
+                  let _ = other::std::net::Thing;\n\
+                  let _ = run!(value.std);\n\
+                  let _ = run!(value.std::<u8>());\n\
+                  fn f() -> bool { return !(other::std::net::Thing::ok()); }\n\
+                  fn g() -> ! { let _ = other::std::net::Thing; loop {} }\n\
+                  macro_rules! m { ($t:tt) => { $t ::std::fs::read(p) } }\n\
+                  grab!(use std::{});\n\
+                  grab!(use std::{::});\n\
+                  grab!(use ::std::{});\n\
+                  grab!(extern crate std::{});\n";
+
+    assert_eq!(
+        paths(source),
+        [
+            ("std::mem::size_of".into(), 2),
+            ("std::fs::read".into(), 3),
+            ("std::net::Thing".into(), 4),
+            ("std::time::Instant::now".into(), 5),
+            ("std::env::var".into(), 6),
+            ("std::process::exit".into(), 7),
+            ("std::thread::std::fs::read".into(), 8),
+            ("std::fs::read".into(), 8),
+            ("std::thread::std::fs::read".into(), 9),
+            ("std::fs::read".into(), 9),
+            ("std::fs::read".into(), 10),
+            ("std::std::fs::read".into(), 11),
+            ("std::fs::read".into(), 11),
+            ("std::fs".into(), 12),
+            ("std::net".into(), 12),
+            ("std::fs::read".into(), 13),
+            ("std::fs::read".into(), 14),
+            ("std".into(), 16),
+            ("std".into(), 17),
+            ("std::fs::read".into(), 20),
+            ("std".into(), 21),
+            ("std".into(), 22),
+            ("std".into(), 23),
+            ("std".into(), 24),
         ]
     );
 }

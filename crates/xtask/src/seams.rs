@@ -71,7 +71,7 @@ use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
 use crate::rust_source::{
-    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, punct,
+    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, opens_macro, punct,
 };
 
 #[cfg(test)]
@@ -1441,11 +1441,9 @@ pub(crate) fn inside_macro(
 ) -> bool {
     let mut index = from;
     while index < at {
-        let opens_macro = is_punct(tokens, index, '!')
-            && index > 0
-            && name(tokens.get(index - 1)).is_some()
-            && matches!(punct(tokens.get(index + 1)), Some('(' | '[' | '{'));
-        if opens_macro && let Some(close) = closing(tokens, index + 1) {
+        if opens_macro(tokens, index, name)
+            && let Some(close) = closing(tokens, index + 1)
+        {
             if at < close {
                 return true;
             }

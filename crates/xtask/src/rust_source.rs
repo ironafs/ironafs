@@ -20,6 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::Error;
+use crate::os::grammar::plain_name;
 
 #[cfg(test)]
 mod tests;
@@ -707,6 +708,19 @@ pub(crate) fn std_paths(tokens: &[Token]) -> Vec<SourcePath> {
 
 /// Lists imports and qualified paths starting at `root`. A bare root
 /// is included because a macro can use it to build a path.
+///
+/// Inside the delimiters of a macro invocation or of a `macro_rules!`
+/// definition, nested groups included, no token is skipped after a path,
+/// and every `root` starts a path, whatever stands before it
+/// (`run!(go ::std::fs::read(p))`, `run!(other::std::fs::read(p))`,
+/// `run!(. std)`): the macro decides what its input means. A local path
+/// with a later segment spelled `root` is grouped explicitly outside the
+/// macro, by an import or a binding, and passed in as one name:
+/// `use other::std::net::Thing;`, then `run!(Thing)`. Outside a macro, such
+/// a relative path is not listed.
+///
+/// After a `>`, `::root` always starts a path, so an associated item that
+/// is itself named `root` (`Vec::<T>::std`) is listed too.
 pub(crate) fn named_paths(tokens: &[Token], root: &str) -> Vec<SourcePath> {
     paths(tokens, Some(root))
         .into_iter()
@@ -849,11 +863,33 @@ pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
 fn paths(tokens: &[Token], root: Option<&str>) -> Vec<(SourcePath, bool)> {
     let mut paths = Vec::new();
     let mut index = 0;
+    // The closer of the macro invocation the walk is in. An unclosed one
+    // runs to the end, so the walk fails closed.
+    let mut macro_end = None;
     while let Some(token) = tokens.get(index) {
+        if macro_end.is_some_and(|end| index >= end) {
+            macro_end = None;
+        }
+        if macro_end.is_none()
+            && let Some(open) = macro_opener(tokens, index)
+        {
+            macro_end = Some(closing(tokens, open).unwrap_or(tokens.len()));
+        }
+        let in_macro = macro_end.is_some();
         let line = token.line;
         let mut found = Vec::new();
         let mut imported = true;
-        index = match &token.kind {
+        // Inside a macro an import's head is listed with its tree, not again
+        // as a bare root, unless the tree lists nothing (`use std::{}`).
+        let past_head = |head: usize, listed: bool| {
+            if listed && ident(tokens.get(head)) == root {
+                head + 1
+            } else {
+                index + 1
+            }
+        };
+        // Where the walk goes on outside a macro, and inside one.
+        let (outside, inside) = match &token.kind {
             TokenKind::Ident(word) if word == "use" && !token.raw => {
                 let start = index + 1;
                 let start = if is(tokens, start, &TokenKind::PathSep) {
@@ -861,30 +897,34 @@ fn paths(tokens: &[Token], root: Option<&str>) -> Vec<(SourcePath, bool)> {
                 } else {
                     start
                 };
-                use_tree(tokens, start, String::new(), &mut found)
+                let end = use_tree(tokens, start, String::new(), &mut found);
+                (end, past_head(start, !found.is_empty()))
             }
             TokenKind::Ident(word)
                 if word == "extern"
                     && !token.raw
                     && matches!(tokens.get(index + 1), Some(Token { kind: TokenKind::Ident(next), .. }) if next == "crate") =>
             {
-                use_tree(tokens, index + 2, String::new(), &mut found)
+                let start = index + 2;
+                let end = use_tree(tokens, start, String::new(), &mut found);
+                (end, past_head(start, !found.is_empty()))
             }
             TokenKind::Ident(word)
-                if root == Some(word.as_str()) && starts_a_path(tokens, index) =>
+                if root == Some(word.as_str()) && starts_a_path(tokens, index, in_macro) =>
             {
                 imported = false;
                 if is(tokens, index + 1, &TokenKind::PathSep) {
-                    expression_path(tokens, index, &mut found)
+                    (expression_path(tokens, index, &mut found), index + 1)
                 } else {
                     // A bare root, as a macro argument or before a macro
                     // fragment, can build any path out of sight.
                     found.push(word.clone());
-                    index + 1
+                    (index + 1, index + 1)
                 }
             }
-            _ => index + 1,
+            _ => (index + 1, index + 1),
         };
+        index = if in_macro { inside } else { outside };
         paths.extend(
             found
                 .into_iter()
@@ -1148,13 +1188,47 @@ pub(crate) fn punct_pair(tokens: &[Token], at: usize, first: char, second: char)
     })
 }
 
+/// Whether the `!` at `bang` follows a name `name` accepts and opens the
+/// delimiter of a macro invocation.
+pub(crate) fn opens_macro(
+    tokens: &[Token],
+    bang: usize,
+    name: fn(Option<&Token>) -> Option<&str>,
+) -> bool {
+    is_punct(tokens, bang, '!')
+        && bang > 0
+        && name(tokens.get(bang - 1)).is_some()
+        && matches!(punct(tokens.get(bang + 1)), Some('(' | '[' | '{'))
+}
+
+/// The delimiter that opens the input of the macro invocation, or the rules
+/// of the `macro_rules!` definition, whose `!` is at `bang`. A definition
+/// counts because a fragment before a path can expand to a keyword or an
+/// operator (`$t ::std::fs::read(p)`).
+fn macro_opener(tokens: &[Token], bang: usize) -> Option<usize> {
+    if opens_macro(tokens, bang, plain_name) {
+        return Some(bang + 1);
+    }
+    let defines = is_punct(tokens, bang, '!')
+        && previous_is(tokens, bang, "macro_rules")
+        && ident(tokens.get(bang + 1)).is_some()
+        && matches!(punct(tokens.get(bang + 2)), Some('(' | '[' | '{'));
+    defines.then_some(bang + 2)
+}
+
 fn is(tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
     tokens.get(index).is_some_and(|token| &token.kind == kind)
 }
 
 /// Whether the identifier at `index` begins a path rather than continuing
-/// one (`other::std`) or naming a field (`value.std`).
-fn starts_a_path(tokens: &[Token], index: usize) -> bool {
+/// one (`other::std`) or naming a field (`value.std`). Inside a macro
+/// invocation (`in_macro`) it always begins one: the macro can take the
+/// tokens before it as a marker of its own, as in
+/// `run!(go ::std::fs::read(p))`, and build a path from a bare name.
+fn starts_a_path(tokens: &[Token], index: usize, in_macro: bool) -> bool {
+    if in_macro {
+        return true;
+    }
     let Some(before) = index.checked_sub(1).and_then(|before| tokens.get(before)) else {
         return true;
     };
@@ -1188,63 +1262,11 @@ fn starts_a_path(tokens: &[Token], index: usize) -> bool {
                                 | "yield"
                         )
                 }
-                Some(TokenKind::Punct('>')) => !closes_angle_path(tokens, at),
                 _ => true,
             }
         }
         _ => true,
     }
-}
-
-/// Looks for the opening angle of a path ending in `>::`. The search skips
-/// bracketed groups and stops at a statement, logical operator or enclosing
-/// bracket. An arrow or a `for<...>` binder can precede an absolute path.
-/// A comma at the candidate's depth can separate expressions, so only an
-/// explicit turbofish proves that such a comma belongs to the candidate's
-/// arguments. Commas inside a qualified type's nested arguments do not
-/// require a turbofish.
-fn closes_angle_path(tokens: &[Token], close: usize) -> bool {
-    if ends_arrow(tokens, close) {
-        return false;
-    }
-    let mut depth = 1;
-    let mut crossed_comma = false;
-    let mut cursor = close;
-    while let Some(at) = cursor.checked_sub(1) {
-        cursor = at;
-        match punct(tokens.get(at)) {
-            Some('>') if !ends_arrow(tokens, at) => depth += 1,
-            Some('<') => {
-                depth -= 1;
-                if depth == 0 {
-                    let before = at.checked_sub(1).and_then(|before| tokens.get(before));
-                    return match before {
-                        Some(Token {
-                            kind: TokenKind::Ident(word),
-                            raw: false,
-                            ..
-                        }) if word == "for" => false,
-                        Some(Token {
-                            kind: TokenKind::PathSep,
-                            ..
-                        }) => true,
-                        _ => !crossed_comma,
-                    };
-                }
-            }
-            Some(',') if depth == 1 => crossed_comma = true,
-            Some(')' | ']' | '}') => {
-                let Some(open) = opening(tokens, at) else {
-                    return false;
-                };
-                cursor = open;
-            }
-            Some('(' | '[' | '{' | ';') => return false,
-            Some('|' | '&') if ends_logical_operator(tokens, at) => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Whether the `>` at `at` is the second character of an arrow, `->` or
@@ -1256,39 +1278,6 @@ pub(crate) fn ends_arrow(tokens: &[Token], at: usize) -> bool {
         return false;
     };
     punct_pair(tokens, before, '-', '>') || punct_pair(tokens, before, '=', '>')
-}
-
-/// Logical operators separate comparisons, as in `a < b && c > ::name`.
-/// Two ampersands can also start a reference type within angle brackets.
-fn ends_logical_operator(tokens: &[Token], at: usize) -> bool {
-    let Some(previous) = at.checked_sub(1) else {
-        return false;
-    };
-    match (punct(tokens.get(previous)), punct(tokens.get(at))) {
-        (Some('|'), Some('|')) => true,
-        (Some('&'), Some('&')) => {
-            let Some(left) = previous.checked_sub(1) else {
-                return false;
-            };
-            match tokens.get(left) {
-                Some(Token {
-                    kind: TokenKind::Ident(word),
-                    raw,
-                    ..
-                }) => *raw || !matches!(word.as_str(), "as" | "const" | "mut"),
-                Some(Token {
-                    kind: TokenKind::Punct('>'),
-                    ..
-                }) => !ends_arrow(tokens, left),
-                Some(Token {
-                    kind: TokenKind::Punct(')' | ']' | '}'),
-                    ..
-                }) => true,
-                _ => false,
-            }
-        }
-        _ => false,
-    }
 }
 
 fn join(prefix: &str, segment: &str) -> String {
