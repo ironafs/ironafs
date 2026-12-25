@@ -37,7 +37,7 @@ fn rights(context: u64) -> Effects {
     }
 }
 
-fn holding(core: &mut ScriptedCore, nodes: &[NodeId]) -> BindingId {
+fn holding(core: &ScriptedCore, nodes: &[NodeId]) -> BindingId {
     let binding = core.attach();
     for node in nodes {
         core.hold(binding, *node).unwrap();
@@ -45,29 +45,29 @@ fn holding(core: &mut ScriptedCore, nodes: &[NodeId]) -> BindingId {
     binding
 }
 
-fn weak(core: &mut ScriptedCore, node: NodeId, effects: &Effects) {
+fn weak(core: &ScriptedCore, node: NodeId, effects: &Effects) {
     core.break_node(node, Evidence::Weak, Scope::Object, effects);
 }
 
 #[test]
 fn break_reaches_every_binding_that_holds_the_node() {
-    let mut core = ScriptedCore::new(1);
-    let first = holding(&mut core, &[FILE]);
-    let second = holding(&mut core, &[FILE]);
-    let elsewhere = holding(&mut core, &[DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    assert_eq!(node_event(&mut core, first).effects, DATA);
-    assert_eq!(node_event(&mut core, second).effects, DATA);
+    let core = ScriptedCore::new(1);
+    let first = holding(&core, &[FILE]);
+    let second = holding(&core, &[FILE]);
+    let elsewhere = holding(&core, &[DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    assert_eq!(node_event(&core, first).effects, DATA);
+    assert_eq!(node_event(&core, second).effects, DATA);
     assert_eq!(core.next_event(elsewhere), None);
 }
 
 #[test]
 fn events_on_one_node_coalesce_into_one_slot() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
     core.break_node(FILE, Evidence::Weak, Scope::Volume, &ATTRIBUTES);
-    let event = node_event(&mut core, binding);
+    let event = node_event(&core, binding);
     assert_eq!(
         event,
         Invalidation {
@@ -88,25 +88,25 @@ fn events_on_one_node_coalesce_into_one_slot() {
 
 #[test]
 fn rights_and_entry_events_on_one_node_merge() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[DIRECTORY]);
-    weak(&mut core, DIRECTORY, &rights(1));
-    weak(&mut core, DIRECTORY, &entry(b"a"));
-    weak(&mut core, DIRECTORY, &rights(2));
-    weak(&mut core, DIRECTORY, &entry(b"b"));
-    let effects = node_event(&mut core, binding).effects;
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[DIRECTORY]);
+    weak(&core, DIRECTORY, &rights(1));
+    weak(&core, DIRECTORY, &entry(b"a"));
+    weak(&core, DIRECTORY, &rights(2));
+    weak(&core, DIRECTORY, &entry(b"b"));
+    let effects = node_event(&core, binding).effects;
     assert_eq!(effects.rights, Some(Rights::All));
     assert_eq!(effects.entries, Some(Entries::All));
 }
 
 #[test]
 fn ack_of_delivered_revision_clears_the_slot() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
-    let event = node_event(&mut core, binding);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
+    let event = node_event(&core, binding);
     assert!(core.gated(binding, FILE));
-    ack_node(&mut core, binding, FILE, event.revision);
+    ack_node(&core, binding, FILE, event.revision);
     assert!(!core.gated(binding, FILE));
     assert_eq!(core.next_event(binding), None);
     assert_eq!(core.layer_faults(binding), 0);
@@ -114,95 +114,95 @@ fn ack_of_delivered_revision_clears_the_slot() {
 
 #[test]
 fn event_during_purge_stays_pending_under_higher_revision() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[DIRECTORY]);
-    weak(&mut core, DIRECTORY, &rights(1));
-    let applied = node_event(&mut core, binding);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[DIRECTORY]);
+    weak(&core, DIRECTORY, &rights(1));
+    let applied = node_event(&core, binding);
     // The second event arrives while the layer applies the first purge.
-    weak(&mut core, DIRECTORY, &entry(b"a"));
-    ack_node(&mut core, binding, DIRECTORY, applied.revision);
+    weak(&core, DIRECTORY, &entry(b"a"));
+    ack_node(&core, binding, DIRECTORY, applied.revision);
     assert!(core.gated(binding, DIRECTORY));
-    let pending = node_event(&mut core, binding);
+    let pending = node_event(&core, binding);
     assert!(pending.revision > applied.revision);
     assert_eq!(pending.effects, entry(b"a"));
-    ack_node(&mut core, binding, DIRECTORY, pending.revision);
+    ack_node(&core, binding, DIRECTORY, pending.revision);
     assert!(!core.gated(binding, DIRECTORY));
 }
 
 #[test]
 fn ack_of_a_revision_never_issued_clears_nothing() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
-    let event = node_event(&mut core, binding);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
+    let event = node_event(&core, binding);
     // Above the latest delivered, and an overflow never delivered (at any
     // revision, zero included): faults. Revision zero for a node that had
     // a delivery is at or below its latest: a repeat, not a fault (5.10,
     // point 6).
-    ack_node(&mut core, binding, FILE, Revision(event.revision.0 + 1));
+    ack_node(&core, binding, FILE, Revision(event.revision.0 + 1));
     assert_eq!(core.layer_faults(binding), 1);
-    ack_node(&mut core, binding, FILE, Revision(0));
+    ack_node(&core, binding, FILE, Revision(0));
     assert_eq!(core.layer_faults(binding), 1);
-    ack_overflow(&mut core, binding, Revision(u64::MAX));
+    ack_overflow(&core, binding, Revision(u64::MAX));
     assert_eq!(core.layer_faults(binding), 2);
-    ack_overflow(&mut core, binding, Revision(0));
+    ack_overflow(&core, binding, Revision(0));
     assert_eq!(core.layer_faults(binding), 3);
     assert!(core.gated(binding, FILE));
 }
 
 #[test]
 fn ack_of_an_undelivered_revision_clears_nothing() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
     // Issued but never delivered: the layer cannot have applied it.
-    ack_node(&mut core, binding, FILE, Revision(1));
+    ack_node(&core, binding, FILE, Revision(1));
     assert_eq!(core.layer_faults(binding), 1);
     assert!(core.gated(binding, FILE));
-    assert_eq!(node_event(&mut core, binding).effects, DATA);
+    assert_eq!(node_event(&core, binding).effects, DATA);
 }
 
 #[test]
 fn repeated_ack_changes_nothing() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
-    let first = node_event(&mut core, binding);
-    weak(&mut core, FILE, &ATTRIBUTES);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
+    let first = node_event(&core, binding);
+    weak(&core, FILE, &ATTRIBUTES);
     let ack = Ack::Node {
         node: FILE,
         revision: first.revision,
     };
     core.ack(binding, ack);
-    let second = node_event(&mut core, binding);
+    let second = node_event(&core, binding);
     // The first acknowledgement again: a repeat, ignored and never a
     // fault; the later effect stays pending.
     core.ack(binding, ack);
     assert!(core.gated(binding, FILE));
     assert_eq!(core.layer_faults(binding), 0);
-    ack_node(&mut core, binding, FILE, second.revision);
+    ack_node(&core, binding, FILE, second.revision);
     assert!(!core.gated(binding, FILE));
 }
 
 #[test]
 fn ack_on_another_binding_clears_nothing() {
-    let mut core = ScriptedCore::new(1);
-    let first = holding(&mut core, &[FILE]);
-    let second = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
-    let event = node_event(&mut core, first);
-    let _ = node_event(&mut core, second);
-    ack_node(&mut core, second, FILE, event.revision);
+    let core = ScriptedCore::new(1);
+    let first = holding(&core, &[FILE]);
+    let second = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
+    let event = node_event(&core, first);
+    let _ = node_event(&core, second);
+    ack_node(&core, second, FILE, event.revision);
     assert!(core.gated(first, FILE));
     assert!(!core.gated(second, FILE));
 }
 
 #[test]
 fn pending_bytes_over_bound_overflow() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    weak(&mut core, DIRECTORY, &DATA);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    weak(&core, DIRECTORY, &DATA);
     assert_eq!(
         core.next_event(binding),
         Some(Event::Overflow(Overflow {
@@ -211,7 +211,7 @@ fn pending_bytes_over_bound_overflow() {
     );
     assert!(core.gated(binding, FILE));
     assert!(core.gated(binding, DIRECTORY));
-    ack_overflow(&mut core, binding, Revision(2));
+    ack_overflow(&core, binding, Revision(2));
     assert!(!core.gated(binding, FILE));
     assert!(!core.gated(binding, DIRECTORY));
     assert_eq!(core.next_event(binding), None);
@@ -219,9 +219,9 @@ fn pending_bytes_over_bound_overflow() {
 
 #[test]
 fn names_count_toward_the_bound() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[DIRECTORY]);
-    weak(&mut core, DIRECTORY, &entry(b"a"));
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[DIRECTORY]);
+    weak(&core, DIRECTORY, &entry(b"a"));
     assert_eq!(
         core.next_event(binding),
         Some(Event::Overflow(Overflow {
@@ -232,46 +232,46 @@ fn names_count_toward_the_bound() {
 
 #[test]
 fn event_after_overflow_sweep_stays_pending_after_overflow_ack() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    weak(&mut core, DIRECTORY, &DATA);
-    let overflow = overflow_event(&mut core, binding);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    weak(&core, DIRECTORY, &DATA);
+    let overflow = overflow_event(&core, binding);
     // The layer has swept FILE; a new event arrives before the overflow's
     // acknowledgement.
-    weak(&mut core, FILE, &ATTRIBUTES);
-    ack_overflow(&mut core, binding, overflow.revision);
+    weak(&core, FILE, &ATTRIBUTES);
+    ack_overflow(&core, binding, overflow.revision);
     assert!(core.gated(binding, FILE));
     assert!(!core.gated(binding, DIRECTORY));
-    let pending = node_event(&mut core, binding);
+    let pending = node_event(&core, binding);
     assert!(pending.revision > overflow.revision);
     assert_eq!(pending.effects, ATTRIBUTES);
-    ack_node(&mut core, binding, FILE, pending.revision);
+    ack_node(&core, binding, FILE, pending.revision);
     assert!(!core.gated(binding, FILE));
 }
 
 #[test]
 fn weak_break_marks_node_suspect_authoritative_does_not() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
     core.break_node(DIRECTORY, Evidence::Authoritative, Scope::Object, &DATA);
     assert!(!core.suspect(DIRECTORY));
-    weak(&mut core, FILE, &DATA);
+    weak(&core, FILE, &DATA);
     assert!(core.suspect(FILE));
     // Both reach the binding all the same.
-    assert_eq!(node_event(&mut core, binding).node, FILE);
-    assert_eq!(node_event(&mut core, binding).node, DIRECTORY);
+    assert_eq!(node_event(&core, binding).node, FILE);
+    assert_eq!(node_event(&core, binding).node, DIRECTORY);
 }
 
 #[test]
 fn ack_of_a_delivery_folded_into_an_overflow_answers_it() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    let delivered = node_event(&mut core, binding);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    let delivered = node_event(&core, binding);
     // The next event folds FILE's delivered slot into an overflow; the
     // delivery is still unanswered, so its acknowledgement is valid.
-    weak(&mut core, DIRECTORY, &DATA);
+    weak(&core, DIRECTORY, &DATA);
     let ack = Ack::Node {
         node: FILE,
         revision: delivered.revision,
@@ -287,20 +287,20 @@ fn ack_of_a_delivery_folded_into_an_overflow_answers_it() {
 
 #[test]
 fn ack_for_a_node_not_held_is_a_fault() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
-    let event = node_event(&mut core, binding);
-    ack_node(&mut core, binding, DIRECTORY, event.revision);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
+    let event = node_event(&core, binding);
+    ack_node(&core, binding, DIRECTORY, event.revision);
     assert_eq!(core.layer_faults(binding), 1);
     assert!(core.gated(binding, FILE));
 }
 
 #[test]
 fn hold_on_an_unknown_binding_is_stale() {
-    let mut core = ScriptedCore::new(1);
+    let core = ScriptedCore::new(1);
     assert_eq!(core.hold(BindingId(99), FILE), Err(VfsError::Stale));
-    ack_overflow(&mut core, BindingId(99), Revision(1));
+    ack_overflow(&core, BindingId(99), Revision(1));
     // No binding to count it against.
     assert_eq!(core.layer_faults(BindingId(99)), 0);
 }
@@ -312,92 +312,92 @@ fn default_event_bound_is_the_spec_figure() {
 
 #[test]
 fn overflow_is_delivered_once_and_a_second_waits_until_it_is_acknowledged() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    weak(&mut core, DIRECTORY, &DATA);
-    let first = overflow_event(&mut core, binding);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    weak(&core, DIRECTORY, &DATA);
+    let first = overflow_event(&core, binding);
     // While it is open, the binding overflows again.
-    weak(&mut core, FILE, &DATA);
-    weak(&mut core, DIRECTORY, &DATA);
+    weak(&core, FILE, &DATA);
+    weak(&core, DIRECTORY, &DATA);
     assert_eq!(core.next_event(binding), None);
-    ack_overflow(&mut core, binding, first.revision);
-    let second = overflow_event(&mut core, binding);
+    ack_overflow(&core, binding, first.revision);
+    let second = overflow_event(&core, binding);
     assert!(second.revision > first.revision);
     assert!(core.gated(binding, FILE));
-    ack_overflow(&mut core, binding, second.revision);
+    ack_overflow(&core, binding, second.revision);
     assert!(!core.gated(binding, FILE));
     assert_eq!(core.layer_faults(binding), 0);
 }
 
 #[test]
 fn faults_count_against_the_reporting_binding_only() {
-    let mut core = ScriptedCore::new(1);
-    let first = holding(&mut core, &[FILE]);
-    let second = holding(&mut core, &[FILE]);
-    weak(&mut core, FILE, &DATA);
-    let event = node_event(&mut core, first);
-    ack_node(&mut core, first, FILE, Revision(event.revision.0 + 1));
+    let core = ScriptedCore::new(1);
+    let first = holding(&core, &[FILE]);
+    let second = holding(&core, &[FILE]);
+    weak(&core, FILE, &DATA);
+    let event = node_event(&core, first);
+    ack_node(&core, first, FILE, Revision(event.revision.0 + 1));
     assert_eq!(core.layer_faults(first), 1);
     assert_eq!(core.layer_faults(second), 0);
 }
 
 #[test]
 fn slot_keeps_its_widest_scope() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
     core.break_node(FILE, Evidence::Weak, Scope::Volume, &DATA);
-    weak(&mut core, FILE, &DATA);
-    assert_eq!(node_event(&mut core, binding).scope, Scope::Volume);
+    weak(&core, FILE, &DATA);
+    assert_eq!(node_event(&core, binding).scope, Scope::Volume);
 }
 
 #[test]
 fn effect_merged_again_during_its_purge_stays_pending() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE]);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE]);
     let every = Effects {
         data: true,
         attributes: true,
         entries: Some(Entries::All),
         rights: Some(Rights::All),
     };
-    weak(&mut core, FILE, &every);
-    let applied = node_event(&mut core, binding);
-    weak(&mut core, FILE, &every);
-    ack_node(&mut core, binding, FILE, applied.revision);
-    let pending = node_event(&mut core, binding);
+    weak(&core, FILE, &every);
+    let applied = node_event(&core, binding);
+    weak(&core, FILE, &every);
+    ack_node(&core, binding, FILE, applied.revision);
+    let pending = node_event(&core, binding);
     assert_eq!(pending.effects, every);
-    ack_node(&mut core, binding, FILE, pending.revision);
+    ack_node(&core, binding, FILE, pending.revision);
     assert!(!core.gated(binding, FILE));
 }
 
 #[test]
 fn overflow_ack_of_another_revision_leaves_it_open() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    weak(&mut core, DIRECTORY, &DATA);
-    let overflow = overflow_event(&mut core, binding);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    weak(&core, DIRECTORY, &DATA);
+    let overflow = overflow_event(&core, binding);
     // Below the latest delivered: a repeat. Above it: a fault.
-    ack_overflow(&mut core, binding, Revision(overflow.revision.0 - 1));
+    ack_overflow(&core, binding, Revision(overflow.revision.0 - 1));
     assert_eq!(core.layer_faults(binding), 0);
-    ack_overflow(&mut core, binding, Revision(overflow.revision.0 + 1));
+    ack_overflow(&core, binding, Revision(overflow.revision.0 + 1));
     assert_eq!(core.layer_faults(binding), 1);
     assert!(core.gated(binding, FILE));
 }
 
 #[test]
 fn delivery_unanswered_after_the_overflow_ack_still_gates_its_node() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    let delivered = node_event(&mut core, binding);
-    weak(&mut core, DIRECTORY, &DATA);
-    let overflow = overflow_event(&mut core, binding);
-    ack_overflow(&mut core, binding, overflow.revision);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    let delivered = node_event(&core, binding);
+    weak(&core, DIRECTORY, &DATA);
+    let overflow = overflow_event(&core, binding);
+    ack_overflow(&core, binding, overflow.revision);
     assert!(core.gated(binding, FILE));
     assert!(!core.gated(binding, DIRECTORY));
-    ack_node(&mut core, binding, FILE, delivered.revision);
+    ack_node(&core, binding, FILE, delivered.revision);
     assert!(!core.gated(binding, FILE));
 }
 
@@ -411,26 +411,26 @@ fn rename_counts_both_names_toward_the_bound() {
         ..Effects::NONE
     };
     // Five bytes of names: they fit exactly, and one byte less overflows.
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES + 5);
-    let binding = holding(&mut core, &[DIRECTORY]);
-    weak(&mut core, DIRECTORY, &rename);
-    assert_eq!(node_event(&mut core, binding).effects, rename);
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES + 4);
-    let binding = holding(&mut core, &[DIRECTORY]);
-    weak(&mut core, DIRECTORY, &rename);
-    assert_eq!(overflow_event(&mut core, binding).revision, Revision(1));
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES + 5);
+    let binding = holding(&core, &[DIRECTORY]);
+    weak(&core, DIRECTORY, &rename);
+    assert_eq!(node_event(&core, binding).effects, rename);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES + 4);
+    let binding = holding(&core, &[DIRECTORY]);
+    weak(&core, DIRECTORY, &rename);
+    assert_eq!(overflow_event(&core, binding).revision, Revision(1));
 }
 
 #[test]
 fn ack_of_a_lower_revision_delivered_to_another_node_is_a_repeat() {
-    let mut core = ScriptedCore::new(1);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &DATA);
-    weak(&mut core, DIRECTORY, &DATA);
-    let file = node_event(&mut core, binding);
-    let directory = node_event(&mut core, binding);
+    let core = ScriptedCore::new(1);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &DATA);
+    weak(&core, DIRECTORY, &DATA);
+    let file = node_event(&core, binding);
+    let directory = node_event(&core, binding);
     assert!(file.revision < directory.revision);
-    ack_node(&mut core, binding, DIRECTORY, file.revision);
+    ack_node(&core, binding, DIRECTORY, file.revision);
     assert_eq!(core.layer_faults(binding), 0);
     assert!(core.gated(binding, DIRECTORY));
     assert!(core.gated(binding, FILE));
@@ -438,34 +438,34 @@ fn ack_of_a_lower_revision_delivered_to_another_node_is_a_repeat() {
 
 #[test]
 fn node_event_waits_for_the_overflow_queued_before_it() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    let overflow = |core: &mut ScriptedCore| {
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    let overflow = |core: &ScriptedCore| {
         weak(core, FILE, &DATA);
         weak(core, DIRECTORY, &DATA);
     };
-    overflow(&mut core);
-    let open = overflow_event(&mut core, binding);
+    overflow(&core);
+    let open = overflow_event(&core, binding);
     // A second overflow queues behind the open one, then FILE changes.
-    overflow(&mut core);
-    weak(&mut core, FILE, &ATTRIBUTES);
+    overflow(&core);
+    weak(&core, FILE, &ATTRIBUTES);
     assert_eq!(core.next_event(binding), None);
-    ack_overflow(&mut core, binding, open.revision);
-    let queued = overflow_event(&mut core, binding);
-    let later = node_event(&mut core, binding);
+    ack_overflow(&core, binding, open.revision);
+    let queued = overflow_event(&core, binding);
+    let later = node_event(&core, binding);
     assert_eq!(later.effects, ATTRIBUTES);
     assert!(open.revision < queued.revision && queued.revision < later.revision);
 }
 
 #[test]
 fn break_with_no_effect_changes_nothing() {
-    let mut core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
-    let binding = holding(&mut core, &[FILE, DIRECTORY]);
-    weak(&mut core, FILE, &Effects::NONE);
-    weak(&mut core, DIRECTORY, &Effects::NONE);
+    let core = ScriptedCore::with_event_bound(1, SLOT_BYTES);
+    let binding = holding(&core, &[FILE, DIRECTORY]);
+    weak(&core, FILE, &Effects::NONE);
+    weak(&core, DIRECTORY, &Effects::NONE);
     assert!(!core.gated(binding, FILE));
     assert!(!core.suspect(FILE));
     assert_eq!(core.next_event(binding), None);
-    weak(&mut core, FILE, &DATA);
-    assert_eq!(node_event(&mut core, binding).revision, Revision(1));
+    weak(&core, FILE, &DATA);
+    assert_eq!(node_event(&core, binding).revision, Revision(1));
 }

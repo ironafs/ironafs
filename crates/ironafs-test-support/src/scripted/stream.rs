@@ -193,6 +193,18 @@ impl Stream {
         self.held.insert(node);
     }
 
+    pub(super) fn unhold(&mut self, node: NodeId) {
+        self.held.remove(&node);
+        self.slots.remove(&node);
+        self.unanswered.remove(&node);
+        self.delivered_for.remove(&node);
+        self.reoffers.remove(&node);
+    }
+
+    pub(super) const fn has_overflow(&self) -> bool {
+        self.open.is_some() || self.next_overflow.is_some()
+    }
+
     fn holds(&self, node: NodeId) -> bool {
         self.held.contains(&node)
     }
@@ -326,7 +338,7 @@ impl Stream {
                 (node, answer)
             }
         };
-        if answer == Answer::Valid {
+        if answer == Answer::Valid && self.holds(node) {
             let revision = self.push(node, Scope::Object, &EVERYTHING);
             let reoffer = if self.slots.contains_key(&node) {
                 Reoffer::Slot(revision)
