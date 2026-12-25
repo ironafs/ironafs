@@ -27,6 +27,21 @@ pub struct Cap {
     pub bytes: u32,
 }
 
+/// A message-wide running cap shared across variable-length items of one
+/// message (`docs/specs/xdr.md`, 5.2, point 11).
+///
+/// Unlike [`Cap`], which bounds one item or one array's elements, an
+/// aggregate cap bounds a running total accumulated across several items
+/// in the same message (such as an element count or data-byte total across
+/// nested lists). Each decode and each encode starts with fresh counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AggregateCap {
+    /// The stable cap name; `CapExceeded` names this cap.
+    pub name: &'static str,
+    /// The cap on the running total for one message, in the cap's units.
+    pub limit: u64,
+}
+
 /// A message's cap on its total encoded size, and its memory budget: its
 /// row of the cap table, as the generated code sets it for the message's
 /// type ([`MessageType`]).

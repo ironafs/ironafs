@@ -9,7 +9,7 @@
 use alloc::format;
 
 use super::{Error, ErrorKind};
-use crate::Cap;
+use crate::{AggregateCap, Cap};
 
 const FIELD: Cap = Cap {
     name: "test.note.body",
@@ -26,6 +26,20 @@ fn cap_exceeded_names_the_cap_and_its_byte_limit() {
     assert_eq!(error.kind(), ErrorKind::CapExceeded);
     assert_eq!(error.name(), Some("test.note.body"));
     assert_eq!(error.limit_value(), Some(16));
+    assert_eq!(error.offset(), None);
+    assert_eq!(error.extent(), None);
+}
+
+#[test]
+fn aggregate_cap_exceeded_names_the_cap_and_its_limit() {
+    const AGG: AggregateCap = AggregateCap {
+        name: "test.message.items",
+        limit: 64,
+    };
+    let error = Error::aggregate_cap_exceeded(&AGG);
+    assert_eq!(error.kind(), ErrorKind::CapExceeded);
+    assert_eq!(error.name(), Some("test.message.items"));
+    assert_eq!(error.limit_value(), Some(64));
     assert_eq!(error.offset(), None);
     assert_eq!(error.extent(), None);
 }

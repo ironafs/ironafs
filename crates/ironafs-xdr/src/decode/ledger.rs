@@ -14,7 +14,8 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::mem::size_of;
 
-use crate::{Error, ErrorKind};
+use crate::aggregate::AggregateCounters;
+use crate::{AggregateCap, Error, ErrorKind};
 
 #[cfg(test)]
 mod tests;
@@ -30,12 +31,13 @@ pub struct Reservation {
     pub name: &'static str,
 }
 
-/// The running total of one decode's requested bytes.
+/// The running total of one decode's requested bytes and aggregate caps.
 pub(crate) struct Ledger<'h> {
     /// The message's cap name, which `BudgetExceeded` names.
     message: &'static str,
     budget: u64,
     total: u64,
+    aggregates: AggregateCounters,
     hook: Option<&'h mut dyn FnMut(Reservation)>,
 }
 
@@ -59,8 +61,24 @@ impl<'h> Ledger<'h> {
             message,
             budget,
             total: 0,
+            aggregates: AggregateCounters::new(),
             hook,
         }
+    }
+
+    /// Checks whether adding `amount` to `cap` stays within the message's
+    /// aggregate cap without mutating the running total (5.2, point 11).
+    pub(crate) fn check_aggregate(&self, cap: &AggregateCap, amount: u64) -> Result<(), Error> {
+        self.aggregates.check(cap, amount)
+    }
+
+    /// Adds `amount` to `cap`'s running total for this decode (5.2, point 11).
+    pub(crate) fn charge_aggregate(
+        &mut self,
+        cap: &AggregateCap,
+        amount: u64,
+    ) -> Result<(), Error> {
+        self.aggregates.charge(cap, amount)
     }
 
     /// Reserves room for exactly `count` elements of `T`, fallibly, after

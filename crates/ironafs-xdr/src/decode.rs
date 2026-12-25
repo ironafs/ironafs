@@ -19,7 +19,7 @@ use core::mem::size_of;
 use core::ops::Deref;
 
 use crate::limits::{DEPTH_MAX, INLINE_MAX, INLINE_OPAQUE_MAX};
-use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
+use crate::{AggregateCap, Cap, Classified, Error, ErrorKind, Message, MessageType};
 
 mod ledger;
 
@@ -107,6 +107,7 @@ pub struct Decoder<'a, 'h> {
     offset: usize,
     limit: Option<Limit>,
     ledger: Ledger<'h>,
+    message: Message,
     secret: bool,
 }
 
@@ -586,6 +587,7 @@ fn run<'a, 'h, T>(
         offset: 0,
         limit: None,
         ledger,
+        message: *message,
         secret,
     };
     if u64::try_from(input.len()).map_or(true, |length| length > u64::from(message.cap)) {
@@ -798,10 +800,26 @@ impl<'a> Decoder<'a, '_> {
     /// naming that array's cap; `Truncated` if the input ends first;
     /// `NonZeroPadding`.
     pub fn opaque(&mut self, cap: &'static Cap) -> Result<&'a [u8], Error> {
-        let n = self.length(cap)?;
-        let data = self.take(n)?;
-        self.padding(n)?;
-        Ok(data)
+        self.opaque_inner(cap, None)
+    }
+
+    /// Borrows variable-length opaque data or a string from the input,
+    /// also checking and charging its data length against a message-wide
+    /// [`AggregateCap`] before taking the bytes (5.2, point 11; 5.4,
+    /// point 3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Decoder::opaque`], with `CapExceeded` naming `aggregate` if
+    /// adding the length would exceed or overflow `aggregate.limit`,
+    /// checked after `cap` and enclosing array limits and before
+    /// `Truncated`.
+    pub fn opaque_aggregate(
+        &mut self,
+        cap: &'static Cap,
+        aggregate: &'static AggregateCap,
+    ) -> Result<&'a [u8], Error> {
+        self.opaque_inner(cap, Some(aggregate))
     }
 
     /// Copies variable-length opaque data or a string into a buffer of
@@ -813,10 +831,26 @@ impl<'a> Decoder<'a, '_> {
     /// As [`Decoder::opaque`], with `BudgetExceeded` or `AllocationFailed`
     /// from the reservation before `NonZeroPadding`.
     pub fn opaque_owned(&mut self, cap: &'static Cap) -> Result<Vec<u8>, Error> {
-        let start = self.offset;
-        let n = self.length(cap)?;
-        let buffer = self.reserve(n, cap.name, start)?;
-        self.copy_into(buffer, n)
+        self.opaque_owned_inner(cap, None)
+    }
+
+    /// Copies variable-length opaque data or a string into a buffer
+    /// reserved through the ledger, after checking its data length against
+    /// a message-wide [`AggregateCap`] before anything is reserved (5.2,
+    /// point 11; 5.4, point 3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Decoder::opaque_owned`], with `CapExceeded` naming `aggregate`
+    /// if adding the length would exceed or overflow `aggregate.limit`,
+    /// checked after `cap` and enclosing array limits and before
+    /// `Truncated` and reservation.
+    pub fn opaque_owned_aggregate(
+        &mut self,
+        cap: &'static Cap,
+        aggregate: &'static AggregateCap,
+    ) -> Result<Vec<u8>, Error> {
+        self.opaque_owned_inner(cap, Some(aggregate))
     }
 
     /// Decodes a variable-length array of `T`, after its checks in order
@@ -835,6 +869,64 @@ impl<'a> Decoder<'a, '_> {
     /// `BudgetExceeded` or `AllocationFailed` from the reservation of the
     /// element slots; then any element's error.
     pub fn array<T: Decode<'a>>(&mut self, cap: &'static Cap) -> Result<Vec<T>, Error> {
+        self.array_inner(cap, None)
+    }
+
+    /// Decodes a variable-length array of `T`, checking and charging its
+    /// element count against a message-wide [`AggregateCap`] before
+    /// reserving the element slots (5.2, point 11; 5.4, point 4).
+    ///
+    /// A `T` that encodes to no bytes may not be an array element (5.1,
+    /// point 5); such an array does not build.
+    ///
+    /// # Errors
+    ///
+    /// As [`Decoder::array`], with `CapExceeded` naming `aggregate` if
+    /// adding the element count would exceed or overflow
+    /// `aggregate.limit`, checked after `cap` and enclosing array limits
+    /// and before `Truncated` and reservation.
+    pub fn array_aggregate<T: Decode<'a>>(
+        &mut self,
+        cap: &'static Cap,
+        aggregate: &'static AggregateCap,
+    ) -> Result<Vec<T>, Error> {
+        self.array_inner(cap, Some(aggregate))
+    }
+
+    fn opaque_inner(
+        &mut self,
+        cap: &'static Cap,
+        aggregate: Option<&'static AggregateCap>,
+    ) -> Result<&'a [u8], Error> {
+        let start = self.offset;
+        let (n, raw) = self.length(cap, aggregate)?;
+        if let Some(aggregate) = aggregate {
+            self.charge_aggregate(aggregate, u64::from(raw), start)?;
+        }
+        let data = self.take(n)?;
+        self.padding(n)?;
+        Ok(data)
+    }
+
+    fn opaque_owned_inner(
+        &mut self,
+        cap: &'static Cap,
+        aggregate: Option<&'static AggregateCap>,
+    ) -> Result<Vec<u8>, Error> {
+        let start = self.offset;
+        let (n, raw) = self.length(cap, aggregate)?;
+        let buffer = self.reserve(n, cap.name, start)?;
+        if let Some(aggregate) = aggregate {
+            self.charge_aggregate(aggregate, u64::from(raw), start)?;
+        }
+        self.copy_into(buffer, n)
+    }
+
+    fn array_inner<T: Decode<'a>>(
+        &mut self,
+        cap: &'static Cap,
+        aggregate: Option<&'static AggregateCap>,
+    ) -> Result<Vec<T>, Error> {
         const { assert!(T::S_MIN >= UNIT) };
         let start = self.offset;
         let count = self.read_u32()?;
@@ -845,9 +937,16 @@ impl<'a> Decoder<'a, '_> {
             .checked_mul(T::S_MIN)
             .filter(|bytes| *bytes <= u64::from(cap.bytes))
             .ok_or_else(|| self.cap_exceeded(cap, start))?;
-        self.check_item_end(start, Some(at_least))?;
-        let count = usize::try_from(count).map_err(|_| self.cap_exceeded(cap, start))?;
-        let mut elements = self.reserve(count, cap.name, start)?;
+        let end = self.check_item_limit(start, Some(at_least))?;
+        if let Some(aggregate) = aggregate {
+            self.check_aggregate(aggregate, u64::from(count), start)?;
+        }
+        self.check_input_end(start, end)?;
+        let count_usize = usize::try_from(count).map_err(|_| self.cap_exceeded(cap, start))?;
+        let mut elements = self.reserve(count_usize, cap.name, start)?;
+        if let Some(aggregate) = aggregate {
+            self.charge_aggregate(aggregate, u64::from(count), start)?;
+        }
         let array_end = offset64(self.offset)
             .checked_add(u64::from(cap.bytes))
             .ok_or_else(|| self.cap_exceeded(cap, start))?;
@@ -859,7 +958,7 @@ impl<'a> Decoder<'a, '_> {
             });
         }
         let mut result = Ok(());
-        for _ in 0..count {
+        for _ in 0..count_usize {
             match T::decode(self) {
                 Ok(element) => elements.push(element),
                 Err(error) => {
@@ -909,8 +1008,13 @@ impl<'a> Decoder<'a, '_> {
     }
 
     /// Reads a length word and runs the checks of 5.4, point 3, steps 1 to
-    /// 4, returning the data length.
-    fn length(&mut self, cap: &'static Cap) -> Result<usize, Error> {
+    /// 4 (including any message-wide aggregate cap), returning the data
+    /// length as both `usize` and `u32`.
+    fn length(
+        &mut self,
+        cap: &'static Cap,
+        aggregate: Option<&'static AggregateCap>,
+    ) -> Result<(usize, u32), Error> {
         let start = self.offset;
         let n = self.read_u32()?;
         if cap.bound.is_some_and(|bound| n > bound) {
@@ -919,33 +1023,43 @@ impl<'a> Decoder<'a, '_> {
         if n > cap.bytes {
             return Err(self.cap_exceeded(cap, start));
         }
-        self.check_item_end(start, padded_len(u64::from(n)))?;
-        usize::try_from(n).map_err(|_| self.cap_exceeded(cap, start))
+        let end = self.check_item_limit(start, padded_len(u64::from(n)))?;
+        if let Some(aggregate) = aggregate {
+            self.check_aggregate(aggregate, u64::from(n), start)?;
+        }
+        self.check_input_end(start, end)?;
+        let length = usize::try_from(n).map_err(|_| self.cap_exceeded(cap, start))?;
+        Ok((length, n))
+    }
+
+    /// Checks that `at_least` bytes (`None` past `u64::MAX`) from the
+    /// current offset fit before any enclosing array limit, returning the
+    /// computed absolute end offset.
+    fn check_item_limit(&self, start: usize, at_least: Option<u64>) -> Result<Option<u64>, Error> {
+        let end = at_least.and_then(|bytes| offset64(self.offset).checked_add(bytes));
+        if let Some(limit) = self.limit
+            && end.is_none_or(|end| end > limit.end)
+        {
+            return Err(self.cap_exceeded(limit.cap, start));
+        }
+        Ok(end)
+    }
+
+    /// Checks an absolute end offset (`None` past `u64::MAX`) against the
+    /// input's end (5.4, point 5; section 6, A3).
+    fn check_input_end(&self, start: usize, end: Option<u64>) -> Result<(), Error> {
+        if end.is_none_or(|end| end > offset64(self.input.len())) {
+            return Err(self.truncated(start));
+        }
+        Ok(())
     }
 
     /// Checks that `at_least` bytes (`None` past `u64::MAX`) from the
     /// current offset fit before both ends of the cursor, for an item that
     /// starts at `start`.
     fn check_item_end(&self, start: usize, at_least: Option<u64>) -> Result<(), Error> {
-        let end = at_least.and_then(|bytes| offset64(self.offset).checked_add(bytes));
-        self.check_end(start, end)
-    }
-
-    /// Checks an item that starts at `start` and would end at the absolute
-    /// offset `end` (`None` past `u64::MAX`) against the cursor's two
-    /// ends: the tightest array limit first, then the input's end (5.4,
-    /// point 5). The arithmetic is in 64 bits on every target (section 6,
-    /// A3 and A5).
-    fn check_end(&self, start: usize, end: Option<u64>) -> Result<(), Error> {
-        if let Some(limit) = self.limit
-            && end.is_none_or(|end| end > limit.end)
-        {
-            return Err(self.cap_exceeded(limit.cap, start));
-        }
-        if end.is_none_or(|end| end > offset64(self.input.len())) {
-            return Err(self.truncated(start));
-        }
-        Ok(())
+        let end = self.check_item_limit(start, at_least)?;
+        self.check_input_end(start, end)
     }
 
     /// Takes `n` bytes through the cursor.
@@ -1012,6 +1126,37 @@ impl<'a> Decoder<'a, '_> {
         self.ledger
             .reserve(count, name)
             .map_err(|error| self.locate(error, at, None))
+    }
+
+    fn aggregate_error(&self, error: Error, at: usize) -> Error {
+        let error = if error.kind() == ErrorKind::MessageTooLarge {
+            Error::message_too_large(self.message.name, self.message.cap)
+        } else {
+            error
+        };
+        self.locate(error, at, None)
+    }
+
+    fn check_aggregate(
+        &self,
+        cap: &'static AggregateCap,
+        amount: u64,
+        at: usize,
+    ) -> Result<(), Error> {
+        self.ledger
+            .check_aggregate(cap, amount)
+            .map_err(|error| self.aggregate_error(error, at))
+    }
+
+    fn charge_aggregate(
+        &mut self,
+        cap: &'static AggregateCap,
+        amount: u64,
+        at: usize,
+    ) -> Result<(), Error> {
+        self.ledger
+            .charge_aggregate(cap, amount)
+            .map_err(|error| self.aggregate_error(error, at))
     }
 
     fn remaining(&self) -> usize {

@@ -16,7 +16,8 @@ use super::{
     Encode, Encoder, Sizer, encode_message, fixed_opaque_len, opaque_len, word_length,
     zero_to_capacity,
 };
-use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
+use crate::aggregate::AggregateCounters;
+use crate::{AggregateCap, Cap, Classified, Error, ErrorKind, Message, MessageType};
 
 // The crate under test, under the name the shared `shaded` fixture imports
 // through (`super::xdr`), as the integration suite and fuzz target bind it.
@@ -840,10 +841,12 @@ fn a_write_past_the_capacity_is_refused_whatever_the_count() {
     let mut out: Vec<u8> = Vec::with_capacity(4);
     let before = (out.as_ptr(), out.capacity());
     let room = u64::try_from(out.capacity()).unwrap();
+    let aggregates = AggregateCounters::new();
     let mut remaining = room + 8;
     let mut encoder: Encoder<'_, u32> = Encoder {
         out: &mut out,
         remaining: &mut remaining,
+        aggregates: &aggregates,
         message: MESSAGE.name,
         cap: MESSAGE.cap,
         value: core::marker::PhantomData,
@@ -1706,4 +1709,147 @@ fn arrays_require_each_element_to_charge_positive_whole_units() {
     super::encode_into(&fixed, &mut out).unwrap();
     assert_eq!(out, bytes);
     assert_eq!(super::encoded_len(&()), Ok(0));
+}
+
+#[test]
+fn sizer_aggregate_checks_enclosing_cap_before_aggregate_and_refuses_before_reserve() {
+    const BYTES: AggregateCap = AggregateCap {
+        name: "test.sizing.agg.bytes",
+        limit: 4,
+    };
+    const OUTER: Cap = Cap {
+        name: "test.sizing.agg.outer",
+        bound: None,
+        bytes: 8,
+    };
+    const ITEM: Cap = Cap {
+        name: "test.sizing.agg.item",
+        bound: Some(8),
+        bytes: 6,
+    };
+
+    struct Item<'a>(&'a [u8]);
+    impl Classified for Item<'_> {
+        const SECRET: bool = false;
+    }
+
+    impl Encode for Item<'_> {
+        fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+            sizer.opaque_aggregate(&ITEM, self.0.len(), &BYTES)
+        }
+
+        fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+            encoder.put_opaque_aggregate(&ITEM, self.0, &BYTES)
+        }
+    }
+
+    struct Nested<'a>(&'a [Item<'a>]);
+    sizing_message!(Nested<'_>, "agg_nested", 32);
+
+    impl Encode for Nested<'_> {
+        fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+            sizer.array(&OUTER, self.0)
+        }
+
+        fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+            encoder.put_array(&OUTER, self.0)
+        }
+    }
+
+    struct Pair<'a>(Item<'a>, Item<'a>);
+    sizing_message!(Pair<'_>, "agg_pair", 32);
+
+    impl Encode for Pair<'_> {
+        fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+            sizer.put(&self.0)?;
+            sizer.put(&self.1)
+        }
+
+        fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+            encoder.put(&self.0)?;
+            encoder.put(&self.1)
+        }
+    }
+
+    // 5-byte item encodes to 12 bytes, crossing OUTER (8) and BYTES (4):
+    // enclosing array cap wins over message-wide aggregate cap.
+    let outer_error = Error::new(ErrorKind::CapExceeded)
+        .named("test.sizing.agg.outer")
+        .limit(8);
+    assert_layout_refusal(&Nested(&[Item(b"12345")]), outer_error);
+
+    // Two items outside OUTER: 3 + 2 = 5 > 4 fails aggregate before reserve.
+    let agg_error = Error::new(ErrorKind::CapExceeded)
+        .named("test.sizing.agg.bytes")
+        .limit(4);
+    assert_layout_refusal(&Pair(Item(b"123"), Item(b"45")), agg_error);
+}
+
+#[test]
+fn put_aggregate_refuses_over_cap_even_after_a_size_pass_that_passed() {
+    const COUNT: AggregateCap = AggregateCap {
+        name: "test.m.count",
+        limit: 2,
+    };
+    const BYTES: AggregateCap = AggregateCap {
+        name: "test.m.bytes",
+        limit: 4,
+    };
+    const LIST: Cap = Cap {
+        name: "test.m.list",
+        bound: Some(4),
+        bytes: 16,
+    };
+
+    struct SneakyArray;
+    impl Classified for SneakyArray {
+        const SECRET: bool = false;
+    }
+
+    impl Encode for SneakyArray {
+        fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+            sizer.charge(Ok(20))
+        }
+
+        fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+            encoder.put_array_aggregate(&LIST, &[1_u32, 2], &COUNT)?;
+            encoder.put_array_aggregate(&LIST, &[3_u32], &COUNT)
+        }
+    }
+
+    struct SneakyOpaque;
+    impl Classified for SneakyOpaque {
+        const SECRET: bool = false;
+    }
+
+    impl Encode for SneakyOpaque {
+        fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+            sizer.charge(Ok(16))
+        }
+
+        fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+            encoder.put_opaque_aggregate(&SHORT, b"abcd", &BYTES)?;
+            encoder.put_opaque_aggregate(&SHORT, b"e", &BYTES)
+        }
+    }
+
+    let mut out = Vec::new();
+    let error = encode_message(&MESSAGE, &SneakyArray, &mut out).unwrap_err();
+    assert_error(
+        &error,
+        ErrorKind::CapExceeded,
+        Some("test.m.count"),
+        Some(2),
+    );
+    assert_eq!(out, []);
+
+    let mut out = Vec::new();
+    let error = encode_message(&MESSAGE, &SneakyOpaque, &mut out).unwrap_err();
+    assert_error(
+        &error,
+        ErrorKind::CapExceeded,
+        Some("test.m.bytes"),
+        Some(4),
+    );
+    assert_eq!(out, []);
 }

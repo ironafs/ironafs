@@ -160,6 +160,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
   `[X1 §4.10, §4.11, §4.13: CONFIRMED]`.
 - **Cap:** IronAFS's own limit on a variable-length item or a message,
   always in bytes, with a stable name (5.2).
+- **Aggregate cap:** a message-wide limit on a running total accumulated
+  across multiple variable-length items in one message (such as an element
+  count across nested lists or total data bytes across nested values), in
+  the cap's own units, with a stable name (5.2, point 11).
 - **Message:** the top-level value of one call to decode or encode, for
   example one RPC's arguments or results.
 - **Input:** the complete, bounded byte buffer handed to the decoder for
@@ -705,6 +709,33 @@ the message, because every item is a whole number of units
 
     The values of `xdr.inline_max` and `xdr.depth_max` hold profile-wide
     (section 13, Q7).
+11. **Message-wide aggregate caps.** `[OWN]` A protocol or format
+    specification may bound a running total accumulated across several
+    variable-length arrays (sum of element counts) or variable-length
+    opaque or string fields (sum of data bytes) within one message,
+    naming each bound in its cap table (`AggregateCap`: stable cap name
+    and 64-bit limit).
+    - The codec holds no protocol-specific aggregate cap constants; each
+      generated codec compiles in its own `&'static AggregateCap`
+      constants (point 8).
+    - Each decode and each encode starts with fresh counters, kept in a
+      fixed-size table of `xdr.aggregate_caps_max` (16) slots integrated
+      with the decoder's ledger (point 9.2) and the encoder's sizing and
+      writing contexts (5.5, point 2), with no heap allocation.
+    - On decode, the aggregate check runs after the item's declared
+      bound, own cap and enclosing array limits, and before the input-end
+      check (`Truncated`) and any reservation or borrowing (5.4, points 3
+      and 4): an offending list or value fails with `CapExceeded` naming
+      the aggregate cap and its limit before storage is reserved for it,
+      and without position in a secret-bearing message (7, point 2).
+    - On encode, the sizing pass checks the aggregate cap after the
+      item's bound, 32-bit width, own cap and active enclosing array
+      caps, before visiting an array's elements and before reserving the
+      output buffer (5.5, point 2); the write pass enforces the same
+      counters.
+    - Exceeding `xdr.aggregate_caps_max` distinct aggregate caps in one
+      message, or reusing one cap name with a different limit, fails
+      closed with `MessageTooLarge` (section 6, A15).
 
 ### 5.3 Versions
 
@@ -743,7 +774,10 @@ not control").
    2. n is above the declared bound: `LengthOverBound`;
    3. n is above the cap, or the offset where the item would end (after
       its n + pad(n) bytes) passes the tightest limit of the arrays
-      enclosing it: `CapExceeded`, naming the cap that failed;
+      enclosing it, or, where the item carries a message-wide aggregate
+      cap (5.2, point 11), the running total plus n overflows or passes
+      that cap: `CapExceeded`, naming the cap that failed, in that
+      order;
    4. n + pad(n) is above the bytes remaining: `Truncated`;
    5. the n data bytes are taken through the bounded cursor: borrowed
       from the input, always in a secret-bearing message (5.1, point 8),
@@ -759,7 +793,10 @@ not control").
    2. n is above the declared bound: `LengthOverBound`;
    3. n × `s_min` is above the array's cap, or the offset after the count
       word plus n × `s_min` passes the tightest limit of the arrays
-      enclosing it: `CapExceeded`, naming the cap that failed;
+      enclosing it, or, where the array carries a message-wide aggregate
+      cap (5.2, point 11), the running total plus n overflows or passes
+      that cap: `CapExceeded`, naming the cap that failed, in that
+      order;
    4. n × `s_min` is above the bytes remaining: `Truncated`;
    5. room for exactly n element slots is reserved through the ledger,
       fallibly (5.2, point 9): `BudgetExceeded` or `AllocationFailed`;
@@ -933,9 +970,17 @@ not control").
    **The first item or array failure wins.** At each charge, test the
    active caps from innermost to outermost. The first cap with fewer
    remaining bytes than the charge gives `CapExceeded` naming that cap,
-   even when an outer cap has less room. A charge that fits is deducted
-   from each active cap (section 6, A13). These remaining byte counts are
-   independent of the whole-message total. A fixed stack with
+   even when an outer cap has less room. Where a variable-length opaque,
+   string or array carries a message-wide aggregate cap (5.2, point 11),
+   check its running total plus the item's data length or element count
+   immediately after the active enclosing array caps (before visiting an
+   array's elements and before deducting any cap): overflow or excess
+   latches `CapExceeded` naming the aggregate cap, and a full
+   `xdr.aggregate_caps_max` table or a conflicting limit for one cap
+   name latches `MessageTooLarge` (section 6, A15). A charge that fits
+   is deducted from each active cap (section 6, A13) and added to any
+   aggregate counter. These remaining byte counts and aggregate totals
+   are independent of the whole-message total. A fixed stack with
    `xdr.depth_max` slots (5.2, point 10) holds the counts without an
    allocation.
    The context checks the slot when opening a cap and refuses
@@ -1117,6 +1162,7 @@ and fallible conversions (coding standards rule 2); none of it saturates.
 | A12 | inline sizes and nesting depth, in the generator and the compile-time assertions (5.2, point 10) | sizes small, depth ≤ 16 | `checked_add` and `checked_mul`; overflow refuses the definition or fails the build |
 | A13 | active array cap's remaining bytes less the charge (5.5, point 2) | remaining ≤ cap < 2³², charge fits in 64 bits | `checked_sub` in 64 bits; underflow is `CapExceeded` naming the first failing cap, innermost to outermost |
 | A14 | push an active array cap (5.5, point 2) | stack depth ≤ `xdr.depth_max` | checked slot access and depth increment; a full stack refuses with `MessageTooLarge` |
+| A15 | message-wide aggregate total plus item length or count (5.2, point 11) | running total ≤ limit ≤ 2⁶⁴ − 1; at most `xdr.aggregate_caps_max` distinct caps | `checked_add` in 64 bits; overflow or a sum above the limit is `CapExceeded` naming the aggregate cap; a full table or conflicting limit for one cap name is `MessageTooLarge` |
 
 `[OWN]` for every row; the operations follow from 5.1, 5.2, 5.4 and 5.5.
 
@@ -1143,7 +1189,7 @@ and fallible conversions (coding standards rule 2); none of it saturates.
 
    | Kind | When | Also carries | Decode | Encode |
    |---|---|---|---|---|
-   | `MessageTooLarge` | the message is longer than its cap; on encode, also a computed size that overflows 64 bits or does not fit in the platform's `usize` (section 6, A10), an invalid sizing visit (5.5, point 2), a value that writes more or fewer bytes than its computed size, or a write past the buffer's capacity (5.5, point 3) | cap name and cap at message entry points; the input's length (decode, not from a secret-bearing message) | yes | yes |
+   | `MessageTooLarge` | the message is longer than its cap; on encode, also a computed size that overflows 64 bits or does not fit in the platform's `usize` (section 6, A10), an invalid sizing visit (5.5, point 2), a value that writes more or fewer bytes than its computed size, or a write past the buffer's capacity (5.5, point 3); in either direction, a full aggregate-cap table or conflicting aggregate limit (5.2, point 11; section 6, A15) | cap name and cap at message entry points; the input's length (decode, not from a secret-bearing message) | yes | yes |
    | `Truncated` | the input ends inside an item | bytes available (not from a secret-bearing message) | yes | no |
    | `LengthOverBound` | a length or count is above the declared bound | field, bound | yes | yes |
    | `CapExceeded` | a length, count or running total is above its cap, or a read or an item passes an enclosing array's limit | cap name, cap | yes | yes |
@@ -1685,6 +1731,17 @@ over the test types above.
   rejection cannot pass for a fit. A stack overflow aborts the test
   process, which fails the run. Protocol crates
   run the same test over their own messages.
+- **Message-wide aggregate caps** (5.2, point 11): unit tests in
+  `src/aggregate/tests.rs`, `src/decode/tests.rs`, `src/decode/ledger/tests.rs`,
+  `src/encode/tests.rs` and `src/error/tests.rs` cover exact bounds,
+  checked overflow, full-table and conflicting-limit refusal, first-error
+  ordering against declared bounds, item caps, enclosing array caps and
+  truncation, and write-pass enforcement. Integration tests in
+  `tests/it/aggregate.rs` exercise nested extension-list fixtures against
+  the existing per-list control, proving by `decode_traced` that an
+  offending list or value is never reserved, checking exact boundaries,
+  encoder symmetry before output allocation, secret-bearing error
+  redaction and fresh counters per message.
 
 ### 10.3 Reject corpus
 

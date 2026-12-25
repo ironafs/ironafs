@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use crate::Cap;
+use crate::{AggregateCap, Cap};
 
 #[cfg(test)]
 mod tests;
@@ -160,6 +160,13 @@ impl Error {
         Self::new(ErrorKind::CapExceeded)
             .named(cap.name)
             .limit(u64::from(cap.bytes))
+    }
+
+    /// A message-wide running total above its aggregate cap.
+    pub(crate) const fn aggregate_cap_exceeded(cap: &AggregateCap) -> Self {
+        Self::new(ErrorKind::CapExceeded)
+            .named(cap.name)
+            .limit(cap.limit)
     }
 
     /// A message size refusal naming the message and its byte cap.

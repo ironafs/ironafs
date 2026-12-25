@@ -20,6 +20,10 @@ pub const INLINE_OPAQUE_MAX: usize = 64;
 /// structures, unions and arrays from the message down.
 pub const DEPTH_MAX: u32 = 16;
 
+/// `xdr.aggregate_caps_max`: the most distinct message-wide aggregate caps
+/// tracked in one decode or encode.
+pub const AGGREGATE_CAPS_MAX: usize = 16;
+
 /// The stack, in bytes, on which the largest valid input of every type
 /// must decode (the test `decode_fits_small_stack`).
 pub const SMALL_STACK: usize = 64 * 1024;

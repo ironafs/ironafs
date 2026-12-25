@@ -13,8 +13,9 @@ use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
 
+use crate::aggregate::AggregateCounters;
 use crate::limits::DEPTH_MAX;
-use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
+use crate::{AggregateCap, Cap, Classified, Error, ErrorKind, Message, MessageType};
 
 #[cfg(test)]
 mod tests;
@@ -159,6 +160,7 @@ pub trait Encode: Classified {
 pub struct Encoder<'o, T: ?Sized> {
     out: &'o mut Vec<u8>,
     remaining: &'o mut u64,
+    aggregates: &'o AggregateCounters,
     message: &'static str,
     cap: u32,
     value: PhantomData<fn(&T)>,
@@ -422,10 +424,12 @@ fn write<T: Encode + ?Sized>(message: &Message, value: &T, out: &mut Vec<u8>) ->
         .map_err(|_| Error::new(ErrorKind::AllocationFailed))?;
     #[cfg(test)]
     value.observe_phase(tests::Phase::Write, out.len(), out.capacity());
+    let aggregates = AggregateCounters::new();
     let mut remaining = size;
     let mut encoder = Encoder {
         out,
         remaining: &mut remaining,
+        aggregates: &aggregates,
         message: message.name,
         cap: message.cap,
         value: PhantomData,
@@ -488,6 +492,7 @@ pub struct Sizer {
     positive: Cell<bool>,
     depth: Cell<usize>,
     caps: [Cell<Option<ActiveCap>>; DEPTH_MAX as usize],
+    aggregates: AggregateCounters,
 }
 
 impl fmt::Debug for Sizer {
@@ -542,6 +547,7 @@ impl Sizer {
             positive: Cell::new(false),
             depth: Cell::new(0),
             caps: [const { Cell::new(None) }; DEPTH_MAX as usize],
+            aggregates: AggregateCounters::new(),
         }
     }
 
@@ -569,6 +575,14 @@ impl Sizer {
     /// `MessageTooLarge` for a width outside whole four-byte units, or
     /// `CapExceeded` naming the innermost cap the charge would exceed.
     pub fn charge(&self, report: Result<u64, Error>) -> Result<(), Error> {
+        self.charge_with_aggregate(report, None)
+    }
+
+    fn charge_with_aggregate(
+        &self,
+        report: Result<u64, Error>,
+        aggregate: Option<(&AggregateCap, u64)>,
+    ) -> Result<(), Error> {
         let bytes = self.check(report)?;
         if !bytes.is_multiple_of(4) {
             return self.check(Err(sum_overflow()));
@@ -580,6 +594,9 @@ impl Sizer {
                 return self.check(Err(Error::cap_exceeded(&frame.cap)));
             }
         }
+        if let Some((aggregate, amount)) = aggregate {
+            self.check(self.aggregates.check(aggregate, amount))?;
+        }
         for slot in active() {
             if let Some(mut frame) = slot.get() {
                 frame.remaining = self.check(
@@ -590,6 +607,9 @@ impl Sizer {
                 )?;
                 slot.set(Some(frame));
             }
+        }
+        if let Some((aggregate, amount)) = aggregate {
+            self.check(self.aggregates.charge(aggregate, amount))?;
         }
         self.total
             .set(self.total.get().and_then(|total| sum(total, bytes).ok()));
@@ -618,6 +638,27 @@ impl Sizer {
         self.charge(opaque_len(cap, length))
     }
 
+    /// Checks and charges a variable-length opaque field or string, and
+    /// adds its data length to a message-wide [`AggregateCap`] (5.2,
+    /// point 11).
+    ///
+    /// # Errors
+    ///
+    /// As [`Sizer::opaque`], with `CapExceeded` naming `aggregate` if
+    /// adding the data length would exceed or overflow `aggregate.limit`,
+    /// checked after `cap` and active enclosing array caps.
+    pub fn opaque_aggregate(
+        &self,
+        cap: &Cap,
+        length: usize,
+        aggregate: &AggregateCap,
+    ) -> Result<(), Error> {
+        let word = self.check(opaque_word_length(cap, length))?;
+        let n = u64::from(word);
+        let bytes = sum(n, pad(n)).and_then(|padded| sum(4, padded));
+        self.charge_with_aggregate(bytes, Some((aggregate, n)))
+    }
+
     /// Visits a component or union arm in the current layout.
     ///
     /// # Errors
@@ -635,8 +676,36 @@ impl Sizer {
     /// The first refusal, including a count or cap error, or
     /// `MessageTooLarge` if there is no free cap slot.
     pub fn array<T: Encode>(&self, cap: &Cap, elements: &[T]) -> Result<(), Error> {
-        self.check(bounded_word_length(cap, elements.len()))?;
-        self.charge(Ok(4))?;
+        self.array_inner(cap, elements, None)
+    }
+
+    /// Checks the count, charges its word to the enclosing layout, adds
+    /// the element count to a message-wide [`AggregateCap`], and visits
+    /// the elements under the array's own byte cap (5.2, point 11).
+    ///
+    /// # Errors
+    ///
+    /// As [`Sizer::array`], with `CapExceeded` naming `aggregate` if
+    /// adding the element count would exceed or overflow
+    /// `aggregate.limit`, checked before visiting any element.
+    pub fn array_aggregate<T: Encode>(
+        &self,
+        cap: &Cap,
+        elements: &[T],
+        aggregate: &AggregateCap,
+    ) -> Result<(), Error> {
+        self.array_inner(cap, elements, Some(aggregate))
+    }
+
+    fn array_inner<T: Encode>(
+        &self,
+        cap: &Cap,
+        elements: &[T],
+        aggregate: Option<&AggregateCap>,
+    ) -> Result<(), Error> {
+        let count = self.check(bounded_word_length(cap, elements.len()))?;
+        let aggregate = aggregate.map(|agg| (agg, u64::from(count)));
+        self.charge_with_aggregate(Ok(4), aggregate)?;
         let entry_depth = self.depth.get();
         let slot = self.check(self.caps.get(entry_depth).ok_or_else(sum_overflow))?;
         let next = self.check(entry_depth.checked_add(1).ok_or_else(sum_overflow))?;
@@ -793,7 +862,38 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
     ///
     /// As [`Sizer::opaque`] for the field checks, then as [`Encoder::put_i32`].
     pub fn put_opaque(&mut self, cap: &Cap, data: &[u8]) -> Result<(), Error> {
-        self.put_u32(opaque_word_length(cap, data.len())?)?;
+        self.put_opaque_inner(cap, data, None)
+    }
+
+    /// Writes variable-length opaque data or a string, also checking and
+    /// charging its data length against a message-wide [`AggregateCap`]
+    /// before writing (5.2, point 11).
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::put_opaque`], with `CapExceeded` naming `aggregate`
+    /// if adding the data length would exceed or overflow
+    /// `aggregate.limit`.
+    pub fn put_opaque_aggregate(
+        &mut self,
+        cap: &Cap,
+        data: &[u8],
+        aggregate: &AggregateCap,
+    ) -> Result<(), Error> {
+        self.put_opaque_inner(cap, data, Some(aggregate))
+    }
+
+    fn put_opaque_inner(
+        &mut self,
+        cap: &Cap,
+        data: &[u8],
+        aggregate: Option<&AggregateCap>,
+    ) -> Result<(), Error> {
+        let length = opaque_word_length(cap, data.len())?;
+        if let Some(aggregate) = aggregate {
+            self.charge_aggregate(aggregate, u64::from(length))?;
+        }
+        self.put_u32(length)?;
         self.put_data(data)
     }
 
@@ -911,6 +1011,7 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
         component.encode(&mut Encoder {
             out: &mut *self.out,
             remaining: &mut *self.remaining,
+            aggregates: self.aggregates,
             message: self.message,
             cap: self.cap,
             value: PhantomData,
@@ -931,7 +1032,37 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
     /// element's error; `CapExceeded` if the elements wrote more bytes than
     /// the cap.
     pub fn put_array<C: Encode>(&mut self, cap: &Cap, elements: &[C]) -> Result<(), Error> {
+        self.put_array_inner(cap, elements, None)
+    }
+
+    /// Writes a variable-length array, checking and charging its element
+    /// count against a message-wide [`AggregateCap`] before writing (5.2,
+    /// point 11).
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::put_array`], with `CapExceeded` naming `aggregate` if
+    /// adding the element count would exceed or overflow
+    /// `aggregate.limit`.
+    pub fn put_array_aggregate<C: Encode>(
+        &mut self,
+        cap: &Cap,
+        elements: &[C],
+        aggregate: &AggregateCap,
+    ) -> Result<(), Error> {
+        self.put_array_inner(cap, elements, Some(aggregate))
+    }
+
+    fn put_array_inner<C: Encode>(
+        &mut self,
+        cap: &Cap,
+        elements: &[C],
+        aggregate: Option<&AggregateCap>,
+    ) -> Result<(), Error> {
         let count = bounded_word_length(cap, elements.len())?;
+        if let Some(aggregate) = aggregate {
+            self.charge_aggregate(aggregate, u64::from(count))?;
+        }
         self.put_u32(count)?;
         let before = *self.remaining;
         self.put_fixed_array(elements)?;
@@ -940,6 +1071,16 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
             return Err(Error::cap_exceeded(cap));
         }
         Ok(())
+    }
+
+    fn charge_aggregate(&self, aggregate: &AggregateCap, amount: u64) -> Result<(), Error> {
+        self.aggregates.charge(aggregate, amount).map_err(|error| {
+            if error.kind() == ErrorKind::MessageTooLarge {
+                self.overrun()
+            } else {
+                error
+            }
+        })
     }
 
     /// Writes a fixed-length array: each element in order, through

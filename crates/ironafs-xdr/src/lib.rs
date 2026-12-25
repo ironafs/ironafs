@@ -127,6 +127,7 @@
 
 extern crate alloc;
 
+mod aggregate;
 mod borrowed;
 mod decode;
 mod encode;
@@ -142,4 +143,4 @@ pub use decode::{
 };
 pub use encode::{Encode, Encoder, Sizer, encode, encode_into, encoded_len};
 pub use error::{Error, ErrorKind};
-pub use spec::{Cap, Classified, Message, MessageType};
+pub use spec::{AggregateCap, Cap, Classified, Message, MessageType};

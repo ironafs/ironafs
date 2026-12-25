@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use super::{Ledger, Reservation};
-use crate::ErrorKind;
+use crate::{AggregateCap, ErrorKind};
 
 #[test]
 fn reserve_records_count_times_element_size() {
@@ -81,5 +81,31 @@ fn reserve_whose_size_overflows_is_over_budget() {
             .unwrap_err()
             .kind(),
         ErrorKind::BudgetExceeded
+    );
+}
+
+#[test]
+fn aggregate_check_rejects_before_reservation() {
+    const ITEMS: AggregateCap = AggregateCap {
+        name: "test.m.items",
+        limit: 4,
+    };
+    let mut seen = Vec::new();
+    let mut hook = |reservation| seen.push(reservation);
+    {
+        let mut ledger = Ledger::new("test.m", 64, Some(&mut hook));
+        assert_eq!(ledger.charge_aggregate(&ITEMS, 3), Ok(()));
+        let _ = ledger.reserve::<u32>(3, "test.m.list").unwrap();
+        let error = ledger.check_aggregate(&ITEMS, 2).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::CapExceeded);
+        assert_eq!(error.name(), Some("test.m.items"));
+        assert_eq!(error.limit_value(), Some(4));
+    }
+    assert_eq!(
+        seen,
+        [Reservation {
+            bytes: 12,
+            name: "test.m.list"
+        }]
     );
 }

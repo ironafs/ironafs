@@ -12,6 +12,7 @@
 
 use ironafs_xdr as xdr;
 
+mod aggregate;
 mod decode_invariants;
 mod entry;
 mod golden;

@@ -642,13 +642,18 @@ typedef Extension ExtensionList<16>;
    one XDR message whose input is the rest of the frame (xdr.md 5.4,
    point 1).
 5. **The aggregate extension bound** (5.1.7, point 6) is checked by the
-   generated decoder as it goes: before it reserves an `ExtensionList`'s
-   slots, the running extension count plus the list's count must be at
-   most 64; before it copies an extension's value, the running value
-   bytes plus the value's length must be at most 16,384. Either failure
-   is `CapExceeded` naming `ipc.message.extensions` or
-   `ipc.message.extension_bytes`, before any allocation for it `[OWN]`.
-   The encoder refuses a message over either bound.
+   generated decoder as it goes through the XDR codec's message-wide
+   aggregate cap checks (xdr.md 5.2, point 11), integrated with the
+   decoder's ledger and the encoder's sizing and writing contexts with
+   no IPC-specific constants in `ironafs-xdr`: before it reserves an
+   `ExtensionList`'s slots, the running extension count plus the list's
+   count must be at most 64; before it copies or borrows an extension's
+   value, the running value bytes plus the value's length must be at
+   most 16,384. Either failure is `CapExceeded` naming
+   `ipc.message.extensions` or `ipc.message.extension_bytes`, before any
+   allocation for it, and redacted in a secret-bearing message `[OWN]`.
+   The encoder refuses a message over either bound during sizing before
+   output allocation.
 6. **Largest sizes the generator compares.** For each message type the
    generator computes its largest encoded size and compares it with the
    cap of the frame class it travels in (5.6.1, point 3) `[OWN]`. Every
@@ -1681,7 +1686,44 @@ Each input, its result and the section it breaks:
   bad directory per rule of 5.6.1, point 1: `con.x` and `com1.x`, a name
   with an upper-case letter, a name with a non-ASCII byte, a 65-byte
   name, a subdirectory, a symbolic link to a valid file, a hidden file,
-  an empty directory.
+  an empty directory;
+- **`nested_extension_caps`** (5.1.7, point 6; 5.2, points 3 to 6;
+  xdr.md 5.2, point 11): synthetic nested-list fixtures whose individual
+  lists stay within 16 items, 1,024 value bytes per item and 4,096 value
+  bytes per list (within `ipc.extension_list`'s 16,576-byte encoded XDR
+  array cap — four 1,024-byte items encode to 4,144 element bytes — and
+  within `vfs-contract.md` 5.2, point 5's 4,096-byte proposal, so
+  independent of settling the per-list adapter extension cap):
+  - **count 65:** five nested lists of 13 short items fail with
+    `CapExceeded` naming `ipc.message.extensions` (limit 64) at the
+    fifth list's count word; `decode_traced` records reservations for
+    the first four lists only and proves the fifth list's slots are
+    never reserved;
+  - **byte 16,385:** four lists of four 1,024-byte items plus a fifth
+    list containing one 1-byte item fail with `CapExceeded` naming
+    `ipc.message.extension_bytes` (limit 16,384) at the offending
+    value's length word; `decode_traced` records reservations for the
+    first four lists and the fifth list's 1-element slot vector only and
+    proves the 1-byte value buffer is never reserved;
+  - **exact boundaries:** 64 items (for example four lists of 13 and a
+    fifth of 12, or four lists of 16 and an empty fifth) and 16,384
+    value bytes (four lists of four 1,024-byte items, with an empty
+    fifth list or a 0-byte fifth-list item) succeed and round-trip where
+    the enclosing frame cap permits them, and fail with
+    `MessageTooLarge` before reservation or output allocation where a
+    tighter frame cap forbids them;
+  - **encoder symmetry, secret redaction and fresh counters:**
+    `encoded_len`, `encode` and `encode_into` refuse count 65 and byte
+    16,385 with the same `CapExceeded` before output allocation (leaving
+    a fresh caller buffer at zero capacity and a reused buffer empty in
+    place); secret-bearing nested messages borrow extension values and
+    return `CapExceeded` without offset or extent; counters start fresh
+    on every message decode and encode;
+  - **XDR fixtures for #95's generator:** `crates/ironafs-xdr/tests/it/aggregate.rs`
+    holds the hand-written XDR fixtures and regression suite (including
+    the per-list control that lacks aggregate rejection) that #95's
+    generator must emit and pass for generated IPC messages carrying
+    nested `ExtensionList` fields.
 
 ### 10.4 Fuzz targets
 
@@ -1767,7 +1809,8 @@ cap in force:
 - `ext_value_typed`: a known tag's value is decoded as its type before
   the handler runs; a bad value is fatal and the recording endpoint
   shows no handler call.
-- `ext_aggregate_bound`, `ext_recognition`, `critical_ext_refused_whole`,
+- `ext_aggregate_bound` (including 10.3's `nested_extension_caps`),
+  `ext_recognition`, `critical_ext_refused_whole`,
   `noncritical_ext_named`, `client_ext_tolerance`,
   `unknown_error_passthrough`: N41's cases, with a recording endpoint
   showing no state change on refusal, and a request with 64 extensions
