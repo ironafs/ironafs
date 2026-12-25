@@ -139,9 +139,12 @@ pub const MIN_NODE_BYTES: u64 = RECORD_BYTES + MIN_ACCOUNT_BYTES;
 /// pinned working set one machine's kernels hold.
 pub const MAX_NODE_BYTES: u64 = 1 << 32;
 
-/// The largest [`Limits::work`]: 16 holds for each of the 4,096 requests the
-/// largest executor queue takes (local IPC resources, 5.2). The 16 is our
-/// estimate `[OWN]`, not a measurement.
+/// The largest [`Limits::work`] `[OWN]`: a ceiling that keeps the memory of
+/// these holds small, not a value to aim for. It is 16 times 4,096, the most
+/// requests that may wait for the local IPC executor (local IPC resources,
+/// 5.2, point 8). Requests that wait are not at work, so that number is a
+/// round figure and no measure of need, and the 16 is not measured either. A
+/// caller sets `work` from how many requests it can have at work at once.
 pub const MAX_WORK: u64 = 16 * 4_096;
 
 /// The table's bounds.
