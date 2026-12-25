@@ -206,7 +206,7 @@ Tools for building and testing it, not part of the client:
 - `xtask`: the repository's automation (`cargo xtask check` and the checks
   it runs).
 - `ironafs-test-support`: the seeded generators, clocks and random bytes
-  the tests use.
+  the tests use, and a scripted core for the layers' tests.
 - `ironafs-bans-canary`: planted calls to every banned item, which prove
   the lint bans fire.
 - `fuzz/`: the fuzz targets, outside the workspace, on their own nightly

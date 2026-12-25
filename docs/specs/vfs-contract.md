@@ -1642,14 +1642,12 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   configurable (5.8, point 3). **Recommendation:** keep it as proposed and
   measure at the M2a acceptance runs against the test cell; the
   configuration key is the configuration specification's (issue #93).
-- **Q3. The scripted core follows this page.** The scripted core (issue #98) refuses another
-  binding's capability with `Access` where 5.3, point 3, says `Stale`; its
-  `purge_failed` takes no revision and checks only that the node is held
-  (5.10, points 5 and 6); its acknowledgement accepts any revision issued
-  rather than delivered, and treats every unknown one as an error rather
-  than splitting repeats from faults (5.10, point 6); and it has no
-  overflow failure report. **Recommendation:** bring it in line in issue
-  #98's pull request, before this page is reviewed again.
+- **Q3. The scripted core follows this page.** **Settled** (issue #98). It
+  refuses another binding's capability with `Stale` (5.3, point 3). A
+  failed purge names its revision, and an overflow has its own report
+  (5.10, points 5 and 6). An acknowledgement counts only for a delivered
+  revision; a repeat is ignored, and anything else is a layer fault (5.10,
+  point 6).
 - **Q4. Where the Mint check lands.** **Recommendation:** in `check-deps`
   (issue #46's checks), with its canary, filed as a follow-up of #67;
   review holds the rule until then.
