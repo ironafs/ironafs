@@ -49,10 +49,10 @@ family. This change sits on the gate change for `callbacks.md` and
 | Id | Observation | Cases |
 |---|---|---|
 | CB3 | Every call a file service started began with 65538, 213 or 214: service word 1, class byte 0, from port 7000 to the client's port 7001, three packets each | 42: 25, 16 and 1 |
-| CB4 | 65538 is the number alone. The stock client answers 440 bytes: a word 1, its UUID zero-extended, one address in the first of 32 places, a mask and 1500 likewise, and two last words 1, 1 | 25 requests; 17 stock answers over 4 client lifetimes |
+| CB4 | 65538 is the number alone. The stock client answers 440 bytes: a word 1, its UUID zero-extended, one address, a mask and 1500 each 32 words on, and two last words 1, 1 | 25 requests; 17 stock answers over 4 client lifetimes |
 | CB5 | 213 carries the sending server's UUID, sign-extended, and is answered with no bytes | 16; the UUID checked against the VL service's entries in 11 |
 | CB6 | 214 carried the client's own UUID, sign-extended, 1,161 s after the client's last call to that server; the stock client answered with no bytes | 1 |
-| CB7 | A first call ever: 65538 then 213. A first call after a client restart: 65538 on the old connection, then 65538 and 213 on a new one. A first call on a further connection: 65538 alone. Any other call: nothing. The client's waiting call was answered after its answers | 12, 4, 5; 41 of 41 in that order |
+| CB7 | A first call ever: 65538 then 213. A first call after a client restart: 65538 on the old connection, then 65538 and 213 on a new one. A first call on a further connection: 65538 alone. Any other call: nothing. The client's waiting call was answered after its answers | 21 client calls (12, 4, 5) that drew 41 server calls; all 21 in that order |
 | 12.1, point 6 | The promise record in status replies: 1, a number of seconds that falls with time, 2 | 274 copies |
 
 Not recorded at all: a break (204, 65543), 205, 206, 211, 212, a restart
@@ -81,10 +81,10 @@ reviewer, none a contradiction:
 1. **A reset arrives inside the client's first call to each server.** In 16
    of 16 first contacts the file service sent 213 after the client's first
    request and before its reply. Under 5.6, point 9, row R1 every key of
-   that server then advances, so the reply to that first call, sent before
-   the advance, fails its fence once. The rules already say so; it costs one
-   repeat of the first call to every server, and of the first after each
-   restart.
+   that server then advances. The client's request was sent before the
+   advance and the server's reply comes after it, so that reply fails its
+   fence. Whether the cost stays at one repeat is not known: section 13,
+   Q12, added in fix round 1, names the three things that decide it.
 2. **The stock client answers 214** when it names the client's own UUID.
    The specification keeps 214 pending and refused until TC4; the rule
    stands.
@@ -199,3 +199,35 @@ of one release.
   answer also waits on rows 5 and 6.
 
 Neither split is made here.
+
+## Fix round 1
+
+The joined branch (0de9c9db) was read by `agy`:`gemini-4-neon-high`: FAIL,
+0 blockers, 4 majors, 3 minors. Each finding was checked at the text and
+against the reduced tables. All seven hold; none is refuted. Counts were
+taken from the tables by a script, `trigcount.py`, kept with the private
+tables. This section replaces what the record says above where they
+differ.
+
+| # | Severity, kind, origin | Finding | Disposition |
+|---|---|---|---|
+| 1 | major, contract; introduced by this change | Rows 7 and 10 could open on a record that no supported release sends a number | Fixed. A negative record opens nothing on any row: it can only move a class S revision to take the number off the allowlist or to split the row. Rows 7 and 10 now ask for a server that sends each number, with the stock client's answer. In 42 calls, 205, 206, 211 and 212 came 0 times |
+| 2 | major, contract; introduced by this change | Row 5 was narrowed although nothing may be built from it and half its table is MISSING or UNVERIFIED | Fixed. Row 5 is back at waits. CB4 and the table of 5.5, point 3 stay as evidence, and "the first of 32 places" is marked DERIVED: one address and 31 zero words are what was seen |
+| 3 | major, consistency; introduced by this change | Row 7 opened 213's handling as a reset while 5.1.2 labels that role UNVERIFIED; row 4 opened a role 5.1.2 left UNVERIFIED | Fixed. 5.1.2 labels 65538's asking for identity and address as OBSERVED (CB4, CB6) and leaves capability discovery UNVERIFIED. For 213, row 7 and 5.1.2, note 3 say that handling it as rows R1 and R2 is IronAFS's own fail-closed choice, with the role UNVERIFIED until a restart of a file server is recorded. Checked against ADR 0004: C31 is a Working decision whose table gives a reset no effect but a new suspect epoch, and C6, point 4 (Firm) bars coding from an unsourced fact, which the choice does not use; no Firm point forbids it |
+| 4 | major, correctness; introduced by this change | The cost of the first-contact reset was understated and the order misstated; CB7 hid two confoundings | Fixed in text; no mechanism changed. CB7 now records that all 16 first calls were 65540 and all 5 on a further connection were 132, and that a new epoch word with the same UUID was never seen. The record's contradiction 1 is corrected. The three risks to a first read are one new open question, Q12, with the measurement that settles each |
+| 5 | minor, correctness | "Nothing else passed" after 214, though the client's idle packets went on | Fixed in CB6 |
+| 6 | minor, correctness | 41 server calls were counted as 41 cases | Fixed. 21 client calls (13 stock, 8 in the sessions) drew 41 server calls (25 and 16); all 21 in the stated order |
+| 7 | minor, consistency | Five stale passages | Fixed, each where named |
+
+**Rows after this round.** Row 2 open; row 4 open; row 5 waits; row 7
+narrowed (213 and its empty answer, handled as a reset by IronAFS's own
+choice); rows 6 and 8 to 13 wait. Against the base change, the rows whose
+state differs are 2, 4 and 7 only.
+
+The reader's notes on the checking script's strength stand as limits: it
+does not assert the client's port on a server's call, tests sign
+extension by the presence of a high word, and keys identities by label.
+The observations they bear on were also read from the word tables.
+
+The completeness pass after the round: PASS, with the counts of the join.
+

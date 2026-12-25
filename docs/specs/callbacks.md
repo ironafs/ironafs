@@ -578,10 +578,10 @@ list (5.7, point 1), and no handler for it is written (C6, point 4).
 | `cb.callback` | CallBack | 204 | IBM AFS 3.0 | callback delivery: the server invalidates the client's cached copies of the files it names `[K3 §3.1: UNVERIFIED]` | a break naming files (5.6, point 9, rows B1 to B4) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.init_state` | InitCallBackState | 205 | IBM AFS 3.0 | state management: the server resets the callback state it holds for the client `[K2 §6.1: UNVERIFIED]` | a reset (5.6, point 9, rows R1 and R2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.init_state2` | InitCallBackState2 | 211 | IBM AFS 3.5, marked deprecated by the registry | as `cb.init_state` `[K2 §6.1: UNVERIFIED]` | as `cb.init_state` | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
-| `cb.init_state3` | InitCallBackState3 | 213 | IBM AFS 3.5 | as `cb.init_state` `[K2 §6.1: UNVERIFIED]` | as `cb.init_state` | listed | the number, when a file service sent it and the stock client's empty answer: `[CB5: OBSERVED (12.1)]`; the role `[K2 §6.1: UNVERIFIED]` |
+| `cb.init_state3` | InitCallBackState3 | 213 | IBM AFS 3.5 | as `cb.init_state` `[K2 §6.1: UNVERIFIED]` | as `cb.init_state` | listed | the number, when a file service sent it and the stock client's empty answer: `[CB3, CB5, CB7: OBSERVED (12.1)]`; the role `[K2 §6.1: UNVERIFIED]`: handled as a reset by IronAFS's own choice (note 3) |
 | `cb.probe` | Probe | 206 | IBM AFS 3.0 | probe: by its name, a check that the client answers; K2 names WhoAreYou as its successor for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with an empty result, to a known server only (5.5, point 2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.who_are_you` | WhoAreYou | 212 | IBM AFS 3.5 | identity and address discovery: a probe that also reports the client's interface addresses, for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with the host UUID and an empty address list (5.5, point 3) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
-| `cb.tell_me` | TellMeAboutYourself | 65538 | (names an implementation's change history; not used) | identity, address and capability discovery: the same addresses as WhoAreYou, and a capability vector `[K2 §5: UNVERIFIED]` `[K1 cap/client.txt: UNVERIFIED]` | answered with the host UUID, an empty address list and no capability bit (5.5, points 3 and 4) | listed | the number, and that the call has no arguments: `[CB1, CB4: OBSERVED (12.1)]`; the stock client's answer for one address: `[CB4: OBSERVED (12.1)]`; the rest `[K2 §5: UNVERIFIED]` |
+| `cb.tell_me` | TellMeAboutYourself | 65538 | (names an implementation's change history; not used) | identity, address and capability discovery: the same addresses as WhoAreYou, and a capability vector `[K2 §5: UNVERIFIED]` `[K1 cap/client.txt: UNVERIFIED]` | answered with the host UUID, an empty address list and no capability bit (5.5, points 3 and 4) | listed | the number, and that the call has no arguments: `[CB1, CB4: OBSERVED (12.1)]`; the stock client's answer for one address, and so that the call asks for the client's identity and address: `[CB4, CB6: OBSERVED (12.1)]`; capability discovery `[K2 §5: UNVERIFIED]` |
 | `cb.ext_callback` | ExtendedCallBack | 65543 | a registration request (`matt (#124161)`) | callback delivery with extension data: a break of the files it names, with details of the change `[K3 §4.2.1: UNVERIFIED]` | a plain break only (N22, point 7): its extension part is never used. Until the layout is captured (Q1), its arguments are not read and it is acted on as a break naming no file IronAFS can read (5.6, point 9, rows X1 and X2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.probe_uuid` | ProbeUuid | 214 | IBM AFS 3.5 | a probe naming a UUID; its meaning is MISSING (section 13, Q2) | refused with −455 until the test cell settles it (5.5, point 5) | pending | the number, its argument and the stock client's answer to its own UUID, one call: `[CB6: OBSERVED (12.1)]`; the rest `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 
@@ -611,6 +611,15 @@ Notes on the table:
    deprecated `[OWN]`: a reset that is refused is a reset the client never
    learns of, while answering one costs a suspect epoch at most (5.6,
    point 9, row R1). Its arguments are never read (5.1.3, point 4).
+   **213's role.** Every recorded 213 came at a client's first call to
+   a file server, the first ever or the first after the client's
+   restart (12.1, CB7). No file server was restarted in a recording, so
+   nothing shows it resetting state the server held: the bytes fit a
+   greeting that names the server as well. IronAFS handles 213 as a
+   reset (rows R1 and R2) by its own choice `[OWN]`: that only lowers
+   trust (C31's table, row 3), while reading it as harmless could keep
+   stale promises alive. The role stays UNVERIFIED until a restart of a
+   file server is recorded (section 13, Q1, row 7).
 4. **Not allowlisted, and refused (5.7, point 1):**
    - every number the registry assigns to a diagnostic query of the cache
      manager: 207 to 210 and 215 to 218, and 65536, 65537 and 65539 to
@@ -846,7 +855,7 @@ point 7). The service never sends a datagram itself.
    |---|---|---|
    | w0 | 1 | MISSING: nothing varied it. A count of addresses fits |
    | w1 to w11 | the client's UUID as eleven words, its eight single octets as words from 0 to 255; new at each start of the client | the UUID, zero-extended. A file service later named the same UUID back (CB6) |
-   | w12, then 31 zero words | the client's one IPv4 address, most significant octet first | an address, in the first of 32 places |
+   | w12, then 31 zero words | the client's one IPv4 address, most significant octet first | an address at w12. That it is the first of 32 places is DERIVED from the next value's offset: UNVERIFIED, since one address with reserved zero words fits the same bytes |
    | w44, then 31 zero words | 0xFFFFFF00, the mask of the client's one link | fits a mask for each address: UNVERIFIED, one value |
    | w76, then 31 zero words | 1500 | fits a link's MTU: UNVERIFIED, one value |
    | w108, w109 | 1, 1 | MISSING: nothing varied them. A vector of one word, as point 4 describes, fits |
@@ -1601,8 +1610,8 @@ does nothing. Values are IronAFS's own `[OWN]`.
 
 In `crates/ironafs-proto/tests/it/callback_golden.rs`, derived by hand
 from [xdr.md](xdr.md), 5.1 (a 32-bit integer is 4 bytes, most significant
-first), with the derivation beside each vector. The numbers but 65538
-are UNVERIFIED (5.1.2), so these vectors fix only IronAFS's encoding of the
+first), with the derivation beside each vector. The numbers but 65538, 213
+and 214 are UNVERIFIED (5.1.2), so these vectors fix only IronAFS's encoding of the
 numbers it reads and the code it sends:
 
 | Id | Value | Bytes | Proves |
@@ -2146,8 +2155,9 @@ the answer.
    with no bytes (C78). It came 1,161 s after the client's last call to
    that file server, while the lab kept the client idle, as the third
    call on the connection the server had opened for its first 65538.
-   Nothing else passed between the two in the 211 s the window still
-   ran. In the second run no file server went that long without a call
+   No other call passed between the two in the 211 s the window still
+   ran; the client's idle packets of type 13 went on ([rx.md](rx.md),
+   12.1, SA8 and SA27). In the second run no file server went that long without a call
    inside a recording, so that run neither repeats nor refutes it.
 5. **CB7. When, and in what order.** By the client's call that came
    last before each:
@@ -2159,10 +2169,20 @@ the answer.
    | its first on a further connection of a client the server knew (a connection word new in its upper 30 bits) | 5 | 65538 alone |
    | any other: 228 of the stock client's 241 calls to a file service | — | nothing |
 
-   In all 41 cases the reply to that call of the client was recorded
-   after the client's answer to the last of the server's calls; in the
-   stock recordings the exchange took under 2 ms. That is an order, not
-   a cause: no recording holds a client that did not answer. After the
+   In all 21 cases, which drew all 41 of the server's calls, the
+   server's reply to that call of the client was recorded after the
+   client's answer to each of the server's calls; in the stock
+   recordings the exchange took under 2 ms. That is an order, not a
+   cause: no recording holds a client that did not answer.
+
+   Two things were never varied apart. First, the client's call: all
+   16 first calls, ever or after a restart, were 65540, which IronAFS
+   does not send, and all 5 on a further connection were 132; so what
+   draws 213 may be the call, the state of the connection, or both.
+   Second, the client's identity: each restart changed the epoch word
+   and the UUID together, and every further connection kept both; a
+   new epoch word with the same UUID was never recorded (section 13,
+   Q12). After the
    answers each server served the waiting call and every later one. A
    file server sent nothing to the client after it had been held
    frozen under an open read for 42 s and released (second run 006), or
@@ -2262,15 +2282,16 @@ evidence label EXECUTED.
   To leave the service out of a client is no way round: it listens on
   both families (C34, point 2), and Rx drops a call for a service that is
   not registered (5.1.1, point 3), a known server's break included. So
-  until then the code of rows 1 to 3 is driven by its tests and is handed
+  until then the code of the open and narrowed rows is driven by its tests and is handed
   no call from a socket.
 
   **The spike rule** `[OWN]`. A spike that says so and is not shipped
   (README, "Status") may receive calls before that. This rule is for it
   alone, and is no rule of the client. It covers every call whose row
   waits: while row 2 holds back the reading of the number, that is every
-  call; after that, each number of a waiting row, and every number off the
-  allowlist while any of rows 4 and 7 to 11 waits.
+  call; after that, each number whose row waits or whose row's refusal
+  holds it back, and every number off the allowlist while any of rows 7
+  to 11 waits or is narrowed.
 
   - **From a known server,** the call is treated as row M1 of 5.6, point
     9 treats a break that cannot be read, within the rate limit or over
@@ -2294,12 +2315,12 @@ evidence label EXECUTED.
   | 2 | Registration and framing: service 1 under security index 0 on the client's own sockets, and what never reaches it (5.1.1, points 2 and 3); a request of under 4 bytes discarded, and the reading of the procedure number (5.1.1, points 1 and 4; 5.4, point 1) | CB2 for the service word and the class. CB3 for the number: the first word of all 42 recorded calls of a file service, read from raw bytes | open | none. The rest of 5.1.1, point 1 is not this row's: arguments and replies are rows 4, 5 and 7 to 10's, the ABORT row 11's. The client's port is its own choice (C30, point 1). | TC5 for IPv6 and for a server's other addresses, on which no open code depends |
   | 3 | A source matched to a server by address alone (5.4, point 3) | C31, point 3, a decision; CB2 for one pair of peers that called each other | open | none | TC5 |
   | 4 | Receiving the identity call 65538: its number, that it has no arguments, and that it asks for the client's identity and changes no callback state (5.1.2, note 1, and its row `cb.tell_me`; 5.1.3, point 5 and 5.6, point 9, rows I1, I2 and I4, for this number only; 5.1.1, point 1, the arguments) | CB3 and CB4: 25 requests of the number alone; the stock client's 17 answers held its UUID and its address, and a file service later named that UUID back (CB6). That the call changes no callback state is IronAFS's decision (C31, row 5), not an observation; CB7 shows the reset as a call of its own beside it | open | none. Row 5 says what is answered. | A second release |
-  | 5 | The layout of that answer: the order of its parts, the UUID's form, the address list's count and records, the capability vector (5.1.1, point 1, the reply; 5.5, points 3, 4 and 7) | CB4: the stock client's 17 answers, word by word, for a client with one address (5.5, point 3's table). The UUID is checked against the server's own later use of it (CB6), not against a record of the lab's. Nothing varied w0, w108 or w109, so the count of addresses and the capability vector are not told apart from constants. CB1: the lab program's answers were followed by served calls; its bytes state no layout | narrowed: the layout of the recorded answer, as 5.5, point 3's table gives it | No answer is built or sent: IronAFS's own answer (row 6) needs the meaning of w0, w108 and w109, which is MISSING. What a file server does with the client's own calls when it gets none is not known. | The answers of a stock client with two addresses, and of one whose capability word differs; then row 6 |
+  | 5 | The layout of that answer: the order of its parts, the UUID's form, the address list's count and records, the capability vector (5.1.1, point 1, the reply; 5.5, points 3, 4 and 7) | CB4: the stock client's 17 answers, word by word, for a client with one address (5.5, point 3's table), kept as evidence: half its rows are MISSING or UNVERIFIED, and the 32 places are DERIVED. The UUID is checked against the server's own later use of it (CB6), not against a record of the lab's. Nothing varied w0, w108 or w109, so the count of addresses and the capability vector are not told apart from constants. CB1: the lab program's answers were followed by served calls; its bytes state no layout | waits | No answer is built or sent: IronAFS's own answer (row 6) needs the meaning of w0, w108 and w109, which is MISSING. What a file server does with the client's own calls when it gets none is not known. | The answers of a stock client with two addresses, and of one whose capability word differs; then row 6 |
   | 6 | The values IronAFS chooses for that answer: an empty address list and one capability word of 0 (5.5, points 3 and 4) | none: the lab program reported one address and copied two last words whose meaning it did not know | waits | As row 5. No other value is sent in their place: an address list with an address needs Q5's decision. | The answer of row 5 with exactly these values, given to a released file server by a sender of IronAFS's own, and the server's next calls and replies recorded (Q5, TC3) |
-  | 7 | The three resets: their numbers 205, 211 and 213 and their empty answer (5.1.1, point 1; 5.1.2, note 3; 5.5, point 1; rows R1 and R2). Their arguments are never read (5.1.3, point 4) | CB3, CB5 and CB7 for 213: 16 calls, at every first contact and after each of two restarts of the client, each answered with no bytes and followed by served calls. None for 205 and 211: neither came in 42 calls. A restart of a file server was not recorded | narrowed: the number 213 and its empty answer | 205 and 211 are not read as resets and are not answered. A spike follows the spike rule for them. | A run with a restart of a file server (TC1), and with it either a server that sends 205 or 211 or the record that no supported release did |
+  | 7 | The three resets: their numbers 205, 211 and 213 and their empty answer (5.1.1, point 1; 5.1.2, note 3; 5.5, point 1; rows R1 and R2). Their arguments are never read (5.1.3, point 4) | CB3, CB5 and CB7 for 213: 16 calls, at every first contact and after each of two restarts of the client, each answered with no bytes and followed by served calls. None for 205 and 211: neither came in 42 calls. A restart of a file server was not recorded | narrowed: the number 213, its empty answer, and its handling as rows R1 and R2. That handling is IronAFS's own fail-closed choice `[OWN]`, not a reading of the call's purpose: its role as a reset is UNVERIFIED until a restart of a file server is recorded, and treating it as one can only lower trust (C31's table, row 3) | 205 and 211 are not read as resets and are not answered. A spike follows the spike rule for them. | For 213's role: a run with a restart of a file server (TC1). For 205 and 211: a server that sends each, with the stock client's answer. A record that no supported release sends one opens nothing: it can only move a class S revision to take that number off the allowlist (C31, point 4; O15, point 2) or to split this row by procedure |
   | 8 | The break: number 204, its two lists and whether their lengths must agree, file ids, how a whole volume is named, vnode 0, promise records, the empty answer (5.1.1, point 1; 5.1.2; 5.1.3, point 1; 5.4, points 5 and 6; 5.5, point 1; rows B0 to B5) | none | waits | No number is read as a break and none is answered. A spike follows the spike rule. | Files that one stock client holds, changed by another: one file, several at once, then a read-only volume released, one input at a time |
   | 9 | The extended break 65543 and its empty answer (5.1.1, point 1; 5.1.2, note 2; 5.5, point 1; rows X1 and X2) | none | waits | As row 8. For a known server the spike rule is row X1's effect without its answer. | An extended break and its reply, captured in a test-cell run whose client advertises that it takes them (#47). That no server sent one, in TC1 or elsewhere, opens nothing |
-  | 10 | The other probes: 206 and 212 with their answers, and 214 (5.1.1, point 1; 5.1.2; 5.1.3, points 5 and 6; 5.5, points 2, 3 and 5; rows I1, I2 and I4) | CB6 for 214: one call, naming the client's own UUID, which the stock client answered with no bytes. None for 206 and 212: neither came in 42 calls. What a client answers for another UUID, and what a server does when refused, were not recorded | waits | None is read as a probe and none is answered. 214 is not refused with −455 while row 11 waits. A spike follows the spike rule. | As row 7 for 206 and 212; for 212's answer also row 5's layout and row 6 with TC3; TC4 for 214 (Q2), of which CB6 is the first half |
+  | 10 | The other probes: 206 and 212 with their answers, and 214 (5.1.1, point 1; 5.1.2; 5.1.3, points 5 and 6; 5.5, points 2, 3 and 5; rows I1, I2 and I4) | CB6 for 214: one call, naming the client's own UUID, which the stock client answered with no bytes. None for 206 and 212: neither came in 42 calls. What a client answers for another UUID, and what a server does when refused, were not recorded | waits | None is read as a probe and none is answered. 214 is not refused with −455 while row 11 waits. A spike follows the spike rule. | For 206 and 212: a server that sends each, with the stock client's answer; a record that none does opens nothing, as in row 7; for 212's answer also row 5's layout and row 6 with TC3; TC4 for 214 (Q2), of which CB6 is the first half |
   | 11 | The refusal: an ABORT with the code −455 for a procedure off the allowlist (5.1.1, point 1; 5.1.2, note 4; 5.4, point 2; 5.5, point 6; 5.7, point 1; row U1) | none: two leads for the code, and no ABORT was captured ([rx.md](rx.md), 12.1, SA8) | waits | No refusal is sent. A spike follows the spike rule. | First rows 2, 4 and 7 to 10: row U1 changes no state, so it must not meet a break or a reset nobody has learned to read. Then a crafted call of an unassigned number to a released file server, and the code it returns (#236); then TC1 for what a server does after it |
   | 12 | The promise in a reply: its three words, the expiry, which values mean no promise, and the whole-volume promise of a read-only volume (5.1.3, points 2 and 3; 5.1.4; section 6, point 5) | 12.1, point 6, for the three words as values: a first word of 1, a number of seconds that falls with time, a third word of 2, in 274 copies. No two calls for one file at a known interval within one client lifetime, and no reply without a promise | waits | As 5.1.3, point 2 says: no reply grants a promise. No serve takes 5.6, point 5's first branch. | Two status calls for one file at a known interval, then the same for a file of a read-only volume ([wire-time.md](wire-time.md), Q1, row 4) |
   | 13 | What a server does with a break it cannot deliver, A14 (5.8), and which reply shows that it reset the client's state (5.6, point 11, first item) | none | waits | No reply is read as showing a reset, and every failed call lowers trust (5.6, point 11). While this row waits, no serve takes 5.6, point 5's first branch, whatever row 12 and the keepalive say: to read no reply as a reset is safe only while nothing is served on a promise. The bounds of 5.8, point 2 are for that branch once it is taken. | TC2 |
@@ -2313,7 +2334,8 @@ evidence label EXECUTED.
   So today the open code is the machinery of row 1, the registration,
   the discard of a request of under 4 bytes and the reading of the
   number (row 2), the match of a source (row 3), the receipt of 65538
-  (row 4) and of 213 with its empty answer (row 7). It is composed
+  (row 4) and of 213 with its empty answer, handled as a reset by
+  IronAFS's own choice (row 7). It is composed
   into no client yet: rows 5, 6 and 8 to 11 still hold every call back
   from merged code, as above.
 
@@ -2325,7 +2347,7 @@ evidence label EXECUTED.
     cached: a reply that is never cached is still fenced on five values
     (5.6, point 3). Rows 2 and 4 to 11 are needed because a file server
     may send any of these calls to any client it serves.
-  - **In a spike,** rows 1 to 3 and the spike rule. In every recorded run
+  - **In a spike,** the open and narrowed rows and the spike rule. In every recorded run
     each file server made the identity call and the reset 213 before it
     answered the client's first call, and got an answer to both (CB7);
     no run shows a read by a client that did not answer. So
@@ -2339,9 +2361,11 @@ evidence label EXECUTED.
   width, signedness and epoch (a duration, or a time on the server's
   clock), and which values of the other two words mean "no promise" or
   another scope; whether read-only volumes get per-file promises; the
-  arguments, if any, of every allowlisted call but 65538; the results of
-  each, and whether the break-class results are empty; the address record
-  of WhoAreYou and TellMeAboutYourself; the UUID's encoding there.
+  arguments, if any, of every allowlisted call but 65538, 213 and 214;
+  the results of each but those three, and whether the other break-class
+  results are empty; the address record of WhoAreYou, and of
+  TellMeAboutYourself for a client with no address or with several; the
+  first word and the last two of TellMeAboutYourself's answer.
   Recommendation: one campaign with the VL and FS read specification's
   (#65, Q1), varying one input at a time: a break of one file, of many,
   on a read-only volume during a release, after a server restart. #66
@@ -2422,6 +2446,34 @@ evidence label EXECUTED.
   point 3 now has no such step: a tuple recorded without an epoch never
   passes, and the sending step looks the epoch up first. Case C25
   (10.5) runs the orders that broke the earlier forms.
+
+- **Q12. What a first call costs under 213.** A file server sent 213
+  inside the client's first call to it, before it replied (12.1, CB7).
+  Under row R1 every key of that server then advances, so the reply to
+  that call fails its fence and the call is sent again. Three things
+  decide whether that stays one repeat, and none is measured. No
+  mechanism changes here.
+  - *What draws 213.* IronAFS draws a fresh epoch word for each
+    connection ([rx.md](rx.md), 5.6, point 1) and keeps one host UUID
+    (C26, point 5). If a server sends 213 for every new epoch word,
+    each further connection to it, the keepalive's among them, advances
+    its keys again. Settled by: a second connection with a new epoch
+    word and the same UUID to a server the client has already called,
+    and a first call that is not 65540, with the server's calls recorded
+    (the lab's prototype, or TC1).
+  - *The tick.* `cb.advance_interval` is one tick for all servers (5.6,
+    point 7). The recorded client reached its second file server 34 ms,
+    45 ms and 106 ms after its first. If the first server's 213 uses
+    the tick, the second's waits for the next, and so does that server's
+    reply to the client. Settled by: the time from a second server's
+    213 to IronAFS's answer, measured in the simulator and then at the
+    test cell with two file servers.
+  - *The attempts.* A fenced request is tried a bounded number of times
+    (C16, point 2). The first is spent on every first contact. Settled
+    by: the count of attempts of a first read at the test cell, cold,
+    with two servers and the keepalive running, and the outcome when one
+    more advance falls inside it.
+  Blocks: nothing coded now; the first composed client.
 
 ## 14. Review
 
