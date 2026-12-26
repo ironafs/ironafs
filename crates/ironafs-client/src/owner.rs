@@ -287,12 +287,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if self.admission == Admission::Open {
             self.closing_permit = self.permit();
             let entry = self.clock.sample().ok();
-            if entry.is_some() {
-                // A reply out of time expires first. The outgoing machine
-                // waits: a call that this closing ends is `Closed`, even if
-                // its deadline is also up.
-                let _ = self.acceptor.tick(entry);
-            }
             self.admission = Admission::Closing(entry);
             if entry.is_none() {
                 self.veto = true;
@@ -301,6 +295,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 self.period = period;
             } else {
                 self.veto = true;
+            }
+            if entry.is_some() {
+                // The refusals hold from here. A reply out of time still
+                // expires before the closing refuses it.
+                let _ = self.acceptor.tick(entry);
+                self.step_machine(Input::Tick, entry);
             }
         }
     }
@@ -422,23 +422,28 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     /// Records the active call's end, reported by a step at `now`. A refusal
-    /// that already covers its connection outranks any other failure.
+    /// that already covers its connection outranks any other failure, and a
+    /// fired cancel outranks the clock, the deadline and silence.
     fn stage(&mut self, outcome: Option<(CallId, Outcome)>, now: Option<Stamp>) {
         let Some((id, mut result)) = outcome else {
             return;
         };
         let live = self.active.as_ref().filter(|call| call.outcome.is_none());
-        let Some((kind, wire)) = live
+        let Some((kind, wire, cancelled)) = live
             .filter(|call| call.id == id)
-            .map(|call| (call.link.kind, call.link.wire))
+            .map(|call| (call.link.kind, call.link.wire, call.cancel.is_set()))
         else {
             return;
         };
-        if let Outcome::Failed(_, sent) = result
-            && self.check(kind, Some(wire), false).is_err()
-        {
-            self.refuse_ready(wire.handle, now);
-            result = Outcome::Failed(Failure::Fenced, sent);
+        if let Outcome::Failed(failure, sent) = result {
+            if self.check(kind, Some(wire), false).is_err() {
+                self.refuse_ready(wire.handle, now);
+                result = Outcome::Failed(Failure::Fenced, sent);
+            } else if cancelled
+                && matches!(failure, Failure::DeadlineExceeded { .. } | Failure::Timeout)
+            {
+                result = Outcome::Failed(Failure::Cancelled, sent);
+            }
         }
         let _ = self.acceptor.sponsor_ended(wire.handle, id, false);
         if let Some(call) = &mut self.active {

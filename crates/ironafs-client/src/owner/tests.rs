@@ -239,13 +239,8 @@ fn owner_clock_steps_reach_both_roles_at_the_sample() {
             at.checked_add(Duration::from_secs(1)),
             "{source}"
         );
-        // The same sample ended the call whose deadline is now in doubt. At a
-        // closing's entry the call waits for its own refusal.
-        assert_eq!(
-            owner.active.unwrap().outcome.is_some(),
-            source != "closing entry",
-            "{source}"
-        );
+        // The same sample ended the call whose deadline is now in doubt.
+        assert!(owner.active.unwrap().outcome.is_some(), "{source}");
     }
 }
 

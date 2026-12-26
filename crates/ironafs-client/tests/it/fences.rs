@@ -558,19 +558,26 @@ fn take_rechecks_refusals_after_a_stale_handoff_was_staged() {
 #[test]
 fn a_closing_outranks_a_call_that_ran_out_at_the_same_sample() {
     for close in [Close::Shutdown, Close::ServiceLost, Close::Policy(None)] {
-        for cause in ["deadline", "doubt", "silence", "clock"] {
+        for cause in ["deadline", "doubt", "silence", "clock", "cancel"] {
             let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
             let mut site = owner(&time, &draw, &cell, script.clone());
             // This one is retired first, at a sample of its own.
             open(&mut site, Server::File);
             let fs = open(&mut site, Server::File);
             let end = Duration::from_secs(if cause == "deadline" { 1 } else { 120 });
-            site.begin(call(fs, time.deadline_in(end), None)).unwrap();
+            let cancel = std::sync::Arc::new(Cancel::default());
+            let mut read = call(fs, time.deadline_in(end), None);
+            read.cancel = cancel.clone();
+            site.begin(read).unwrap();
             site.turn();
             match cause {
                 "deadline" => time.advance(end),
                 "silence" => time.advance(Duration::from_secs(60)),
                 "clock" => time.samples([None, None]),
+                "cancel" => {
+                    cancel.fire();
+                    time.advance(end);
+                }
                 _ => {
                     let mut now = time.sample().unwrap();
                     now.doubt.boot += 1;
@@ -618,4 +625,64 @@ fn an_overdue_closing_outranks_a_location_deadline_at_the_same_sample() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn a_fired_cancel_outranks_the_clock_the_deadline_and_silence() {
+    for case in ["clock", "deadline", "silence", "sibling"] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let vl = open(&mut site, Server::Location);
+        let fs = open(&mut site, Server::File);
+        let end = Duration::from_secs(if case == "silence" { 120 } else { 1 });
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let mut read = call(vl, time.deadline_in(end), None);
+        read.server = Server::Location;
+        read.cancel = cancel.clone();
+        site.begin(read).unwrap();
+        site.turn();
+        cancel.fire();
+        match case {
+            "clock" => {
+                time.samples([None]);
+                site.turn();
+            }
+            "sibling" => {
+                time.advance(end);
+                site.close(Close::Connection(fs));
+            }
+            _ => {
+                // The closing leaves this connection, and ends in time.
+                time.advance(end.min(Duration::from_secs(60)));
+                site.close(Close::ServiceLost);
+            }
+        }
+        assert_eq!(
+            site.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Cancelled)),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_location_call_ends_at_the_entry_of_a_closing_that_spares_it() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let vl = open(&mut site, Server::Location);
+    let fs = open(&mut site, Server::File);
+    let end = Duration::from_secs(1);
+    let mut read = call(vl, time.deadline_in(end), None);
+    read.server = Server::Location;
+    site.begin(read).unwrap();
+    site.turn();
+    // Without this connection the closing has nothing to retire.
+    site.close(Close::Connection(fs));
+    time.advance(end);
+    site.close(Close::ServiceLost);
+    site.close(Close::Shutdown);
+    assert_eq!(
+        site.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+    );
 }
