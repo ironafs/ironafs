@@ -179,6 +179,9 @@ impl<D: Datagram> Owner<'_, D> {
             }
         }
         // Resolve the outgoing action and its sponsor before expiring replies.
+        if !fault && post.is_some() {
+            self.step_machine(Input::Tick, post);
+        }
         for now in pre.into_iter().chain(post) {
             let _ = self.acceptor.tick(Some(now));
         }
@@ -326,7 +329,7 @@ impl<D: Datagram> Owner<'_, D> {
         let result = self.route_read(read, bytes, cut, now, publishing || exhausted);
         if exhausted {
             self.enter_closing();
-            self.retire_refused();
+            self.retire_closing();
         }
         result
     }
@@ -390,7 +393,7 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn drop_packet(&mut self, incoming: bool, peer: Peer, now: Stamp, reason: DropReason) {
-        let _ = self.acceptor.tick(Some(now));
+        self.step(Input::Tick, Some(now));
         if incoming {
             self.acceptor.record_drop(peer, now, reason);
         } else {

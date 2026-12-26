@@ -265,7 +265,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             return Err(error.clone());
         }
-        let now = self.sample_acceptor().map_err(|cause| rpc(cause, handed))?;
+        let now = self.observe().map_err(|cause| rpc(cause, handed))?;
         check_time(call.deadline, now, Duration::ZERO).map_err(|cause| rpc(cause, handed))?;
         if checks_tickets {
             for ticket in call.ticket.iter().chain(&call.planning) {
@@ -316,22 +316,23 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if cancel.is_set() {
             return Ok(());
         }
-        let arrival = self.sample_acceptor()?;
-        let poll = Poll { arrival };
-        let (boot, awake) = self.due();
-        if boot.is_some_and(|at| at <= arrival.boot) || awake.is_some_and(|at| at <= arrival.awake)
+        let arrival = self.observe()?;
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|call| call.outcome.is_some())
         {
             return Ok(());
         }
-        let mut delay = boot
-            .and_then(|at| at.checked_duration_since(arrival.boot))
-            .unwrap_or(Duration::MAX)
-            .min(
-                awake
-                    .and_then(|at| at.checked_duration_since(arrival.awake))
-                    .unwrap_or(Duration::MAX),
-            )
-            .min(Duration::from_millis(1));
+        let poll = Poll { arrival };
+        let (boot, awake) = self.due();
+        // A time already due leaves nothing to wait for.
+        let boot = boot.map(|at| at.checked_duration_since(arrival.boot));
+        let awake = awake.map(|at| at.checked_duration_since(arrival.awake));
+        let mut delay = Duration::from_millis(1);
+        for due in boot.into_iter().chain(awake) {
+            delay = delay.min(due.unwrap_or(Duration::ZERO));
+        }
         for ticket in tickets {
             ticket.check_time(arrival)?;
             delay = delay.min(remaining(ticket.deadline, arrival));
@@ -429,7 +430,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if cancel.is_set() {
             return Err(PublishError::Refused(NotSentCause::Cancelled));
         }
-        let now = self.sample_acceptor().map_err(PublishError::Refused)?;
+        let now = self.observe().map_err(PublishError::Refused)?;
         for ticket in tickets {
             ticket.check_time(now).map_err(PublishError::Refused)?;
         }

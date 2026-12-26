@@ -8,9 +8,12 @@ use ironafs_rx::{
     machine::{CallId, Start},
 };
 
+use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Waited, WallTime, Watch};
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 use crate::{
-    Server,
+    Close, Server,
     owner::tests::{Site, open},
 };
 
@@ -299,4 +302,56 @@ fn exhausting_the_suspect_count_drops_the_read_and_latches_the_fence() {
     assert!(matches!(owner.admission, Admission::Closing(_)));
     assert!(!owner.machine.is_open(fs));
     assert!(owner.veto);
+}
+
+/// Fails every sample after the first.
+struct FailsSecond<'a>(&'a dyn Clock, AtomicBool);
+
+impl Clock for FailsSecond<'_> {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.0.boot()
+    }
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.0.awake()
+    }
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.0.wall()
+    }
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        if self.1.swap(true, Ordering::Relaxed) {
+            return Err(ClockError::new(ClockKind::Boot));
+        }
+        self.0.sample()
+    }
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.0.wait(signal, deadline, cancel)
+    }
+}
+
+#[test]
+fn failed_closing_entry_after_an_exhausted_count_faults_the_acceptor() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let wire = owner.links[&fs].wire;
+    // With no connection left, only the closing entry can report the fault.
+    owner.close(Close::Connection(fs));
+    let good = owner.clock;
+    let clock = FailsSecond(good, AtomicBool::new(false));
+    owner.clock = &clock;
+    owner.count = u64::MAX;
+    owner.io.1 = Some(Received {
+        len: 20,
+        cut: true,
+        local: wire.local,
+        peer: wire.peer,
+    });
+    assert_eq!(owner.receive(false), Ok(Io::Accepted(())));
+    assert!(matches!(owner.admission, Admission::Closing(None)));
+    owner.clock = good;
+    let now = owner.observe().unwrap();
+    assert_eq!(
+        owner.acceptor.due().0,
+        now.boot.checked_add(Duration::from_secs(1))
+    );
 }

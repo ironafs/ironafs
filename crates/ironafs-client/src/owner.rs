@@ -133,18 +133,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
     ) -> Result<ConnId, RpcError> {
-        let now = self.sample().map_err(RpcError::NotSent)?;
+        let now = self.observe().map_err(RpcError::NotSent)?;
         if let Admission::Closing(entry) = self.admission
             && !closing_within_bound(entry, now)
         {
-            let _ = self.acceptor.tick(Some(now));
             let _ = self.acceptor.purge(None);
             self.end_closing(false);
             return Err(RpcError::NotSent(NotSentCause::Closed));
         }
-        let opened = self.open_connection(kind, peer, service, class, now);
-        let _ = self.acceptor.tick(Some(now));
-        let link = opened?;
+        let link = self.open_connection(kind, peer, service, class, now)?;
         let handle = link.wire.handle;
         self.links.insert(handle, link);
         if kind == Server::File && self.admission == Admission::Closed {
@@ -273,6 +270,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if matches!(self.admission, Admission::Closing(_)) {
             self.closing_permit = self.permit();
         }
+        self.retire_closing();
+    }
+
+    /// Ends what a closing refuses, then reports an entry that had no sample.
+    fn retire_closing(&mut self) {
         self.retire_refused();
         if matches!(self.admission, Admission::Closing(None)) {
             self.fault();
@@ -284,7 +286,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.closing_permit = self.permit();
             let entry = self.clock.sample().ok();
             if entry.is_some() {
-                let _ = self.acceptor.tick(entry);
+                self.step(Input::Tick, entry);
             }
             self.admission = Admission::Closing(entry);
             if entry.is_none() {
@@ -331,7 +333,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         self.retire_refused();
         let purged = self.acceptor.purge(None).is_ok();
-        let finish = self.sample_acceptor().ok();
+        let finish = self.observe().ok();
         self.end_closing(purged && finish.is_some_and(|now| closing_within_bound(entry, now)));
     }
 
@@ -350,9 +352,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
         })
     }
 
-    fn sample_acceptor(&mut self) -> Result<Stamp, NotSentCause> {
+    /// Samples the clock for both roles, the outgoing machine first.
+    fn observe(&mut self) -> Result<Stamp, NotSentCause> {
         let now = self.sample()?;
-        let _ = self.acceptor.tick(Some(now));
+        self.step(Input::Tick, Some(now));
         Ok(now)
     }
 

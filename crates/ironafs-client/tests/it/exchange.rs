@@ -671,3 +671,22 @@ fn fetch_polls_an_error_only_batch_and_stops_at_the_deadline() {
     assert_eq!(script.unread(), 64);
     assert_eq!(script.writes(), [request(1, 1)]);
 }
+
+#[test]
+fn doubt_at_a_poll_ends_the_call_without_a_wait() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    let deadline = time.deadline();
+    let good = time.sample().unwrap();
+    let mut doubtful = good;
+    doubtful.doubt.boot += 1;
+    // Start, turn and both sides of the hand-off come before the poll.
+    time.scripted([good, good, good, good, doubtful, doubtful].map(Sample::Exact));
+    assert_eq!(
+        owner.fetch(call(fs, deadline, None)).unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))
+    );
+    assert_eq!(time.awake().unwrap(), good.awake);
+    assert_eq!(script.writes(), [request(1, 1)]);
+}

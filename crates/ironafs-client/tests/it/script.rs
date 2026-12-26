@@ -196,6 +196,10 @@ impl Time {
         self.samples.lock().unwrap().extend(script);
     }
 
+    pub(super) fn clear(&self) {
+        self.samples.lock().unwrap().clear();
+    }
+
     pub(super) fn advance(&self, d: Duration) {
         self.clock.advance(d).unwrap();
     }

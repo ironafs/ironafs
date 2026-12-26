@@ -189,7 +189,7 @@ fn wall_time_cannot_supply_a_monotonic_deadline() {
 }
 
 #[test]
-fn owner_clock_steps_start_the_acceptor_wait_at_the_sample() {
+fn owner_clock_steps_reach_both_roles_at_the_sample() {
     for source in [
         "step",
         "sample only",
@@ -202,6 +202,8 @@ fn owner_clock_steps_start_the_acceptor_wait_at_the_sample() {
         site.advance(Duration::from_millis(10));
         let mut owner = site.owner();
         let fs = open(&mut owner, Server::File);
+        let read = site.read(fs, Server::File, Duration::from_secs(120));
+        owner.begin(read).unwrap();
         if source == "closing finish" {
             owner.close(Close::ServiceLost);
         }
@@ -215,7 +217,7 @@ fn owner_clock_steps_start_the_acceptor_wait_at_the_sample() {
                 owner.step(Input::Tick, Some(now));
             }
             "sample only" => {
-                owner.sample_acceptor().unwrap();
+                owner.observe().unwrap();
             }
             "closing entry" => owner.enter_closing(),
             "closing finish" => owner.finish_close(),
@@ -237,5 +239,7 @@ fn owner_clock_steps_start_the_acceptor_wait_at_the_sample() {
             at.checked_add(Duration::from_secs(1)),
             "{source}"
         );
+        // The same sample ended the call whose deadline is now in doubt.
+        assert!(owner.active.unwrap().outcome.is_some(), "{source}");
     }
 }

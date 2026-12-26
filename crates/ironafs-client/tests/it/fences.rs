@@ -457,23 +457,61 @@ fn publication_drain_checks_cancel_between_reads() {
     let deadline = time.deadline();
     let plan = ticket(&mut site, &script, fs, 1, deadline, None);
     let result = ticket(&mut site, &script, fs, 2, deadline, Some(&plan));
-    let cancel = std::sync::Arc::new(Cancel::default());
-    script.cancel_on_read(cancel.clone());
     script.read(callback(1));
+    script.receive_error(ErrorKind::ConnectionRefused);
     script.read(callback(2));
     let writes = script.writes();
-    assert_eq!(
-        site.publish(
-            [&plan, &result],
-            cancel.as_ref(),
-            |_| panic!("premature rights"),
-            ()
-        ),
-        Err(PublishError::Refused(NotSentCause::Cancelled)),
-    );
-    assert_eq!(script.unread(), 1);
+    // Cancel outranks the failed sample that follows it, after a datagram and
+    // after a receive error.
+    for (unread, samples) in [(2, 1), (1, 1)] {
+        let cancel = std::sync::Arc::new(Cancel::default());
+        script.cancel_on_read(cancel.clone());
+        let good = usize::from(unread == 2) + samples;
+        time.samples(vec![Some(Duration::ZERO); good].into_iter().chain([None]));
+        assert_eq!(
+            site.publish(
+                [&plan, &result],
+                cancel.as_ref(),
+                |_| panic!("premature rights"),
+                ()
+            ),
+            Err(PublishError::Refused(NotSentCause::Cancelled)),
+        );
+        assert_eq!(script.unread(), unread);
+        time.clear();
+    }
     assert_eq!(site.suspect_count(), 0);
     assert_eq!(script.writes(), writes);
+}
+
+#[test]
+fn begin_and_take_finish_an_overdue_closing_first() {
+    for staged in [false, true] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let vl = open(&mut site, Server::Location);
+        open(&mut site, Server::File);
+        let mut read = call(vl, time.deadline(), None);
+        read.server = Server::Location;
+        if staged {
+            site.begin(read).unwrap();
+            script.read(reply(1, b"good"));
+            site.turn();
+            site.close(Close::ServiceLost);
+            time.advance(Duration::from_millis(51));
+            assert_eq!(
+                site.take().unwrap().unwrap_err(),
+                CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed))
+            );
+        } else {
+            site.close(Close::ServiceLost);
+            time.advance(Duration::from_millis(51));
+            assert_eq!(
+                site.begin(read),
+                Err(RpcError::NotSent(NotSentCause::Closed))
+            );
+        }
+    }
 }
 
 #[test]

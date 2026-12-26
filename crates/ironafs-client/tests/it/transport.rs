@@ -505,3 +505,25 @@ fn open_and_start_share_the_first_clock_era_with_the_acceptor() {
         );
     }
 }
+
+#[test]
+fn deadline_seen_after_an_ack_ends_the_call_before_the_next_read() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    let (incoming, expected) = feedback(1);
+    script.read(incoming);
+    site.turn();
+    script.read(callback(1));
+    // The turn and the check before the ACK are good. The ACK leaves, and the
+    // sample after it is at the deadline.
+    time.samples([Duration::ZERO, Duration::ZERO, Duration::from_secs(120)].map(Some));
+    site.turn();
+    assert_eq!(script.writes(), [request(1, 1), expected]);
+    assert_eq!(script.unread(), 1);
+    assert_eq!(
+        site.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+    );
+}
