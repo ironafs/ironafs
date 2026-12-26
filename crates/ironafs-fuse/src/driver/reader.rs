@@ -12,9 +12,9 @@ use ironafs_vfs::{
 };
 
 use super::{
-    Attachment, DRIVER_ID_FLOOR, Device, DriverError, EndReason, HandleEntry, HandleKind,
-    HandleSlot, PendingReply, RECEIVE_BUFFER_SIZE, SendOutcome, SharedState, convert, is_enodev,
-    release_handle, send_reply, swap_node_id,
+    Attachment, DRIVER_ID_FLOOR, Device, DriverError, DriverState, EndReason, HandleEntry,
+    HandleKind, HandleSlot, PendingReply, RECEIVE_BUFFER_SIZE, SendOutcome, SharedState, convert,
+    is_enodev, release_handle, send_reply, swap_node_id,
 };
 use crate::init::{DRIVER_INIT_CONFIG, InitRequest};
 use crate::reply::{InitAnswer, Reply, ReplyTo, shape};
@@ -83,12 +83,7 @@ pub(super) enum Decision<'a> {
         op: CallerOp,
         reply: PendingReply,
     },
-    Handle {
-        fh: u64,
-        expected: ExpectedHandle,
-        op: HandleOp,
-        reply: PendingReply,
-    },
+    Handle(HandleCall),
     Release {
         fh: u64,
         kind: HandleKind,
@@ -155,12 +150,12 @@ fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decis
         Request::Getattr {
             fh: Some(fh),
             reply,
-        } => Decision::Handle {
+        } => Decision::Handle(HandleCall {
             fh,
             expected: ExpectedHandle::Any,
             op: HandleOp::GetInformation,
             reply: PendingReply::Attr(reply),
-        },
+        }),
         Request::Getattr { fh: None, reply } => {
             decide_on_node(root, nodeid, PendingReply::Attr(reply), |node| {
                 Ok(CallerOp::GetAttributes { node })
@@ -170,12 +165,12 @@ fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decis
             fh: Some(fh),
             reply,
             ..
-        } => Decision::Handle {
+        } => Decision::Handle(HandleCall {
             fh,
             expected: ExpectedHandle::Any,
             op: HandleOp::GetInformation,
             reply: PendingReply::Statx(reply),
-        },
+        }),
         Request::Statx {
             fh: None, reply, ..
         } => decide_on_node(root, nodeid, PendingReply::Statx(reply), |node| {
@@ -204,21 +199,21 @@ fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decis
             })
         }
         Request::Read { read, reply } => match convert::read_range(&read) {
-            Ok(range) => Decision::Handle {
+            Ok(range) => Decision::Handle(HandleCall {
                 fh: read.fh,
                 expected: ExpectedHandle::File,
                 op: HandleOp::Read(range),
                 reply: PendingReply::Data(reply),
-            },
+            }),
             Err(errno) => Decision::ReplyNow(reply.error(errno)),
         },
         Request::Readdir { read, reply } => match convert::readdir_request(&read) {
-            Ok((cookie, budget)) => Decision::Handle {
+            Ok((cookie, budget)) => Decision::Handle(HandleCall {
                 fh: read.fh,
                 expected: ExpectedHandle::Directory,
                 op: HandleOp::ReadDirectory { cookie, budget },
                 reply: PendingReply::Readdir(reply),
-            },
+            }),
             Err(errno) => Decision::ReplyNow(reply.error(errno)),
         },
         Request::Release { release, reply } => Decision::Release {
@@ -373,23 +368,9 @@ fn execute_decision<D: Device + ?Sized, A: Attachment + ?Sized>(
         Decision::Caller { op, reply } => {
             handle_caller(device, attachment, state, header, op, reply)
         }
-        Decision::Handle {
-            fh,
-            expected,
-            op,
-            reply,
-        } => handle_handle_op(
-            device,
-            attachment,
-            state,
-            RequestId(header.unique),
-            HandleCall {
-                fh,
-                expected,
-                op,
-                reply,
-            },
-        ),
+        Decision::Handle(call) => {
+            handle_handle_op(device, attachment, state, RequestId(header.unique), call)
+        }
         Decision::Release { fh, kind, reply } => handle_release(
             device,
             attachment,
@@ -406,19 +387,39 @@ fn execute_decision<D: Device + ?Sized, A: Attachment + ?Sized>(
     }
 }
 
+/// Distinguishes a stopped driver from a finish refusal that ends it.
+pub(super) enum FinishOutcome {
+    Encoded(Vec<u8>),
+    Stopped,
+    Refused,
+}
+
+/// Finishes a reply under the driver lock. A refusal fails the driver.
+pub(super) fn finish_reply(state: &SharedState, reply: Reply) -> FinishOutcome {
+    let mut guard = state.lock();
+    if !guard.is_running() {
+        return FinishOutcome::Stopped;
+    }
+    match finish_reply_locked(&mut guard, reply) {
+        Some(bytes) => FinishOutcome::Encoded(bytes),
+        None => FinishOutcome::Refused,
+    }
+}
+
+/// Finishes a reply within the caller's lock scope, after its running check.
+pub(super) fn finish_reply_locked(state: &mut DriverState, reply: Reply) -> Option<Vec<u8>> {
+    match state.session.finish(reply) {
+        Ok(bytes) => Some(bytes),
+        Err(unfinished) => {
+            state.fail(DriverError::Finish(unfinished.error));
+            None
+        }
+    }
+}
+
 fn finish_and_send<D: Device + ?Sized>(device: &D, state: &SharedState, reply: Reply) -> bool {
-    let bytes = {
-        let mut guard = state.lock();
-        if !guard.is_running() {
-            return false;
-        }
-        match guard.session.finish(reply) {
-            Ok(bytes) => bytes,
-            Err(unfinished) => {
-                guard.fail(DriverError::Finish(unfinished.error));
-                return false;
-            }
-        }
+    let FinishOutcome::Encoded(bytes) = finish_reply(state, reply) else {
+        return false;
     };
     match send_reply(device, &bytes) {
         SendOutcome::Sent | SendOutcome::Gone => true,
@@ -446,18 +447,13 @@ fn handle_init<D: Device + ?Sized>(
             return false;
         }
         guard.offered = Some(offered);
-        match guard.session.finish(reply) {
-            Ok(bytes) => {
-                if let InitAnswer::Ready(negotiated) = answer {
-                    guard.negotiated = Some(negotiated);
-                }
-                bytes
-            }
-            Err(unfinished) => {
-                guard.fail(DriverError::Finish(unfinished.error));
-                return false;
-            }
+        let Some(bytes) = finish_reply_locked(&mut guard, reply) else {
+            return false;
+        };
+        if let InitAnswer::Ready(negotiated) = answer {
+            guard.negotiated = Some(negotiated);
         }
+        bytes
     };
     match send_reply(device, &bytes) {
         SendOutcome::Sent | SendOutcome::Gone => {
@@ -481,18 +477,8 @@ fn handle_init<D: Device + ?Sized>(
 }
 
 fn handle_destroy<D: Device + ?Sized>(device: &D, state: &SharedState, reply: Reply) {
-    let bytes = {
-        let mut guard = state.lock();
-        if !guard.is_running() {
-            return;
-        }
-        match guard.session.finish(reply) {
-            Ok(bytes) => bytes,
-            Err(unfinished) => {
-                guard.fail(DriverError::Finish(unfinished.error));
-                return;
-            }
-        }
+    let FinishOutcome::Encoded(bytes) = finish_reply(state, reply) else {
+        return;
     };
     match send_reply(device, &bytes) {
         SendOutcome::Sent | SendOutcome::Gone | SendOutcome::DeviceGone => {
@@ -549,11 +535,13 @@ fn handle_caller<D: Device + ?Sized, A: Attachment + ?Sized>(
     true
 }
 
-struct HandleCall {
-    fh: u64,
-    expected: ExpectedHandle,
-    op: HandleOp,
-    reply: PendingReply,
+/// A handle operation with its handle number, kind check and reply token.
+#[derive(Debug)]
+pub(super) struct HandleCall {
+    pub(super) fh: u64,
+    pub(super) expected: ExpectedHandle,
+    pub(super) op: HandleOp,
+    pub(super) reply: PendingReply,
 }
 
 enum TakeHandle {

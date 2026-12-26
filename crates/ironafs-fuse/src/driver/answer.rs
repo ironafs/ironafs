@@ -9,9 +9,10 @@ use ironafs_vfs::{
     Attributes, Completion, HandleCap, Listing, NodeId, Reply as VfsReply, RequestId, VfsError,
 };
 
+use super::reader::{FinishOutcome, finish_reply, finish_reply_locked};
 use super::{
-    Attachment, Device, DriverError, EndReason, HandleEntry, HandleKind, HandleSlot, PendingReply,
-    SendOutcome, SharedState, convert, release_handle, send_reply, swap_node_id,
+    Attachment, Device, EndReason, HandleEntry, HandleKind, HandleSlot, PendingReply, SendOutcome,
+    SharedState, convert, release_handle, send_reply, swap_node_id,
 };
 use crate::reply::{Refused, Reply, ReplyTo, shape};
 use crate::{Errno, errno};
@@ -226,32 +227,16 @@ fn send_plain_reply<D: Device + ?Sized, A: Attachment + ?Sized>(
     reply: Reply,
     on_fail_undo: Undo,
 ) {
-    let bytes = {
-        let mut guard = state.lock();
-        if !guard.is_running() {
+    let bytes = match finish_reply(state, reply) {
+        FinishOutcome::Encoded(bytes) => bytes,
+        FinishOutcome::Stopped => return,
+        FinishOutcome::Refused => {
+            attachment.detach();
             return;
         }
-        match guard.session.finish(reply) {
-            Ok(bytes) => bytes,
-            Err(unfinished) => {
-                guard.fail(DriverError::Finish(unfinished.error));
-                drop(guard);
-                attachment.detach();
-                return;
-            }
-        }
     };
-    match send_reply(device, &bytes) {
-        SendOutcome::Sent => {}
-        SendOutcome::Gone => run_undo(attachment, state, on_fail_undo),
-        SendOutcome::DeviceGone => {
-            state.lock().close(EndReason::DeviceGone);
-            attachment.detach();
-        }
-        SendOutcome::Fatal(error) => {
-            state.lock().fail(error);
-            attachment.detach();
-        }
+    if send_answer(device, attachment, state, &bytes) {
+        run_undo(attachment, state, on_fail_undo);
     }
 }
 
@@ -280,14 +265,10 @@ fn send_open_reply<D: Device + ?Sized, A: Attachment + ?Sized>(
             OpenToken::File(reply) => (HandleKind::File, reply.open(fh)),
             OpenToken::Directory(reply) => (HandleKind::Directory, reply.opendir(fh)),
         };
-        let bytes = match guard.session.finish(reply) {
-            Ok(bytes) => bytes,
-            Err(unfinished) => {
-                guard.fail(DriverError::Finish(unfinished.error));
-                drop(guard);
-                attachment.detach();
-                return;
-            }
+        let Some(bytes) = finish_reply_locked(&mut guard, reply) else {
+            drop(guard);
+            attachment.detach();
+            return;
         };
         // Insert before sending: the kernel may issue READ or RELEASE
         // before Device::send returns.
@@ -300,18 +281,27 @@ fn send_open_reply<D: Device + ?Sized, A: Attachment + ?Sized>(
         );
         (fh, bytes)
     };
-    match send_reply(device, &bytes) {
-        SendOutcome::Sent => {}
-        SendOutcome::Gone => undo_open_slot(attachment, state, fh),
-        SendOutcome::DeviceGone => {
-            state.lock().close(EndReason::DeviceGone);
-            attachment.detach();
-        }
-        SendOutcome::Fatal(error) => {
-            state.lock().fail(error);
-            attachment.detach();
-        }
+    if send_answer(device, attachment, state, &bytes) {
+        undo_open_slot(attachment, state, fh);
     }
+}
+
+/// Sends a completion reply and detaches on a terminal send error.
+/// Returns true on `ENOENT`, when the caller must undo any undelivered grant.
+fn send_answer<D: Device + ?Sized, A: Attachment + ?Sized>(
+    device: &D,
+    attachment: &A,
+    state: &SharedState,
+    bytes: &[u8],
+) -> bool {
+    match send_reply(device, bytes) {
+        SendOutcome::Sent => return false,
+        SendOutcome::Gone => return true,
+        SendOutcome::DeviceGone => state.lock().close(EndReason::DeviceGone),
+        SendOutcome::Fatal(error) => state.lock().fail(error),
+    }
+    attachment.detach();
+    false
 }
 
 fn run_undo<A: Attachment + ?Sized>(attachment: &A, state: &SharedState, undo: Undo) {

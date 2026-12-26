@@ -19,7 +19,9 @@ use super::driver_support::{
     lookup_frame, make_attrs, notify_reply_frame, open_frame, read_frame, readdir_frame,
     release_frame, releasedir_frame, reply_header, statfs_frame, statx_frame,
 };
-use super::reader::{BindingOp, CallerOp, Decision, ExpectedHandle, HandleOp, decide_request};
+use super::reader::{
+    BindingOp, CallerOp, Decision, ExpectedHandle, HandleCall, HandleOp, decide_request,
+};
 use super::{DRIVER_ID_FLOOR, DriverError, HandleKind, PendingReply, swap_node_id};
 use crate::Errno;
 use crate::init::{ALLOWED, DIRECT_IO_ALLOW_MMAP, DRIVER_INIT_CONFIG, INIT_EXT, InitRefused};
@@ -271,48 +273,48 @@ fn decide_request_routes_handle_and_release_ops() {
     let (header, request) = session.decode(&getattr_fh).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
-        Decision::Handle {
+        Decision::Handle(HandleCall {
             fh: 7,
             expected: ExpectedHandle::Any,
             op: HandleOp::GetInformation,
             reply: PendingReply::Attr(_),
-        }
+        })
     ));
 
     let statx_fh = statx_frame(6, 1, 1000, Some(8));
     let (header, request) = session.decode(&statx_fh).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
-        Decision::Handle {
+        Decision::Handle(HandleCall {
             fh: 8,
             expected: ExpectedHandle::Any,
             op: HandleOp::GetInformation,
             reply: PendingReply::Statx(_),
-        }
+        })
     ));
 
     let read_req = read_frame(9, 1, 1000, 9, 16, 64);
     let (header, request) = session.decode(&read_req).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
-        Decision::Handle {
+        Decision::Handle(HandleCall {
             fh: 9,
             expected: ExpectedHandle::File,
             op: HandleOp::Read(range),
             reply: PendingReply::Data(_),
-        } if range == ByteRange::new(16, 64).unwrap()
+        }) if range == ByteRange::new(16, 64).unwrap()
     ));
 
     let readdir_req = readdir_frame(10, 1, 1000, 9, 16, 64);
     let (header, request) = session.decode(&readdir_req).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
-        Decision::Handle {
+        Decision::Handle(HandleCall {
             fh: 9,
             expected: ExpectedHandle::Directory,
             op: HandleOp::ReadDirectory { cookie, budget },
             reply: PendingReply::Readdir(_),
-        } if cookie == Cookie(16)
+        }) if cookie == Cookie(16)
             && budget == ListingBudget::new(u64::from(MIN_LISTING_BUDGET)).unwrap()
     ));
 
