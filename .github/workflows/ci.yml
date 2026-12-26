@@ -138,6 +138,8 @@ jobs:
         run: cargo --locked xtask check-os
       - name: Prove the site inventory catches planted changes
         run: cargo --locked xtask check-os --self-test
+      - name: Prove the reuse report catches planted cases and historical pairs
+        run: cargo --locked xtask reuse-report --self-test
 
   test:
     if: >-
