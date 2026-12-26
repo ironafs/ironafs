@@ -24,7 +24,7 @@ an ADR decides, and restates no decision as its own.
 | C7 | 1 to 6 | Working | 5.1, 5.4 to 5.7 |
 | C8 | 1 to 3 | Firm | 5.3, 5.11 |
 | C9 | 1 to 5 | Working | 5.6, point 2; 5.8, points 3 and 4; 5.12, point 6 |
-| C10 | 6 | Working | 5.6, point 9; 5.12, point 2 |
+| C10 | 6 | Working | 5.6, point 9; 5.12, point 2; 13, Q10 |
 | C11 | 2, 4, 10 | Working | 5.2; 5.6, point 1 |
 | C13 | 1 to 5 | Firm | 5.3; 5.5 |
 | C14 | 1, 3 | Working | 5.3, point 3; 5.8, point 9 |
@@ -41,7 +41,7 @@ an ADR decides, and restates no decision as its own.
 | L29 | 1, 2 | Firm | 5.2, point 2 |
 | N41 | 1 to 4, 7, 9, 10 | Firm | 5.2, point 5 |
 | N43 | 1, 2 | Working | 5.12 |
-| N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8 |
+| N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8; 13, Q10 |
 | N47 | 3, 5 | Firm | 5.10; 5.12 |
 | O45 | 3 | Working | 5.8 |
 | ADR 0004 S1 | | (specification item) | 2 |
@@ -491,6 +491,12 @@ C13.2, C13.3: Firm].
    entries were returned in earlier replies fails its next call; a cookie
    the core did not issue for this handle, or one from before the
    directory changed, fails with `Stale` [OWN; ADR 0004 C46.4: Working].
+   **No entries is the end only if the completion says that the listing
+   ended.** No entries without that end has one cause: the next entry alone
+   is over the budget. A layer carries the end state to its reply, and
+   answers that case with an error, never with what its system reads as the
+   end; on Linux the error is `EINVAL` (fuse-codec.md 5.5, point 12) [OWN;
+   ADR 0004 C46.4: Working].
 4. **Rename and delete through a handle** also need the delete right on
    the source directory; a rename needs fresh authority on the target
    directory [ADR 0004 C7.3: Working].
@@ -588,7 +594,24 @@ C13.2, C13.3: Firm].
    `NotSupported`, per operation, never by refusing the kind for the whole
    binding [ADR 0004 N46.1: Working; N43.1, N43.2: Working]. Each value a
    reserved operation carries is checked against 5.2's caps first, so a
-   refusal never follows an unchecked value. Copy-range, allocate and punch
+   refusal never follows an unchecked value. **One exception, on a
+   read-only mount only:** a layer may refuse a change that it does not
+   decode by its kind alone, with its values unread. It refuses each
+   request by itself, never the kind for the whole binding. A kind of
+   request reserved whole, or one that the contract does not name, stays
+   `NotSupported`: the contract offers no form of it, so the mount is not
+   what refuses it. A rename with flags, or one that carries flags the
+   layer did not read, stays `NotSupported` as well, shown as point 9 says; section
+   13, Q10, asks whether it may be `ReadOnly`. Any
+   other change is `ReadOnly`, and so is a create, whatever kind of node it
+   asks for. The reason: no value can make the change
+   succeed there, and none reaches the core; a malformed request gets this
+   refusal in place of its value's error [OWN; fuse-codec.md 5.4, point
+   12]. **A request that is no change,** and that the layer does not
+   decode, is refused by its kind alone too, with `NotSupported`, on any
+   mount. Where the contract offers its operation, the layer's
+   specification says what must be decoded before the layer ships [OWN].
+   Copy-range, allocate and punch
    are handle operations (two handles for a copy); extended-attribute
    writes and removals are caller operations (C7's rule) [OWN].
    A successful copy-range requires a reviewed enabling specification.
@@ -600,7 +623,8 @@ C13.2, C13.3: Firm].
    application sees the operating system's "invalid argument" for "do not
    replace". Both hold: the POSIX layers present `NotSupported` from a
    rename with flags as `EINVAL`, a per-operation row of 5.12, point 2,
-   and every other `NotSupported` as that table says [ADR 0004 N46.1,
+   and every other `NotSupported` as that table says. Windows would show
+   `STATUS_INVALID_PARAMETER` (proposed; S2 settles) [ADR 0004 N46.1,
    C10.6: Working; OWN: the reconciliation]. `Reserved::RenameFlags`'s
    refusal in `ironafs-vfs` is `NotSupported`, which this keeps.
 
@@ -948,9 +972,18 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    is acknowledged [ADR 0004 C17.6: Working]. `Ack::Overflow { revision }`
    clears the overflow of that revision; a slot merged after it stays.
 4. **Only after the purge.** A binding acknowledges only after the
-   operating system accepted the purge. For FUSE, a notification the kernel
-   answers with "not cached" is a purge applied [UNVERIFIED: the kernel's
-   answer for an uncached entry; settled with the FUSE codec, issue #92].
+   operating system accepted the purge. For FUSE, a correctly encoded
+   invalidation that the kernel answers with "not cached" is a purge
+   applied [OWN]. That answer was `ENOENT` on the one kernel observed, for
+   an entry invalidated just before, one never looked up, a name that does
+   not exist, an unknown parent, and an inode forgotten or never given to
+   the kernel [OBSERVED: fuse-codec.md 12.1, FM11; other kernels: its 13,
+   Q11]. `ENOENT` alone does not prove it: a wrongly encoded notification
+   got the same error, and the cached inode stayed cached (FM8). So the
+   sender's acceptance test, on a mount, must tell the two apart for each
+   encoder, of an inode and of an entry: for what is cached it is accepted
+   and the next use asks the server again; for what is not cached it gets
+   `ENOENT` [OWN].
 5. **A purge that fails** is reported, never acknowledged, with
    `purge_failed`, carrying a `PurgeFailed`: either `Node { node,
    revision }`, for a delivery of that node's slot, or `OverflowNode {
@@ -1299,7 +1332,7 @@ act for the users it currently serves on its own bindings (ADR 0004 C8,
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
 | L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
-| N46, point 1 | 5.6, points 8 and 9 | `ironafs-vfs`: `reserved::every_reserved_refused`; `ironafs-client`: `reserved::refused_per_operation`; `ironafs-fuse`: `errno::rename_flags_is_einval` |
+| N46, point 1 | 5.6, points 8 and 9 | `ironafs-vfs`: `reserved::every_reserved_refused_as_not_supported`; `ironafs-client`: `reserved::refused_per_operation`; `ironafs-fuse`: `errno::rename_flags_is_einval` |
 
 ## 10. Tests
 
@@ -1400,7 +1433,9 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 12. **Executor full.** Result: `Busy`, counted, no table entry.
 13. **Reserved operations.** Each of N46, point 1's operations answers
     `NotSupported` per request, and the next request of the same kind
-    reaches the core again (no `ENOSYS`, N43).
+    reaches the core again (no `ENOSYS`, N43). On a read-only mount a layer
+    may give the refusal itself (5.6, point 8), with the same value, and the
+    next request of the same kind is judged again.
 14. **A drain that cannot finish.** Start: a submission registered and
     held before its write. Events: an event for that node reaches its
     deadline. Result: no purge is applied, nothing is acknowledged, and the
@@ -1444,9 +1479,9 @@ Copied from the working decisions this page rests on:
   losing what the user needs to act on it."
 - **N43:** "the kernel's handling of `ENOSYS` for these requests changes so
   that it is no longer permanent for the mount."
-- **N46:** "the M2a check below finds that the kernel or common tools do not
-  fall back when copy-range is unsupported; or a supported cell offers one
-  of the reserved operations."
+- **N46:** "the M3 check of point 3 finds that the kernel or common tools do
+  not fall back when copy-range is unsupported; or a supported cell offers
+  one of the reserved operations."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour costs
   more than the tests return."
@@ -1468,6 +1503,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |
@@ -1484,8 +1520,8 @@ servers.
 
 ### 12.1 Observed behaviour
 
-None yet. The FUSE kernel's answer to a notification for an uncached
-entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
+The FUSE kernel's answer to a notification for an uncached entry (5.10,
+point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
 
 ## 13. Open questions
 
@@ -1564,6 +1600,18 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   advance. **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.
+- **Q10. A rename with flags on a read-only mount.** May a layer refuse it
+  with `ReadOnly`? N46, point 1, has a reserved rename flag "refused with
+  'not supported'", and C10, point 6, has "do not replace" refused with
+  "invalid argument"; neither excepts a read-only mount, so today's answer
+  is `NotSupported` there too, shown as `EINVAL` (5.6, points 8 and 9).
+  **Recommendation:** allow it, since no flag could make the rename succeed
+  there and the mount is the true cause. An amendment of the two Working
+  points, by its own issue, settles it; until then this contract and
+  fuse-codec.md 5.4, point 12, keep today's answer. Blocks: freezing that
+  part of the two specifications; and shipping the Linux layer, if a target
+  kernel sends a RENAME2 that carries no flags and the codec does not
+  decode RENAME2 by then (fuse-codec.md 5.4, point 12).
 
 ## 14. Review
 

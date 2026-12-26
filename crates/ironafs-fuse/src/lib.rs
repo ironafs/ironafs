@@ -6,9 +6,9 @@
 //! (`docs/specs/fuse-codec.md`).
 //!
 //! The codec is pure: a [`session::Session`] decodes the bytes of one read
-//! of `/dev/fuse` into a typed request carrying its one reply token, and
-//! turns each finished [`reply::Reply`] into the bytes to write back;
-//! [`init`] chooses the INIT flags from one reviewed allowlist, and
+//! of `/dev/fuse` into a typed request, with one reply token if it takes a
+//! reply, and turns each finished [`reply::Reply`] into the bytes to write
+//! back; [`init`] chooses the INIT flags from one reviewed allowlist, and
 //! [`errno`] maps the contract's errors to Linux's. It reads no clock and
 //! does no I/O. Every request is untrusted input, so nothing here panics
 //! on one.
@@ -53,7 +53,7 @@ pub mod session;
 mod wire;
 
 pub use errno::Errno;
-pub use opcode::Opcode;
+pub use opcode::{NotDecodedOpcode, Opcode};
 
 /// The most file data, or encoded directory entries, one request or reply
 /// carries: 1 MiB (vfs-contract 5.2, point 3; fuse-codec.md 5.2).

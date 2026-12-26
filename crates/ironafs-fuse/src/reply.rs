@@ -128,6 +128,8 @@
 use core::fmt;
 use core::marker::PhantomData;
 
+use ironafs_vfs::Name;
+
 use crate::Errno;
 use crate::init::{
     InitConfig, InitOutcome, InitRefused, InitRequest, MAJOR, Negotiated, negotiate,
@@ -152,6 +154,11 @@ const STATX_BASIC_STATS: u32 = 0x7ff;
 const STATX_BTIME: u32 = 0x800;
 /// The size of STATX's reply body: `fuse_statx_out`.
 const STATX_OUT_SIZE: usize = 288;
+/// The size of a directory record before its name: `ino`, `off`, `namelen`
+/// and `type`.
+const DIRENT_HEAD_SIZE: usize = 24;
+/// Each directory record is padded to a multiple of this.
+const DIRENT_ALIGN: usize = 8;
 /// The longest symbolic-link target, in bytes (vfs-contract 5.2).
 const MAX_LINK_TARGET: usize = 4095;
 /// Linux's `NAME_MAX`, reported as `namelen`; [`ironafs_vfs::MAX_NAME_BYTES`].
@@ -178,6 +185,15 @@ impl Kind {
             Self::Directory => 0o040_000,
             Self::File => 0o100_000,
             Self::Symlink => 0o120_000,
+        }
+    }
+
+    /// The kind's `type` in a directory record (fuse-codec.md 5.1, point 5).
+    const fn record_type(self) -> u32 {
+        match self {
+            Self::Directory => 4,
+            Self::File => 8,
+            Self::Symlink => 10,
         }
     }
 }
@@ -257,20 +273,51 @@ pub struct StatFs {
     pub frsize: u32,
 }
 
+/// One entry of a directory listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirEntry<'a> {
+    /// The inode number shown.
+    pub ino: u64,
+    /// The layer's cookie for the position after this entry, sent as the
+    /// record's `off`. A later READDIR can carry any entry's cookie as its
+    /// offset, not only the last one's of a reply (fuse-codec.md 5.5,
+    /// point 12).
+    pub next: u64,
+    /// The node's type. A program may skip a LOOKUP on the strength of it.
+    pub kind: Kind,
+    /// The name.
+    pub name: &'a Name,
+}
+
+/// Whether a directory listing is over after the entries at hand, as the
+/// core's `read_directory` reports it (vfs-contract 5.5, point 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Nothing follows the entries.
+    Ended,
+    /// More follows. With no entry at all, the next one did not fit the
+    /// core's budget.
+    Continues,
+}
+
 /// Why an encoder refused a value (fuse-codec.md 7, point 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeError {
-    /// Data over [`MAX_DATA`](crate::MAX_DATA).
+    /// Data over the size the request asks for.
     DataTooLong,
     /// A link target empty, over 4,095 bytes, or holding a NUL.
     LinkTarget,
+    /// A listing that has not ended, with no entry that fits the size asked
+    /// for.
+    DirectoryTooSmall,
 }
 
 impl core::fmt::Display for EncodeError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str(match self {
-            Self::DataTooLong => "reply data over the 1 MiB cap",
+            Self::DataTooLong => "reply data over the read size",
             Self::LinkTarget => "link target empty, over 4,095 bytes or holding a nul",
+            Self::DirectoryTooSmall => "the next directory entry does not fit the size asked for",
         })
     }
 }
@@ -349,7 +396,7 @@ pub mod shape {
     /// READ: data, at most the size asked for.
     #[derive(Debug)]
     pub enum Data {}
-    /// READDIR: only an error until the directory records are specified.
+    /// READDIR: whole directory records, at most the size asked for.
     #[derive(Debug)]
     pub enum Readdir {}
     /// READLINK: a link target.
@@ -375,7 +422,8 @@ pub struct ReplyTo<S> {
     /// The session that issued it.
     session: u64,
     unique: u64,
-    /// For [`shape::Data`], the most bytes the request asked for.
+    /// For [`shape::Data`] and [`shape::Readdir`], the most bytes the
+    /// request asked for.
     limit: u32,
     shape: PhantomData<S>,
 }
@@ -614,6 +662,65 @@ impl ReplyTo<shape::Data> {
             out.extend_from_slice(bytes);
         }))
     }
+}
+
+impl ReplyTo<shape::Readdir> {
+    /// READDIR's reply: a record for each entry, in order, up to the first
+    /// that does not fit the size asked for (fuse-codec.md 5.5, point 12).
+    /// `listing` is the core's word on whether more follows. Only a listing
+    /// that has ended, with no entries, makes an empty reply, which a program
+    /// reads as the end.
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::DirectoryTooSmall`] if the reply would be empty though
+    /// the listing goes on: the first entry does not fit, or there is none
+    /// and `listing` is [`Listing::Continues`]. The layer answers
+    /// [`Errno::EINVAL`].
+    pub fn directory<'a>(
+        self,
+        entries: impl IntoIterator<Item = DirEntry<'a>>,
+        listing: Listing,
+    ) -> Result<Reply, Refused<shape::Readdir>> {
+        let mut records = Vec::new();
+        let mut rest = listing;
+        for entry in entries {
+            if !put_dirent(&mut records, &entry, self.limit) {
+                rest = Listing::Continues;
+                break;
+            }
+        }
+        if records.is_empty() && rest == Listing::Continues {
+            return Err(Refused {
+                error: EncodeError::DirectoryTooSmall,
+                reply: self,
+            });
+        }
+        Ok(encode(self.session, self.unique, 0, records.len(), |out| {
+            out.extend_from_slice(&records);
+        }))
+    }
+}
+
+/// Appends an entry's record, zero-padded, if `out` then holds at most
+/// `limit` bytes. Otherwise it leaves `out` alone and returns `false`.
+fn put_dirent(out: &mut Vec<u8>, entry: &DirEntry<'_>, limit: u32) -> bool {
+    let name = entry.name.as_bytes();
+    let end = DIRENT_HEAD_SIZE
+        .checked_add(name.len())
+        .and_then(|size| size.checked_next_multiple_of(DIRENT_ALIGN))
+        .and_then(|size| size.checked_add(out.len()))
+        .filter(|end| u32::try_from(*end).is_ok_and(|end| end <= limit));
+    let (Some(end), Ok(namelen)) = (end, u32::try_from(name.len())) else {
+        return false;
+    };
+    put_u64(out, entry.ino);
+    put_u64(out, entry.next);
+    put_u32(out, namelen);
+    put_u32(out, entry.kind.record_type());
+    out.extend_from_slice(name);
+    out.resize(end, 0);
+    true
 }
 
 impl ReplyTo<shape::Readlink> {
