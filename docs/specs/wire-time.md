@@ -3,11 +3,9 @@
 
 # Wire time fields
 
-Status: draft (2026-11-21). Raised in issue #82. This is the first
-version, written from the participating specifications and documents
-only. A capture-backed revision fills in the widths, signedness, epochs
-and granularities that the observation lab's records settle (#51), and
-the issue closes only when that revision is accepted (section 13, Q1).
+Status: draft (2026-12-25). Raised in issue #82. WT1 has observations
+and a bounded conversion for review with the first anonymous read.
+The remaining capture work for #82 is in section 13, Q1.
 
 Kind: protocol. Class: S. Every time a fileserver states passes through
 this table before IronAFS uses it, one of those times (a callback
@@ -21,14 +19,13 @@ so on) are in section 12. Row ids (WT1, WR1 and so on) and the ids of
 the disagreements in 5.5 (G1 and so on) are this specification's own
 and stay stable once reviewed.
 
-**Nothing here is coded yet.** No admissible document gives the width,
-signedness, epoch or granularity of any AFS time field that M2a reads
-(section 12, "What was not used"). Every such cell is MISSING, and the
-converter of 5.3 has no entry for a row until its cells are filled
-(ADR 0004, C6, point 4). What this version fixes is everything that does
-not depend on those bytes: which fields exist, who owns each, which way
-each travels, what IronAFS does with each, the conversion rules every
-entry will follow, the refusal for each, and the tests.
+**The first anonymous long listing displays WT1**, the client
+modification time from word 13 of the file-service status record.
+L16 supports conversion within the range common to the two signedness
+readings (5.1 and 5.3). Other rows still need the evidence named in Q1
+before their conversions can be used. ADR 0004 C6, point 3 requires
+review of this table before protocol code, and the read gates require
+reduced fixtures for the layouts the code reads (S3 Q1).
 
 ## 1. What this implements
 
@@ -175,11 +172,10 @@ is broken.
    five wire time fields (WT1 to WT5): a file's two
    modification times in the file service's status record, a callback
    promise's expiry in a reply and again in a break, and a fileserver's
-   own time in the keepalive's reply. M2a converts three of them, the two
-   modification times and the reply's expiry; the break's expiry is never
-   read, and the server's time is defined but not read until the
-   keepalive specification's gate passes (S2, 5.7, point 1). It sends
-   none.
+   own time in the keepalive's reply. The first anonymous listing
+   converts WT1 alone. WT2 and WT3 await evidence. The break's expiry
+   is never read, and the server's clock time awaits the keepalive
+   specification's gate (S2, 5.7, point 1). M2a sends no times.
 2. Only one of them feeds a deadline: the promise's expiry, which becomes
    a duration, cut to the callback specification's cap and counted on
    the boot clock from the request's send. The modification times are
@@ -189,8 +185,9 @@ is broken.
    after the XDR decode, from the raw words, by the row's width,
    signedness, epoch and granularity. It never sign-extends by accident,
    never wraps and never guesses an era.
-4. A row whose width, signedness, epoch or granularity is MISSING has no
-   converter entry. Its field is decoded as raw words and goes nowhere.
+4. The converter needs qualified layout information. WT1 has an
+   agreed-range entry (5.3, point 7). Rows still awaiting layout
+   evidence have no entry (5.3, point 2).
 5. A value the converter refuses fails only what needs it: the
    attribute, the promise (none is granted) or the skew sample (none is
    taken). No refusal is ever replaced by a made-up time.
@@ -235,7 +232,7 @@ clock or the file's time one known value at a time ([README](README.md),
 
 | Row | Field | Owner | Procedures that carry it | Direction | Width | Signedness | Epoch and unit | Granularity | Label |
 |---|---|---|---|---|---|---|---|---|---|
-| WT1 | a file's client modification time (`client_mtime`), at w13 of the status record | S3, 5.1.3, point 2 | 132, 65536 and 65537 | in | 32 bits, most significant octet first | MISSING | seconds since 1970-01-01T00:00:00Z in the observed range | sub-second behaviour MISSING | OBSERVED in [S3, 12.1, L16](vl-fs-read.md#121-observed-behaviour); procedures 130 and 155 UNVERIFIED |
+| WT1 | a file's client modification time (`client_mtime`), at w13 of the status record | S3, 5.1.3, point 2 | 132, 65536 and 65537 | in | 32 bits, most significant octet first | unsettled; use the agreed range (5.3, point 7) | seconds since 1970-01-01T00:00:00Z | one second in w13; the represented value has zero nanoseconds | OBSERVED in [S3, 12.1, L16](vl-fs-read.md#121-observed-behaviour); full range, server handling of sub-second input and procedures 130 and 155 are UNVERIFIED |
 | WT2 | a file's server modification time (`server_mtime`), in the status record | S3, 5.1.3, point 2 | MISSING | in | MISSING | MISSING | MISSING | MISSING | compare w14 with an independently known server modification time (S3 Q7) |
 | WT3 | a callback promise's expiry, in a fileserver's reply | S1, 5.1.4 (S3 decodes the promise record unread and hands it over, its 5.1.3, point 3) | `fs.fetch_status` and both fetches return one promise, the bulk calls one per file (S3, 5.1.4, points 4 to 6) | in | MISSING | MISSING | MISSING: whether a span or a timestamp on the server's clock (S1 Q1) | MISSING | the record's three words: `[K3 §3.1: UNVERIFIED]` in S1; layout MISSING (S1 Q1) |
 | WT4 | the same expiry, in each promise record of a break | S1, 5.1.3, point 1, and 5.1.4's last paragraph | `cb.callback` (204), an incoming request; `cb.ext_callback` (65543) is not read at all until its layout is captured (S1, 5.1.2) | in | as WT3 | as WT3 | as WT3 | as WT3 | decoded for its bounds only; never converted (5.1.2) |
@@ -260,8 +257,8 @@ in 5.2.
 
 | Row | Converted to | Use | Fed to a deadline? | Range and wrap | Refusal | Decoder, then converter |
 |---|---|---|---|---|---|---|
-| WT1 | `WallTime` (a timestamp, C37, point 1: an AFS timestamp) | an attribute the layers show as a file's modification time (S3, 5.1.3, point 2) | no. Never compared for cache validity (the data version decides, S3, 5.4, point 5), never volume incarnation evidence (S6, 5.1.1: a file's times are attributes only), never handed to a clock `[OWN]` | point 6 below | the attribute fails: S3, 5.4, point 8 ("fails the attribute that needs it ... not the decode"); the operation that needs it gets out of range (C46, point 1); no attribute is made up (C46, point 4) | the file service's status record decoder (S3), then `wire_time` |
-| WT2 | `WallTime`, as WT1 | as WT1: which of WT1 and WT2 a layer shows as the modification time is the contract specification's (#67) | no, as WT1 | as WT1 | as WT1 | as WT1 |
+| WT1 | `WallTime` (an AFS timestamp, C37, point 1) | displayed modification time for the first anonymous listing (S3 Q1, row 8) | no; data version decides cache validity (S3, 5.4, point 5), and a file time supplies no incarnation evidence (S6, 5.1.1) | agreed range, 5.3, point 7 | conversion reports out of range; the time-dependent operation gets `Protocol` under the VFS contract (S3, 5.4, point 8) | the file service's status record decoder (S3), then `wire_time` |
+| WT2 | `WallTime` once qualified | server modification time; unused by the first listing | no, as WT1 | pending Q1 | as WT1 once qualified | as WT1 once qualified |
 | WT3 | a span, if the capture shows a span; if it shows a timestamp, `WallTime`, turned into a span as point 5 below says | the promise's lifetime: cut to `cb.promise.lifetime_max` and counted from the request's send on the boot clock (S1, 5.1.4 and section 6, point 5) `[ADR 0004 C26.2: Working]` | **yes, the only row that is.** The deadline is on the boot clock, counted from the boot instant of the request's send stamp. Wall time enters only if the expiry is a timestamp, and only to turn it into a span: the expiry minus the wall time of the same send stamp (5.3, point 5), which C37, point 1, allows for an AFS timestamp. No deadline is held or compared on wall time `[ADR 0004 C37.1: Working]` | point 6 below; a lifetime of 0 or less grants no promise (S1, 5.1.4) | no promise is granted (S1, 5.1.4: "A value the conversion cannot represent grants no promise"), and so for every failure of section 6, point 7; the reply's other values stand | S3's reply decoder calls `wire_time` for WT3 with the call's `Reply` send stamp (S7) at receipt (5.3, point 9), and hands S1 the converted span or the refusal, with the promise record's other words unread |
 | WT4 | not converted | none: a break only suspends, so nothing it carries can grant, extend or shorten a promise (S1, 5.1.3, point 1) | no | not read | none: the words are bounded by the message cap and not read | the callback service's request decoder (S1); never `wire_time` |
 | WT5 | `WallTime` | diagnostics only: the skew sample and its warning (S2, 5.7, points 3 and 4; ADR 0004, O12, point 2). It is read only once S2's gate has passed (S2, 5.7, point 1); until then server time is "not measured" and no value is shown (O40, point 2) | no: it never feeds a deadline, never raises or lowers trust, never sets the clock, and can only shorten a promise (S2, 5.7, points 5 and 6) `[ADR 0004 C37.6: Working]` | point 6 below | no sample is taken; `skew` keeps its last state; counted as `time_refused`; the reply stays valid (S2, 5.8) | the keepalive reply decoder (S2, 5.4), then `wire_time`, only once S2's gate has passed |
@@ -310,10 +307,11 @@ specification's. Each is `[OWN]` under C38 unless it names its source.
    `[ADR 0004 C38.1: Working]`.
 2. **One entry per row, from the row's cells.** An entry states the
    row's width, signedness, epoch, unit and granularity as constants,
-   copied from 5.1.1. A row with any of those cells MISSING has no entry,
-   and its words go nowhere: no code is written from a MISSING cell
-   `[ADR 0004 C6.4: Firm]`. A row whose cells are filled only by a lead
-   (UNVERIFIED) has no entry either (README, "Labelling claims").
+   copied from 5.1.1. Width, epoch, unit and granularity must be
+   qualified before any entry is admitted `[ADR 0004 C6.4: Firm]`.
+   Unsettled signedness admits only an expressly specified
+   agreed-range entry under point 7. Leads alone (UNVERIFIED) supply
+   no conversion (README, "Labelling claims").
 3. **Widening is explicit.** A field the row calls signed is widened by
    sign extension; one it calls unsigned is widened by zero extension.
    The choice comes from the row's constant, never from the Rust type the
@@ -362,8 +360,12 @@ specification's. Each is `[OWN]` under C38 unless it names its source.
    2³¹ convert to 1901 to 1969 under one and 2038 to 2106 under the
    other. The signedness of a 32-bit field is an interpretation, not a
    bit pattern, so a capture of the bytes alone cannot settle it (section
-   13, Q2). Whether such a row may have an entry limited to the agreed
-   range is section 13, Q2.
+   13, Q2). For WT1, check the raw word against 2³¹ before conversion.
+   Widen a word below 2³¹ to signed 64-bit seconds with `i64::from`
+   and set nanoseconds to zero. Word zero is exactly the Unix epoch.
+   A word at or above 2³¹ returns out of range. This bounded conversion
+   uses the observed unit, with an explicit policy for ambiguous
+   words `[OWN]`.
 8. **Sub-second parts.** A row with a sub-second part states its unit
    (for example microseconds). A part equal to or above one second in
    that unit, or below zero if the part is signed, is refused with out
@@ -387,14 +389,13 @@ specification's. Each is `[OWN]` under C38 unless it names its source.
 
 ### 5.4 Decoding: range and wrap, per row
 
-1. **WT1 and WT2, modification times.** Shown as the field holds them
-   (5.3, point 6). If the fields are signed 32-bit seconds, a file a
-   server stamps after 2038-01-19T03:14:07Z shows a time in 1901; if
-   unsigned, a file stamped before 1970 cannot be represented by the
-   server at all. Either is the server's limit, and IronAFS reports it
-   faithfully: the time is an attribute, and nothing else depends on it.
-   A refusal (a sub-second part out of range, or a 64-bit value beyond
-   `WallTime`) fails the attribute (5.1.2).
+1. **WT1 and WT2, modification times.** WT1 uses the agreed range
+   (5.3, point 7). A file whose w13 has its high bit set fails a
+   long listing that needs its modification time. The word could be
+   a pre-1970 time or a time from 2038 onwards. The remaining status
+   fields and operations that do not use the time remain usable.
+   WT2 has no conversion pending Q1. Once a field's signedness is
+   established, point 6 of 5.3 states the rule for its full range.
 2. **WT3, a promise's expiry.**
    - If it is a span: no wrap can occur in the field's own meaning. A
      negative value (if signed) or 0 grants no promise; a value above
@@ -439,20 +440,12 @@ clocks' wording.
    decoder; the VL and FS read specification has no time table and
    names its fields in 5.1.3, point 2. **Resolution:** S1, 5.1.4, adds a
    granularity column (MISSING, S1 Q1) and names this table's row ids
-   WT3 and WT4; S2, 5.8, names WT5; S3 adds a short "Time fields"
-   paragraph naming WT1 and WT2, so that every owner points at the same
-   rows.
+   WT3 and WT4; S2, 5.8, names WT5. S3 names WT1 and WT2 in its status
+   table (5.1.3, point 2).
 2. **G2. Converted at receipt, or handed on.** O40, point 2, says
-   server times are converted at receipt. S3, 5.4, point 8, says times
-   are "handed on unmodified" and that a conversion failure "fails the
-   attribute that needs it". The two agree in effect only if the
-   conversion happens at the decode and its result is kept per field.
-   O40, point 2's "server times" may be read as the server's clock
-   samples only, not file times; converting every row at receipt keeps
-   to either reading, so the resolution does not depend on it.
-   **Resolution:** this table's 5.3, point 9; S3, 5.4, point 8, says
-   "converted at receipt by the wire time table (O40, point 2); a
-   refusal fails the attribute that needs it, not the decode".
+   server times are converted at receipt. **Resolution:** this
+   table's 5.3, point 9 applies to qualified rows. S3, 5.4, point 8
+   converts WT1 at receipt and retains a refusal per field.
 3. **G3. The order of the cut and the skew correction.** For an expiry
    that is a timestamp, S2, 5.7, point 6, computes the span, cuts it to
    `cb.promise.lifetime_max`, then shortens it by D. S1, section 6,
@@ -574,9 +567,12 @@ Every value read from a reply is untrusted (coding standards rule 2).
 
 ## 7. Errors and failure
 
-1. **One error:** out of range (C46, point 1), with the row id in the
-   side channel. The converter returns it; it never panics, on any word
-   and any row (coding standards rule 1).
+1. **One conversion error:** out of range, with the row id in the side
+   channel. The converter never panics, on any word and any row
+   (coding standards rule 1). A server value that cannot supply a
+   required attribute reaches the layer as `Protocol`
+   ([VFS contract](vfs-contract.md#512-errors-per-operating-system),
+   5.12, point 5).
 2. **Fail what needs the field, and only that** (5.1.2, the "Refusal"
    column): an attribute fails; a promise is not granted; a skew sample
    is not taken. The reply's other values stand (5.3, point 9).
@@ -634,12 +630,15 @@ the core's crate and `ironafs-sim` (#96).
 
 ### 10.1 Golden vectors
 
-None until the capture-backed revision fills a row (Q1). Each row's
-vectors then come from independently generated black-box fixtures,
-reduced, with the server's clock or the file's time set to known values:
-a time before 2038, one at 2³¹ − 1 and 2³¹ seconds, one at 2³² − 1, and
-one before 1970, wherever the server can be set to them (C38, point 5).
-Each vector records which of them the server accepted.
+Reduce L16 to a WT1 fixture for each enabled procedure before
+implementation (S3 Q1). Include the varied `981173106` word from
+65536 as a conversion vector with expected time
+2001-02-03T04:05:06Z and zero nanoseconds. Record the source
+procedure and distinguish observed values from synthetic boundary
+vectors. For the remaining captures, vary the server's clock or a
+file time to known values, including the boundaries of 2038 and 2106
+and a time before 1970 where the server permits them (C38, point 5).
+Record which values the server accepted and how it displayed them.
 
 ### 10.2 Round-trip and property tests
 
@@ -669,7 +668,8 @@ a sub-second part equal to its unit, and one at its maximum (5.3,
 point 8); a 64-bit unsigned seconds value of 2⁶³ (5.3, point 4); a span
 whose nanoseconds overflow `i64` (section 6, point 5); a timestamp
 expiry whose span from the send stamp overflows `i64` (section 6, point
-6).
+6). For WT1, both `0x80000000` and `0xffffffff` are out of range
+while signedness is unsettled.
 
 ### 10.4 Fuzz target
 
@@ -686,9 +686,11 @@ and asserts that every time either converts or is refused, never wraps.
   review now (INSPECTED); proposed as a `cargo xtask` check that each
   owner's "Time fields" section names row ids that exist here and that
   every row's owner names it back (PROPOSED, a gap below).
-- **T2 No entry from a MISSING cell.** The converter has no entry for a
-  row with a MISSING or UNVERIFIED cell: checked by review of the
-  module against 5.1.1 at each revision.
+- **T2 Qualified conversion entries.** Review the module against
+  5.1.1 at each revision. Test that WT1 returns the Unix epoch for
+  zero, 2001-02-03T04:05:06Z for 981173106 and
+  2038-01-19T03:14:07Z for `0x7fffffff`, each with zero
+  nanoseconds. Check the high-bit refusals in 10.3.
 - **T3 Expiry on the boot clock.** In the simulator, a fileserver
   grants a promise of 3 600 s; the simulated host suspends for 30
   minutes and its wall clock is moved back one hour. The promise ends 3
@@ -700,15 +702,16 @@ and asserts that every time either converts or is refused, never wraps.
   deadlines and trust behave as in 2026. With the simulated server's
   fields wrapped as each reading of 5.3, point 6, says: a wrapped
   timestamp expiry grants no promise (5.4, point 2); a wrapped
-  modification time shows the field's value and changes nothing else.
+  modification time follows the field's range policy (5.4, point 1)
+  and changes no deadline or trust state.
 - **T5 One module.** A check that no crate other than `ironafs-proto`'s
   `wire_time` widens a decoded wire integer named as a time row into a
   time type. Until such a check exists (gap), by review.
-- **T6 Refusal scope.** A status reply whose modification time is
-  refused (a sub-second part out of range, in a test row): the decode
-  succeeds, the data version and the promise stand, and an operation
-  that needs the time gets out of range with the row id in the side
-  channel; an operation that does not need it succeeds.
+- **T6 Refusal scope.** Use a valid status reply with a high-bit
+  WT1 word. The decode succeeds and the data version and promise
+  fields stand. A long listing that needs the time gets `Protocol`
+  with WT1 and the conversion error in the side channel. A file
+  read that does not need the time succeeds.
 - **T7 Every deadline failure grants nothing** (section 6, point 7).
   In the simulator, a status reply with a promise, handled with in turn:
   a `Reply` whose `first_sent` is `None`; a failed `now` sample; a
@@ -721,8 +724,7 @@ and asserts that every time either converts or is refused, never wraps.
 
 ### 10.6 Gaps
 
-- Golden vectors and every real row's entry: the capture-backed
-  revision (Q1).
+- WT1's reduced fixtures and the other rows' conversion evidence (Q1).
 - T1's and T5's mechanical checks: proposed for `cargo xtask` once the
   first owner specification is merged; until then by review.
 - T3 and T4: the simulator's fileserver model (#96).
@@ -763,7 +765,7 @@ This specification's own choices:
 |---|---|---|---|
 | S1 | DECISION | The callback service specification, `callbacks.md` (#66), draft of 2026-11-21, at the revision on the keepalive branch (commit 0c3b8d7, which adds the lowering count; its section 6 has six points, where the earlier revision at b85db41 has five and numbers the promise lifetime 4 and the tick 5): 5.1.2, 5.1.3 (points 1, 2, 4 and 6), 5.1.4, 5.5, 5.6 (point 9, row I2), 5.8, section 6 (points 2, 5 and 6), 10.5 (C16) and 13 (Q1, Q9). Its leads K1 to K3 are its own; nothing here takes a wire fact from them | 2, 5, 6, 8, 10 |
 | S2 | DECISION | The keepalive and server time specification, `keepalive-and-server-time.md` (#81), draft of 2026-11-21: 5.1, 5.4, 5.5, 5.7, 5.8, 10.5 and 13 | 1, 2, 5, 7, 8, 10 |
-| S3 | DECISION | The VL and FS read specification, `vl-fs-read.md` (#65), draft of 2026-11-21: 5.1.2, 5.1.3 (points 2 to 6), 5.1.4, 5.4 (points 5 and 8), section 6 (A9) and 13 (Q1, Q9) | 2, 5, 7, 8 |
+| S3 | DECISION and OBSERVED | The [VL and FS read specification](vl-fs-read.md) (#65), draft of 2026-12-25: 5.1.2, 5.1.3 (points 2 to 6), 5.1.4, 5.4 (points 5 and 8), section 6 (A9), 12.1 (B6, L16) and 13 (Q1, Q7, Q9) | 2, 5, 7, 8, 10, 12.1 |
 | S4 | DECISION | The Rx specification, `rx.md` (#55), draft of 2026-11-21: 5.1 (points 1 and 5), 5.4 (point 12), 5.5 (point 4), 5.6 (points 1, 2, 5 and 6), 5.7 (points 1 and 11) and 5.12 (point 6). Every wire fact there is UNVERIFIED, from the community Rx draft, which was not opened for this specification | 5.1, 5.2, 5.5 |
 | S5 | DECISION | [XDR profile](xdr.md): 5.1, point 7 (integers are not converted) | 4, 5.3 |
 | S6 | DECISION | The volume incarnation specification, `volume-incarnation.md` (#78), draft of 2026-11-21: section 2 (point 3), 5.1.1, 5.7 (point 3) and 13 (Q2) | 5.1, 5.2 |
@@ -792,18 +794,21 @@ adds no row to the register of editions.
 
 **WT1.** The stock-client lab set a file's time to
 2001-02-03T04:05:06Z and read 981173106 in w13 in procedure 65536.
-The same word matched the logged modification time in 132 and 65537.
+Word 13 also matched the logged client modification time in 132 and
+65537. The deliberately varied time was seen in 65536 only.
 The values, comparison counts and provenance are in
 [S3, 12.1, B6, L16](vl-fs-read.md#121-observed-behaviour).
 
 ## 13. Open questions
 
-- **Q1. The capture-backed revision** (#51). The remaining cells marked
-  MISSING in 5.1.1, including whether WT3 is a span or a timestamp. Method, per
-  field, varying one value at a time: for WT1 and WT2, files whose times
+- **Q1. Remaining capture work** (#51). Qualify the remaining cells
+  of 5.1.1, including whether WT3 is a span or a timestamp. Method,
+  per field, varying one value at a time: for WT1 and WT2, files whose times
   are set to known values through a released client of the test venue,
   including 2³¹ − 1 seconds, the latest the venue accepts, and one
-  before 1970 if it accepts one; for WT3, two calls at known intervals,
+  before 1970 if it accepts one. For WT1 also check whether and how
+  the server rounds sub-second input. For WT2 vary its timestamp
+  independently and check w14 (S3 Q7). For WT3, two calls at known intervals,
   which tells a span (the same value) from a timestamp (a value that
   grows with the server's clock), and, if it is a timestamp, the same
   calls with the server's clock set to known values, including past
@@ -816,26 +821,19 @@ The values, comparison counts and provenance are in
   tell, since both readings give the same bits (5.3, point 7). If the
   venue cannot be set past 2038, WT3's signedness stays open, and Q2's
   rule applies to it; for WT5, the server's clock set to
-  known values (S2's TK1). Blocks: every converter entry, and so every
-  code path that reads a server time. Recommendation: one campaign with
-  S1's Q1, S2's Q1 and S3's Q1.
+  known values (S2's TK1). This evidence is needed to extend WT1
+  beyond its agreed range and qualify the other conversions.
+  Recommendation: one campaign with S1's Q1, S2's Q1 and S3's Q1.
 - **Q2. Signedness, which bytes cannot show.** A 32-bit word means the
   same bits under either reading (5.3, point 7), so a capture settles a
   field's signedness only through what the server does at the boundary:
   whether it accepts a time before 1970, or past 2038-01-19T03:14:07Z,
   for a file, and what its own published tools display for it. A
-  server that refuses both leaves the question open. Recommendation:
-  until a source or such an observation settles a row's signedness, the
-  row has no converter entry (5.3, point 2), as C6, point 4, requires;
-  if the observation settles width, epoch and unit and leaves only
-  signedness open, a spike gives the row an entry limited to the agreed
-  range, which refuses values from 2³¹ with out of range and counts
-  them. For WT3 that refusal grants no promise, the safer of the two
-  readings (5.5, G4). Values from 2³¹ in a seconds-since-1970 field are
-  2038 or later, or before 1970, so the cost now is files with such
-  times showing an error instead of a time. Decided by the issue's rule
-  ("If a field's width or signedness is uncertain, a spike comes
-  first").
+  server that refuses both leaves the question open. WT1's bounded
+  entry is specified for review in 5.3, point 7. A future row with
+  unsettled signedness needs its own spike and an explicit range
+  decision before it gets an entry (5.3, point 2). For WT3 a refusal
+  grants no promise (5.5, G4).
 - **Q3. A timestamp expiry while the server's time is not measured.**
   If Q1 shows WT3 is a timestamp, 5.3, point 5, reads it against the
   client's wall clock. While the server's time is "not measured" (S2,
@@ -866,10 +864,17 @@ The values, comparison counts and provenance are in
 - **Q4. Order of the cut and the correction.** 5.5, G3. Recommendation:
   correction first, then the cut, with S2, 5.7, point 6, changed to
   match. Only matters once S2's gate opens.
-- **Q5. Which modification time a layer shows.** WT1 and WT2 are both
-  converted; which one each layer shows, and whether the other is
-  exposed at all, is the contract specification's (#67). Recommendation:
-  the contract specification decides, with this table unchanged.
+- **Q5. Which times a layer shows.** The first anonymous `ls -l`
+  shows WT1 as modification time. WT2, callback expiry and the
+  fileserver's current time supply no listing timestamp. The full
+  VFS `Attributes` reply also requires access and change times
+  ([VFS contract](vfs-contract.md#57-values), 5.7, point 1). L16
+  qualifies neither. The layer and contract review must settle how
+  those fields are supplied before a full POSIX attributes reply can
+  serve that listing (VFS contract 5.6, point 7). The agreed WT1
+  range fits the [FUSE encoder](fuse-codec.md#55-encoding), 5.5,
+  point 8. If later evidence qualifies negative times, the current
+  FUSE reply range still excludes them.
 - **Q6. The clocks' names.** 5.5, G5. Recommendation: S1, S3 and S4 name
   the boot or awake clock where they say "monotonic", as 5.5, G5,
   proposes, in their next revisions.
