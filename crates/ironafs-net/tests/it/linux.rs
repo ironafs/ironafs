@@ -76,7 +76,7 @@ fn a_datagram_refused_for_room_never_arrives() {
 #[test]
 fn a_send_without_a_route_is_an_error_and_the_next_one_leaves() {
     let (_, b, _, at_b) = pair();
-    // Bound to every address, as the client's socket is.
+    // No chosen source: the routes alone decide the error.
     let a = Udp4::bind(Ipv4Addr::UNSPECIFIED, 0).unwrap();
     let port = a.port().unwrap();
     let mut bytes = [0; RECEIVE_SIZE];
