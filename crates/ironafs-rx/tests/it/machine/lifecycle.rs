@@ -85,6 +85,32 @@ fn identity_bound_counts_closed_pairs_before_drawing() {
 }
 
 #[test]
+fn open_rejects_mapped_ipv6_and_zero_port_before_drawing() {
+    let mut script = Script::default();
+    let mapped = core::net::Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped();
+    let mut invalid = open(HANDLE);
+    invalid.local.0 = AddrFamily::V6;
+    invalid.peer = Peer(core::net::SocketAddr::from((mapped, 7000)));
+    script.at(
+        0,
+        Input::Open(invalid, &mut |_| panic!("invalid endpoint drew")),
+    );
+    invalid = open(HANDLE);
+    invalid.peer.0.set_port(0);
+    script.at(
+        0,
+        Input::Open(invalid, &mut |_| panic!("invalid endpoint drew")),
+    );
+    assert_eq!(
+        script.notices,
+        [
+            Notice::Opened(HANDLE, Err(OpenError::BadEndpoint)),
+            Notice::Opened(HANDLE, Err(OpenError::BadEndpoint))
+        ]
+    );
+}
+
+#[test]
 fn start_checks_time_then_connection_then_distance_and_caps() {
     let mut script = Script::opened();
     let mut args = start(HANDLE, CALL);
@@ -201,6 +227,7 @@ fn blocked_retry_uses_writable_or_backoff_and_a_new_serial() {
     let mut script = Script::opened();
     script.at(0, Input::Start(start(HANDLE, CALL)));
     let packet = script.request(RequestResult::Blocked(Some(stamp(0).awake)));
+    script.at(0, Input::Writable);
     script.read(50, &abort(&packet, -1));
     assert_eq!(
         script
@@ -211,17 +238,24 @@ fn blocked_retry_uses_writable_or_backoff_and_a_new_serial() {
             .unmatched,
         1
     );
-    assert!(script.send().is_none());
-    script.at(100, Input::Writable);
-    let mut time = 100;
+    let mut time = 50;
     for (i, wait) in [1, 2, 4, 8, 10, 10].into_iter().enumerate() {
         let bytes = script.request(RequestResult::Blocked(Some(stamp(time).awake)));
         assert_eq!(bytes[19], u8::try_from(i + 2).unwrap());
+        script.at(time, Input::Writable);
+        assert!(script.send().is_none());
         time += wait * 1000;
         assert_eq!(script.machine.due().1, Some(stamp(time).awake));
         script.at(time - 1, Input::Tick);
         assert!(script.send().is_none());
-        script.at(time, Input::Tick);
+        script.at(
+            time,
+            if i % 2 == 0 {
+                Input::Tick
+            } else {
+                Input::Writable
+            },
+        );
     }
     let _ = script.handed(time, time + 1);
     script.at(time + 60_000, Input::Tick);

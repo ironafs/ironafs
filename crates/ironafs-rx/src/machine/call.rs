@@ -53,6 +53,14 @@ impl Request {
         self.seconds = self.seconds.saturating_mul(2).clamp(1, 10);
         self.ready = false;
     }
+
+    /// Only the first retry can run before its backoff elapses.
+    pub(super) fn wake(&mut self, now: AwakeInstant, writable: bool) {
+        if (writable && self.seconds == 1) || self.retry.is_some_and(|at| now >= at) {
+            self.ready = true;
+            self.retry = None;
+        }
+    }
 }
 
 pub(super) struct Call {
@@ -265,9 +273,15 @@ impl ReplyState {
     }
 
     fn append(&mut self, bytes: &[u8]) -> Result<(), Failure> {
-        self.prefix
-            .try_reserve_exact(bytes.len())
-            .map_err(|_| Failure::ReplyTooLarge)?;
+        let len = self.prefix.len();
+        let capacity = self.prefix.capacity();
+        if bytes.len() > capacity.saturating_sub(len) {
+            let needed = len.checked_add(bytes.len()).ok_or(Failure::ReplyTooLarge)?;
+            let target = needed.max(capacity.saturating_mul(2)).min(self.cap);
+            self.prefix
+                .try_reserve_exact(target.saturating_sub(len))
+                .map_err(|_| Failure::ReplyTooLarge)?;
+        }
         self.prefix.extend_from_slice(bytes);
         self.first = self
             .first

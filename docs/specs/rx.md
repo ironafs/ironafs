@@ -1359,6 +1359,8 @@ wire fact, since it governs only what IronAFS sends.
     after the call ended, with a fresh wire identity (5.6, point 1).
     The old connection keeps serving other calls and new ones. Neither
     a timeout nor a hint closes it (ADR 0006 D1.2).
+    In Q1 the owner closes the connection after such an end (5.12,
+    point 4); the machine does not do it by itself.
 
 **Incoming calls (IronAFS is the acceptor).**
 
@@ -2258,7 +2260,9 @@ call, so an event the queue does not hold never loses an outcome.
    `Cancelled`. A refused ACK drops that ACK. An accepted or uncertain
    request counts as sent. If either bracket sample is missing, in doubt
    or at or past deadline, the machine counts it late and ends it as
-   `DeadlineExceeded`. It starts T at the post sample only on an on-time
+   `DeadlineExceeded`. A pre sample later than the post sample on the
+   awake clock or on the call's deadline clock is a clock failure.
+   It starts T at the post sample only on an on-time
    hand-off. A missing bracket sample or a missing blocked-send stamp
    also ends other live calls as a clock fault. The owner uses Cancel to
    end a call it has already settled. After a handed timeout, deadline
@@ -2275,9 +2279,7 @@ call, so an event the queue does not hold never loses an outcome.
      failed send's awake instant, starting at `rx.rto_initial` and doubling
      up to `rx.rto_max`, even if the socket reports writable at once.
      Before retrying, run a stamped timer step, then rebuild and seal
-     with a fresh serial and check the send again. In Q1, a stamped
-     writable input can make a blocked request ready at once, including
-     on later attempts. It still applies deadlines before readiness.
+     with a fresh serial and check the send again.
    - On any other error, send the same bytes once more in the same hold.
      If the second is not accepted either, "would block" included, count
      the packet as handed and lost to err on the safe side for the
@@ -2676,9 +2678,12 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20; where
    datagram takes exactly one drop reason. Apply the applicable P3 check
    to each accepted datagram, including direct checks of decoded fields
    for ACKs outside the encoder’s form.
-2. `ironafs-rx_machine`: a machine with live outgoing calls, fed arbitrary datagrams interleaved with mutated copies of the
+2. `ironafs-rx_machine`: a machine with live outgoing and incoming calls,
+   fed arbitrary datagrams interleaved with mutated copies of the
    genuine packets of the run, and arbitrary time steps (ADR 0006,
-   test 12). Asserts: no panic; each outgoing reply stays within its byte cap; a call
+   test 12). Coverage of incoming calls and `rx.in.total_bytes` comes
+   with Q1 row 8. Asserts: no panic; each outgoing reply stays within its
+   byte cap and incoming calls together stay within `rx.in.total_bytes`; a call
    ends by `Aborted` only on a packet that matches its full call lookup
    on an eligible connection; a mutated copy whose identity field matches
    no live call or connection leaves every outcome equal to the run
@@ -3145,7 +3150,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | A start waits for a channel, deadline 10.000 s. Next input is the occupant's completing DATA read at 10.005 s | The start ends `DeadlineExceeded` without a channel, call number or serial. The occupant returns `Completed`. |
   | Free channel, start at its deadline. Repeat 1 ns before it, holding time fixed through the 50 ms margin check | `DeadlineExceeded` without a channel, call number or serial. The repeat takes a channel then ends `Cancelled` at the check. Both have `sent_any` false and give `NotSent(Deadline)`. |
   | Close with request DATA 1 queued. Driver settles before the machine sees the close. Repeat in reverse order | `Cancelled` in the first run, `Fenced` in the repeat. Both stay unsent and give `NotSent(Closed)` once. |
-  | Margin met, request DATA 1 accepted with DATA 2 queued. `post` is past deadline. Repeat with `post` unreadable and separately with doubt latched | At hand-off `Cancelled`, `sent_any` true. Caller gets `NoReply(Deadline)`. Driver records one late-hand-off event and increments its counter once. No DATA 2 or ABORT. |
+  | Margin met, request DATA 1 accepted with DATA 2 queued in the wider driver. `post` is past deadline. Repeat with `post` unreadable and separately with doubt latched | Wider driver: at hand-off `Cancelled`, `sent_any` true. Caller gets `NoReply(Deadline)`. Driver records one late-hand-off event and increments its counter once. No DATA 2 or ABORT. Q1 machine: `DeadlineExceeded`, `sent_any` true, and one increment of the late counter. |
   | Completing DATA read before the deadline. A read on the other socket and a start follow after the deadline, all before delivery | Machine takes the completing DATA first. `Completed` and the last ACK. Caller gets `NoReply(Deadline)`. |
   | T = 60 s, request acknowledged 5 s ago, then silence. Suspend 300 s with 120 s left on a boot deadline. Repeat with 600 s left | `DeadlineExceeded` on waking. Repeat sends nothing on waking, first PING after 5 s awake, `Timeout` after 55 s awake. |
   | Four calls hold the channels, the fourth with request DATA 1 queued. Two starts wait, one with its deadline 1 ms away. The driver settles the fourth call as abandoned. The next input, stamped 2 ms later, is a newer start. Repeat with no input | The first start ends `DeadlineExceeded` without a channel, call number or serial. The second takes the freed channel, and the newer one waits. In the repeat a timer step follows with no wait and does the same. |
@@ -4151,7 +4156,7 @@ fields and comparisons.
   | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | PINGs after any reply DATA are not answered. While any DATA is held beyond `E`, send no immediate ACK. Let an armed delay timer fire reason 8 with first `E`, previous `E − 1`, echo 0 and `N = 0` to acknowledge the contiguous prefix. Arm it when `E` advances without closing the last gap, unless already armed. When the last gap closes, use the drained state and 5.7, point 16. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | Drop all other ABORTs as `unmatched` before checking body length. Drop the other control types. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
   | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Isolated evidence only. The 65538 answer still needs its reduced fixture and acceptance evidence in the other cases (TC3). 205 stays silent. Any reachable real-server read, mounted or CLI, requires ADR 0015's gates including point 6 and the callback fence requirements | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
-  | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | open | `[OWN]` and decisions | The outgoing machine keeps fixed counters. Count matched ABORTs per connection, including a valid match overtaken by a local end. Each source has unmatched and over-rate counts and one bucket per awake second. Events, latches, report ticks, reclamation, merging and hints wait | Q6, for the driver |
+  | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | narrowed | `[OWN]` and decisions | The outgoing machine keeps fixed counters. Count matched ABORTs per connection, including a valid match when the same input's stamp ends the call by the deadline or T. After an earlier end the ABORT is `unmatched`. Each source has unmatched and over-rate counts and one bucket per awake second. Events, latches, report ticks, reclamation, merging and hints wait | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
   sender-dependent cases in #236 and the keepalive receipt on #81. Q26

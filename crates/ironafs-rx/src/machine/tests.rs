@@ -107,3 +107,59 @@ fn encoder_refusal_ends_queued_call_without_a_send() {
             .is_none()
     );
 }
+
+#[test]
+fn one_octet_data_grows_reply_geometrically_up_to_cap() {
+    let (mut machine, args) = open_and_args();
+    let cap = 257;
+    machine
+        .start(
+            Some(NOW),
+            Start {
+                reply_cap: cap,
+                ..args
+            },
+        )
+        .unwrap();
+    let mut bytes = [0; PACKET_MAX];
+    let send = machine
+        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert!(machine.sent(
+        send.id,
+        SendResult::Request(RequestResult::Accepted(Bracket {
+            pre: Some(NOW),
+            post: Some(NOW)
+        })),
+        &mut |_| panic!("unexpected notice")
+    ));
+    let mut packet = bytes[..29].to_vec();
+    packet[21] = 0;
+    let open = machine.live.get(&4).unwrap().open;
+    let mut capacities = Vec::new();
+    for sequence in 1..=257_u32 {
+        packet[12..16].copy_from_slice(&sequence.to_be_bytes());
+        machine
+            .step(
+                Some(NOW),
+                Input::Read {
+                    local: open.local,
+                    peer: open.peer,
+                    bytes: &packet,
+                },
+                &mut |_| panic!("unexpected notice"),
+            )
+            .unwrap();
+        let call = machine.live.get(&4).unwrap().call.as_ref().unwrap();
+        let capacity = call.reply.prefix.capacity();
+        if capacities.last() != Some(&capacity) {
+            capacities.push(capacity);
+        }
+        assert!(
+            machine
+                .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+                .is_none()
+        );
+    }
+    assert_eq!(capacities, [1, 2, 4, 8, 16, 32, 64, 128, 256, cap]);
+}

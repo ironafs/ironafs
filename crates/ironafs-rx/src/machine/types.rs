@@ -83,7 +83,7 @@ pub enum Input<'a> {
     ClockFault,
     /// Run due timers.
     Tick,
-    /// Make blocked requests ready.
+    /// Wake a first retry early and make any elapsed retry ready.
     Writable,
 }
 

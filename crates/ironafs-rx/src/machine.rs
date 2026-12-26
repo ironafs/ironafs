@@ -297,6 +297,14 @@ impl Machine {
             .handles
             .get(&start.handle)
             .ok_or(Failure::StartRefused)?;
+        if self
+            .live
+            .values()
+            .filter_map(|conn| conn.call.as_ref())
+            .any(|call| call.id == start.call)
+        {
+            return Err(Failure::StartRefused);
+        }
         let conn = self.live.get_mut(&id).ok_or(Failure::StartRefused)?;
         if conn.call.is_some() {
             return Err(Failure::StartRefused);
@@ -329,11 +337,8 @@ impl Machine {
     fn ready(&mut self, now: AwakeInstant, writable: bool, sink: &mut Sink<'_>) {
         for conn in self.live.values_mut() {
             let Some(call) = &mut conn.call else { continue };
-            if let Some(request) = &mut call.request
-                && (writable || request.retry.is_some_and(|at| now >= at))
-            {
-                request.ready = true;
-                request.retry = None;
+            if let Some(request) = &mut call.request {
+                request.wake(now, writable);
             }
             if !writable && call.reply.delay.is_some_and(|at| now >= at) {
                 let form = call.reply.delay_ack();
@@ -482,6 +487,16 @@ impl Machine {
     }
 
     /// Resolves a prepared send. A wrong id or result kind consumes nothing.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use ironafs_rx::machine::{Machine, SendId, SendResult};
+    ///
+    /// fn ignore_resolution(machine: &mut Machine, id: SendId, result: SendResult) {
+    ///     machine.sent(id, result, &mut |_| {});
+    /// }
+    /// ```
+    #[must_use = "a rejected result leaves the prepared send outstanding"]
     pub fn sent(&mut self, id: SendId, result: SendResult, sink: &mut Sink<'_>) -> bool {
         let Some(action) = self
             .action
