@@ -30,7 +30,7 @@ pub(crate) fn put_word(bytes: &mut [u8], index: usize, value: u32) {
     bytes
         .get_mut(index * 4..)
         .unwrap()
-        .first_chunk_mut()
+        .first_chunk_mut::<4>()
         .unwrap()
         .copy_from_slice(&value.to_be_bytes());
 }

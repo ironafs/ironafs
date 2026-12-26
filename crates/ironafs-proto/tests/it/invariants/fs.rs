@@ -11,7 +11,7 @@
     )
 )]
 
-use ironafs_proto::fs::{FetchPlan, FetchStatus, FileAssembly, StatusReply};
+use ironafs_proto::fs::{FetchPlan, FetchReply, FetchStatus, FileAssembly, StatusReply};
 use ironafs_proto::{
     DataVersion, Decision, ErrorKind, FileId, ObjectKind, Operation, ProtectionId, Uniquifier,
     Vnode, VolumeId,
@@ -307,10 +307,7 @@ pub(crate) fn check_fetch(bytes: &[u8], case: FetchCase) -> Result<(), ErrorKind
     ]));
     let expected = case.reference(bytes, cap);
     let actual = plan.decode(bytes).map_err(|error| error.kind);
-    assert_eq!(
-        actual.map(|reply| reply.data()),
-        expected.map(|(data, _)| data)
-    );
+    assert_eq!(actual.map(FetchReply::data), expected.map(|(data, _)| data));
     if let (Ok(reply), Ok((data, tail))) = (actual, expected) {
         assert_eq!(reply.data().as_ptr(), data.as_ptr());
         check_status_fields(reply.status_reply(), tail, case.kind);
@@ -348,24 +345,21 @@ fn check_assembly(bytes: &[u8], length: u32) {
         assembly.push(bytes).map(|_| ()).map_err(|err| err.kind),
         expected.map(|_| ())
     );
-    match expected {
-        Ok((data, tail)) => {
-            assert_eq!(assembly.next_fetch(), Ok(None));
-            assert_eq!(
-                assembly.finish(),
-                Ok((data, DataVersion(u64::from(word(tail, 4)))))
-            );
-        }
-        Err(_) => {
-            assert_eq!(
-                assembly.next_fetch().map_err(|err| err.kind),
-                Err(FetchLengthMismatch)
-            );
-            assert_eq!(
-                assembly.finish().map_err(|err| err.kind),
-                Err(FetchLengthMismatch)
-            );
-        }
+    if let Ok((data, tail)) = expected {
+        assert_eq!(assembly.next_fetch(), Ok(None));
+        assert_eq!(
+            assembly.finish(),
+            Ok((data, DataVersion(u64::from(word(tail, 4)))))
+        );
+    } else {
+        assert_eq!(
+            assembly.next_fetch().map_err(|err| err.kind),
+            Err(FetchLengthMismatch)
+        );
+        assert_eq!(
+            assembly.finish().map_err(|err| err.kind),
+            Err(FetchLengthMismatch)
+        );
     }
 }
 

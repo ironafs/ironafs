@@ -45,16 +45,20 @@ fn read_uuid(bytes: &[u8], start: usize, request: bool) -> Result<ServerUuid, Er
 }
 
 fn reply_uuid(id: ServerUuid) -> Vec<u8> {
-    let [a, b, c, d, e, f, g, h, tail @ ..] = id.0;
+    let (low, rest) = id.0.split_first_chunk::<4>().unwrap();
+    let (mid, rest) = rest.split_first_chunk::<2>().unwrap();
+    let (high, tail) = rest.split_first_chunk::<2>().unwrap();
     words(
         [
-            u32::from_be_bytes([a, b, c, d]),
-            u32::from(u16::from_be_bytes([e, f])),
-            u32::from(u16::from_be_bytes([g, h])),
+            u32::from_be_bytes(*low),
+            u32::from(u16::from_be_bytes(*mid)),
+            u32::from(u16::from_be_bytes(*high)),
         ]
         .into_iter()
         .chain(
-            tail.map(|byte| u32::from_be_bytes(i32::from(i8::from_be_bytes([byte])).to_be_bytes())),
+            tail.iter().map(|&byte| {
+                u32::from_be_bytes(i32::from(i8::from_be_bytes([byte])).to_be_bytes())
+            }),
         ),
     )
 }
@@ -342,8 +346,7 @@ pub(crate) fn check(bytes: &[u8]) {
     let input_id = bytes
         .first_chunk::<16>()
         .copied()
-        .map(ServerUuid)
-        .unwrap_or(ServerUuid([0; 16]));
+        .map_or(ServerUuid([0; 16]), ServerUuid);
     let _ = check_address(bytes, input_id);
     if bytes.len() == 60
         && let Ok(id) = read_uuid(bytes, 0, false)

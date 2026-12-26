@@ -112,23 +112,22 @@ fn lookup_qualifies_only_whole_flag_combinations() {
                 } else {
                     error
                 };
-                match expected_error {
-                    Some(kind) => assert_eq!(
+                if let Some(kind) = expected_error {
+                    assert_eq!(
                         result.unwrap_err().kind,
                         kind,
                         "{entry_flags:x}, {flags:x?}, {version:?}, id {id}"
-                    ),
-                    None => {
-                        let entry = result.unwrap();
-                        assert_eq!(entry.volume, VolumeId(id));
-                        assert_eq!(entry.flags, entry_flags);
-                        assert!(
-                            entry
-                                .sites()
-                                .map(|site| site.flags)
-                                .eq(expected.iter().copied())
-                        );
-                    }
+                    );
+                } else {
+                    let entry = result.unwrap();
+                    assert_eq!(entry.volume, VolumeId(id));
+                    assert_eq!(entry.flags, entry_flags);
+                    assert!(
+                        entry
+                            .sites()
+                            .map(|site| site.flags)
+                            .eq(expected.iter().copied())
+                    );
                 }
             }
         }

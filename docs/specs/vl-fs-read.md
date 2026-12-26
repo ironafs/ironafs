@@ -848,9 +848,10 @@ rules below state when an unresolved value stops an operation.
    and then the nonzero link check below to the planning length. For a
    data fetch asking for `len` bytes at `offset`, with the reply's own
    status record giving `length` `[OWN]`, apply the framing checks above,
-   including the data cap (5.1.4, point 6). Then decode the status and
-   require a qualified extent before the checks below. The first failure
-   wins. Under Q1, row 7, a reply cannot give `BadLength`, `SymlinkTooLong`
+   returning `FetchLengthMismatch` when the count exceeds the call's data
+   cap (5.1.4, point 6). Then decode the status and require a qualified
+   extent before the checks below. The first failure wins. Under Q1,
+   row 7, a reply cannot give `BadLength`, `SymlinkTooLong`
    or `RangeNotSupported`. A bad directory length or oversized link fails
    an earlier count or consistency check. `RangeNotSupported` is a
    planning refusal.

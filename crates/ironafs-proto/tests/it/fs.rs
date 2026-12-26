@@ -468,6 +468,10 @@ fn fetch_checks_reply_status_before_serving_any_data() {
             error
         );
     }
+}
+
+#[test]
+fn fetch_requires_extent_and_preserves_independent_time_refusal() {
     let mut wire = reply(1, 2, 2, 2);
     put_word(&mut wire[10..], 16, 1);
     assert_eq!(
