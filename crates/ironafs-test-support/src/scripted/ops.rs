@@ -748,15 +748,7 @@ pub(super) fn release(
     // Always end the handle even if `request` collides with an open entry
     // (contract specification, 5.2, point 1; C9, point 4).
     state.ledger.release(binding, handle);
-    if !state.ledger.attached(binding) {
-        return;
-    }
-    let duplicate = state
-        .bindings
-        .get(&binding)
-        .is_some_and(|held| held.has_open(request));
-    if duplicate {
-        state.ledger.fault(binding);
+    if !check_ingress(state, binding, request) {
         return;
     }
     if let Some(binding_state) = state.bindings.get_mut(&binding) {
@@ -1059,8 +1051,8 @@ fn admit_handle(
     })
 }
 
-/// Checks that `binding` is attached and `request` is not already open
-/// (5.2, point 1).
+/// Checks that `binding` is attached and `request` is not already open,
+/// recording a binding fault for a duplicate request (5.2, point 1).
 fn check_ingress(state: &mut State, binding: BindingId, request: RequestId) -> bool {
     if !state.ledger.attached(binding) {
         return false;
@@ -1088,13 +1080,7 @@ fn check_table_capacity(
     let binding_state = state.bindings.get_mut(&binding)?;
     if binding_state.open_count() >= max_open {
         binding_state.record_busy();
-        binding_state.push_completion(
-            request,
-            Completion {
-                outcome: Err(VfsError::Busy),
-                ignored_extensions: ignored,
-            },
-        );
+        complete_error(state, binding, request, VfsError::Busy, ignored);
         return None;
     }
     Some(ignored)
