@@ -146,7 +146,7 @@ pub enum Failure {
     Cancelled,
     /// The reply exceeded its cap or could not be retained.
     ReplyTooLarge,
-    /// The local packet encoder refused the send.
+    /// The machine could not encode or queue an outgoing packet or place a reply fragment.
     ProtocolViolation,
 }
 

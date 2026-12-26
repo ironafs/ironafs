@@ -71,6 +71,11 @@ fn peer_ack(req: &[u8], first: u32, reason: u8, entries: &[u8]) -> Vec<u8> {
     ack
 }
 
+fn stream_payload(sequence: u8) -> Vec<u8> {
+    let len = if sequence == 47 { 400 } else { 1416 };
+    vec![sequence; len]
+}
+
 #[test]
 fn gap_repeat_delays_and_final_gap_completes_at_once() {
     for final_flag in [0, 4] {
@@ -119,8 +124,7 @@ fn reply_and_ack_stream_match_independent_prefix_model() {
     let mut received = [false; 47];
     let mut expected_reply = Vec::new();
     for seq in 1..=47 {
-        let len = if seq == 47 { 400 } else { 1416 };
-        expected_reply.extend(vec![seq; len]);
+        expected_reply.extend(stream_payload(seq));
     }
     assert_eq!(expected_reply.len(), 65_536);
     let mut previous_prefix = 0;
@@ -131,12 +135,8 @@ fn reply_and_ack_stream_match_independent_prefix_model() {
         .enumerate()
     {
         let ms = u64::try_from(i).unwrap();
-        let size = match seq {
-            47 => 400,
-            _ => 1416,
-        };
         let flags = if seq == 47 { 4 } else { 2 };
-        script.read(ms, &data(&req, u32::from(seq), flags, &vec![seq; size]));
+        script.read(ms, &data(&req, u32::from(seq), flags, &stream_payload(seq)));
         received[usize::from(seq - 1)] = true;
         let prefix = received.iter().take_while(|&&seen| seen).count();
         if prefix > previous_prefix {

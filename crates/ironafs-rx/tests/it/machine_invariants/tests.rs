@@ -265,19 +265,19 @@ fn ending_or_closing_one_call_preserves_the_other_calls_acks() {
 
 #[test]
 fn cancel_and_close_report_whether_each_call_was_handed() {
-    for end in [Input::Cancel(CallId(1)), Input::Close(ConnId(1))] {
+    for close in [false, true] {
+        let end = || {
+            if close {
+                Input::Close(ConnId(1))
+            } else {
+                Input::Cancel(CallId(1))
+            }
+        };
         for state in 0..4 {
             let mut run = Run::new(8);
             if state > 0 {
                 assert_eq!(run.prepare(), Some(SendKind::Request));
-                run.step(
-                    Some(stamp(0)),
-                    if matches!(end, Input::Close(_)) {
-                        Input::Close(ConnId(1))
-                    } else {
-                        Input::Cancel(CallId(1))
-                    },
-                );
+                run.step(Some(stamp(0)), end());
                 let result = match state {
                     1 => RequestResult::Blocked(Some(stamp(0).awake)),
                     _ => RequestResult::Accepted(Bracket {
@@ -292,14 +292,7 @@ fn cancel_and_close_report_whether_each_call_was_handed() {
                 let packet = site.packet(1, 4, 1, 73, b"");
                 run.read_packet(Some(stamp(1)), site.open.local, site.open.peer, &packet);
             }
-            run.step(
-                Some(stamp(2)),
-                if matches!(end, Input::Close(_)) {
-                    Input::Close(ConnId(1))
-                } else {
-                    Input::Cancel(CallId(1))
-                },
-            );
+            run.step(Some(stamp(2)), end());
             drain(&mut run, stamp(2), 4, 4);
         }
     }

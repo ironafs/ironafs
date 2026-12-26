@@ -61,7 +61,10 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
     let conn = machine.live.get_mut(&4).unwrap();
     conn.number = NUMBER_MAX - 1;
     conn.serial = u32::MAX;
-    assert_eq!(machine.start(Some(NOW), args), Ok(()));
+    assert_eq!(
+        machine.start(Some(NOW), args, &mut |_| panic!("unexpected notice")),
+        Ok(())
+    );
     let mut bytes = [0; PACKET_MAX];
     let send = machine
         .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
@@ -78,15 +81,22 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
         call: CallId(2),
         ..args
     };
-    assert_eq!(machine.start(Some(NOW), next), Err(Failure::StartRefused));
+    assert_eq!(
+        machine.start(Some(NOW), next, &mut |_| panic!("unexpected notice")),
+        Err(Failure::StartRefused)
+    );
     assert!(machine.live.is_empty());
+    assert!(!machine.handles.contains_key(&HANDLE));
     assert!(machine.pairs.contains(&(1, 4)));
 }
 
 #[test]
 fn encoder_refusal_ends_queued_call_without_a_send() {
     let (mut machine, args) = open_and_args();
-    assert_eq!(machine.start(Some(NOW), args), Ok(()));
+    assert_eq!(
+        machine.start(Some(NOW), args, &mut |_| panic!("unexpected notice")),
+        Ok(())
+    );
     machine.live.get_mut(&4).unwrap().epoch = 0x8000_0000;
     let mut notices = Vec::new();
     assert!(
@@ -119,6 +129,7 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
                 reply_cap: cap,
                 ..args
             },
+            &mut |_| panic!("unexpected notice"),
         )
         .unwrap();
     let mut bytes = [0; PACKET_MAX];

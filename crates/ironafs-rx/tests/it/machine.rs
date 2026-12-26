@@ -11,9 +11,10 @@ use ironafs_rx::machine::{
 };
 use ironafs_rx::packet::PACKET_MAX;
 use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, Peer, ServiceId};
-use ironafs_time::{AwakeInstant, BootInstant, Deadline, Doubt, Stamp, WallTime};
+use ironafs_time::{Deadline, Stamp};
 
 use super::decode_invariants::PEER;
+use super::machine_invariants::{draw_pair, stamp};
 
 mod lifecycle;
 mod receive;
@@ -22,16 +23,6 @@ const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(1));
 const HANDLE: ConnId = ConnId(1);
 const CALL: CallId = CallId(1);
 const SERVICE: ServiceId = ServiceId(1);
-
-fn stamp(ms: u64) -> Stamp {
-    Stamp {
-        boot: BootInstant::from_nanos(ms * 1_000_000),
-        awake: AwakeInstant::from_nanos(ms * 1_000_000),
-        wall: WallTime::UNIX_EPOCH,
-        doubt: Doubt { awake: 0, boot: 0 },
-        episodes: 0,
-    }
-}
 
 #[expect(
     clippy::disallowed_methods,
@@ -48,15 +39,6 @@ fn open(handle: ConnId) -> Open {
         peer: PEER,
         service: SERVICE,
         permit: 1,
-    }
-}
-
-fn draw_pair(epoch: u32, id: u32) -> impl FnMut(&mut [u8; 8]) -> bool {
-    move |bytes| {
-        let (first, second) = bytes.split_at_mut(4);
-        first.copy_from_slice(&epoch.to_be_bytes());
-        second.copy_from_slice(&id.to_be_bytes());
-        true
     }
 }
 
@@ -112,11 +94,16 @@ impl Script {
     }
 
     #[track_caller]
-    fn request(&mut self, result: RequestResult) -> Vec<u8> {
+    fn send_as(&mut self, kind: SendKind, result: SendResult) -> Vec<u8> {
         let (action, bytes) = self.send().unwrap();
-        assert_eq!(action.kind, SendKind::Request);
-        self.sent(action, SendResult::Request(result));
+        assert_eq!(action.kind, kind);
+        self.sent(action, result);
         bytes
+    }
+
+    #[track_caller]
+    fn request(&mut self, result: RequestResult) -> Vec<u8> {
+        self.send_as(SendKind::Request, SendResult::Request(result))
     }
 
     #[track_caller]
@@ -141,10 +128,7 @@ impl Script {
 
     #[track_caller]
     fn ack(&mut self, result: AckResult) -> Vec<u8> {
-        let (action, bytes) = self.send().unwrap();
-        assert_eq!(action.kind, SendKind::Ack);
-        self.sent(action, SendResult::Ack(result));
-        bytes
+        self.send_as(SendKind::Ack, SendResult::Ack(result))
     }
 
     #[track_caller]

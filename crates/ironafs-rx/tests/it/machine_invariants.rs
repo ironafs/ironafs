@@ -49,13 +49,22 @@ const DROP_REASONS: [DropReason; 17] = [
     DropReason::AfterLast,
 ];
 
-fn stamp(ms: u64) -> Stamp {
+pub(super) fn stamp(ms: u64) -> Stamp {
     Stamp {
         boot: BootInstant::from_nanos(ms * 1_000_000),
         awake: AwakeInstant::from_nanos(ms * 1_000_000),
         wall: WallTime::UNIX_EPOCH,
         doubt: Doubt { boot: 0, awake: 0 },
         episodes: 0,
+    }
+}
+
+pub(super) fn draw_pair(epoch: u32, id: u32) -> impl FnMut(&mut [u8; 8]) -> bool {
+    move |bytes| {
+        let (first, second) = bytes.split_at_mut(4);
+        first.copy_from_slice(&epoch.to_be_bytes());
+        second.copy_from_slice(&id.to_be_bytes());
+        true
     }
 }
 
@@ -171,6 +180,14 @@ impl Site {
         }
     }
 
+    fn queue_ack(&mut self, ack: Ack, queued: &mut VecDeque<Datagram>) {
+        if let Some(call) = &mut self.call {
+            call.delay = None;
+            let id = call.id;
+            queued.push_back(self.outgoing(id, Some(ack)));
+        }
+    }
+
     fn via(&self, stamp: Stamp) -> ReplyEvidence {
         ReplyEvidence {
             family: self.open.local.0,
@@ -241,12 +258,7 @@ impl Run {
             reads: 0,
         };
         for site in &run.sites {
-            let mut draw = |out: &mut [u8; 8]| {
-                let (epoch, id) = out.split_at_mut(4);
-                epoch.copy_from_slice(&site.epoch.to_be_bytes());
-                id.copy_from_slice(&(site.id / 4).to_be_bytes());
-                true
-            };
+            let mut draw = draw_pair(site.epoch, site.id / 4);
             assert_eq!(
                 run.machine.step(
                     Some(stamp(0)),
@@ -378,9 +390,9 @@ impl Run {
             Input::Close(id) => {
                 if let Some(index) = self.sites.iter().position(|site| site.open.handle == id) {
                     self.fail(index, Failure::Fenced);
-                }
-                if let Some(site) = self.sites.iter_mut().find(|site| site.open.handle == id) {
-                    site.active = false;
+                    if let Some(site) = self.sites.get_mut(index) {
+                        site.active = false;
+                    }
                     self.queued.retain(|packet| packet.open != id);
                 }
             }
@@ -452,9 +464,8 @@ impl Run {
             if let Some(call) = &mut site.call {
                 call.wake(now.awake, writable);
                 if !writable && call.delay.is_some_and(|at| now.awake >= at) {
-                    let (id, ack) = (call.id, Ack::delay(call.first()));
-                    call.delay = None;
-                    self.queued.push_back(site.outgoing(id, Some(ack)));
+                    let ack = Ack::delay(call.first());
+                    site.queue_ack(ack, &mut self.queued);
                 }
             }
         }
@@ -538,9 +549,7 @@ impl Run {
         self.counts.service += u64::from(head.service != site.open.service);
         self.counts.security += u64::from(head.security_index != 0);
         if let Some(ack) = feedback {
-            call.delay = None;
-            let id = call.id;
-            self.queued.push_back(site.outgoing(id, Some(ack)));
+            site.queue_ack(ack, &mut self.queued);
         }
         if let Some(outcome) = verdict {
             self.finish(index, outcome);

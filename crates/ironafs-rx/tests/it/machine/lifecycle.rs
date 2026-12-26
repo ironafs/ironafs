@@ -4,6 +4,7 @@
 //! Owner order, identities, send resolution and clocks.
 
 use ironafs_rx::machine::{DrainRequired, Failure, OpenError};
+use ironafs_time::BootInstant;
 
 use super::*;
 

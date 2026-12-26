@@ -40,6 +40,10 @@ struct Connection {
 }
 
 impl Connection {
+    fn count_abort(aborts: &mut u64) {
+        *aborts = aborts.saturating_add(1);
+    }
+
     fn header(&mut self) -> SendHeader {
         self.serial = self.serial.checked_add(1).unwrap_or(1);
         SendHeader {
@@ -190,24 +194,30 @@ impl Machine {
         }
         // Count a valid ABORT on a call that time is about to remove.
         // This pre-check can neither accept the datagram nor end the call.
-        if let (Input::Read { local, peer, bytes }, Some(now)) = (&input, stamp)
+        let decoded = if let (Input::Read { local, peer, bytes }, Some(now)) = (&input, stamp)
             && bytes.len() == packet::HEADER_SIZE + size_of::<i32>()
-            && let Ok(frame) = Frame::decode(bytes, *peer)
         {
-            self.count_overtaken_abort(*local, frame, now);
-        }
+            let decoded = Frame::decode(bytes, *peer);
+            if let Ok(frame) = decoded {
+                self.count_overtaken_abort(*local, frame, now);
+            }
+            Some(decoded)
+        } else {
+            None
+        };
         self.expire(stamp, sink);
         match input {
             Input::Open(open, draw) => sink(Notice::Opened(open.handle, self.open(open, draw))),
             Input::Start(start) => {
-                if let Err(failure) = self.start(stamp, start) {
+                if let Err(failure) = self.start(stamp, start, sink) {
                     sink(Notice::Call(start.call, Outcome::Failed(failure, false)));
                 }
             }
             Input::Read { local, peer, bytes } => {
                 self.reads = self.reads.saturating_add(1);
                 if let Some(now) = stamp
-                    && let Err(reason) = Frame::decode(bytes, peer)
+                    && let Err(reason) = decoded
+                        .unwrap_or_else(|| Frame::decode(bytes, peer))
                         .and_then(|frame| self.read(local, frame, now, sink))
                 {
                     self.counts.drop_packet(peer.0.ip(), now.awake, reason);
@@ -289,7 +299,12 @@ impl Machine {
         }
     }
 
-    fn start(&mut self, stamp: Option<Stamp>, start: Start<'_>) -> Result<(), Failure> {
+    fn start(
+        &mut self,
+        stamp: Option<Stamp>,
+        start: Start<'_>,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), Failure> {
         if let Some(failure) = deadline_failure(start.deadline, stamp) {
             return Err(failure);
         }
@@ -324,9 +339,7 @@ impl Machine {
             return Err(Failure::StartRefused);
         }
         let Some(number) = conn.number.checked_add(1).filter(|&n| n <= NUMBER_MAX) else {
-            self.live.remove(&id);
-            self.handles.remove(&start.handle);
-            self.acks.retain(|ack| ack.open.handle != start.handle);
+            self.close(start.handle, sink);
             return Err(Failure::StartRefused);
         };
         conn.call = Some(Call::new(start, timeout)?);
@@ -377,7 +390,7 @@ impl Machine {
                 .is_some()
             && matches!(frame.decode_body(NullClass), Ok(Body::Abort(_)))
         {
-            conn.aborts = conn.aborts.saturating_add(1);
+            Connection::count_abort(&mut conn.aborts);
         }
     }
 
@@ -433,11 +446,11 @@ impl Machine {
                 }
             },
             Body::Abort(code) => {
-                conn.aborts = conn.aborts.saturating_add(1);
+                Connection::count_abort(&mut conn.aborts);
                 (None, Some(Outcome::Aborted(code, via)))
             }
         };
-        call.heard = now.awake.checked_add(call.timeout);
+        call.hear(now.awake);
         self.counts
             .mismatches(service_mismatch, head.security_index != NullClass.index());
         if let Some(ack) = ack
@@ -536,11 +549,9 @@ impl Machine {
                 let failure = bracket.failure(call.deadline);
                 if failure.is_some() {
                     self.counts.late = self.counts.late.saturating_add(1);
-                } else {
+                } else if let Some(post) = bracket.post {
                     call.first_sent = bracket.pre;
-                    call.heard = bracket
-                        .post
-                        .and_then(|post| post.awake.checked_add(call.timeout));
+                    call.hear(post.awake);
                 }
                 (failure, bracket.pre.is_none() || bracket.post.is_none())
             }

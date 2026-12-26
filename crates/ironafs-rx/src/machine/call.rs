@@ -3,7 +3,7 @@
 
 //! Per-call timers, transmit cursors and the bounded reply window.
 
-use alloc::vec::Vec;
+use alloc::{collections::TryReserveError, vec::Vec};
 use core::time::Duration;
 
 use ironafs_time::{AwakeInstant, Deadline, MonotonicDeadline, Stamp};
@@ -13,6 +13,13 @@ use crate::packet::{AckBody, DropReason, Header, OutgoingAck};
 
 const WINDOW: u32 = 32;
 const ACK_DELAY: Duration = Duration::from_millis(100);
+
+fn copy_payload(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
+    let mut payload = Vec::new();
+    payload.try_reserve_exact(bytes.len())?;
+    payload.extend_from_slice(bytes);
+    Ok(payload)
+}
 
 pub(super) fn remaining(deadline: Deadline, now: Stamp) -> Duration {
     if let Some(at) = deadline.boot_at() {
@@ -76,11 +83,7 @@ pub(super) struct Call {
 
 impl Call {
     pub(super) fn new(start: Start<'_>, timeout: Duration) -> Result<Self, Failure> {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(start.request.len())
-            .map_err(|_| Failure::StartRefused)?;
-        bytes.extend_from_slice(start.request);
+        let bytes = copy_payload(start.request).map_err(|_| Failure::StartRefused)?;
         Ok(Self {
             id: start.call,
             deadline: start.deadline,
@@ -108,6 +111,10 @@ impl Call {
 
     pub(super) const fn sent(&self) -> bool {
         self.request.is_none()
+    }
+
+    pub(super) fn hear(&mut self, now: AwakeInstant) {
+        self.heard = now.checked_add(self.timeout);
     }
 
     pub(super) fn awake_due(&self) -> [Option<AwakeInstant>; 4] {
@@ -230,11 +237,7 @@ impl ReplyState {
         }
         self.held = total;
         if sequence != self.first {
-            let mut payload = Vec::new();
-            payload
-                .try_reserve_exact(bytes.len())
-                .map_err(|_| Failure::ReplyTooLarge)?;
-            payload.extend_from_slice(bytes);
+            let payload = copy_payload(bytes).map_err(|_| Failure::ReplyTooLarge)?;
             let slot = self
                 .gaps
                 .iter_mut()
