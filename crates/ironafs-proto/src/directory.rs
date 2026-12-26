@@ -19,7 +19,7 @@ pub use error::{DirError, DirErrorKind, DirLocation};
 use self::layout::{
     BUCKETS, COUNT_OFFSET, HEADER_RECORDS, HEADS_OFFSET, LINK_WIDTH, NAME_MAX, NAME_OFFSET,
     NEXT_OFFSET, OBJECT_MAX, PAGE_SIZE, PAGES_MAX, RECORD_SIZE, RECORDS_MAX, RECORDS_PER_PAGE, TAG,
-    TAG_OFFSET, UNIQUE_OFFSET, VNODE_OFFSET,
+    TAG_OFFSET, UNIQUE_OFFSET, VNODE_OFFSET, valid_object_length,
 };
 
 /// The total requested octets for the three reservations at the object cap.
@@ -34,7 +34,7 @@ pub struct DecodeTrace {
     pub requested_bytes: usize,
     /// Links checked, excluding the end-of-chain sentinel.
     pub record_steps: usize,
-    /// Name octets examined, including observed terminators.
+    /// Octets examined while searching for name terminators, including the terminators found.
     pub name_octets: usize,
 }
 
@@ -119,7 +119,7 @@ impl Directory {
             .find(name)
             .ok()
             .and_then(|position| self.by_name.get(position))
-            .and_then(|&record| self.records.get(record).and_then(|slot| self.entry(slot))))
+            .and_then(|&record| self.record_entry(record)))
     }
 
     fn entry(&self, slot: &Record) -> Option<DirectoryEntry<'_>> {
@@ -132,11 +132,13 @@ impl Directory {
         })
     }
 
+    fn record_entry(&self, record: usize) -> Option<DirectoryEntry<'_>> {
+        self.entry(self.records.get(record)?)
+    }
+
     fn find(&self, name: &[u8]) -> Result<usize, usize> {
         self.by_name.binary_search_by(|&record| {
-            self.records
-                .get(record)
-                .and_then(|slot| self.entry(slot))
+            self.record_entry(record)
                 .map(|entry| entry.name)
                 .cmp(&Some(name))
         })
@@ -205,7 +207,7 @@ fn read<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
 
 fn check_headers(bytes: &[u8]) -> Result<usize, DirError> {
     let bad_length = DirError::new(DirErrorKind::BadLength, None);
-    if !(PAGE_SIZE..=OBJECT_MAX).contains(&bytes.len()) || !bytes.len().is_multiple_of(PAGE_SIZE) {
+    if !valid_object_length(bytes.len() as u64) {
         return Err(bad_length);
     }
     let pages = bytes.len() / PAGE_SIZE;

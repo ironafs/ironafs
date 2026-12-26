@@ -5,19 +5,11 @@
 
 use super::invariants::{
     COUNT_OFFSET, HEADS_OFFSET, NAME_OFFSET, NEXT_OFFSET, PAGE_SIZE, RECORD_SIZE, TAG, TAG_OFFSET,
-    UNIQUE_OFFSET, VNODE_OFFSET,
+    UNIQUE_OFFSET, VNODE_OFFSET, fid,
 };
-use ironafs_proto::{FileId, Uniquifier, Vnode, VolumeId};
+use ironafs_proto::FileId;
 
 pub(super) const OWN: FileId = fid(17, 1, 1);
-
-pub(super) const fn fid(volume: u32, vnode: u32, unique: u32) -> FileId {
-    FileId {
-        volume: VolumeId(volume),
-        vnode: Vnode(vnode),
-        uniquifier: Uniquifier(unique),
-    }
-}
 
 pub(super) fn pages(count: usize) -> Vec<u8> {
     let mut bytes = vec![0; count * PAGE_SIZE];

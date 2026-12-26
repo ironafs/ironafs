@@ -31,6 +31,14 @@ pub(super) const NAME_MAX: usize = 255;
 
 type Listed<'a> = (&'a [u8], FileId);
 
+pub(super) const fn fid(volume: u32, vnode: u32, unique: u32) -> FileId {
+    FileId {
+        volume: VolumeId(volume),
+        vnode: Vnode(vnode),
+        uniquifier: Uniquifier(unique),
+    }
+}
+
 pub(crate) fn check_input(input: &[u8]) {
     let (prefix, bytes) = input.split_first_chunk::<12>().unwrap_or((&[0; 12], input));
     let mut id = prefix
@@ -39,11 +47,11 @@ pub(crate) fn check_input(input: &[u8]) {
         .iter()
         .copied()
         .map(u32::from_be_bytes);
-    let own = FileId {
-        volume: VolumeId(id.next().unwrap_or_default()),
-        vnode: Vnode(id.next().unwrap_or_default()),
-        uniquifier: Uniquifier(id.next().unwrap_or_default()),
-    };
+    let own = fid(
+        id.next().unwrap_or_default(),
+        id.next().unwrap_or_default(),
+        id.next().unwrap_or_default(),
+    );
     for root in [false, true] {
         check_directory(bytes, own, root);
     }
@@ -70,12 +78,7 @@ pub(crate) fn check_directory(bytes: &[u8], own: FileId, root: bool) {
     if let (Ok(directory), Ok(entries)) = (result, expected) {
         assert_eq!(trace.record_steps, entries.len());
         for &(name, id) in &entries {
-            assert_eq!(
-                directory
-                    .lookup(name)
-                    .map(|entry| entry.map(|entry| (entry.name, entry.id))),
-                Ok(Some((name, id)))
-            );
+            assert_eq!(lookup_listed(&directory, name), Ok(Some((name, id))));
         }
         for name in [
             b"missing".as_slice(),
@@ -93,14 +96,18 @@ pub(crate) fn check_directory(bytes: &[u8], own: FileId, root: bool) {
                     })
                 },
             );
-            assert_eq!(
-                directory
-                    .lookup(name)
-                    .map(|entry| entry.map(|entry| (entry.name, entry.id))),
-                expected
-            );
+            assert_eq!(lookup_listed(&directory, name), expected);
         }
     }
+}
+
+fn lookup_listed<'a>(
+    directory: &'a Directory,
+    name: &[u8],
+) -> Result<Option<Listed<'a>>, DirError> {
+    directory
+        .lookup(name)
+        .map(|entry| entry.map(|entry| (entry.name, entry.id)))
 }
 
 // The reference reads borrowed names and keeps admitted spans as intervals

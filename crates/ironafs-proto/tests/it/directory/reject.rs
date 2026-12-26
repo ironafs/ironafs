@@ -3,7 +3,9 @@
 
 //! Directory refusals in check order, with exact error positions.
 
-use super::invariants::{NAME_MAX, PAGE_SIZE, PAGES_MAX, TAG_OFFSET, check_directory};
+use super::invariants::{
+    COUNT_OFFSET, NAME_MAX, PAGE_SIZE, PAGES_MAX, TAG, TAG_OFFSET, check_directory,
+};
 use ironafs_proto::directory::{DecodeTrace, DirError, DirErrorKind, DirLocation, Directory};
 
 use super::builder::{OWN, entry, head, name_at, next, pages, put, word};
@@ -17,25 +19,27 @@ fn rejects(bytes: &[u8], root: bool, kind: DirErrorKind, location: Option<DirLoc
     check_directory(bytes, OWN, root);
 }
 
+#[track_caller]
+fn rejects_before_allocating(bytes: &[u8], kind: DirErrorKind, location: Option<DirLocation>) {
+    let mut trace = DecodeTrace::default();
+    assert_eq!(
+        Directory::decode_traced(bytes, OWN, false, &mut trace),
+        Err(DirError { kind, location })
+    );
+    assert_eq!(trace.requested_bytes, 0);
+}
+
 #[test]
 fn decode_rejects_bad_length_before_allocating() {
     for size in [0, PAGE_SIZE - 1, PAGE_SIZE + 1, (PAGES_MAX + 1) * PAGE_SIZE] {
-        let mut trace = DecodeTrace::default();
-        assert_eq!(
-            Directory::decode_traced(&vec![0; size], OWN, false, &mut trace),
-            Err(DirError {
-                kind: DirErrorKind::BadLength,
-                location: None,
-            })
-        );
-        assert_eq!(trace.requested_bytes, 0);
+        rejects_before_allocating(&vec![0; size], DirErrorKind::BadLength, None);
     }
 }
 
 #[test]
 fn decode_rejects_legacy_and_page_count_mismatch() {
     let mut bytes = pages(1);
-    word(&mut bytes, 0, 0);
+    word(&mut bytes, COUNT_OFFSET, 0);
     rejects(
         &bytes,
         false,
@@ -49,7 +53,7 @@ fn decode_rejects_legacy_and_page_count_mismatch() {
         (1, usize::from(u16::MAX)),
     ] {
         let mut bytes = pages(present);
-        word(&mut bytes, 0, count);
+        word(&mut bytes, COUNT_OFFSET, count);
         rejects(
             &bytes,
             false,
@@ -62,9 +66,9 @@ fn decode_rejects_legacy_and_page_count_mismatch() {
 #[test]
 fn decode_rejects_tags_in_header_order_before_allocating() {
     let mut bytes = pages(2);
-    word(&mut bytes, 0, 0);
-    word(&mut bytes, TAG_OFFSET, 1235);
-    word(&mut bytes, PAGE_SIZE + TAG_OFFSET, 1235);
+    word(&mut bytes, COUNT_OFFSET, 0);
+    word(&mut bytes, TAG_OFFSET, usize::from(TAG) + 1);
+    word(&mut bytes, PAGE_SIZE + TAG_OFFSET, usize::from(TAG) + 1);
     word(&mut bytes, head(0), 65535);
     rejects(
         &bytes,
@@ -72,23 +76,15 @@ fn decode_rejects_tags_in_header_order_before_allocating() {
         DirErrorKind::BadTag,
         Some(DirLocation::Page(0)),
     );
-    word(&mut bytes, TAG_OFFSET, 1234);
+    word(&mut bytes, TAG_OFFSET, usize::from(TAG));
     rejects(
         &bytes,
         false,
         DirErrorKind::LegacyFormat,
         Some(DirLocation::Page(0)),
     );
-    word(&mut bytes, 0, 2);
-    let mut trace = DecodeTrace::default();
-    assert_eq!(
-        Directory::decode_traced(&bytes, OWN, false, &mut trace),
-        Err(DirError {
-            kind: DirErrorKind::BadTag,
-            location: Some(DirLocation::Page(1)),
-        })
-    );
-    assert_eq!(trace.requested_bytes, 0);
+    word(&mut bytes, COUNT_OFFSET, 2);
+    rejects_before_allocating(&bytes, DirErrorKind::BadTag, Some(DirLocation::Page(1)));
 }
 
 #[test]

@@ -7,11 +7,12 @@ use ironafs_proto::FileId;
 use ironafs_proto::directory::Directory;
 use ironafs_test_support::{Property, Source};
 
-use super::builder::{OWN, bucket, entry, fid, name_at, pages};
+use super::builder::{OWN, bucket, entry, name_at, pages};
 use super::invariants::{
     HEADER_RECORDS, NAME_MAX, PAGE_SIZE, RECORD_SIZE, RECORDS_PER_PAGE, bucket as bucket_with,
-    check_directory, check_input, signed_octet,
+    check_directory, check_input, fid, signed_octet,
 };
+use crate::invariants::fuzz_seed_dir;
 
 type PlacedEntry = (usize, Vec<u8>, FileId);
 
@@ -149,8 +150,7 @@ fn decode_is_deterministic_on_single_octet_changes() {
 
 #[test]
 fn replay_directory_fuzz_seeds() {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fuzz/seeds/ironafs-proto_directory");
+    let directory = fuzz_seed_dir("ironafs-proto_directory");
     let mut count = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();

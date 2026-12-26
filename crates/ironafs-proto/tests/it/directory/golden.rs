@@ -4,13 +4,14 @@
 //! Recorded pages and synthetic golden objects.
 
 use super::invariants::{
-    HEADER_RECORDS, NAME_MAX, OBJECT_MAX, PAGE_SIZE, PAGES_MAX, RECORDS_MAX, RECORDS_PER_PAGE,
+    COUNT_OFFSET, HEADER_RECORDS, NAME_MAX, OBJECT_MAX, PAGE_SIZE, PAGES_MAX, RECORDS_MAX,
+    RECORDS_PER_PAGE, fid,
 };
 use ironafs_proto::directory::{
     BUDGET, DecodeTrace, DirError, DirErrorKind, DirLocation, Directory,
 };
 
-use super::builder::{OWN, bucket, entry, fid, head, next, pages, put, word};
+use super::builder::{OWN, bucket, entry, head, next, pages, put, word};
 use crate::support::capture;
 
 #[test]
@@ -149,7 +150,7 @@ fn decode_accepts_span_ending_in_the_final_slot() {
 #[test]
 fn decode_ignores_nonzero_count_on_page_two() {
     let mut bytes = pages(3);
-    word(&mut bytes, 2 * PAGE_SIZE, 0xffff);
+    word(&mut bytes, 2 * PAGE_SIZE + COUNT_OFFSET, 0xffff);
     entry(&mut bytes, 129, b"later", 7, 9);
     let directory = Directory::decode(&bytes, OWN, false).unwrap();
     assert_eq!(
@@ -173,7 +174,7 @@ fn lookup_requires_exact_octets_without_a_length_cap() {
 }
 
 #[test]
-fn decode_keeps_dots_at_any_record_and_accepts_absence() {
+fn decode_keeps_dots_at_any_record() {
     let mut bytes = pages(2);
     entry(&mut bytes, 63, b"..", 3, 7);
     entry(&mut bytes, 127, b".", 1, 1);

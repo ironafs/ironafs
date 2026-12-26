@@ -4,7 +4,14 @@
 //! Directory page and record layout and reader limits.
 
 /// The number of octets in a page.
-pub(crate) const PAGE_SIZE: usize = 2048;
+pub(super) const PAGE_SIZE: usize = 2048;
+
+/// Whether the length describes one or more whole pages within the object cap.
+pub(crate) fn valid_object_length(length: u64) -> bool {
+    (PAGE_SIZE as u64..=OBJECT_MAX as u64).contains(&length)
+        && length.is_multiple_of(PAGE_SIZE as u64)
+}
+
 /// The number of octets in a record.
 pub(super) const RECORD_SIZE: usize = 32;
 /// The number of records in a page.
@@ -32,7 +39,7 @@ pub(super) const NAME_OFFSET: usize = 12;
 /// The maximum number of pages the decoder accepts.
 pub(super) const PAGES_MAX: usize = 25;
 /// The maximum object size in octets.
-pub(crate) const OBJECT_MAX: usize = PAGES_MAX * PAGE_SIZE;
+pub(super) const OBJECT_MAX: usize = PAGES_MAX * PAGE_SIZE;
 /// The maximum number of records in an admitted object.
 pub(super) const RECORDS_MAX: usize = PAGES_MAX * RECORDS_PER_PAGE;
 /// The maximum name length before its terminator.

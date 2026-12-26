@@ -5,7 +5,7 @@
 
 use std::fs::read;
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ironafs_proto::vl::Version::{ReadOnly, ReadWrite};
 use ironafs_proto::{ErrorKind, ObjectKind, ServerUuid};
@@ -23,12 +23,15 @@ pub(super) const SEED_SERVER: ServerUuid = ServerUuid([
     1, 35, 69, 103, 137, 171, 28, 222, 129, 240, 2, 0, 198, 0, 127, 1,
 ]);
 
+pub(super) fn fuzz_seed_dir(target: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/seeds")
+        .join(target)
+}
+
 #[track_caller]
 fn seed(service: &str, name: &str, cap_length: Option<usize>) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fuzz/seeds")
-        .join(format!("ironafs-proto_{service}_decode"))
-        .join(name);
+    let path = fuzz_seed_dir(&format!("ironafs-proto_{service}_decode")).join(name);
     let bytes = read(path).unwrap();
     if let Some(length) = cap_length {
         assert_eq!(bytes.len(), length, "{name}");
