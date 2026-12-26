@@ -1197,6 +1197,11 @@ matter. Section 13, Q11, lists the kernels still to be measured.
   rests on FM11, for a notification about an entry or inode that is not
   cached (vfs-contract 5.10, point 4). A different answer on one of them
   changes the specification that rests on it, not only that row.
+- **Q12. FORGET of the mount's root.** Does a kernel ever send FORGET or
+  BATCH_FORGET for node 1, at unmount or before, and with what count? No
+  registered source says so. The core counts a `forget` it cannot match as
+  a layer fault (vfs-contract 5.6, point 4); if a healthy mount sends one,
+  the layer leaves it out. To be observed at the first mount (M2a-30).
 
 ## 14. Review
 

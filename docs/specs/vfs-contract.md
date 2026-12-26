@@ -288,7 +288,7 @@ named, and nothing else happens.
 | A `control` reply | 1,048,576 bytes (the local IPC specification's reply cap) | `Protocol` | [OWN] point 6 |
 | Subscriptions | one per directory handle; 1,024 per binding | a second on one handle: `Conflict`; past 1,024: `Busy` | [OWN] point 9 |
 | Byte-range locks held | 4,096 per credential context | `Busy` | [OWN] point 9 |
-| `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
+| `forget` count | the references the binding holds, its hold on its root aside | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
 | Open handles per binding | the context's budget (C27, point 4) | `Busy` | [ADR 0004 C11.10: Working] |
 | Pinned nodes | the pinning context's budget | `Busy` | [ADR 0004 C11.10: Working] |
@@ -486,7 +486,9 @@ value (5.7, point 1).
    access [OWN]. `open_directory` takes a node from every layer. The rules
    below hold for both. How the binding's reference is checked at the claim
    is open (section 13, Q11), and so is how a lookup is recorded (Q12).
-   Until both are settled, no core opens a file or directory by node.
+   Until both are settled, `ironafs-client` opens no file or directory by
+   node. The scripted core of `ironafs-test-support` may, by the rules
+   below. It settles neither question.
 
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
@@ -497,11 +499,25 @@ value (5.7, point 1).
    The id grants no rights. The caller's own credential context, at its
    current generation, must have looked the node up on this binding (C18,
    point 1; C19, point 1); otherwise the open is refused with `Stale`.
-   What holds for the binding's root node is open (section 13, Q12).
+   `open_directory` on the binding's root, below, is the one exception.
+
    The open uses the volume routing of that lookup (C11, point 9). The
    core checks the caller's effective AFS rights on the node and the
    node's kind. Rights on the directories above the node were checked at
    the lookup and are not checked again.
+
+   **The binding's root node.** A layer has no name to look the root up
+   by. So attaching a binding tells the layer the id of its root, a
+   directory, and makes the binding hold that node for every rule of this
+   page, from then until teardown (5.8, point 9). `forget` and `reclaim` do
+   not end this hold, and a layer keeps the id until teardown whatever its
+   system forgets. `open_directory` on the root needs no earlier lookup
+   by its caller. Every other rule for a directory that the caller looked
+   up applies, those of 5.9 and 5.10 included. Rights, routing, status and
+   entries are the ones that the caller's own context obtains (C18, point 1;
+   C19, point 1) [OWN]. That context may be one without a login. This is
+   for a root that is the same node in every context. A root that differs
+   by context (C11, point 9) is open (section 13, Q12).
 
    For `open` by node the core also checks share access. A file that it
    still tracks as unlinked while open (C10, point 1) is refused with
@@ -641,7 +657,8 @@ C13.2, C13.3: Firm].
    [ADR 0004 C7.4: Working].
 4. **`forget` counts are bounded.** A count larger than the references the
    binding holds drops them all and is counted as a layer fault; it never
-   wraps [OWN].
+   wraps [OWN]. The hold on the binding's root that attaching gave is no
+   such reference, and stays (5.4, point 6).
 5. **Unknown critical extensions.** A request whose `Extensions` holds a
    critical tag the core does not know is refused whole with
    `NotSupported` before any effect [ADR 0004 N41.4: Firm]. The completion
@@ -741,7 +758,7 @@ C13.2, C13.3: Firm].
 ### 5.8 The request table, deadlines and the completion owner
 
 Whether the steps of this section are enough is open (section 13, Q11).
-Until that is settled, nothing is built on them.
+Until that is settled, nothing is built on them but what Q11 excepts.
 
 1. **One table per binding.** The core keeps, per binding, a table of
    contract requests, bounded at 1,024 entries [OWN: twice a generous
@@ -857,7 +874,7 @@ Until that is settled, nothing is built on them.
    that wait is bounded by the kernel's acceptance of a reply, and a write
    that fails empties its place (point 5) [the seams specification, 5.7,
    point 4; OWN: the writing set]. Teardown also revokes the binding's
-   handles [ADR 0004 C14.3: Working].
+   handles [ADR 0004 C14.3: Working] and ends its hold on every node.
 10. **Suspend.** A suspend that crosses an open request's boot-clock
     deadline completes the request at the first instant the host runs
     after it, with the deadline's error [the seams specification, 5.6,
@@ -1080,7 +1097,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    the purge again, as a new delivery widened to every effect, and the
    node's stale state ends when that binding acknowledges it or is torn
    down [OWN]. How these steps are ordered against an open is open
-   (section 13, Q11). Until that is settled, nothing is built on them.
+   (section 13, Q11). Until that is settled, nothing is built on them but
+   what Q11 excepts.
 6. **Reports are untrusted, and one rule covers both kinds.** A report is
    **valid** only if it answers an open delivery to this binding:
    - `Ack::Node` and `PurgeFailed::Node`: the revision equals the node's
@@ -1384,7 +1402,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
-| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: no core opens a file or directory by node until Q11 and Q12 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context and the caller's rights on the node |
+| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: `ironafs-client` opens no file or directory by node until Q11 and Q12 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context (except for `open_directory` on the binding's root) and the caller's rights on the node |
 | A buggy or compromised layer | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
@@ -1560,10 +1578,19 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     Repeat the two-binding, caller lookup and `forget` cases with
     `open_directory` on a directory. The same results apply. Without
     the right to list the directory the result is `Access`.
+    On the binding's root, `open_directory` succeeds for each of two
+    callers who looked nothing up and may list it, one of them without a
+    login, and gives `Access` to a third who may not. A `forget` of the
+    root with a count above zero is counted as a fault and changes
+    nothing. On a binding with another root, and after a failed purge, it
+    gives `Stale`. After teardown it is not admitted and opens nothing. An
+    `open` by node of the root gives `Stale` to a caller who did not look
+    it up.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
-Mint check waits on section 13, Q4; the Windows and macOS mapping tests wait
+Mint check waits on section 13, Q4; the scripted core's opening by node
+waits on its operation code (issue #98); the Windows and macOS mapping tests wait
 on their layers.
 
 ## 11. Revisit if
@@ -1777,12 +1804,22 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   teardown; the publication of changes (5.9, point 3) and `purge_failed`
   (5.10, point 5); the core's operation handlers; and a layer's locking
   around its calls and its completions. Only the types and the trait
-  `Core` of `ironafs-vfs` are free.
+  `Core` of `ironafs-vfs` are free. **Excepted:** the scripted core of
+  `ironafs-test-support`, and code of a read-only layer that is compiled
+  for tests alone (`tests/`, or a module under `#[cfg(test)]`) and used
+  with that core. The scripted core submits each request in one step and
+  has no clock, so such tests show none of the races above and no
+  deadline. A layer's tests hold completions back and release them in
+  another order, or they hide a layer that expects a call of the core to
+  complete before it returns (C39, point 2).
+  The code leaves the tests when Q11 is settled and it was checked against
+  the answer.
 - **Q12. `open` by node and `open_directory` on a shared binding.**
   How does the node table record which credential contexts looked a node
   up, at which generation and by which volume routing, so that 5.4,
-  point 6, can be kept? How does a binding acquire its root node, and
-  what lookup, if any, must precede an open of that node?
+  point 6, can be kept? Point 6 says what holds for a root that is the
+  same node in every context. How does a binding get a root that differs
+  by context, and which reference and lookup then hold for it?
   The node table (issue #91) must settle these questions before
   `ironafs-client` can open a file or directory by node.
 
