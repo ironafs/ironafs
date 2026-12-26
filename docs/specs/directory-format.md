@@ -381,9 +381,10 @@ rests on an UNVERIFIED value is UNVERIFIED with it.
 The caller passes the object's bytes, the directory's own identifier
 and `is_volume_root`. It compares the file id used for the fetch with
 the root file id for that volume in the same cell. The namespace
-specification (#80, D5) owns the root's identity. Pass true only if
-volume, vnode and uniquifier all match. Pass false if the root is
-unknown (Q6). No byte a peer controls establishes the root `[OWN]`.
+specification (#80, D5) owns the root's identity outside Q1, row 4's
+evidence program. Pass true only if volume, vnode and uniquifier all
+match. Pass false if the root is unknown (Q6). No byte a peer controls
+establishes the root `[OWN]`.
 
 Points 1 to 5 apply to the object once. Points 6 to 13 then apply to one
 record index at a time, in the walk order of point 7: each index, and
@@ -1038,8 +1039,8 @@ observations unless a question says otherwise.
 - **Q6. `.` and `..`.** P6 and P9 give the placement and targets at
   roots and below them. To generalise, compare known directory and
   parent ids on another release, recording any absent dot entry or
-  different placement. Traversal and root identification await the
-  namespace review (#80).
+  different placement. Traversal and namespace root identification
+  await the namespace review (#80).
 - **Q7. Records per name.** Which rule do writers follow: I1's field
   layout or F1's 15-octet rule (5.1, point 14)? The reader does not
   depend on it; a future writer would. One recorded name of 17

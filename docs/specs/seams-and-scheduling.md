@@ -1146,42 +1146,64 @@ encoding is the simulator's specification's.
 
    **Direct owner** `[OWN]`. In the [evidence program](callbacks.md#511-framing-and-registration),
    `begin(call)`, `turn()` and `take()` are separate owner steps.
+   `begin(call)` queues without sending. `turn()` hands off the request
+   before reading. `take()` finishes the staged outcome.
    `fetch` drives these steps and refuses a connection of the wrong
    server kind before any send. The owner's steps provide the exclusion
    of the call guard and send lock below. The caller runs `close`
    between turns (point 5).
 
-   - At `open`, take a fresh sample. If it fails, give both machines
-     ClockFault and refuse the open. Then check shutdown, the closing
-     veto and, for a fileserver, service loss. Require the null class and
-     N7's current permit before the machine's Open. On an accepted
-     fileserver open, open admission if closed and register the service
-     and server addresses on that generation before returning.
-   - Before outgoing DATA hand-off and before accepting a staged reply
-     or ABORT, check shutdown, current N7 and the permit and generation,
-     then cancel, a fresh clock sample, doubt and deadline. Check the
+   Each row gives the refusals for that action. FS means fileserver
+   only. The lasting veto covers failed closing (point 5) and exhausted
+   count or period ([callbacks.md](callbacks.md#511-framing-and-registration),
+   5.1.1, point 2). Check N7 on the inputs in force and, after open, the
+   connection's permit and endpoint generation. For an incoming reply
+   use its outgoing sponsor. For publication check both tickets.
+
+   | Action | Shutdown | Lasting veto | Closing | Service loss | N7 and current permit | Generation |
+   |---|---|---|---|---|---|---|
+   | Open | Yes | Yes | FS | FS | N7 now | — |
+   | Outgoing DATA hand-off | Yes | Yes | FS | FS | Yes | Yes |
+   | ACK for request-ack (reason 1) | Yes | Yes | FS | FS | Yes | Yes |
+   | Delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
+   | PING response ACK (reason 7) | Yes | Yes | FS | FS | Yes | Yes |
+   | Completion ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
+   | Incoming reply | Yes | Yes | Requires Open | Yes | Sponsor | Yes |
+   | Accept staged reply or ABORT | Yes | Yes | FS | FS | Yes | Yes |
+   | Publish listing | Yes | Yes | Requires Open | Yes | Both | Both |
+
+   - At `open`, take a fresh sample. On failure give both machines
+     ClockFault and refuse. Then check the first four refusals in the
+     row. Require the null class, then N7's current permit before the
+     machine's Open. After an accepted fileserver open, if admission
+     was closed, open it and register the service on that generation.
+     Always register that server's addresses there before returning.
+   - For outgoing DATA, ACKs and staged replies or ABORTs, apply the
+     row, then check cancel, a fresh sample, doubt and deadline.
+     Completion ACKs skip these latter checks. Any failed sample in
+     these checks gives both machines ClockFault before any later
+     action, including pre, post and blocked-send samples. Check the
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
-     5.1.1, point 2). Apply the send bracket and margin below. A missing
-     or doubtful post sample, or one at or past the deadline, fixes the
-     handed send's verdict at `NoReply(Deadline)`. A clock failure after
-     an on-time hand-off gives `NoReply(ClockFailed)`. Pass a rise in
-     doubt seen at a good post sample to the Acceptor before any later
-     action.
+     5.1.1, point 2). For DATA apply the send bracket and margin below.
+     A missing or doubtful post sample, or one at or past the deadline,
+     fixes the handed send's verdict at `NoReply(Deadline)`. A clock
+     failure after an on-time hand-off gives `NoReply(ClockFailed)`.
+     Pass a rise in doubt seen at a good post sample to the Acceptor
+     before any later action.
    - Before an incoming reply, take a fresh sample. On failure give
      both machines ClockFault and suppress the attempt. On success,
      pass any fired cancel and a stamped Tick to the outgoing machine
      first. Pass any sponsor ends to the Acceptor, which applies doubt
-     and expiry. If the candidate still stands, check shutdown,
-     admission, the permit, the generation and the exact live sponsor.
-     Then prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
+     and expiry. If the candidate still stands, apply the incoming
+     reply row and require the exact live sponsor. On refusal discard
+     the candidate without committing its identity, watermark, serial
+     cursor or quotas, and count `acceptor_reply_refused`. Otherwise
+     prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
      point 11, make one attempt if prepared and report it with `sent`.
-   - A close or effective policy change fences disallowed sends in the
-     same step. Drain allowed final ACKs before returning or retrying.
-     A completion ACK needs only the shutdown, N7, permit and generation
-     checks. If shutdown, N7 or the permit refuses, send no queued ACK
-     on that connection. Apply [rx.md](rx.md#13-open-questions), Q1,
-     row 2, before returning a handed failure.
+   - At `take()`, drain allowed final ACKs before returning or retrying.
+     Apply [rx.md](rx.md#13-open-questions), Q1, row 2, before returning
+     a handed failure.
 
    **Rpc owner.** The `rx` loop owns every call's
    state and alone changes it, one transition at a time [OWN: one owner
@@ -1372,17 +1394,25 @@ encoding is the simulator's specification's.
    In the [evidence program](callbacks.md#511-framing-and-registration),
    the direct caller runs `close` on the owner and gets control back
    once the refusals take effect `[OWN]`. Apply them even if clock
-   sampling fails. When admission must close, enter Closing and advance
-   the period in that step. Refuse fileserver sends and results from
-   entry. A policy change during Closing can revoke but cannot permit.
-   Finish in a separate bounded step with no I/O wait. Allow another policy change,
-   service loss or shutdown to be applied between the two steps. Measure
-   from entry to the verified purge. A finish that fails, exceeds 50 ms
-   awake or cannot be measured leaves a permanent veto on every open
-   and send, including volume location. Shutdown ends and permanently
-   refuses all connections. Service loss does the same for fileserver
-   connections. Closed retains those refusals. When idle, poll through
-   `Clock::wait` for at most 1 ms, shortened to the next due time.
+   sampling fails. When admission must close, including on shutdown or
+   service loss, enter Closing from Open and advance the period in that
+   step. Apply point 4's table from entry. Finish in a separate bounded
+   step with no I/O wait. Apply any intervening policy change, service
+   loss or shutdown. A policy change revokes at once. New permissions
+   take effect only after a clean Closed and only where no refusal is
+   latched.
+
+   The purge is verified when every fileserver connection and every
+   other no-longer-permitted connection has ended, all incoming slots,
+   calls and replies are cleared, and no send for anything ended
+   remains queued. Measure from entry to that purge. A failed
+   entry or finish sample, a rise in awake doubt or an awake clock
+   regression makes the bound unmeasurable. A finish that fails,
+   exceeds 50 ms awake or cannot be measured ends all connections and
+   latches the lasting veto. Shutdown ends all connections for good.
+   Service loss ends fileserver connections for good. Closed retains
+   every latched refusal. When idle, poll through `Clock::wait` for at
+   most 1 ms, shortened to the next due time.
    ADR 0015's gates hold as written.
 
 6. **Bulk data.** A call carries its whole request and reply in memory,

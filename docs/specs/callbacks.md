@@ -545,6 +545,11 @@ is broken.
    stays at none and the program sends no keepalive. ADR 0015's gates
    hold as written.
 
+   Build the 120 s boot-clock deadline with
+   `ironafs_client::time::deadline_after`. When printing names, write
+   `\` as `\\`. Write each octet below `0x20`, equal to `0x7f` or at
+   least `0x80` as `\xHH` with lower-case hex digits.
+
    - **Before dropping a read.** While admission is open or closing,
      advance the run-wide fileserver suspect count once for every
      possible initiator DATA before source validation, routing or a
@@ -557,7 +562,9 @@ is broken.
      this check first, then route the datagram. If the sample fails,
      advance once while open or closing, give both Rx machines
      ClockFault and discard the octets. If the count or period cannot
-     advance, fail the run closed.
+     advance, latch the lasting veto in
+     [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4,
+     and fail the run closed.
    - **Fileserver tickets.** At hand-off record the count, admission
      period, connection and permit, deadline and its doubt latch.
      Recheck on return. A call that carries a planning ticket checks it
@@ -567,19 +574,21 @@ is broken.
      once within the same deadline and current permit. A second
      crossing gives `Stale`. Close, cancel and time refusals precede
      these crossing verdicts. Volume location keeps C33's rules.
-   - **Publication.** `publish(tickets, cancel, rights, listing)`
-     requires both fileserver tickets and runs after the calls end.
-     Run receive turns with the before-drop fence until one ends with
-     `WouldBlock` on every socket.
-     Start no call and send no incoming reply during this drain. Refuse
-     if the earliest ticket deadline comes first. Then take a fresh
-     sample. Failure gives both machines ClockFault and refuses the
-     listing. Check shutdown, N7 and the permits, cancel, every ticket
-     (including count, period, deadline and doubt), and the request's
-     [rights result](vl-fs-read.md#57-operation-grants), point 9.
-     Return the listing only if all checks pass. Read nothing between
-     those checks and the return. Print the accepted listing in the
-     same turn.
+   - **Publication.** `publish(tickets, cancel, rights, listing) -> Result<Listing, PublishError>`
+     requires both fileserver tickets after the calls end. Run receive
+     turns with the before-drop fence until one ends with `WouldBlock`
+     on every socket. Start no call and send no incoming reply during
+     the drain. Apply the publication row in
+     [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4,
+     and check cancel and both tickets (count, period, deadline and
+     doubt) throughout. Stop and refuse on any refusal or failed
+     sample. After the drain take a fresh sample. Failure gives both
+     machines ClockFault and refuses the listing. Repeat the row,
+     cancel and ticket checks and require the request's
+     [rights result](vl-fs-read.md#57-operation-grants), point 9, to
+     pass. Check the reader's own current listing grant immediately
+     before returning the listing. Read nothing between the final
+     checks and return. Print the accepted listing in the same turn.
 
    **Core requirements for reachable reads.** Any reachable real-server
    read, mounted or CLI, requires ADR 0015's gates, including point 6's
