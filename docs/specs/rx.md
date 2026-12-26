@@ -2536,6 +2536,15 @@ everything. Values are IronAFS's own `[OWN]`; none is taken from X1.
 
 ### 10.1 Golden vectors
 
+Under Q1, the codec returns `unused_type` for G3 (row 1),
+`ack_trailer_count` for G5 and `ack_short` for G6 (row 5).
+While Q1 holds, the first codec has no ABORT or BUSY encoder: G2 and G3
+are receive-only. Its ACK encoder follows row 6, so it refuses G4's
+listed fields, whose previous packet is past the first packet and whose
+SACK entries are positive. G4's listed bytes are then receive-only, and
+its header is checked with a row 6 body: previous packet 1 and `N = 0`.
+Tests hold the listed bytes of G3, G4, G5 and G6 to these results.
+
 In `crates/ironafs-rx/tests/it/golden.rs`. Derive send vectors from 5.1
 and 5.5 and receive-only vectors from 5.1 and 5.4. Record the derivation
 beside each vector. Check send vectors against both encoder and decoder.
@@ -2554,6 +2563,36 @@ hexadecimal, grouped by four. The common header fields: epoch word
 | G5 | Receive-only extended ACK from the acceptor, call 1, header serial 2, flags `08`, first packet 10, previous packet 309, echo 7, reason 1, `N = 255`, trailer count 4 | Header `2b1c9d07 0f3a5c42 00000001 00000000 00000002 02080000 00001234`. Body `00000000 0000000a 00000135 00000007 01ff`, then `81`, 253 `00` octets, `01`, then `ff 04 00`, then `000004b0 000004b0 00000040 00000001`. Body length 292, UDP payload length 320. | The decoder takes exactly 255 base entries. It reads count 4 at body offset 274 and words 1200, 1200, 64 and 1 from offset 276. The first post-table octet contributes no report. Change only the count to 2 and check that only the first two words are present despite the same remaining bytes. |
 | G6 | Receive-only plain ACK from the acceptor, flags `00`, `N = 2`, two complete trailer words | Header `2b1c9d07 0f3a5c42 00000001 00000000 00000009 02000000 00001234`. Body `00000000 00000002 00000000 00000000 0802 0101 000000 000004b0 000004b0`. Body length 31. | Two words are present at offset 23. Append one, two or three leading octets of `00000040` and check that the same two words are present. Initial defaults and retention follow 5.1, point 6 and 5.7, point 7. |
 | G7 | Received ABORTs on eligible live outgoing calls (SR1) | bodies `0000006a`, `00058c04`, `02f6df0c` | Each fixture shows type 4, a four-octet body and the live-call match. Assert `Aborted` with code 106, 363524 or 49733388 respectively and check that the code is handed on unchanged (5.1, point 4; 5.9, point 1). |
+
+#### Reduced observations
+
+The ten text fixtures under `crates/ironafs-rx/tests/fixtures/packet/`
+hold 54 datagrams from the isolated null-class campaigns in 12.1. Each
+file records the EXECUTED date, venue, peer release, client platform,
+recording tool, scenario and reduction in its header ([README](README.md),
+"Sources and provenance", rules 4 and 14). The reductions are IronAFS's
+own fixture material under GPL-3.0-or-later.
+
+| Fixture | Datagrams | Observation |
+|---|---:|---|
+| `rx-sa08.txt` | 1 | SA8 and SA27, type 13 outside a call |
+| `rx-sc04.txt` | 4 | SC4, fileserver calls after the client restarts |
+| `rx-sc05.txt` | 3 | SC5, starts on three channels |
+| `rx-sc06.txt` | 13 | SC6, SC7, SC10, SC16 and SC20, pings and replies with their ACKs |
+| `rx-sc11.txt` | 5 | SC11 and SC12, ACKs around missing sequences |
+| `rx-sc13.txt` | 4 | SC13 and SC14, ACKs and the DATA they echo |
+| `rx-sc15.txt` | 2 | SC15, reply DATA sent twice |
+| `rx-sc17.txt` | 8 | SC17, pings and a resend on a silent call, followed by server ACKs |
+| `rx-sr01.txt` | 4 | SR1 and SR4, three refused reads and an opening-call ABORT |
+| `rx-sr03.txt` | 10 | SR3, prototype ACKs and the opening and two-packet exchanges |
+
+`crates/ironafs-rx/tests/it/fixtures.rs` checks the outcome at each file
+and line under Q1, using a live match for the body checks. It checks DATA
+sequence, ACK reason, first packet and report count, and signed ABORT
+code against the fixture notes. All 26 ACKs have bit 3 clear and at
+least 65 + N octets. The type-13 packet takes `unused_type` (5.4, point
+4). The prototype's output in SR3 shows the packets the released peer
+received in those exchanges.
 
 ### 10.2 Round-trip properties
 
@@ -2576,6 +2615,11 @@ seeded generator (ADR 0004, O47, point 2):
   form and compare the fields the decoder uses.
 
 ### 10.3 Reject corpus
+
+Under Q1, the codec returns `unused_type` for types 3 and 5 to 7 (BUSY,
+ACKALL, CHALLENGE and RESPONSE) in R5 and R10 (row 1), `ack_trailer_count`
+before any body check for the extended ACKs in R8 and R8a (row 5), and
+`unmatched` for ineligible ABORTs before the length check in R9 (row 7).
 
 In `crates/ironafs-rx/tests/it/reject.rs`. Use sent requests on outgoing
 calls. Each input raises only its named drop count.
@@ -3135,8 +3179,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 
 ### 10.6 Gaps
 
-- Peer behaviour is OBSERVED only for the cases in 12.1. The remaining
-  capture work and reduced fixtures are in Q1.
+- Peer behaviour is OBSERVED only for the cases in 12.1. See 10.1 for
+  the reduced fixtures and Q1 for the remaining capture work.
 - Q26 gates transmit-window and retransmission work on reordered ACKs.
 
 - ADR 0006's test 14 is the test cell's, not this crate's.
@@ -4071,7 +4115,7 @@ fields and comparisons.
     open nothing while their provenance is MISSING.
   - A wire fact enters the code with its reduced fixture under
     `crates/ironafs-rx/tests/fixtures/` ([README](README.md), rule 14).
-    None is there yet.
+    The packet codec fixtures are listed in 10.1.
   - A row changes only by a reviewed change to this page that records
     the new evidence in 12.1.
 
@@ -4081,9 +4125,9 @@ fields and comparisons.
   | 2 | A connection's identity, its serials, and one call at a time numbered from 1 (5.5, point 3; 5.6, points 1 to 4, 6 and 7) | narrowed | SA2 to SA4, SA7; SC2, SC3. The drawn words and the clear bit 31 are ADR 0006's decisions (D1.1, D2.1): a reply that changes a word matches nothing, and the call times out | Only channel 0 is used, so a second call waits inside its deadline or takes another connection. A keepalive start is `StartRefused` | Channels: SC5 has 0 to 2 in use at once; the first read needs one. Keepalive: ADR 0006's test 14 and #81 |
   | 3 | A request of one DATA packet with flags `0x05` (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10; SR2, including the request for the 47-packet reply | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. Send the packet once with request-ack clear. A lost request costs the call its timeout | Q19 and Q26 |
   | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 show a reply through sequence 47 with row 6's ACKs | Send only the ACKs in row 6 | — |
-  | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
+  | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count` before any body check, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
   | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | PINGs after any reply DATA are not answered. While any DATA is held beyond `E`, send no immediate ACK. Let an armed delay timer fire reason 8 with first `E`, previous `E − 1`, echo 0 and `N = 0` to acknowledge the contiguous prefix. Arm it when `E` advances without closing the last gap, unless already armed. When the last gap closes, use the drained state and 5.7, point 16. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
-  | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | Drop all other ABORTs and the other control types. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
+  | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | Drop all other ABORTs as `unmatched` before checking body length. Drop the other control types. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
   | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Isolated evidence only. The 65538 answer still needs its reduced fixture and acceptance evidence in the other cases (TC3). 205 stays silent. Any reachable real-server read, mounted or CLI, requires ADR 0015's gates including point 6 and the callback fence requirements | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | open | `[OWN]` and decisions | — | Q6, for the driver |
 
@@ -4299,8 +4343,8 @@ fields and comparisons.
   a refused datagram and a silent server, holds none of them (SC1).
   SR1 gives three abort values and their situations. SR4 gives type,
   call number, four-octet payload and code `0xffffffff` for the
-  opening-call ABORT. The reduced fixture still needs the matching
-  header and payload length.
+  opening-call ABORT. The last row of `rx-sr01.txt` in 10.1 keeps the
+  matching header fields and the four-octet body.
 - **Q23. Anonymous calls.** Compare independent anonymous accesses
   to world-readable and private objects. Record which calls
   succeed, the error on refusal and any security exchange. Use the

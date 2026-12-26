@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Five ACK bodies around the missing sequences 104 and 110, before and after 104 is
+# filled; in the last two the word at 36 is below the last entry (SC11, SC12).
+#
+# Fixture provenance: black-box observation of released software by IronAFS's
+# contributors. EXECUTED 2026-12-12, second campaign of docs/specs/rx.md 12.1:
+# an isolated lab of disposable virtual machines with synthetic cell, users
+# and data; one release, OpenAFS 1.8.16.1-1 from Debian, client and servers;
+# Debian unstable at the snapshot of 2026-08-15, Linux 7.1.8 (package 7.1.8-1);
+# tcpdump 4.99.6, no protocol analyser; null security class. The recordings
+# are kept in the maintainer's private evidence; run
+# P20261212T115248Z-485b3400dc54, window OBS-bdb283d303cc1df5-004.
+# As observed: call numbers, sequences, serials, types, flags, ACK fields,
+# ABORT bodies and lengths. Synthetic: the epoch word (bit 31 kept) and the connection word (its
+# low two bits and the differences between words kept); every DATA
+# payload is zero octets of the observed length; nonzero octets 24-25 are a5 a5.
+# Each line: record, sender, what it is, then the UDP payload in hex.
+004 S1805 client | ACK reason 9 first 80 w36 103 echo 872 N 24 | 801011112000000200000003000000000000022602210000000000010000000000000050000000670000036809180101010101010101010101010101010101010101010101010000000000163c000005a40000002000000004
+004 S1806 client | ACK reason 3 first 80 w36 105 echo 874 N 26 | 801011112000000200000003000000000000022702210000000000010000000000000050000000690000036a031a01010101010101010101010101010101010101010101010100010000000000163c000005a40000002000000004
+004 S1843 client | ACK reason 8 first 104 w36 111 echo 0 N 8 | 8010111120000002000000030000000000000234022100000000000100000000000000680000006f00000000080800010101010100010000000000163c000005a40000002000000004
+004 S1859 client | ACK reason 1 first 104 w36 104 echo 882 N 8 | 8010111120000002000000030000000000000236022100000000000100000000000000680000006800000372010801010101010100010000000000163c000005a40000002000000004
+004 S1876 client | ACK reason 1 first 104 w36 110 echo 885 N 8 | 8010111120000002000000030000000000000239022100000000000100000000000000680000006e00000375010801010101010101010000000000163c000005a40000002000000004

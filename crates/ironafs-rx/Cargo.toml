@@ -5,7 +5,7 @@
 # it may use only ironafs-xdr, ironafs-time and ironafs-crypto.
 [package]
 name = "ironafs-rx"
-description = "IronAFS's Rx; for now, the Rpc interface only"
+description = "IronAFS's Rx packet codec, null class and Rpc interface"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,9 @@ publish.workspace = true
 
 [dependencies]
 ironafs-time.workspace = true
+
+[dev-dependencies]
+ironafs-test-support.workspace = true
 
 [lints]
 workspace = true
