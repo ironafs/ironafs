@@ -13,8 +13,8 @@ use super::{
     Attachment, Device, DriverError, EndReason, HandleEntry, HandleKind, HandleSlot, PendingReply,
     SendOutcome, SharedState, convert, release_handle, send_reply, swap_node_id,
 };
-use crate::Errno;
-use crate::reply::{Reply, ReplyTo, shape};
+use crate::reply::{Refused, Reply, ReplyTo, shape};
+use crate::{Errno, errno};
 
 /// Resource granted by a completion that must be given back to the core
 /// unless the matching success reply is sent.
@@ -82,7 +82,7 @@ pub(super) fn plan_answer(
     };
     match completion.outcome {
         Ok(vfs_reply) => plan_success(root, token, vfs_reply),
-        Err(error) => plain_reply(token.error(convert::vfs_error_to_errno(error))),
+        Err(error) => plain_reply(token.error(errno::for_error(error))),
     }
 }
 
@@ -118,25 +118,13 @@ fn plan_success(root: NodeId, token: PendingReply, vfs_reply: VfsReply) -> Answe
             handle,
         },
         (PendingReply::Data(reply), VfsReply::Data(data)) => {
-            let encoded = match reply.data(data.as_bytes()) {
-                Ok(encoded) => encoded,
-                Err(refused) => refused
-                    .reply
-                    .error(convert::encode_error_to_errno(refused.error)),
-            };
-            plain_reply(encoded)
+            plain_reply(encoded(reply.data(data.as_bytes())))
         }
         (PendingReply::Readdir(reply), VfsReply::Listing(listing)) => {
             plain_reply(encode_listing(reply, &listing))
         }
         (PendingReply::Readlink(reply), VfsReply::LinkTarget(target)) => {
-            let encoded = match reply.readlink(target.as_bytes()) {
-                Ok(encoded) => encoded,
-                Err(refused) => refused
-                    .reply
-                    .error(convert::encode_error_to_errno(refused.error)),
-            };
-            plain_reply(encoded)
+            plain_reply(encoded(reply.readlink(target.as_bytes())))
         }
         (PendingReply::Empty(reply), VfsReply::Done) => plain_reply(reply.ok()),
         (token, unexpected) => AnswerPlan::Reply {
@@ -166,14 +154,16 @@ fn plan_entry(root: NodeId, reply: ReplyTo<shape::Entry>, attributes: &Attribute
 }
 
 fn encode_listing(reply: ReplyTo<shape::Readdir>, listing: &Listing) -> Reply {
-    match convert::listing_entries(listing) {
-        Ok((entries, listing_state)) => match reply.directory(entries, listing_state) {
-            Ok(encoded) => encoded,
-            Err(refused) => refused
-                .reply
-                .error(convert::encode_error_to_errno(refused.error)),
-        },
-        Err(errno) => reply.error(errno),
+    let (entries, listing_state) = convert::listing_entries(listing);
+    encoded(reply.directory(entries, listing_state))
+}
+
+fn encoded<S>(result: Result<Reply, Refused<S>>) -> Reply {
+    match result {
+        Ok(reply) => reply,
+        Err(refused) => refused
+            .reply
+            .error(convert::encode_error_to_errno(refused.error)),
     }
 }
 

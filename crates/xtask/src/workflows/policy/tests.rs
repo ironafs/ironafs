@@ -52,16 +52,9 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 
 #[test]
 fn classify_refuses_a_changed_fuse_driver_mount_block() {
-    use crate::workflows::{Inventory, Workflow};
+    use crate::workflows::{Workflow, self_test::inventory};
 
-    let inventory = Inventory {
-        role: Role::Candidate,
-        reference: String::new(),
-        tree: String::new(),
-        commit: String::new(),
-        local_actions: std::collections::BTreeSet::new(),
-        files: Vec::new(),
-    };
+    let inventory = inventory(Role::Candidate, &[]).unwrap();
     let sources = std::slice::from_ref(&inventory);
     for (name, source, class) in [
         ("ci.yml", PR, Classification::Pr),

@@ -4,78 +4,41 @@
 //! Thread-free unit tests for the `/dev/fuse` driver's pure decision
 //! functions (`decide_request`, `plan_answer`, `swap_node_id`).
 
-use core::num::NonZeroU32;
-
 use ironafs_test_support::ScriptedCore;
 use ironafs_time::WallTime;
 use ironafs_vfs::{
-    AccessMask, Attestation, Attributes, ByteRange, Completion, Cookie, DirectoryEntry, Displayed,
-    EntryName, Extensions, FileSize, HandleCap, IgnoredExtensions, LinkTarget, Listing,
-    ListingBudget, Mode, Name, NodeId, NodeKind, Promise, ReadData, Reply as VfsReply, RequestId,
-    StatusChange, VfsError,
+    AccessMask, Attestation, ByteRange, Completion, Cookie, DirectoryEntry, EntryName, Extensions,
+    HandleCap, IgnoredExtensions, LinkTarget, Listing, ListingBudget, Name, NodeId, NodeKind,
+    ReadData, Reply as VfsReply, RequestId, VfsError,
 };
 
 use super::answer::{AnswerPlan, OpenToken, Undo, plan_answer};
 use super::convert::MIN_LISTING_BUDGET;
+use super::driver_support::{
+    access_frame, destroy_frame, forget_frame, frame, getattr_frame, init_frame, interrupt_frame,
+    lookup_frame, make_attrs, notify_reply_frame, open_frame, read_frame, readdir_frame,
+    release_frame, releasedir_frame, reply_header, statfs_frame, statx_frame,
+};
 use super::reader::{BindingOp, CallerOp, Decision, ExpectedHandle, HandleOp, decide_request};
 use super::{DRIVER_ID_FLOOR, DriverError, HandleKind, PendingReply, swap_node_id};
 use crate::Errno;
-use crate::init::{ALLOWED, DIRECT_IO_ALLOW_MMAP, INIT_EXT, InitConfig, InitRefused};
+use crate::init::{ALLOWED, DIRECT_IO_ALLOW_MMAP, DRIVER_INIT_CONFIG, INIT_EXT, InitRefused};
 use crate::reply::{InitAnswer, ReplyTo, shape};
 use crate::request::Request;
 use crate::session::Session;
 
-fn frame(opcode: u32, unique: u64, nodeid: u64, body: &[u8]) -> Vec<u8> {
-    let len = u32::try_from(40 + body.len()).unwrap();
-    [
-        &len.to_le_bytes()[..],
-        &opcode.to_le_bytes(),
-        &unique.to_le_bytes(),
-        &nodeid.to_le_bytes(),
-        &1000u32.to_le_bytes(),
-        &100u32.to_le_bytes(),
-        &42u32.to_le_bytes(),
-        &[0; 4],
-        body,
-    ]
-    .concat()
-}
-
 fn ready_session(minor: u32) -> Session {
     let mut session = Session::new();
-    let body = [7u32, minor, 4096, 0].map(u32::to_le_bytes).concat();
-    let bytes = frame(26, 1, 0, &body);
+    let bytes = init_frame(1, minor, 0, 0);
     let (_, Request::Init { reply }) = session.decode(&bytes).unwrap() else {
         panic!("init decode failed");
     };
-    let config = InitConfig::new(0, crate::MAX_DATA, 64, 48, 1).unwrap();
-    session.finish(reply.answer(&config).0).unwrap();
+    session.finish(reply.answer(&DRIVER_INIT_CONFIG).0).unwrap();
     session
 }
 
 fn reply_error(reply: &crate::reply::Reply) -> i32 {
-    i32::from_le_bytes(reply.as_bytes()[4..8].try_into().unwrap())
-}
-
-fn sample_attrs(node: NodeId, kind: NodeKind) -> Attributes {
-    let ts = WallTime::from_unix(1_700_000_000, 0).unwrap();
-    Attributes {
-        node,
-        kind,
-        size: FileSize::new(12).unwrap(),
-        links: 1,
-        mode: Mode::new(0o6755).unwrap(),
-        owner: Displayed::Posix(NonZeroU32::new(1000).unwrap()),
-        group: Displayed::Unmapped,
-        accessed: ts,
-        modified: ts,
-        changed: ts,
-        created: None,
-        data_version: 1,
-        status_change: StatusChange::None,
-        promise: Promise::none(),
-        extensions: Extensions::new(),
-    }
+    reply_header(reply.as_bytes()).1
 }
 
 fn completion(outcome: Result<VfsReply, VfsError>) -> Completion {
@@ -119,12 +82,12 @@ fn decide_request_rejects_upper_half_unique() {
     let mut session = ready_session(46);
     let root = NodeId(100);
     for unique in [DRIVER_ID_FLOOR, u64::MAX] {
-        let bytes = frame(17, unique, 1, &[]);
+        let bytes = statfs_frame(unique, 1);
         let (header, request) = session.decode(&bytes).unwrap();
         let error = decide_request(root, header, request).unwrap_err();
         assert!(matches!(error, DriverError::RequestIdOutOfRange(id) if id == unique));
     }
-    let bytes = frame(17, DRIVER_ID_FLOOR - 1, 1, &[]);
+    let bytes = statfs_frame(DRIVER_ID_FLOOR - 1, 1);
     let (header, request) = session.decode(&bytes).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -136,18 +99,8 @@ fn decide_request_rejects_upper_half_unique() {
 fn decide_request_handles_init_and_refused_init() {
     let root = NodeId(100);
 
-    let mut body = [
-        7u32,
-        46,
-        131_072,
-        u32::MAX,
-        u32::try_from(u64::MAX >> 32).unwrap(),
-    ]
-    .map(u32::to_le_bytes)
-    .concat();
-    body.resize(64, 0);
     let mut init_session = Session::new();
-    let bytes = frame(26, 1, 0, &body);
+    let bytes = init_frame(1, 46, u32::MAX, u32::MAX);
     let (header, request) = init_session.decode(&bytes).unwrap();
     let Decision::Init { answer, .. } = decide_request(root, header, request).unwrap() else {
         panic!("expected Init");
@@ -160,8 +113,7 @@ fn decide_request_handles_init_and_refused_init() {
     assert!(negotiated.flags().contains(INIT_EXT));
 
     let mut old_session = Session::new();
-    let old_body = [7u32, 22, 4096, 0].map(u32::to_le_bytes).concat();
-    let old_bytes = frame(26, 1, 0, &old_body);
+    let old_bytes = init_frame(1, 22, 0, 0);
     let (header, request) = old_session.decode(&old_bytes).unwrap();
     let Decision::Init { reply, answer, .. } = decide_request(root, header, request).unwrap()
     else {
@@ -179,42 +131,42 @@ fn decide_request_handles_destroy_immediate_and_binding_ops() {
     let root = NodeId(100);
     let mut session = ready_session(46);
 
-    let flush = frame(25, 2, 1, &[0; 24]);
+    let flush = frame(25, 2, 1, 1000, &[0; 24]);
     let (header, request) = session.decode(&flush).unwrap();
     let Decision::ReplyNow(reply) = decide_request(root, header, request).unwrap() else {
         panic!("expected ReplyNow");
     };
     assert_eq!(reply_error(&reply), 0);
 
-    let statfs = frame(17, 3, 1, &[]);
+    let statfs = statfs_frame(3, 1);
     let (header, request) = session.decode(&statfs).unwrap();
     let Decision::ReplyNow(reply) = decide_request(root, header, request).unwrap() else {
         panic!("expected ReplyNow");
     };
     assert_eq!(reply_error(&reply), -Errno::EOPNOTSUPP.get());
 
-    let write = frame(16, 4, 1, &[0; 4]);
+    let write = frame(16, 4, 1, 1000, &[0; 4]);
     let (header, request) = session.decode(&write).unwrap();
     let Decision::ReplyNow(reply) = decide_request(root, header, request).unwrap() else {
         panic!("expected ReplyNow");
     };
     assert_eq!(reply_error(&reply), -Errno::EROFS.get());
 
-    let unknown = frame(999, 5, 1, &[]);
+    let unknown = frame(999, 5, 1, 1000, &[]);
     let (header, request) = session.decode(&unknown).unwrap();
     let Decision::ReplyNow(reply) = decide_request(root, header, request).unwrap() else {
         panic!("expected ReplyNow");
     };
     assert_eq!(reply_error(&reply), -Errno::EOPNOTSUPP.get());
 
-    let destroy = frame(38, 6, 0, &[]);
+    let destroy = destroy_frame(6);
     let (header, request) = session.decode(&destroy).unwrap();
     let Decision::Destroy(reply) = decide_request(root, header, request).unwrap() else {
         panic!("expected Destroy");
     };
     assert_eq!(reply_error(&reply), 0);
 
-    let forget = frame(2, 7, 1, &3u64.to_le_bytes());
+    let forget = forget_frame(7, 1, 3);
     let (header, request) = session.decode(&forget).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -223,20 +175,20 @@ fn decide_request_handles_destroy_immediate_and_binding_ops() {
             count: 3
         })
     ));
-    let forget_zero = frame(2, 8, 0, &1u64.to_le_bytes());
+    let forget_zero = forget_frame(8, 0, 1);
     let (header, request) = session.decode(&forget_zero).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
         Decision::Ignore
     ));
 
-    let intr = frame(36, 9, 0, &55u64.to_le_bytes());
+    let intr = interrupt_frame(9, 55);
     let (header, request) = session.decode(&intr).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
         Decision::Binding(BindingOp::Cancel(RequestId(55)))
     ));
-    let intr_hi = frame(36, 10, 0, &u64::MAX.to_le_bytes());
+    let intr_hi = interrupt_frame(10, u64::MAX);
     let (header, request) = session.decode(&intr_hi).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -244,7 +196,7 @@ fn decide_request_handles_destroy_immediate_and_binding_ops() {
     ));
 
     let pending_before = session.pending();
-    let notify_reply = frame(41, 11, 0, b"ignored");
+    let notify_reply = notify_reply_frame(11, b"ignored");
     let (header, request) = session.decode(&notify_reply).unwrap();
     assert_eq!(session.pending(), pending_before);
     assert!(matches!(
@@ -258,7 +210,7 @@ fn decide_request_routes_caller_ops() {
     let root = NodeId(100);
     let mut session = ready_session(46);
 
-    let lookup = frame(1, 2, 1, b"hello\0");
+    let lookup = lookup_frame(2, 1, 1000, b"hello");
     let (header, request) = session.decode(&lookup).unwrap();
     let Decision::Caller { op, reply } = decide_request(root, header, request).unwrap() else {
         panic!("expected Caller");
@@ -272,14 +224,14 @@ fn decide_request_routes_caller_ops() {
     );
     assert!(matches!(reply, PendingReply::Entry(_)));
 
-    let lookup_zero = frame(1, 3, 0, b"hello\0");
+    let lookup_zero = lookup_frame(3, 0, 1000, b"hello");
     let (header, request) = session.decode(&lookup_zero).unwrap();
     let Decision::ReplyNow(reply) = decide_request(root, header, request).unwrap() else {
         panic!("expected ReplyNow");
     };
     assert_eq!(reply_error(&reply), -Errno::ESTALE.get());
 
-    let getattr_node = frame(3, 5, 100, &[0; 16]);
+    let getattr_node = getattr_frame(5, 100, 1000, None);
     let (header, request) = session.decode(&getattr_node).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -289,14 +241,14 @@ fn decide_request_routes_caller_ops() {
         }
     ));
 
-    let open_wr = frame(14, 7, 1, &[&1u32.to_le_bytes()[..], &[0; 4]].concat());
+    let open_wr = open_frame(7, 1, 1000, 1);
     let (header, request) = session.decode(&open_wr).unwrap();
     let Decision::ReplyNow(reply) = decide_request(root, header, request).unwrap() else {
         panic!("expected ReplyNow");
     };
     assert_eq!(reply_error(&reply), -Errno::EROFS.get());
 
-    let access = frame(34, 8, 1, &[&5u32.to_le_bytes()[..], &[0; 4]].concat());
+    let access = access_frame(8, 1, 1000, 5);
     let (header, request) = session.decode(&access).unwrap();
     let Decision::Caller { op, .. } = decide_request(root, header, request).unwrap() else {
         panic!("expected Caller");
@@ -315,12 +267,7 @@ fn decide_request_routes_handle_and_release_ops() {
     let root = NodeId(100);
     let mut session = ready_session(46);
 
-    let getattr_fh = frame(
-        3,
-        4,
-        1,
-        &[&1u32.to_le_bytes()[..], &[0; 4], &7u64.to_le_bytes()].concat(),
-    );
+    let getattr_fh = getattr_frame(4, 1, 1000, Some(7));
     let (header, request) = session.decode(&getattr_fh).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -332,18 +279,7 @@ fn decide_request_routes_handle_and_release_ops() {
         }
     ));
 
-    let statx_fh = frame(
-        52,
-        6,
-        1,
-        &[
-            &1u32.to_le_bytes()[..],
-            &[0; 4],
-            &8u64.to_le_bytes(),
-            &[0; 8],
-        ]
-        .concat(),
-    );
+    let statx_fh = statx_frame(6, 1, 1000, Some(8));
     let (header, request) = session.decode(&statx_fh).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -355,14 +291,7 @@ fn decide_request_routes_handle_and_release_ops() {
         }
     ));
 
-    let read_body = [
-        &9u64.to_le_bytes()[..],
-        &16u64.to_le_bytes(),
-        &64u32.to_le_bytes(),
-        &[0; 20],
-    ]
-    .concat();
-    let read_req = frame(15, 9, 1, &read_body);
+    let read_req = read_frame(9, 1, 1000, 9, 16, 64);
     let (header, request) = session.decode(&read_req).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -374,7 +303,7 @@ fn decide_request_routes_handle_and_release_ops() {
         } if range == ByteRange::new(16, 64).unwrap()
     ));
 
-    let readdir_req = frame(28, 10, 1, &read_body);
+    let readdir_req = readdir_frame(10, 1, 1000, 9, 16, 64);
     let (header, request) = session.decode(&readdir_req).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -387,8 +316,7 @@ fn decide_request_routes_handle_and_release_ops() {
             && budget == ListingBudget::new(u64::from(MIN_LISTING_BUDGET)).unwrap()
     ));
 
-    let rel_body = [&9u64.to_le_bytes()[..], &[0; 16]].concat();
-    let rel = frame(18, 11, 1, &rel_body);
+    let rel = release_frame(11, 1, 9);
     let (header, request) = session.decode(&rel).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -398,7 +326,7 @@ fn decide_request_routes_handle_and_release_ops() {
             ..
         }
     ));
-    let reldir = frame(29, 12, 1, &rel_body);
+    let reldir = releasedir_frame(12, 1, 9);
     let (header, request) = session.decode(&reldir).unwrap();
     assert!(matches!(
         decide_request(root, header, request).unwrap(),
@@ -421,7 +349,7 @@ fn plan_answer_undoes_granted_resources_when_token_is_missing() {
         plan_answer(root, None, completion(Err(VfsError::NotFound))),
         AnswerPlan::Drop(Undo::None)
     ));
-    let attrs = sample_attrs(NodeId(7), NodeKind::File);
+    let attrs = make_attrs(NodeId(7), NodeKind::File, 0o6755);
     assert!(matches!(
         plan_answer(root, None, completion(Ok(VfsReply::Entry(attrs.clone())))),
         AnswerPlan::Drop(Undo::Forget(NodeId(7)))
@@ -453,7 +381,7 @@ fn plan_answer_handles_lookup_success_and_refusals_with_undo() {
     let root = NodeId(100);
 
     // Valid LOOKUP swaps NodeId(1) -> FUSE 100, clears set-id bits, and arms on_fail_undo.
-    let attrs = sample_attrs(NodeId(1), NodeKind::File);
+    let attrs = make_attrs(NodeId(1), NodeKind::File, 0o6755);
     let plan = plan_answer(
         root,
         Some(PendingReply::Entry(ReplyTo::<shape::Entry>::new(0, 7, 0))),
@@ -480,11 +408,11 @@ fn plan_answer_handles_lookup_success_and_refusals_with_undo() {
     assert!(matches!(on_fail_undo, Undo::Forget(NodeId(1))));
 
     // Special node, NodeId(0), and negative time all reply EIO and undo immediately.
-    let mut neg_time = sample_attrs(NodeId(9), NodeKind::File);
+    let mut neg_time = make_attrs(NodeId(9), NodeKind::File, 0o6755);
     neg_time.modified = WallTime::from_unix(-1, 0).unwrap();
     for bad in [
-        sample_attrs(NodeId(8), NodeKind::Special),
-        sample_attrs(NodeId(0), NodeKind::File),
+        make_attrs(NodeId(8), NodeKind::Special, 0o6755),
+        make_attrs(NodeId(0), NodeKind::File, 0o6755),
         neg_time,
     ] {
         let node = bad.node;
@@ -517,7 +445,7 @@ fn plan_answer_handles_open_and_opendir() {
         Some(PendingReply::Open(ReplyTo::<shape::Open>::new(0, 1, 0))),
         completion(Ok(VfsReply::Opened {
             handle: sample_handle(),
-            entry: sample_attrs(NodeId(2), NodeKind::File),
+            entry: make_attrs(NodeId(2), NodeKind::File, 0o6755),
             created: false,
         })),
     );
@@ -560,7 +488,7 @@ fn plan_answer_handles_data_readdir_readlink_and_mismatches() {
     };
     assert_eq!(reply_error(&reply), -Errno::EIO.get());
 
-    // READDIR encodes unknown/special kinds as type 0 and refuses emptied continues with EINVAL.
+    // READDIR encodes a special node with the unknown type.
     let listing = Listing::new(
         vec![
             DirectoryEntry {
@@ -595,6 +523,36 @@ fn plan_answer_handles_data_readdir_readlink_and_mismatches() {
         0
     );
 
+    // Removing the dot entry from a continuing page must not signal end of listing.
+    let listing = Listing::new(
+        vec![DirectoryEntry {
+            name: EntryName::Dot,
+            display: 1,
+            kind: Some(NodeKind::Directory),
+            next: Cookie(1),
+        }],
+        false,
+    )
+    .unwrap();
+    let AnswerPlan::Reply {
+        reply,
+        immediate_undo: Undo::None,
+        on_fail_undo: Undo::None,
+    } = plan_answer(
+        root,
+        Some(PendingReply::Readdir(ReplyTo::<shape::Readdir>::new(
+            0, 7, 4096,
+        ))),
+        completion(Ok(VfsReply::Listing(listing))),
+    )
+    else {
+        panic!("expected READDIR error reply without undo");
+    };
+    assert_eq!(
+        reply_header(reply.as_bytes()),
+        (16, -Errno::EINVAL.get(), 7)
+    );
+
     // READLINK encodes target bytes.
     let target = LinkTarget::new(b"../file").unwrap();
     let AnswerPlan::Reply { reply, .. } = plan_answer(
@@ -609,7 +567,7 @@ fn plan_answer_handles_data_readdir_readlink_and_mismatches() {
     assert_eq!(reply_error(&reply), 0);
     assert_eq!(&reply.as_bytes()[16..], b"../file");
 
-    // Mismatched reply carrying Entry or HandleCap answers EIO and undoes immediately.
+    // A mismatched reply carrying a file handle answers EIO and releases the handle immediately.
     let AnswerPlan::Reply {
         reply,
         immediate_undo,
@@ -619,7 +577,7 @@ fn plan_answer_handles_data_readdir_readlink_and_mismatches() {
         Some(PendingReply::Empty(ReplyTo::<shape::Empty>::new(0, 6, 0))),
         completion(Ok(VfsReply::Opened {
             handle: sample_handle(),
-            entry: sample_attrs(NodeId(2), NodeKind::File),
+            entry: make_attrs(NodeId(2), NodeKind::File, 0o6755),
             created: false,
         })),
     )

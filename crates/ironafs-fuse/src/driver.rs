@@ -144,7 +144,8 @@ impl Device for File {
 /// How a `/dev/fuse` connection ended cleanly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
-    /// The kernel sent `DESTROY` and the driver answered it.
+    /// The kernel sent `DESTROY` and the driver tried to answer it.
+    /// The kernel may no longer have been waiting for the reply.
     Destroy,
     /// [`Device::receive`] returned `Ok(0)`.
     Eof,
@@ -186,7 +187,8 @@ pub enum DriverError {
     /// A kernel request carried a `unique` id in the upper half reserved
     /// for the driver's own undo releases.
     RequestIdOutOfRange(u64),
-    /// `INIT` negotiation refused the kernel's offer and sent `EPROTO`.
+    /// `INIT` negotiation refused the kernel's offer and the driver tried
+    /// to answer with `EPROTO`. The kernel may no longer have been waiting.
     InitRefused {
         /// What the kernel offered.
         offered: InitRequest,
@@ -411,16 +413,16 @@ impl DriverState {
     }
 
     pub(super) fn close(&mut self, reason: EndReason) {
-        if matches!(self.end, EndState::Running) {
-            self.end = EndState::Closing(reason);
-        }
-        self.handles.clear();
-        self.open.clear();
+        self.set_end(EndState::Closing(reason));
     }
 
     pub(super) fn fail(&mut self, error: DriverError) {
-        if matches!(self.end, EndState::Running) {
-            self.end = EndState::Failed(error);
+        self.set_end(EndState::Failed(error));
+    }
+
+    fn set_end(&mut self, end: EndState) {
+        if self.is_running() {
+            self.end = end;
         }
         self.handles.clear();
         self.open.clear();

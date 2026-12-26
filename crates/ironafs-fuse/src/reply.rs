@@ -147,7 +147,7 @@ const INIT_OUT_SIZE: usize = 64;
 const FOPEN_DIRECT_IO: u32 = 1 << 0;
 /// The permission bits a mode may show: the owner, group and other bits
 /// and the sticky bit, never set-uid (`0o4000`) or set-gid (`0o2000`).
-const SHOWN_PERMISSIONS: u16 = 0o1777;
+pub(crate) const SHOWN_PERMISSIONS: u16 = 0o1777;
 /// `STATX_BASIC_STATS`: the fields of `stat`, which a reply always fills.
 const STATX_BASIC_STATS: u32 = 0x7ff;
 /// `STATX_BTIME`: the birth time is filled.

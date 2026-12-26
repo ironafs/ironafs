@@ -11,18 +11,17 @@ use std::sync::Arc;
 
 use ironafs_test_support::ScriptedCore;
 use ironafs_vfs::{
-    AccessMask, Attestation, BindingId, CallerCap, Completion, ContextId, Core, Ingress,
-    LinkTarget, Name, NodeId, NodeKind, RequestId, VfsError,
+    AccessMask, Attestation, BindingId, ContextId, LinkTarget, Name, NodeId, NodeKind, RequestId,
 };
 
 use super::driver_support::{
-    ChannelDevice, ChannelPeer, ENODEV_CODE, Gate, SendHook, ServeHandle, TestAttachment,
-    access_frame, destroy_frame, forget_frame, getattr_frame, init_frame, interrupt_frame,
-    lookup_frame, make_attrs, negotiate_default, notify_reply_frame, open_frame, opendir_frame,
-    parse_dirents, read_frame, readdir_frame, readlink_frame, release_frame, releasedir_frame,
-    reply_header, setxattr_frame, statfs_frame, statx_frame,
+    ChannelDevice, ChannelPeer, Gate, SendHook, ServeHandle, TestAttachment, access_frame,
+    destroy_frame, forget_frame, getattr_frame, init_frame, interrupt_frame, lookup_frame,
+    make_attrs, negotiate_default, notify_reply_frame, open_frame, opendir_frame, parse_dirents,
+    read_frame, readdir_frame, readlink_frame, release_frame, releasedir_frame, reply_header,
+    setxattr_frame, statfs_frame, statx_frame,
 };
-use super::{Attachment, Device, DriverError, EndReason, serve};
+use super::{Device, DriverError, EndReason, UNIX_ENODEV, serve};
 use crate::init::{ALLOWED, DIRECT_IO_ALLOW_MMAP, INIT_EXT, NEVER};
 use crate::{Errno, MAX_DATA};
 
@@ -157,10 +156,7 @@ fn full_session_walks_init_to_destroy_and_leaves_clean_core() {
 fn init_reply_sets_driver_limits() {
     let (_, _, _, peer, handle) = setup_basic_tree();
     // Kernel offers max_readahead 131_072; the driver must settle 0, 64, 48, MAX_DATA, 1.
-    let flags = u32::try_from(INIT_EXT.bits()).unwrap();
-    peer.send_request(init_frame(1, 46, flags, 1 << 6));
-    let reply = peer.recv_reply();
-    assert_eq!(reply_header(&reply), (80, 0, 1));
+    let reply = negotiate_default(&peer);
 
     // Offsets after the 16-byte reply header follow fuse_init_out (docs/specs/fuse-codec.md 5.1).
     let max_readahead = u32::from_le_bytes(reply[24..28].try_into().unwrap());
@@ -332,7 +328,7 @@ fn release_right_after_read_preserves_read_answer() {
     } else {
         (second, first)
     };
-    assert_eq!(reply_header(&read_reply).1, 0);
+    assert_eq!(reply_header(&read_reply), (30, 0, 4));
     assert_eq!(&read_reply[16..], FILE_BYTES);
     assert_eq!(reply_header(&rel_reply), (16, 0, 5));
     assert_eq!(core.open_handles(binding), 0);
@@ -347,14 +343,7 @@ fn unsent_lookup_reply_leaves_no_reference() {
     let (core, binding, _, peer, handle) = setup_basic_tree();
     negotiate_default(&peer);
 
-    let failed = Gate::new();
-    peer.device().arm_send_hook(
-        2,
-        SendHook::Fail {
-            error: io::Error::from(io::ErrorKind::NotFound),
-            triggered: Arc::clone(&failed),
-        },
-    );
+    let failed = peer.fail_send(2, io::Error::from(io::ErrorKind::NotFound));
     peer.send_request(lookup_frame(2, 1, 1000, b"hello.txt"));
     failed.wait("lookup ENOENT send");
 
@@ -377,25 +366,11 @@ fn unsent_open_and_opendir_replies_leave_no_handle() {
     peer.send_request(lookup_frame(2, 1, 1000, b"hello.txt"));
     assert_eq!(reply_header(&peer.recv_reply()).1, 0);
 
-    let open_failed = Gate::new();
-    peer.device().arm_send_hook(
-        3,
-        SendHook::Fail {
-            error: io::Error::from(io::ErrorKind::NotFound),
-            triggered: Arc::clone(&open_failed),
-        },
-    );
+    let open_failed = peer.fail_send(3, io::Error::from(io::ErrorKind::NotFound));
     peer.send_request(open_frame(3, FILE.0, 1000, 0));
     open_failed.wait("open ENOENT send");
 
-    let opendir_failed = Gate::new();
-    peer.device().arm_send_hook(
-        4,
-        SendHook::Fail {
-            error: io::Error::from(io::ErrorKind::NotFound),
-            triggered: Arc::clone(&opendir_failed),
-        },
-    );
+    let opendir_failed = peer.fail_send(4, io::Error::from(io::ErrorKind::NotFound));
     peer.send_request(opendir_frame(4, 1, 1000, 0));
     opendir_failed.wait("opendir ENOENT send");
 
@@ -457,6 +432,11 @@ fn unknown_node_guessed_handle_and_wrong_kind_answer_stale() {
     assert_eq!(
         reply_header(&peer.recv_reply()),
         (16, -Errno::ESTALE.get(), 6)
+    );
+    peer.send_request(readdir_frame(20, 1, 1000, 77, 0, 4096));
+    assert_eq!(
+        reply_header(&peer.recv_reply()),
+        (16, -Errno::ESTALE.get(), 20)
     );
     peer.send_request(release_frame(7, 1, 77));
     assert_eq!(reply_header(&peer.recv_reply()), (16, 0, 7));
@@ -760,14 +740,7 @@ fn reader_enodev_on_immediate_reply_ends_cleanly() {
     let (core, binding, _, peer, handle) = setup_basic_tree();
     negotiate_default(&peer);
 
-    let failed = Gate::new();
-    peer.device().arm_send_hook(
-        2,
-        SendHook::Fail {
-            error: io::Error::from_raw_os_error(ENODEV_CODE),
-            triggered: Arc::clone(&failed),
-        },
-    );
+    let failed = peer.fail_send(2, io::Error::from_raw_os_error(UNIX_ENODEV));
     peer.send_request(statfs_frame(2, 1));
     failed.wait("reader ENODEV send");
 
@@ -782,14 +755,7 @@ fn reader_enodev_on_immediate_reply_ends_cleanly() {
 fn reader_enodev_on_init_reply_ends_cleanly() {
     let (core, binding, _, peer, handle) = setup_basic_tree();
 
-    let failed = Gate::new();
-    peer.device().arm_send_hook(
-        1,
-        SendHook::Fail {
-            error: io::Error::from_raw_os_error(ENODEV_CODE),
-            triggered: Arc::clone(&failed),
-        },
-    );
+    let failed = peer.fail_send(1, io::Error::from_raw_os_error(UNIX_ENODEV));
     let flags = u32::try_from(INIT_EXT.bits()).unwrap();
     peer.send_request(init_frame(1, 46, flags, 1 << 6));
     failed.wait("init ENODEV send");
@@ -816,14 +782,7 @@ fn fatal_answerer_error_while_read_holds_handle_drops_cap_without_release() {
     peer.send_request(getattr_frame(4, 1, 1000, None));
     attachment.wait_open_requests(1);
 
-    let send_failed = Gate::new();
-    peer.device().arm_send_hook(
-        4,
-        SendHook::Fail {
-            error: io::Error::new(io::ErrorKind::BrokenPipe, "broken"),
-            triggered: Arc::clone(&send_failed),
-        },
-    );
+    let send_failed = peer.fail_send(4, io::Error::new(io::ErrorKind::BrokenPipe, "broken"));
     let read_entered = Gate::new();
     let read_release = Gate::new();
     attachment.arm_read_pause(Arc::clone(&read_entered), Arc::clone(&read_release));
@@ -851,14 +810,7 @@ fn fatal_send_error_detaches_and_ends_both_threads() {
     let (_, _, attachment, peer, handle) = setup_basic_tree();
     negotiate_default(&peer);
 
-    let failed = Gate::new();
-    peer.device().arm_send_hook(
-        2,
-        SendHook::Fail {
-            error: io::Error::new(io::ErrorKind::BrokenPipe, "broken"),
-            triggered: Arc::clone(&failed),
-        },
-    );
+    let failed = peer.fail_send(2, io::Error::new(io::ErrorKind::BrokenPipe, "broken"));
     peer.send_request(getattr_frame(2, 1, 1000, None));
     failed.wait("fatal send error");
     attachment.wait_detached();
@@ -929,46 +881,14 @@ impl Device for UnusedDevice {
     }
 }
 
-struct ZeroRootAttachment {
-    core: ScriptedCore,
-    binding: BindingId,
-}
-
-impl Attachment for ZeroRootAttachment {
-    fn core(&self) -> &dyn Core {
-        &self.core
-    }
-
-    fn binding(&self) -> BindingId {
-        self.binding
-    }
-
-    fn root(&self) -> NodeId {
-        NodeId(0)
-    }
-
-    fn ingress(&self, _request: RequestId) -> Result<Ingress, VfsError> {
-        Err(VfsError::TimedOut)
-    }
-
-    fn attest(&self, _uid: u32) -> Result<CallerCap, VfsError> {
-        Err(VfsError::Access)
-    }
-
-    fn next_completion(&self) -> Option<(RequestId, Completion)> {
-        None
-    }
-
-    fn detach(&self) {}
-}
-
 #[test]
 fn root_id_zero_is_refused_before_reading_device() {
-    let core = ScriptedCore::new(1);
+    let core = Arc::new(ScriptedCore::new(1));
     let binding = core.attach();
-    let attachment = ZeroRootAttachment { core, binding };
+    core.detach(binding);
+    let attachment = TestAttachment::new(core, binding, NodeId(0));
     assert!(matches!(
-        serve(&UnusedDevice, &attachment),
+        serve(&UnusedDevice, attachment.as_ref()),
         Err(DriverError::InvalidRoot)
     ));
 }

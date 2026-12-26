@@ -16,7 +16,9 @@ use ironafs_vfs::{
     NodeId, NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess, VfsError,
 };
 
-use crate::reply::{Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, Timestamp};
+use crate::reply::{
+    Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, SHOWN_PERMISSIONS, Timestamp,
+};
 use crate::{Errno, errno, request};
 
 #[cfg(test)]
@@ -33,32 +35,15 @@ pub const BLOCK_UNIT: u64 = 512;
 /// The preferred I/O size reported in `Attr::blksize`.
 pub const PREFERRED_IO_SIZE: u32 = 4096;
 
-/// Permission bits a POSIX layer may show: owner, group, other and sticky,
-/// with set-uid (`0o4000`) and set-gid (`0o2000`) cleared (ADR 0004, L3,
-/// point 2; fuse-codec.md 5.5, point 8).
-const SHOWN_PERMISSIONS: u16 = 0o1777;
-
-const ENTRY_FIXED_U32: u32 = 24;
-const MAX_NAME_U32: u32 = 255;
-
-const _: () = assert!(ENTRY_FIXED_U32 as usize == ENTRY_FIXED_BYTES);
-const _: () = assert!(MAX_NAME_U32 as usize == MAX_NAME_BYTES);
-
-/// Counted bytes of `.` or `..` under `DirectoryEntry::counted_bytes`
-/// (`24 + 4 = 28`).
-const DOT_COUNTED_BYTES: u32 = ENTRY_FIXED_U32 + 4;
-
-/// Counted bytes of a longest [`Name`](ironafs_vfs::Name) (255 bytes)
-/// under `DirectoryEntry::counted_bytes` (`24 + 256 = 280`;
-/// vfs-contract.md 5.5, point 3).
-const MAX_ENTRY_COUNTED_BYTES: u32 = ENTRY_FIXED_U32 + MAX_NAME_U32.next_multiple_of(4);
-
 /// Minimum [`ListingBudget`] passed to `Core::read_directory`: room for
 /// `.`, `..` and one maximum-length entry (`28 + 28 + 280 = 336` bytes),
 /// above the contract's 280-byte floor (vfs-contract.md 5.5, point 3).
-pub const MIN_LISTING_BUDGET: u32 = 2 * DOT_COUNTED_BYTES + MAX_ENTRY_COUNTED_BYTES;
+pub const MIN_LISTING_BUDGET: u32 = 336;
 
-const _: () = assert!(MIN_LISTING_BUDGET == 336);
+const _: () = assert!(
+    MIN_LISTING_BUDGET as usize
+        == 2 * (ENTRY_FIXED_BYTES + 4) + ENTRY_FIXED_BYTES + MAX_NAME_BYTES.next_multiple_of(4)
+);
 
 // Linux `access(2)` mask bits, identical across x86-64 and AArch64.
 const LINUX_X_OK: u32 = 1;
@@ -99,13 +84,6 @@ pub struct StatxValues {
     /// The birth time, present only when the server supplied one (ADR 0004,
     /// N47, point 6; fuse-codec.md 5.4, point 10; 5.5, point 8).
     pub birth: Option<Timestamp>,
-}
-
-/// Maps a contract error to its Linux error number through the crate's one
-/// error table (vfs-contract.md 5.12, point 2; fuse-codec.md 5.7).
-#[must_use]
-pub const fn vfs_error_to_errno(error: VfsError) -> Errno {
-    errno::for_error(error)
 }
 
 /// Maps a codec encoder refusal to the Linux error number the layer
@@ -362,13 +340,8 @@ pub fn readdir_request(read: &request::Read) -> Result<(Cookie, ListingBudget), 
 /// (encoded as type `0`, unknown): AFS directories hold no kind, and a
 /// special node is never presented as a device (its LOOKUP fails with
 /// `EIO`).
-///
-/// # Errors
-///
-/// [`Errno::EINVAL`] if filtering `.` and `..` leaves no entries on a page
-/// whose listing has not ended, which would otherwise look like the end of
-/// the directory.
-pub fn listing_entries(listing: &VfsListing) -> Result<(Vec<DirEntry<'_>>, FuseListing), Errno> {
+#[must_use]
+pub fn listing_entries(listing: &VfsListing) -> (Vec<DirEntry<'_>>, FuseListing) {
     let mut entries = Vec::new();
     for entry in listing.entries() {
         let EntryName::Name(name) = &entry.name else {
@@ -382,13 +355,10 @@ pub fn listing_entries(listing: &VfsListing) -> Result<(Vec<DirEntry<'_>>, FuseL
             name,
         });
     }
-    if entries.is_empty() && !listing.ended() {
-        return Err(errno::for_error(VfsError::OutOfRange));
-    }
     let state = if listing.ended() {
         FuseListing::Ended
     } else {
         FuseListing::Continues
     };
-    Ok((entries, state))
+    (entries, state)
 }

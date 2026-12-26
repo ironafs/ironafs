@@ -2,18 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Deterministic channel device, scripted attachment and wire helpers for
-//! the `/dev/fuse` driver tests. No sleep, no polling, and every wait
-//! carries a bounded timeout.
+//! the `/dev/fuse` driver tests. Waits on the test thread have bounded timeouts.
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::{BTreeMap, VecDeque};
-use std::io;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use std::{fmt, io};
 
-use ironafs_test_support::{Flag, ScriptedCore, SeededClock};
+use ironafs_test_support::{Flag, ScriptedCore, SeededClock, lock};
 use ironafs_time::{Clock as _, WallTime};
 use ironafs_vfs::{
     AccessMask, Ack, Attestation, Attributes, BindingId, ByteRange, CallerCap, Completion, Cookie,
@@ -21,14 +20,12 @@ use ironafs_vfs::{
     NodeId, NodeKind, Open, Promise, PurgeFailed, RequestId, StatusChange, VfsError,
 };
 
-use super::{Attachment, Device, DriverError, Ended, serve};
+use super::{Attachment, Device, DriverError, Ended, UNIX_ENODEV, serve};
+use crate::Errno;
 use crate::init::INIT_EXT;
 
-/// Upper bound on every synchronization wait in driver tests.
+/// Upper bound on synchronization waits on the test thread.
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
-
-/// `ENODEV` on Linux and macOS.
-pub(super) const ENODEV_CODE: i32 = 19;
 
 /// One-shot latch with bounded wait.
 #[derive(Debug, Default)]
@@ -43,14 +40,14 @@ impl Gate {
     }
 
     pub(super) fn open(&self) {
-        let mut guard = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.open);
         *guard = true;
         self.ready.notify_all();
     }
 
     #[track_caller]
     pub(super) fn wait(&self, label: &str) {
-        let guard = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = lock(&self.open);
         let (guard, result) = self
             .ready
             .wait_timeout_while(guard, WAIT_LIMIT, |open| !*open)
@@ -86,7 +83,7 @@ impl<T> Queue<T> {
     }
 
     fn push(&self, item: T) -> bool {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.state);
         if guard.closed {
             return false;
         }
@@ -96,13 +93,13 @@ impl<T> Queue<T> {
     }
 
     fn close(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.state);
         guard.closed = true;
         self.ready.notify_all();
     }
 
     fn pop(&self) -> Option<T> {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.state);
         while guard.items.is_empty() && !guard.closed {
             guard = self
                 .ready
@@ -114,7 +111,7 @@ impl<T> Queue<T> {
 
     #[track_caller]
     fn pop_timeout(&self, label: &str) -> T {
-        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = lock(&self.state);
         let (mut guard, result) = self
             .ready
             .wait_timeout_while(guard, WAIT_LIMIT, |state| {
@@ -176,32 +173,22 @@ impl ChannelDevice {
     }
 
     pub(super) fn arm_eintr_once(&self) {
-        self.hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .eintr_once = true;
+        lock(&self.hooks).eintr_once = true;
     }
 
     pub(super) fn arm_send_hook(&self, unique: u64, hook: SendHook) {
-        self.hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .by_unique
-            .insert(unique, hook);
+        lock(&self.hooks).by_unique.insert(unique, hook);
     }
 
     pub(super) fn min_receive_buffer(&self) -> Option<usize> {
-        self.hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .min_receive_buffer
+        lock(&self.hooks).min_receive_buffer
     }
 }
 
 impl Device for ChannelDevice {
     fn receive(&self, buffer: &mut [u8]) -> io::Result<usize> {
         let inject_eintr = {
-            let mut hooks = self.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut hooks = lock(&self.hooks);
             let offered = buffer.len();
             let min = match hooks.min_receive_buffer {
                 Some(seen) => seen.min(offered),
@@ -219,7 +206,7 @@ impl Device for ChannelDevice {
             return Ok(0);
         };
         if frame.len() > buffer.len() {
-            return Err(io::Error::from_raw_os_error(22));
+            return Err(io::Error::from_raw_os_error(Errno::EINVAL.get()));
         }
         buffer[..frame.len()].copy_from_slice(&frame);
         Ok(frame.len())
@@ -230,13 +217,7 @@ impl Device for ChannelDevice {
             .get(8..16)
             .and_then(|bytes| bytes.try_into().ok())
             .map(u64::from_le_bytes);
-        let hook = unique.and_then(|id| {
-            self.hooks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .by_unique
-                .remove(&id)
-        });
+        let hook = unique.and_then(|id| lock(&self.hooks).by_unique.remove(&id));
         if let Some(hook) = hook {
             match hook {
                 SendHook::Fail { error, triggered } => {
@@ -263,7 +244,7 @@ impl Device for ChannelDevice {
         if self.replies.push(reply.to_vec()) {
             Ok(reply.len())
         } else {
-            Err(io::Error::from_raw_os_error(ENODEV_CODE))
+            Err(io::Error::from_raw_os_error(UNIX_ENODEV))
         }
     }
 }
@@ -281,6 +262,18 @@ impl ChannelPeer {
     #[track_caller]
     pub(super) fn recv_reply(&self) -> Vec<u8> {
         self.device.replies.pop_timeout("FUSE reply")
+    }
+
+    pub(super) fn fail_send(&self, unique: u64, error: io::Error) -> Arc<Gate> {
+        let triggered = Gate::new();
+        self.device.arm_send_hook(
+            unique,
+            SendHook::Fail {
+                error,
+                triggered: Arc::clone(&triggered),
+            },
+        );
+        triggered
     }
 
     pub(super) fn device(&self) -> &ChannelDevice {
@@ -322,10 +315,7 @@ impl HookedCore {
     }
 
     fn bump(&self) {
-        let mut count = self
-            .notify_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut count = lock(&self.notify_state);
         *count = count.saturating_add(1);
         self.notify_cv.notify_all();
     }
@@ -368,11 +358,7 @@ impl Core for HookedCore {
     }
 
     fn read(&self, envelope: Envelope, handle: &HandleCap, range: ByteRange) {
-        let pause = self
-            .read_pause
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let pause = lock(&self.read_pause).take();
         if let Some(pause) = pause {
             pause.entered.open();
             pause.release.wait("core.read pause release");
@@ -453,26 +439,16 @@ impl TestAttachment {
     }
 
     pub(super) fn arm_read_pause(&self, entered: Arc<Gate>, release: Arc<Gate>) {
-        *self
-            .hooked
-            .read_pause
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(ReadPause { entered, release });
+        *lock(&self.hooked.read_pause) = Some(ReadPause { entered, release });
     }
 
     pub(super) fn completion_poll_count(&self) -> u64 {
-        *self
-            .completion_polls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        *lock(&self.completion_polls)
     }
 
     #[track_caller]
     pub(super) fn wait_completion_polls_above(&self, before: u64) {
-        let guard = self
-            .completion_polls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = lock(&self.completion_polls);
         let (guard, result) = self
             .completion_cv
             .wait_timeout_while(guard, WAIT_LIMIT, |count| *count <= before)
@@ -485,41 +461,44 @@ impl TestAttachment {
 
     #[track_caller]
     pub(super) fn wait_open_requests(&self, expected: usize) {
-        let guard = self
-            .hooked
-            .notify_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (_guard, result) = self
-            .hooked
-            .notify_cv
-            .wait_timeout_while(guard, WAIT_LIMIT, |_| {
-                self.hooked.core.open_requests(self.binding).len() < expected
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-        assert!(
-            !result.timed_out(),
-            "timed out waiting for {expected} open requests"
-        );
+        self.wait_for_core(format_args!("{expected} open requests"), |core, binding| {
+            core.open_requests(binding).len() >= expected
+        });
     }
 
     #[track_caller]
     pub(super) fn wait_open_handles(&self, expected: usize) {
-        let guard = self
-            .hooked
-            .notify_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        self.wait_for_core(format_args!("{expected} open handles"), |core, binding| {
+            core.open_handles(binding) == expected
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[track_caller]
+    pub(super) fn wait_idle(&self) {
+        self.wait_for_core(format_args!("releases before unmount"), |core, binding| {
+            core.open_handles(binding) == 0 && core.open_requests(binding).is_empty()
+        });
+    }
+
+    #[track_caller]
+    fn wait_for_core(
+        &self,
+        label: fmt::Arguments<'_>,
+        ready: impl Fn(&ScriptedCore, BindingId) -> bool,
+    ) {
+        let core = self.hooked.core.as_ref();
+        let guard = lock(&self.hooked.notify_state);
         let (_guard, result) = self
             .hooked
             .notify_cv
-            .wait_timeout_while(guard, WAIT_LIMIT, |_| {
-                self.hooked.core.open_handles(self.binding) != expected
-            })
+            .wait_timeout_while(guard, WAIT_LIMIT, |_| !ready(core, self.binding))
             .unwrap_or_else(PoisonError::into_inner);
         assert!(
             !result.timed_out(),
-            "timed out waiting for {expected} open handles"
+            "timed out waiting for {label}: {} open handles, {} open requests",
+            core.open_handles(self.binding),
+            core.open_requests(self.binding).len(),
         );
     }
 
@@ -563,10 +542,7 @@ impl Attachment for TestAttachment {
 
     fn next_completion(&self) -> Option<(RequestId, Completion)> {
         {
-            let mut count = self
-                .completion_polls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut count = lock(&self.completion_polls);
             *count = count.saturating_add(1);
             self.completion_cv.notify_all();
         }
@@ -579,45 +555,34 @@ impl Attachment for TestAttachment {
     }
 }
 
-type ServeOutcome = Mutex<Option<Result<Ended, DriverError>>>;
-
-/// Runs `serve` on a thread and reports its result through a bounded
-/// condvar wait so no test can hang indefinitely.
+/// Runs `serve` on a thread whose result the test waits for with a timeout.
 pub(super) struct ServeHandle {
-    outcome: Arc<(ServeOutcome, Condvar)>,
+    outcome: mpsc::Receiver<Result<Ended, DriverError>>,
     thread: JoinHandle<()>,
 }
 
 impl ServeHandle {
-    pub(super) fn spawn(device: Arc<ChannelDevice>, attachment: Arc<TestAttachment>) -> Self {
-        let outcome = Arc::new((Mutex::new(None), Condvar::new()));
-        let slot = Arc::clone(&outcome);
+    pub(super) fn spawn<D: Device + 'static>(
+        device: Arc<D>,
+        attachment: Arc<TestAttachment>,
+    ) -> Self {
+        let (sender, outcome) = mpsc::channel();
         let thread = thread::spawn(move || {
             let result = serve(device.as_ref(), attachment.as_ref());
-            let mut guard = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
-            *guard = Some(result);
-            slot.1.notify_all();
+            let _ = sender.send(result);
         });
         Self { outcome, thread }
     }
 
+    pub(super) fn wait(self) -> Option<Result<Ended, DriverError>> {
+        let result = self.outcome.recv_timeout(WAIT_LIMIT).ok()?;
+        self.thread.join().ok()?;
+        Some(result)
+    }
+
     #[track_caller]
     pub(super) fn join(self) -> Result<Ended, DriverError> {
-        let guard = self
-            .outcome
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (mut guard, result) = self
-            .outcome
-            .1
-            .wait_timeout_while(guard, WAIT_LIMIT, |slot| slot.is_none())
-            .unwrap_or_else(PoisonError::into_inner);
-        assert!(!result.timed_out(), "timed out waiting for serve to return");
-        let ended = guard.take().unwrap();
-        drop(guard);
-        self.thread.join().unwrap();
-        ended
+        self.wait().expect("serve did not return or panicked")
     }
 }
 
@@ -642,7 +607,7 @@ pub(super) fn make_attrs(node: NodeId, kind: NodeKind, mode_bits: u32) -> Attrib
     }
 }
 
-fn frame(opcode: u32, unique: u64, nodeid: u64, uid: u32, body: &[u8]) -> Vec<u8> {
+pub(super) fn frame(opcode: u32, unique: u64, nodeid: u64, uid: u32, body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(40 + body.len()).unwrap();
     [
         &len.to_le_bytes()[..],
@@ -667,11 +632,13 @@ pub(super) fn init_frame(unique: u64, minor: u32, flags: u32, flags2: u32) -> Ve
     frame(26, unique, 0, 0, &body)
 }
 
-pub(super) fn negotiate_default(peer: &ChannelPeer) {
+#[track_caller]
+pub(super) fn negotiate_default(peer: &ChannelPeer) -> Vec<u8> {
     let flags = u32::try_from(INIT_EXT.bits()).unwrap();
     peer.send_request(init_frame(1, 46, flags, 1 << 6));
     let reply = peer.recv_reply();
     assert_eq!(reply_header(&reply), (80, 0, 1));
+    reply
 }
 
 pub(super) fn lookup_frame(unique: u64, parent: u64, uid: u32, name: &[u8]) -> Vec<u8> {
@@ -716,14 +683,7 @@ pub(super) fn read_frame(
     offset: u64,
     size: u32,
 ) -> Vec<u8> {
-    let body = [
-        &fh.to_le_bytes()[..],
-        &offset.to_le_bytes(),
-        &size.to_le_bytes(),
-        &[0; 20],
-    ]
-    .concat();
-    frame(15, unique, node, uid, &body)
+    frame(15, unique, node, uid, &read_frame_body(fh, offset, size))
 }
 
 pub(super) fn readdir_frame(
@@ -734,14 +694,17 @@ pub(super) fn readdir_frame(
     offset: u64,
     size: u32,
 ) -> Vec<u8> {
-    let body = [
+    frame(28, unique, node, uid, &read_frame_body(fh, offset, size))
+}
+
+fn read_frame_body(fh: u64, offset: u64, size: u32) -> Vec<u8> {
+    [
         &fh.to_le_bytes()[..],
         &offset.to_le_bytes(),
         &size.to_le_bytes(),
         &[0; 20],
     ]
-    .concat();
-    frame(28, unique, node, uid, &body)
+    .concat()
 }
 
 pub(super) fn release_frame(unique: u64, node: u64, fh: u64) -> Vec<u8> {

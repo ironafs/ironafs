@@ -8,21 +8,22 @@ use core::num::NonZeroU32;
 use ironafs_time::WallTime;
 use ironafs_vfs::{
     AccessMask, AccessMode, Attributes, ByteRange, Cookie, DirectoryEntry, Displayed, Disposition,
-    EntryName, Extensions, FileSize, Listing as VfsListing, MAX_LISTING_BYTES, Mode, Name, NodeId,
-    NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, Promise, ShareAccess, StatusChange, VfsError,
+    EntryName, FileSize, Listing as VfsListing, MAX_LISTING_BYTES, Mode, Name, NodeId, NodeKind,
+    Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess,
 };
 
 use super::{
     BLOCK_UNIT, EntryValues, MIN_LISTING_BUDGET, PREFERRED_IO_SIZE, StatxValues, UNMAPPED_ID,
     access_mask, attributes_to_attr, attributes_to_entry, attributes_to_statx, check_opendir,
     displayed_id, encode_error_to_errno, listing_budget, listing_entries, node_kind, open_request,
-    read_range, readdir_request, shown_permissions, vfs_error_to_errno,
+    read_range, readdir_request, shown_permissions,
 };
+use crate::driver::driver_support::make_attrs;
 use crate::reply::{
     Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, ReplyTo, Timestamp, shape,
 };
 use crate::request::{Open as FuseOpen, Read as FuseRead};
-use crate::{Errno, MAX_DATA, errno};
+use crate::{Errno, MAX_DATA};
 
 #[track_caller]
 fn wall(seconds: i64, nanos: u32) -> WallTime {
@@ -36,23 +37,14 @@ fn name(bytes: &[u8]) -> Name {
 
 #[track_caller]
 fn sample_attributes() -> Attributes {
-    Attributes {
-        node: NodeId(999),
-        kind: NodeKind::File,
-        size: FileSize::new(513).unwrap(),
-        links: 3,
-        mode: Mode::new(0o1755).unwrap(),
-        owner: Displayed::Posix(NonZeroU32::new(1000).unwrap()),
-        group: Displayed::Posix(NonZeroU32::new(100).unwrap()),
-        accessed: wall(1_700_000_001, 11),
-        modified: wall(1_700_000_002, 22),
-        changed: wall(1_700_000_003, 33),
-        created: None,
-        data_version: 7,
-        status_change: StatusChange::None,
-        promise: Promise::none(),
-        extensions: Extensions::new(),
-    }
+    let mut attrs = make_attrs(NodeId(999), NodeKind::File, 0o1755);
+    attrs.size = FileSize::new(513).unwrap();
+    attrs.links = 3;
+    attrs.accessed = wall(1_700_000_001, 11);
+    attrs.modified = wall(1_700_000_002, 22);
+    attrs.changed = wall(1_700_000_003, 33);
+    attrs.data_version = 7;
+    attrs
 }
 
 fn sample_read(offset: u64, size: u32) -> FuseRead {
@@ -416,7 +408,7 @@ fn listing_entries_skips_dot_and_dotdot_and_preserves_order_and_kinds() {
     )
     .unwrap();
 
-    let (entries, state) = listing_entries(&vfs_listing).unwrap();
+    let (entries, state) = listing_entries(&vfs_listing);
     assert_eq!(state, FuseListing::Ended);
     let expected_names = [name(b"file"), name(b"mnt"), name(b"link"), name(b"dir")];
     let expected = [
@@ -453,25 +445,8 @@ fn listing_entries_skips_dot_and_dotdot_and_preserves_order_and_kinds() {
     assert_eq!(reply.as_bytes().len(), 144);
 
     // A finished listing with only `.` and `..` yields an empty Ended page.
-    let dot_only = VfsListing::new(
-        vec![
-            DirectoryEntry {
-                name: EntryName::Dot,
-                display: 1,
-                kind: Some(NodeKind::Directory),
-                next: Cookie(1),
-            },
-            DirectoryEntry {
-                name: EntryName::DotDot,
-                display: 1,
-                kind: Some(NodeKind::Directory),
-                next: Cookie(2),
-            },
-        ],
-        true,
-    )
-    .unwrap();
-    let (entries, state) = listing_entries(&dot_only).unwrap();
+    let dot_only = dot_only_listing(true);
+    let (entries, state) = listing_entries(&dot_only);
     assert_eq!(entries, [] as [crate::reply::DirEntry<'_>; 0]);
     assert_eq!(state, FuseListing::Ended);
     let to = ReplyTo::<shape::Readdir>::new(0, 6, 4096);
@@ -479,9 +454,8 @@ fn listing_entries_skips_dot_and_dotdot_and_preserves_order_and_kinds() {
     assert_eq!(empty_reply.as_bytes().len(), 16);
 }
 
-#[test]
-fn listing_entries_refuses_emptied_continues_page_with_einval() {
-    let dot_only_continues = VfsListing::new(
+fn dot_only_listing(ended: bool) -> VfsListing {
+    VfsListing::new(
         vec![
             DirectoryEntry {
                 name: EntryName::Dot,
@@ -496,17 +470,30 @@ fn listing_entries_refuses_emptied_continues_page_with_einval() {
                 next: Cookie(2),
             },
         ],
-        false,
+        ended,
     )
-    .unwrap();
-    assert_eq!(listing_entries(&dot_only_continues), Err(Errno::EINVAL));
+    .unwrap()
+}
+
+#[test]
+fn listing_entries_preserves_state_of_empty_pages() {
+    let dot_only_continues = dot_only_listing(false);
+    assert_eq!(
+        listing_entries(&dot_only_continues),
+        (Vec::new(), FuseListing::Continues)
+    );
 
     let empty_continues = VfsListing::new(Vec::new(), false).unwrap();
-    assert_eq!(listing_entries(&empty_continues), Err(Errno::EINVAL));
+    assert_eq!(
+        listing_entries(&empty_continues),
+        (Vec::new(), FuseListing::Continues)
+    );
 
     let empty_ended = VfsListing::new(Vec::new(), true).unwrap();
-    let got = listing_entries(&empty_ended);
-    assert_eq!(got, Ok((Vec::new(), FuseListing::Ended)));
+    assert_eq!(
+        listing_entries(&empty_ended),
+        (Vec::new(), FuseListing::Ended)
+    );
 }
 
 #[test]
@@ -521,7 +508,7 @@ fn listing_entries_maps_special_and_unknown_kind_to_none() {
             ended,
         )
         .unwrap();
-        let (entries, state) = listing_entries(&listing).unwrap();
+        let (entries, state) = listing_entries(&listing);
         let expected_state = if ended {
             FuseListing::Ended
         } else {
@@ -557,44 +544,7 @@ fn listing_entries_maps_special_and_unknown_kind_to_none() {
 }
 
 #[test]
-fn error_helpers_reuse_errno_table_and_map_encode_errors() {
-    let all = [
-        VfsError::NotFound,
-        VfsError::Exists,
-        VfsError::Access,
-        VfsError::TokenRequired,
-        VfsError::TokenExpired,
-        VfsError::TokenRevoked,
-        VfsError::SecurityFloor,
-        VfsError::ReadOnly,
-        VfsError::NoSpace,
-        VfsError::QuotaExceeded,
-        VfsError::CrossDevice,
-        VfsError::Stale,
-        VfsError::Busy,
-        VfsError::Offline,
-        VfsError::TimedOut,
-        VfsError::NotYetStored,
-        VfsError::Interrupted,
-        VfsError::NotSupported,
-        VfsError::WouldBlock,
-        VfsError::Unreachable,
-        VfsError::Conflict,
-        VfsError::OutOfRange,
-        VfsError::NotADirectory,
-        VfsError::IsADirectory,
-        VfsError::NotEmpty,
-        VfsError::NoAttribute,
-        VfsError::TooSmall,
-        VfsError::PastEnd,
-        VfsError::Protocol,
-    ];
-    for error in all {
-        let mapped = vfs_error_to_errno(error);
-        assert_eq!(mapped, errno::for_error(error), "{error:?}");
-        assert_ne!(mapped.get(), 38, "{error:?} must never map to ENOSYS");
-    }
-
+fn encode_errors_map_to_errno() {
     let too_small = encode_error_to_errno(EncodeError::DirectoryTooSmall);
     assert_eq!(too_small, Errno::EINVAL);
     for error in [EncodeError::DataTooLong, EncodeError::LinkTarget] {

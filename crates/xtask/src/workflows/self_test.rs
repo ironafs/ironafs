@@ -378,7 +378,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
+pub(super) fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
     Ok(Inventory {
         role,
         reference: String::new(),

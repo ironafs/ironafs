@@ -18,9 +18,7 @@ use super::{
 };
 use crate::init::{DRIVER_INIT_CONFIG, InitRequest};
 use crate::reply::{InitAnswer, Reply, ReplyTo, shape};
-use crate::request::{
-    DecodeError, ForgetBatch, Header, Malformed, Open as FuseOpen, Request, RequestError,
-};
+use crate::request::{DecodeError, ForgetBatch, Header, Malformed, Request, RequestError};
 use crate::{Errno, errno};
 
 /// A caller operation to submit to [`Core`](ironafs_vfs::Core).
@@ -149,16 +147,11 @@ pub(super) fn decide_request(
 
 fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decision<'_> {
     match request {
-        Request::Lookup { name, reply } => match swap_node_id(root, nodeid) {
-            Some(parent) => Decision::Caller {
-                op: CallerOp::Lookup {
-                    parent: NodeId(parent),
-                    name,
-                },
-                reply: PendingReply::Entry(reply),
-            },
-            None => Decision::ReplyNow(reply.error(Errno::ESTALE)),
-        },
+        Request::Lookup { name, reply } => {
+            decide_on_node(root, nodeid, PendingReply::Entry(reply), |parent| {
+                Ok(CallerOp::Lookup { parent, name })
+            })
+        }
         Request::Getattr {
             fh: Some(fh),
             reply,
@@ -168,13 +161,11 @@ fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decis
             op: HandleOp::GetInformation,
             reply: PendingReply::Attr(reply),
         },
-        Request::Getattr { fh: None, reply } => match swap_node_id(root, nodeid) {
-            Some(node) => Decision::Caller {
-                op: CallerOp::GetAttributes { node: NodeId(node) },
-                reply: PendingReply::Attr(reply),
-            },
-            None => Decision::ReplyNow(reply.error(Errno::ESTALE)),
-        },
+        Request::Getattr { fh: None, reply } => {
+            decide_on_node(root, nodeid, PendingReply::Attr(reply), |node| {
+                Ok(CallerOp::GetAttributes { node })
+            })
+        }
         Request::Statx {
             fh: Some(fh),
             reply,
@@ -187,23 +178,31 @@ fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decis
         },
         Request::Statx {
             fh: None, reply, ..
-        } => match swap_node_id(root, nodeid) {
-            Some(node) => Decision::Caller {
-                op: CallerOp::GetAttributes { node: NodeId(node) },
-                reply: PendingReply::Statx(reply),
-            },
-            None => Decision::ReplyNow(reply.error(Errno::ESTALE)),
-        },
-        Request::Readlink { reply } => match swap_node_id(root, nodeid) {
-            Some(node) => Decision::Caller {
-                op: CallerOp::ReadLink { node: NodeId(node) },
-                reply: PendingReply::Readlink(reply),
-            },
-            None => Decision::ReplyNow(reply.error(Errno::ESTALE)),
-        },
-        Request::Access { mask, reply } => decide_access(root, nodeid, mask, reply),
-        Request::Open { open, reply } => decide_open(root, nodeid, open, reply),
-        Request::Opendir { open, reply } => decide_opendir(root, nodeid, open, reply),
+        } => decide_on_node(root, nodeid, PendingReply::Statx(reply), |node| {
+            Ok(CallerOp::GetAttributes { node })
+        }),
+        Request::Readlink { reply } => {
+            decide_on_node(root, nodeid, PendingReply::Readlink(reply), |node| {
+                Ok(CallerOp::ReadLink { node })
+            })
+        }
+        Request::Access { mask, reply } => {
+            decide_on_node(root, nodeid, PendingReply::Empty(reply), |node| {
+                let mask = convert::access_mask(mask)?;
+                Ok(CallerOp::Access { node, mask })
+            })
+        }
+        Request::Open { open, reply } => {
+            decide_on_node(root, nodeid, PendingReply::Open(reply), |node| {
+                convert::open_request(node, open).map(CallerOp::Open)
+            })
+        }
+        Request::Opendir { open, reply } => {
+            decide_on_node(root, nodeid, PendingReply::Opendir(reply), |node| {
+                convert::check_opendir(open)?;
+                Ok(CallerOp::OpenDirectory { node })
+            })
+        }
         Request::Read { read, reply } => match convert::read_range(&read) {
             Ok(range) => Decision::Handle {
                 fh: read.fh,
@@ -245,59 +244,17 @@ fn decide_core_request(root: NodeId, nodeid: u64, request: Request<'_>) -> Decis
     }
 }
 
-fn decide_access(
+fn decide_on_node(
     root: NodeId,
     nodeid: u64,
-    mask: u32,
-    reply: ReplyTo<shape::Empty>,
+    reply: PendingReply,
+    op: impl FnOnce(NodeId) -> Result<CallerOp, Errno>,
 ) -> Decision<'static> {
     let Some(node) = swap_node_id(root, nodeid) else {
         return Decision::ReplyNow(reply.error(Errno::ESTALE));
     };
-    match convert::access_mask(mask) {
-        Ok(mask) => Decision::Caller {
-            op: CallerOp::Access {
-                node: NodeId(node),
-                mask,
-            },
-            reply: PendingReply::Empty(reply),
-        },
-        Err(errno) => Decision::ReplyNow(reply.error(errno)),
-    }
-}
-
-fn decide_open(
-    root: NodeId,
-    nodeid: u64,
-    open: FuseOpen,
-    reply: ReplyTo<shape::Open>,
-) -> Decision<'static> {
-    let Some(node) = swap_node_id(root, nodeid) else {
-        return Decision::ReplyNow(reply.error(Errno::ESTALE));
-    };
-    match convert::open_request(NodeId(node), open) {
-        Ok(open) => Decision::Caller {
-            op: CallerOp::Open(open),
-            reply: PendingReply::Open(reply),
-        },
-        Err(errno) => Decision::ReplyNow(reply.error(errno)),
-    }
-}
-
-fn decide_opendir(
-    root: NodeId,
-    nodeid: u64,
-    open: FuseOpen,
-    reply: ReplyTo<shape::Opendir>,
-) -> Decision<'static> {
-    let Some(node) = swap_node_id(root, nodeid) else {
-        return Decision::ReplyNow(reply.error(Errno::ESTALE));
-    };
-    match convert::check_opendir(open) {
-        Ok(()) => Decision::Caller {
-            op: CallerOp::OpenDirectory { node: NodeId(node) },
-            reply: PendingReply::Opendir(reply),
-        },
+    match op(NodeId(node)) {
+        Ok(op) => Decision::Caller { op, reply },
         Err(errno) => Decision::ReplyNow(reply.error(errno)),
     }
 }
@@ -559,21 +516,13 @@ fn handle_caller<D: Device + ?Sized, A: Attachment + ?Sized>(
     let ingress = match attachment.ingress(request) {
         Ok(ingress) => ingress,
         Err(error) => {
-            return finish_and_send(
-                device,
-                state,
-                reply.error(convert::vfs_error_to_errno(error)),
-            );
+            return finish_and_send(device, state, reply.error(errno::for_error(error)));
         }
     };
     let caller = match attachment.attest(header.uid) {
         Ok(caller) => caller,
         Err(error) => {
-            return finish_and_send(
-                device,
-                state,
-                reply.error(convert::vfs_error_to_errno(error)),
-            );
+            return finish_and_send(device, state, reply.error(errno::for_error(error)));
         }
     };
     {
@@ -636,11 +585,7 @@ fn handle_handle_op<D: Device + ?Sized, A: Attachment + ?Sized>(
     let ingress = match attachment.ingress(request) {
         Ok(ingress) => ingress,
         Err(error) => {
-            return finish_and_send(
-                device,
-                state,
-                call.reply.error(convert::vfs_error_to_errno(error)),
-            );
+            return finish_and_send(device, state, call.reply.error(errno::for_error(error)));
         }
     };
     let cap = match take_handle(state, call.fh, call.expected, request, call.reply) {

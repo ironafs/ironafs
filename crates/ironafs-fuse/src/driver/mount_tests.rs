@@ -8,13 +8,13 @@
 
 use core::num::NonZeroU32;
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::Read as _;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::process::{Child, Output, Stdio};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -25,10 +25,8 @@ use ironafs_vfs::{
     NodeKind,
 };
 
-use super::driver_support::{TestAttachment, make_attrs};
-use super::{
-    Attachment as _, DriverError, EndReason, Ended, RECEIVE_BUFFER_SIZE, UNIX_ENODEV, serve,
-};
+use super::driver_support::{ServeHandle, TestAttachment, make_attrs};
+use super::{Attachment as _, EndReason, Ended, RECEIVE_BUFFER_SIZE, UNIX_ENODEV};
 use crate::Errno;
 use crate::init::{DIRECT_IO_ALLOW_MMAP, MAJOR, MIN_MINOR, NEVER, select_flags};
 
@@ -73,10 +71,10 @@ const LARGE_SIZE: usize = RECEIVE_BUFFER_SIZE + 512;
 const CHILD_POLL_STEP: Duration = Duration::from_millis(5);
 const CHILD_MAX_POLLS: usize = 1_000;
 const CLEANUP_MAX_POLLS: usize = 600;
-const SERVER_JOIN_LIMIT: Duration = Duration::from_secs(5);
 
 const STAT_FORMAT: &str = "%F|%s|%b|%B|%o|%i|%h|%a|%A|%u|%g|%X|%Y|%Z|%w";
 
+const EXPECTED_ROOT_TOTAL: &str = "total 1030";
 const EXPECTED_ROOT_ENTRIES: &[&str] = &[
     "-rw-r--r-- 1 12345 23456      19 Nov 14  2023 hello.txt",
     "-rw-r--r-- 1 12345 23456 1053184 Nov 14  2023 large.bin",
@@ -257,13 +255,6 @@ fn status_effective_id(status: &str, key: &str) -> u32 {
         .unwrap()
 }
 
-#[derive(Debug)]
-struct CommandOutput {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
 /// Ensures a spawned child is killed and reaped on timeout or unwind.
 struct ChildGuard(Option<Child>);
 
@@ -280,6 +271,7 @@ fn base_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("LC_ALL", "C")
         .env("TZ", "UTC")
+        .env_remove("BLOCK_SIZE")
         .env_remove("BLOCKSIZE")
         .env_remove("LS_BLOCK_SIZE")
         .env_remove("POSIXLY_CORRECT")
@@ -290,22 +282,20 @@ fn base_command(program: &str) -> Command {
     cmd
 }
 
-fn try_run_command(mut cmd: Command, max_polls: usize) -> Result<CommandOutput, String> {
+fn read_pipe(mut pipe: impl Read + Send + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn try_run_command(mut cmd: Command, max_polls: usize) -> Result<Output, String> {
     let mut child = cmd
         .spawn()
         .map_err(|error| format!("spawn failed: {error}"))?;
-    let mut out_pipe = child.stdout.take().unwrap();
-    let mut err_pipe = child.stderr.take().unwrap();
-    let out_reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let err_reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = err_pipe.read_to_end(&mut buf);
-        buf
-    });
+    let out_reader = read_pipe(child.stdout.take().unwrap());
+    let err_reader = read_pipe(child.stderr.take().unwrap());
 
     let mut guard = ChildGuard(Some(child));
     let mut status = None;
@@ -332,9 +322,15 @@ fn try_run_command(mut cmd: Command, max_polls: usize) -> Result<CommandOutput, 
         let _ = err_reader.join();
         return Err("command timed out and was killed".to_owned());
     };
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
-    Ok(CommandOutput {
+    let stdout = out_reader.join();
+    let stderr = err_reader.join();
+    let stdout = stdout
+        .map_err(|_| "stdout reader panicked".to_owned())?
+        .map_err(|error| format!("reading stdout failed: {error}"))?;
+    let stderr = stderr
+        .map_err(|_| "stderr reader panicked".to_owned())?
+        .map_err(|error| format!("reading stderr failed: {error}"))?;
+    Ok(Output {
         status,
         stdout,
         stderr,
@@ -342,7 +338,7 @@ fn try_run_command(mut cmd: Command, max_polls: usize) -> Result<CommandOutput, 
 }
 
 #[track_caller]
-fn run_command(cmd: Command, label: &str) -> CommandOutput {
+fn run_command(cmd: Command, label: &str) -> Output {
     try_run_command(cmd, CHILD_MAX_POLLS).unwrap_or_else(|error| panic!("{label}: {error}"))
 }
 
@@ -367,47 +363,6 @@ fn command_as_user(uid: u32, gid: u32, program: &str, args: &[&str]) -> Command 
     cmd
 }
 
-type ServerOutcome = Mutex<Option<Result<Ended, DriverError>>>;
-
-struct MountServer {
-    outcome: Arc<(ServerOutcome, Condvar)>,
-    thread: JoinHandle<()>,
-}
-
-impl MountServer {
-    fn spawn(device: File, attachment: Arc<TestAttachment>) -> Self {
-        let outcome = Arc::new((Mutex::new(None), Condvar::new()));
-        let slot = Arc::clone(&outcome);
-        let thread = thread::spawn(move || {
-            let result = serve(&device, attachment.as_ref());
-            let mut guard = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
-            *guard = Some(result);
-            slot.1.notify_all();
-        });
-        Self { outcome, thread }
-    }
-
-    fn wait_and_join(self) -> Option<Result<Ended, DriverError>> {
-        let guard = self
-            .outcome
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (mut guard, waited) = self
-            .outcome
-            .1
-            .wait_timeout_while(guard, SERVER_JOIN_LIMIT, |slot| slot.is_none())
-            .unwrap_or_else(PoisonError::into_inner);
-        if waited.timed_out() {
-            return None;
-        }
-        let outcome = guard.take();
-        drop(guard);
-        let _ = self.thread.join();
-        outcome
-    }
-}
-
 /// Live FUSE mount whose `Drop` unmounts and joins the server thread even
 /// when an assertion panics.
 struct MountedFuse {
@@ -417,7 +372,7 @@ struct MountedFuse {
     core: Arc<ScriptedCore>,
     binding: BindingId,
     attachment: Arc<TestAttachment>,
-    server: Option<MountServer>,
+    server: Option<ServeHandle>,
 }
 
 impl MountedFuse {
@@ -431,7 +386,7 @@ impl MountedFuse {
             .open("/dev/fuse")
             .unwrap();
         mount_fuse(&mountpoint, device.as_fd(), ROOT_MODE, uid, gid).unwrap();
-        let server = MountServer::spawn(device, Arc::clone(&attachment));
+        let server = ServeHandle::spawn(Arc::new(device), Arc::clone(&attachment));
         Self {
             mountpoint,
             uid,
@@ -450,19 +405,7 @@ impl MountedFuse {
     #[track_caller]
     fn unmount_and_verify(mut self) {
         // The final RELEASE and RELEASEDIR can arrive after the commands exit.
-        for poll in 0..=CHILD_MAX_POLLS {
-            let open_handles = self.core.open_handles(self.binding);
-            let open_requests = self.core.open_requests(self.binding);
-            if open_handles == 0 && open_requests.is_empty() {
-                break;
-            }
-            assert!(
-                poll < CHILD_MAX_POLLS,
-                "timed out waiting for releases before unmount: {open_handles} open handles, \
-                 open requests {open_requests:?}"
-            );
-            thread::sleep(CHILD_POLL_STEP);
-        }
+        self.attachment.wait_idle();
 
         let mut cmd = base_command("umount");
         cmd.args(["-n", "--"]).arg(&self.mountpoint);
@@ -471,10 +414,7 @@ impl MountedFuse {
         assert!(output.stderr.is_empty(), "umount stderr: {output:?}");
 
         let server = self.server.take().unwrap();
-        let ended = server
-            .wait_and_join()
-            .expect("timed out waiting for serve to return after unmount")
-            .expect("serve must return Ok after unmount");
+        let ended = server.join().expect("serve must return Ok after unmount");
         verify_ended(&ended, &self.core, self.binding);
     }
 }
@@ -494,7 +434,7 @@ impl Drop for MountedFuse {
             let _ = try_run_command(lazy, CLEANUP_MAX_POLLS);
         }
         self.attachment.detach();
-        let _ = server.wait_and_join();
+        let _ = server.wait();
     }
 }
 
@@ -533,7 +473,7 @@ fn without_label_mark(stdout: &[u8]) -> String {
 }
 
 #[track_caller]
-fn check_root_listing_with_special(output: &CommandOutput) {
+fn check_root_listing_with_special(output: &Output) {
     assert!(
         !output.status.success(),
         "ls -la on root must report EIO for the special node: {output:?}"
@@ -545,7 +485,7 @@ fn check_root_listing_with_special(output: &CommandOutput) {
     );
     let stdout = without_label_mark(&output.stdout);
     let mut lines = stdout.lines();
-    assert_eq!(lines.next(), Some("total 1030"), "stdout:\n{stdout}");
+    assert_eq!(lines.next(), Some(EXPECTED_ROOT_TOTAL), "stdout:\n{stdout}");
     let mut healthy = Vec::new();
     let mut saw_special = false;
     for line in lines {
@@ -565,6 +505,7 @@ fn check_root_listing_with_special(output: &CommandOutput) {
             healthy.push(line);
         }
     }
+    assert!(saw_special, "missing special entry in stdout:\n{stdout}");
     assert_eq!(healthy, EXPECTED_ROOT_ENTRIES, "stdout:\n{stdout}");
 }
 
@@ -620,21 +561,22 @@ fn check_mount_entry(mount_stdout: &str, target: &Path, uid: u32, gid: u32) -> S
     line.to_owned()
 }
 
-fn check_cat_files(mountpoint: &Path) {
-    let mut hello = base_command("cat");
-    hello.arg("--").arg(mountpoint.join("hello.txt"));
-    let out = run_command(hello, "cat hello.txt");
+#[track_caller]
+fn cat(path: &Path) -> Vec<u8> {
+    let mut cmd = base_command("cat");
+    cmd.arg("--").arg(path);
+    let out = run_command(cmd, &format!("cat {}", path.display()));
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-    assert_eq!(out.stdout, HELLO_BYTES);
+    out.stdout
+}
 
-    let mut large = base_command("cat");
-    large.arg("--").arg(mountpoint.join("large.bin"));
-    let out = run_command(large, "cat large.bin");
-    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+fn check_cat_files(mountpoint: &Path) {
+    assert_eq!(cat(&mountpoint.join("hello.txt")), HELLO_BYTES);
+
+    let large = cat(&mountpoint.join("large.bin"));
     let expected_large = large_file_bytes();
-    assert_eq!(out.stdout.len(), expected_large.len());
-    if let Some((offset, (got, want))) = out
-        .stdout
+    assert_eq!(large.len(), expected_large.len());
+    if let Some((offset, (got, want))) = large
         .iter()
         .zip(&expected_large)
         .enumerate()
@@ -643,17 +585,8 @@ fn check_cat_files(mountpoint: &Path) {
         panic!("cat large.bin differed at byte {offset}: got {got:#x}, expected {want:#x}");
     }
 
-    let mut nested = base_command("cat");
-    nested.arg("--").arg(mountpoint.join("sub/nested.txt"));
-    let out = run_command(nested, "cat sub/nested.txt");
-    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-    assert_eq!(out.stdout, nested_file_bytes());
-
-    let mut via_link = base_command("cat");
-    via_link.arg("--").arg(mountpoint.join("link"));
-    let out = run_command(via_link, "cat link");
-    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-    assert_eq!(out.stdout, HELLO_BYTES);
+    assert_eq!(cat(&mountpoint.join("sub/nested.txt")), nested_file_bytes());
+    assert_eq!(cat(&mountpoint.join("link")), HELLO_BYTES);
 }
 
 fn check_stats_and_link(mountpoint: &Path) {
@@ -772,11 +705,7 @@ fn check_refusals(mountpoint: &Path) {
     );
 
     // The mount must still serve reads cleanly after the 64 KiB SETXATTR.
-    let mut after = base_command("cat");
-    after.arg("--").arg(mountpoint.join("hello.txt"));
-    let out = run_command(after, "cat hello.txt after setxattr");
-    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-    assert_eq!(out.stdout, HELLO_BYTES);
+    assert_eq!(cat(&mountpoint.join("hello.txt")), HELLO_BYTES);
 }
 
 fn check_second_user_isolation(mountpoint: &Path) {
@@ -876,21 +805,18 @@ fn show_a_listing() {
     );
     assert_eq!(
         without_label_mark(&ls_out.stdout),
-        format!("total 1030\n{}\n", EXPECTED_ROOT_ENTRIES.join("\n"))
+        format!(
+            "{EXPECTED_ROOT_TOTAL}\n{}\n",
+            EXPECTED_ROOT_ENTRIES.join("\n")
+        )
     );
 
     let hello_path = mountpoint.join("hello.txt");
-    let mut cat = base_command("cat");
-    cat.arg("--").arg(&hello_path);
-    let cat_out = run_command(cat, "cat hello.txt");
+    let cat_out = cat(&hello_path);
     println!("$ cat {}", hello_path.display());
-    print!("{}", String::from_utf8_lossy(&cat_out.stdout));
+    print!("{}", String::from_utf8_lossy(&cat_out));
     println!();
-    assert!(
-        cat_out.status.success() && cat_out.stderr.is_empty(),
-        "{cat_out:?}"
-    );
-    assert_eq!(cat_out.stdout, HELLO_BYTES);
+    assert_eq!(cat_out, HELLO_BYTES);
 
     let mut stat = base_command("stat");
     stat.arg("--").arg(&hello_path);
