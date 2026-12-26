@@ -11,3 +11,4 @@ mod order;
 mod refusals;
 mod script;
 mod transport;
+mod walk;
