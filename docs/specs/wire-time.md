@@ -19,8 +19,9 @@ so on) are in section 12. Row ids (WT1, WR1 and so on) and the ids of
 the disagreements in 5.5 (G1 and so on) are this specification's own
 and stay stable once reviewed.
 
-**The first anonymous long listing displays WT1**, the client
-modification time from word 13 of the file-service status record.
+**WT1 supplies the first anonymous long listing's modification time**
+from word 13 of the file-service status record. The full POSIX
+attributes reply waits for the access- and change-time decision in Q5.
 L16 supports conversion within the range common to the two signedness
 readings (5.1 and 5.3). Other rows still need the evidence named in Q1
 before their conversions can be used. ADR 0004 C6, point 3 requires
@@ -509,6 +510,13 @@ Also checked, and found consistent:
   needed before any reply's time is read, so the two agree.
 - S1, S2 and S3 each name "#82" as the owner of the conversion and
   hand it raw words; none converts a time itself.
+- C46, point 1 names `OutOfRange`, and point 4 forbids a made-up
+  attribute. VFS 5.12, point 5 applies `OutOfRange` to a caller-supplied
+  value the protocol cannot carry (`EINVAL` on POSIX). If the converter
+  refuses a server time the operation needs, the operation returns
+  `Protocol` (`EIO` on POSIX), with the conversion reason and row id in
+  the side channel (section 7).
+  [VFS error mapping](vfs-contract.md#512-errors-per-operating-system)
 
 ### 5.6 States and ordering
 
@@ -617,7 +625,7 @@ their content (ADR 0004, N5, point 2).
 | C38, point 3: no accidental sign extension, no wrap; out of range refused | 5.3, points 3, 4, 6 and 8; section 7 | 10.2, P1 to P3; 10.3 |
 | C38, point 4: 64-bit arithmetic after conversion | section 6 | 10.2, P4 |
 | C38, point 5: tests at 2038, 2106, before 1970 and zero; simulator in 2039 and 2107 | section 10 | 10.1 to 10.5 |
-| C46, points 1 and 4: out of range; no made-up attribute | 5.1.2; section 7 | 10.5, T6 |
+| C46, points 1 and 4: `OutOfRange` for a caller value; `Protocol` for an unusable server attribute; no made-up attribute | 5.1.2; 5.5 and section 7; VFS 5.12, point 5 | 10.5, T6 covers the server refusal |
 | O40, point 2: converted at receipt | 5.3, point 9 | 10.5, T6 |
 | O40, point 2, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field, otherwise "not measured" with no value | 5.1.1 and 5.1.2, WT5; S2, 5.7, point 1 | S2's KA16 (not measured) and KA19 (a qualified field read and warned on) |
 | N31, points 1 and 2 | every MISSING cell; section 12 | review; the capture-backed revision (Q1) |
@@ -709,8 +717,9 @@ and asserts that every time either converts or is refused, never wraps.
   time type. Until such a check exists (gap), by review.
 - **T6 Refusal scope.** Use a valid status reply with a high-bit
   WT1 word. The decode succeeds and the data version and promise
-  fields stand. A long listing that needs the time gets `Protocol`
-  with WT1 and the conversion error in the side channel. A file
+  fields stand. An attribute request that needs the time gets `Protocol`
+  (`EIO` on POSIX), with WT1 and the conversion error in the side channel.
+  Exercise the refusal independently of Q5's POSIX attributes hold. A file
   read that does not need the time succeeds.
 - **T7 Every deadline failure grants nothing** (section 6, point 7).
   In the simulator, a status reply with a promise, handled with in turn:
@@ -865,13 +874,14 @@ The values, comparison counts and provenance are in
   correction first, then the cut, with S2, 5.7, point 6, changed to
   match. Only matters once S2's gate opens.
 - **Q5. Which times a layer shows.** The first anonymous `ls -l`
-  shows WT1 as modification time. WT2, callback expiry and the
+  uses WT1 for modification time. WT2, callback expiry and the
   fileserver's current time supply no listing timestamp. The full
   VFS `Attributes` reply also requires access and change times
   ([VFS contract](vfs-contract.md#57-values), 5.7, point 1). L16
   qualifies neither. The layer and contract review must settle how
   those fields are supplied before a full POSIX attributes reply can
-  serve that listing (VFS contract 5.6, point 7). The agreed WT1
+  serve that listing (VFS contract 5.6, point 7). Track that decision
+  as a contract issue (S3 Q1, row 8). The agreed WT1
   range fits the [FUSE encoder](fuse-codec.md#55-encoding), 5.5,
   point 8. If later evidence qualifies negative times, the current
   FUSE reply range still excludes them.
