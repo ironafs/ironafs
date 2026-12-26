@@ -130,6 +130,42 @@ impl Extensions {
     }
 }
 
+/// The tags of a request's extensions that the core ignored, which its
+/// reply names (N41, point 9): at most [`MAX_EXTENSIONS`], each once, as
+/// in the request's own list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IgnoredExtensions(Vec<u32>);
+
+impl IgnoredExtensions {
+    /// These tags, in this order. [`Extensions::ignored_tags`] gives the
+    /// tags of a list.
+    ///
+    /// # Errors
+    ///
+    /// The first of these that applies, at the first tag it applies to:
+    /// [`ExtensionError::TooMany`] if [`MAX_EXTENSIONS`] tags come before
+    /// it; [`ExtensionError::Duplicate`] if it is one of them.
+    pub fn new(tags: impl IntoIterator<Item = u32>) -> Result<Self, ExtensionError> {
+        let mut held = Vec::new();
+        for tag in tags {
+            if held.len() >= MAX_EXTENSIONS {
+                return Err(ExtensionError::TooMany);
+            }
+            if held.contains(&tag) {
+                return Err(ExtensionError::Duplicate);
+            }
+            held.push(tag);
+        }
+        Ok(Self(held))
+    }
+
+    /// The tags.
+    #[must_use]
+    pub fn tags(&self) -> &[u32] {
+        &self.0
+    }
+}
+
 /// Why an extension or a list was refused. A request whose list breaks a
 /// bound is refused whole as
 /// [`VfsError::NotSupported`](crate::VfsError::NotSupported) (the contract

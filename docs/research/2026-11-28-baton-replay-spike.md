@@ -5,9 +5,8 @@
 
 **This is a spike.** It ships nothing and no IronAFS crate holds its code.
 Its code is not in the repository; if it is ever merged, it is under the
-draft-specification exception ([specs README](../specs/README.md),
-"Status": "Code that implements a `draft` specification does not merge,
-except a spike that says so and is not shipped"). It answers the first part of the seams and scheduling
+draft-specification exception for a spike that says so and is not
+shipped ([specs README](../specs/README.md), "Status"). It answers the first part of the seams and scheduling
 specification's section 13, Q11, and does not close it (section 5 below).
 Labels follow this directory's [README](README.md). Section and point
 numbers without a document name are those of

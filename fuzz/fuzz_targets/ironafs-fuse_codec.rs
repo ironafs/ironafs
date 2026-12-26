@@ -4,8 +4,8 @@
 #![no_main]
 
 //! Decodes a frame twice in each session phase and checks that the same
-//! input gives the same result and that LOOKUP keeps the wire name bytes,
-//! within the harness budget of fuse-codec.md 10.4.
+//! input gives the same result and that what was accepted has the values of
+//! the wire bytes, within the harness budget of fuse-codec.md 10.4.
 
 use libfuzzer_sys::fuzz_target;
 

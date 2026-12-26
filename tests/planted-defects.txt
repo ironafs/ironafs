@@ -161,3 +161,286 @@ anchor: if bytes.contains(&b'/') {
 change: if bytes.starts_with(b"/") {
 package: ironafs-vfs
 test: name::tests::name_refuses_a_slash_anywhere
+
+# ironafs-vfs: the bounds on operation arguments and replies
+# (docs/specs/vfs-contract.md, 5.2, 5.4 and 5.5).
+
+guard: a mode refuses file type bits even when they fit in sixteen bits
+file: crates/ironafs-vfs/src/attributes.rs
+anchor: if !within(bits, Self::ALL) {
+change: if !within(bits, u32::from(u16::MAX)) {
+package: ironafs-vfs
+test: attributes::tests::mode_refuses_any_bit_above_the_twelve
+
+guard: a file size must fit a signed offset
+file: crates/ironafs-vfs/src/attributes.rs
+anchor: if bytes > MAX_OFFSET {
+change: if bytes > MAX_OFFSET + 1 {
+package: ironafs-vfs
+test: attributes::tests::file_size_is_at_most_the_last_offset
+
+guard: a known bit does not excuse an unknown bit in the same set
+file: crates/ironafs-vfs/src/bits.rs
+anchor: bits & !all == 0
+change: bits == 0 || bits & all != 0
+package: ironafs-vfs
+test: bits::tests::access_mask_holds_exactly_read_write_and_execute
+
+guard: an access mask refuses bits defined only for open flags
+file: crates/ironafs-vfs/src/bits.rs
+anchor: Self::READ | Self::WRITE | Self::EXECUTE
+change: OpenFlags::ALL
+package: ironafs-vfs
+test: bits::tests::access_mask_holds_exactly_read_write_and_execute
+
+guard: share access refuses bits defined only for open flags
+file: crates/ironafs-vfs/src/bits.rs
+anchor: Self::READ | Self::WRITE | Self::DELETE
+change: OpenFlags::ALL
+package: ironafs-vfs
+test: bits::tests::share_access_holds_exactly_read_write_and_delete
+
+guard: open flags refuse bits beyond the five defined flags
+file: crates/ironafs-vfs/src/bits.rs
+anchor: Self::DIRECTORY | Self::NON_DIRECTORY;
+change: Self::DIRECTORY | Self::NON_DIRECTORY | (1 << 5);
+package: ironafs-vfs
+test: bits::tests::open_flags_hold_exactly_the_five_defined_flags
+
+guard: a reply names at most sixteen ignored extensions
+file: crates/ironafs-vfs/src/extension.rs
+anchor: if held.len() >= MAX_EXTENSIONS {
+change: if held.len() >= MAX_EXTENSION_BYTES {
+package: ironafs-vfs
+test: extension::tests::ignored_extensions_hold_at_most_the_count_cap
+
+guard: an ignored tag cannot recur even after another tag
+file: crates/ironafs-vfs/src/extension.rs
+anchor: if held.contains(&tag) {
+change: if held.last() == Some(&tag) {
+package: ironafs-vfs
+test: extension::tests::ignored_extensions_refuse_a_repeated_tag
+
+guard: the owning link target constructor propagates validation errors
+file: crates/ironafs-vfs/src/link.rs
+anchor: Self::check(bytes)?;
+change: let _ = Self::check(bytes);
+package: ironafs-vfs
+test: link::tests::link_target_too_long_is_reported_before_a_nul
+
+guard: an empty link target is refused
+file: crates/ironafs-vfs/src/link.rs
+anchor: if bytes.is_empty() {
+change: if bytes == [0] {
+package: ironafs-vfs
+test: link::tests::link_target_refuses_empty
+
+guard: a link target leaves room for the terminating NUL
+file: crates/ironafs-vfs/src/link.rs
+anchor: if bytes.len() > MAX_LINK_TARGET_BYTES {
+change: if bytes.len() > MAX_LINK_TARGET_BYTES + 1 {
+package: ironafs-vfs
+test: link::tests::link_target_holds_at_most_its_cap
+
+guard: a link target refuses a NUL anywhere
+file: crates/ironafs-vfs/src/link.rs
+anchor: if bytes.contains(&0) {
+change: if bytes.ends_with(&[0]) {
+package: ironafs-vfs
+test: link::tests::link_target_refuses_a_nul_anywhere
+
+guard: a listing budget is capped even when it fits in 32 bits
+file: crates/ironafs-vfs/src/listing.rs
+anchor: Ok(bytes) if bytes <= MAX_LISTING_BYTES
+change: Ok(bytes)
+package: ironafs-vfs
+test: listing::tests::listing_budget_refuses_more_than_the_cap
+
+guard: a listing budget is not cut to its low 32 bits before the cap
+file: crates/ironafs-vfs/src/listing.rs
+anchor: match u32::try_from(bytes) {
+change: match u32::try_from(bytes & u64::from(u32::MAX)) {
+package: ironafs-vfs
+test: listing::tests::listing_budget_refuses_more_than_the_cap
+
+guard: the listing budget charges each name padded to four bytes
+file: crates/ironafs-vfs/src/listing.rs
+anchor: self.name.as_bytes().len().next_multiple_of(4)
+change: self.name.as_bytes().len()
+package: ironafs-vfs
+test: listing::tests::entry_counts_24_bytes_and_its_name_padded_to_four
+
+guard: the listing cap applies to the sum of all entries
+file: crates/ironafs-vfs/src/listing.rs
+anchor: .filter(|bytes| *bytes <= cap)
+change: .filter(|_| entry.counted_bytes() <= cap)
+package: ironafs-vfs
+test: listing::tests::listing_refuses_a_page_over_the_cap
+
+guard: an open by node requires both the open disposition and no truncation
+file: crates/ironafs-vfs/src/open.rs
+anchor: && self.flags.bits() & OpenFlags::TRUNCATE == 0
+change: || self.flags.bits() & OpenFlags::TRUNCATE == 0
+package: ironafs-vfs
+test: open::tests::open_by_node_takes_only_the_disposition_open_without_truncate
+
+guard: a read reply holds at most one MiB
+file: crates/ironafs-vfs/src/operation.rs
+anchor: Ok(length) if length <= MAX_DATA_BYTES
+change: Ok(_)
+package: ironafs-vfs
+test: operation::tests::read_data_holds_at_most_the_read_cap
+
+guard: a read range cannot wrap around to a small end
+file: crates/ironafs-vfs/src/range.rs
+anchor: offset.checked_add(length).ok_or(VfsError::OutOfRange)?
+change: offset.wrapping_add(length)
+package: ironafs-vfs
+test: range::tests::byte_range_refuses_a_sum_that_overflows
+
+guard: a read starting at a valid offset must also end within signed offsets
+file: crates/ironafs-vfs/src/range.rs
+anchor: if end > MAX_OFFSET {
+change: if end > MAX_OFFSET && offset > MAX_OFFSET {
+package: ironafs-vfs
+test: range::tests::byte_range_refuses_an_offset_or_an_end_past_the_last_offset
+
+guard: a read request asks for at most one MiB
+file: crates/ironafs-vfs/src/range.rs
+anchor: Ok(length) if length <= MAX_DATA_BYTES
+change: Ok(length)
+package: ironafs-vfs
+test: range::tests::byte_range_refuses_a_length_over_the_cap
+
+guard: a read length is not cut to its low 32 bits before the cap
+file: crates/ironafs-vfs/src/range.rs
+anchor: match u32::try_from(length) {
+change: match u32::try_from(length & u64::from(u32::MAX)) {
+package: ironafs-vfs
+test: range::tests::byte_range_refuses_a_length_over_the_cap
+
+# ironafs-fuse: the codec enforces the contract's data, range and link
+# target limits (docs/specs/fuse-codec.md and docs/specs/vfs-contract.md).
+
+guard: the negotiated write limit cannot exceed the contract data cap
+file: crates/ironafs-fuse/src/lib.rs
+anchor: pub const MAX_DATA: u32 = ironafs_vfs::MAX_DATA_BYTES;
+change: pub const MAX_DATA: u32 = u32::MAX;
+package: ironafs-fuse
+test: init::tests::config_refuses_max_write_over_the_data_cap
+
+guard: READ checks the requested offset together with the size
+file: crates/ironafs-fuse/src/request.rs
+anchor: ByteRange::new(read.offset, u64::from(read.size))
+change: ByteRange::new(0, u64::from(read.size))
+package: ironafs-fuse
+test: request::tests::read_ranges_are_capped
+
+guard: READLINK refuses invalid nonempty targets too
+file: crates/ironafs-fuse/src/reply.rs
+anchor: if LinkTarget::check(target).is_err() {
+change: if let Err(ironafs_vfs::LinkTargetError::Empty) = LinkTarget::check(target) {
+package: ironafs-fuse
+test: reply::tests::link_target_caps
+
+# ironafs-fuse: only requests owed a reply get one, a read-only mount
+# refuses undecoded operations by cause, and READDIR returns a prefix of
+# whole records or a true end (docs/specs/fuse-codec.md, 5.4 to 5.6).
+
+guard: NOTIFY_REPLY never reserves a pending id or takes an error reply
+file: crates/ironafs-fuse/src/opcode.rs
+anchor: Self::Forget | Self::BatchForget | Self::Interrupt | Self::NotifyReply
+change: Self::Forget | Self::BatchForget | Self::Interrupt
+package: ironafs-fuse
+test: session::tests::a_notify_reply_takes_no_reply_and_no_id
+
+guard: a request with a pending id is refused, whatever its opcode
+file: crates/ironafs-fuse/src/session.rs
+anchor: if self.pending.contains(&header.unique) {
+change: if header.opcode != 41 && self.pending.contains(&header.unique) {
+package: ironafs-fuse
+test: session::tests::a_no_reply_request_with_a_pending_id_is_refused
+
+guard: a request that is not decoded reserves its id for the refusal
+file: crates/ironafs-fuse/src/session.rs
+anchor: && opcode::takes_reply(header.opcode)
+change: && opcode::takes_reply(header.opcode) && header.opcode != 16
+package: ironafs-fuse
+test: session::tests::a_request_that_is_not_decoded_is_owed_its_refusal
+
+guard: the decoder gives a well-formed NOTIFY_REPLY no reply token
+file: crates/ironafs-fuse/src/request.rs
+anchor: Opcode::NotifyReply => Request::NotifyReply,
+change: Opcode::NotifyReply => Request::Unknown { opcode: opcode.number(), reply: ReplyTo::new(session, unique, 0) },
+package: ironafs-fuse
+test: request::tests::opcodes_not_decoded_and_unknown
+
+guard: an undecoded WRITE must be answered with an error
+file: crates/ironafs-fuse/src/request.rs
+anchor: Opcode::Write => not_decoded(NotDecodedOpcode::Write),
+change: Opcode::Write => Request::NotifyReply,
+package: ironafs-fuse
+test: request::tests::each_opcode_not_decoded_is_answered_by_its_cause
+
+guard: a read-only mount refuses RENAME2 as a rename with flags
+file: crates/ironafs-fuse/src/errno.rs
+anchor: NotDecodedOpcode::Rename2 => return for_rename_with_flags(VfsError::NotSupported),
+change: NotDecodedOpcode::Rename2 => VfsError::NotSupported,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
+guard: a read-only mount refuses a change as read-only
+file: crates/ironafs-fuse/src/errno.rs
+anchor: | NotDecodedOpcode::Create => VfsError::ReadOnly,
+change: | NotDecodedOpcode::Create => VfsError::NotSupported,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
+guard: a read-only mount refuses what the contract lacks as not supported
+file: crates/ironafs-fuse/src/errno.rs
+anchor: | NotDecodedOpcode::CopyFileRange64 => VfsError::NotSupported,
+change: | NotDecodedOpcode::CopyFileRange64 => VfsError::ReadOnly,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
+guard: the READDIR reply token is limited to the size requested
+file: crates/ironafs-fuse/src/request.rs
+anchor: Request::Readdir {
+change: let read = Read { size: MAX_DATA, ..read }; Request::Readdir {
+package: ironafs-fuse
+test: directory::a_directory_reply_is_the_entries_that_fit_in_order
+
+guard: the READDIR size limit applies to all records together
+file: crates/ironafs-fuse/src/reply.rs
+anchor: .filter(|end| u32::try_from(*end).is_ok_and(|end| end <= limit))
+change: .filter(|end| u32::try_from(*end - out.len()).is_ok_and(|size| size <= limit))
+package: ironafs-fuse
+test: reply::tests::a_directory_reply_fills_the_largest_size
+
+guard: a directory record must fit with its padding
+file: crates/ironafs-fuse/src/reply.rs
+anchor: .and_then(|size| size.checked_next_multiple_of(DIRENT_ALIGN))
+change: .map(|size| size)
+package: ironafs-fuse
+test: reply::tests::a_first_entry_that_does_not_fit_is_not_an_end
+
+guard: READDIR stops at the first entry that does not fit
+file: crates/ironafs-fuse/src/reply.rs
+anchor: break;
+change: continue;
+package: ironafs-fuse
+test: reply::tests::a_later_entry_never_takes_the_place_of_one_that_does_not_fit
+
+guard: a first entry that does not fit overrides the reported end
+file: crates/ironafs-fuse/src/reply.rs
+anchor: rest = Listing::Continues;
+change: rest = Listing::Ended;
+package: ironafs-fuse
+test: session::tests::a_refused_listing_can_be_answered_with_the_recorded_einval
+
+guard: an empty batch from a continuing listing cannot signal the end
+file: crates/ironafs-fuse/src/reply.rs
+anchor: if records.is_empty() && rest == Listing::Continues {
+change: if !records.is_empty() && rest == Listing::Continues {
+package: ironafs-fuse
+test: reply::tests::no_entries_are_an_end_only_when_the_listing_ended

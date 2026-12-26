@@ -73,12 +73,23 @@ impl Name {
 
 impl fmt::Debug for Name {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Name(\"")?;
-        for byte in &self.0 {
-            write!(formatter, "{}", byte.escape_ascii())?;
-        }
-        formatter.write_str("\")")
+        write_escaped(formatter, "Name", &self.0)
     }
+}
+
+/// Writes `bytes` as the debug form of the type `type_name` that wraps
+/// them, each byte escaped as ASCII, so bytes that are not UTF-8, and
+/// control bytes, show as what they are and cannot disturb a log.
+pub(crate) fn write_escaped(
+    formatter: &mut fmt::Formatter<'_>,
+    type_name: &str,
+    bytes: &[u8],
+) -> fmt::Result {
+    write!(formatter, "{type_name}(\"")?;
+    for byte in bytes {
+        write!(formatter, "{}", byte.escape_ascii())?;
+    }
+    formatter.write_str("\")")
 }
 
 /// Why bytes are not a [`Name`].

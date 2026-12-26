@@ -6,7 +6,8 @@
 use std::fs;
 use std::path::Path;
 
-use ironafs_fuse::request::{DecodeError, Malformed, Request, RequestError};
+use ironafs_fuse::NotDecodedOpcode;
+use ironafs_fuse::request::{DecodeError, Malformed, Read, Request, RequestError};
 
 use super::decode_invariants::check_input;
 
@@ -58,4 +59,42 @@ fn replay_batch_forget_at_cap_decodes() {
 fn replay_batch_forget_over_cap_is_skipped() {
     let input = read_seed("batch-forget-over-cap", 4097);
     assert_eq!(check_input(&input), None);
+}
+
+#[test]
+fn replay_readdir_at_the_size_cap_decodes() {
+    let input = read_seed("readdir-at-size-cap", 80);
+    let (_, after) = check_input(&input).expect("READDIR is within the harness budget");
+    let Ok((_, Request::Readdir { read, .. })) = after else {
+        panic!("negotiated READDIR: {after:?}");
+    };
+    assert_eq!(
+        read,
+        Read {
+            fh: 5,
+            offset: 0x8000_0000_0000_0011,
+            size: 1_048_576,
+            lock_owner: Some(9),
+            flags: 0x1_0000,
+        }
+    );
+}
+
+#[test]
+fn replay_mkdir_is_not_decoded() {
+    let input = read_seed("mkdir-not-decoded", 43);
+    let (_, after) = check_input(&input).expect("MKDIR is within the harness budget");
+    assert!(
+        matches!(
+            after,
+            Ok((
+                _,
+                Request::NotDecoded {
+                    opcode: NotDecodedOpcode::Mkdir,
+                    ..
+                }
+            ))
+        ),
+        "{after:?}"
+    );
 }
