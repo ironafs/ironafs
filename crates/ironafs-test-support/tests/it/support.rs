@@ -209,6 +209,12 @@ pub(crate) fn ack_overflow(core: &ScriptedCore, binding: BindingId, revision: Re
     core.ack(binding, Ack::Overflow { revision });
 }
 
+pub(crate) fn completions(
+    core: &ScriptedCore,
+) -> impl Fn(BindingId) -> Option<(RequestId, Completion)> {
+    |binding| core.next_completion(binding)
+}
+
 #[track_caller]
 pub(crate) fn take_ok(
     next: &dyn Fn(BindingId) -> Option<(RequestId, Completion)>,

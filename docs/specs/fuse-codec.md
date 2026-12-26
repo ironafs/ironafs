@@ -463,13 +463,20 @@ In this order; the first failure is the result.
       does TMPFILE, for which the contract has no operation.
     - No field of the body is read. For a change, vfs-contract 5.6, point 8,
       allows this on a read-only mount only, for each request by itself. The
-      other opcodes are refused because the codec does not decode them, on
-      any mount, and no value of theirs is used.
+      other opcodes are no changes: the same point allows their refusal on
+      any mount, because the codec does not decode them.
+    - GETLK, SETLK and SETLKW wait on L33, and the layer does not ask for
+      their flags (5.5). An IOCTL is no `control`: the layer builds none
+      from it [OWN].
     - For the opcodes of section 13, Q1, parts 3 to 5, this answer is for
       now only: the contract offers their operations, so the Linux layer
       does not ship with it.
+    - READDIRPLUS is a form of `read_directory` that the contract does not
+      offer: an entry carries no attributes (vfs-contract 5.5).
     - An opcode leaves this rule when the codec decodes it (section 13,
-      Q1). A writable mount does not use it.
+      Q1). On a writable mount no change is answered by this table, in
+      whichever row it stands; one the contract names is decoded first
+      (vfs-contract 5.6, point 8).
 
     **What the kernel does is not known from a registered source,** and the
     table does not rest on it:
@@ -831,7 +838,7 @@ Section 13, Q1, part 2, says what is missing.
    `InitPending`) gets the request error's `EIO`, and the phase stays
    too.
 4. **Encoder refusals** (data over the size the READ asked for, a link
-   target outside its cap, a configuration over its cap) are errors
+   target outside its cap) are errors
    returned to the layer, which answers `EIO` instead (vfs-contract
    5.12, `Protocol`) [OWN]. For a listing that goes on with no entry
    that fits it answers `EINVAL` (5.5, point 12).
@@ -872,7 +879,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L2, point 4; N47, point 6 | 5.4, point 10 | `request::tests::statx_decodes`, `reply::tests::statx_reply_layout_without_birth_time`, `statx_reply_reports_a_birth_time_it_has` |
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
-| One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
+| One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `a_request_that_is_not_decoded_is_owed_its_refusal`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
 | vfs-contract 5.5, point 3; C46, point 4; L1, point 2: whole entries, never a false end | 5.5, point 12 | `reply::tests::directory_reply_layout`, `directory_reply_holds_whole_records_only`, `a_later_entry_never_takes_the_place_of_one_that_does_not_fit`, `a_first_entry_that_does_not_fit_is_not_an_end`, `no_entries_are_an_end_only_when_the_listing_ended`; `session::tests::a_cookie_comes_back_as_a_later_offset`, `the_end_of_a_listing_is_the_recorded_empty_reply`, `a_refused_listing_can_be_answered_with_the_recorded_einval`; `tests/it/directory.rs` |
 | L1, point 2: no made-up kind | 5.5, point 12 | `session::tests::a_recorded_readdir_is_answered_with_the_recorded_records`, `reply::tests::directory_reply_writes_unknown_kind_as_zero` |
 | INIT answered from its own offer, in its major's shape | 5.3, point 1 | `session::tests::init_answers_in_the_shape_its_major_allows`; `reply::tests::init_major_only_reply_for_a_newer_major`, `init_refusal_is_eproto` |
@@ -1190,6 +1197,11 @@ matter. Section 13, Q11, lists the kernels still to be measured.
   rests on FM11, for a notification about an entry or inode that is not
   cached (vfs-contract 5.10, point 4). A different answer on one of them
   changes the specification that rests on it, not only that row.
+- **Q12. FORGET of the mount's root.** Does a kernel ever send FORGET or
+  BATCH_FORGET for node 1, at unmount or before, and with what count? No
+  registered source says so. The core counts a `forget` it cannot match as
+  a layer fault (vfs-contract 5.6, point 4); if a healthy mount sends one,
+  the layer leaves it out. To be observed at the first mount (M2a-30).
 
 ## 14. Review
 

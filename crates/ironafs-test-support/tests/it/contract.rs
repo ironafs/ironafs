@@ -14,8 +14,8 @@ use ironafs_vfs::{
 
 use crate::support::{
     ALICE, ALICE_BYTES, BOB, BOB_BYTES, DEVICE, FILE, LINK_TARGET, NO_READ_FILE, ROOT, SUBDIR,
-    SUID_BYTES, SUID_FILE, SYMLINK, envelope, envelope_with, name, open_read, populate_tree,
-    sample_statistics, take_err, take_ok,
+    SUID_BYTES, SUID_FILE, SYMLINK, completions, envelope, envelope_with, name, open_read,
+    populate_tree, sample_statistics, take_err, take_ok,
 };
 
 /// A core under test and the bindings, callers and completion channel a
@@ -41,7 +41,7 @@ fn with_scripted(run: impl FnOnce(&Harness<'_>)) {
     let alice = core.mint_caller(first, ALICE).unwrap();
     let bob = core.mint_caller(first, BOB).unwrap();
     let alice_second = core.mint_caller(second, ALICE).unwrap();
-    let next = |binding| core.next_completion(binding);
+    let next = completions(&core);
     let faults = |binding| core.layer_faults(binding);
     let harness = Harness {
         core: &core,

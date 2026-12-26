@@ -108,6 +108,28 @@ pub(super) struct OpenRequest {
     pub(super) outcome: PreparedOutcome,
 }
 
+impl OpenRequest {
+    pub(super) fn new(
+        auth: TicketAuth,
+        cancel: WatchRef,
+        ignored_extensions: IgnoredExtensions,
+        lock_set: Vec<(NodeId, u64)>,
+        caller_right_checks: Vec<(NodeId, u32)>,
+        outcome: PreparedOutcome,
+    ) -> Self {
+        Self {
+            auth,
+            cancel,
+            ignored_extensions,
+            lock_set,
+            require_held: None,
+            refuse_unlinked: None,
+            caller_right_checks,
+            outcome,
+        }
+    }
+}
+
 impl fmt::Debug for OpenRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenRequest")
@@ -121,7 +143,6 @@ impl fmt::Debug for OpenRequest {
 /// Per-binding operation state beside the invalidation stream.
 #[derive(Debug)]
 pub(super) struct BindingState {
-    refs: BTreeMap<NodeId, u64>,
     root: Option<NodeId>,
     looked_up: BTreeSet<(NodeId, ContextId, CredentialGeneration)>,
     open: BTreeMap<RequestId, OpenRequest>,
@@ -133,7 +154,6 @@ pub(super) struct BindingState {
 impl BindingState {
     pub(super) const fn new() -> Self {
         Self {
-            refs: BTreeMap::new(),
             root: None,
             looked_up: BTreeSet::new(),
             open: BTreeMap::new(),
@@ -143,51 +163,15 @@ impl BindingState {
         }
     }
 
-    pub(super) fn hold(&mut self, node: NodeId) {
-        let count = self.refs.entry(node).or_insert(0);
-        *count = count.saturating_add(1);
-    }
-
     pub(super) fn set_root(&mut self, node: NodeId) {
         self.root = Some(node);
-        self.hold(node);
     }
 
     pub(super) fn is_root(&self, node: NodeId) -> bool {
         self.root == Some(node)
     }
 
-    pub(super) fn holds(&self, node: NodeId) -> bool {
-        self.refs.contains_key(&node)
-    }
-
-    pub(super) fn ref_count(&self, node: NodeId) -> u64 {
-        self.refs.get(&node).copied().unwrap_or(0)
-    }
-
-    /// Drops `count` references to `node`. Returns `(excess_fault,
-    /// dropped_to_zero)`. Never wraps (5.6, point 4), and never drops the
-    /// pinned reference of the binding's root node.
-    pub(super) fn forget(&mut self, node: NodeId, count: u64) -> (bool, bool) {
-        if count == 0 {
-            return (false, false);
-        }
-        // The reference that attaching gave the root is not the layer's.
-        let pinned = u64::from(self.is_root(node));
-        let given = self.ref_count(node).saturating_sub(pinned);
-        let excess = count > given;
-        let remaining = pinned.saturating_add(given.saturating_sub(count));
-        if remaining == 0 {
-            self.drop_node(node);
-            (excess, true)
-        } else {
-            self.refs.insert(node, remaining);
-            (excess, false)
-        }
-    }
-
-    fn drop_node(&mut self, node: NodeId) {
-        self.refs.remove(&node);
+    pub(super) fn forget_lookup(&mut self, node: NodeId) {
         self.looked_up.retain(|(held, _, _)| *held != node);
     }
 
@@ -251,17 +235,9 @@ impl BindingState {
     }
 
     pub(super) fn teardown(&mut self) {
-        let open = std::mem::take(&mut self.open);
-        for (request, entry) in open {
-            self.push_completion(
-                request,
-                Completion {
-                    outcome: Err(VfsError::Interrupted),
-                    ignored_extensions: entry.ignored_extensions,
-                },
-            );
+        while let Some(&request) = self.open.keys().next() {
+            self.cancel(request);
         }
-        self.refs.clear();
         self.looked_up.clear();
         self.root = None;
         self.holding = false;

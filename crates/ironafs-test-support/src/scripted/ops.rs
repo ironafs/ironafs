@@ -48,6 +48,21 @@ impl AdmittedCaller {
     }
 }
 
+impl AdmittedHandle {
+    const fn auth(&self, required_right: u32) -> TicketAuth {
+        let info = self.handle;
+        TicketAuth::Handle {
+            nonce: info.nonce,
+            handle: info.handle,
+            context: info.context,
+            generation: info.generation,
+            node: info.node,
+            rights_at_open: info.rights_at_open,
+            required_right,
+        }
+    }
+}
+
 pub(super) fn lookup(
     state: &mut State,
     envelope: Envelope,
@@ -58,61 +73,25 @@ pub(super) fn lookup(
     let Some(req) = admit_caller(state, envelope, caller) else {
         return;
     };
-    let mut lock_set = vec![(parent, state.tree.break_counter(parent))];
+    let mut lock_set = Vec::new();
     let mut caller_right_checks = Vec::new();
-    let outcome = prepare_lookup(
+    let resolved = resolve_entry(
         state,
         &req,
         parent,
         name,
         &mut lock_set,
         &mut caller_right_checks,
-    );
-    let entry = OpenRequest {
-        auth: req.auth(),
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        lock_set,
-        require_held: None,
-        refuse_unlinked: None,
-        caller_right_checks,
-        outcome,
-    };
-    enqueue_or_submit(state, req.binding, req.request, entry);
-}
-
-fn prepare_lookup(
-    state: &State,
-    req: &AdmittedCaller,
-    parent: NodeId,
-    name: &Name,
-    lock_set: &mut Vec<(NodeId, u64)>,
-    caller_right_checks: &mut Vec<(NodeId, u32)>,
-) -> PreparedOutcome {
-    if !binding_holds(state, req.binding, parent) || state.node_stale(parent) {
-        return PreparedOutcome::Error(VfsError::Stale);
-    }
-    match state.tree.kind(parent) {
-        None => return PreparedOutcome::Error(VfsError::Stale),
-        Some(NodeKind::Directory) => {}
-        Some(_) => return PreparedOutcome::Error(VfsError::NotADirectory),
-    }
-    if state.tree.effective_access_bits(parent, req.context) & AccessMask::EXECUTE == 0 {
-        return PreparedOutcome::Error(VfsError::Access);
-    }
-    caller_right_checks.push((parent, AccessMask::EXECUTE));
-    let child = match state.tree.lookup(parent, name) {
-        Ok(child) => child,
-        Err(error) => return PreparedOutcome::Error(error),
-    };
-    if child != parent {
-        lock_set.push((child, state.tree.break_counter(child)));
-    }
-    if state.node_stale(child) {
-        return PreparedOutcome::Error(VfsError::Stale);
-    }
-    match state.tree.attributes_for(child, req.context) {
-        Ok(attributes) => PreparedOutcome::Reply {
+        None,
+    )
+    .and_then(|child| {
+        state
+            .tree
+            .attributes_for(child, req.context)
+            .map(|attributes| (child, attributes))
+    });
+    let outcome = match resolved {
+        Ok((child, attributes)) => PreparedOutcome::Reply {
             reply: Reply::Entry(attributes),
             effect: ClaimEffect::AddLookup {
                 child,
@@ -121,7 +100,52 @@ fn prepare_lookup(
             },
         },
         Err(error) => PreparedOutcome::Error(error),
+    };
+    let entry = OpenRequest::new(
+        req.auth(),
+        req.cancel,
+        req.ignored,
+        lock_set,
+        caller_right_checks,
+        outcome,
+    );
+    enqueue_or_submit(state, req.binding, req.request, entry);
+}
+
+fn resolve_entry(
+    state: &State,
+    req: &AdmittedCaller,
+    parent: NodeId,
+    name: &Name,
+    lock_set: &mut Vec<(NodeId, u64)>,
+    caller_right_checks: &mut Vec<(NodeId, u32)>,
+    require_held: Option<&mut Option<NodeId>>,
+) -> Result<NodeId, VfsError> {
+    lock_set.push((parent, state.tree.break_counter(parent)));
+    if !binding_holds(state, req.binding, parent) || state.node_stale(parent) {
+        return Err(VfsError::Stale);
     }
+    match state.tree.kind(parent) {
+        None => return Err(VfsError::Stale),
+        Some(NodeKind::Directory) => {}
+        Some(_) => return Err(VfsError::NotADirectory),
+    }
+    if state.tree.effective_access_bits(parent, req.context) & AccessMask::EXECUTE == 0 {
+        return Err(VfsError::Access);
+    }
+    // Open rechecks the parent hold at claim, even if name resolution fails.
+    if let Some(require_held) = require_held {
+        *require_held = Some(parent);
+    }
+    caller_right_checks.push((parent, AccessMask::EXECUTE));
+    let child = state.tree.lookup(parent, name)?;
+    if child != parent {
+        lock_set.push((child, state.tree.break_counter(child)));
+    }
+    if state.node_stale(child) {
+        return Err(VfsError::Stale);
+    }
+    Ok(child)
 }
 
 pub(super) fn get_attributes(
@@ -144,16 +168,14 @@ pub(super) fn get_attributes(
             Err(error) => PreparedOutcome::Error(error),
         }
     };
-    let entry = OpenRequest {
-        auth: req.auth(),
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        lock_set: vec![(node, state.tree.break_counter(node))],
-        require_held: None,
-        refuse_unlinked: None,
-        caller_right_checks: Vec::new(),
+    let entry = OpenRequest::new(
+        req.auth(),
+        req.cancel,
+        req.ignored,
+        vec![(node, state.tree.break_counter(node))],
+        Vec::new(),
         outcome,
-    };
+    );
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -185,16 +207,14 @@ pub(super) fn access(
             PreparedOutcome::Error(VfsError::Access)
         }
     };
-    let entry = OpenRequest {
-        auth: req.auth(),
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        lock_set: vec![(node, state.tree.break_counter(node))],
-        require_held: None,
-        refuse_unlinked: None,
+    let entry = OpenRequest::new(
+        req.auth(),
+        req.cancel,
+        req.ignored,
+        vec![(node, state.tree.break_counter(node))],
         caller_right_checks,
         outcome,
-    };
+    );
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -237,16 +257,16 @@ fn prepare_open(
     open: &Open,
 ) -> (BindingId, RequestId, OpenRequest) {
     let plan = resolve_open(state, &req, open);
-    let entry = OpenRequest {
-        auth: req.auth(),
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        lock_set: plan.lock_set,
-        require_held: plan.require_held,
-        refuse_unlinked: plan.refuse_unlinked,
-        caller_right_checks: plan.caller_right_checks,
-        outcome: plan.outcome,
-    };
+    let mut entry = OpenRequest::new(
+        req.auth(),
+        req.cancel,
+        req.ignored,
+        plan.lock_set,
+        plan.caller_right_checks,
+        plan.outcome,
+    );
+    entry.require_held = plan.require_held;
+    entry.refuse_unlinked = plan.refuse_unlinked;
     (req.binding, req.request, entry)
 }
 
@@ -339,29 +359,15 @@ fn resolve_open_target(
 ) -> Result<(NodeId, bool), VfsError> {
     match target {
         OpenTarget::Entry { parent, name } => {
-            plan.lock_set
-                .push((*parent, state.tree.break_counter(*parent)));
-            if !binding_holds(state, req.binding, *parent) || state.node_stale(*parent) {
-                return Err(VfsError::Stale);
-            }
-            match state.tree.kind(*parent) {
-                None => return Err(VfsError::Stale),
-                Some(NodeKind::Directory) => {}
-                Some(_) => return Err(VfsError::NotADirectory),
-            }
-            if state.tree.effective_access_bits(*parent, req.context) & AccessMask::EXECUTE == 0 {
-                return Err(VfsError::Access);
-            }
-            plan.require_held = Some(*parent);
-            plan.caller_right_checks
-                .push((*parent, AccessMask::EXECUTE));
-            let child = state.tree.lookup(*parent, name)?;
-            if child != *parent {
-                plan.lock_set.push((child, state.tree.break_counter(child)));
-            }
-            if state.node_stale(child) {
-                return Err(VfsError::Stale);
-            }
+            let child = resolve_entry(
+                state,
+                req,
+                *parent,
+                name,
+                &mut plan.lock_set,
+                &mut plan.caller_right_checks,
+                Some(&mut plan.require_held),
+            )?;
             Ok((child, true))
         }
         OpenTarget::Node(node) => {
@@ -398,16 +404,15 @@ pub(super) fn open_directory(
         &mut require_held,
         &mut caller_right_checks,
     );
-    let entry = OpenRequest {
-        auth: req.auth(),
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        lock_set: vec![(node, state.tree.break_counter(node))],
-        require_held,
-        refuse_unlinked: None,
+    let mut entry = OpenRequest::new(
+        req.auth(),
+        req.cancel,
+        req.ignored,
+        vec![(node, state.tree.break_counter(node))],
         caller_right_checks,
         outcome,
-    };
+    );
+    entry.require_held = require_held;
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -470,16 +475,14 @@ pub(super) fn read_link(state: &mut State, envelope: Envelope, caller: &CallerCa
             Err(error) => PreparedOutcome::Error(error),
         }
     };
-    let entry = OpenRequest {
-        auth: req.auth(),
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        lock_set: vec![(node, state.tree.break_counter(node))],
-        require_held: None,
-        refuse_unlinked: None,
+    let entry = OpenRequest::new(
+        req.auth(),
+        req.cancel,
+        req.ignored,
+        vec![(node, state.tree.break_counter(node))],
         caller_right_checks,
         outcome,
-    };
+    );
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -502,16 +505,14 @@ pub(super) fn statistics(state: &mut State, envelope: Envelope, caller: &CallerC
             None => PreparedOutcome::Error(VfsError::Unreachable),
         }
     };
-    let entry = OpenRequest {
-        auth: req.auth(),
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        lock_set: vec![(node, state.tree.break_counter(node))],
-        require_held: None,
-        refuse_unlinked: None,
-        caller_right_checks: Vec::new(),
+    let entry = OpenRequest::new(
+        req.auth(),
+        req.cancel,
+        req.ignored,
+        vec![(node, state.tree.break_counter(node))],
+        Vec::new(),
         outcome,
-    };
+    );
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -522,24 +523,14 @@ pub(super) fn read(state: &mut State, envelope: Envelope, handle: &HandleCap, ra
     let info = req.handle;
     let mut required_right = 0;
     let outcome = prepare_read(state, info, range, &mut required_right);
-    let entry = OpenRequest {
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        auth: TicketAuth::Handle {
-            nonce: info.nonce,
-            handle: info.handle,
-            context: info.context,
-            generation: info.generation,
-            node: info.node,
-            rights_at_open: info.rights_at_open,
-            required_right,
-        },
-        lock_set: vec![(info.node, state.tree.break_counter(info.node))],
-        require_held: None,
-        refuse_unlinked: None,
-        caller_right_checks: Vec::new(),
+    let entry = OpenRequest::new(
+        req.auth(required_right),
+        req.cancel,
+        req.ignored,
+        vec![(info.node, state.tree.break_counter(info.node))],
+        Vec::new(),
         outcome,
-    };
+    );
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -604,24 +595,14 @@ pub(super) fn read_directory(
     let info = req.handle;
     let mut required_right = 0;
     let outcome = prepare_read_directory(state, info, cookie, budget, &mut required_right);
-    let entry = OpenRequest {
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        auth: TicketAuth::Handle {
-            nonce: info.nonce,
-            handle: info.handle,
-            context: info.context,
-            generation: info.generation,
-            node: info.node,
-            rights_at_open: info.rights_at_open,
-            required_right,
-        },
-        lock_set: vec![(info.node, state.tree.break_counter(info.node))],
-        require_held: None,
-        refuse_unlinked: None,
-        caller_right_checks: Vec::new(),
+    let entry = OpenRequest::new(
+        req.auth(required_right),
+        req.cancel,
+        req.ignored,
+        vec![(info.node, state.tree.break_counter(info.node))],
+        Vec::new(),
         outcome,
-    };
+    );
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -728,24 +709,14 @@ pub(super) fn get_information(state: &mut State, envelope: Envelope, handle: &Ha
             Err(error) => PreparedOutcome::Error(error),
         }
     };
-    let entry = OpenRequest {
-        cancel: req.cancel,
-        ignored_extensions: req.ignored,
-        auth: TicketAuth::Handle {
-            nonce: info.nonce,
-            handle: info.handle,
-            context: info.context,
-            generation: info.generation,
-            node: info.node,
-            rights_at_open: info.rights_at_open,
-            required_right: 0,
-        },
-        lock_set: vec![(info.node, state.tree.break_counter(info.node))],
-        require_held: None,
-        refuse_unlinked: None,
-        caller_right_checks: Vec::new(),
+    let entry = OpenRequest::new(
+        req.auth(0),
+        req.cancel,
+        req.ignored,
+        vec![(info.node, state.tree.break_counter(info.node))],
+        Vec::new(),
         outcome,
-    };
+    );
     enqueue_or_submit(state, req.binding, req.request, entry);
 }
 
@@ -753,15 +724,18 @@ pub(super) fn forget(state: &mut State, binding: BindingId, node: NodeId, count:
     if !state.ledger.attached(binding) {
         return;
     }
-    let Some(binding_state) = state.bindings.get_mut(&binding) else {
+    let (Some(binding_state), Some(stream)) = (
+        state.bindings.get_mut(&binding),
+        state.streams.get_mut(&binding),
+    ) else {
         return;
     };
-    let (excess, dropped) = binding_state.forget(node, count);
+    let (excess, dropped) = stream.forget(node, count, binding_state.is_root(node));
     if excess {
         state.ledger.fault(binding);
     }
-    if dropped && let Some(stream) = state.streams.get_mut(&binding) {
-        stream.unhold(node);
+    if dropped {
+        binding_state.forget_lookup(node);
     }
 }
 
@@ -944,12 +918,9 @@ fn apply_claim_effect(state: &mut State, binding: BindingId, effect: ClaimEffect
             context,
             generation,
         } => {
+            let _ = state.hold(binding, child);
             if let Some(binding_state) = state.bindings.get_mut(&binding) {
-                binding_state.hold(child);
                 binding_state.record_lookup(child, context, generation);
-            }
-            if let Some(stream) = state.streams.get_mut(&binding) {
-                stream.hold(child);
             }
         }
         ClaimEffect::CommitCookies {
@@ -983,13 +954,15 @@ fn mint_on_claim(state: &mut State, binding: BindingId, effect: ClaimEffect) -> 
                 rights_at_open,
             });
             if add_ref {
-                if let Some(binding_state) = state.bindings.get_mut(&binding) {
-                    binding_state.hold(node);
-                    binding_state.record_lookup(node, context, generation);
-                }
-                if let Some(stream) = state.streams.get_mut(&binding) {
-                    stream.hold(node);
-                }
+                apply_claim_effect(
+                    state,
+                    binding,
+                    ClaimEffect::AddLookup {
+                        child: node,
+                        context,
+                        generation,
+                    },
+                );
             }
             Reply::Opened {
                 handle,
@@ -1179,9 +1152,9 @@ fn complete_error(
 
 fn binding_holds(state: &State, binding: BindingId, node: NodeId) -> bool {
     state
-        .bindings
+        .streams
         .get(&binding)
-        .is_some_and(|held| held.holds(node))
+        .is_some_and(|stream| stream.holds(node))
 }
 
 fn binding_is_root(state: &State, binding: BindingId, node: NodeId) -> bool {

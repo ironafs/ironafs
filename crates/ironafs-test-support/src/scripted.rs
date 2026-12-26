@@ -69,6 +69,8 @@ use ironafs_vfs::{
     RequestId, Scope, VfsError,
 };
 
+use crate::locking::lock;
+
 use binding::BindingState;
 use ledger::Ledger;
 use stream::{Answer, Stream};
@@ -120,6 +122,14 @@ struct State {
 }
 
 impl State {
+    fn hold(&mut self, binding: BindingId, node: NodeId) -> Result<(), VfsError> {
+        self.streams
+            .get_mut(&binding)
+            .ok_or(VfsError::Stale)?
+            .hold(node);
+        Ok(())
+    }
+
     fn node_stale(&self, node: NodeId) -> bool {
         self.streams.values().any(|stream| stream.stale(node))
     }
@@ -252,9 +262,10 @@ impl ScriptedCore {
 
     /// The binding dies: its caller capabilities and handles act no more
     /// (C14, point 3), any open requests complete once with
-    /// [`VfsError::Interrupted`] (5.8, point 9), its pending events are
-    /// dropped, and a node stale only from its failed purge is stale no
-    /// more (5.10, point 5).
+    /// [`VfsError::Interrupted`] (5.8, point 9), its hold on every node
+    /// (the root included) ends, its pending events are dropped, and a
+    /// node stale only from its failed purge is stale no more (5.10,
+    /// point 5).
     pub fn detach(&self, binding: BindingId) {
         {
             let mut state = self.state();
@@ -376,7 +387,7 @@ impl ScriptedCore {
     pub fn release(&self, binding: BindingId, cap: HandleCap) -> Option<Completion> {
         let mut state = self.state();
         state.ledger.release(binding, cap);
-        state.streams.contains_key(&binding).then(|| Completion {
+        state.ledger.attached(binding).then(|| Completion {
             outcome: Ok(Reply::Done),
             ignored_extensions: IgnoredExtensions::default(),
         })
@@ -491,16 +502,7 @@ impl ScriptedCore {
     ///
     /// [`VfsError::Stale`] if `binding` is not attached.
     pub fn hold(&self, binding: BindingId, node: NodeId) -> Result<(), VfsError> {
-        let mut state = self.state();
-        state
-            .streams
-            .get_mut(&binding)
-            .ok_or(VfsError::Stale)?
-            .hold(node);
-        if let Some(binding_state) = state.bindings.get_mut(&binding) {
-            binding_state.hold(node);
-        }
-        Ok(())
+        self.state().hold(binding, node)
     }
 
     /// Designates `root` as `binding`'s root directory and pins one
@@ -513,11 +515,7 @@ impl ScriptedCore {
     /// [`VfsError::Stale`] if `binding` is not attached.
     pub fn set_root(&self, binding: BindingId, root: NodeId) -> Result<(), VfsError> {
         let mut state = self.state();
-        state
-            .streams
-            .get_mut(&binding)
-            .ok_or(VfsError::Stale)?
-            .hold(root);
+        state.hold(binding, root)?;
         if let Some(binding_state) = state.bindings.get_mut(&binding) {
             binding_state.set_root(root);
         }
@@ -528,9 +526,9 @@ impl ScriptedCore {
     #[must_use]
     pub fn held_refs(&self, binding: BindingId, node: NodeId) -> u64 {
         self.state()
-            .bindings
+            .streams
             .get(&binding)
-            .map_or(0, |held| held.ref_count(node))
+            .map_or(0, |stream| stream.ref_count(node))
     }
 
     /// How many handle records `binding` currently holds in the ledger.
@@ -717,7 +715,7 @@ impl ScriptedCore {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 

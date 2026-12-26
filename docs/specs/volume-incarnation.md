@@ -996,7 +996,7 @@ the user's own key (N5, point 2).
 
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
-| C6, point 3 (the gate) | this specification; 5.7; no cache code merges before its review (README, "Status") | review of this specification (section 14) |
+| C6, point 3 (the gate) | this specification; 5.7; no cache code merges before the sections it rests on are reviewed (ADR 0004, C6, point 3) | review of this specification (section 14) |
 | C25, point 1 | 5.1.2 (per context, cell and volume, with the server as a compared value, and provenance) | AC1, AC12 (10.5) |
 | C25, point 2 | 5.4; 5.6, point 1 | AC2, AC3 |
 | C25, point 3 | 5.6, points 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16 |

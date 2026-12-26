@@ -684,6 +684,7 @@ fn errors_reply_as_the_spec_says() {
         Malformed::InitBody,
         Malformed::InitFlags,
         Malformed::NameUnterminated,
+        Malformed::ForgetCount,
         Malformed::UnknownFlags,
         Malformed::DuplicateUnique,
         Malformed::InitPending,

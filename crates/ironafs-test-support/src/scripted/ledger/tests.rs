@@ -27,14 +27,11 @@ fn detach_removes_binding_caller_and_handle_records() {
 
     assert_eq!(ledger.callers.len(), 2);
     assert_eq!(ledger.handles.len(), 2);
-    assert_eq!(ledger.open_handles(first), 1);
 
     ledger.detach(first);
 
     assert_eq!(ledger.callers.len(), 1);
     assert_eq!(ledger.handles.len(), 1);
-    assert_eq!(ledger.open_handles(first), 0);
-    assert_eq!(ledger.open_handles(second), 1);
     assert_eq!(ledger.faults(first), 1);
     assert!(ledger.lookup_cookie(handle_first.nonce(), cookie).is_none());
 }

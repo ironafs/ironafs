@@ -8,20 +8,21 @@
 
 use ironafs_test_support::{Evidence, ScriptedCore};
 use ironafs_vfs::{
-    Ack, Attestation, BindingId, ContextId, Effects, Entries, HandleCap, NodeId, PurgeFailed,
-    Revision, Rights, Scope, VfsError,
+    Attestation, BindingId, Effects, Entries, HandleCap, NodeId, PurgeFailed, Revision, Rights,
+    Scope, VfsError,
 };
 
-use crate::support::{ALICE, DATA, FILE, ack_node, ack_overflow, node_event, overflow_event};
+use crate::support::{
+    ALICE, ALICE_CTX, BOB, BOB_CTX, DATA, FILE, ack_node, ack_overflow, node_event, overflow_event,
+};
 
-const BOB: Attestation = Attestation::FuseUid { uid: 1001 };
 const OTHER: NodeId = NodeId(11);
 
 /// Two bindings, two contexts, each holding both nodes.
 fn core(bound: usize) -> (ScriptedCore, BindingId, BindingId) {
     let core = ScriptedCore::with_event_bound(3, bound);
-    core.script_context(ALICE, ContextId(1));
-    core.script_context(BOB, ContextId(2));
+    core.script_context(ALICE, ALICE_CTX);
+    core.script_context(BOB, BOB_CTX);
     let first = core.attach();
     let second = core.attach();
     for binding in [first, second] {
@@ -131,7 +132,7 @@ fn purge_failure_under_overflow_stales_that_node_only() {
 #[test]
 fn purge_failure_not_matching_a_delivery_changes_nothing() {
     let core = ScriptedCore::new(3);
-    core.script_context(ALICE, ContextId(1));
+    core.script_context(ALICE, ALICE_CTX);
     let first = core.attach();
     let second = core.attach();
     core.hold(first, OTHER).unwrap();
@@ -164,14 +165,10 @@ fn repeated_purge_failure_is_ignored() {
     let (core, first, _) = core(64 * 1024);
     core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
     let event = node_event(&core, first);
-    let report = PurgeFailed::Node {
-        node: FILE,
-        revision: event.revision,
-    };
-    core.purge_failed(first, report);
+    purge_failed(&core, first, FILE, event.revision);
     let retry = node_event(&core, first);
     // The same report again: a repeat, which offers nothing new.
-    core.purge_failed(first, report);
+    purge_failed(&core, first, FILE, event.revision);
     assert_eq!(core.next_event(first), None);
     assert_eq!(core.layer_faults(first), 0);
     ack_node(&core, first, FILE, retry.revision);
@@ -207,21 +204,11 @@ fn forged_and_repeated_reports() {
     let event = node_event(&core, first);
     ack_node(&core, first, FILE, Revision(event.revision.0 + 1));
     ack_node(&core, first, NodeId(99), event.revision);
-    core.purge_failed(
-        first,
-        PurgeFailed::Node {
-            node: FILE,
-            revision: Revision(event.revision.0 + 1),
-        },
-    );
+    purge_failed(&core, first, FILE, Revision(event.revision.0 + 1));
     assert_eq!(core.layer_faults(first), 3);
     assert_eq!(core.check_handle(second, &held), Ok(FILE));
-    let valid = Ack::Node {
-        node: FILE,
-        revision: event.revision,
-    };
-    core.ack(first, valid);
-    core.ack(first, valid);
+    ack_node(&core, first, FILE, event.revision);
+    ack_node(&core, first, FILE, event.revision);
     assert_eq!(core.layer_faults(first), 3);
     assert!(!core.gated(first, FILE));
 }
