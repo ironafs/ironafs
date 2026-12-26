@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Three call starts on connection words that differ in their low two bits (SC5).
+#
+# Fixture provenance: black-box observation of released software by IronAFS's
+# contributors. EXECUTED 2026-12-12, second campaign of docs/specs/rx.md 12.1:
+# an isolated lab of disposable virtual machines with synthetic cell, users
+# and data; one release, OpenAFS 1.8.16.1-1 from Debian, client and servers;
+# Debian unstable at the snapshot of 2026-08-15, Linux 7.1.8 (package 7.1.8-1);
+# tcpdump 4.99.6, no protocol analyser; null security class. The recordings
+# are kept in the maintainer's private evidence; run
+# P20261212T115248Z-485b3400dc54, window OBS-bdb283d303cc1df5-004.
+# As observed: call numbers, sequences, serials, types, flags, ACK fields,
+# ABORT bodies and lengths. Synthetic: the epoch word (bit 31 kept) and the connection word (its
+# low two bits and the differences between words kept); every DATA
+# payload is zero octets of the observed length; nonzero octets 24-25 are a5 a5.
+# Each line: record, sender, what it is, then the UDP payload in hex.
+004 C1 client | DATA seq 1, payload 16 zero octets | 801011112000000000000008000000010000001b010500000000000100000000000000000000000000000000
+004 C2 client | DATA seq 1, payload 16 zero octets | 801011112000000100000001000000010000001c010500000000000100000000000000000000000000000000
+004 C3 client | DATA seq 1, payload 16 zero octets | 801011112000000200000001000000010000001d010500000000000100000000000000000000000000000000
