@@ -131,7 +131,9 @@ ADR 0004, N6, point 3 (**Firm**), the first sentence:
 
 > Key exhaustion on a connection is its own outcome (N45).
 
-ADR 0004, N7, point 5 (**Firm**), the invariant:
+ADR 0004, N7, point 5 (**Firm**), the invariant, for connections the
+client opens; on incoming ones it is partly superseded by
+[ADR 0015](../adr/0015-callback-admission.md), points 1 and 6:
 
 > **no packet leaves on a connection the predicate does not permit.**
 
@@ -2084,7 +2086,8 @@ call, so an event the queue does not hold never loses an outcome.
    stamps were taken, or failed `[OWN]`. A deadline does not wait for
    the timer step: each input's stamp ends first what it ends (5.7,
    point 12).
-4. **Sends and the permit generation** (N7, point 5). Every send action
+4. **Sends and the permit generation** (N7, point 5; for incoming
+   connections ADR 0015, point 6, instead). Every send action
    names its connection, its call where the packet belongs to one, and
    that connection's permit generation when the machine built it. The
    user raises it only by fencing or closing the connection, and does so
@@ -2319,6 +2322,10 @@ Who can send the bytes Rx decodes: every server the client calls; any
 host that can reach the client's UDP port, for the callback service; and
 anyone who can forge a source address (off the path) or see the traffic
 (on the path) (ADR 0006, Context; O23 as ADR 0006 supersedes it).
+For the callback port, [ADR 0015](../adr/0015-callback-admission.md) partly
+supersedes O23 and decides when the port answers: its residuals for a
+network attacker, a hostile fileserver and another local user hold where
+this section differs.
 
 | Threat | What stops it |
 |---|---|
@@ -2363,7 +2370,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | C39, point 3: queues bounded in bytes | 5.2; 5.10, point 2; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`); 5.12, point 4 (first sends) | A11; A16; A22; A23; A26; A32 |
 | N5, point 2: aborts are hints | 5.9, points 1 and 2 | A2, A6 |
 | N6, point 3; N45, points 1 to 4: key exhaustion is its own outcome; no transparent resend | 5.8, points 6 and 7; 5.7, point 13 | A19, A20 |
-| N7, point 5: no packet leaves on a connection not permitted | 5.12, point 4 (the permit generation); 5.9, point 3 | A8, A21 |
+| N7, point 5: no packet leaves on a connection not permitted (connections the client opens; incoming ones follow ADR 0015) | 5.12, point 4 (the permit generation); 5.9, point 3 | A8, A21 |
 | ADR 0006 D1.1 and D1.5: call-level ABORT matches fully, ends one call, no transport resend | 5.9, point 1; 5.12, point 4 (a call's queued sends end with it) | A1, A2, A3, A4 |
 | ADR 0006 D1.2: call-0 ABORT is a hint | 5.9, point 2 | A6 |
 | ADR 0006 D1.3: CHALLENGE rules | 5.9, point 3 | A8 |

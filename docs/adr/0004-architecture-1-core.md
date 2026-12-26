@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by ADR 0015 (C40, points 1 and 7), 2026-12-25.
 
 ## Context
 
@@ -1938,6 +1938,10 @@ that needs a reboot is avoided. Byte limits are coding standards rule 3.
 ### C40. One credential context, built from what the OS attests
 
 **Firm.**
+
+(Partly superseded by ADR 0015, for incoming connections only: they have
+no credential context. Points 1 and 7 stand for every connection the
+client opens.)
 
 1. Tokens, Rx connections, caller capabilities, grants and cache
    namespaces are keyed by one daemon-issued **credential context** id.
