@@ -107,7 +107,33 @@ impl Model {
 
     /// Takes a datagram at the specified server and returns packets from it
     /// in delivery order. The second callback crosses the first status call.
+    /// The calls must come in the order of an untroubled run.
     pub(super) fn receive(&mut self, port: u16, bytes: &[u8]) -> Vec<Vec<u8>> {
+        let header = Header::decode(bytes.first_chunk().unwrap()).unwrap();
+        if header.packet_type == 1 && header.flags == 5 {
+            let step = match self.calls {
+                0..=2 => self.calls,
+                3 => 2, // The reset invalidated the first status ticket.
+                4 => 3,
+                _ => panic!("unexpected call"),
+            };
+            assert_eq!(bytes[HEADER_SIZE..], self.requests[step]);
+        }
+        let (answers, answer) = (self.answers, header.packet_type == 1 && header.flags == 4);
+        let packets = self.serve(port, bytes);
+        assert_eq!(self.answers - answers, usize::from(answer));
+        packets
+    }
+
+    /// Whether a datagram asks for the root's status.
+    pub(super) fn is_status(&self, bytes: &[u8]) -> bool {
+        bytes[HEADER_SIZE..] == self.requests[2]
+    }
+
+    /// As [`Model::receive`], for a run whose datagrams may be lost, late or
+    /// changed: calls come in any number, and an answer to a question that
+    /// the server did not ask is ignored.
+    pub(super) fn serve(&mut self, port: u16, bytes: &[u8]) -> Vec<Vec<u8>> {
         let header = Header::decode(bytes.first_chunk().unwrap()).unwrap();
         let body = &bytes[HEADER_SIZE..];
         assert_eq!(header.security_index, 0);
@@ -116,21 +142,22 @@ impl Model {
             fs::PORT => fs::SERVICE_ID,
             _ => panic!("unexpected destination port {port}"),
         };
-        assert_eq!(header.service, ServiceId(service));
 
-        if header.packet_type == 2 {
-            assert_eq!(header.flags, 0x21);
-            return Vec::new();
-        }
-        assert_eq!((header.packet_type, header.sequence), (1, 1));
-        if header.flags == 4 {
+        if header.packet_type == 1 && header.flags == 4 {
             assert_eq!(port, fs::PORT);
+            let question = question_header(u32::try_from(self.answers + 1).unwrap());
+            if self.status.is_none()
+                || (header.epoch, header.connection, header.call, header.service)
+                    != (
+                        question.epoch,
+                        question.connection,
+                        question.call,
+                        question.service,
+                    )
+            {
+                return Vec::new();
+            }
             self.answers += 1;
-            let question = question_header(u32::try_from(self.answers).unwrap());
-            assert_eq!(
-                (header.epoch, header.connection, header.call),
-                (question.epoch, question.connection, question.call),
-            );
             return match self.answers {
                 1 => {
                     self.uuid = Some(identity_uuid(body));
@@ -143,16 +170,19 @@ impl Model {
                 _ => panic!("unexpected callback answer"),
             };
         }
-
+        assert_eq!(header.service, ServiceId(service));
+        if header.packet_type == 2 {
+            assert_eq!(header.flags, 0x21);
+            return Vec::new();
+        }
+        assert_eq!((header.packet_type, header.sequence), (1, 1));
         assert_eq!(header.flags, 5);
-        let step = match self.calls {
-            0..=2 => self.calls,
-            3 => 2, // The reset invalidated the first status ticket.
-            4 => 3,
-            _ => panic!("unexpected call"),
-        };
+        let step = self
+            .requests
+            .iter()
+            .position(|request| request == body)
+            .unwrap();
         assert_eq!(port, if step < 2 { vl::PORT } else { fs::PORT });
-        assert_eq!(body, self.requests[step]);
         self.calls += 1;
 
         let key = SendHeader {
@@ -166,7 +196,7 @@ impl Model {
             (Reply::Missing, 1) => vec![packet(key, 0, 4, 0, &363_524_u32.to_be_bytes())],
             (Reply::Silent, 1) => Vec::new(),
             (Reply::Abort, 3) => vec![packet(key, 0, 4, 0, &106_u32.to_be_bytes())],
-            (_, 3) => {
+            _ if step == 2 && self.answers < 2 => {
                 self.status = Some(key);
                 vec![question_packet(1, "65538 question")]
             }
@@ -201,7 +231,7 @@ fn question_header(call: u32) -> SendHeader {
     }
 }
 
-fn question_packet(call: u32, sample: &str) -> Vec<u8> {
+pub(super) fn question_packet(call: u32, sample: &str) -> Vec<u8> {
     let mut bytes = vec![0; PACKET_MAX];
     let len = encode_request(question_header(call), &payload(OWN, sample), &mut bytes).unwrap();
     bytes.truncate(len);

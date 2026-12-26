@@ -21,6 +21,7 @@ use ironafs_time::{Clock, ClockKind, Rng, RngError};
 mod model;
 #[cfg(target_os = "linux")]
 mod process;
+mod troubles;
 
 use model::{Model, NAMES, Reply, VOLUME};
 
