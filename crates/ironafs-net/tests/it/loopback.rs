@@ -75,6 +75,7 @@ fn a_datagram_over_the_limit_shows_and_keeps_its_beginning() {
     assert_eq!((read.len, read.cut), (4, false), "the rest was dropped");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_peer_that_is_gone_stops_neither_sends_nor_reads() {
     let (a, b, at_a, at_b) = pair();
