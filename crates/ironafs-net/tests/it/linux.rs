@@ -74,7 +74,10 @@ fn a_datagram_refused_for_room_never_arrives() {
 #[ignore = "needs a namespace with two refusing routes"]
 #[test]
 fn a_send_without_a_route_is_an_error_and_the_next_one_leaves() {
-    let (a, b, at_a, at_b) = pair();
+    let (_, b, _, at_b) = pair();
+    // Bound to every address, as the client's socket is.
+    let a = Udp4::bind(Ipv4Addr::UNSPECIFIED, 0).unwrap();
+    let port = a.port().unwrap();
     let mut bytes = [0; RECEIVE_SIZE];
     for ip in [Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(198, 51, 100, 1)] {
         for number in 0..3 {
@@ -85,7 +88,7 @@ fn a_send_without_a_route_is_an_error_and_the_next_one_leaves() {
             assert_eq!(a.receive(&mut bytes).unwrap(), None);
             assert!(a.send(at_b, &numbered(number)).unwrap());
             let read = crate::loopback::next(&b, &mut bytes);
-            assert_eq!(read.peer, at_a);
+            assert_eq!(read.peer.0, SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
             assert_eq!(bytes[..4], number.to_be_bytes());
         }
     }

@@ -8,4 +8,4 @@
 
 mod udp4;
 
-pub use udp4::{RECEIVE_SIZE, Received, Udp4};
+pub use udp4::{RECEIVE_SIZE, Received, Udp4, Udp4Error};

@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What one host can show without a network: sizes, order and refusals.
+//! What one host can show without a network: sizes, sources and refusals.
 
 use std::{
+    error::Error,
     io::ErrorKind,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     thread,
     time::Duration,
 };
 
-use ironafs_net::{RECEIVE_SIZE, Received, Udp4};
+use ironafs_net::{RECEIVE_SIZE, Received, Udp4, Udp4Error};
 use ironafs_rx::{Peer, packet::PACKET_MAX};
 
 const READS: usize = 2_000;
@@ -19,13 +20,28 @@ fn at(port: u16) -> Peer {
     Peer(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
+fn local() -> Udp4 {
+    Udp4::bind(Ipv4Addr::LOCALHOST, 0).unwrap()
+}
+
+/// A port that is held, so that no other program gets it, but takes nothing:
+/// its socket hears only itself.
+#[cfg(unix)]
+fn closed_port() -> (UdpSocket, Peer) {
+    let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = held.local_addr().unwrap();
+    held.connect(address).unwrap();
+    (held, Peer(address))
+}
+
 pub(crate) fn pair() -> (Udp4, Udp4, Peer, Peer) {
-    let (a, b) = (Udp4::bind(0).unwrap(), Udp4::bind(0).unwrap());
+    let (a, b) = (local(), local());
     let (at_a, at_b) = (at(a.port().unwrap()), at(b.port().unwrap()));
     (a, b, at_a, at_b)
 }
 
-/// Reads until a datagram is there, for two seconds at most.
+/// Reads until a datagram is there, up to `READS` times.
+#[track_caller]
 pub(crate) fn next(socket: &Udp4, bytes: &mut [u8; RECEIVE_SIZE]) -> Received {
     for _ in 0..READS {
         if let Some(read) = socket.receive(bytes).unwrap() {
@@ -38,7 +54,7 @@ pub(crate) fn next(socket: &Udp4, bytes: &mut [u8; RECEIVE_SIZE]) -> Received {
 
 #[test]
 fn an_empty_socket_returns_at_once() {
-    let socket = Udp4::bind(0).unwrap();
+    let socket = local();
     assert_eq!(socket.receive(&mut [0; RECEIVE_SIZE]).unwrap(), None);
 }
 
@@ -79,10 +95,7 @@ fn a_datagram_over_the_limit_shows_and_keeps_its_beginning() {
 #[test]
 fn a_peer_that_is_gone_stops_neither_sends_nor_reads() {
     let (a, b, at_a, at_b) = pair();
-    let gone = {
-        let socket = Udp4::bind(0).unwrap();
-        at(socket.port().unwrap())
-    };
+    let (_held, gone) = closed_port();
     let mut bytes = [0; RECEIVE_SIZE];
     for round in 0..8_u8 {
         for _ in 0..3 {
@@ -101,10 +114,7 @@ fn an_ipv6_peer_is_refused_before_the_system_sees_it() {
     let (a, _b, _, at_b) = pair();
     for ip in [Ipv6Addr::LOCALHOST, Ipv4Addr::LOCALHOST.to_ipv6_mapped()] {
         let peer = Peer(SocketAddr::from((ip, at_b.0.port())));
-        assert_eq!(
-            a.send(peer, b"x").unwrap_err().kind(),
-            ErrorKind::InvalidInput
-        );
+        assert!(matches!(a.send(peer, b"x"), Err(Udp4Error::Family)));
     }
 }
 
@@ -119,6 +129,55 @@ fn a_datagram_the_system_cannot_carry_is_an_error() {
 
 #[test]
 fn a_port_in_use_is_refused() {
-    let held = Udp4::bind(0).unwrap();
-    assert!(Udp4::bind(held.port().unwrap()).is_err());
+    let held = local();
+    let error = Udp4::bind(Ipv4Addr::LOCALHOST, held.port().unwrap()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AddrInUse);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_closed_port_is_reported_to_a_socket_that_asks() {
+    let (_held, gone) = closed_port();
+    let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    probe
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    probe.connect(gone.0).unwrap();
+    probe.send(b"x").unwrap();
+    let error = probe.recv(&mut [0; 1]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+}
+
+#[test]
+fn errors_say_what_failed_and_debug_output_hides_the_peer() {
+    let system = Udp4Error::System(ErrorKind::AddrInUse.into());
+    for (error, text, kind) in [
+        (
+            Udp4Error::Family,
+            "the peer has no IPv4 address",
+            ErrorKind::InvalidInput,
+        ),
+        (
+            Udp4Error::Short,
+            "the system took only a part of the datagram",
+            ErrorKind::WriteZero,
+        ),
+        (
+            system,
+            "the IPv4 socket failed: address in use",
+            ErrorKind::AddrInUse,
+        ),
+    ] {
+        assert_eq!((error.to_string().as_str(), error.kind()), (text, kind));
+        assert_eq!(
+            error.source().is_some(),
+            matches!(error, Udp4Error::System(_))
+        );
+    }
+    let read = Received {
+        len: 3,
+        cut: false,
+        peer: at(9),
+    };
+    assert_eq!(format!("{read:?}"), "Received { len: 3, cut: false, .. }");
 }
