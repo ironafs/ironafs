@@ -7,6 +7,7 @@
 
 mod exchange;
 mod fences;
+mod order;
 mod refusals;
 mod script;
 mod transport;

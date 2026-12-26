@@ -204,6 +204,13 @@ impl Time {
         self.clock.advance(d).unwrap();
     }
 
+    /// Sets the boot clock back after a sample of it, which leaves it in
+    /// doubt.
+    pub(super) fn regress(&self, d: Duration) {
+        self.clock.sample().unwrap();
+        self.clock.regress(ClockKind::Boot, d).unwrap();
+    }
+
     pub(super) fn deadline(&self) -> Deadline {
         self.deadline_in(Duration::from_secs(120))
     }
