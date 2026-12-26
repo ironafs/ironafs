@@ -11,7 +11,9 @@ use std::{
     time::Duration,
 };
 
-use ironafs_client::{CallError, Close, Context, Io, Owner, Policy, ResultReply, Server, Ticket};
+use ironafs_client::{
+    CallError, Close, Context, Io, Owner, Policy, PublishError, ResultReply, Server, Ticket,
+};
 use ironafs_config::{CellName, Protocol};
 use ironafs_rx::{ConnId, NoReplyCause, NotSentCause, NullClass, RpcError, ServiceId};
 use ironafs_test_support::{Flag, SeededRng};
@@ -67,6 +69,10 @@ struct Read {
     regressions: u32,
     number: u32,
     handed_at: Option<Duration>,
+    /// The call numbers handed off: two if a crossed read was tried again.
+    tries: BTreeSet<u32>,
+    /// Whether the transport took the last one.
+    accepted: bool,
     unclear_clock: bool,
 }
 
@@ -300,6 +306,8 @@ impl Walk<'_> {
                 regressions: self.regressions,
                 number: 0,
                 handed_at: None,
+                tries: BTreeSet::new(),
+                accepted: false,
             });
         }
     }
@@ -313,9 +321,9 @@ impl Walk<'_> {
             let link = &self.links[read.link];
             if word(&bytes, 0) == 81 {
                 assert!(self.open && self.closing.is_none(), "{} answer", self.seed);
-                assert!(link.kind == Server::File && !link.ended && read.handed_at.is_some());
+                assert!(link.kind == Server::File && !link.ended && read.accepted);
                 assert!(
-                    !read.cancelled && self.now < read.end,
+                    !read.cancelled && self.now < read.end && read.regressions == self.regressions,
                     "{} answer",
                     self.seed
                 );
@@ -326,7 +334,19 @@ impl Walk<'_> {
             assert!(!link.ended, "seed {}: a refused connection sent", self.seed);
             if bytes[20] != 1 {
                 assert!(read.handed_at.is_some());
-                *seen.entry("ack").or_default() += 1;
+                let name = if bytes[44] == 8 {
+                    "ack"
+                } else {
+                    // Only a completion ACK may follow the end of its call.
+                    let live = !read.cancelled && self.now < read.end;
+                    assert!(
+                        live && read.regressions == self.regressions,
+                        "seed {}: ack",
+                        self.seed
+                    );
+                    "asked ack"
+                };
+                *seen.entry(name).or_default() += 1;
                 continue;
             }
             assert_eq!(&bytes[28..], BODY);
@@ -337,15 +357,18 @@ impl Walk<'_> {
                 "seed {}: sent on an expired plan",
                 self.seed
             );
-            if let Some(plan) = &read.plan {
-                assert_eq!(plan.count, self.count, "seed {}: crossed plan", self.seed);
-            }
+            let plan = read.plan.as_ref();
+            assert!(plan.is_none_or(|plan| plan.count == self.count));
+            let measured = plan.map_or(read.regressions, |plan| plan.regressions);
+            assert!(measured == self.regressions && read.regressions == self.regressions);
             read.number = word(&bytes, 8);
             if result != Io::WouldBlock {
                 read.handed_at = Some(self.now);
                 let first = read.counts.map_or(self.count, |counts| counts.0);
                 read.counts = Some((first, self.count));
                 read.period = self.period;
+                read.tries.insert(read.number);
+                read.accepted = result == Io::Accepted(());
             }
         }
     }
@@ -390,7 +413,17 @@ impl Walk<'_> {
         let read = self.read.take().expect("a verdict needs a call");
         let link = &self.links[read.link];
         let at = (link.word, read.number);
-        let current = !link.ended && !read.cancelled && self.now < read.deadline;
+        let measured = read
+            .plan
+            .as_ref()
+            .map_or(read.regressions, |plan| plan.regressions);
+        let unended = !link.ended && !read.cancelled && read.regressions == self.regressions;
+        let current = unended && self.now < read.deadline && measured == self.regressions;
+        // Only here can a second try be queued, which this walk cannot see.
+        let again = read.plan.is_none()
+            && read.tries.len() == 1
+            && link.kind == Server::File
+            && read.counts.is_some_and(|c| c.0 != self.count);
         let handed = read.handed_at.is_some();
         let left = read.deadline.saturating_sub(self.now);
         let cause = match verdict {
@@ -422,15 +455,18 @@ impl Walk<'_> {
                 "success"
             }
             Err(CallError::Stale) => {
+                let planned = read.plan.is_some();
                 let first = read
                     .plan
                     .map(|plan| plan.count)
                     .or(read.counts.map(|c| c.0));
                 assert!(current && first.unwrap() < self.count, "{self}: stale");
+                assert!(link.kind == Server::File, "{self}: stale location");
+                assert!(planned || read.tries.len() == 2, "{self}: stale at once");
                 "stale"
             }
             Err(CallError::Rpc(RpcError::Aborted { code, .. })) => {
-                let current = !link.ended && !read.cancelled && self.now < read.end;
+                let current = unended && self.now < read.end;
                 assert!(current && code == -1 && self.aborts.contains(&at), "{self}");
                 "abort"
             }
@@ -452,9 +488,7 @@ impl Walk<'_> {
                 let true_cause = match name {
                     "closed" => link.ended,
                     "cancelled" => read.cancelled,
-                    "deadline" if handed && read.counts.is_some_and(|c| c.0 == self.count) => {
-                        left.is_zero()
-                    }
+                    "deadline" if handed && !again => left.is_zero(),
                     "deadline" => left < MARGIN,
                     "clock" => read.unclear_clock,
                     _ => self.since(read.handed_at.unwrap()) >= SILENCE,
@@ -463,7 +497,7 @@ impl Walk<'_> {
                 if name != "closed" && handed {
                     // The owner retires it itself, unless a retry was queued.
                     self.links[read.link].ended = true;
-                    if read.counts.is_some_and(|c| c.0 != self.count) {
+                    if again {
                         self.site.close(Close::Connection(self.links[read.link].id));
                     }
                 }
@@ -479,27 +513,49 @@ impl Walk<'_> {
         };
         let failed_after = failed && self.closing.is_none();
         self.finish(failed, seen);
-        let published = self.site.publish(
-            [&plan.ticket, &result.ticket],
-            &Flag::default(),
-            |_| true,
-            (),
-        );
+        let (cancelled, rights) = (self.pick(8) == 0, self.pick(8) != 0);
+        let cancel = if cancelled {
+            Flag::set()
+        } else {
+            Flag::default()
+        };
+        let published = self
+            .site
+            .publish([&plan.ticket, &result.ticket], &cancel, |_| rights, ());
         self.sent(seen);
         self.received();
-        let current = |proof: &Proof| {
-            !self.links[proof.link].ended
-                && proof.count == self.count
-                && proof.period == self.period
-                && proof.regressions == self.regressions
-                && self.now < proof.deadline
+        let any = |broken: &dyn Fn(&Proof) -> bool| broken(&plan) || broken(&result);
+        let (name, expected) = if !self.open || any(&|proof| self.links[proof.link].ended) {
+            (
+                "unpublished",
+                Err(PublishError::Refused(NotSentCause::Closed)),
+            )
+        } else if cancelled {
+            (
+                "unpublished",
+                Err(PublishError::Refused(NotSentCause::Cancelled)),
+            )
+        } else if failed_after || any(&|proof| proof.regressions != self.regressions) {
+            (
+                "doubted",
+                Err(PublishError::Refused(NotSentCause::ClockFailed)),
+            )
+        } else if any(&|proof| self.now >= proof.deadline) {
+            (
+                "expired",
+                Err(PublishError::Refused(NotSentCause::Deadline)),
+            )
+        } else if self.read.is_some()
+            || any(&|proof| proof.count != self.count || proof.period != self.period)
+        {
+            ("crossed", Err(PublishError::Stale))
+        } else if !rights {
+            ("no rights", Err(PublishError::Rights))
+        } else {
+            ("published", Ok(()))
         };
-        let expected =
-            self.open && self.read.is_none() && !failed_after && current(&plan) && current(&result);
-        assert_eq!(published.is_ok(), expected, "{self}: {published:?}");
-        *seen
-            .entry(if expected { "published" } else { "unpublished" })
-            .or_default() += 1;
+        assert_eq!(published, expected, "{self}");
+        *seen.entry(name).or_default() += 1;
     }
 
     /// Puts one datagram in the socket.
@@ -690,6 +746,11 @@ fn seeded_steps_keep_every_connection_call_and_ticket_within_the_rules() {
         "veto",
         "published",
         "unpublished",
+        "doubted",
+        "expired",
+        "crossed",
+        "no rights",
+        "asked ack",
     ] {
         assert!(seen.get(end).is_some_and(|&n| n >= 20), "{end}: {seen:?}");
     }

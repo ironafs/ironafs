@@ -48,8 +48,9 @@ pub struct Ticket {
 }
 
 impl Ticket {
-    pub(super) fn check_time(&self, now: Stamp) -> Result<(), NotSentCause> {
-        check_time(self.deadline, now, Duration::ZERO)
+    /// The ticket's deadline and margin, for [`check_times`].
+    pub(super) const fn time(&self) -> (Deadline, Duration) {
+        (self.deadline, Duration::ZERO)
     }
 }
 
@@ -266,12 +267,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(error.clone());
         }
         let now = self.observe().map_err(|cause| rpc(cause, handed))?;
-        check_time(call.deadline, now, Duration::ZERO).map_err(|cause| rpc(cause, handed))?;
-        if checks_tickets {
-            for ticket in call.ticket.iter().chain(&call.planning) {
-                ticket.check_time(now).map_err(|cause| rpc(cause, handed))?;
-            }
-        }
+        let tickets = call.ticket.iter().chain(&call.planning);
+        let times = tickets.filter(|_| checks_tickets).map(Ticket::time);
+        check_times(times.chain([(call.deadline, Duration::ZERO)]), now)
+            .map_err(|cause| rpc(cause, handed))?;
         if stale {
             return Err(CallError::Stale);
         }
@@ -333,8 +332,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         for due in boot.into_iter().chain(awake) {
             delay = delay.min(due.unwrap_or(Duration::ZERO));
         }
+        check_times(tickets.iter().map(|ticket| ticket.time()), arrival)?;
         for ticket in tickets {
-            ticket.check_time(arrival)?;
             delay = delay.min(remaining(ticket.deadline, arrival));
         }
         let deadline = deadline_after(self.clock, ClockKind::Awake, &poll.arrival, delay);
@@ -405,10 +404,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.finish_close();
         loop {
             self.publication(tickets, cancel)?;
-            match self.receive(true).map_err(PublishError::Refused)? {
-                Io::WouldBlock => break,
-                Io::Error(_) => self.poll(cancel, &tickets).map_err(PublishError::Refused)?,
-                Io::Accepted(()) => {}
+            let drained = match self.receive(true) {
+                Ok(Io::WouldBlock) => break,
+                Ok(Io::Error(_)) => self.poll(cancel, &tickets),
+                Ok(Io::Accepted(())) => Ok(()),
+                Err(cause) => Err(cause),
+            };
+            if let Err(cause) = drained {
+                // A fence or a cancel of the same read outranks its clock.
+                self.publication_fence(tickets, cancel)?;
+                return Err(PublishError::Refused(cause));
             }
         }
         let now = self.publication(tickets, cancel)?;
@@ -418,11 +423,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(value)
     }
 
-    fn publication(
-        &mut self,
+    fn publication_fence(
+        &self,
         tickets: [&Ticket; 2],
         cancel: &dyn Watch,
-    ) -> Result<Stamp, PublishError> {
+    ) -> Result<(), PublishError> {
         for ticket in tickets {
             self.check_ticket_link(ticket, true)
                 .map_err(PublishError::Refused)?;
@@ -430,10 +435,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if cancel.is_set() {
             return Err(PublishError::Refused(NotSentCause::Cancelled));
         }
+        Ok(())
+    }
+
+    fn publication(
+        &mut self,
+        tickets: [&Ticket; 2],
+        cancel: &dyn Watch,
+    ) -> Result<Stamp, PublishError> {
+        self.publication_fence(tickets, cancel)?;
         let now = self.observe().map_err(PublishError::Refused)?;
-        for ticket in tickets {
-            ticket.check_time(now).map_err(PublishError::Refused)?;
-        }
+        check_times(tickets.map(Ticket::time), now).map_err(PublishError::Refused)?;
         let [plan, result] = tickets;
         if self.active.is_some()
             || plan.connection != result.connection
@@ -459,6 +471,22 @@ pub(super) fn check_time(
         None if remaining(deadline, now) < margin => Err(NotSentCause::Deadline),
         None => Ok(()),
     }
+}
+
+/// Checks several deadlines at one sample. A clock in doubt outranks any
+/// deadline that has passed.
+pub(super) fn check_times(
+    times: impl IntoIterator<Item = (Deadline, Duration)>,
+    now: Stamp,
+) -> Result<(), NotSentCause> {
+    let mut passed = Ok(());
+    for (deadline, margin) in times {
+        match check_time(deadline, now, margin) {
+            Err(NotSentCause::Deadline) => passed = Err(NotSentCause::Deadline),
+            other => other?,
+        }
+    }
+    passed
 }
 
 pub(super) fn rpc(cause: NotSentCause, handed: bool) -> CallError {

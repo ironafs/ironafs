@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every mix of causes that can end one call, at every step that can end it,
-//! against the order of seams-and-scheduling.md, 5.4, point 4.
+//! Every mix of a refusal, a cancel, a failed or doubtful boot clock, a passed
+//! deadline and silence that can end one unplanned call, at every step that
+//! can end it, against the order of seams-and-scheduling.md, 5.4, point 4.
 
 use std::{sync::Arc, time::Duration};
 
@@ -216,6 +217,7 @@ fn check(
     let handed = stage != Stage::Queued;
     let expected = expected(refused, cancelled, trouble, handed);
     let again = site.take().is_some();
+    let verdict_ok = verdict.as_ref().is_some_and(Result::is_ok);
     let actual = verdict.map(Result::err);
     let right = match (&expected, &actual) {
         (Some(expected), Some(Some(actual))) => actual == expected,
@@ -223,6 +225,14 @@ fn check(
         (None, None) => stage != Stage::Replied,
         _ => false,
     };
+    // The request leaves only from a call with nothing against it, and its
+    // completion ACK only while the connection is not refused.
+    let writes = script.writes();
+    let request = handed || expected.is_none();
+    let right = right
+        && writes.first().is_some_and(|bytes| bytes[20] == 1) == request
+        && writes.len() <= usize::from(request) + usize::from(verdict_ok)
+        && writes.iter().skip(1).all(|bytes| bytes[20] == 2);
     (!right || again).then(|| {
         format!(
             "{kind:?} sibling_first={sibling_first} {stage:?} cancelled={cancelled} \
@@ -232,7 +242,7 @@ fn check(
 }
 
 #[test]
-fn every_mix_of_causes_ends_a_call_in_the_one_order() {
+fn every_mix_of_refusal_cancel_clock_deadline_and_silence_ends_a_call_in_the_one_order() {
     let mut rows = 0;
     let mut wrong = Vec::new();
     for kind in [Server::File, Server::Location] {

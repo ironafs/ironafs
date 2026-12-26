@@ -14,8 +14,8 @@ use ironafs_test_support::Flag;
 use ironafs_time::{AwakeInstant, Clock, ClockKind};
 
 use super::script::{
-    Cancel, Draw, LOCAL, Sample, Script, Time, abort, call, callback, cell, open, owner, peer,
-    reply, request, ticket,
+    Cancel, Draw, LOCAL, Sample, Script, Time, abort, call, callback, cell, open, owner, packet,
+    peer, reply, request, ticket,
 };
 
 #[test]
@@ -691,6 +691,202 @@ fn a_cancel_during_a_read_outranks_the_datagram_it_returns() {
         assert_eq!(script.writes(), [request(1, 1)], "{case}");
         let source = site.outgoing_counts().source(peer().0.ip());
         assert_eq!(source.unwrap().unmatched, 1, "{case}");
+    }
+}
+
+#[test]
+fn a_cancel_during_a_read_ends_the_incoming_call_before_its_datagram_is_judged() {
+    let incoming = |kind, flags, body: &[u8]| packet([81, 12, 1, 0, 2], kind, flags, 1, body);
+    for (case, bytes) in [
+        ("abort", incoming(4, 1, &(-1_i32).to_be_bytes())),
+        ("request again", callback(1)),
+    ] {
+        for cancelled in [true, false] {
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+            let mut site = owner(&time, &draw, &cell, script.clone());
+            let fs = open(&mut site, Server::File);
+            let cancel = std::sync::Arc::new(Cancel::default());
+            let mut read = call(fs, time.deadline(), None);
+            read.cancel = cancel.clone();
+            site.begin(read).unwrap();
+            script.read(callback(1));
+            site.turn();
+            site.turn();
+            assert_eq!(script.writes().len(), 2, "{case}: request and answer");
+            script.read(bytes.clone());
+            if cancelled {
+                script.cancel_on_read(cancel);
+            }
+            site.turn();
+            // With its sponsor gone, the answered call is no longer known.
+            let source = site.incoming_counts().source(peer().0.ip());
+            assert_eq!(
+                source.map_or(0, |source| source.unmatched),
+                u64::from(cancelled),
+                "{case} cancelled={cancelled}"
+            );
+            assert_eq!(site.take().is_some(), cancelled, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_cancel_during_a_failed_read_ends_the_turn() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    let cancel = std::sync::Arc::new(Cancel::default());
+    let mut read = call(fs, time.deadline(), None);
+    read.cancel = cancel.clone();
+    site.begin(read).unwrap();
+    script.receive_error(ErrorKind::ConnectionRefused);
+    script.read(reply(1, b"done"));
+    script.cancel_on_read(cancel);
+    assert!(!site.turn());
+    assert_eq!(script.unread(), 1);
+    site.turn();
+    assert_eq!(
+        site.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::Cancelled))
+    );
+    assert_eq!(script.unread(), 1);
+}
+
+#[test]
+fn a_cancel_during_a_send_outranks_all_but_a_late_hand_off() {
+    for (case, cause) in [
+        ("on time", NoReplyCause::Cancelled),
+        ("clock went back", NoReplyCause::Cancelled),
+        ("late", NoReplyCause::Deadline),
+        ("no sample", NoReplyCause::Deadline),
+    ] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let mut read = call(fs, time.deadline(), None);
+        read.cancel = cancel.clone();
+        site.begin(read).unwrap();
+        let now = time.sample().unwrap();
+        let mut pre = now;
+        if case == "clock went back" {
+            pre.awake = AwakeInstant::from_nanos(1_000_000);
+        }
+        time.scripted([
+            Sample::Exact(now),
+            Sample::Exact(pre),
+            match case {
+                "late" => Sample::Advance(Duration::from_secs(120)),
+                "no sample" => Sample::Failed,
+                _ => Sample::Exact(now),
+            },
+        ]);
+        script.cancel_on_send(cancel);
+        script.read(reply(1, b"done"));
+        site.turn();
+        assert_eq!(
+            site.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(cause)),
+            "{case}"
+        );
+        assert_eq!(script.writes(), [request(1, 1)], "{case}");
+    }
+}
+
+#[test]
+fn publication_reports_a_cancel_before_the_failed_sample_of_the_same_read() {
+    for (error, cancelled) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let plan = ticket(&mut site, &script, fs, 1, time.deadline(), None);
+        let result = ticket(&mut site, &script, fs, 2, time.deadline(), Some(&plan));
+        let cancel = std::sync::Arc::new(Cancel::default());
+        if error {
+            script.receive_error(ErrorKind::ConnectionRefused);
+        } else {
+            script.read(callback(1));
+        }
+        if cancelled {
+            script.cancel_on_read(cancel.clone());
+        }
+        // The first sample checks the tickets, the second one follows the read.
+        time.samples([Some(Duration::ZERO), None]);
+        let cause = if cancelled {
+            NotSentCause::Cancelled
+        } else {
+            NotSentCause::ClockFailed
+        };
+        assert_eq!(
+            site.publish([&plan, &result], cancel.as_ref(), |_| true, "names"),
+            Err(PublishError::Refused(cause)),
+            "error={error} cancelled={cancelled}"
+        );
+    }
+}
+
+#[test]
+fn a_doubtful_clock_outranks_the_passed_deadline_of_another_ticket() {
+    for doubt in [true, false] {
+        for step in ["hand-off", "take", "publish"] {
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+            let mut site = owner(&time, &draw, &cell, script.clone());
+            let fs = open(&mut site, Server::File);
+            let short = time.deadline_in(Duration::from_secs(1));
+            let long = time.deadline_on(ClockKind::Awake, Duration::from_secs(120));
+            // At publication the ticket with the passed deadline comes first.
+            let (planned, own) = if step == "publish" {
+                (short, long)
+            } else {
+                (long, short)
+            };
+            let plan = ticket(&mut site, &script, fs, 1, planned, None);
+            let mut result = None;
+            if step == "publish" {
+                result = Some(ticket(&mut site, &script, fs, 2, own, Some(&plan)));
+            } else {
+                site.begin(call(fs, own, Some(&plan))).unwrap();
+            }
+            if step == "take" {
+                script.read(reply(2, b"done"));
+                site.turn();
+            }
+            let good = time.sample().unwrap();
+            time.advance(Duration::from_secs(1));
+            let mut now = time.sample().unwrap();
+            now.doubt.awake += u64::from(doubt);
+            let handed = step == "take";
+            let error = match step {
+                "hand-off" => {
+                    time.scripted([good, now].map(Sample::Exact));
+                    site.turn();
+                    site.take().unwrap().unwrap_err()
+                }
+                "take" => {
+                    // The completion ACK takes the first sample.
+                    time.scripted([now, now].map(Sample::Exact));
+                    site.take().unwrap().unwrap_err()
+                }
+                _ => {
+                    time.scripted([Sample::Exact(now)]);
+                    let cancel = Flag::default();
+                    let tickets = [&plan, result.as_ref().unwrap()];
+                    let Err(PublishError::Refused(cause)) =
+                        site.publish(tickets, &cancel, |_| true, ())
+                    else {
+                        panic!("published doubt={doubt}")
+                    };
+                    CallError::Rpc(RpcError::NotSent(cause))
+                }
+            };
+            let expected = match (handed, doubt) {
+                (true, true) => RpcError::NoReply(NoReplyCause::ClockFailed),
+                (true, false) => RpcError::NoReply(NoReplyCause::Deadline),
+                (false, true) => RpcError::NotSent(NotSentCause::ClockFailed),
+                (false, false) => RpcError::NotSent(NotSentCause::Deadline),
+            };
+            assert_eq!(error, CallError::Rpc(expected), "{step} doubt={doubt}");
+        }
     }
 }
 

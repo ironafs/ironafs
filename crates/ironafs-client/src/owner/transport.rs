@@ -8,8 +8,8 @@ use ironafs_rx::{
     NotSentCause, Peer, ServiceId,
     acceptor::{Sponsor, SponsorKey},
     machine::{
-        AckResult, Bracket, Input, Notice, READ_BATCH, RequestResult, Send, SendKind, SendResult,
-        deadline_failure,
+        AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, Send, SendKind,
+        SendResult, deadline_failure,
     },
     packet::{DropReason, Frame, HEADER_SIZE, Header, PACKET_MAX},
 };
@@ -17,7 +17,7 @@ use ironafs_time::{AwakeInstant, BootInstant, Stamp};
 
 use super::{
     Admission, Owner,
-    calls::{CallError, check_time, rpc},
+    calls::{CallError, Ticket, check_time, check_times, rpc},
 };
 use crate::{Datagram, Io, Received};
 
@@ -47,6 +47,8 @@ impl<D: Datagram> Owner<'_, D> {
         for _ in 0..READ_BATCH {
             match self.receive(false) {
                 Ok(Io::WouldBlock) => break,
+                // Without a sample here, the next turn applies the cancel.
+                Ok(Io::Error(_)) if self.cancelled().is_some() => return false,
                 Ok(Io::Error(_)) => continue,
                 Err(_) => return false,
                 Ok(Io::Accepted(())) => read = true,
@@ -69,11 +71,14 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn apply_cancel(&mut self, now: Stamp) {
-        if let Some(call) = &self.active
-            && call.cancel.is_set()
-        {
-            self.step_machine(Input::Cancel(call.id), Some(now));
+        if let Some(id) = self.cancelled() {
+            self.step_machine(Input::Cancel(id), Some(now));
         }
+    }
+
+    fn cancelled(&self) -> Option<CallId> {
+        let call = self.active.as_ref().filter(|call| call.cancel.is_set());
+        call.map(|call| call.id)
     }
 
     pub(super) fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
@@ -131,14 +136,12 @@ impl<D: Datagram> Owner<'_, D> {
                             if let Some(call) = &mut self.active {
                                 call.ticket = ticket;
                                 call.handed = true;
-                                if bracket.failure(call.deadline).is_some() {
-                                    let cause = if deadline_failure(call.deadline, post).is_some() {
-                                        NotSentCause::Deadline
-                                    } else {
-                                        NotSentCause::ClockFailed
-                                    };
-                                    refusal = Some(rpc(cause, true));
-                                } else if sent == Io::Accepted(()) {
+                                if deadline_failure(call.deadline, post).is_some() {
+                                    // Handed late: no other cause can win.
+                                    refusal = Some(rpc(NotSentCause::Deadline, true));
+                                } else if sent == Io::Accepted(())
+                                    && bracket.failure(call.deadline).is_none()
+                                {
                                     call.accepted = post.map(|stamp| stamp.awake);
                                 }
                             }
@@ -184,7 +187,7 @@ impl<D: Datagram> Owner<'_, D> {
         }
         // Resolve the outgoing action and its sponsor before expiring replies.
         for now in pre.into_iter().chain(post) {
-            self.step(Input::Tick, Some(now));
+            self.tick(now);
         }
         if fault {
             self.fault();
@@ -230,9 +233,9 @@ impl<D: Datagram> Owner<'_, D> {
         } else {
             Duration::ZERO
         };
-        check_time(call.deadline, now, margin).map_err(error)?;
+        let own = (call.deadline, margin);
+        check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
         if let Some(plan) = plan {
-            plan.check_time(now).map_err(error)?;
             if plan.connection != wire.handle {
                 return Err((CallError::Stale, false));
             }
@@ -348,6 +351,9 @@ impl<D: Datagram> Owner<'_, D> {
             self.fault();
             return Err(NotSentCause::ClockFailed);
         };
+        // A cancel can fire while a turn reads. It ends the call, and what
+        // the call sponsors, before the datagram is judged.
+        self.apply_cancel(now);
         let incoming = bytes.get(21).is_some_and(|flags| flags & 1 != 0);
         let frame = if cut {
             Err(DropReason::TooLong)
@@ -375,18 +381,14 @@ impl<D: Datagram> Owner<'_, D> {
                         .read(read.local, frame, now, sponsor.as_slice());
                 }
             }
-            Ok(_) => {
-                // A cancel can fire while a turn reads.
-                self.apply_cancel(now);
-                self.step(
-                    Input::Read {
-                        local: read.local,
-                        peer: read.peer,
-                        bytes,
-                    },
-                    Some(now),
-                );
-            }
+            Ok(_) => self.step(
+                Input::Read {
+                    local: read.local,
+                    peer: read.peer,
+                    bytes,
+                },
+                Some(now),
+            ),
         }
         if discard {
             return Ok(Io::Accepted(()));

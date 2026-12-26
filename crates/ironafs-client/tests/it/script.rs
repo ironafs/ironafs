@@ -88,6 +88,7 @@ struct Packets {
     sent: Vec<Vec<u8>>,
     accepted: usize,
     cancel_on_read: Option<Arc<Cancel>>,
+    cancel_on_send: Option<Arc<Cancel>>,
 }
 
 impl Script {
@@ -112,6 +113,10 @@ impl Script {
 
     pub(super) fn cancel_on_read(&self, cancel: Arc<Cancel>) {
         self.0.borrow_mut().cancel_on_read = Some(cancel);
+    }
+
+    pub(super) fn cancel_on_send(&self, cancel: Arc<Cancel>) {
+        self.0.borrow_mut().cancel_on_send = Some(cancel);
     }
 
     pub(super) fn accepted(&self) -> usize {
@@ -152,6 +157,9 @@ impl Datagram for Script {
         assert_eq!(local, LOCAL);
         assert_eq!(peer_addr, peer());
         let mut state = self.0.borrow_mut();
+        if let Some(cancel) = state.cancel_on_send.take() {
+            cancel.fire();
+        }
         state.sent.push(bytes.to_vec());
         let result = state.send.pop_front().unwrap_or(Io::Accepted(()));
         if result == Io::Accepted(()) {
