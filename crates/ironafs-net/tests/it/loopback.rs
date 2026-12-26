@@ -18,7 +18,7 @@ use ironafs_rx::{Peer, packet::PACKET_MAX};
 
 const READS: usize = 2_000;
 
-fn at(port: u16) -> Peer {
+pub(crate) fn at(port: u16) -> Peer {
     Peer(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
@@ -124,7 +124,7 @@ fn an_ipv6_peer_is_refused_before_the_system_sees_it() {
 fn a_datagram_the_system_cannot_carry_is_an_error() {
     let (a, b, at_a, at_b) = pair();
     let error = a.send(at_b, &vec![0; 70_000]).unwrap_err();
-    assert_ne!(error.kind(), ErrorKind::WouldBlock);
+    assert!(matches!(error, Udp4Error::System(inner) if inner.kind() != ErrorKind::WouldBlock));
     assert!(a.send(at_b, b"after").unwrap());
     assert_eq!(next(&b, &mut [0; RECEIVE_SIZE]).peer, at_a);
 }

@@ -12,15 +12,16 @@
 //! ```
 
 use std::{
+    io::ErrorKind,
     net::{Ipv4Addr, SocketAddr},
     thread,
     time::Duration,
 };
 
-use ironafs_net::{RECEIVE_SIZE, Udp4};
+use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error};
 use ironafs_rx::{Peer, packet::PACKET_MAX};
 
-use crate::loopback::pair;
+use crate::loopback::{at, next, pair};
 
 /// Empty reads, a millisecond apart, that end the reading. It is longer than
 /// a full send buffer needs to drain at the slowed rate.
@@ -79,16 +80,22 @@ fn a_send_without_a_route_is_an_error_and_the_next_one_leaves() {
     let a = Udp4::bind(Ipv4Addr::UNSPECIFIED, 0).unwrap();
     let port = a.port().unwrap();
     let mut bytes = [0; RECEIVE_SIZE];
-    for ip in [Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(198, 51, 100, 1)] {
+    for (ip, kind) in [
+        (Ipv4Addr::new(192, 0, 2, 1), ErrorKind::HostUnreachable),
+        (Ipv4Addr::new(198, 51, 100, 1), ErrorKind::PermissionDenied),
+    ] {
         for number in 0..3 {
             let error = a
                 .send(Peer(SocketAddr::from((ip, 7001))), b"x")
                 .unwrap_err();
-            println!("{ip}: {error}");
+            assert!(
+                matches!(&error, Udp4Error::System(inner) if inner.kind() == kind),
+                "{ip}: {error}"
+            );
             assert_eq!(a.receive(&mut bytes).unwrap(), None);
             assert!(a.send(at_b, &numbered(number)).unwrap());
-            let read = crate::loopback::next(&b, &mut bytes);
-            assert_eq!(read.peer.0, SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+            let read = next(&b, &mut bytes);
+            assert_eq!(read.peer, at(port));
             assert_eq!(bytes[..4], number.to_be_bytes());
         }
     }
