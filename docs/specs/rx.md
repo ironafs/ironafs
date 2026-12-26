@@ -4028,10 +4028,10 @@ installation of the same lab, with the same releases. The client was the
 project's unshipped prototype, which now answers. By the lab's own
 record, each run began from one saved state of the three machines, on
 the closed network, with a UUID made up for the lab. It read from both
-fileservers. The capture logs report no dropped packet, and for each
-server the measured Rx packets are the same at both ends. The
-observations are a program's counts, sizes, times, header fields and
-comparisons.
+fileservers. All eight capture logs report no packet dropped by the
+kernel, and for each server the measured Rx packets are the same at both
+ends. The observations are a program's counts, sizes, times, header
+fields and comparisons.
 
 5. **SR5. Answered first contact, two servers.** The runs' recorded
    settings differ only in the identity answer: address count 0 in the
