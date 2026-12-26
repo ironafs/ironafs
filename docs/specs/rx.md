@@ -7,7 +7,8 @@ Status: draft (2026-12-25). Raised in issue #55. The first version was
 written from documents only. The second version records the stage A
 observations of run `P20261208T150938Z-c5e368826004`. This version adds
 the second stage A campaign, run `P20261212T115248Z-485b3400dc54` (12.1,
-SC1 to SC23), and the runs of a lab prototype (12.1, SB1 to SB8). ADR
+SC1 to SC23), the runs of a lab prototype (12.1, SB1 to SB8), and the
+third campaign and its repeat of recording 001 (12.1, SR1 to SR4). ADR
 0006's test 14, the sender-dependent cases and the keepalive receipt
 remain due (Q1). Q1 says what the `ironafs-rx` crate may hold.
 
@@ -26,7 +27,9 @@ cover the header layout, DATA and ACK fields and flags, call numbering,
 plain ACK layout and exchanges, and the idle type-`0x0d` traffic. From
 the second campaign they also cover a client's restarts, parallel
 calls, the acknowledgements around packets that a client reports
-missing, a silent server and one refused datagram. SR1 records three abort values.
+missing, a silent server and one refused datagram. SR1 records three
+abort values. SR2 to SR4 record what servers accepted from the
+unshipped prototype and what happened when it left their calls unanswered.
 The community draft
 X1 is a lead under README, "Sources and provenance", rules 12 and 14.
 The rest of the Rx wire facts stay UNVERIFIED. Nothing is coded from an
@@ -752,8 +755,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
 13. **ABORT payload** of any length other than 4 is dropped
     (`abort_length`) `[OWN]`: a strict rule drops at worst a genuine
     abort, which then costs a timeout (ADR 0006, "Consequences");
-    capture evidence may relax it (section 11). SR1 records abort values;
-    the reduced table gives no payload lengths or call numbers (Q22).
+    capture evidence may relax it (section 11). SR1 records abort values.
+    SR4 records a four-octet body on call 1 (Q22).
 14. **BUSY and ACKALL payloads** must be empty; otherwise dropped
     (`busy_length`, `ackall_length`) `[OWN]`, since X1 gives neither
     type a payload `[X1 "Packet Types": UNVERIFIED]`, for the reason of
@@ -843,7 +846,9 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    `[SA19: OBSERVED (12.1 SA19)]`. Previous packet is the highest
    sequence accepted and held `[X1 "Call Layer": UNVERIFIED]`. First
    packet is `E` from section 6 after the contiguous run has been
-   drained. With no DATA held above `E`, `N = 0`. Otherwise, with `H`
+   drained. For the in-order replies of Q1, previous packet is the
+   last sequence received, `E − 1`, or 0 before any reply DATA
+   `[OWN]`. With no DATA held above `E`, `N = 0`. Otherwise, with `H`
    the highest held sequence, `N = u64(H) − u64(E) + 1`, at most
    `rx.recv_window`. This spans all held DATA, including any gaps. The
    entry at offset 0 is clear in a table generated from this receive
@@ -852,9 +857,11 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    sends `N = 0` `[OWN]`. The three reserved octets are 0. All four
    trailers are sent: maximum and recommended packet size 1444
    (`rx.packet_max`), receive window `rx.recv_window`, packets per
-   jumbogram 1. The slow-start-ok flag is set, since IronAFS's sender
-   follows 5.7, point 11 `[OWN]`. The request-ack flag is set only on a
-   PING `[X1 "Call Layer": UNVERIFIED]`. Size: 28 + 18 + N + 3 + 16
+   jumbogram 1. The slow-start-ok flag is set `[OWN]`. These are the
+   trailer words and flags used in the completed prototype calls
+   `[SR3: OBSERVED (12.1 SR3)]`. The request-ack flag is set only on a
+   PING `[X1 "Call Layer": UNVERIFIED]`. Q1 limits which ACKs may be sent
+   for the first read. Size: 28 + 18 + N + 3 + 16
    bytes, at most 97. **The one exception** is the reachability PING of
    5.10, point 7: N = 0, and neither the reserved octets nor the trailers
    are sent, so it is 28 + 18 = 46 bytes `[OWN]`. It fits the unverified
@@ -1040,6 +1047,9 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    single-packet requests carry sequence 1
    and the last-packet flag
    `[X1 "Call Layer", "RPC Layer": OBSERVED (12.1 SA6, SA11)]`.
+   For the first read (Q1), the one request packet has request-ack
+   clear (flags `0x05`) `[OWN]`. The prototype's requests with these flags
+   drew replies `[SR2: OBSERVED (12.1 SR2)]`.
    Multi-packet and empty requests remain
    `[X1 "Call Layer", "RPC Layer": UNVERIFIED]`.
 3. **Waiting.** After sending its last request DATA, IronAFS waits for
@@ -1206,13 +1216,14 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    SC7)]`, but not every such packet has one `[SC14: OBSERVED (12.1
    SC14)]`. What an ACK request draws from a peer stays `[X1 "Call
    Layer": UNVERIFIED]`. IronAFS sends reason delay after `rx.ack_delay`
-   while received DATA is unacknowledged. It sends at once when the last
-   reply packet completes an outgoing call, with reason requested if
-   asked and delay otherwise `[OWN]`. The assignment of code 8 to reason
-   delay stays `[X1 "Packet Formats and Protocol Constants":
-   UNVERIFIED]`. IronAFS omits reasons idle and no space `[OWN]`. It
-   holds only what its window allows. The first campaign's 002 shows
-   codes 8 and 9 during the read `[SA28: OBSERVED (12.1 SA28)]` and
+   while received DATA is unacknowledged. It echoes 0 for reason delay.
+   It sends at once when the last reply packet completes an outgoing
+   call, with reason requested if asked and delay otherwise `[OWN]`.
+   Use code 8 for delay in Q1's first-read ACKs `[OWN]`, as in SR3.
+   X1's general assignment remains `[X1 "Packet Formats and Protocol
+   Constants": UNVERIFIED]`. IronAFS omits reasons idle and no space
+   `[OWN]` and holds only what its window allows. The first campaign's
+   002 shows codes 8 and 9 during the read `[SA28: OBSERVED (12.1 SA28)]` and
    after final DATA `[SA26: OBSERVED (12.1 SA26)]`. The peer's triggers
    and timer values remain open (Q15).
 10. **ACKALL.** Require a live-call match and an empty ACKALL payload
@@ -1250,7 +1261,7 @@ wire fact, since it governs only what IronAFS sends.
       SC15, SC17, SC18, SC19)]`. Some came sooner after the first send
       than this rule's least timeout (SC15, SC19). What makes a peer
       resend is open (Q19), and so is whether IronAFS should set the
-      flag.
+      flag on a resend.
     - Packets in flight never exceed the smallest of the transmit window
       (point 7), the congestion window, and `rx.send_window_max`.
       First sends also obey the sequence span in section 6, point 2.
@@ -1444,8 +1455,9 @@ design `[OWN]`, from N45 and ADR 0006; X1 does not specify classes
 
 This section carries out ADR 0006, decision 1 (Firm) and decision 2,
 points 2 and 3 (Working). Each point names the ADR point it keeps.
-SR1 records abort values on three refused reads. The earlier
-campaigns have no ABORT, BUSY, CHALLENGE or RESPONSE (SA8, SC1).
+SR1 records abort values on three refused reads. SR4 records an ABORT
+on the prototype's live opening call after unanswered server calls.
+The earlier campaigns have no ABORT, BUSY, CHALLENGE or RESPONSE (SA8, SC1).
 Q1 and Q22 give the limits of the observations.
 
 1. **ABORT with a call number, on an outgoing connection** (D1.1, D1.5,
@@ -2760,6 +2772,7 @@ This specification's own choices:
 | SA1–SA28 | OBSERVED | Stage A black-box campaign, 2026-12-08. Venue, run and record locators in 12.1. | 3, 5, 9, 10, 13 |
 | SB1–SB8 | OBSERVED | Five recorded runs of an unshipped lab prototype against released servers, 2026-12-22 and the night after. Records and limits in 12.1. | 5.6, 13 |
 | SC1–SC23 | OBSERVED | Second stage A black-box campaign, 2026-12-12. Run, windows and method in 12.1. | 5, 13 |
+| SR1–SR4 | OBSERVED | Third lab campaign and repeat of recording 001, 2026-12-26 UTC. Venue and evidence in 12.1. | 5, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7, 8, 9, 10 |
 
 No other implementation's source, test data or interface definitions
@@ -3480,6 +3493,60 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
    The table reports other refusals locally, with no request that the
    server refused. See [vl-fs-read.md](vl-fs-read.md), 12.1, L17.
 
+**Repeat of recording 001 (EXECUTED).** The repeat used the same lab
+and releases on 2026-12-26 UTC. Only recording 001 was made again.
+No capture dropped a packet and all digests were checked. The
+observations below come from the reduced header and ACK fields,
+the reader's outcomes and the server's digest log in the private
+campaign record. The client was the project's unshipped prototype.
+The repeat shows what the servers accepted from that prototype.
+Observations of stock-client sends come from the stock campaigns.
+
+2. **SR2. Completed reads (VO and O2).** Four volume location replies
+   completed in VO, two each for procedures 527 and 533. In O2 the
+   opening call (65540) and three status calls (132) each drew one
+   reply DATA packet. The fetches (65537) drew two packets for the
+   2,048-octet root directory, one for the 40-octet file and 47 for
+   the 65,536-octet file. The directory names digest and both file
+   digests agreed with the server's log. The file totals of 2 and 48
+   in the reader's summary include one status packet each. Each
+   reply began at sequence 1 and ended with the last-packet flag.
+   No reply DATA was repeated or arrived out of order. Each
+   successful client request was one DATA packet with flags `0x05`
+   and request-ack clear.
+3. **SR3. ACKs in the completed calls (VO and O2).** Every prototype
+   ACK had flags `0x21`, zero entries and trailer words 1444, 1444,
+   32, 1. The fields below are first packet, previous packet and
+   echoed serial, in that order.
+
+   | Reason | When sent | First, previous, echo |
+   |---|---|---|
+   | 1 (requested) | On DATA with request-ack, after DATA 1 of the directory and DATA 1, 2 and 3 of the large file | 2, 1, DATA 1's serial in both fetches. Also 3, 2, DATA 2's serial and 4, 3, DATA 3's serial in the large fetch |
+   | 8 (delay) | While awaiting the rest of the large reply, about 103 ms after the first unacknowledged DATA of each group | 8, 7, 0; 16, 15, 0; 32, 31, 0 |
+   | 8 (completion) | At the end of each reply | 2, 1, 0 for one packet; 3, 2, 0 for two; 48, 47, 0 for 47 |
+   | 7 (ping response) | In O2, answering the fileserver's PING on the opening call before reply DATA | 1, 0, the PING's serial |
+
+   The directory's DATA 1 had serial 4, and the large file's DATA
+   1 to 3 had serials 9 to 11. After each reason-1 ACK and each
+   mid-reply reason-8 ACK, the reply continued. The prototype held
+   each completed call for about 3.2 s and saw no repeated reply DATA.
+   The run has no loss feedback from the prototype.
+4. **SR4. Fileserver calls before the opening reply (O2 and S1).**
+   In O2 the fileserver sent procedures 65538 and 213 on its own
+   connection before replying to the prototype's opening call. It
+   acknowledged both answers. The opening call then completed and
+   the reads in SR2 followed. In S1 the prototype used a fresh
+   connection to the other fileserver and left its calls unanswered.
+   The fileserver sent procedure 65538 five times on its first call,
+   then procedure 205 five times on its second. The prototype
+   answered PINGs on its opening call but received no reply DATA.
+   About 112 s after that request, the opening call received type 4
+   with flags `0x00`, call 1 and a four-octet body `0xffffffff`.
+   Neither file read started. The recording gives the ABORT code
+   but does not establish a general meaning for it. The outbound
+   ACKs in S1 are reason-7 replies to server PINGs. No locally
+   initiated PING is shown among the prototype's sends.
+
 ## 13. Open questions
 
 - **Q1. What the first anonymous read may rest on.** The table covers
@@ -3489,8 +3556,9 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
     with what the row keeps out, which is a rule of this page until the
     row changes `[OWN]`. **Waits:** they are not coded, and what the row
     keeps out holds.
-  - The rows rest on the stock client's observations in 12.1. SB1 to
-    SB8 open nothing while their provenance is MISSING.
+  - The rows use the stock-client observations in 12.1 and the server
+    behaviour recorded in the repeat of 001 (SR2 to SR4). SB1 to SB8
+    open nothing while their provenance is MISSING.
   - A wire fact enters the code with its reduced fixture under
     `crates/ironafs-rx/tests/fixtures/` ([README](README.md), rule 14).
     None is there yet.
@@ -3501,12 +3569,12 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
   |---|---|---|---|---|---|
   | 1 | The header, the types DATA and ACK, the direction, request-ack and last-packet flags, and the null class (5.1, points 1 to 3 and 7; 5.4, points 1 to 11; 5.5, points 1 and 2; 5.8, points 1 to 7 and 10) | narrowed | SA1, SA2, SA6 to SA18; SC1, SC21 | Types 3 and 5 to 7 are dropped as `unused_type`; type 4 follows row 7 | — |
   | 2 | A connection's identity, its serials, and one call at a time numbered from 1 (5.5, point 3; 5.6, points 1 to 4, 6 and 7) | narrowed | SA2 to SA4, SA7; SC2, SC3. The drawn words and the clear bit 31 are ADR 0006's decisions (D1.1, D2.1): a reply that changes a word matches nothing, and the call times out | Only channel 0 is used, so a second call waits inside its deadline or takes another connection. A keepalive start is `StartRefused` | Channels: SC5 has 0 to 2 in use at once; the first read needs one. Keepalive: ADR 0006's test 14 and #81 |
-  | 3 | A request of one DATA packet (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10 | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. The packet is sent once: a lost one costs the call its timeout | Q19 and Q26 |
-  | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10 | The feedback ACKs of 5.7, point 8 are not sent (row 6) | — |
+  | 3 | A request of one DATA packet with flags `0x05` (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10; SR2, including the request for the 47-packet reply | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. Send the packet once with request-ack clear. A lost request costs the call its timeout | Q19 and Q26 |
+  | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 show a reply through sequence 47 with row 6's ACKs | Send only the ACKs in row 6 | — |
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
-  | 6 | Sending ACKs (5.5, point 4; 5.7, points 8, 9 and 12) | waits | SA and SC show stock ACKs | Send no ACK or PING | Repeat the prototype read with ACK words 1444, 1444, 32, 1: a two-packet and a longer reply, including the ACK that echoes DATA 1 with first packet 2 and N 0 |
-  | 7 | Receive an ABORT on an eligible live outgoing call and hand on its code (5.4, point 13; 5.9, point 1) | narrowed | SR1; fixture must show type, four-octet body and live-call match | Drop all other ABORTs and the other control types. Send none | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
-  | 8 | A fileserver's own call during the read | waits | SA and SC show answered calls (SA11, SC10) | Q28 bars the code that answers | Repeat the prototype read with those calls answered and left unanswered, recording the outcome of each read |
+  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9 and 12). With in-order DATA, reason 1 answers request-ack with first packet one past that DATA, previous packet its sequence, and its serial echoed. Reason 8 on delay or completion has first packet one past the contiguous prefix, previous packet the last sequence received, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | Locally initiated PINGs, ACKs reporting gaps, and duplicate, out-of-sequence and exceeds-window feedback stay out. Only in the failed phase did the prototype answer PINGs without ever receiving reply DATA. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
+  | 7 | Receive an ABORT on an eligible live outgoing call and hand on its code (5.4, point 13; 5.9, point 1) | narrowed | SR1; SR4 records type 4 on the live opening call with a four-octet body, `0xffffffff`. The fixture must show type, four-octet body and live-call match | Drop all other ABORTs and the other control types. Send none | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
+  | 8 | A fileserver's own call during the read | waits | SA11, SC10 and SR4. The prototype read went ahead with the server's calls answered. With them unanswered on a fresh connection to the other fileserver, the opening call drew no reply DATA and ended in ABORT | The first fileserver read needs answers to the server's calls. Q28 holds the code that answers | A separate change settling Q28 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 6 use | open | `[OWN]` and decisions | — | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
@@ -3639,6 +3707,9 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
   triggers codes 8 and 9. SC10 has the last ACKs and what was captured
   after them. Still open: the triggers, any timer, the paused reply, and
   what a server does when no ACK comes inside a long reply.
+  In SR3 the fileserver continued the prototype's 47-packet reply
+  after three reason-8 ACKs sent about 103 ms after the first
+  unacknowledged DATA of each group. That timing is the prototype's.
 - **Q16. Live-call keepalive and give-up.** Keep a call open and
   silent for multiple intervals. Compare answered and unanswered
   pings through the timeout with the active pairs in SA25. Cut each
@@ -3687,6 +3758,12 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
   refused for its size (SC19), and a client's resent requests (SC17,
   SC18). No series long enough to show a backoff rule or window growth
   was captured, and no loss was imposed.
+  In repeat 001 the prototype's initial single-packet requests had
+  flags `0x05`, with request-ack clear. Both volume location procedures
+  and the prototype's fileserver requests in the successful phase
+  drew replies, including the request for a 47-packet reply (SR2).
+  Row 3 uses this form for the first read. The flag on retransmitted
+  requests and the resend rules remain open.
 - **Q20. Aggregation.** Vary MTU and aggregation independently to
   locate the first jumbogram, the flags it uses and the preceding
   advertisement. Compare with SA13 and SA24.
@@ -3705,8 +3782,10 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
   bytes 8–11, 20–28 and the bodies with the inventory in SA8 (Q1).
   The second campaign, with a client's stops, packets reported missing,
   a refused datagram and a silent server, holds none of them (SC1).
-  SR1 gives three abort values and their situations. The matching
-  header and payload length are needed in the reduced fixture.
+  SR1 gives three abort values and their situations. SR4 gives type,
+  call number, four-octet payload and code `0xffffffff` for the
+  opening-call ABORT. The reduced fixture still needs the matching
+  header and payload length.
 - **Q23. Anonymous calls.** Compare independent anonymous accesses
   to world-readable and private objects. Record which calls
   succeed, the error on refusal and any security exchange. Use the
@@ -3774,13 +3853,20 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
     8 to a stock client (SC10) and 8 to the prototype (SB7), began with
     a request of 32 bytes that was answered with 468. That is more than
     `rx.unverified_factor` allows for that request alone.
+  - **Repeat 001 (SR4):** with the fileserver's calls 65538 and 213
+    answered, the opening call completed and the prototype read the
+    root and both files. On a fresh connection to the other fileserver,
+    leaving 65538 and later 205 unanswered left the opening call
+    without reply DATA until a four-octet ABORT after about 112 s.
+    The first fileserver read therefore needs to be able to answer
+    server-initiated calls. A separate change must settle Q28 before
+    the first `ls -l` and `cat` can run through this path.
   - **To measure,** at both ends, with the outcome of each call:
     - with #236's crafted sender: a higher start while a call is live,
       and after a reply that was refused or withheld; and a request left
       incomplete until it expires;
-    - with a file server: what it sends when its start draws a BUSY,
-      when its call gets no reply, and when a reply longer than the
-      unverified budget is held back.
+    - with a file server: what it sends when its start draws a BUSY
+      or a reply longer than the unverified budget is held back.
   - The runs use an isolated lab prototype of a reviewed design, which
     is never shipped or merged. It is the one exception to the hold, and
     opens nothing by itself.
