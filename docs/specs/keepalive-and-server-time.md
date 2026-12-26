@@ -657,8 +657,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    state for a client, which it may reset with any of three procedures
    `[K2 §6.1: UNVERIFIED]`, and it may probe the client periodically to
    check that it is alive `[L1 afsd(8), "DESCRIPTION": UNVERIFIED]`.
-   Which calls a released server makes when it first meets the client,
-   and in what order, is MISSING (callbacks.md, 10.5, TC1). Whatever it
+   One release sent 65538 and then 213 at first contact on an IPv4 path
+   ([rx.md](rx.md), 12.1, SR5: OBSERVED). Other releases, paths and
+   moments are MISSING (callbacks.md, 10.5, TC1). Whatever a server
    calls, the client acts on it only through callbacks.md's table: an
    identity call raises nothing (row I1), and a reset advances K's suspect
    epoch (row R1), so a keepalive sent before the reset raises nothing
@@ -1582,6 +1583,7 @@ This specification's own choices:
 | D5 | DECISION | the VL and FS read specification (#65): its 5.1.1 (framing, services) and section 2, point 3 (procedures not used; its sentence on the time procedure is superseded by this specification, section 13, Q10) | 5.1 |
 | D6 | DECISION | the seams specification (#71): its 5.3, points 1 and 2 (`Stamp`, `Deadline`, episodes, the sampling function) and 5.4, point 1 (`Reply`, `ReplyEvidence`, the trust conditions) | 4, 5.6, 5.7, 6 |
 | D7 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
+| SR5 | OBSERVED | [rx.md](rx.md), 12.1, answer runs | 5.6 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
