@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Provenance: see ../README.md.
+#
+# vl.get_entry_by_name request, a name of 8 octets
+# 16 octets
+0000020f00000008766f6c2e64656d6f

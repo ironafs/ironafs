@@ -68,11 +68,20 @@ dependencies = [
  "ironafs-config",
  "ironafs-crypto",
  "ironafs-fuse",
+ "ironafs-proto",
  "ironafs-rx",
  "ironafs-time",
  "ironafs-vfs",
  "ironafs-xdr",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "ironafs-proto"
+version = "0.0.0"
+dependencies = [
+ "ironafs-time",
+ "ironafs-xdr",
 ]
 
 [[package]]
