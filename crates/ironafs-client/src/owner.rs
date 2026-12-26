@@ -1,0 +1,402 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The connection owner and the order of its state transitions.
+
+use core::{fmt, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
+
+use ironafs_rx::{
+    AddrFamily, ConnId, NotSentCause, Peer, RpcError, SecurityFailure, SecurityObject, ServiceId,
+    acceptor::{Acceptor, BadService, Procedure},
+    machine::{CallId, IDENTITIES, Input, Local, Machine, Notice, Open, Outcome},
+};
+use ironafs_time::{Clock, Rng, Stamp};
+
+use crate::{Context, Datagram, Policy, Server};
+
+mod calls;
+mod transport;
+
+use calls::Active;
+pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
+
+const CLOSE_BOUND: Duration = Duration::from_millis(50);
+
+/// A fence to apply before returning to the caller.
+#[derive(Clone, Copy, Debug)]
+pub enum Close<'a> {
+    /// Ends one connection.
+    Connection(ConnId),
+    /// Installs effective policy, or removes it until a good copy is in force.
+    Policy(Option<Policy<'a>>),
+    /// The callback service can no longer answer.
+    ServiceLost,
+    /// Ends this run's network work.
+    Shutdown,
+}
+
+#[derive(Clone, Copy)]
+struct Connection<'a> {
+    wire: Open,
+    kind: Server,
+    context: Context<'a>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Closed,
+    Open,
+    Closing(Option<Stamp>),
+}
+
+/// Owns the machines and orders every hand-off, verdict and fence.
+pub struct Owner<'a, D> {
+    io: D,
+    clock: &'a dyn Clock,
+    random: &'a dyn Rng,
+    local: Local,
+    machine: Machine,
+    acceptor: Acceptor<'a>,
+    links: BTreeMap<ConnId, Connection<'a>>,
+    policy: Option<Policy<'a>>,
+    admission: Admission,
+    closing_permit: Option<Context<'a>>,
+    sequence: u64,
+    count: u64,
+    period: u64,
+    shutdown: bool,
+    service_lost: bool,
+    veto: bool,
+    identity: Arc<()>,
+    question: &'a [u8; 4],
+    margin: Duration,
+    budget: usize,
+    active: Option<Active<'a>>,
+    hints: u64,
+}
+
+impl<'a, D: Datagram> Owner<'a, D> {
+    /// Composes a fixed-generation direct owner and its callback service.
+    /// The caller provides the exact identity request, and the byte and
+    /// hand-off limits for this owner. Pass the hand-off margin and then the
+    /// in-flight byte budget in `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a callback descriptor outside the Acceptor's limits.
+    pub fn new(
+        io: D,
+        clock: &'a dyn Clock,
+        random: &'a dyn Rng,
+        local: Local,
+        policy: Option<Policy<'a>>,
+        service: (&'a [Procedure<'a>], &'a [u8; 4]),
+        limits: (Duration, usize),
+    ) -> Result<Self, BadService> {
+        Ok(Self {
+            io,
+            clock,
+            random,
+            local,
+            policy,
+            question: service.1,
+            margin: limits.0,
+            budget: limits.1,
+            machine: Machine::new(),
+            acceptor: Acceptor::new(ServiceId(1), service.0)?,
+            links: BTreeMap::new(),
+            admission: Admission::Closed,
+            closing_permit: None,
+            sequence: 0,
+            count: 0,
+            period: 0,
+            shutdown: false,
+            service_lost: false,
+            veto: false,
+            identity: Arc::new(()),
+            active: None,
+            hints: 0,
+        })
+    }
+
+    /// Opens under the current policy and registers a fileserver for callbacks.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unavailable policy, unsupported class, unusable time or
+    /// endpoint, or exhaustion of the reserved identity table.
+    pub fn open(
+        &mut self,
+        kind: Server,
+        peer: Peer,
+        service: ServiceId,
+        class: &dyn SecurityObject,
+    ) -> Result<ConnId, RpcError> {
+        let now = self.sample().map_err(RpcError::NotSent)?;
+        self.check(kind, None, false).map_err(RpcError::NotSent)?;
+        if class.index() != ironafs_rx::NullClass.index() {
+            return Err(RpcError::NotSent(NotSentCause::Security(
+                SecurityFailure::new(),
+            )));
+        }
+        let context = self
+            .permit()
+            .ok_or(RpcError::NotSent(NotSentCause::Closed))?;
+        let refused = RpcError::NotSent(NotSentCause::Admission);
+        if self.local.0 != AddrFamily::V4 || self.links.len() >= IDENTITIES {
+            return Err(refused);
+        }
+        let peer = ironafs_rx::packet::normalize_peer(peer)
+            .map_err(|_| RpcError::NotSent(NotSentCause::ProtocolViolation))?;
+        let handle = ConnId(self.next_id()?);
+        let wire = Open {
+            handle,
+            local: self.local,
+            peer,
+            service,
+            permit: handle.0,
+        };
+        let mut opened = false;
+        let mut outcome = None;
+        let random = self.random;
+        let mut draw = |bytes: &mut [u8; 8]| random.fill(bytes).is_ok();
+        self.machine
+            .step(
+                Some(now),
+                Input::Open(wire, &mut draw),
+                &mut |notice| match notice {
+                    Notice::Opened(id, verdict) => opened = id == handle && verdict.is_ok(),
+                    Notice::Call(id, result) => outcome = Some((id, result)),
+                },
+            )
+            .map_err(|_| refused)?;
+        self.stage(outcome);
+        if !opened {
+            return Err(refused);
+        }
+        self.links.insert(
+            handle,
+            Connection {
+                wire,
+                kind,
+                context,
+            },
+        );
+        if kind == Server::File && self.admission == Admission::Closed {
+            self.admission = Admission::Open;
+        }
+        Ok(handle)
+    }
+
+    fn next_id(&mut self) -> Result<u64, RpcError> {
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(RpcError::NotSent(NotSentCause::Admission))?;
+        Ok(self.sequence)
+    }
+
+    fn permit(&self) -> Option<Context<'a>> {
+        let chosen = self.policy.and_then(Policy::permit);
+        chosen.filter(|context| {
+            !matches!(self.admission, Admission::Closing(_))
+                || self.closing_permit == Some(*context)
+        })
+    }
+
+    fn check(
+        &self,
+        kind: Server,
+        facts: Option<Open>,
+        requires_open: bool,
+    ) -> Result<(), NotSentCause> {
+        if self.shutdown
+            || self.veto
+            || (kind == Server::File
+                && (self.service_lost || matches!(self.admission, Admission::Closing(_))))
+            || (requires_open && self.admission != Admission::Open)
+        {
+            return Err(NotSentCause::Closed);
+        }
+        if let Some(wire) = facts {
+            let link = self.links.get(&wire.handle).ok_or(NotSentCause::Closed)?;
+            if self.permit() != Some(link.context) || link.wire.permit != wire.permit {
+                return Err(NotSentCause::Closed);
+            }
+            if wire.local != self.local {
+                return Err(NotSentCause::Closed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a fence, or starts closing admission before returning.
+    pub fn close(&mut self, close: Close<'a>) {
+        match close {
+            Close::Connection(id) => {
+                self.retire(id);
+                return;
+            }
+            Close::Policy(policy) => self.policy = policy,
+            Close::ServiceLost => self.service_lost = true,
+            Close::Shutdown => self.shutdown = true,
+        }
+        if self.shutdown || self.service_lost || !self.policy.is_some_and(Policy::permits_any_file)
+        {
+            self.enter_closing();
+        }
+        if matches!(self.admission, Admission::Closing(_)) {
+            self.closing_permit = self.permit();
+        }
+        self.retire_refused();
+        if matches!(self.admission, Admission::Closing(None)) {
+            self.fault();
+        }
+    }
+
+    fn enter_closing(&mut self) {
+        if self.admission == Admission::Open {
+            self.closing_permit = self.permit();
+            self.admission = Admission::Closing(self.clock.sample().ok());
+            if let Some(period) = self.period.checked_add(1) {
+                self.period = period;
+            } else {
+                self.veto = true;
+            }
+        }
+    }
+
+    fn retire_refused(&mut self) {
+        loop {
+            let refused = self
+                .links
+                .values()
+                .find(|link| self.check(link.kind, Some(link.wire), false).is_err());
+            let Some(link) = refused else { break };
+            self.retire(link.wire.handle);
+        }
+    }
+
+    fn retire(&mut self, id: ConnId) {
+        if self.links.remove(&id).is_some() {
+            if let Some(ready) = self.acceptor.ready()
+                && ready.sponsor.connection == id
+            {
+                let _ = self.acceptor.refuse(ready.id);
+            }
+            let now = self.clock.sample().ok();
+            self.step(Input::Close(id), now);
+            if now.is_none() {
+                self.fault();
+            }
+        }
+    }
+
+    /// Finishes an admission closing without a transport wait.
+    pub fn finish_close(&mut self) {
+        let Admission::Closing(entry) = self.admission else {
+            return;
+        };
+        self.retire_refused();
+        let purged = self.acceptor.purge(None).is_ok();
+        let finish = self.sample().ok();
+        let measured = entry.zip(finish).is_some_and(|(entry, end)| {
+            entry.doubt == end.doubt
+                && end
+                    .awake
+                    .checked_duration_since(entry.awake)
+                    .is_some_and(|d| d <= CLOSE_BOUND)
+        });
+        if !purged || !measured {
+            self.veto = true;
+            self.retire_refused();
+        }
+        self.admission = Admission::Closed;
+    }
+
+    fn sample(&mut self) -> Result<Stamp, NotSentCause> {
+        self.clock.sample().map_err(|_| {
+            self.fault();
+            NotSentCause::ClockFailed
+        })
+    }
+
+    fn fault(&mut self) {
+        if let Some(call) = &mut self.active
+            && matches!(
+                call.outcome,
+                Some(Outcome::Completed(_) | Outcome::Aborted(..))
+            )
+        {
+            call.refusal
+                .get_or_insert_with(|| calls::rpc(NotSentCause::ClockFailed, true));
+        }
+        self.step(Input::ClockFault, None);
+        let _ = self.acceptor.tick(None);
+    }
+
+    fn step(&mut self, input: Input<'_>, now: Option<Stamp>) {
+        let mut outcome = None;
+        if self
+            .machine
+            .step(now, input, &mut |notice| {
+                if let Notice::Call(id, result) = notice {
+                    outcome = Some((id, result));
+                }
+            })
+            .is_ok()
+        {
+            self.stage(outcome);
+        }
+    }
+
+    fn stage(&mut self, outcome: Option<(CallId, Outcome)>) {
+        if let Some((id, result)) = outcome
+            && let Some(call) = &mut self.active
+            && id == call.id
+            && call.outcome.is_none()
+        {
+            let _ = self
+                .acceptor
+                .sponsor_ended(call.link.wire.handle, id, false);
+            call.outcome = Some(result);
+        }
+    }
+
+    /// Run-wide count of reads that can invalidate fileserver tickets.
+    #[must_use]
+    pub const fn suspect_count(&self) -> u64 {
+        self.count
+    }
+
+    /// Count of hard transport results across send and receive.
+    #[must_use]
+    pub const fn socket_hints(&self) -> u64 {
+        self.hints
+    }
+
+    /// Outgoing packet accounting for this run.
+    #[must_use]
+    pub fn outgoing_counts(&self) -> &ironafs_rx::machine::Counts {
+        self.machine.counts()
+    }
+
+    /// Callback accounting for this run.
+    #[must_use]
+    pub fn incoming_counts(&self) -> &ironafs_rx::machine::Counts {
+        self.acceptor.counts()
+    }
+
+    /// Local refusals of otherwise ready incoming replies.
+    #[must_use]
+    pub const fn acceptor_reply_refused(&self) -> u64 {
+        self.acceptor.acceptor_reply_refused()
+    }
+}
+
+impl<D> fmt::Debug for Owner<'_, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Owner").finish_non_exhaustive()
+    }
+}

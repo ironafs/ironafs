@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Independent packet construction and scripted transport and clock.
+
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    net::Ipv4Addr,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use ironafs_client::{
+    Call, Datagram, Io, Owner, Policy, Received, Server, Ticket, time::deadline_after,
+};
+use ironafs_config::{CellName, Protocol};
+use ironafs_rx::{
+    AddrFamily, ConnId, EndpointGeneration, Peer, ServiceId,
+    acceptor::{Procedure, Request},
+    machine::Local,
+};
+use ironafs_test_support::{Flag, SeededClock};
+use ironafs_time::{
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Rng, RngError, Stamp,
+    Waited, WallTime, Watch,
+};
+
+pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
+pub(super) const QUESTION: &[u8; 4] = b"\0\x01\0\x02";
+pub(super) const BODY: &[u8] = b"read";
+const TEMPLATE: [u8; 440] = [0x17; 440];
+
+const PLAN: [Procedure<'_>; 2] = [
+    Procedure {
+        request: Request::Word {
+            word: 213,
+            length: 48,
+        },
+        reply: &[],
+        identity: false,
+    },
+    Procedure {
+        request: Request::Exact(QUESTION),
+        reply: &TEMPLATE,
+        identity: true,
+    },
+];
+
+pub(super) fn peer() -> Peer {
+    Peer((Ipv4Addr::new(192, 0, 2, 17), 7000).into())
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Script(Rc<RefCell<Packets>>);
+
+#[derive(Default)]
+struct Packets {
+    receive: VecDeque<(Peer, Local, bool, Vec<u8>)>,
+    send: VecDeque<Io<()>>,
+    sent: Vec<Vec<u8>>,
+}
+
+impl Script {
+    pub(super) fn read(&self, bytes: Vec<u8>) {
+        self.read_at(peer(), LOCAL, false, bytes);
+    }
+
+    pub(super) fn read_at(&self, source: Peer, local: Local, cut: bool, bytes: Vec<u8>) {
+        self.0
+            .borrow_mut()
+            .receive
+            .push_back((source, local, cut, bytes));
+    }
+
+    pub(super) fn send_result(&self, io: Io<()>) {
+        self.0.borrow_mut().send.push_back(io);
+    }
+
+    pub(super) fn writes(&self) -> Vec<Vec<u8>> {
+        self.0.borrow().sent.clone()
+    }
+}
+
+impl Datagram for Script {
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        let Some((peer, local, cut, packet)) = self.0.borrow_mut().receive.pop_front() else {
+            return Io::WouldBlock;
+        };
+        let len = packet.len().min(bytes.len());
+        bytes[..len].copy_from_slice(&packet[..len]);
+        Io::Accepted(Received {
+            len,
+            cut: cut || len < packet.len(),
+            local,
+            peer,
+        })
+    }
+
+    fn send(&mut self, local: Local, peer_addr: Peer, bytes: &[u8]) -> Io<()> {
+        assert_eq!(local, LOCAL);
+        assert_eq!(peer_addr, peer());
+        let mut state = self.0.borrow_mut();
+        state.sent.push(bytes.to_vec());
+        state.send.pop_front().unwrap_or(Io::Accepted(()))
+    }
+}
+
+pub(super) struct Time {
+    clock: SeededClock,
+    samples: Mutex<VecDeque<Option<Duration>>>,
+}
+
+impl Time {
+    pub(super) fn new() -> Self {
+        Self {
+            clock: SeededClock::starting_at(
+                BootInstant::from_nanos(0),
+                AwakeInstant::from_nanos(0),
+                WallTime::UNIX_EPOCH,
+            ),
+            samples: Mutex::default(),
+        }
+    }
+
+    pub(super) fn samples(&self, script: impl IntoIterator<Item = Option<Duration>>) {
+        self.samples.lock().unwrap().extend(script);
+    }
+
+    pub(super) fn advance(&self, d: Duration) {
+        self.clock.advance(d).unwrap();
+    }
+
+    pub(super) fn deadline(&self) -> Deadline {
+        struct Request {
+            arrival: Stamp,
+        }
+        let request = Request {
+            arrival: self.sample().unwrap(),
+        };
+        deadline_after(
+            self,
+            ClockKind::Boot,
+            &request.arrival,
+            Duration::from_secs(120),
+        )
+        .unwrap()
+    }
+}
+
+impl Clock for Time {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.clock.boot()
+    }
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.clock.awake()
+    }
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.clock.wall()
+    }
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        match self.samples.lock().unwrap().pop_front() {
+            Some(None) => Err(ClockError::new(ClockKind::Boot)),
+            Some(Some(d)) => {
+                self.advance(d);
+                self.clock.sample()
+            }
+            None => self.clock.sample(),
+        }
+    }
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.clock.wait(signal, deadline, cancel)
+    }
+}
+
+pub(super) struct Draw(Mutex<u32>);
+
+impl Draw {
+    pub(super) const fn new() -> Self {
+        Self(Mutex::new(0))
+    }
+}
+
+impl Rng for Draw {
+    fn fill(&self, bytes: &mut [u8]) -> Result<(), RngError> {
+        let mut value = self.0.lock().unwrap();
+        *value += 1;
+        bytes.copy_from_slice(&[42_u32.to_be_bytes(), value.to_be_bytes()].concat());
+        Ok(())
+    }
+}
+
+pub(super) fn cell() -> CellName {
+    CellName::new(b"test.example").unwrap()
+}
+
+pub(super) fn policy(cell: &CellName, token: bool, intent: bool) -> Policy<'_> {
+    Policy::new(
+        ironafs_client::Context {
+            cell,
+            protocol: Protocol::Afs3,
+            configuration: 1,
+            credential: (1, 1),
+        },
+        None,
+        None,
+        token,
+        intent,
+    )
+}
+
+pub(super) fn owner<'a>(
+    clock: &'a Time,
+    draw: &'a Draw,
+    cell: &'a CellName,
+    script: Script,
+) -> Owner<'a, Script> {
+    Owner::new(
+        script,
+        clock,
+        draw,
+        LOCAL,
+        Some(policy(cell, false, false)),
+        (&PLAN, QUESTION),
+        (Duration::from_millis(50), 65_536),
+    )
+    .unwrap()
+}
+
+pub(super) fn call(connection: ConnId, deadline: Deadline, plan: Option<&Ticket>) -> Call<'_> {
+    Call {
+        connection,
+        server: Server::File,
+        bytes: BODY,
+        request_cap: 64,
+        reply_cap: 64,
+        deadline,
+        cancel: Arc::new(Flag::default()),
+        planning: plan,
+    }
+}
+
+pub(super) fn packet(words: [u32; 5], kind: u8, flags: u8, service: u16, body: &[u8]) -> Vec<u8> {
+    let mut bytes: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    bytes.extend_from_slice(&[kind, flags, 0, 0, 0, 0]);
+    bytes.extend(service.to_be_bytes());
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+pub(super) fn reply(call: u32, bytes: &[u8]) -> Vec<u8> {
+    packet([42, 4, call, 1, 5], 1, 4, 1, bytes)
+}
+
+pub(super) fn request(call: u32, serial: u32) -> Vec<u8> {
+    packet([42, 4, call, 1, serial], 1, 5, 1, BODY)
+}
+
+pub(super) fn callback(call: u32) -> Vec<u8> {
+    let mut reset = [0; 48];
+    reset[3] = 213;
+    packet(
+        [81, 12, call, 1, call],
+        1,
+        5,
+        1,
+        if call == 1 { QUESTION } else { &reset },
+    )
+}
+
+pub(super) fn answer(call: u32) -> Vec<u8> {
+    packet(
+        [81, 12, call, 1, call],
+        1,
+        4,
+        1,
+        if call == 1 { &TEMPLATE } else { &[] },
+    )
+}
+
+pub(super) fn ack(
+    call: u32,
+    serial: u32,
+    reason: u8,
+    first: u32,
+    previous: u32,
+    echo: u32,
+) -> Vec<u8> {
+    let mut body = vec![0; 37];
+    body[4..8].copy_from_slice(&first.to_be_bytes());
+    body[8..12].copy_from_slice(&previous.to_be_bytes());
+    body[12..16].copy_from_slice(&echo.to_be_bytes());
+    body[16] = reason;
+    for (word, value) in body[21..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip([1444_u32, 1444, 32, 1])
+    {
+        word.copy_from_slice(&value.to_be_bytes());
+    }
+    packet([42, 4, call, 0, serial], 2, 0x21, 1, &body)
+}
+
+pub(super) fn completion(call: u32, serial: u32) -> Vec<u8> {
+    ack(call, serial, 8, 2, 1, 0)
+}
+
+pub(super) fn open(owner: &mut Owner<'_, Script>, kind: Server) -> ConnId {
+    owner
+        .open(kind, peer(), ServiceId(1), &ironafs_rx::NullClass)
+        .unwrap()
+}

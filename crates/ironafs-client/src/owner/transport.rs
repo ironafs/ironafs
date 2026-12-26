@@ -1,0 +1,397 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Driving the machines and arbitrating datagrams.
+
+use core::time::Duration;
+use ironafs_rx::{
+    NotSentCause, Peer, ServiceId,
+    acceptor::{Sponsor, SponsorKey},
+    machine::{
+        AckResult, Bracket, Input, Notice, READ_BATCH, RequestResult, Send, SendKind, SendResult,
+        deadline_failure,
+    },
+    packet::{DropReason, Frame, HEADER_SIZE, Header, NUMBER_MAX, PACKET_MAX},
+};
+use ironafs_time::{AwakeInstant, BootInstant, Stamp};
+
+use super::{
+    Admission, Owner,
+    calls::{CallError, PublishError, check_time, rpc},
+};
+use crate::{Datagram, Io};
+
+impl<D: Datagram> Owner<'_, D> {
+    /// Runs due work, sends and a bounded receive turn.
+    /// Returns true when idle polling can make progress.
+    pub fn turn(&mut self) -> bool {
+        self.finish_close();
+        let Ok(now) = self.sample() else { return false };
+        self.tick(now);
+        self.drain_sends();
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|call| call.outcome.is_some())
+        {
+            return false;
+        }
+        if self.acceptor.ready().is_some() {
+            self.answer();
+            return false;
+        }
+        if self.active.as_ref().is_some_and(|call| !call.handed) {
+            return true;
+        }
+        for _ in 0..READ_BATCH {
+            match self.receive(false) {
+                Ok(true) => return true,
+                Err(_) => return false,
+                Ok(false) => {}
+            }
+            if self.acceptor.ready().is_some()
+                || self
+                    .active
+                    .as_ref()
+                    .is_some_and(|call| call.outcome.is_some())
+            {
+                break;
+            }
+        }
+        false
+    }
+
+    fn tick(&mut self, now: Stamp) {
+        if let Some(call) = &self.active
+            && call.cancel.is_set()
+        {
+            self.step(Input::Cancel(call.id), Some(now));
+        }
+        self.step(Input::Tick, Some(now));
+        let _ = self.acceptor.tick(Some(now));
+    }
+
+    pub(super) fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
+        let (boot, awake) = self.machine.due();
+        let (incoming_boot, incoming_awake) = self.acceptor.due();
+        (
+            boot.into_iter().chain(incoming_boot).min(),
+            awake.into_iter().chain(incoming_awake).min(),
+        )
+    }
+
+    pub(super) fn drain_sends(&mut self) {
+        let mut bytes = [0; PACKET_MAX];
+        loop {
+            let mut outcome = None;
+            let action = self.machine.next_send(&mut bytes, &mut |notice| {
+                if let Notice::Call(id, result) = notice {
+                    outcome = Some((id, result));
+                }
+            });
+            self.stage(outcome);
+            let Some(action) = action else { break };
+            self.send(action, bytes.get(..action.len).unwrap_or_default());
+        }
+    }
+
+    fn send(&mut self, action: Send, bytes: &[u8]) {
+        let mut fault = false;
+        let mut refusal = None;
+        let mut post = None;
+        let result = match self.pre_send(action) {
+            Ok(pre) => {
+                let sent = self.attempt(action, bytes);
+                if action.kind == SendKind::Ack {
+                    SendResult::Ack(if matches!(sent, Io::Accepted(())) {
+                        AckResult::Accepted
+                    } else {
+                        AckResult::Lost
+                    })
+                } else {
+                    post = self.clock.sample().ok();
+                    fault = post.is_none();
+                    let request = if sent == Io::WouldBlock {
+                        RequestResult::Blocked(post.map(|stamp| stamp.awake))
+                    } else {
+                        let bracket = Bracket { pre, post };
+                        if let Some(call) = &self.active {
+                            let ticket = (call.link.kind == crate::Server::File)
+                                .then(|| self.make_ticket(call));
+                            if let Some(call) = &mut self.active {
+                                call.ticket = ticket;
+                                call.handed = true;
+                                if bracket.failure(call.deadline).is_some() {
+                                    let cause = if deadline_failure(call.deadline, post).is_some() {
+                                        NotSentCause::Deadline
+                                    } else {
+                                        NotSentCause::ClockFailed
+                                    };
+                                    refusal = Some(rpc(cause, true));
+                                } else if sent == Io::Accepted(()) {
+                                    call.accepted = post.map(|stamp| stamp.awake);
+                                }
+                            }
+                        }
+                        if sent == Io::Accepted(()) {
+                            RequestResult::Accepted(bracket)
+                        } else {
+                            RequestResult::Uncertain(bracket)
+                        }
+                    };
+                    SendResult::Request(request)
+                }
+            }
+            Err((error, missing)) => {
+                fault = missing;
+                refusal = Some(error);
+                match action.kind {
+                    SendKind::Request => SendResult::Request(RequestResult::Refused),
+                    SendKind::Ack => SendResult::Ack(AckResult::Refused),
+                }
+            }
+        };
+        let mut outcome = None;
+        if self.machine.sent(action.id, result, &mut |notice| {
+            if let Notice::Call(id, result) = notice {
+                outcome = Some((id, result));
+            }
+        }) {
+            self.stage(outcome);
+            if let Some(error) = refusal
+                && let Some(call) = &mut self.active
+            {
+                call.refusal.get_or_insert(error);
+                if call.outcome.is_none() {
+                    self.step(Input::Cancel(action.call), post);
+                }
+            }
+            if fault {
+                self.fault();
+            } else if let Some(now) = post {
+                let _ = self.acceptor.tick(Some(now));
+            }
+        }
+    }
+
+    fn pre_send(&self, action: Send) -> Result<Option<Stamp>, (CallError, bool)> {
+        let call = self
+            .active
+            .as_ref()
+            .filter(|call| {
+                call.id == action.call
+                    && call.link.wire.handle == action.connection
+                    && call.link.wire.peer == action.peer
+            })
+            .ok_or((rpc(NotSentCause::Closed, true), false))?;
+        let error = |cause| (rpc(cause, call.handed || call.retried), false);
+        let mut wire = call.link.wire;
+        wire.local = action.local;
+        wire.permit = action.permit;
+        self.check(call.link.kind, Some(wire), false)
+            .map_err(error)?;
+        if action.completion {
+            return Ok(None);
+        }
+        if call.cancel.is_set() {
+            return Err(error(NotSentCause::Cancelled));
+        }
+        let now = self
+            .clock
+            .sample()
+            .map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
+        let margin = if action.kind == SendKind::Request {
+            self.margin
+        } else {
+            Duration::ZERO
+        };
+        check_time(call.deadline, now, margin).map_err(error)?;
+        if let Some(plan) = &call.planning
+            && action.kind == SendKind::Request
+        {
+            if plan.connection != wire.handle {
+                return Err((CallError::Stale, false));
+            }
+            self.fence_ticket(plan, now)
+                .map_err(|reason| match reason {
+                    PublishError::Refused(cause) => error(cause),
+                    _ => (CallError::Stale, false),
+                })?;
+        }
+        Ok(Some(now))
+    }
+
+    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Io<()> {
+        let mut result = self.io.send(action.local, action.peer, bytes);
+        if let Io::Error(kind) = result {
+            self.hint(kind);
+            result = self.io.send(action.local, action.peer, bytes);
+            match result {
+                Io::Accepted(()) => {}
+                Io::Error(kind) => self.hint(kind),
+                Io::WouldBlock => result = Io::Error(kind),
+            }
+        }
+        result
+    }
+
+    fn hint(&mut self, _kind: std::io::ErrorKind) {
+        self.hints = self.hints.saturating_add(1);
+    }
+
+    fn sponsor(&self, now: Stamp) -> Option<Sponsor> {
+        let call = self.active.as_ref().filter(|call| {
+            call.link.kind == crate::Server::File
+                && call.outcome.is_none()
+                && !call.cancel.is_set()
+                && check_time(call.deadline, now, Duration::ZERO).is_ok()
+        })?;
+        self.check(call.link.kind, Some(call.link.wire), true)
+            .ok()?;
+        Some(Sponsor {
+            key: SponsorKey {
+                connection: call.link.wire.handle,
+                call: call.id,
+                local: call.link.wire.local,
+                peer: call.link.wire.peer,
+            },
+            accepted: Some(call.accepted?),
+        })
+    }
+
+    fn answer(&mut self) {
+        let Ok(now) = self.sample() else { return };
+        self.tick(now);
+        let Some(ready) = self.acceptor.ready() else {
+            return;
+        };
+        let Some(sponsor) = self
+            .sponsor(now)
+            .filter(|sponsor| sponsor.key == ready.sponsor)
+        else {
+            let _ = self.acceptor.refuse(ready.id);
+            return;
+        };
+        let mut bytes = [0; PACKET_MAX];
+        if let Ok(Some(len)) = self
+            .acceptor
+            .prepare(ready.id, now, Some(sponsor), &mut bytes)
+        {
+            let result = self.io.send(
+                sponsor.key.local,
+                sponsor.key.peer,
+                bytes.get(..len).unwrap_or_default(),
+            );
+            if let Io::Error(kind) = result {
+                self.hint(kind);
+            }
+            if !self.acceptor.sent(ready.id, result == Io::Accepted(())) {
+                self.veto = true;
+            }
+        }
+    }
+
+    pub(super) fn receive(&mut self, publishing: bool) -> Result<bool, NotSentCause> {
+        let mut bytes = [0; PACKET_MAX + 1];
+        let read = match self.io.receive(&mut bytes) {
+            Io::WouldBlock => return Ok(true),
+            Io::Error(kind) => {
+                self.hint(kind);
+                return if publishing {
+                    Err(NotSentCause::ProtocolViolation)
+                } else {
+                    Ok(false)
+                };
+            }
+            Io::Accepted(read) => read,
+        };
+        let cut = read.cut || read.len > PACKET_MAX;
+        let bytes = bytes.get(..read.len).unwrap_or(&bytes);
+        let now = self.clock.sample().ok();
+        self.before_drop(bytes, cut, now);
+        let Some(now) = now else {
+            self.fault();
+            return Err(NotSentCause::ClockFailed);
+        };
+        if publishing {
+            return Ok(false);
+        }
+        let incoming = bytes.get(21).is_some_and(|flags| flags & 1 != 0);
+        let frame = if cut {
+            Err(DropReason::TooLong)
+        } else {
+            Frame::decode_routed(bytes, read.peer)
+        };
+        match frame {
+            Err(reason) => self.drop_packet(incoming, read.peer, now, reason),
+            Ok(_) if read.local != self.local => {
+                self.drop_packet(incoming, read.peer, now, DropReason::Unmatched);
+            }
+            Ok(frame) if incoming => {
+                if self.admission == Admission::Closed {
+                    let reason = if frame.header().starts_incoming() {
+                        DropReason::NoService
+                    } else {
+                        DropReason::Unmatched
+                    };
+                    self.drop_packet(true, read.peer, now, reason);
+                } else {
+                    self.step(Input::Tick, Some(now));
+                    let sponsor = self.sponsor(now);
+                    let _ = self
+                        .acceptor
+                        .read(read.local, frame, now, sponsor.as_slice());
+                }
+            }
+            Ok(_) => self.step(
+                Input::Read {
+                    local: read.local,
+                    peer: read.peer,
+                    bytes,
+                },
+                Some(now),
+            ),
+        }
+        let (boot, awake) = self.due();
+        if boot.is_some_and(|at| at <= now.boot) || awake.is_some_and(|at| at <= now.awake) {
+            return Err(NotSentCause::Deadline);
+        }
+        Ok(false)
+    }
+
+    fn drop_packet(&mut self, incoming: bool, peer: Peer, now: Stamp, reason: DropReason) {
+        if incoming {
+            self.acceptor.record_drop(peer, now, reason);
+        } else {
+            self.machine.record_drop(peer, now, reason);
+        }
+    }
+
+    fn before_drop(&mut self, bytes: &[u8], cut: bool, now: Option<Stamp>) {
+        let exceptional = !cut
+            && bytes
+                .split_first_chunk::<HEADER_SIZE>()
+                .is_some_and(|(head, body)| {
+                    body == self.question
+                        && Header::decode(head).is_ok_and(|head| {
+                            head.service == ServiceId(1)
+                                && head.security_index == 0
+                                && head.connection.trailing_zeros() >= 2
+                                && (1..=NUMBER_MAX).contains(&head.call)
+                                && head.sequence == 1
+                                && matches!(head.flags, 0x05 | 0x07)
+                        })
+                });
+        if self.admission != Admission::Closed
+            && (now.is_none() || (Header::possible_initiator_data(bytes) && !exceptional))
+        {
+            if let Some(count) = self.count.checked_add(1) {
+                self.count = count;
+            } else {
+                self.veto = true;
+                self.enter_closing();
+                self.retire_refused();
+            }
+        }
+    }
+}

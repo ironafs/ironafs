@@ -19,12 +19,15 @@ mod call;
 mod counts;
 mod types;
 
-use call::{Call, deadline_failure, remaining};
+use call::Call;
+pub use call::{deadline_failure, remaining};
 pub use counts::{Counts, SourceCounts};
 pub use types::*;
 
-pub(crate) const IDENTITIES: usize = 4096;
-const READ_BATCH: usize = 64;
+/// Maximum live and reserved connection identities.
+pub const IDENTITIES: usize = 4096;
+/// Maximum datagrams between send drains.
+pub const READ_BATCH: usize = 64;
 const PING_INTERVAL: Duration = Duration::from_millis(250);
 
 struct Connection {
@@ -85,6 +88,7 @@ impl Connection {
     fn queue_ack(
         &mut self,
         form: OutgoingAck,
+        completion: bool,
         acks: &mut VecDeque<QueuedAck>,
     ) -> Result<(), Failure> {
         let header = self.header();
@@ -101,6 +105,7 @@ impl Connection {
             open: self.open,
             call: call.id,
             bytes,
+            completion: completion && matches!(form, OutgoingAck::Delay { .. }),
         });
         Ok(())
     }
@@ -110,6 +115,7 @@ struct QueuedAck {
     open: Open,
     call: CallId,
     bytes: [u8; PLAIN_ACK_SIZE],
+    completion: bool,
 }
 
 /// Bounded, deterministic state for one owner and one lab run.
@@ -137,6 +143,11 @@ impl Machine {
     #[must_use]
     pub const fn counts(&self) -> &Counts {
         &self.counts
+    }
+
+    /// Records a drop made by the owner before this role's lookup.
+    pub fn record_drop(&mut self, peer: crate::Peer, now: Stamp, reason: DropReason) {
+        self.counts.drop_packet(peer.0.ip(), now.awake, reason);
     }
 
     /// Returns the matched ABORT count of a live connection.
@@ -354,7 +365,7 @@ impl Machine {
             }
             if !writable && call.reply.delay.is_some_and(|at| now >= at) {
                 let form = call.reply.delay_ack();
-                if let Err(failure) = conn.queue_ack(form, &mut self.acks) {
+                if let Err(failure) = conn.queue_ack(form, false, &mut self.acks) {
                     conn.fail(failure, &mut self.acks, sink);
                 }
             }
@@ -453,7 +464,7 @@ impl Machine {
         self.counts
             .mismatches(service_mismatch, head.security_index != NullClass.index());
         if let Some(ack) = ack
-            && let Err(failure) = conn.queue_ack(ack, &mut self.acks)
+            && let Err(failure) = conn.queue_ack(ack, outcome.is_some(), &mut self.acks)
         {
             conn.fail(failure, &mut self.acks, sink);
         } else if let Some(outcome) = outcome {
@@ -473,6 +484,7 @@ impl Machine {
         let action = if let Some(ack) = self.acks.pop_front() {
             out.get_mut(..PLAIN_ACK_SIZE)?.copy_from_slice(&ack.bytes);
             Send::new(id, ack.open, ack.call, SendKind::Ack, PLAIN_ACK_SIZE)
+                .with_completion(ack.completion)
         } else {
             loop {
                 let Some(conn) = self.live.values_mut().find(|conn| {

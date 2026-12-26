@@ -18,6 +18,16 @@ name = "ironafs-cli"
 version = "0.0.0"
 
 [[package]]
+name = "ironafs-client"
+version = "0.0.0"
+dependencies = [
+ "ironafs-config",
+ "ironafs-rx",
+ "ironafs-test-support",
+ "ironafs-time",
+]
+
+[[package]]
 name = "ironafs-config"
 version = "0.0.0"
 dependencies = [

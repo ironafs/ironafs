@@ -180,6 +180,11 @@ impl<'a> Acceptor<'a> {
         &self.counts
     }
 
+    /// Records a drop made by the owner before this role's lookup.
+    pub fn record_drop(&mut self, peer: crate::Peer, now: Stamp, reason: DropReason) {
+        self.counts.drop_packet(peer.0.ip(), now.awake, reason);
+    }
+
     /// Run total of local refusals of ready replies.
     #[must_use]
     pub const fn acceptor_reply_refused(&self) -> u64 {

@@ -169,6 +169,8 @@ pub struct Send {
     pub kind: SendKind,
     /// Length of the datagram in the provided buffer.
     pub len: usize,
+    /// Whether this is reason 8 reporting completion.
+    pub completion: bool,
 }
 
 impl Send {
@@ -182,7 +184,13 @@ impl Send {
             permit: open.permit,
             kind,
             len,
+            completion: false,
         }
+    }
+
+    pub(super) fn with_completion(mut self, completion: bool) -> Self {
+        self.completion = completion;
+        self
     }
 }
 
@@ -205,7 +213,9 @@ pub struct Bracket {
 }
 
 impl Bracket {
-    pub(super) fn failure(self, deadline: Deadline) -> Option<Failure> {
+    /// Tests the bracket with the same clocks as the outgoing machine.
+    #[must_use]
+    pub fn failure(self, deadline: Deadline) -> Option<Failure> {
         let clock_failed = match (self.pre, self.post) {
             (Some(pre), Some(post)) => {
                 pre.awake > post.awake

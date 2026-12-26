@@ -205,6 +205,7 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
         open,
         call: CallId(2),
         bytes: [0; PLAIN_ACK_SIZE],
+        completion: false,
     }));
     let mut notices = Vec::new();
     for (sequence, ended, queued) in [(1, 0, limit), (2, 1, limit - 1)] {
