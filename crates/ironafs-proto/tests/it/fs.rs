@@ -9,6 +9,7 @@ use ironafs_proto::{
     Uniquifier, Vnode, VolumeId,
 };
 
+use super::invariants::fs::{CHUNK, encode_fetch};
 use super::support::{capture, fixture, put_word};
 
 const STATUS: &str = "fs/fs-fetch-status-directory.reply.hex";
@@ -20,7 +21,6 @@ const FID: FileId = FileId {
     vnode: Vnode(1),
     uniquifier: Uniquifier(1),
 };
-const CHUNK: u32 = 262_144;
 
 fn status(kind: u32, length: u32, version: u32) -> Vec<u8> {
     let mut bytes = capture(STATUS);
@@ -31,11 +31,8 @@ fn status(kind: u32, length: u32, version: u32) -> Vec<u8> {
 }
 
 fn reply(kind: u32, length: u32, version: u32, count: u32) -> Vec<u8> {
-    let mut bytes = vec![0x61; 8 + usize::try_from(count).unwrap()];
-    put_word(&mut bytes, 0, 0);
-    put_word(&mut bytes, 1, count);
-    bytes.extend_from_slice(&status(kind, length, version));
-    bytes
+    let data = vec![0x61; usize::try_from(count).unwrap()];
+    encode_fetch(&data, &status(kind, length, version))
 }
 
 fn planning(length: u32) -> StatusReply {
@@ -188,6 +185,7 @@ fn status_permissions_display_ids_and_wt1_have_independent_refusals() {
     for (word, seconds) in [
         (0, Some(0)),
         (1, Some(1)),
+        (981_173_106, Some(981_173_106)),
         (0x7fff_ffff, Some(0x7fff_ffff)),
         (1 << 31, None),
         (u32::MAX, None),
@@ -222,7 +220,16 @@ fn status_permissions_display_ids_and_wt1_have_independent_refusals() {
             seconds.map(|s| (s, 0)).ok_or(TimeOutOfRange)
         );
         assert_eq!(reply.callback, wire[84..96]);
+        assert_eq!(reply.wire_status, wire[..84]);
     }
+    let mut wire = capture(STATUS);
+    put_word(&mut wire, 6, 0x8000_0000);
+    put_word(&mut wire, 7, 0x8000_0008);
+    put_word(&mut wire, 8, 1);
+    let decoded = request.decode(&wire).unwrap().status;
+    assert_eq!(decoded.owner().raw(), 0x8000_0000);
+    assert_eq!(decoded.owner().resolved(), None);
+    assert_eq!(decoded.raw_masks(), [0x8000_0008, 1]);
 }
 
 #[test]
@@ -426,6 +433,30 @@ fn fetch_checks_reply_status_before_serving_any_data() {
             CHUNK,
             ErrorKind::FetchLengthMismatch,
         ),
+        (
+            ObjectKind::File,
+            CHUNK,
+            1,
+            CHUNK + 1,
+            CHUNK,
+            ErrorKind::FetchLengthMismatch,
+        ),
+        (
+            ObjectKind::File,
+            CHUNK,
+            1,
+            CHUNK - 1,
+            CHUNK - 1,
+            ErrorKind::FetchLengthMismatch,
+        ),
+        (
+            ObjectKind::Directory,
+            2048,
+            1,
+            2048,
+            2048,
+            ErrorKind::FetchObjectMismatch,
+        ),
         (ObjectKind::File, 40, 4, 40, 40, ErrorKind::UnknownFileType),
     ] {
         let bytes = reply(reported_kind, length, 2, count);
@@ -554,6 +585,46 @@ fn assembly_refuses_an_agreed_length_longer_than_a_full_chunk_plan() {
     let bytes = reply(1, length + 1, 4, CHUNK);
     assembly.push(&bytes).unwrap();
     assembly.push(&bytes).unwrap();
+    assert_eq!(
+        assembly.finish().unwrap_err().kind,
+        ErrorKind::FetchLengthMismatch
+    );
+}
+
+#[test]
+fn assembly_checks_destination_size_before_allocation() {
+    for (kind, length, expected) in [
+        (1, 0, Ok(0)),
+        (1, 4_194_304, Ok(4_194_304)),
+        (1, 4_194_305, Err(ErrorKind::RangeNotSupported)),
+        (1, (1 << 31) - 1, Err(ErrorKind::RangeNotSupported)),
+        (1, 1 << 31, Err(ErrorKind::ReplyInvalid)),
+        (2, 2048, Err(ErrorKind::RangeNotSupported)),
+        (3, 10, Err(ErrorKind::RangeNotSupported)),
+    ] {
+        let reply = FetchStatus::new(FID)
+            .unwrap()
+            .decode(&status(kind, length, 3))
+            .unwrap();
+        assert_eq!(
+            FileAssembly::buffer_len(reply).map_err(|error| error.kind),
+            expected
+        );
+        if let Err(expected) = expected {
+            assert_eq!(
+                FileAssembly::new(reply, &mut []).unwrap_err().kind,
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn assembly_finish_requires_all_planned_octets_even_at_reply_eof() {
+    let length = CHUNK + 1;
+    let mut buffer = vec![0; usize::try_from(length).unwrap()];
+    let mut assembly = FileAssembly::new(planning(length), &mut buffer).unwrap();
+    assembly.push(&reply(1, CHUNK, 4, CHUNK)).unwrap();
     assert_eq!(
         assembly.finish().unwrap_err().kind,
         ErrorKind::FetchLengthMismatch

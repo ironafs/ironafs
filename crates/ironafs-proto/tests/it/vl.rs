@@ -6,19 +6,16 @@
 use std::net::Ipv4Addr;
 
 use ironafs_proto::vl::{self, GetAddrs, Lookup, LookupDiagnostics, Version};
-use ironafs_proto::{ErrorKind, ServerUuid, VolumeId};
+use ironafs_proto::{ErrorKind, VolumeId};
 
+use super::invariants::SEED_SERVER as FIRST;
+use super::invariants::vl::address_frame;
 use super::support::{capture, fixture, put_word};
 
-const FIRST: ServerUuid = ServerUuid([
-    1, 35, 69, 103, 137, 171, 28, 222, 129, 240, 2, 0, 198, 0, 127, 1,
-]);
 const DEMO: &[u8] = b"vol.demo";
 const DEMO2: &[u8] = b"vol.demo2";
-const ONLY: &[u8] = b"vol.only1";
 const TWO: &str = "vl/vl-entry-2-sites.reply.hex";
 const THREE: &str = "vl/vl-entry-3-sites.reply.hex";
-const RW: &str = "vl/vl-entry-rw-only.reply.hex";
 const ADDRS: &str = "vl/vl-get-addrs.reply.hex";
 
 fn lookup(name: &[u8], version: Version) -> Lookup<'_> {
@@ -64,77 +61,78 @@ fn lookup_requests_use_canonical_xdr_name_and_caps() {
 #[test]
 fn lookup_rejects_unsendable_names() {
     for name in [&b""[..], b"a/b", b"a\0b", b"a\xffb", &[b'x'; 65]] {
-        assert_eq!(
-            Lookup::new(name, DEMO, Version::ReadWrite)
-                .unwrap_err()
-                .kind,
-            ErrorKind::NameInvalid
-        );
+        for (wire, base) in [(name, DEMO), (DEMO, name)] {
+            assert_eq!(
+                Lookup::new(wire, base, Version::ReadWrite)
+                    .unwrap_err()
+                    .kind,
+                ErrorKind::NameInvalid,
+                "{wire:?}, {base:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn lookup_qualifies_only_whole_flag_combinations() {
-    let mut diagnostics = LookupDiagnostics::default();
-    for (name, frame, version, volume, flags) in [
-        (DEMO, TWO, Version::ReadWrite, 0x2000_0000, &[0x14][..]),
-        (DEMO, TWO, Version::ReadOnly, 0x2000_0001, &[0x12][..]),
-        (
-            DEMO2,
-            THREE,
-            Version::ReadOnly,
-            0x2000_0004,
-            &[0x12, 0x12][..],
-        ),
-        (ONLY, RW, Version::ReadWrite, 0x2000_0009, &[0x14][..]),
+    use ErrorKind::{Offline, ReplyInvalid};
+    use Version::{ReadOnly, ReadWrite};
+
+    for (entry_flags, flags, rw, ro, unknown) in [
+        (0x1000, &[0x14][..], &[0x14][..], &[][..], 0),
+        (0x1000, &[0x14, 0x32], &[0x14], &[], 0),
+        (0x3000, &[0x14, 0x12], &[0x14], &[0x12], 0),
+        (0x3000, &[0x14, 0x12, 0x12], &[0x14], &[0x12, 0x12], 0),
+        (0x1000, &[0x14, 0x12], &[], &[], 0),
+        (0x3000, &[0x14], &[], &[], 0),
+        (0x3000, &[0x14, 0x32], &[], &[], 0),
+        (0x7000, &[0x14, 0x12], &[], &[], 0),
+        (0x3000, &[0x12, 0x14], &[], &[], 0),
+        (0x3000, &[0x14, 0x12, 0x12, 0x12], &[], &[], 0),
+        (0x3000, &[0x16, 0x12], &[], &[], 1),
+        (0x3000, &[0x14, 0x16], &[], &[], 1),
+        (0x3000, &[], &[], &[], 0),
+        (0x3000, &[0x16; 13], &[], &[], 13),
     ] {
-        let wire = capture(frame);
-        let entry = lookup(name, version)
-            .decode(&wire, &mut diagnostics)
-            .unwrap();
-        assert_eq!(entry.volume, VolumeId(volume));
-        assert!(entry.sites().map(|s| s.flags).eq(flags.iter().copied()));
-    }
-    let mut plus_unreleased = capture(TWO);
-    put_word(&mut plus_unreleased, 252, 0x1000);
-    put_word(&mut plus_unreleased, 236, 0x32);
-    let entry = lookup(DEMO, Version::ReadWrite)
-        .decode(&plus_unreleased, &mut diagnostics)
-        .unwrap();
-    assert!(entry.sites().map(|site| site.flags).eq([0x14]));
-    assert_eq!(
-        lookup(DEMO, Version::ReadOnly)
-            .decode(&plus_unreleased, &mut diagnostics)
-            .unwrap_err()
-            .kind,
-        ErrorKind::Offline
-    );
-    for changes in [
-        &[(65, 4)][..],
-        &[(235, 0x12), (236, 0x14)],
-        &[(252, 0x7000)],
-        &[(235, 0x16)],
-    ] {
-        let mut bytes = capture(THREE);
-        for &(word, value) in changes {
-            put_word(&mut bytes, word, value);
+        let mut wire = capture(THREE);
+        put_word(&mut wire, 65, u32::try_from(flags.len()).unwrap());
+        put_word(&mut wire, 252, entry_flags);
+        for (row, &flag) in flags.iter().enumerate() {
+            put_word(&mut wire, 235 + row, flag);
         }
-        assert_eq!(
-            lookup(DEMO2, Version::ReadWrite)
-                .decode(&bytes, &mut diagnostics)
-                .unwrap_err()
-                .kind,
-            ErrorKind::Offline
-        );
+        for (version, expected, id_word) in [(ReadWrite, rw, 248), (ReadOnly, ro, 249)] {
+            let request = lookup(DEMO2, version);
+            for (id, error) in [(9, None), (0, Some(Offline)), (1 << 31, Some(ReplyInvalid))] {
+                put_word(&mut wire, id_word, id);
+                let mut diagnostics = LookupDiagnostics::default();
+                let result = request.decode(&wire, &mut diagnostics);
+                assert_eq!(diagnostics.site_unknown_flags, unknown, "{flags:x?}");
+                let expected_error = if expected.is_empty() {
+                    Some(Offline)
+                } else {
+                    error
+                };
+                match expected_error {
+                    Some(kind) => assert_eq!(
+                        result.unwrap_err().kind,
+                        kind,
+                        "{entry_flags:x}, {flags:x?}, {version:?}, id {id}"
+                    ),
+                    None => {
+                        let entry = result.unwrap();
+                        assert_eq!(entry.volume, VolumeId(id));
+                        assert_eq!(entry.flags, entry_flags);
+                        assert!(
+                            entry
+                                .sites()
+                                .map(|site| site.flags)
+                                .eq(expected.iter().copied())
+                        );
+                    }
+                }
+            }
+        }
     }
-    assert_eq!(diagnostics.site_unknown_flags, 1);
-    assert_eq!(
-        lookup(ONLY, Version::ReadOnly)
-            .decode(&capture(RW), &mut diagnostics)
-            .unwrap_err()
-            .kind,
-        ErrorKind::Offline
-    );
 }
 
 #[test]
@@ -205,6 +203,46 @@ fn lookup_checks_entry_extent_name_count_and_selected_id() {
 }
 
 #[test]
+fn lookup_checks_the_whole_name_and_all_active_identities() {
+    for (changes, kind) in [
+        (&[(7, 0)][..], ErrorKind::VlEntryMismatch),
+        (&[(8, u32::from(b'x'))], ErrorKind::VlEntryMismatch),
+        (
+            &[(0, u32::from(b'o')), (1, u32::from(b'v'))],
+            ErrorKind::VlEntryMismatch,
+        ),
+        (&[(0, u32::from(b'x')), (1, 128)], ErrorKind::ReplyInvalid),
+    ] {
+        let mut wire = capture(TWO);
+        for &(word, value) in changes {
+            put_word(&mut wire, word, value);
+        }
+        let err = lookup(DEMO, Version::ReadWrite)
+            .decode(&wire, &mut LookupDiagnostics::default())
+            .unwrap_err();
+        assert_eq!(err.kind, kind, "{changes:?}");
+    }
+    for version in [Version::ReadWrite, Version::ReadOnly] {
+        let request = lookup(DEMO2, version);
+        let selected = if version == Version::ReadWrite { 1 } else { 2 };
+        for (row, valid) in [(0, false), (1, false), (2, false), (3, true), (12, true)] {
+            let mut wire = capture(THREE);
+            put_word(&mut wire, 66 + 11 * row + 1, 65_536);
+            let result = request.decode(&wire, &mut LookupDiagnostics::default());
+            if valid {
+                assert_eq!(result.unwrap().sites().count(), selected);
+            } else {
+                assert_eq!(
+                    result.unwrap_err().kind,
+                    ErrorKind::ReplyInvalid,
+                    "row {row}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn address_lookup_encodes_zero_extension_and_checks_exact_reply() {
     let request = GetAddrs::new(FIRST);
     assert_eq!(
@@ -232,8 +270,13 @@ fn address_lookup_encodes_zero_extension_and_checks_exact_reply() {
         (10, 128),
         (11, 0),
         (11, 2),
+        (11, 13),
+        (12, 0),
         (12, 2),
+        (12, 13),
+        (13, 0),
         (13, 2),
+        (13, 13),
     ] {
         let mut changed = bytes.clone();
         put_word(&mut changed, word, value);
@@ -246,9 +289,31 @@ fn address_lookup_encodes_zero_extension_and_checks_exact_reply() {
 }
 
 #[test]
+fn address_reply_requires_signed_octets_even_when_the_identity_matches() {
+    let mut id = FIRST;
+    id.0[8..10].copy_from_slice(&[128, 255]);
+    let request = GetAddrs::new(id);
+    let mut wire = capture(ADDRS);
+    put_word(&mut wire, 3, 0xffff_ff80);
+    put_word(&mut wire, 4, 0xffff_ffff);
+    assert_eq!(
+        request.decode(&wire).unwrap().usable(false),
+        Some(Ipv4Addr::new(203, 0, 113, 5))
+    );
+    for (at, word) in [(3, 128), (4, 255)] {
+        let mut invalid = wire.clone();
+        put_word(&mut invalid, at, word);
+        assert_eq!(
+            request.decode(&invalid).unwrap_err().kind,
+            ErrorKind::ReplyInvalid
+        );
+    }
+}
+
+#[test]
 fn address_policy_refuses_special_ranges_and_allows_configured_loopback() {
     let request = GetAddrs::new(FIRST);
-    for (address, public, test_venue) in [
+    let edges = [
         ([0, 255, 255, 255], false, false),
         ([127, 5, 0, 8], false, true),
         ([169, 254, 1, 1], false, false),
@@ -258,7 +323,27 @@ fn address_policy_refuses_special_ranges_and_allows_configured_loopback() {
         ([255, 255, 255, 255], false, false),
         ([169, 253, 0, 1], true, true),
         ([223, 255, 255, 255], true, true),
-    ] {
+        ([1, 0, 0, 0], true, true),
+        ([9, 255, 255, 255], true, true),
+        ([10, 0, 0, 0], true, true),
+        ([10, 255, 255, 255], true, true),
+        ([11, 0, 0, 0], true, true),
+        ([126, 255, 255, 255], true, true),
+        ([127, 0, 0, 0], false, true),
+        ([127, 255, 255, 255], false, true),
+        ([128, 0, 0, 0], true, true),
+        ([169, 254, 0, 0], false, false),
+        ([169, 254, 255, 255], false, false),
+        ([169, 255, 0, 0], true, true),
+        ([192, 167, 255, 255], true, true),
+        ([192, 168, 0, 0], true, true),
+        ([192, 168, 255, 255], true, true),
+        ([192, 169, 0, 0], true, true),
+    ];
+    for (address, public, test_venue) in edges
+        .into_iter()
+        .chain((224..=255).map(|first| ([first, 0, 0, 0], false, false)))
+    {
         let mut bytes = capture(ADDRS);
         put_word(&mut bytes, 14, u32::from_be_bytes(address));
         let decoded = request.decode(&bytes).unwrap();
@@ -316,4 +401,47 @@ fn resolution_excludes_failed_sites_and_calls_each_selected_identity_once() {
         Err(ErrorKind::Offline)
     };
     assert_eq!(result.map_err(|error| error.kind), expected);
+}
+
+#[test]
+fn resolution_preserves_site_order_and_checks_loopback_and_reply_identity() {
+    let bytes = capture(THREE);
+    let mut diagnostics = LookupDiagnostics::default();
+    let entry = lookup(DEMO2, Version::ReadOnly)
+        .decode(&bytes, &mut diagnostics)
+        .unwrap();
+    let sites: Vec<_> = entry.sites().map(|site| site.server).collect();
+    let loopback = Ipv4Addr::LOCALHOST;
+    let remote = Ipv4Addr::new(10, 0, 0, 2);
+    let addresses = [loopback, remote];
+    let replies: Vec<_> = sites
+        .iter()
+        .zip(addresses)
+        .map(|(&server, address)| {
+            GetAddrs::new(server)
+                .decode(&address_frame(server, address))
+                .unwrap()
+        })
+        .collect();
+    for allow in [false, true] {
+        let mut asked = Vec::new();
+        let result = entry
+            .resolve(allow, &mut diagnostics, |request| {
+                let index = asked.len();
+                asked.push(request.server());
+                Ok(replies[index])
+            })
+            .unwrap();
+        assert_eq!(asked, sites);
+        assert_eq!(result, [allow.then_some(loopback), Some(remote)]);
+        assert_eq!(diagnostics.site_unusable, u8::from(!allow));
+    }
+    let result = entry
+        .resolve(true, &mut diagnostics, |request| {
+            assert!(sites.contains(&request.server()));
+            Ok(replies[1])
+        })
+        .unwrap();
+    assert_eq!(result, [None, Some(remote)]);
+    assert_eq!(diagnostics.site_unusable, 1);
 }

@@ -281,6 +281,10 @@ impl<'a> VolumeEntry<'a> {
     /// Set `vl_is_loopback` only when the cell's configured VL servers are
     /// loopback addresses.
     ///
+    /// Async callers fetch addresses for [`Self::sites`] first and provide
+    /// the results through the synchronous closure. Those callers are
+    /// responsible for fetching once per distinct identity.
+    ///
     /// # Errors
     ///
     /// Returns offline if every selected row is unusable.

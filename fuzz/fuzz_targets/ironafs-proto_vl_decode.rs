@@ -10,6 +10,9 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../../crates/ironafs-proto/tests/it/invariants/vl.rs"]
 mod invariants;
 
+#[path = "../../crates/ironafs-proto/tests/it/invariants/wire.rs"]
+mod wire;
+
 fuzz_target!(|bytes: &[u8]| {
     invariants::check(bytes);
 });

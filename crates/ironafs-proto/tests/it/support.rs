@@ -28,6 +28,4 @@ pub(super) fn fixture(text: &str) -> Vec<u8> {
         .collect()
 }
 
-pub(super) fn put_word(bytes: &mut [u8], word: usize, value: u32) {
-    bytes[word * 4..][..4].copy_from_slice(&value.to_be_bytes());
-}
+pub(super) use super::invariants::wire::put_word;

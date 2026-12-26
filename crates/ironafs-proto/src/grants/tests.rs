@@ -70,6 +70,13 @@ fn rights_report_names_exactly_the_standard_rights_in_an_agreed_mask() {
         assert!(report.letters().eq([letter]));
         assert!(!report.has_unknown_bits());
     }
+    for bit in 7..32 {
+        let mask = 1 << bit;
+        let report = rights_report(Afs3Rights(mask, mask)).unwrap();
+        assert!(report.letters().eq([]));
+        assert!(report.has_unknown_bits(), "bit {bit}");
+        assert_eq!(rights_report(Afs3Rights(8, 8 | mask)), None, "bit {bit}");
+    }
     let report = rights_report(Afs3Rights(u32::MAX, u32::MAX)).unwrap();
     assert!(report.letters().eq(['r', 'w', 'i', 'l', 'd', 'k', 'a']));
     assert!(report.has_unknown_bits());
@@ -78,13 +85,57 @@ fn rights_report_names_exactly_the_standard_rights_in_an_agreed_mask() {
 
 #[test]
 fn directory_grants_ignore_every_mode_bit_and_require_raw_agreement() {
-    for bit in 0..32 {
-        let mode = 1 << bit;
-        let qualified = grants_from_afs3(ObjectKind::Directory, Afs3Rights(8, 8), mode);
-        assert_eq!(qualified.decision(Operation::Lookup), Decision::Granted);
-        let denied = grants_from_afs3(ObjectKind::Directory, Afs3Rights(0, 0), mode);
-        assert_eq!(denied.decision(Operation::Lookup), Decision::Denied);
+    let kind = ObjectKind::Directory;
+    let unknown = (1 << 7) | (1 << 19) | (1 << 31);
+    let alternate = (1 << 9) | (1 << 19) | (1 << 31);
+    for (a, b, expected) in [
+        (8, 8, Decision::Granted),
+        (0, 0, Decision::Denied),
+        (8 | unknown, 8 | unknown, Decision::Granted),
+        (unknown, unknown, Decision::Denied),
+        (8, 8 | unknown, Decision::Undecided),
+        (8 | unknown, 8, Decision::Undecided),
+        (8 | unknown, 8 | alternate, Decision::Undecided),
+    ] {
+        for mode in (0..=0o7777).chain((12..32).map(|bit| 1 << bit)) {
+            let grants = grants_from_afs3(kind, Afs3Rights(a, b), mode);
+            for operation in [Operation::Lookup, Operation::ReadDirectory] {
+                assert_eq!(
+                    grants.decision(operation),
+                    expected,
+                    "{a:#x}, {b:#x}, {mode:#o}"
+                );
+            }
+        }
     }
-    let unequal = grants_from_afs3(ObjectKind::Directory, Afs3Rights(8, 8 | (1 << 31)), 0);
-    assert_eq!(unequal.decision(Operation::Lookup), Decision::Undecided);
+    assert_eq!(rights_report(Afs3Rights(8 | unknown, 8 | alternate)), None);
+}
+
+#[test]
+fn granted_operations_with_any_mode_are_a_subset_of_full_mode() {
+    for kind in [ObjectKind::File, ObjectKind::Directory, ObjectKind::Link] {
+        for masks in [
+            Afs3Rights(9, 9),
+            Afs3Rights(0, 0),
+            Afs3Rights(9, 0),
+            Afs3Rights(u32::MAX, u32::MAX),
+        ] {
+            let full = grants_from_afs3(kind, masks, 0o7777);
+            for mode in (0..=0o7777)
+                .chain((12..32).map(|bit| 1 << bit))
+                .chain([u32::MAX])
+            {
+                let grants = grants_from_afs3(kind, masks, mode);
+                for operation in OPERATIONS {
+                    if grants.decision(operation) == Decision::Granted {
+                        assert_eq!(
+                            full.decision(operation),
+                            Decision::Granted,
+                            "{kind:?}, {masks:?}, {mode:#o}, {operation:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
