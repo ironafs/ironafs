@@ -1111,7 +1111,7 @@ point 7). The service never sends a datagram itself.
     call to it in flight `[OWN]`. Its keys' `advance_pending` work runs
     first. A retired key's addresses no longer make a source match.
 11. **What lowers trust** (`trust` becomes none, and `lowerings` rises
-    by one in the core before any event is queued, C16, point 1, whatever
+    by one before the core queues any notification, C16, point 1, whatever
     `trust` was before), and nothing else does:
     - a reply to the client's own call that shows the server reset the
       client's callback state (C32, point 3): trust becomes none and every
@@ -1127,14 +1127,13 @@ point 7). The service never sends a datagram itself.
     - a call outcome that shows a loss of callback continuity `[ADR 0004
       C32.3: Working]`: in this version, every call to the server on K
       that failed by the keepalive specification's split (#81, its 5.6,
-      point 8), applied to every call: the driver's settled outcome
-      decides, and a local outcome is not one. A network change and a
-      clock failure end trust through the last bullet below. An ABORT is
-      the exception: Rx's `AbortReceived` or `AbortHint` event lowers
-      trust, once, if its `eligible` is true, whatever the driver settles
-      for the call; an `Aborted` outcome lowers nothing more. With
-      `eligible` false it changes only counters `[ADR 0006 D1.6, D1.9:
-      Firm; D2.5: Working]`. Which codes a server uses to report a
+      point 8). The core lowers trust in its K step before reporting a
+      settled failure, including `Aborted`. An eligible
+      `AbortHint` or `AbortReceived` lowers trust when taken: Rx queues an
+      eligible `AbortReceived` only when a local outcome overrides
+      `Aborted` ([rx.md](rx.md), 5.9, point 1). An ineligible ABORT
+      changes only counters `[ADR 0006 D1.6, D1.9: Firm; D2.5: Working]`.
+      Which codes a server uses to report a
       lost callback is A14's question; until the test cell answers it,
       every failure counts (section 13, Q7);
     - an ABORT never advances a suspect epoch `[ADR 0006 D1.5: Firm]`:
@@ -1217,9 +1216,10 @@ point 7). The service never sends a datagram itself.
     `rx.in.reply_deadline` ends it ([rx.md](rx.md), 5.7, point 14). All
     three queues are bounded by Rx's live incoming calls (5.2, "Derived
     bounds"). Rx's own events (`Overload`, `Pause`, `Resume`,
-    `AbortReceived`) are taken before any queue. **The tick** (point 7)
-    runs as one step on the callback thread: no event is taken and no call
-    is processed between its advance, its confirmations and its answers.
+    `AbortReceived`, `AbortHint`) are taken before any queue. **The tick**
+    (point 7) runs as one step on the callback thread: no event is taken
+    and no call is processed between its advance, its confirmations and
+    its answers.
 
 ### 5.7 What is refused, and what is discarded
 
@@ -1652,8 +1652,8 @@ with a callback state record on the family named.
   read of that entry is delivered only after a validation sent after the
   hold ended.
 - **C14 What lowers trust** (5.6, point 11). On a trusted server: a
-  matching ABORT on an eligible connection moves trust to none and moves
-  no epoch; the same ABORT on a fixture ineligible connection changes
+  matching call-0 ABORT on an eligible connection moves trust to none and
+  moves no epoch; the same ABORT on a fixture ineligible connection changes
   only counters; a `NoReply(PeerLost)` and an `Aborted` with a "no such
   file" code each move trust to none; each of these, and a lapse of a
   raised trust at its end, raises `lowerings` by one, also when `trust`
@@ -1705,16 +1705,17 @@ with a callback state record on the family named.
   keepalive specification's 5.6, point 7). A trusted server; entry A
   validated, with the credential, grant and promise valid throughout. A
   status call to the server ends with a matching ABORT on an eligible
-  connection: trust is none, `lowerings` rises by one, no suspect epoch
-  moves, and A is not suspect; the same if a cancel settles the call
-  before `Aborted` is recorded. A keepalive sent after the ABORT raises
-  trust. A read of A within T of its validation is served from bounded
-  revalidation; then, past T, a read of A is revalidated before delivery;
-  once revalidated by a call sent after the ABORT, A is served under
-  trust. An entry B validated by a call sent after the ABORT is served
-  under trust at once. The same with a `NoReply(PeerLost)` instead of the
-  ABORT, and with a lapse of trust at its end instead of either. A
-  keepalive sent before the ABORT whose reply arrives after it raises
+  connection: before the core reports `Aborted`, trust is none,
+  `lowerings` rises by one, no suspect epoch moves, and A is not suspect.
+  Repeat with cancel and with deadline expiry between the match and
+  settlement. The cancel lowers on the drained event and the deadline
+  on `NoReply(Deadline)`, once each. A keepalive sent after the lowering
+  raises trust. A read of A within T of its validation is served from
+  bounded revalidation. Past T, A is revalidated before delivery. Once
+  validated by a call sent after the lowering, A or a new entry B is
+  served under trust. The same with a `NoReply(PeerLost)` or a lapse of
+  trust as the lowering. A keepalive sent before the lowering whose
+  reply arrives after it raises
   nothing. A serve of a fence-current entry of an untrusted K,
   interleaved with a pause and resume of K's family's socket and then a
   keepalive's raise, in each of the three placements its K step can take

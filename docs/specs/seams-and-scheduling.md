@@ -1101,9 +1101,11 @@ encoding is the simulator's specification's.
      specification's (issue #67). For a store, any `NoReply` is C28, point
      4's lost reply, never success and never resent.
    - **An abort ends the call, not the question.** `ironafs-client`
-     classifies the code by the RPC and the server (C46, point 3). For a
-     procedure that changes state, an abort is a lost reply (C28, point
-     4: ambiguous, read back) unless that procedure's specification
+     applies the lowering before reporting the outcome to its caller
+     ([callbacks.md](callbacks.md), 5.6, point 11) and classifies the code
+     by the RPC and the server (C46, point 3). For a procedure that changes
+     state, an abort is a lost reply (C28, point 4: ambiguous, read back)
+     unless that procedure's specification
      states that the code is returned only before any change, **and** the
      abort is authoritative evidence (C24, point 1): protected by a key no
      local user can determine and bound to this call. A match with the
@@ -1168,7 +1170,7 @@ encoding is the simulator's specification's.
      5.12, point 4: the credential generation is part of the connection
      key (C30, point 3), so a new one means a new connection and a
      `close` of the old. The lock is held only for those reads, one clock
-     sample and one non-blocking send (made twice after an error), never
+     sample and one non-blocking send, or two after an error, never
      across a wait, a yield or I/O that can block. The lock order is a
      call's guard, then its connection's send lock; `close` takes only
      the send lock and the caller's abandon only the guard, so neither
@@ -1198,14 +1200,13 @@ encoding is the simulator's specification's.
      acceptance, inside the same hold of the guard:
      - **Margin before.** The arbitration's fresh sample `pre` must be at
        least the hand-off margin before the deadline (a configuration
-       value; proposed 50 ms, far above an unpreempted hold, which is one
-       clock sample and one non-blocking send; measured in M2a). A call
-       inside the margin is settled `NotSent(Deadline)` from queued, as
-       if the deadline had passed.
+       value, proposed 50 ms and measured in M2a, far above an
+       unpreempted send lock hold). A call inside the margin is settled
+       `NotSent(Deadline)` from queued, as if the deadline had passed.
      - **Sample after.** The owner samples the deadline's clock again,
-       `post`, as soon as the send returns accepted, before the hold
-       ends. If `post` is at or before the deadline, the call was handed
-       in time. If `post` is after it (a preemption overran the margin),
+       `post`, as soon as the last send returns for an accepted hand-off,
+       before the hold ends. If `post` is at or before the deadline,
+       the call was handed in time. If `post` is after it (a preemption overran the margin),
        the call is **handed late**: handed, since the packet cannot be
        withdrawn, with its verdict fixed in the same transition as
        `NoReply(Deadline)`, so no later reply or abort can win and the
@@ -1300,7 +1301,8 @@ encoding is the simulator's specification's.
    a `Queue::push`, which never blocks. `open` and `respond` never
    block. `close` waits at most for one hold of its connection's send
    lock already in progress (point 4: its checks, one clock sample and
-   one non-blocking send), never for I/O that can block or for a wait.
+   one non-blocking send, or two after an error), never for I/O that can
+   block or for a wait.
    No `Rpc` method takes a core `Lock` (C30, point 2).
 
 6. **Bulk data.** A call carries its whole request and reply in memory,
@@ -2504,9 +2506,8 @@ Mutations listed with a case are each run and must be caught.
      the send lock released between the checks and the send;
    - a send error of each kind: "would block" leaves the call queued, and
      it is sent at a later attempt or ends `NotSent(Deadline)`; any other
-     error hands it, and it never ends `NotSent`, whether or not the
-     network model delivers the packet. Each kind again on a later
-     packet: the call stays handed;
+     error triggers one more send and hands the call even if both fail.
+     Each kind again on a later first send: the call stays handed;
    - a clock failure during the wait, queued and handed;
    - a security failure before and after sending; a reply over its cap:
      `NoReply(ReplyTooLarge)`, and a fetch that meets it fails at once,
@@ -2538,15 +2539,18 @@ Mutations listed with a case are each run and must be caught.
      moves past the deadline, then the send accepted. The call is handed
      late, its verdict is `NoReply(Deadline)` even when a reply is then
      delivered, the late-hand-off event and its counter appear, and a
-     test procedure marked state-changing is a lost reply. With `pre`
-     inside the margin the call settles `NotSent(Deadline)` and nothing
-     is accepted. Across every interleaving the hook allows, from its
+     test procedure marked state-changing is a lost reply. Repeat with
+     the first send returning an error and the second accepted after the
+     deadline: the second send is inside the bracket and the verdict is
+     the same. With `pre` inside the margin the call settles
+     `NotSent(Deadline)` and nothing is accepted. Across every
+     interleaving the hook allows, from its
      log: every acceptance lies between its `pre` and `post`; every
      acceptance with `post` after the deadline is recorded as handed late
      and never yields a reply or `NotSent`; no acceptance follows a
      recorded abandon or cancel. Mutations: take `post` after the hold
-     ends; mark a late hand-off in time; drop the margin check; set
-     `first_sent` from `post`.
+     ends or before the second send; mark a late hand-off in time; drop
+     the margin check; set `first_sent` from `post`.
 
 3. **Fence.** A break planted during the cache fill (between the disk
    read and the submission) and at the submission's yield, for a binding

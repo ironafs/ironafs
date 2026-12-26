@@ -850,7 +850,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      that a lapse already passed, and nothing is served under a trust
      that has ended.
    - **Every lowering** callbacks.md, 5.6, point 11, makes also raises
-     `lowerings`, by one, before any event is queued (C16, point 1).
+     `lowerings`, by one, before the core queues any notification
+     (C16, point 1).
    callbacks.md carries this condition: it records `lowerings` with
    every call's fence tuple (its 5.6, point 3), compares it in the first
    branch of its 5.6, point 5, and raises it at every lowering and at the
@@ -873,10 +874,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      7). A network change and a clock failure each end trust by
      themselves (point 7, "End"); the others say nothing about the
      server. For a failed keepalive:
-   - K's trust is lowered as callbacks.md, 5.6, point 11, says, for an
-     ABORT by its event and not again by `Aborted`. Every keepalive
-     connection is eligible ([rx.md](rx.md), 5.6, point 1), so in
-     production every failed keepalive lowers trust;
+   - every failed keepalive lowers K's trust in its outcome K step
+     (callbacks.md, 5.6, point 11);
    - `ka_failures` rises by one, saturating;
    - the next keepalive is due as point 5's failure rule says;
    - the outcome's abort code, if any, is counted by value class and
@@ -1341,7 +1340,9 @@ bounded revalidation.
   after receipt raises trust that ends 5 seconds later.
 - **KA9 Coverage across a lowering.** K trusted; entry A validated.
   A status call to the server ends with an ABORT on an eligible
-  connection: trust none, `lowerings` rises, no suspect epoch moves.
+  connection: before the core reports `Aborted`, trust is none,
+  `lowerings` rises once, and no suspect epoch moves. Repeat with the
+  ABORT ending a keepalive.
   The next keepalive raises trust. A is served bounded (validated within
   T, else revalidated); after A is revalidated, A is served under trust.
   An entry B validated after the ABORT is served under trust at once.
