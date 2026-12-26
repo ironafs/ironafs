@@ -236,7 +236,7 @@ fn run_can_fetch_the_largest_directory() {
 #[test]
 fn run_refuses_missing_volume_unlisted_site_denial_and_abort_without_output() {
     use Procedure::{FetchData64, FetchStatus, GetEntryByName};
-    let plan = Plan::parse(ARGS).unwrap();
+    let plan = Plan::parse(ARGS.into_iter().chain(["127.0.0.3"])).unwrap();
     let other = Ipv4Addr::new(192, 0, 2, 9);
     for (address, outcome, calls, answers, expected) in [
         (
@@ -259,6 +259,18 @@ fn run_refuses_missing_volume_unlisted_site_denial_and_abort_without_output() {
                 procedure: Procedure::GetAddrs,
                 kind: ErrorKind::Offline,
                 field: "site address outside allowed set",
+            }),
+        ),
+        (
+            // Named by the operator, but the location server is not local.
+            plan.files[1],
+            Reply::Directory,
+            2,
+            0,
+            ListingError::Address(Error {
+                procedure: Procedure::GetAddrs,
+                kind: ErrorKind::Offline,
+                field: "unusable site address",
             }),
         ),
         (

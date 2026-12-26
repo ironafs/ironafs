@@ -215,12 +215,28 @@ fn a_suspend_inside_a_sample_is_counted_and_hides_no_later_one() {
 #[test]
 fn a_sample_that_stays_slow_is_an_episode() {
     const LIMIT: u64 = 10_000_000;
-    for (took, episodes) in [(LIMIT, 0), (LIMIT + 1, 1)] {
+    const SLOW: u64 = LIMIT + 1;
+    for (tries, episodes) in [
+        (&[LIMIT][..], 0),
+        (&[SLOW, SLOW, LIMIT], 0),
+        (&[SLOW, SLOW, SLOW], 1),
+        (&[5 * SECOND; 3], 1),
+    ] {
         let (script, clock) = Script::start();
-        let start = clock.sample().unwrap().boot.as_nanos();
-        let tries = (0..3).flat_map(|n| [start + n * took, start + (n + 1) * took]);
-        script.boots.lock().unwrap().extend(tries);
-        assert_eq!(counts(clock.sample().unwrap()), (0, 0, episodes), "{took}");
+        let mut at = clock.sample().unwrap().boot.as_nanos();
+        for took in tries {
+            script.boots.lock().unwrap().extend([at, at + took]);
+            at += took;
+            script.pass(*took);
+        }
+        let case = format!("{tries:?}");
+        assert_eq!(counts(clock.sample().unwrap()), (0, 0, episodes), "{case}");
+        assert!(script.boots.lock().unwrap().is_empty(), "{case}");
+        // However slow it was, a later suspend is still seen.
+        script.now().boot += 2 * SECOND;
+        script.now().wall += 2 * SECOND;
+        let later = counts(clock.sample().unwrap());
+        assert_eq!(later, (0, 0, episodes + 1), "{case}");
     }
 }
 

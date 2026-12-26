@@ -146,7 +146,7 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool) -> u32 {
                     let mut size = [0; 1];
                     random.fill(&mut size).unwrap();
                     let more = if kind == Flood::Oversized {
-                        PACKET_MAX
+                        PACKET_MAX + 1
                     } else {
                         0
                     };

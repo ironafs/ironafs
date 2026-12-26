@@ -144,7 +144,7 @@ impl Model {
         };
 
         if header.packet_type == 1 && header.flags == 4 {
-            assert_eq!(port, fs::PORT);
+            assert_eq!((port, header.sequence), (fs::PORT, 1));
             let question = question_header(u32::try_from(self.answers + 1).unwrap());
             if self.status.is_none()
                 || (header.epoch, header.connection, header.call, header.service)
