@@ -2450,7 +2450,7 @@ this section differs.
 | C39, point 3: queues bounded in bytes | 5.2; 5.10, points 2 and 11; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`); 5.12, point 4 (first sends) | A11; A16; A22; A23; A26; A32; A33 |
 | N5, point 2: aborts are hints | 5.9, points 1 and 2 | A2, A6 |
 | N6, point 3; N45, points 1 to 4: key exhaustion is its own outcome; no transparent resend | 5.8, points 6 and 7; 5.7, point 13 | A19, A20 |
-| N7, point 5: no packet leaves on a connection not permitted (connections the client opens; incoming ones follow ADR 0015) | 5.12, point 4 (the permit generation, raised on a fence, a close and a credential change); 5.9, point 3 | A8, A21 |
+| N7, point 5: no packet leaves on a connection not permitted (connections the client opens; incoming ones follow ADR 0015) | 5.12, point 4 (the permit generation); 5.9, point 3 | A8, A21 |
 | ADR 0006 D1.1 and D1.5: call-level ABORT matches fully, ends one call, no transport resend | 5.9, point 1; 5.12, point 4 (a call's queued sends end with it) | A1, A2, A3, A4 |
 | ADR 0006 D1.2: call-0 ABORT is a hint | 5.9, point 2 | A6 |
 | ADR 0006 D1.3: CHALLENGE rules | 5.9, point 3 | A8 |
@@ -4268,6 +4268,17 @@ Observations of stock-client sends come from the stock campaigns.
     socket attempt on that wider path. Use A12, A13, A14 and the
     callback specification's TC2, and measure real loss and multipart
     behavior at both ends. An isolated run opens no ship gate on its own.
+
+- **Q29. What the rules for outgoing calls leave open.** Three points
+  have no rule of their own in 5.7, point 16:
+  - the last ACK of a call is sent once. What a server does when it is
+    lost, and whether IronAFS must answer the copies it then sends, is
+    not observed. Settled by a run in which the hop drops that ACK;
+  - the pace of ACKs inside a long reply whose packets do not ask for
+    one. Rule 3 gives one ACK per `rx.ack_delay`, which is slower than the
+    stock client's. Q15 settles it;
+  - an ABORT for a cancelled call. The seam's cancel carries no code
+    (seams specification, 5.4, point 1), so none is sent. Blocks: nothing.
 
 - **Q29. What the rules for outgoing calls leave open.** Three points
   have no rule of their own in 5.7, point 16:
