@@ -1465,8 +1465,10 @@ In the top-level `fuzz/` crate (coding standards rule 20):
 bytes as each reply of 5.1.2, and assert: no panic; no allocation past
 the memory budget (xdr.md's ledger); an accepted fetch reply holds at
 most the call's data cap; an accepted bulk reply has the count asked.
-`ironafs-proto_grants` runs the evaluator (5.7) on arbitrary masks,
-modes and types, and asserts G1 and G2's properties on every input.
+The evaluator's in-crate property tests under
+`crates/ironafs-proto/src/grants/tests.rs` vary masks, modes and object
+kinds and assert G1 and G2. The evaluator stays confined to its module
+and the codecs.
 
 ### 10.5 Acceptance cases
 

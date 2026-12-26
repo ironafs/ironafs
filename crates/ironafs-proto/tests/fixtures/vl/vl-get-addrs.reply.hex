@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Provenance: see ../README.md.
+#
+# vl.get_addrs reply, one address
+# 60 octets
+01234567000089ab00001cdeffffff81
+fffffff00000000200000000ffffffc6
+000000000000007f0000000100000001
+0000000100000001cb007105
