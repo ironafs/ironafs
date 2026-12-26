@@ -146,7 +146,7 @@ planted fault.
 |---|---|---|---|
 | 1 | Points 1 to 6 hold in every order of events | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), its Q28 included; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6; vfs-contract.md, Q11. G, for rxkad and the FIPS switch only: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply) or opens any fileserver connection. Until G is decided, also any code that opens an rxkad connection to any server or checks the host's FIPS switch |
 | 1a | Point 2 holds for servers of every kind, also while admission is closed. Once a change is in force, or no policy is, every connection that is no longer permitted ends, and nothing is handed to the transport on it | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md; config-schema.md, reload. G, for the FIPS switch only | any code that opens an outgoing connection, or hands a packet to the transport on one. Until G is decided, also any code that checks the switch |
-| 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent, and no cached fileserver entry is served. The same holds, within a stated bound, when the callback service stops or cannot go on while admission is open and no closing has begun: no cached fileserver entry is served and no reply that relied on one is submitted, without waiting for Rx to pause | D | any code that opens admission |
+| 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent, and no cached fileserver entry is served. The same holds, within a stated bound, when the callback service stops or cannot go on while admission is open and no closing has begun: no cached fileserver entry is served and no reply that relied on one is submitted, without waiting for Rx to pause | D: with callbacks.md, 7, point 5 | any code that opens admission |
 | 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers and one hostile known server, other servers' breaks and the replies to our own calls still arrive in time. What a sender with a forged address can draw is bounded and stated | C: rx.md, 5.10 (its point 7 names this residual), and its load test | reachable admission |
 | 4 | The first call to a fileserver, at the start, after a rebind and after a reopening on the same endpoint, completes when the server calls back first, on every path the build can take, as long as the call stays permitted | B: [callbacks.md](../specs/callbacks.md), TC1, TC3 and TC5 (#47). D: what rx.md does with a packet whose connection a closing ended. If B needs the host UUID sent to an address the client cannot match, the owner decides that first | reachable admission |
 | 5 | For each supported server release (O39), mode and callback path: after a break that we dropped, and after one lost before Rx, the client's next completed call to that server shows the loss, whatever is delayed or lost on the way (A14). By the time that call completes (O45, point 3), all that a reset received by then covers is suspect, also while the reset still waits for its answer, trust without a cap has ended for all that the loss covers, no reply that relied on it leaves the core, or starts to be submitted once the change is effective at its binding (C16, points 3 and 6), unless bounded revalidation allows it (C32, point 2), and no later keepalive brings it back for older entries | A: callbacks.md, [vfs-contract.md](../specs/vfs-contract.md), 5.9 (the check at submission), its simulator tests and TC2 (#47) | trust without a cap (C32, point 3) for that release, mode and path |
@@ -598,14 +598,16 @@ nothing until that call is answered (the third lab campaign, #55).
 | callbacks.md's stop of the callback service leaves entries usable | Codex; blocker | consistency between parts | callbacks.md | none here at first; round 20 found that wrong, and row 2 now covers it |
 | The seams still allow a hand-off before `close` returns | Codex; major | consistency between parts | seams | none here: row 1a says that this allowance goes |
 
-**Round 20, the check of round 19's repairs,** on c0d2227c. `codex:gpt-6.2-sol`,
-in its own session, closed its three repaired findings and agreed that two of
-the other three are held back by this ADR. It refuted the third: row 2 spoke
-only of a closing, so a service that stops while connections are still
-permitted met no gate, and a reset that waits below Rx's pause left entries
-in use (blocker, contract, main). Fixed: row 2 asks for the same property
-there. callbacks.md, 5.6, point 4 and section 7, point 5 must follow it before
-any code opens admission.
+**Round 20, the check of round 19's repairs,** on c0d2227c, before the join with
+`main` at 0ad8afba. `codex:gpt-6.2-sol` FAIL 1/0/0, security FAIL;
+`gemini:gemini-4-neon-high` FAIL 1/0/0. Both closed the three repairs and
+agreed that callbacks.md's row B4 and the seams' hand-off are held back by this
+ADR. Each found the same blocker (contract, main) in what round 19 said of the
+third: row 2 spoke only of a closing, so a callback service that stops while
+connections are still permitted met no gate, and a reset that waits below Rx's
+pause left entries in use. Fixed: row 2 asks for the same property there and
+names callbacks.md, 7, point 5, which must follow it before any code opens
+admission.
 
 **Convergence, after round 17.** Blockers and majors by seat:
 `gemini:gemini-4-neon-high` 6, 0, 1, 1, 0, 7, 4, 6, 4, 2 and 1 (rounds 1, 2, 4,

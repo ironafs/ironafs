@@ -756,8 +756,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
 6. **The one input that raises trust** `[ADR 0004 C24.7: Firm; C32.1:
    Working; ADR 0006 D2.4: Working]`. A keepalive's outcome raises K's
    trust if, and only if, every one of these holds when it is handled:
-   1. the outcome is `Completed` ([rx.md](rx.md), section 7), on K's
-      keepalive connection, for the call this specification started
+   1. the outcome is `Completed` ([rx.md](rx.md), section 7), and the
+      driver settled it so (#71, its 5.4, point 4), on K's keepalive
+      connection, for the call this specification started
       marked as a keepalive. Rx has matched it by the full call
       identity: the receiving local endpoint, the peer endpoint, the
       direction, the epoch, the connection id, the channel and the call
@@ -849,37 +850,34 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      that a lapse already passed, and nothing is served under a trust
      that has ended.
    - **Every lowering** callbacks.md, 5.6, point 11, makes also raises
-     `lowerings`, by one, before any event is queued (C16, point 1).
+     `lowerings`, by one, before the core queues any notification
+     (C16, point 1).
    callbacks.md carries this condition: it records `lowerings` with
    every call's fence tuple (its 5.6, point 3), compares it in the first
    branch of its 5.6, point 5, and raises it at every lowering and at the
    end above (its 5.6, point 11).
 8. **A failed keepalive, and a local outcome** `[ADR 0004 C32.4:
    Working; OWN for the split]`. The outcomes of a keepalive fall in two
-   sets, by whether the server could have been asked:
+   sets, by whether the server could have been asked. Only the driver's
+   settled outcome decides (#71, its 5.4, points 2 and 4), never the
+   machine's:
    - **A failed keepalive:** a call that was handed to the transport and
-     ended without a valid reply: `Completed` with a reply that fails to
-     decode (5.4, point 2); `Aborted`; `Timeout`; `DeadlineExceeded` and
-     `KeyExhausted` with `sent_any` set; `ReplyTooLarge` ([rx.md](rx.md),
-     section 7). In the seams specification's terms (#71, its 5.4, point
-     2): `Aborted`, and `NoReply` with the causes `Deadline`, `PeerLost`,
-     `ReplyTooLarge` and `Security`.
+     ended without a valid reply: a reply that fails to decode (5.4,
+     point 2); `Aborted`; `KeyExhausted` with `sent_any` set; and
+     `NoReply` with the causes `Deadline`, `PeerLost`, `ReplyTooLarge`
+     and `Security`.
    - **A local outcome:** the server was not asked, or the client itself
-     ended the call: `StartRefused`, `IdentityExhausted`,
-     `DeadlineInvalid` and `ProtocolViolation`; `DeadlineExceeded` and
-     `KeyExhausted` with `sent_any` clear; `Fenced` and `Cancelled`, which
-     only the client causes; and, in the seams specification's terms,
-     every `NotSent` cause, and `NoReply` with the causes `Cancelled`,
-     `Closed`, `NetworkChanged` and `ClockFailed`. A network change and a
-     clock failure each end trust by themselves (point 7, "End"); the
-     others say nothing about the server.
-   For a failed keepalive:
-   - K's trust is lowered as callbacks.md, 5.6, point 11, says for a call
-     that ends without a valid reply, with its one exception, an ABORT
-     on a connection that fails ADR 0006 D1.9's condition, which changes
-     only counters (ADR 0006 D1.6, D1.9). Every keepalive connection is
-     eligible ([rx.md](rx.md), 5.6, point 1), so in production every
-     failed keepalive lowers trust;
+     ended the call: every `NotSent` cause; `NoReply` with the causes
+     `Cancelled`, `Closed`, `NetworkChanged` and `ClockFailed`;
+     `KeyExhausted` with `sent_any` clear; and what
+     Rx refuses to open, start or encode, for which the seams
+     specification names no cause (`IdentityExhausted`, `StartRefused`,
+     `DeadlineInvalid` and `ProtocolViolation`, [rx.md](rx.md), section
+     7). A network change and a clock failure each end trust by
+     themselves (point 7, "End"); the others say nothing about the
+     server. For a failed keepalive:
+   - every failed keepalive lowers K's trust in its outcome K step
+     (callbacks.md, 5.6, point 11);
    - `ka_failures` rises by one, saturating;
    - the next keepalive is due as point 5's failure rule says;
    - the outcome's abort code, if any, is counted by value class and
@@ -1194,9 +1192,8 @@ Every value read from a reply is untrusted (coding standards rule 2).
    point 2). No failure raises trust, and no failure drops or delays a
    lowering.
 4. **State left behind.** A failed keepalive leaves its connection (with
-   its remaining channels) for the next keepalive, unless the outcome was
-   `Fenced`, in which case the connection is closed `[OWN]`. Nothing else
-   is left but counters and the due time.
+   its remaining channels) for the next keepalive. Nothing else is left
+   but counters and the due time.
 5. **No server answers the keepalive** (it lacks the procedure, needs
    authentication, or is down): the client never trusts it, and serves
    its data under bounded revalidation for as long as that lasts. This
@@ -1340,12 +1337,14 @@ bounded revalidation.
   scripted `Rpc` returns a `Reply` whose receive stamp is E + 1 second
   after its send stamp: no raise, counted under condition 7. Through
   Rx: a keepalive whose reply the simulated network holds past
-  `ka.deadline` ends `DeadlineExceeded` with `sent_any` set, a failed
-  keepalive. And a reply received 10 seconds after its send but handled
-  115 seconds after receipt raises trust that ends 5 seconds later.
+  `ka.deadline` settles `NoReply(Deadline)`, a failed keepalive.
+  And a reply received 10 seconds after its send but handled 115 seconds
+  after receipt raises trust that ends 5 seconds later.
 - **KA9 Coverage across a lowering.** K trusted; entry A validated.
   A status call to the server ends with an ABORT on an eligible
-  connection: trust none, `lowerings` rises, no suspect epoch moves.
+  connection: before the core reports `Aborted`, trust is none,
+  `lowerings` rises once, and no suspect epoch moves. Repeat with the
+  ABORT ending a keepalive.
   The next keepalive raises trust. A is served bounded (validated within
   T, else revalidated); after A is revalidated, A is served under trust.
   An entry B validated after the ABORT is served under trust at once.
@@ -1443,11 +1442,11 @@ bounded revalidation.
   clock.
 - **KA21 Raise against a racing lowering.** Under the simulator's
   interleaving search, a keepalive's reply is handled while a status
-  call to the same server ends with `Timeout` on another thread, in
-  every order the scheduler can produce. In no run does K end trusted
-  with `lowerings` raised by the `Timeout` and `trust` set by that
-  keepalive; an entry validated after the `Timeout` is never served
-  under a trust that keepalive set.
+  call to the same server ends with `NoReply(PeerLost)` on another
+  thread, in every order the scheduler can produce. In no run does K end
+  trusted with `lowerings` raised by the `NoReply(PeerLost)` and `trust`
+  set by that keepalive; an entry validated after the
+  `NoReply(PeerLost)` is never served under a trust that keepalive set.
 - **KA22 Local outcomes.** A keepalive start refused (`StartRefused`),
   an open with no identity slot, a `NotSent(Admission)` and a
   connection retired by Rx before the next keepalive: trust is not
@@ -1457,7 +1456,7 @@ bounded revalidation.
   failed opens in a row leave the table's free slots as they were; a
   `Completed` reply whose send stamp is missing raises nothing, is not a
   failure, and the next keepalive is due `ka.min_gap` after the step
-  that handled it; a `Timeout` after the request was
+  that handled it; a `NoReply(PeerLost)` after the request was
   sent is a failed keepalive and lowers trust.
 - **KA20 Hostile replies.** Every reply of the reject corpus, in turn:
   no panic, the outcomes of 10.3.
