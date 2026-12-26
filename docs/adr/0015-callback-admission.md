@@ -4,7 +4,8 @@
 # 0015: When the client answers a fileserver's callbacks
 
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
-below. Pull request #492; it has no design issue of its own. Class S. It partly
+below; amended 2026-12-26 (#568), under "Prerequisites" only. Pull request #492;
+it has no design issue of its own. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
 and 5; and O23, whose residuals it adds to.
@@ -140,7 +141,10 @@ past gates 1, 1a and 2 with real threads inside one process, over a transport
 that no other host reaches.
 Letters name follow-up issues, not filed yet. Each lists the tests and
 measurements that prove its rows, and every test there is shown to fail on a
-planted fault.
+planted fault. For a lab build that keeps nothing (callbacks.md, 5.1.1, point 2),
+rows 1, 1a and 2 are met when their properties are shown on that build's own
+code for every path it contains. A supplier that covers only paths the build
+does not contain does not hold them back.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
@@ -656,3 +660,18 @@ session went on under the owner's words quoted above. The owner was told so on
 **Acceptance.** On 2026-12-25 the owner was asked to accept the rule, the eight
 changed lines and the note in the threat model, and to confirm the fix rounds
 from 11 on. The answer to that point was "lets go with them".
+
+**Amendment of 2026-12-26 (#568).** One rule is added at the end of the paragraph
+before the table of prerequisites: how a lab build that keeps nothing meets rows
+1, 1a and 2. The rows name suppliers for paths that such a build does not
+contain, among them a reload of the configuration, cached entries and the
+complete callback service, so as written the first lab run waited for all of
+them. Points 1 to 6 do not change, nor does the evidence that a build which
+another host can reach must show. `claude-code:claude-opus-5-6` wrote the text,
+and the owner approved it on 2026-12-26 before its review.
+
+The sweep, over the repository for "0015" with "gate", "row" and "1a": rx.md, Q1,
+row 8 and Q6, callbacks.md, 5.1.1, point 2 and seams-and-scheduling.md, 5.4, point
+5 say that these gates hold as written, which stays true. No other text says how
+rows 1, 1a and 2 are met. The review rounds are in
+docs/reviews/2026-12-26-90-first-read-words.md.

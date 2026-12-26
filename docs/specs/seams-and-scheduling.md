@@ -1408,8 +1408,8 @@ encoding is the simulator's specification's.
    remains queued. Measure from entry to that purge. A failed
    entry or finish sample, a rise in boot or awake doubt (5.3, point 2),
    or a finish awake instant below the entry awake instant makes the
-   bound unmeasurable. A finish that fails, exceeds 50 ms awake or cannot be measured ends all connections and
-   latches the lasting veto. Shutdown ends all connections for good.
+   bound unmeasurable. A finish that fails, exceeds 50 ms awake or
+   cannot be measured ends all connections and latches the lasting veto. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
    every latched refusal. When idle, poll through `Clock::wait` for at
    most 1 ms, shortened to the next due time.
