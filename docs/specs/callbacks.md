@@ -507,7 +507,8 @@ is broken.
    service 1, on UDP port 7001 by convention `[K1 rxservice.txt:
    UNVERIFIED]` `[K2 §1: UNVERIFIED]` `[DES-011]`. The client registers
    service 1 on each family's socket ([rx.md](rx.md), 5.10, point 1)
-   `[ADR 0004 C30.1, C34.2: Working]`, with:
+   `[ADR 0004 C30.1, C34.2: Working]`. When it accepts calls is decided by
+   [ADR 0015](../adr/0015-callback-admission.md). It registers with:
    - security index 0 only `[ADR 0004 C31: Working]`; Rx drops a call for
      any other index without a reply (`bad_security_index`);
    - request cap `cb.request_max` and reply cap `cb.reply_max` (5.2).
@@ -1395,7 +1396,10 @@ Every value read from a request is untrusted (coding standards rule 2).
 Who can call the service: any host that can send UDP to the client's
 port, with any source address it can forge (off the path) or with the
 real address of a fileserver it controls; and anyone on the path, who
-sees the calls (ADR 0004, O23; ADR 0006, "Context").
+sees the calls (ADR 0004, O23; ADR 0006, "Context"). For the callback
+port, [ADR 0015](../adr/0015-callback-admission.md) partly supersedes O23:
+its residuals for a network attacker, a hostile fileserver and another
+local user hold where this section differs.
 
 | Threat | What stops it |
 |---|---|
