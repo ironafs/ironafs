@@ -1267,7 +1267,10 @@ conversions throughout (coding standards rule 2); nothing saturates.
 1. **One closed error set for this layer** `[OWN]`; tests assert the
    exact kind (coding standards rule 15). Each carries the procedure's
    IronAFS name and the cap or field name; none carries a value read
-   from the reply (xdr.md, section 7, point 2):
+   from the reply (xdr.md, section 7, point 2). For a call's outcome,
+   the driver's settled outcome decides (#71, its 5.4, point 4), also
+   where the machine returned another one; the table's last two rows give
+   its error:
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
@@ -1282,7 +1285,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
    | `VlEntryMismatch` | 5.4, point 12 | the generic failure (Q11) |
    | `RequestInvalid` | 5.5, point 2 | the generic failure (Q11); a fault in IronAFS, counted and logged |
    | `Aborted` with a code | the Rx outcome; 5.9 classifies it | per 5.9 |
-   | the other Rx outcomes | [rx.md](rx.md), section 7 | `timed out` for `Timeout` and `DeadlineExceeded`; `interrupted` for `Cancelled`; for `Fenced`, the result C16 gives a fenced request; the generic failure for the rest |
+   | every other settled outcome | the driver's cause (#71, its 5.4, point 2); [rx.md](rx.md), section 7 gives the machine's outcomes | `timed out` for `NotSent(Deadline)`, `NoReply(Deadline)` and `NoReply(PeerLost)`; `unreachable` for `NotSent(Unreachable)`; `interrupted` for `Cancelled`; for `Closed`, the result C16 gives a fenced request; `Protocol` for `NoReply(ReplyTooLarge)` ([vfs-contract.md](vfs-contract.md), 5.12, point 7); the generic failure for the rest |
 
 2. **The reads that fail without a call** `[OWN]`: `SymlinkTooLong` when
    the planning record already shows it, `RangeNotSupported` and

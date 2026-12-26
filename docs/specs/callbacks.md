@@ -1100,7 +1100,7 @@ point 7). The service never sends a datagram itself.
    | I1 | an identity-class call from a known server, within its message cap | none: counted; never raises trust, and is never authority over any data `[ADR 0004 C24.7: Firm; C31, row 5: Working]` | 5.5, points 2 to 5 |
    | I4 | an identity-class call from a known server longer than `cb.identity.request` | none: counted; no advance (5.4, point 4) | none: discarded (5.7, point 3) |
    | I2 | an identity-class call from a source that matches no known server | none: counted. The client answers identity calls only from servers it has called `[OWN]`: a server that calls them first has already been called by the client (a record exists from the first call sent, point 1), and anyone else learns nothing (O15, "Why") | none: discarded (5.7, point 3) |
-   | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | the unsupported-operation abort, within `cb.refuse.rate` (5.7, point 1) |
+   | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | the unsupported-operation abort, at most once, within `cb.refuse.rate` and Rx's budget (5.7, point 1) |
    | A1 | a matching ABORT on an incoming call ([rx.md](rx.md), 5.9, point 6) | none here: the effects the call's row applied stand, and an advance its row left pending still runs at the tick `[ADR 0006 D1.8: Firm; D2.3: Working]` | Rx stops the reply and its retransmissions |
    | A2 | a BUSY on an incoming call | none: Rx counts it ([rx.md](rx.md), 5.9, point 8) | none |
    | E1 | an incomplete incoming request that Rx drops at its receive deadline | none here: Rx counts it (`request_expired`). It can be a lost break: 5.1.1, point 2; section 13, Q6 | none |
@@ -1111,7 +1111,7 @@ point 7). The service never sends a datagram itself.
     call to it in flight `[OWN]`. Its keys' `advance_pending` work runs
     first. A retired key's addresses no longer make a source match.
 11. **What lowers trust** (`trust` becomes none, and `lowerings` rises
-    by one in the core before any event is queued, C16, point 1, whatever
+    by one before the core queues any notification, C16, point 1, whatever
     `trust` was before), and nothing else does:
     - a reply to the client's own call that shows the server reset the
       client's callback state (C32, point 3): trust becomes none and every
@@ -1126,26 +1126,16 @@ point 7). The service never sends a datagram itself.
       suspect against the new tuple, which is stronger;
     - a call outcome that shows a loss of callback continuity `[ADR 0004
       C32.3: Working]`: in this version, every call to the server on K
-      that was handed to the transport and ended without a valid reply
-      (`Timeout`; `DeadlineExceeded` and `KeyExhausted` with `sent_any`
-      set; `Aborted`; `ReplyTooLarge`; [rx.md](rx.md), section 7; in the
-      seams specification's terms, #71, its 5.4, point 2, `Aborted` and
-      `NoReply` with the causes `Deadline`, `PeerLost`, `ReplyTooLarge`
-      and `Security`), a keepalive's reply that fails to decode, and
-      every abort code the server returns. A local outcome, where the
-      server was not asked or the client itself ended the call (every
-      `NotSent` cause; `NoReply` with `Cancelled`, `Closed`,
-      `NetworkChanged` or `ClockFailed`; `Fenced`, `Cancelled`,
-      `StartRefused`, `IdentityExhausted`, `DeadlineInvalid`,
-      `ProtocolViolation`; `DeadlineExceeded` and `KeyExhausted` with
-      `sent_any` clear), is not one: the keepalive specification's split
-      (#81, its 5.6, point 8), applied to every call. A network change
-      and a clock failure end trust through the last bullet below. The
-      one other exception is an ABORT that ADR 0006 excludes: a matching ABORT, call-level or call 0, on a
-      connection that fails decision 1, point 9's condition changes only
-      counters `[ADR 0006 D1.6, D1.9: Firm; D2.5: Working]`. Which codes
-      a server uses to report a lost callback is A14's question; until
-      the test cell answers it, every failure counts (section 13, Q7);
+      that failed by the keepalive specification's split (#81, its 5.6,
+      point 8). The core lowers trust in its K step before reporting a
+      settled failure, including `Aborted`. An eligible
+      `AbortHint` or `AbortReceived` lowers trust when taken: Rx queues an
+      eligible `AbortReceived` only when a local outcome overrides
+      `Aborted` ([rx.md](rx.md), 5.9, point 1). An ineligible ABORT
+      changes only counters `[ADR 0006 D1.6, D1.9: Firm; D2.5: Working]`.
+      Which codes a server uses to report a
+      lost callback is A14's question; until the test cell answers it,
+      every failure counts (section 13, Q7);
     - an ABORT never advances a suspect epoch `[ADR 0006 D1.5: Firm]`:
       it moves trust to none, and raises `lowerings`, only;
     - a raised trust reaching its end without renewal: the boot clock
@@ -1226,9 +1216,10 @@ point 7). The service never sends a datagram itself.
     `rx.in.reply_deadline` ends it ([rx.md](rx.md), 5.7, point 14). All
     three queues are bounded by Rx's live incoming calls (5.2, "Derived
     bounds"). Rx's own events (`Overload`, `Pause`, `Resume`,
-    `AbortReceived`) are taken before any queue. **The tick** (point 7)
-    runs as one step on the callback thread: no event is taken and no call
-    is processed between its advance, its confirmations and its answers.
+    `AbortReceived`, `AbortHint`) are taken before any queue. **The tick**
+    (point 7) runs as one step on the callback thread: no event is taken
+    and no call is processed between its advance, its confirmations and
+    its answers.
 
 ### 5.7 What is refused, and what is discarded
 
@@ -1237,30 +1228,30 @@ point 7). The service never sends a datagram itself.
    code −455 `[OWN]` `[ADR 0004 N21.2, O15.4: Working]`. The registry
    lists −455 as the rxgen error "unknown opcode" `[K1 errors.html,
    "rxgen error codes": UNVERIFIED]`, and the capabilities draft says a
-   caller learns that a peer lacks a procedure from that error
-   `[K2 §1.2: UNVERIFIED]`: two leads that agree, neither allowlisted
-   (Q3). Each refusal costs one token from the source's entry in the
-   refusal table and from the refusal total (`cb.refuse.rate`). Without
-   a token, the call is discarded instead (point 3) and counted
-   (`refuse_suppressed`). Rx sends the ABORT only within its
-   unverified-source budget ([rx.md](rx.md), 5.10, point 7): a request
-   that carries a procedure number is at least 32 bytes (28 of header and
-   4 of number), and the ABORT is 32, so it always fits. A refusal reads
-   nothing past the number and changes no state but counters (N21,
-   point 2).
+   caller learns that a peer lacks a procedure from that error `[K2
+   §1.2: UNVERIFIED]`: two leads that agree, neither allowlisted (Q3).
+   Each refused call costs, once, one token from the source's entry in
+   the refusal table and from the refusal total (`cb.refuse.rate`).
+   Without a token, the call is discarded instead (point 3) and counted
+   (`refuse_suppressed`). Rx sends the ABORT at most once, as the call
+   ends, and only if the peer is verified or the connection's
+   unverified-source budget still holds its 32 bytes ([rx.md](rx.md),
+   5.7, point 15): the request earns enough for it, but an ACK may have
+   spent that. The token is spent either way. A refusal reads nothing
+   past the number and changes no state but counters (N21, point 2).
 2. **What Rx drops** before the service: 5.1.1, point 3. Those packets
    and calls get no reply at all (O15, point 3).
 3. **Discarded without a reply.** A call is discarded (it ends with
    nothing sent and its record freed) when it is malformed (no procedure
    number; rows M1 and M2), an identity-class call from a source that is
    not a known server (row I2), an identity-class call over its message
-   cap (row I4), a break from a source
-   that matches no known server over its rate (row B4), or a refusal
-   over `cb.refuse.rate` `[ADR 0004 O15.4: Working]`. Rx has no action
-   that ends an incoming call at once with nothing sent (section 13, Q8):
-   until it has, the service submits no reply and Rx ends the call at
-   `rx.in.reply_deadline`, its charge released then ([rx.md](rx.md), 5.7,
-   point 14).
+   cap (row I4), a break from a source that matches no known server over
+   its rate (row B4), or a refusal over `cb.refuse.rate` `[ADR 0004
+   O15.4: Working]`. A refusal given to Rx does not serve here: it sends
+   an ABORT whenever Rx's budget allows one, and Rx has no other action
+   that ends a call at once (section 13, Q8). Until it has, the service
+   submits no reply and Rx ends the call at `rx.in.reply_deadline`, its
+   charge released then ([rx.md](rx.md), 5.7, point 14).
 4. **Required traffic under diagnostic load** `[ADR 0004 O15.5:
    Working]`. Refused and discarded calls never take work units from the
    break buckets, never enter the break-class queue, and never use a
@@ -1318,13 +1309,12 @@ of a break, or the host UUID.
   other sources, and in aggregate: breaks applied (B1, B2) and the file
   ids they named; volumes broken; `break_unknown_fid`; resets (R1, R2);
   over-limit calls (B3); discarded breaks (B4); empty breaks (B0, B5);
-  extended callbacks (X1, X2); malformed calls (M1,
-  M2); overloads taken and confirmed, by row (O1 to O3); advances made
-  and advances skipped (5.6, point 6); ticks; identity calls answered
-  and discarded (I1, I2, I4); refusals sent and `refuse_suppressed`, by
-  number class (diagnostic, extension, reserved, unassigned); trust
-  lowered, by cause, the lapse included (5.6, point 11); hold entered
-  and ended.
+  extended callbacks (X1, X2); malformed calls (M1, M2); overloads taken
+  and confirmed, by row (O1 to O3); advances made and advances skipped
+  (5.6, point 6); ticks; identity calls answered and discarded (I1, I2,
+  I4); refusals given to Rx and `refuse_suppressed`, by number class
+  (diagnostic, extension, reserved, unassigned); trust lowered, by
+  cause, the lapse included (5.6, point 11); hold entered and ended.
 - **Events:** one `CallbackSummary` per `cb.report_interval` with the
   counts since the last, if any is non-zero; one `CallbackHold` when a
   server's hold starts and when it ends; one `CallbackAdvance` per key
@@ -1364,7 +1354,7 @@ Every value read from a request is untrusted (coding standards rule 2).
    its first branch only below that value), and the record is
    retired at the next opportunity `[OWN]`, as for an exhausted epoch
    (point 3). It is a guard, not a case: one lowering per call outcome
-   cannot reach it in any daemon's life.
+   or ABORT event cannot reach it in any daemon's life.
 5. **Promise lifetime.** The expiry is converted by #82's table into a
    64-bit duration (C38, point 4), then cut to
    `cb.promise.lifetime_max` and added to the send instant on the boot
@@ -1635,6 +1625,12 @@ with a callback state record on the family named.
   after the reply is submitted: the break's counters stand in both. An
   over-limit break aborted while it waits: the key still advances at the
   tick. A BUSY on an incoming call: counters only.
+  A refused call (row U1), once with Rx's budget holding the ABORT and
+  once with it spent ([rx.md](rx.md), A15 (a) and (b)): one ABORT of −455
+  in the first run and none in the second. In both, one token is spent
+  from the source's entry and one from the total, `refuse_suppressed=0`,
+  and repeats of the call's DATA reach no service and cost no token. The
+  next CallBack on the channel applies and is answered.
 - **C13 The hold and its exit** (ADR 0006, test 3, the hold and its
   exit; with Rx's A3 for Rx's part). A trusted server gains a fixture
   connection that fails D1.9's condition: while it lives, with and
@@ -1656,13 +1652,13 @@ with a callback state record on the family named.
   read of that entry is delivered only after a validation sent after the
   hold ended.
 - **C14 What lowers trust** (5.6, point 11). On a trusted server: a
-  matching ABORT on an eligible connection moves trust to none and moves
-  no epoch; the same ABORT on a fixture ineligible connection changes
-  only counters; a `Timeout` and an `Aborted` with a "no such file" code
-  each move trust to none; each of these, and a lapse of a raised trust
-  at its end, raises `lowerings` by one, also when `trust` was already
-  none; a break and a reset leave `trust` and `lowerings` as they were
-  while making entries suspect.
+  matching call-0 ABORT on an eligible connection moves trust to none and
+  moves no epoch; the same ABORT on a fixture ineligible connection changes
+  only counters; a `NoReply(PeerLost)` and an `Aborted` with a "no such
+  file" code each move trust to none; each of these, and a lapse of a
+  raised trust at its end, raises `lowerings` by one, also when `trust`
+  was already none; a break and a reset leave `trust` and `lowerings` as
+  they were while making entries suspect.
 - **C15 Malformed break** (rows M1, M2). A truncated CallBack from a
   known server: the key advances at the tick, then the call is discarded
   with nothing sent; the same from an unmatched source: counted only.
@@ -1709,24 +1705,25 @@ with a callback state record on the family named.
   keepalive specification's 5.6, point 7). A trusted server; entry A
   validated, with the credential, grant and promise valid throughout. A
   status call to the server ends with a matching ABORT on an eligible
-  connection: trust is none, `lowerings` rises, no suspect epoch moves,
-  and A is not suspect. A keepalive sent after the ABORT raises trust.
-  A read of A within T of its validation is served from bounded
-  revalidation; then, past T, a read of A is revalidated before
-  delivery; once revalidated by a call sent after the ABORT, A is
-  served under trust.
-  An entry B validated by a call sent after the ABORT is served under
-  trust at once. The same with a `Timeout` instead of the ABORT, and
-  with a lapse of trust at its end instead of either. A keepalive sent
-  before the ABORT whose reply arrives after it raises nothing. A serve
-  of a fence-current entry of an untrusted K, interleaved with a pause
-  and resume of K's family's socket and then a keepalive's raise, in
-  each of the three placements its K step can take (5.6, point 11):
-  before the pause, it sees neither and serves by bounded revalidation;
-  after the pause and before the raise, it sees the pause alone; after
-  both, it sees both. In the last two the changed pause generation
-  makes the entry suspect, and it is revalidated. In none is it served
-  under trust.
+  connection: before the core reports `Aborted`, trust is none,
+  `lowerings` rises by one, no suspect epoch moves, and A is not suspect.
+  Repeat with cancel and with deadline expiry between the match and
+  settlement. The cancel lowers on the drained event and the deadline
+  on `NoReply(Deadline)`, once each. A keepalive sent after the lowering
+  raises trust. A read of A within T of its validation is served from
+  bounded revalidation. Past T, A is revalidated before delivery. Once
+  validated by a call sent after the lowering, A or a new entry B is
+  served under trust. The same with a `NoReply(PeerLost)` or a lapse of
+  trust as the lowering. A keepalive sent before the lowering whose
+  reply arrives after it raises
+  nothing. A serve of a fence-current entry of an untrusted K,
+  interleaved with a pause and resume of K's family's socket and then a
+  keepalive's raise, in each of the three placements its K step can take
+  (5.6, point 11): before the pause, it sees neither and serves by
+  bounded revalidation; after the pause and before the raise, it sees the
+  pause alone; after both, it sees both. In the last two the changed
+  pause generation makes the entry suspect, and it is revalidated. In
+  none is it served under trust.
 - **C24 Fairness** (5.6, point 14). A within-rate break flood from one
   known server, a refusal and diagnostic flood from many sources, and
   probes from a second known server, together: each probe is answered
@@ -1937,14 +1934,15 @@ evidence label EXECUTED.
   which codes servers use for a lost callback. Recommendation: keep the
   conservative reading for M2a and narrow it only from TC2's evidence,
   by an amendment of this specification.
-- **Q8. Discarding an incoming call in Rx.** [rx.md](rx.md) lets a service
-  refuse a call with an ABORT (5.7, point 15) but names no action that
-  ends an incoming call at once with nothing sent. Until it has one, a
-  discarded call (5.7, point 3) holds its Rx charge until
-  `rx.in.reply_deadline`, and Rx drops a higher start on its channel
-  meanwhile (5.1.1, point 2). Recommendation: an rx.md amendment (class
-  S) adding a `Discard` action: the call ends at once, its queued sends
-  are dropped and its charge released, and nothing is sent.
+- **Q8. Discarding an incoming call in Rx.** [rx.md](rx.md) lets a
+  service refuse a call (5.7, point 15), which sends an ABORT whenever
+  the budget allows one, but names no action that ends an incoming call
+  at once and never sends. Until it has one, a discarded call (5.7,
+  point 3) holds its Rx charge until `rx.in.reply_deadline`, and Rx
+  drops a higher start on its channel meanwhile (5.1.1, point 2).
+  Recommendation: an rx.md amendment (class S) adding a `Discard`
+  action: the call ends at once, its queued sends are dropped and its
+  charge released, and nothing is sent.
 - **Q9. The host UUID.** C26, point 5, and O42, point 5, say it persists
   and when it is replaced; no specification yet says how it is created
   and stored. This service only reads it. Blocks: the identity replies'
