@@ -88,7 +88,7 @@ higher class and says so.
 - **Specifications are not numbered.** They describe things that live side
   by side, not a sequence of decisions. The file name is the identifier.
 - **Sections are numbered,** and the numbers are stable once the
-  specification is reviewed. Code, tests and other documents cite
+  specification is reviewed or merged code cites them. Code, tests and other documents cite
   `stable-object-key §4.3`. A removed section keeps its number, with one
   line saying where the content went. New sections take new numbers.
 - **Requirements that tests cite are numbered points** within a section,
@@ -106,17 +106,31 @@ The status line is the first line after the title, with a date.
 
 | Status | Meaning | What may change |
 |---|---|---|
-| `draft` | Being written. Nothing rests on it. | Anything |
+| `draft` | Being written. Nothing that ships rests on it. | Anything. A section that merged code rests on, only by the review its class requires |
 | `reviewed` | Passed the review its class requires, and was merged | Any part, by a pull request of the same class and review |
 | `frozen` | A format IronAFS promises to keep. Formats only. | Nothing in the frozen layout. A new version is added beside it (below). A versionless read-only format changes only by accepting more input, or by correcting an implementation that accepted input outside its specification ("Freezing", below). |
 | `superseded by <spec>` | Replaced. Kept for the versions that used it. | Only the status line and links |
 
 Rules:
 
-- A specification is `draft` until its review record exists in
-  `docs/reviews/` and its row is in the index above.
-- Code that implements a `draft` specification does not merge, except a
-  spike that says so and is not shipped.
+- A specification is `draft` until a review record that covers every
+  section exists in `docs/reviews/` and its row is in the index above.
+- Code that implements a `draft` specification merges only when the sections
+  it implements, and those they rest on, have passed every seat their class
+  requires (for class S and R, the security review too), with no finding
+  open. These seats, and those that review the code, read the text as it
+  lands: a section changed after its review is read again by each of them,
+  however small the change, and the code against it. The review record names
+  the sections before the code's last review, the pull request names the
+  record, and that review checks both. A spike that says so and is not
+  shipped is the one exception.
+  - Every other gate stays: an ADR's (ADR 0004, C6, and N31), an open
+    question's, the register's.
+  - Such code does not ship: nothing that the project hands out, a build or
+    a published crate, contains it until the whole specification is
+    `reviewed`. The phase gate and pre-release tier checks this ([testing.md](testing.md), 5.5).
+  - A later change to such a section corrects, in the same pull request,
+    the merged code that it makes wrong.
 - `frozen` applies per format version, not per file. A file may hold a
   frozen version 1 and a draft version 2. The status line names each.
   A versionless read-only format ("Formats IronAFS defines", below) is
@@ -473,10 +487,10 @@ specification cites it.
 | E71 | Linux kernel `include/uapi/linux/fuse.h` at tag v3.15, declaring FUSE protocol 7.23 (SHA-256 2f5739b9d183…) | The Linux kernel's repository, <https://raw.githubusercontent.com/torvalds/linux/v3.15/include/uapi/linux/fuse.h> | 2026-11-21; 2026-12-24 (retrieved again, the same SHA-256) | As E70. | 2026-11-21: the release that introduced 7.23 (claim record `[PLT-M02]`). | Read to confirm that the structures the codec decodes have the same sizes at 7.23 as at 7.46. | The structures and the opcode table; from 2026-12-24, the directory record's size and alignment macros | [fuse-codec.md](fuse-codec.md) |
 | E72 | Linux kernel documentation at tag v7.3: `Documentation/filesystems/fuse/fuse.rst` (SHA-256 519cc724f650…) and `fuse-io.rst` (1e4bb002b6ad…) | The Linux kernel's repository, <https://raw.githubusercontent.com/torvalds/linux/v7.3/Documentation/filesystems/fuse/> | 2026-11-21 | GPL-2.0, as the files state; none assumed for reuse: cited for facts only, not quoted beyond a few words. | 2026-11-21: the released v7.3 text, replacing a release-candidate rendering. | Not an AFS document. | `fuse.rst`: "Mount options", "Interrupting filesystem operations"; `fuse-io.rst`: the direct-I/O mode | [fuse-codec.md](fuse-codec.md) |
 | E73 | fuse(4), Linux man-pages 6.19, page dated 2026-02-08 | The man-pages project, <https://man7.org/linux/man-pages/man4/fuse.4.html> | 2026-11-21 | None assumed: cited for facts only, quoted only in a few words. | 2026-11-21: the current release read. The page says it was written at protocol 7.26 and lists many messages as undocumented. | Not an AFS document. Its interrupt rule and E72's are reconciled in fuse-codec.md 5.6. | DESCRIPTION: "The basic protocol", FUSE_INIT, FUSE_GETATTR, FUSE_ACCESS, FUSE_OPEN, FUSE_READ, FUSE_INTERRUPT, FUSE_LOOKUP, FUSE_FLUSH, FUSE_RELEASE, FUSE_STATFS; ERRORS | [fuse-codec.md](fuse-codec.md) |
-| E74 | Linux kernel uapi headers at tag v7.3: `include/uapi/linux/limits.h` (SHA-256 5c047eb319a6…), `include/uapi/linux/stat.h` (c900a05e031d…), `include/uapi/asm-generic/errno-base.h` (2c148e92b831…), `include/uapi/asm-generic/errno.h` (66a5ad60566f…), and `include/uapi/asm-generic/Kbuild` with the x86 and arm64 uapi `asm` directories | The Linux kernel's repository, <https://github.com/torvalds/linux/tree/v7.3/include/uapi> | 2026-11-21 | `GPL-2.0 WITH Linux-syscall-note`, as the headers state. The four headers are read as interface headers, cited for their declarations (names and numbers) only. `Kbuild` is read as a build manifest, and the listing of the x86 and arm64 uapi `asm` directories as the evidence that neither has an `errno.h` of its own; together they say which errno header each architecture uses, and are cited for that fact only. `Kbuild` is admitted by ADR 0007, decision 1, point 2, and decision 3, point 1. The directory listing is part of the registered UAPI tree, as its directory layout, which decision 1, point 2, admits: the owner ruled so on 2026-11-30. | 2026-11-21: v7.3. | Not an AFS document. | `limits.h`: `NAME_MAX`, `XATTR_NAME_MAX`, `XATTR_SIZE_MAX`; `stat.h`: the file type and set-id bits; the errno headers: names, numbers and comments; `Kbuild`: `errno.h` is mandatory; the x86 and arm64 uapi `asm` directory listings: neither has an `errno.h` of its own | [fuse-codec.md](fuse-codec.md) |
+| E74 | Linux kernel uapi headers at tag v7.3: `include/uapi/linux/limits.h` (SHA-256 5c047eb319a6…), `include/uapi/linux/stat.h` (c900a05e031d…), `include/uapi/asm-generic/errno-base.h` (2c148e92b831…), `include/uapi/asm-generic/errno.h` (66a5ad60566f…), and `include/uapi/asm-generic/Kbuild` with the x86 and arm64 uapi `asm` directories | The Linux kernel's repository, <https://github.com/torvalds/linux/tree/v7.3/include/uapi> | 2026-11-21 | `GPL-2.0 WITH Linux-syscall-note`, as the headers state. The four headers are read as interface headers, cited for their declarations (names and numbers) only. `Kbuild` is read as a build manifest, and the listing of the x86 and arm64 uapi `asm` directories as the evidence that neither has an `errno.h` of its own; together they say which errno header each architecture uses, and are cited for that fact only. `Kbuild` is admitted by ADR 0007, decision 1, point 2, and decision 3, point 1. The directory listing is part of the registered UAPI tree, as its directory layout, which decision 1, point 2, admits: the owner ruled so on 2026-11-30. | 2026-11-21: v7.3. | Not an AFS document. | `limits.h`: `NAME_MAX`, `XATTR_NAME_MAX`, `XATTR_SIZE_MAX`; `stat.h`: the file type and set-id bits; the errno headers: names, numbers and comments; `Kbuild`: `errno.h` is mandatory; the x86 and arm64 uapi `asm` directory listings: neither has an `errno.h` of its own | [fuse-codec.md](fuse-codec.md), [vfs-contract.md](vfs-contract.md) |
 | E75 | systemd project, "Native Journal Protocol" (current, unversioned page) | systemd.io, <https://systemd.io/JOURNAL_NATIVE_PROTOCOL/>; claim record row `[DES-043]` | 2026-11-21 | None assumed: cited for facts only, and not quoted. | 2026-11-21: a current page with no version; the citing specification's 11 re-checks it if journald refuses a name it allows. Not re-checked since. | Not an AFS document. Read-back through journald is the observation that corroborates it, with the transport ([events.md](events.md), 12.1). | The field forms (a value with and without a newline, the length prefix), the field-name rules, and trusted fields beginning with `_` | [events.md](events.md) |
 | E76 | systemd.journal-fields(7), systemd project ("latest" page) | freedesktop.org, <https://www.freedesktop.org/software/systemd/man/latest/systemd.journal-fields.html>; claim record row `[ADR-037]` | 2026-11-21 | None assumed: cited for facts only, and not quoted. | 2026-11-21: the "latest" page; a supported release's own page is checked by the observation of the citing specification's 12.1. Not re-checked since. | Not an AFS document. | `MESSAGE`, `MESSAGE_ID` (128-bit identifier as 32 lower-case hex digits), `PRIORITY` (the syslog severity numbers), `SYSLOG_IDENTIFIER`, and the trusted fields | [events.md](events.md) |
-| E77 | RFC 5424, "The Syslog Protocol", R. Gerhards, March 2009; Proposed Standard; obsoletes RFC 3164 | RFC Editor, <https://www.rfc-editor.org/rfc/rfc5424.txt>, DOI 10.17487/RFC5424 | 2026-11-21 | © IETF Trust and the persons identified as the document authors (2009), under BCP 78 and the IETF Trust's Legal Provisions. No licence for reuse of its text is assumed: cited for facts only, and not quoted in a specification (rule 6). | Not yet checked for updates and errata: to be checked before [events.md](events.md) leaves draft. | Not an AFS document. Whether a receiver keeps `MSG-ANY` text as written is an observation ([events.md](events.md), 11 and 12.1). | §6 (the message layout and the nil value), §6.1 (the 480-octet minimum), §6.2.1 (facilities and severities), §6.4 (`MSG`) | [events.md](events.md) |
+| E77 | RFC 5424, "The Syslog Protocol", R. Gerhards, March 2009; Proposed Standard; obsoletes RFC 3164 | RFC Editor, <https://www.rfc-editor.org/rfc/rfc5424.txt>, DOI 10.17487/RFC5424 | 2026-11-21 | © IETF Trust and the persons identified as the document authors (2009), under BCP 78 and the IETF Trust's Legal Provisions. No licence for reuse of its text is assumed: cited for facts only, and not quoted in a specification (rule 6). | Not yet checked for updates and errata: to be checked before more code rests on it or [events.md](events.md) leaves draft. | Not an AFS document. Whether a receiver keeps `MSG-ANY` text as written is an observation ([events.md](events.md), 11 and 12.1). | §6 (the message layout and the nil value), §6.1 (the 480-octet minimum), §6.2.1 (facilities and severities), §6.4 (`MSG`) | [events.md](events.md) |
 | E78 | NIST, FIPS 198-1, The Keyed-Hash Message Authentication Code (HMAC), July 2008 | NIST, <https://nvlpubs.nist.gov/nistpubs/fips/nist.fips.198-1.pdf>; CSRC edition record, <https://csrc.nist.gov/pubs/fips/198-1/final> | 2026-12-21 (edition record) | Facts only, no text reused | 2026-12-21: supersedes FIPS 198 (2002) and remains in force. The 2025-06-23 planning note records a Federal Register request for feedback by 2025-07-23 on the proposed withdrawal and transfer to a NIST Special Publication | Not an AFS document | §§2.3–6 | [opaque-reference-hmac.md](opaque-reference-hmac.md) |
 | E79 | H. Krawczyk, M. Bellare and R. Canetti, RFC 2104, HMAC, February 1997; Informational, IETF stream | RFC Editor, <https://www.rfc-editor.org/info/rfc2104> and <https://www.rfc-editor.org/errata_search.php?rfc=2104> | 2026-12-21 (metadata and errata only) | Facts only, no text reused | 2026-12-21: obsoleted by none. Updated by RFC 6151 for MD5 and HMAC-MD5 security considerations. Errata: 501 (verified, editorial, appendix), 2794 (held, technical, appendix), 4809 (held, technical, §2, proposed restriction on long keys left unverified), 3694 (held, editorial, references), 4459, 8185 and 8296 (rejected). The update and errata leave the construction in §§2–5 as used here intact | Not an AFS document | §§2–5, prose only; appendix excluded | [opaque-reference-hmac.md](opaque-reference-hmac.md) |
 | E80 | M. Nystrom, RFC 4231, December 2005; Standards Track | RFC Editor, <https://www.rfc-editor.org/rfc/rfc4231.txt>, <https://www.rfc-editor.org/info/rfc4231> and <https://errata.rfc-editor.org/search/?rfc_number=4231> | 2026-12-21 | No prose reused. See the corpus provenance row for values | 2026-12-21: updated by none, obsoleted by none. Errata: 3853 (held, editorial, §4.4) supplies the missing equals sign in the key label and changes no values | Not an AFS document | §§4.1–4.8 for identifying test cases only | [opaque-reference-hmac.md](opaque-reference-hmac.md) |
@@ -787,8 +801,8 @@ record) takes the class of its highest part, or is split.
 | A wording fix that changes no requirement | E | Nothing the project claims changes |
 
 The seats for each class are in [docs/workflow.md](../workflow.md) §2. A
-specification is reviewed before the code written from it, and the review
-record goes in `docs/reviews/`. A specification's own file carries no
+section is reviewed before the code written from it ("Status" above), and
+the review record goes in `docs/reviews/`. A specification's own file carries no
 review rounds, only a link to its record.
 
 ## What every specification contains

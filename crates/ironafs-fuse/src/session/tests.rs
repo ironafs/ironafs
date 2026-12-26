@@ -304,14 +304,14 @@ fn a_no_reply_request_with_a_pending_id_is_refused() {
 fn a_request_that_is_not_decoded_is_owed_its_refusal() {
     let mut session = ready(39);
     // A WRITE, and a number outside the table.
-    for (opcode, unique) in [(16, 9), (4095, 10)] {
+    for (opcode, unique, errno) in [(16, 9, Errno::EROFS), (4095, 10, Errno::EOPNOTSUPP)] {
         let bytes = frame(opcode, unique, &[]);
         let reply = match session.decode(&bytes) {
             Ok((_, Request::NotDecoded { reply, .. } | Request::Unknown { reply, .. })) => reply,
             other => panic!("opcode {opcode}: {other:?}"),
         };
         assert_eq!(session.pending(), 1, "{opcode}");
-        let bytes = session.finish(reply.error(Errno::EROFS)).unwrap();
+        let bytes = session.finish(reply.error(errno)).unwrap();
         assert_eq!(bytes[8..16], u64::to_le_bytes(unique), "{opcode}");
         assert_eq!(session.pending(), 0, "{opcode}");
     }

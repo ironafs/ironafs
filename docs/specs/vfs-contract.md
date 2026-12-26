@@ -313,7 +313,7 @@ named, and nothing else happens.
    refuse a longer one with `ENAMETOOLONG` rather than truncate it `[E63:
    CONFIRMED]` (`FSVolume.h`, `maximumNameLength`, `truncatesLongNames`), so
    the macOS layer declares 255 and never truncates; Linux's `NAME_MAX` is
-   255 bytes [UNVERIFIED: no registered source yet, section 13, Q6]. A
+   255 bytes `[E74 limits.h: CONFIRMED]`. A
    longer name could reach a POSIX application only by truncation, which
    L29, point 1, forbids. A name the server returns that is not a valid
    `Name` fails the operation that met it (5.12, point 5). The Windows name
@@ -688,16 +688,21 @@ C13.2, C13.3: Firm].
    refusal never follows an unchecked value. **One exception, on a
    read-only mount only:** a layer may refuse a change that it does not
    decode by its kind alone, with its values unread. It refuses each
-   request by itself, never the kind for the whole binding. A kind
-   reserved whole, or one that the contract does not name, stays
+   request by itself, never the kind for the whole binding. A kind of
+   request reserved whole, or one that the contract does not name, stays
    `NotSupported`: the contract offers no form of it, so the mount is not
    what refuses it. A rename with flags, or one that carries flags the
    layer did not read, stays `NotSupported` as well, shown as point 9 says; section
    13, Q10, asks whether it may be `ReadOnly`. Any
-   other change is `ReadOnly`. The reason: no value can make the change
+   other change is `ReadOnly`, and so is a create, whatever kind of node it
+   asks for. The reason: no value can make the change
    succeed there, and none reaches the core; a malformed request gets this
    refusal in place of its value's error [OWN; fuse-codec.md 5.4, point
-   12]. Copy-range, allocate and punch
+   12]. **A request that is no change,** and that the layer does not
+   decode, is refused by its kind alone too, with `NotSupported`, on any
+   mount. Where the contract offers its operation, the layer's
+   specification says what must be decoded before the layer ships [OWN].
+   Copy-range, allocate and punch
    are handle operations (two handles for a copy); extended-attribute
    writes and removals are caller operations (C7's rule) [OWN].
    A successful copy-range requires a reviewed enabling specification.
@@ -709,7 +714,8 @@ C13.2, C13.3: Firm].
    application sees the operating system's "invalid argument" for "do not
    replace". Both hold: the POSIX layers present `NotSupported` from a
    rename with flags as `EINVAL`, a per-operation row of 5.12, point 2,
-   and every other `NotSupported` as that table says [ADR 0004 N46.1,
+   and every other `NotSupported` as that table says. Windows would show
+   `STATUS_INVALID_PARAMETER` (proposed; S2 settles) [ADR 0004 N46.1,
    C10.6: Working; OWN: the reconciliation]. `Reserved::RenameFlags`'s
    refusal in `ironafs-vfs` is `NotSupported`, which this keeps.
 
@@ -1073,9 +1079,10 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    the kernel [OBSERVED: fuse-codec.md 12.1, FM11; other kernels: its 13,
    Q11]. `ENOENT` alone does not prove it: a wrongly encoded notification
    got the same error, and the cached inode stayed cached (FM8). So the
-   sender's acceptance test, on a mount, must tell the two apart: the same
-   encoder, for a node that is cached, is accepted and the next use asks
-   the server again; for one that is not cached it gets `ENOENT` [OWN].
+   sender's acceptance test, on a mount, must tell the two apart for each
+   encoder, of an inode and of an entry: for what is cached it is accepted
+   and the next use asks the server again; for what is not cached it gets
+   `ENOENT` [OWN].
 5. **A purge that fails** is reported, never acknowledged, with
    `purge_failed`, carrying a `PurgeFailed`: either `Node { node,
    revision }`, for a delivery of that node's slot, or `OverflowNode {
@@ -1639,13 +1646,14 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
-| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.1; 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.4 point 6, 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |
 | E63 | DOCUMENTATION | macOS 27.2 SDK headers: `sys/errno.h`, `sys/syslimits.h`, FSKit's `FSKitFunctions.h`, `FSVolume.h`, `FSTask.h`; register row E63 | 5.2, 5.8, 5.12 |
 | E64 | SPECIFICATION | [MS-ERREF] 2.3, "NTSTATUS" (page updated 2024-10-30), and 2.3.1, "NTSTATUS Values" (page updated 2024-11-20); register row E64 | 5.12 |
 | E65 | SPECIFICATION | [MS-SMB2] 2.2.30, "SMB2 CANCEL Request", page updated 2026-03-06; register row E65 | 5.8 |
+| E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h` at v7.3; register row E74 | 5.2 |
 | OWN | OWN | IronAFS's own design: the caps, the table's size, the request deadline, the claim, the submission step, the drain, the fence retry count, the acknowledgement rules, the Mint check, the error table's OWN rows | as labelled |
 
 No other implementation's source was read for this page. The Linux
@@ -1697,11 +1705,11 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   **Recommendation:** name them in C46, point 1, so the ADR's list and
   the crate's agree, and have the local IPC specification (issue #62)
   number them.
-- **Q6. Platform limits to register.** Linux's `NAME_MAX` (255) and its
-  extended-attribute value limit, and whether every Windows name of 255
-  UTF-16 units fits 255 bytes after L25's mapping, are UNVERIFIED here.
-  **Recommendation:** register the Linux limits with the FUSE codec (issue
-  #92); settle the Windows question with L24's table, where a longer cap
+- **Q6. Platform limits.** Linux's limits for an extended attribute's name
+  and value, and whether every Windows name of 255 UTF-16 units fits 255
+  bytes after L25's mapping, are UNVERIFIED here.
+  **Recommendation:** take the two Linux values from `limits.h` of row E74
+  with the FUSE codec (issue #92; fuse-codec.md section 13, Q1, part 3); settle the Windows question with L24's table, where a longer cap
   for Windows names would be a change of this page.
 - **Q7. Handle operations to add to C7, point 3.**
   N46, point 2, requires the core to answer `seek`, and it acts on an open
