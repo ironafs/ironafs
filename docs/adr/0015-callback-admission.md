@@ -131,7 +131,8 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 ### Prerequisites
 
 **Working.** Revisit if: the evidence program comes to keep anything or to reach
-a host outside the lab, or D supplies the full evidence for rows 1, 1a and 2.
+a host outside the lab, or D and A supply the full evidence for rows 1, 1a and 2
+(with G for rxkad and the host's FIPS switch), or any row's supplier changes.
 
 Each gate is **closed unless its full evidence is recorded and reviewed.**
 "Reachable" means that a host other than the project's simulator, lab or test
@@ -152,10 +153,10 @@ their properties is recorded and reviewed on that program's own code. The
 evidence covers every input, event, failure and kind of server that the program
 can meet, and each of its tests is shown to fail on a planted fault. A supplier
 that covers only what the program does not have does not hold them back: cached
-entries, reusable grants, a reload of the configuration, the wider callback
-service, rxkad and the host's FIPS switch. The program runs only in the lab, cut
-off from all other hosts, with a host UUID thrown away after the run. Rows 3 to
-7 do not change.
+entries, reusable grants, VFS bindings, a reload of the configuration, the wider
+callback service, rxkad and the host's FIPS switch. The program runs only in the
+lab, cut off from all other hosts, with a host UUID thrown away after the run.
+Rows 3 to 7 do not change.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
