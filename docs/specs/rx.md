@@ -4280,17 +4280,6 @@ Observations of stock-client sends come from the stock campaigns.
   - an ABORT for a cancelled call. The seam's cancel carries no code
     (seams specification, 5.4, point 1), so none is sent. Blocks: nothing.
 
-- **Q29. What the rules for outgoing calls leave open.** Three points
-  have no rule of their own in 5.7, point 16:
-  - the last ACK of a call is sent once. What a server does when it is
-    lost, and whether IronAFS must answer the copies it then sends, is
-    not observed. Settled by a run in which the hop drops that ACK;
-  - the pace of ACKs inside a long reply whose packets do not ask for
-    one. Rule 3 gives one ACK per `rx.ack_delay`, which is slower than the
-    stock client's. Q15 settles it;
-  - an ABORT for a cancelled call. The seam's cancel carries no code
-    (seams specification, 5.4, point 1), so none is sent. Blocks: nothing.
-
 ## 14. Review
 
 - [First version review record](../reviews/2026-11-21-m2a-55-rx.md)
