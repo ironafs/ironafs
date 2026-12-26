@@ -1330,6 +1330,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
    | `NameInvalid` | 5.5, point 2: a volume name that cannot be sent | `not found` |
    | `BulkCountMismatch` | 5.4, point 10 | none: the files are asked again one by one (5.8, F3) |
    | `VlEntryMismatch` | 5.4, point 12 | the generic failure (Q11) |
+   | `Offline` | 5.4, points 11 and 12, and section 13, Q1, row 4 | `offline` |
    | `RequestInvalid` | 5.5, point 2 | the generic failure (Q11); a fault in IronAFS, counted and logged |
    | `Aborted` with a code | the Rx outcome; 5.9 classifies it | per 5.9 |
    | every other settled outcome | the driver's cause (#71, its 5.4, point 2); [rx.md](rx.md), section 7 gives the machine's outcomes, including `ReplyTooLarge` for a reply above the call's Rx reply limit (5.2) | `timed out` for `NotSent(Deadline)`, `NoReply(Deadline)` and `NoReply(PeerLost)`; `unreachable` for `NotSent(Unreachable)`; `interrupted` for `Cancelled`; for `Closed`, the result C16 gives a fenced request; `Protocol` for `NoReply(ReplyTooLarge)` ([vfs-contract.md](vfs-contract.md), 5.12, point 7); the generic failure for the rest |
@@ -1386,7 +1387,7 @@ ADR 0006). They can try:
 | C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10 (10.3); E3 (10.5) |
 | N5, points 2 and 3 | 5.6, point 2; 5.8 | C1, C3 (10.5) |
 | N20, points 1 to 5 | 5.8 | C1 to C4 (10.5) |
-| N28, points 1 and 2 | 5.7, preamble | PROPOSED: an `xtask` check that only the evaluator's module and the codecs read `caller_access` and `mode` (gap, section 10.6) |
+| N28, points 1 and 2 | 5.7, preamble | `cargo xtask check-grants`: only the evaluator's module and the codecs name the raw masks' type and the evaluator |
 | N28, point 3 | 5.7, point 3 | `unknown_bits_grant_nothing` (G1) |
 | N28, point 4 | 5.7, point 5 | G2 (10.5) |
 | N31, points 1 to 3 | section 12. The observations in 12.1 do not replace the fixtures Q1 requires | review; each fixture's provenance row (10.1) |
@@ -1569,9 +1570,6 @@ decoder and site selection, and the others in the simulator (#96).
 
 - Fixtures for waiting claims follow section 13, Q1. S1's other
   flag combinations await Q8.
-- The `xtask` check that confines the evaluator (N28, point 2): to be
-  added with the evaluator's code; its issue is to be filed with the
-  first `ironafs-proto` pull request that adds the evaluator.
 
 ## 11. Revisit if
 
