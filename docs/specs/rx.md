@@ -4025,26 +4025,29 @@ Observations of stock-client sends come from the stock campaigns.
 
 **Answer runs (EXECUTED).** On 2026-12-26 UTC, two runs in a fresh
 installation of the same lab, with the same releases. The client was the
-project's unshipped prototype, which now answers. Each run starts from
-one saved state of the three machines and reads from both fileservers,
-each for the first time in that run. No capture dropped a packet, all
-digests were checked, and both ends hold the same packets. The
-observations come from a program's counts and header fields.
+project's unshipped prototype, which now answers. Each run began from one
+saved state of the three machines and read from both fileservers. No
+capture dropped a packet, and for each server both ends hold the same
+packets. The observations are a program's counts, sizes, times, header
+fields and comparisons.
 
-5. **SR5. Answered first contact, two servers.** The runs differ only in
-   the identity answer: address count 0 in the first, count 1 with the
-   receiving local IPv4 address in the second ([callbacks.md](callbacks.md),
-   12.1, CB2). In all four first contacts the fileserver sent 65538 as
-   call 1 between 0.9 and 2.4 ms after the opening request, then 213 as
-   call 2 on the same connection 0.3 to 0.5 ms later. The questions were
-   one DATA packet each, of 32 and 76 octets, and the answers one each, of
-   468 and 28. The server acknowledged both answers with reason 8, first
-   packet 2 and no entries. It sent one PING on the opening call. The
-   opening call (65540), three status calls and the fetches of the root
-   directory, a 40-octet file and a 65,536-octet file then completed in
-   1, 1, 2, 1 and 47 reply packets, and both file digests agreed with
-   the server's log. 205 did not occur. Nothing was lost or repeated, and no
-   server was restarted, so these runs show nothing about either.
+5. **SR5. Answered first contact, two servers.** The runs' settings
+   differ only in the identity answer: address count 0 in the first, and
+   in the second count 1 with the client's IPv4 address
+   ([callbacks.md](callbacks.md), 12.1, CB2). In all four first contacts
+   the fileserver sent 65538 as call 1, 0.879 to 2.318 ms after the
+   opening request, and 213 as call 2 on the same connection 0.341 to
+   0.499 ms later, after its ACK of the first answer. The questions were
+   one DATA packet each, of 32 and 76 octets, and the answers one each,
+   of 468 and 28. The server sent one ACK for each answer, with reason 8,
+   first packet 2 and no entries, and one PING, on the opening call. The
+   opening reply came after both answers. The opening call (65540) and
+   three status calls (132) drew one reply DATA packet each, and the
+   fetches (65537) of the root directory, a 40-octet file and a
+   65,536-octet file drew 2, 1 and 47. For both files the prototype's
+   digest, the digest of the octets on the wire and the server's own
+   agree. No 205 occurred and no DATA packet was sent twice. The runs
+   exercised no loss, no rebind, no reopening and no server restart.
 
 ## 13. Open questions
 
@@ -4057,7 +4060,8 @@ observations come from a program's counts and header fields.
     row changes `[OWN]`. **Waits:** they are not coded, and what the row
     keeps out holds.
   - The rows use the stock-client observations in 12.1 and the server
-    behaviour recorded in the repeat of 001 (SR2 to SR4). SB1 to SB8
+    behaviour recorded in the repeat of 001 and the answer runs (SR2 to
+    SR5). SB1 to SB8
     open nothing while their provenance is MISSING.
   - A wire fact enters the code with its reduced fixture under
     `crates/ironafs-rx/tests/fixtures/` ([README](README.md), rule 14).
@@ -4074,7 +4078,7 @@ observations come from a program's counts and header fields.
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
   | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | PINGs after any reply DATA are not answered. While any DATA is held beyond `E`, send no immediate ACK. Let an armed delay timer fire reason 8 with first `E`, previous `E − 1`, echo 0 and `N = 0` to acknowledge the contiguous prefix. Arm it when `E` advances without closing the last gap, unless already armed. When the last gap closes, use the drained state and 5.7, point 16. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | Drop all other ABORTs and the other control types. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
-  | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers accepting the answers and completing the reads | Isolated evidence only. The 65538 answer still needs its reduced fixture. 205 stays silent. Any reachable real-server read, mounted or CLI, requires ADR 0015's gates including point 6 and the callback fence requirements | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
+  | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Isolated evidence only. The 65538 answer still needs its reduced fixture and acceptance evidence in the other cases (TC3). 205 stays silent. Any reachable real-server read, mounted or CLI, requires ADR 0015's gates including point 6 and the callback fence requirements | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | open | `[OWN]` and decisions | — | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
