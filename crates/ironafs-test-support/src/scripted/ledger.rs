@@ -15,14 +15,54 @@
 //! seeded [`SplitMix64`], so a run is replayed from its seed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ironafs_vfs::{
-    Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, HandleId, Mint,
-    NodeId, VfsError,
+    AccessMode, Attestation, BindingId, CallerCap, ContextId, Cookie, CredentialGeneration,
+    HandleCap, HandleId, Mint, NodeId, VfsError,
 };
 
 use crate::SplitMix64;
+
+use super::tree::DEFAULT_ACCESS_BITS;
+
+#[cfg(test)]
+mod tests;
+
+/// Which kind of open created a handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HandleKind {
+    /// Opened through `ScriptedCore::open_handle`.
+    Any,
+    /// Opened through `Core::open`.
+    File,
+    /// Opened through `Core::open_directory`.
+    Directory,
+}
+
+/// Authority fields recorded when minting a new handle (C13, point 1).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HandleSpec {
+    pub(super) binding: BindingId,
+    pub(super) context: ContextId,
+    pub(super) generation: CredentialGeneration,
+    pub(super) node: NodeId,
+    pub(super) kind: HandleKind,
+    pub(super) access: AccessMode,
+    pub(super) rights_at_open: u32,
+}
+
+/// The recorded authority returned after a handle capability check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CheckedHandle {
+    pub(super) handle: HandleId,
+    pub(super) nonce: u128,
+    pub(super) context: ContextId,
+    pub(super) generation: CredentialGeneration,
+    pub(super) node: NodeId,
+    pub(super) kind: HandleKind,
+    pub(super) access: AccessMode,
+    pub(super) rights_at_open: u32,
+}
 
 /// What the core recorded for one caller capability, by its nonce.
 #[derive(Debug)]
@@ -41,6 +81,11 @@ struct HandleRecord {
     context: ContextId,
     generation: CredentialGeneration,
     node: NodeId,
+    kind: HandleKind,
+    access: AccessMode,
+    rights_at_open: u32,
+    /// Listing cookies issued for this handle: `cookie -> (dir_version, next_index)`.
+    cookies: BTreeMap<Cookie, (u64, usize)>,
     live: bool,
 }
 
@@ -49,11 +94,11 @@ pub(super) struct Ledger {
     mint: Mint,
     nonces: SplitMix64,
     /// Layer faults, one count per binding whatever the kind (contract
-    /// specification, 7, point 3). Behind a lock because a check counts
-    /// one and takes the table by shared reference.
-    faults: Mutex<BTreeMap<BindingId, u64>>,
+    /// specification, 7, point 3).
+    faults: BTreeMap<BindingId, u64>,
     next_binding: u64,
     next_handle: u64,
+    next_cookie: u64,
     /// The last number tried for the id of a context the core creates.
     created_contexts: u64,
     bindings: BTreeSet<BindingId>,
@@ -96,9 +141,10 @@ impl Ledger {
         Self {
             mint: Mint::new(),
             nonces: SplitMix64::new(seed),
-            faults: Mutex::new(BTreeMap::new()),
+            faults: BTreeMap::new(),
             next_binding: 0,
             next_handle: 0,
+            next_cookie: 0,
             created_contexts: 0,
             bindings: BTreeSet::new(),
             attested: BTreeMap::new(),
@@ -116,14 +162,24 @@ impl Ledger {
         binding
     }
 
-    /// The binding dies: its callers and handles act no more (C14,
-    /// point 3), since every check asks first whether the binding is
-    /// attached and no binding id is given twice.
+    /// The binding dies: its caller and handle records are removed so they
+    /// act no more and leave nothing held (C14, point 3). Its fault count
+    /// is kept.
     pub(super) fn detach(&mut self, binding: BindingId) {
         self.bindings.remove(&binding);
+        self.callers.retain(|_, record| record.binding != binding);
+        self.handles.retain(|_, record| record.binding != binding);
     }
 
-    fn attached(&self, binding: BindingId) -> bool {
+    /// How many handle records `binding` currently holds in the ledger.
+    pub(super) fn open_handles(&self, binding: BindingId) -> usize {
+        self.handles
+            .values()
+            .filter(|record| record.binding == binding)
+            .count()
+    }
+
+    pub(super) fn attached(&self, binding: BindingId) -> bool {
         self.bindings.contains(&binding)
     }
 
@@ -172,22 +228,51 @@ impl Ledger {
     }
 
     pub(super) fn check_caller(
-        &self,
+        &mut self,
         binding: BindingId,
         cap: &CallerCap,
     ) -> Result<ContextId, VfsError> {
+        self.check_caller_full(binding, cap)
+            .map(|(context, _)| context)
+    }
+
+    pub(super) fn check_caller_full(
+        &mut self,
+        binding: BindingId,
+        cap: &CallerCap,
+    ) -> Result<(ContextId, CredentialGeneration), VfsError> {
         if !self.attached(binding) {
             return Err(VfsError::Stale);
         }
-        let record = self.callers.get(&cap.nonce()).ok_or(VfsError::Stale)?;
-        if record.binding != binding {
+        let Some(record) = self.callers.get(&cap.nonce()) else {
+            return Err(VfsError::Stale);
+        };
+        let (rec_binding, context, generation) =
+            (record.binding, record.context, record.generation);
+        if rec_binding != binding {
             self.fault(binding);
             return Err(VfsError::Stale);
         }
-        if cap.binding() != binding || record.generation != self.generation(record.context) {
+        if cap.binding() != binding || generation != self.generation(context) {
             return Err(VfsError::Stale);
         }
-        Ok(record.context)
+        Ok((context, generation))
+    }
+
+    pub(super) fn caller_still_live(
+        &self,
+        binding: BindingId,
+        nonce: u128,
+        context: ContextId,
+        generation: CredentialGeneration,
+    ) -> bool {
+        self.attached(binding)
+            && self.callers.get(&nonce).is_some_and(|record| {
+                record.binding == binding
+                    && record.context == context
+                    && record.generation == generation
+                    && self.generation(context) == generation
+            })
     }
 
     /// The context's credentials changed (C14, points 1 and 3): every
@@ -204,44 +289,129 @@ impl Ledger {
         caller: &CallerCap,
         node: NodeId,
     ) -> Result<HandleCap, VfsError> {
-        let context = self.check_caller(binding, caller)?;
+        let (context, generation) = self.check_caller_full(binding, caller)?;
+        Ok(self.mint_handle(HandleSpec {
+            binding,
+            context,
+            generation,
+            node,
+            kind: HandleKind::Any,
+            access: AccessMode::Read,
+            rights_at_open: DEFAULT_ACCESS_BITS,
+        }))
+    }
+
+    pub(super) fn mint_handle(&mut self, spec: HandleSpec) -> HandleCap {
         self.next_handle = self.next_handle.wrapping_add(1);
         let handle = HandleId(self.next_handle);
         let nonce = self.fresh_nonce();
         self.handles.insert(
             nonce,
             HandleRecord {
-                binding,
+                binding: spec.binding,
                 handle,
-                context,
-                generation: self.generation(context),
-                node,
+                context: spec.context,
+                generation: spec.generation,
+                node: spec.node,
+                kind: spec.kind,
+                access: spec.access,
+                rights_at_open: spec.rights_at_open,
+                cookies: BTreeMap::new(),
                 live: true,
             },
         );
-        Ok(self.mint.handle(binding, handle, nonce))
+        self.mint.handle(spec.binding, handle, nonce)
     }
 
     pub(super) fn check_handle(
-        &self,
+        &mut self,
         binding: BindingId,
         cap: &HandleCap,
     ) -> Result<NodeId, VfsError> {
+        self.check_handle_info(binding, cap).map(|info| info.node)
+    }
+
+    pub(super) fn check_handle_info(
+        &mut self,
+        binding: BindingId,
+        cap: &HandleCap,
+    ) -> Result<CheckedHandle, VfsError> {
         if !self.attached(binding) {
             return Err(VfsError::Stale);
         }
-        let record = self.handles.get(&cap.nonce()).ok_or(VfsError::Stale)?;
-        if record.binding != binding || record.handle != cap.handle() {
+        let Some(record) = self.handles.get(&cap.nonce()) else {
+            return Err(VfsError::Stale);
+        };
+        let (rec_binding, handle, context, generation, node, kind, access, rights_at_open, live) = (
+            record.binding,
+            record.handle,
+            record.context,
+            record.generation,
+            record.node,
+            record.kind,
+            record.access,
+            record.rights_at_open,
+            record.live,
+        );
+        if rec_binding != binding || handle != cap.handle() {
             self.fault(binding);
             return Err(VfsError::Stale);
         }
-        if cap.binding() != binding
-            || !record.live
-            || record.generation != self.generation(record.context)
-        {
+        if cap.binding() != binding || !live || generation != self.generation(context) {
             return Err(VfsError::Stale);
         }
-        Ok(record.node)
+        Ok(CheckedHandle {
+            handle,
+            nonce: cap.nonce(),
+            context,
+            generation,
+            node,
+            kind,
+            access,
+            rights_at_open,
+        })
+    }
+
+    pub(super) fn handle_still_live(
+        &self,
+        binding: BindingId,
+        nonce: u128,
+        handle: HandleId,
+        context: ContextId,
+        generation: CredentialGeneration,
+    ) -> bool {
+        self.attached(binding)
+            && self.handles.get(&nonce).is_some_and(|record| {
+                record.binding == binding
+                    && record.handle == handle
+                    && record.context == context
+                    && record.generation == generation
+                    && record.live
+                    && self.generation(context) == generation
+            })
+    }
+
+    pub(super) fn fresh_cookie(&mut self) -> Cookie {
+        self.next_cookie = self.next_cookie.wrapping_add(1);
+        if self.next_cookie == 0 {
+            self.next_cookie = 1;
+        }
+        Cookie(self.next_cookie)
+    }
+
+    pub(super) fn lookup_cookie(&self, nonce: u128, cookie: Cookie) -> Option<(u64, usize)> {
+        self.handles
+            .get(&nonce)
+            .and_then(|record| record.cookies.get(&cookie).copied())
+    }
+
+    pub(super) fn commit_cookies(&mut self, nonce: u128, issued: &[(Cookie, u64, usize)]) {
+        let Some(record) = self.handles.get_mut(&nonce) else {
+            return;
+        };
+        for &(cookie, version, index) in issued {
+            record.cookies.insert(cookie, (version, index));
+        }
     }
 
     pub(super) fn revoke_handle(&mut self, handle: HandleId) {
@@ -283,21 +453,16 @@ impl Ledger {
 
     /// How many layer faults were counted against `binding`.
     pub(super) fn faults(&self, binding: BindingId) -> u64 {
-        self.counts().get(&binding).copied().unwrap_or(0)
+        self.faults.get(&binding).copied().unwrap_or(0)
     }
 
     /// Counts a layer fault against `binding`, if it is attached.
-    pub(super) fn fault(&self, binding: BindingId) {
+    pub(super) fn fault(&mut self, binding: BindingId) {
         if !self.attached(binding) {
             return;
         }
-        let mut counts = self.counts();
-        let count = counts.entry(binding).or_insert(0);
+        let count = self.faults.entry(binding).or_insert(0);
         *count = count.saturating_add(1);
-    }
-
-    fn counts(&self) -> MutexGuard<'_, BTreeMap<BindingId, u64>> {
-        self.faults.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn generation(&self, context: ContextId) -> CredentialGeneration {

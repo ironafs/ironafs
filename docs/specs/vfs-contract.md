@@ -1589,8 +1589,7 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
-Mint check waits on section 13, Q4; the scripted core's opening by node
-waits on its operation code (issue #98); the Windows and macOS mapping tests wait
+Mint check waits on section 13, Q4; the Windows and macOS mapping tests wait
 on their layers.
 
 ## 11. Revisit if
