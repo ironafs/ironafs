@@ -847,15 +847,19 @@ rules below state when an unresolved value stops an operation.
 9. **Fetch consistency.** Before sending a fetch, apply the size caps
    and then the nonzero link check below to the planning length. For a
    data fetch asking for `len` bytes at `offset`, with the reply's own
-   status record giving `length` `[OWN]`, apply the reply checks in the
-   order listed below. The first failure supplies the error.
-   - the reply's data length is at most the call's data cap (5.1.4,
-     point 6); more is `FetchLengthMismatch`, and the reply is not used;
-   - it equals `min(len, length − offset)` when `offset < length`, and 0
-     when `offset ≥ length`; anything else is `FetchLengthMismatch`. The
-     check is against the status record in the same reply, never a cached
-     one: the file may have changed since the request was planned, and
-     the reply's own record says which version the bytes belong to;
+   status record giving `length` `[OWN]`, apply the framing checks above,
+   returning `FetchLengthMismatch` when the count exceeds the call's data
+   cap (5.1.4, point 6). Then decode the status and require a qualified
+   extent before the checks below. The first failure wins. Under Q1,
+   row 7, a reply cannot give `BadLength`, `SymlinkTooLong`
+   or `RangeNotSupported`. A bad directory length or oversized link fails
+   an earlier count or consistency check. `RangeNotSupported` is a
+   planning refusal.
+   - the reply's data length equals `min(len, length − offset)` when
+     `offset < length`, and 0 when `offset ≥ length`. Anything else is
+     `FetchLengthMismatch`. Use the status record in the same reply.
+     The file may have changed since planning, and the reply's record
+     says which version the bytes belong to;
    - the reply's `file_type` is the kind the fetch was planned for
      (file, directory or symbolic link); otherwise `FetchObjectMismatch`,
      and the reply is not used;
@@ -871,9 +875,9 @@ rules below state when an unresolved value stops an operation.
      that claims more, is caught. A directory's `length` meets the
      directory format's length check ([directory-format.md](directory-format.md),
      5.4, point 2), including its nonzero minimum. A length outside
-     those bounds fails the directory read with the format's `BadLength`.
+     those bounds fails planning with the format's `BadLength`.
      A symbolic link's `length` is at most `fs.symlink.target_max`, else
-     `SymlinkTooLong`.
+     planning fails with `SymlinkTooLong`.
      For a regular file in Q1, row 7, a planning length above 4,194,304
      is `RangeNotSupported` and a reply length above it is
      `FetchLengthMismatch`;
@@ -1091,8 +1095,11 @@ function, the rights report (point 4), which reads only `caller_access`.
 3. **Unknown bits grant nothing** `[ADR 0004 N28.3: Firm]`. A bit not in
    the known table, and each of `A` to `H` once their bits are known,
    adds no operation, whatever other bits are set. Setting or clearing
-   an unknown bit never changes the output, granted, denied or
-   undecided. The test is `unknown_bits_grant_nothing` (10.5, G1).
+   an unknown bit in `caller_access` never changes an operation decision.
+   The test is `unknown_bits_grant_nothing` (10.5, G1). In the anonymous
+   case of Q1, row 8, while Q7 leaves w7 and w8 unordered, any difference
+   between the raw masks leaves rights undecided, including a difference
+   in unknown bits.
 4. **The read-only M2a operations** `[OWN]`, each from point 1's lead
    and C22. For a mask operation, "needs" means the known bits of the
    object's own `caller_access`, from a status record fetched in the
@@ -1323,6 +1330,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
    | `NameInvalid` | 5.5, point 2: a volume name that cannot be sent | `not found` |
    | `BulkCountMismatch` | 5.4, point 10 | none: the files are asked again one by one (5.8, F3) |
    | `VlEntryMismatch` | 5.4, point 12 | the generic failure (Q11) |
+   | `Offline` | 5.4, point 11, and section 13, Q1, row 4 | `offline` |
    | `RequestInvalid` | 5.5, point 2 | the generic failure (Q11); a fault in IronAFS, counted and logged |
    | `Aborted` with a code | the Rx outcome; 5.9 classifies it | per 5.9 |
    | every other settled outcome | the driver's cause (#71, its 5.4, point 2); [rx.md](rx.md), section 7 gives the machine's outcomes, including `ReplyTooLarge` for a reply above the call's Rx reply limit (5.2) | `timed out` for `NotSent(Deadline)`, `NoReply(Deadline)` and `NoReply(PeerLost)`; `unreachable` for `NotSent(Unreachable)`; `interrupted` for `Cancelled`; for `Closed`, the result C16 gives a fenced request; `Protocol` for `NoReply(ReplyTooLarge)` ([vfs-contract.md](vfs-contract.md), 5.12, point 7); the generic failure for the rest |
@@ -1379,7 +1387,7 @@ ADR 0006). They can try:
 | C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10 (10.3); E3 (10.5) |
 | N5, points 2 and 3 | 5.6, point 2; 5.8 | C1, C3 (10.5) |
 | N20, points 1 to 5 | 5.8 | C1 to C4 (10.5) |
-| N28, points 1 and 2 | 5.7, preamble | PROPOSED: an `xtask` check that only the evaluator's module and the codecs read `caller_access` and `mode` (gap, section 10.6) |
+| N28, points 1 and 2 | 5.7, preamble | `cargo xtask check-grants`: only the evaluator's module and the codecs name the raw masks' type and the evaluator |
 | N28, point 3 | 5.7, point 3 | `unknown_bits_grant_nothing` (G1) |
 | N28, point 4 | 5.7, point 5 | G2 (10.5) |
 | N31, points 1 to 3 | section 12. The observations in 12.1 do not replace the fixtures Q1 requires | review; each fixture's provenance row (10.1) |
@@ -1390,8 +1398,8 @@ ADR 0006). They can try:
 
 ## 10. Tests
 
-Paths: `crates/ironafs-proto/tests/vl.rs`, `crates/ironafs-proto/tests/fs.rs`,
-`crates/ironafs-proto/tests/grants.rs`; fixtures under
+Paths: `crates/ironafs-proto/tests/it/vl.rs`, `crates/ironafs-proto/tests/it/fs.rs`,
+`crates/ironafs-proto/src/grants/tests.rs`; fixtures under
 `crates/ironafs-proto/tests/fixtures/vl/` and `.../fs/` (coding standards
 rule 15).
 
@@ -1460,13 +1468,17 @@ they exist; the rules are fixed now.
 
 ### 10.4 Fuzz targets
 
-In the top-level `fuzz/` crate (coding standards rule 20):
-`ironafs-proto_vl_decode` and `ironafs-proto_fs_decode` decode arbitrary
-bytes as each reply of 5.1.2, and assert: no panic; no allocation past
-the memory budget (xdr.md's ledger); an accepted fetch reply holds at
-most the call's data cap; an accepted bulk reply has the count asked.
-`ironafs-proto_grants` runs the evaluator (5.7) on arbitrary masks,
-modes and types, and asserts G1 and G2's properties on every input.
+In the top-level `fuzz/` crate, `ironafs-proto_vl_decode` checks lookup,
+address replies and resolution for both versions. `ironafs-proto_fs_decode`
+checks status and 64-bit fetch replies, display fields, rights and file
+assembly. Both compare accepted values and error kinds with test
+references, check round trips and exercise caps without panics. The
+memory budget still applies, and a bulk reply must have the count asked
+when its decoder is enabled.
+The evaluator's in-crate property tests under
+`crates/ironafs-proto/src/grants/tests.rs` vary masks, modes and object
+kinds and assert G1 and G2. The evaluator stays confined to its module
+and the codecs.
 
 ### 10.5 Acceptance cases
 
@@ -1558,9 +1570,6 @@ decoder and site selection, and the others in the simulator (#96).
 
 - Fixtures for waiting claims follow section 13, Q1. S1's other
   flag combinations await Q8.
-- The `xtask` check that confines the evaluator (N28, point 2): to be
-  added with the evaluator's code; its issue is to be filed with the
-  first `ironafs-proto` pull request that adds the evaluator.
 
 ## 11. Revisit if
 
@@ -2079,8 +2088,8 @@ The observation lab (#51) supplies the evidence these questions name.
     fields ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6,
     point 3: Firm). So the rows say what that code may then hold.
   - A layout enters the code with its reduced fixture under
-    `crates/ironafs-proto/tests/fixtures/` (README, rule 14). None is
-    there yet.
+    `crates/ironafs-proto/tests/fixtures/` (README, rule 14). The four
+    enabled read procedures have reduced fixtures.
   - A decoder reads a role only from a word that 5.1.3 ties to it with
     an OBSERVED label. It carries every other word uninterpreted.
 
@@ -2092,7 +2101,7 @@ The observation lab (#51) supplies the evidence these questions name.
   | 4 | Select sites by the whole flag combinations in 5.4, point 11 | narrowed | L3, L12, [directory-format.md](directory-format.md), 12.1, P8 | Includes L3’s three-site case. Four or more sites, reordered rows, backup-bearing entries and combined RW/RO rows fail lookup with `offline`. Independent bit rules and freshness wait | Other site and release states (Q8) |
   | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1. A multi-address server’s reply makes that site unusable. Lookup returns `offline` if no usable site remains | A server with two addresses (Q8) |
   | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20, such as a large file, fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Keep unknown words raw and apply the owner and group display rule of 5.4, point 4 | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
-  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or 262,144 for a link. For a regular file up to 4,194,304 octets, send w7 = 262,144 for every request, starting at offset 0 and advancing by 262,144, with a short final reply where the length calls for it | narrowed | L7, L10, L14, L15, L18, L19; directory Q1, row 5. No reply with count 0 for an empty file was recorded, and no other w7 was answered | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. The directory length check gives `BadLength` when it fails, before sending if the planning length is invalid. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The regular-file fetch cap does not limit sizes in a listing | Upper words, 32-bit fetch and restart after a change during assembly (Q3) |
+  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or 262,144 for a link. For a regular file up to 4,194,304 octets, send w7 = 262,144 for every request, starting at offset 0 and advancing by 262,144, with a short final reply where the length calls for it | narrowed | L7, L10, L14, L15, L18, L19; directory Q1, row 5. No reply with count 0 for an empty file was recorded, and no other w7 was answered | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The regular-file fetch cap does not limit sizes in a listing | Upper words, 32-bit fetch and restart after a change during assembly (Q3) |
   | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and apply `l` only to anonymous directory lookup and listing when both masks agree (5.7, points 1, 2 and 4) | narrowed | L16, L17 | File read, execute and `read_link` stay undecided. File and link reads, plus directory operations with unequal masks, use the caller’s fresh fetch. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). A full POSIX attributes reply for `ls -l` waits for an access- and change-time contract decision | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). Track the access- and change-time decision as a contract issue ([wire time Q5](wire-time.md#13-open-questions) and [VFS 5.6 and 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A listing asks for each file's status on its own. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |

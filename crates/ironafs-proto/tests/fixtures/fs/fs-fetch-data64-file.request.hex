@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Provenance: see ../README.md.
+#
+# fs.fetch_data64 request for a file, 262144 octets wanted
+# 32 octets
+00010001200000070000000200000002
+00000000000000000000000000040000

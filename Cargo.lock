@@ -56,6 +56,14 @@ name = "ironafs-os"
 version = "0.0.0"
 
 [[package]]
+name = "ironafs-proto"
+version = "0.0.0"
+dependencies = [
+ "ironafs-time",
+ "ironafs-xdr",
+]
+
+[[package]]
 name = "ironafs-rx"
 version = "0.0.0"
 dependencies = [
