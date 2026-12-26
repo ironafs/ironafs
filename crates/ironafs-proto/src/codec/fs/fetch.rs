@@ -5,6 +5,8 @@
 
 use alloc::vec::Vec;
 
+use crate::directory::layout::valid_object_length;
+
 use super::{
     DataVersion, Error, ErrorKind, FileId, ObjectKind, Procedure, REQUEST_CAP, StatusReply,
     TAIL_SIZE, check_fid, encode_words, fixed_reply, status_reply,
@@ -17,8 +19,6 @@ const CHUNK: u32 = 262_144;
 const DIRECTORY_REQUEST: u32 = 999_999_999;
 const FILE_MAX: u64 = 4_194_304;
 const LINK_MAX: u64 = 4_096;
-const DIRECTORY_PAGE: u64 = 2_048;
-const DIRECTORY_MAX: u64 = 25 * DIRECTORY_PAGE;
 const CHUNK_MAX: u64 = 1_048_576;
 const REPLY_OVERHEAD: u64 = 2_048;
 
@@ -208,12 +208,7 @@ impl FetchPlan {
 
 fn check_length(kind: ObjectKind, length: u64, file_error: ErrorKind) -> Result<(), Error> {
     let error = match kind {
-        ObjectKind::Directory
-            if !(DIRECTORY_PAGE..=DIRECTORY_MAX).contains(&length)
-                || !length.is_multiple_of(DIRECTORY_PAGE) =>
-        {
-            ErrorKind::BadLength
-        }
+        ObjectKind::Directory if !valid_object_length(length) => ErrorKind::BadLength,
         ObjectKind::Link if length > LINK_MAX => ErrorKind::SymlinkTooLong,
         ObjectKind::Link if length == 0 => ErrorKind::ReplyInvalid,
         ObjectKind::File if length > FILE_MAX => file_error,

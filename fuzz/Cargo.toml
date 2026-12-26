@@ -109,6 +109,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ironafs-proto_directory"
+path = "fuzz_targets/ironafs-proto_directory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ironafs-proto_fs_decode"
 path = "fuzz_targets/ironafs-proto_fs_decode.rs"
 test = false

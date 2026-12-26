@@ -59,6 +59,7 @@ version = "0.0.0"
 name = "ironafs-proto"
 version = "0.0.0"
 dependencies = [
+ "ironafs-test-support",
  "ironafs-time",
  "ironafs-xdr",
 ]

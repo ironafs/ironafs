@@ -5,6 +5,7 @@
 
 //! Anonymous volume and file-service protocol tests using the public API.
 
+mod directory;
 mod fs;
 mod invariants;
 mod support;

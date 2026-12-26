@@ -27,6 +27,7 @@ decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config
 decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_local	ironafs-config_local
 decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_policy_source	ironafs-config_policy_source
 decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
+decoder	ironafs-proto	crates/ironafs-proto/src/directory.rs	decode	ironafs-proto_directory
 decoder	ironafs-proto	crates/ironafs-proto/src/codec/vl.rs	decode	ironafs-proto_vl_decode
 decoder	ironafs-proto	crates/ironafs-proto/src/codec/fs/fetch.rs	decode	ironafs-proto_fs_decode
 decoder	ironafs-rx	crates/ironafs-rx/src/packet.rs	decode	ironafs-rx_packet
@@ -54,6 +55,7 @@ target	ironafs-os_clock	fixed_width	18
 target	ironafs-os_fdpass	cap	63
 target	ironafs-os_peercred	fixed_width	41
 target	ironafs-os_statvfs	fixed_width	16
+target	ironafs-proto_directory	cap	51212
 target	ironafs-proto_fs_decode	cap	1050624
 target	ironafs-proto_vl_decode	cap	4096
 target	ironafs-rx_machine	cap	2048
