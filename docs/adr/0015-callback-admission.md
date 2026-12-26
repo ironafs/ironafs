@@ -130,6 +130,9 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 
 ### Prerequisites
 
+**Working.** Revisit if: the evidence program comes to keep anything or to reach
+a host outside the lab, or D supplies the full evidence for rows 1, 1a and 2.
+
 Each gate is **closed unless its full evidence is recorded and reviewed.**
 "Reachable" means that a host other than the project's simulator, lab or test
 cell can reach an open admission. To gather evidence, and only for that, code
@@ -141,10 +144,18 @@ past gates 1, 1a and 2 with real threads inside one process, over a transport
 that no other host reaches.
 Letters name follow-up issues, not filed yet. Each lists the tests and
 measurements that prove its rows, and every test there is shown to fail on a
-planted fault. For a lab build that keeps nothing (callbacks.md, 5.1.1, point 2),
-rows 1, 1a and 2 are met when their properties are shown on that build's own
-code for every path it contains. A supplier that covers only paths the build
-does not contain does not hold them back.
+planted fault.
+
+For the evidence program of [callbacks.md](../specs/callbacks.md), 5.1.1, point
+2, and for no other build, rows 1, 1a and 2 are met when the full evidence for
+their properties is recorded and reviewed on that program's own code. The
+evidence covers every input, event, failure and kind of server that the program
+can meet, and each of its tests is shown to fail on a planted fault. A supplier
+that covers only what the program does not have does not hold them back: cached
+entries, reusable grants, a reload of the configuration, the wider callback
+service, rxkad and the host's FIPS switch. The program runs only in the lab, cut
+off from all other hosts, with a host UUID thrown away after the run. Rows 3 to
+7 do not change.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
@@ -661,17 +672,21 @@ session went on under the owner's words quoted above. The owner was told so on
 changed lines and the note in the threat model, and to confirm the fix rounds
 from 11 on. The answer to that point was "lets go with them".
 
-**Amendment of 2026-12-26 (#568).** One rule is added at the end of the paragraph
-before the table of prerequisites: how a lab build that keeps nothing meets rows
-1, 1a and 2. The rows name suppliers for paths that such a build does not
-contain, among them a reload of the configuration, cached entries and the
-complete callback service, so as written the first lab run waited for all of
-them. Points 1 to 6 do not change, nor does the evidence that a build which
-another host can reach must show. `claude-code:claude-opus-5-6` wrote the text,
-and the owner approved it on 2026-12-26 before its review.
+**Amendment of 2026-12-26 (#568).** "Prerequisites" is marked Working, and one
+paragraph is added before its table: how the evidence program, and no other
+build, meets rows 1, 1a and 2. The rows name suppliers for things that the
+program does not have, so as written the first lab run waited for all of them.
+Points 1 to 6 do not change, nor does the evidence that any other build must
+show. `claude-code:claude-opus-5-6` wrote the text. The owner approved a first,
+shorter form on 2026-12-26. Its reviews found that it did not name the one
+program, and that it could be read to leave out an event by not handling it, or
+to drop the record, the review and the planted faults. The text says all three
+now. The rounds are in docs/reviews/2026-12-26-90-first-read-words.md.
 
-The sweep, over the repository for "0015" with "gate", "row" and "1a": rx.md, Q1,
-row 8 and Q6, callbacks.md, 5.1.1, point 2 and seams-and-scheduling.md, 5.4, point
-5 say that these gates hold as written, which stays true. No other text says how
-rows 1, 1a and 2 are met. The review rounds are in
-docs/reviews/2026-12-26-90-first-read-words.md.
+The sweep, over the repository for "0015" with "gate", "row" and "1a", and by
+reading the passages that cite the rows: rx.md, Q1, row 8, Q6 and Q28,
+callbacks.md, 5.1.1, point 2 and seams-and-scheduling.md, 5.4, point 5 stay true
+as written. callbacks.md, 7, point 5 and section 9 gave row 2 one way to be met,
+and now name the evidence program's. By actor: the rule binds whoever writes or
+reviews the program's code, the maintainer's session and contributors alike, and
+no bot acts on it.

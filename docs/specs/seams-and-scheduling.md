@@ -1158,7 +1158,10 @@ encoding is the simulator's specification's.
    count or period ([callbacks.md](callbacks.md#511-framing-and-registration),
    5.1.1, point 2). Check N7 on the inputs in force and, after open, the
    connection's permit and endpoint generation. For an incoming reply
-   use its outgoing sponsor. For publication check both tickets.
+   use its outgoing sponsor. For publication check both tickets. The program
+   starts with `anonymous = "allow"` and `fips = "auto"`, holds no token
+   and no authenticated intent, and does not read the host's FIPS switch.
+   A later change of policy applies as point 5 says.
 
    | Action | Shutdown | Lasting veto | Closing | Service loss | N7 and current permit | Generation |
    |---|---|---|---|---|---|---|
@@ -1397,7 +1400,9 @@ encoding is the simulator's specification's.
    sampling fails. When admission must close, including on shutdown or
    service loss, enter Closing from Open and advance the period in that
    step. Apply point 4's table from entry. Finish in a separate bounded
-   step with no I/O wait. Apply any intervening policy change, service
+   step with no I/O wait. `begin`, `turn` and `take` run this finish
+   first when they are entered while Closing, and the listing program
+   runs it before it exits. Apply any intervening policy change, service
    loss or shutdown. A policy change revokes at once. New permissions
    take effect only after a clean Closed and only where no refusal is
    latched.
@@ -1409,7 +1414,8 @@ encoding is the simulator's specification's.
    entry or finish sample, a rise in boot or awake doubt (5.3, point 2),
    or a finish awake instant below the entry awake instant makes the
    bound unmeasurable. A finish that fails, exceeds 50 ms awake or
-   cannot be measured ends all connections and latches the lasting veto. Shutdown ends all connections for good.
+   cannot be measured ends all connections, latches the lasting veto
+   and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
    every latched refusal. When idle, poll through `Clock::wait` for at
    most 1 ms, shortened to the next due time.

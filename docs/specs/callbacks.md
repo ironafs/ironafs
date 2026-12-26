@@ -567,7 +567,9 @@ is broken.
      and fail the run closed.
    - **Fileserver tickets.** At hand-off record the count, admission
      period, connection and permit, deadline and its doubt latch.
-     Recheck on return. A call that carries a planning ticket checks it
+     Recheck on return. The 65537 call carries, as its planning ticket,
+     the ticket of the 132 call whose status gave its length, and is
+     never sent without one. A call that carries a planning ticket checks it
      before sending and again on success. A crossing at either check
      gives `Stale` and the program exits with an error. For a call
      without a planning ticket, discard a crossed success and retry
@@ -1531,7 +1533,9 @@ Every value read from a request is untrusted (coding standards rule 2).
    effects. Out-of-process bindings stay gated on
    [vfs-contract.md](vfs-contract.md) Q9 for this cutoff.
    ADR 0015 row 2 stays closed until D proves the cutoff and bounded
-   closing.
+   closing. For the evidence program of 5.1.1, point 2 it is met only as ADR
+   0015, "Prerequisites" says, on the closing of [seams](seams-and-scheduling.md#54-the-rpc-interface),
+   points 4 and 5.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -1591,7 +1595,7 @@ local user hold where this section differs.
 | C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C19, C21 |
 | C31, rate-limit row, and point 2 | 5.6, points 7 to 9. Rx gaps wait for Q28 | C4, C5, C6, C15, C21 |
 | ADR 0015, point 6: suspicion before a break or reset is answered or dropped for a limit | 5.6, points 7 to 9; 7, point 3; Rx gaps wait for Q28 | C3, C4, C5, C6, C15, C19, C21 |
-| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 2; 7, point 5 | C29; gate proof by D |
+| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 2; 7, point 5 | C29; gate proof by D, and for the evidence program as 7, point 5 says |
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
 | C31, point 4, and O15, point 2: closed allowlist | 5.1.2; 5.7, point 1 | C1, C19 |
