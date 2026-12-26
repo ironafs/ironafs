@@ -11,3 +11,6 @@ mod golden;
 mod reject;
 mod roundtrip;
 mod seed_replay;
+
+mod machine;
+mod machine_invariants;

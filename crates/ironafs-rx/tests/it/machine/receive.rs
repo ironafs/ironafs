@@ -1,0 +1,507 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Whole replies, ACKs, placement, and bounded drop accounting.
+
+use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+
+use ironafs_rx::SecurityLevel;
+use ironafs_rx::machine::{DrainRequired, Failure};
+use ironafs_rx::packet::DropReason;
+
+use super::*;
+
+#[track_caller]
+fn call(cap: usize) -> (Script, Vec<u8>) {
+    let mut script = Script::opened();
+    script.at(
+        0,
+        Input::Start(Start {
+            reply_cap: cap,
+            ..start(HANDLE, CALL)
+        }),
+    );
+    let req = script.handed(0, 0);
+    (script, req)
+}
+
+#[track_caller]
+fn ack_fields(bytes: &[u8], reason: u8, first: u32, previous: u32, echo: u32) {
+    assert_eq!(bytes.len(), 65);
+    assert_eq!(&bytes[12..16], &[0; 4]);
+    assert_eq!(&bytes[20..32], &[2, 0x21, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    let mut expected = Vec::new();
+    for word in [first, previous, echo] {
+        expected.extend(word.to_be_bytes());
+    }
+    expected.extend([reason, 0, 0, 0, 0]);
+    for word in [1444_u32, 1444, 32, 1] {
+        expected.extend(word.to_be_bytes());
+    }
+    assert_eq!(&bytes[32..], expected);
+}
+
+#[track_caller]
+fn completed(script: &mut Script, expected: &[u8], ms: u64) {
+    let [Notice::Call(CALL, Outcome::Completed(reply))] = script.notices.as_slice() else {
+        panic!("expected one completion, got {:?}", script.notices);
+    };
+    assert_eq!(reply.bytes, expected);
+    assert_eq!(reply.first_sent, Some(stamp(0)));
+    assert_eq!(reply.via.received, Some(stamp(ms)));
+    assert_eq!((reply.via.family, reply.via.local_generation), LOCAL);
+    assert_eq!(
+        (reply.via.epoch, reply.via.conn_id, reply.via.call_number),
+        (1, 4, 1)
+    );
+    assert_eq!(
+        (reply.via.security_index, reply.via.security_level),
+        (0, SecurityLevel::None)
+    );
+    script.notices.clear();
+}
+
+fn peer_ack(req: &[u8], first: u32, reason: u8, entries: &[u8]) -> Vec<u8> {
+    let mut ack = packet(req, 2, 2, 0, 73, &[0; 18]);
+    ack[32..36].copy_from_slice(&first.to_be_bytes());
+    ack[44] = reason;
+    ack[45] = u8::try_from(entries.len()).unwrap();
+    ack.extend_from_slice(entries);
+    ack.extend([0; 19]);
+    ack
+}
+
+fn stream_payload(sequence: u8) -> Vec<u8> {
+    let len = if sequence == 47 { 400 } else { 1416 };
+    vec![sequence; len]
+}
+
+#[test]
+fn gap_repeat_delays_and_final_gap_completes_at_once() {
+    for final_flag in [0, 4] {
+        let (mut script, req) = call(3);
+        script.read(0, &data(&req, 1, 0, b"a"));
+        script.read(50, &data(&req, 3, 2 | final_flag, b"c"));
+        assert!(script.send().is_none());
+        script.at(99, Input::Tick);
+        assert!(script.send().is_none());
+        script.at(100, Input::Tick);
+        ack_fields(&script.ack(AckResult::Accepted), 8, 2, 1, 0);
+        script.at(160, Input::Tick);
+        assert!(script.send().is_none());
+        script.read(170, &data(&req, 2, 0, b"b"));
+        if final_flag == 0 {
+            assert_eq!(script.notices, []);
+            script.at(269, Input::Tick);
+            assert!(script.send().is_none());
+            script.at(270, Input::Tick);
+        } else {
+            completed(&mut script, b"abc", 170);
+        }
+        ack_fields(&script.ack(AckResult::Lost), 8, 4, 3, 0);
+        assert!(script.send().is_none());
+        if final_flag != 0 {
+            script.read(271, &data(&req, 3, 4, b"c"));
+            assert_eq!(
+                script
+                    .machine
+                    .counts()
+                    .source(PEER.0.ip())
+                    .unwrap()
+                    .unmatched,
+                1
+            );
+            assert!(script.send().is_none());
+        }
+    }
+}
+
+#[test]
+fn reply_and_ack_stream_match_independent_prefix_model() {
+    let (mut script, req) = call(65_536);
+    // A permutation with gaps at the start of each group, ending on
+    // a short final DATA. Only groups of 8 can be held out of order.
+    let mut received = [false; 47];
+    let mut expected_reply = Vec::new();
+    for seq in 1..=47 {
+        expected_reply.extend(stream_payload(seq));
+    }
+    assert_eq!(expected_reply.len(), 65_536);
+    let mut previous_prefix = 0;
+    for (i, seq) in (1_u8..=47)
+        .collect::<Vec<_>>()
+        .chunks(8)
+        .flat_map(|group| group.iter().rev().copied())
+        .enumerate()
+    {
+        let ms = u64::try_from(i).unwrap();
+        let flags = if seq == 47 { 4 } else { 2 };
+        script.read(ms, &data(&req, u32::from(seq), flags, &stream_payload(seq)));
+        received[usize::from(seq - 1)] = true;
+        let prefix = received.iter().take_while(|&&seen| seen).count();
+        if prefix > previous_prefix {
+            // All permutations end the group with the lowest sequence,
+            // which requests an ACK and draws exactly one.
+            let first = u32::try_from(prefix + 1).unwrap();
+            ack_fields(
+                &script.ack(AckResult::Accepted),
+                1,
+                first,
+                u32::from(seq),
+                100 + u32::from(seq),
+            );
+        }
+        previous_prefix = prefix;
+        assert!(script.send().is_none());
+    }
+    completed(&mut script, &expected_reply, 46);
+}
+
+#[test]
+fn cap_counts_prefix_and_gaps_and_purges_without_a_final_ack() {
+    for (cap, kept) in [(2, false), (3, true)] {
+        let (mut script, req) = call(cap);
+        script.read(0, &data(&req, 1, 2, b"a"));
+        script.read(1, &data(&req, 3, 4, b"c"));
+        script.read(2, &data(&req, 2, 0, b"b"));
+        if kept {
+            completed(&mut script, b"abc", 2);
+            ack_fields(&script.ack(AckResult::Accepted), 1, 2, 1, 101);
+            ack_fields(&script.ack(AckResult::Refused), 8, 4, 3, 0);
+        } else {
+            script.outcome(CALL, Outcome::Failed(Failure::ReplyTooLarge, true));
+        }
+        assert!(script.send().is_none());
+    }
+    let (mut script, req) = call(1);
+    script.read(0, &data(&req, 1, 0, b"a"));
+    script.read(1, &data(&req, 3, 4, b"c"));
+    script.outcome(CALL, Outcome::Failed(Failure::ReplyTooLarge, true));
+    assert!(script.send().is_none());
+    let (mut script, req) = call(0);
+    script.read(0, &data(&req, 1, 4, b""));
+    completed(&mut script, b"", 0);
+}
+
+#[test]
+fn ack_checks_ranges_before_backwards_and_mismatches_after_acceptance() {
+    let (mut script, req) = call(1);
+    script.read(1, &peer_ack(&req, 2, 8, &[]));
+    for (first, entries, reason) in [
+        (0, &[][..], DropReason::AckInvalid),
+        (3, &[][..], DropReason::AckInvalid),
+        (1, &[1, 1][..], DropReason::AckInvalid),
+        (1, &[1, 0][..], DropReason::AckBackwards),
+    ] {
+        let mut ack = peer_ack(&req, first, 6, entries);
+        ack[23] = 9;
+        ack[27] = 2;
+        let before = script.machine.counts().dropped(reason);
+        script.read(2, &ack);
+        assert_eq!(script.machine.counts().dropped(reason), before + 1);
+    }
+    let mut ack = peer_ack(&req, 2, 6, &[]);
+    ack[23] = 9;
+    ack[27] = 2;
+    script.read(3, &ack[..64]);
+    ack[21] |= 8;
+    script.read(4, &ack[..28]);
+    assert_eq!(script.machine.counts().dropped(DropReason::AckShort), 1);
+    assert_eq!(
+        script.machine.counts().dropped(DropReason::AckTrailerCount),
+        1
+    );
+    assert_eq!(script.machine.counts().service_mismatch, 0);
+    assert_eq!(script.machine.counts().security_index_mismatch, 0);
+    assert!(script.send().is_none());
+    ack[21] &= !8;
+    script.read(5, &ack);
+    assert_eq!(script.machine.counts().service_mismatch, 1);
+    assert_eq!(script.machine.counts().security_index_mismatch, 1);
+    ack_fields(&script.ack(AckResult::Refused), 7, 1, 0, 73);
+    script.read(254, &ack);
+    assert!(script.send().is_none());
+    script.read(255, &ack);
+    ack_fields(&script.ack(AckResult::Accepted), 7, 1, 0, 73);
+    script.read(300, &data(&req, 2, 0, b"b"));
+    script.read(505, &ack);
+    assert!(script.send().is_none());
+}
+
+#[test]
+fn duplicate_and_window_feedback_hear_without_overwriting_or_acking() {
+    let (mut script, req) = call(3);
+    script.read(0, &data(&req, 3, 4, b"c"));
+    script.read(1, &data(&req, 3, 2, b"z"));
+    script.read(2, &data(&req, 33, 2, b"z"));
+    script.read(3, &data(&req, 2, 4, b"z"));
+    script.read(4, &data(&req, 4, 0, b"z"));
+    script.read(5, &data(&req, 0, 0, b"z"));
+    assert_eq!(script.machine.counts().dropped(DropReason::AfterLast), 2);
+    assert_eq!(script.machine.counts().dropped(DropReason::BadSequence), 1);
+    let mut duplicate = data(&req, 3, 2, b"z");
+    duplicate[27] = 7;
+    script.read(59_000, &duplicate);
+    assert_eq!(script.machine.counts().service_mismatch, 1);
+    assert_eq!(script.machine.due().1, Some(stamp(119_000).awake));
+    assert!(script.send().is_none());
+    script.read(60_000, &data(&req, 1, 0, b"a"));
+    script.read(60_001, &data(&req, 2, 0, b"b"));
+    completed(&mut script, b"abc", 60_001);
+    ack_fields(&script.ack(AckResult::Accepted), 8, 4, 3, 0);
+}
+
+#[test]
+fn abort_matches_the_whole_live_tuple_and_purges_ack_only_for_its_call() {
+    let (mut script, req) = call(3);
+    script.read(0, &data(&req, 1, 2, b"a"));
+    let matching = abort(&req, -1);
+    for (offset, mask) in [(0, 128), (3, 1), (7, 4), (7, 1), (11, 2), (21, 1)] {
+        let mut spoof = matching.clone();
+        spoof[offset] ^= mask;
+        script.read(1, &spoof[..28]);
+    }
+    let mut other_local = LOCAL;
+    other_local.1.0 += 1;
+    let mut other_port = PEER;
+    other_port.0.set_port(7001);
+    let other_address = Peer(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(192, 0, 2, 2),
+        7000,
+    )));
+    for (local, peer) in [
+        (other_local, PEER),
+        (LOCAL, other_port),
+        (LOCAL, other_address),
+        ((AddrFamily::V6, LOCAL.1), PEER),
+    ] {
+        script.at(
+            1,
+            Input::Read {
+                local,
+                peer,
+                bytes: &matching[..28],
+            },
+        );
+    }
+    assert_eq!(
+        script
+            .machine
+            .counts()
+            .source(PEER.0.ip())
+            .unwrap()
+            .unmatched,
+        9
+    );
+    assert_eq!(script.machine.counts().dropped(DropReason::AbortLength), 0);
+    assert_eq!(script.machine.matched_aborts(HANDLE), Some(0));
+    script.read(2, &matching[..28]);
+    assert_eq!(script.machine.counts().dropped(DropReason::AbortLength), 1);
+    script.read(3, &matching);
+    let [Notice::Call(CALL, Outcome::Aborted(-1, via))] = script.notices.as_slice() else {
+        panic!("unexpected verdicts: {:?}", script.notices);
+    };
+    assert_eq!(via.received, Some(stamp(3)));
+    assert_eq!(script.machine.matched_aborts(HANDLE), Some(1));
+    assert!(script.send().is_none());
+}
+
+#[test]
+fn time_wins_over_abort_and_cancelled_or_closed_calls_do_not_match() {
+    for control in [Input::Tick, Input::Cancel(CALL), Input::Close(HANDLE)] {
+        let mut script = Script::opened();
+        script.at(
+            0,
+            Input::Start(Start {
+                deadline: deadline(10_000),
+                timeout: Some(Duration::from_secs(10)),
+                ..start(HANDLE, CALL)
+            }),
+        );
+        let req = script.handed(0, 0);
+        script.read(0, &data(&req, 1, 2, b"a"));
+        let (cause, count) = match control {
+            Input::Cancel(_) => (Failure::Cancelled, Some(0)),
+            Input::Close(_) => (Failure::Fenced, None),
+            _ => (
+                Failure::DeadlineExceeded {
+                    clock_failed: false,
+                },
+                Some(1),
+            ),
+        };
+        if !matches!(control, Input::Tick) {
+            script.at(10_000, control);
+        }
+        script.read(10_000, &abort(&req, -7));
+        script.outcome(CALL, Outcome::Failed(cause, true));
+        assert_eq!(script.machine.matched_aborts(HANDLE), count);
+        assert!(script.send().is_none());
+    }
+}
+
+#[test]
+fn full_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
+    let (mut script, req) = call(256);
+    for seq in 1..=64 {
+        // Repeated ordinary ticks with an undrained ACK can only use a
+        // new timer that a separate read armed.
+        let ms = u64::from(seq) * 100;
+        script.read(ms, &data(&req, seq, 0, b"x"));
+        script.at(ms + 100, Input::Tick);
+        script.at(ms + 100, Input::Tick);
+    }
+    let bytes = data(&req, 65, 4, b"x");
+    let read = || Input::Read {
+        local: LOCAL,
+        peer: PEER,
+        bytes: &bytes,
+    };
+    assert_eq!(
+        script
+            .machine
+            .step(Some(stamp(6500)), read(), &mut |_| panic!("full batch")),
+        Err(DrainRequired)
+    );
+    script.at(6500, Input::Tick);
+    for first in 2..=65 {
+        ack_fields(&script.ack(AckResult::Accepted), 8, first, first - 1, 0);
+    }
+    assert_eq!(
+        script
+            .machine
+            .step(Some(stamp(6500)), read(), &mut |_| panic!("partial drain")),
+        Err(DrainRequired)
+    );
+    assert!(script.send().is_none());
+    script.read(6500, &bytes);
+    completed(&mut script, &[b'x'; 65], 6500);
+}
+
+#[test]
+fn unmatched_rate_is_per_address_and_table_never_replaces_rows() {
+    let (mut script, req) = call(1);
+    let mut bad = abort(&req, -1);
+    bad[11] = 2;
+    for i in 0..101 {
+        let mut peer = PEER;
+        peer.0.set_port(7000 + i);
+        script.at(
+            999,
+            Input::Read {
+                local: LOCAL,
+                peer,
+                bytes: &bad,
+            },
+        );
+        if i == 63 {
+            assert!(script.send().is_none());
+        }
+    }
+    script.read(1000, &bad);
+    let row = script.machine.counts().source(PEER.0.ip()).unwrap();
+    assert_eq!((row.unmatched, row.over_rate), (101, 1));
+    assert!(script.send().is_none());
+    for i in 0..=255 {
+        let peer = Peer(SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::new(198, 51, 100, i),
+            7000,
+        )));
+        script.at(
+            1000,
+            Input::Read {
+                local: LOCAL,
+                peer,
+                bytes: &bad,
+            },
+        );
+        if i % 64 == 63 {
+            assert!(script.send().is_none());
+        }
+    }
+    assert_eq!(script.machine.counts().dropped(DropReason::Unmatched), 1);
+    assert_eq!(script.machine.counts().source(PEER.0.ip()), Some(row));
+    script.read(1001, &data(&req, 1, 4, b"x"));
+    completed(&mut script, b"x", 1001);
+}
+
+#[test]
+fn observed_abort_reaches_only_the_patched_live_call() {
+    let (mut script, req) = call(3);
+    let fixture = super::super::fixtures::read_fixture("rx-sr01.txt");
+    let row = fixture
+        .lines()
+        .find(|line| line.contains("| ABORT body ffffffff |"))
+        .unwrap();
+    let (_, hex) = row.rsplit_once('|').unwrap();
+    let mut packet = super::super::fixtures::packet_bytes(hex, "SR1 negative ABORT");
+    script.read(1, &packet);
+    assert_eq!(script.notices, []);
+    packet[..12].copy_from_slice(&req[..12]);
+    script.read(2, &packet);
+    let [Notice::Call(CALL, Outcome::Aborted(-1, via))] = script.notices.as_slice() else {
+        panic!("unexpected verdict: {:?}", script.notices);
+    };
+    assert_eq!(via.received, Some(stamp(2)));
+    assert_eq!(script.machine.matched_aborts(HANDLE), Some(1));
+}
+
+#[test]
+fn requested_ack_disarms_delay_and_ping_after_progress_is_silent() {
+    let (mut script, req) = call(4);
+    script.read(0, &data(&req, 1, 0, b"a"));
+    script.read(60, &data(&req, 2, 2, b"b"));
+    script.at(100, Input::Tick);
+    ack_fields(&script.ack(AckResult::Accepted), 1, 3, 2, 102);
+    assert!(script.send().is_none());
+    script.read(200, &peer_ack(&req, 2, 6, &[]));
+    assert!(script.send().is_none());
+    script.read(201, &data(&req, 4, 0, b"d"));
+    script.read(202, &data(&req, 3, 4, b"c"));
+    assert_eq!(script.machine.counts().dropped(DropReason::AfterLast), 1);
+    assert_eq!(script.notices, []);
+}
+
+#[test]
+fn purged_ping_still_limits_responses_on_the_next_call() {
+    let (mut script, req) = call(4);
+    script.read(5, &peer_ack(&req, 1, 6, &[]));
+    script.read(6, &abort(&req, -1));
+    assert!(script.send().is_none());
+    script.notices.clear();
+    script.at(7, Input::Start(start(HANDLE, CallId(2))));
+    let req = script.handed(7, 8);
+    script.read(254, &peer_ack(&req, 1, 6, &[]));
+    assert!(script.send().is_none());
+    script.read(255, &peer_ack(&req, 1, 6, &[]));
+    ack_fields(&script.ack(AckResult::Accepted), 7, 1, 0, 73);
+}
+
+#[test]
+fn initiator_data_is_unmatched_and_close_purges_completion_ack() {
+    let (mut script, req) = call(1);
+    script.read(0, &data(&req, 1, 5, b"x"));
+    assert_eq!(script.notices, []);
+    assert_eq!(
+        script
+            .machine
+            .counts()
+            .source(PEER.0.ip())
+            .unwrap()
+            .unmatched,
+        1
+    );
+    assert!(script.send().is_none());
+    script.read(1, &data(&req, 1, 4, b"x"));
+    completed(&mut script, b"x", 1);
+    script.at(1, Input::Close(HANDLE));
+    assert!(script.send().is_none());
+}
+
+#[test]
+fn implicit_data_ack_moves_the_cumulative_position() {
+    let (mut script, req) = call(2);
+    script.read(1, &data(&req, 2, 0, b"b"));
+    script.read(2, &peer_ack(&req, 1, 8, &[]));
+    assert_eq!(script.machine.counts().dropped(DropReason::AckBackwards), 1);
+}

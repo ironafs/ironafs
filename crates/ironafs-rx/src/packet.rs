@@ -16,7 +16,7 @@ pub const PAYLOAD_MAX: usize = PACKET_MAX - HEADER_SIZE;
 
 const DATA: u8 = 1;
 const ACK: u8 = 2;
-const ABORT: u8 = 4;
+pub(crate) const ABORT: u8 = 4;
 const INITIATOR: u8 = 0x01;
 const REQUEST_ACK: u8 = 0x02;
 const LAST: u8 = 0x04;
@@ -26,6 +26,7 @@ const ACK_FIXED: usize = 18;
 const ACK_RESERVED: usize = 3;
 const ACK_TRAILERS: [u32; 4] = [1444, 1444, 32, 1];
 const ACK_BODY_MIN: usize = ACK_FIXED + ACK_RESERVED + 16;
+pub(crate) const PLAIN_ACK_SIZE: usize = HEADER_SIZE + ACK_BODY_MIN;
 
 /// Raw header fields. The two identity words are preserved whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +106,12 @@ pub enum DropReason {
     BadSequence,
     /// Nonfinal DATA has no payload.
     EmptyData,
+    /// ACK reports an unsent sequence or a zero first packet.
+    AckInvalid,
+    /// ACK moves the cumulative position backwards.
+    AckBackwards,
+    /// DATA is inconsistent with the accepted end of the reply.
+    AfterLast,
 }
 
 impl fmt::Display for DropReason {
@@ -124,6 +131,9 @@ impl fmt::Display for DropReason {
             Self::AbortLength => "abort_length",
             Self::BadSequence => "bad_sequence",
             Self::EmptyData => "empty_data",
+            Self::AckInvalid => "ack_invalid",
+            Self::AckBackwards => "ack_backwards",
+            Self::AfterLast => "after_last",
         })
     }
 }
@@ -449,7 +459,7 @@ pub fn encode_ack(
         ),
         OutgoingAck::PingResponse { serial } => (1, 0, serial, 7),
     };
-    let length = HEADER_SIZE + ACK_BODY_MIN;
+    let length = PLAIN_ACK_SIZE;
     let (head, body) = packet_output(header, length, out)?;
     let (prefix, trailers) = body
         .split_first_chunk_mut::<{ ACK_FIXED + ACK_RESERVED }>()

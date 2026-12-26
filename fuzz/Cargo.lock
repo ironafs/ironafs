@@ -70,6 +70,7 @@ dependencies = [
  "ironafs-fuse",
  "ironafs-proto",
  "ironafs-rx",
+ "ironafs-time",
  "ironafs-vfs",
  "ironafs-xdr",
  "libfuzzer-sys",

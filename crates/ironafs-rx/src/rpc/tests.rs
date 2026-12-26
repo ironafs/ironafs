@@ -8,7 +8,7 @@ use alloc::string::ToString;
 
 use super::{
     AddrFamily, EndpointGeneration, NoReplyCause, NotSentCause, ReplyEvidence, RpcError,
-    SecurityFailure,
+    SecurityFailure, SecurityLevel,
 };
 
 const VIA: ReplyEvidence = ReplyEvidence {
@@ -17,6 +17,8 @@ const VIA: ReplyEvidence = ReplyEvidence {
     epoch: 2,
     conn_id: 3,
     call_number: 4,
+    security_index: 0,
+    security_level: SecurityLevel::None,
     received: None,
 };
 
@@ -45,11 +47,11 @@ table! {
     not_sent {
         Deadline => "not sent: deadline",
         Cancelled => "not sent: cancelled",
-        Unreachable => "not sent: unreachable",
         Admission => "not sent: admission",
         Closed => "not sent: closed",
         ClockFailed => "not sent: clock failed",
         Security(SecurityFailure::new()) as (_) => "not sent: security",
+        ProtocolViolation => "not sent: protocol violation",
     }
     no_reply {
         Deadline => "no reply: deadline",
@@ -60,6 +62,7 @@ table! {
         ClockFailed => "no reply: clock failed",
         ReplyTooLarge => "no reply: reply too large",
         Security(SecurityFailure::new()) as (_) => "no reply: security",
+        ProtocolViolation => "no reply: protocol violation",
     }
     aborted { -1 => "aborted with code -1" }
 }

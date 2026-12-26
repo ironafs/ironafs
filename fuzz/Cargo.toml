@@ -34,6 +34,7 @@ ironafs-crypto = { path = "../crates/ironafs-crypto", version = "=0.0.0" }
 ironafs-fuse = { path = "../crates/ironafs-fuse", version = "=0.0.0" }
 ironafs-proto = { path = "../crates/ironafs-proto", version = "=0.0.0" }
 ironafs-rx = { path = "../crates/ironafs-rx", version = "=0.0.0" }
+ironafs-time = { path = "../crates/ironafs-time", version = "=0.0.0" }
 ironafs-vfs = { path = "../crates/ironafs-vfs", version = "=0.0.0" }
 ironafs-xdr = { path = "../crates/ironafs-xdr", version = "=0.0.0" }
 
@@ -117,6 +118,13 @@ bench = false
 [[bin]]
 name = "ironafs-proto_vl_decode"
 path = "fuzz_targets/ironafs-proto_vl_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-rx_machine"
+path = "fuzz_targets/ironafs-rx_machine.rs"
 test = false
 doc = false
 bench = false
