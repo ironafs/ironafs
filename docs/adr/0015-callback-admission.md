@@ -619,7 +619,8 @@ left out a service that stops during a closing. Fixed: the clause covers a
 closing too, and takes row 5's words for replies.
 
 **Round 22, the check of round 21's repair and the whole change,** on 9c852ef2.
-`gemini:gemini-4-neon-high` PASS 0/0/0, security PASS. `codex:gpt-6.2-sol`
+`gemini:gemini-4-neon-high` PASS 0/0/0; it was asked about security too and
+returned no separate verdict on it. `codex:gpt-6.2-sol`
 PASS 0/0/1, security PASS: round 21's text credited both seats with what only
 one had confirmed; corrected above. Only this record changed after it.
 
