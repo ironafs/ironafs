@@ -1742,7 +1742,8 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   push must follow the record (C16, point 1) and must never let a reply
   produced before the change be written after the binding applied the
   advance. This design must also enforce the callback-service cutoff at
-  submission ([callbacks.md](callbacks.md), 7, point 5).
+  submission for replies that rely on a cached fileserver serve
+  ([callbacks.md](callbacks.md), 7, point 5).
   **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.

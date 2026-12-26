@@ -903,13 +903,14 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    server dropped is served under trust until the earlier of the next
    keepalive's outcome, which shows the loss (a failure, or a reply that
    shows a reset of the client's callback state, each a lowering,
-   callbacks.md, 5.6, point 11; a reset call from the server, rows R1
-   and B0, advances K's suspect epoch instead, which fences every entry
-   and lowers no trust), and the end of the trust the last
-   raise set, E after its receipt (point 7). When keepalives go out on
-   schedule, the first is at most `ka.interval` plus `ka.deadline` after
-   the loss; when one is not sent (no identity slot, a failed clock
-   sample or deadline build, section 6, point 1), the second applies,
+   callbacks.md, 5.6, point 11; a reset or break naming no file advances
+   K's suspect epoch at the tick if it covers K, fencing every entry
+   of K and leaving trust as it was, callbacks.md, 5.6, points 7 and 9),
+   and the end of the trust the last raise set, E after its receipt
+   (point 7). When keepalives go out on schedule, the first is at most
+   `ka.interval` plus `ka.deadline` after the loss; when one is not sent
+   (no identity slot, a failed clock sample or deadline build,
+   section 6, point 1), the second applies,
    at most E after the last receipt. So the bound is at most the larger
    of `ka.interval` + `ka.deadline` and E: 120 seconds with this
    version's values. If A14 fails, this bound does not hold;

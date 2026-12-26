@@ -6,7 +6,7 @@
 Class S. Author draft, 2026-12-25, updated against `df3de456`.
 Written by codex:gpt-6.2-sol (xhigh, fast mode, as assigned).
 The Rx and callback specifications use ADR 0015, including its amended
-row 2. The review of `c0301b01` and its dispositions are below.
+row 2. The reviews of `c0301b01` and `c0a79c79` are below.
 
 ## Evidence and decisions
 
@@ -31,10 +31,11 @@ row 2. The review of `c0301b01` and its dispositions are below.
   [Stock observations](../specs/callbacks.md#121-observed-behaviour)
   · [VL identity](../specs/vl-fs-read.md#513-common-values)
 - **OWN.** Use one null-service packet per direction. A valid start
-  on a different wire identity can replace the slot when idle or after
+  on a different wire identity can queue a reply when idle or after
   socket acceptance of the live reply, including SC4's restart order.
-  A missing ACK holds no call past its sponsor or reply deadline. A33
-  specifies the exact-endpoint check and the rate and state limits.
+  The identity and watermark change at the socket attempt. A missing
+  ACK holds no call past its sponsor or reply deadline. A33 specifies
+  the exact-endpoint check and the rate and state limits.
   [Rx rules](../specs/rx.md#57-calls) · [Limits](../specs/rx.md#510-the-server-role-admission-caps-overload-and-pause)
 - **OWN.** Specify all 440 octets using the persistent host UUID
   (disposable in an isolated run), count 0, zero address, mask and
@@ -44,8 +45,10 @@ row 2. The review of `c0301b01` and its dispositions are below.
   accepted. A need for count 1 returns to the owner.
   [Encoding](../specs/callbacks.md#55-encoding) · [TC3](../specs/callbacks.md#105-acceptance-cases)
 - **OWN.** B4 and O2 advance all keys on both families before discard
-  or confirmation. The fence check enforces the service cutoff at a
-  known stop or after one boot-clock second without progress.
+  or confirmation. R2, B5 and pre-layout X2 do so before an empty reply
+  within the wider service's budget. A known stop latches the cutoff
+  for cached serves and submissions relying on them. After a service
+  gap the loop advances all keys before it publishes a fresh stamp.
   [Ordering](../specs/callbacks.md#56-states-and-ordering)
   · [Failure](../specs/callbacks.md#7-errors-and-failure)
 - **MISSING.** The reduced fixture and peer acceptance of our values,
@@ -108,7 +111,7 @@ The evidence-only scope uses the ADR's simulator and isolated lab limits.
 `gemini:gemini-4-neon-high` (high) read the whole change from `df3de456`
 to `c0301b01`, covering the Rx and callback specifications and this record.
 Verdict **FAIL** (2 blockers, 4 major, 3 minor). The controller confirmed
-all nine. The dispositions below apply to the author revision.
+all nine. The dispositions below record the revision at `c0a79c79`.
 
 | Finding | Severity | Kind | Origin | Disposition and acceptance case |
 |---|---|---|---|---|
@@ -122,10 +125,27 @@ all nine. The dispositions below apply to the author revision.
 | 8. The fence gate is framed as mounted-only and omits VFS Q12 | Minor | Consistency between parts | Pre-existing mounted-only wording. Q12 was omitted from the checklist introduced by fix round 1 (`c0301b01`). | Fixed. Both specs gate reachable real-server reads, including CLI reads. The checklist cites Q9, Q11 and Q12. |
 | 9. First-read byte charges vary per packet | Minor | Other | Pre-existing | Fixed. Charge and release 1,540 octets with the slot. A22 and A33 specify the ceiling and load checks. |
 
+## Whole-change review of `c0a79c79`
+
+Gemini read the whole change, including security. Verdict **FAIL**
+(1 blocker, 2 major, 1 minor). Security **FAIL**. The controller
+confirmed all four against ADR 0004 (C31, C34 and C37) and ADR 0015.
+
+| Finding | Severity | Kind | Origin | Disposition and acceptance case |
+|---|---|---|---|---|
+| 1. A temporary service gap latches the cutoff for the admission period | Blocker | Correctness | `c0a79c79` | Only a known stop latches. Recovery checks ingress and advances both families before publishing a fresh stamp. Callbacks 7, point 5 and C29 cover the cutoff and recovery for cached serves and submissions that rely on them. |
+| 2. A refused call uses its number, and the clock-doubt wait starts late | Major | Correctness | Early state change pre-existing. The explicit wait for the next stamp is from `c0a79c79`. | Rx 5.7, point 14 and 5.10, point 11 check quotas and doubt at start and commit the wire identity and watermark at the socket attempt. The wait starts at the stamp reporting the rise. A33 covers refusal, socket error and matching ABORT. |
+| 3. Unmatched resets and breaks with no usable file ids are discarded | Major | Contract | No advance pre-existing. Silent discard from `c0a79c79`. | In the wider service R2, B5 and pre-layout X2 advance both families at the tick before the empty reply, within the existing budgets. Callbacks 5.6, C3, C19 and C21 specify the order. The first-read evidence path uses Rx 5.10, point 11's exact endpoint. |
+| 4. The allowlist describes 213 as silent on the first read | Minor | Consistency between parts | `c0301b01` | Callbacks 5.1.2 labels the observed empty first-read result and the wider reset rule separately. |
+
 ## Checks
 
-`git diff --check`, `reuse lint`, local link and anchor checks, and
-test and evidence label checks passed.
+At `c0a79c79`, `git diff --check`, `reuse lint`, local link and anchor
+checks, and test and evidence label checks passed.
+
+This round passed `cargo fmt --all --check`, `cargo xtask check-length`,
+`reuse lint-file` for the edited documents, local documentation link and
+case label checks, and `git diff --check`.
 
 The acceptance cases are specifications for later runs. TC1, TC3 and TC5,
 runtime evidence and independent verification of these fixes are pending.
