@@ -2558,6 +2558,36 @@ hexadecimal, grouped by four. The common header fields: epoch word
 | G6 | Receive-only plain ACK from the acceptor, flags `00`, `N = 2`, two complete trailer words | Header `2b1c9d07 0f3a5c42 00000001 00000000 00000009 02000000 00001234`. Body `00000000 00000002 00000000 00000000 0802 0101 000000 000004b0 000004b0`. Body length 31. | Two words are present at offset 23. Append one, two or three leading octets of `00000040` and check that the same two words are present. Initial defaults and retention follow 5.1, point 6 and 5.7, point 7. |
 | G7 | Received ABORTs on eligible live outgoing calls (SR1) | bodies `0000006a`, `00058c04`, `02f6df0c` | Each fixture shows type 4, a four-octet body and the live-call match. Assert `Aborted` with code 106, 363524 or 49733388 respectively and check that the code is handed on unchanged (5.1, point 4; 5.9, point 1). |
 
+#### Reduced observations
+
+The ten text fixtures under `crates/ironafs-rx/tests/fixtures/packet/`
+hold 54 datagrams from the isolated null-class campaigns in 12.1. Each
+file records the EXECUTED date, venue, peer release, client platform,
+recording tool, scenario and reduction in its header ([README](README.md),
+"Sources and provenance", rules 4 and 14). The reductions are IronAFS's
+own fixture material under GPL-3.0-or-later.
+
+| Fixture | Datagrams | Observation |
+|---|---:|---|
+| `rx-sa08.txt` | 1 | SA8 and SA27, type 13 outside a call |
+| `rx-sc04.txt` | 4 | SC4, fileserver calls after the client restarts |
+| `rx-sc05.txt` | 3 | SC5, starts on three channels |
+| `rx-sc06.txt` | 13 | SC6, SC7, SC10, SC16 and SC20, pings and replies with their ACKs |
+| `rx-sc11.txt` | 5 | SC11 and SC12, ACKs around missing sequences |
+| `rx-sc13.txt` | 4 | SC13 and SC14, ACKs and the DATA they echo |
+| `rx-sc15.txt` | 2 | SC15, reply DATA sent twice |
+| `rx-sc17.txt` | 8 | SC17, pings and a resend on a silent call, followed by server ACKs |
+| `rx-sr01.txt` | 4 | SR1 and SR4, three refused reads and an opening-call ABORT |
+| `rx-sr03.txt` | 10 | SR3, prototype ACKs and the opening and two-packet exchanges |
+
+`crates/ironafs-rx/tests/it/fixtures.rs` checks the outcome at each file
+and line under Q1, using a live match for the body checks. It checks DATA
+sequence, ACK reason, first packet and report count, and signed ABORT
+code against the fixture notes. All 26 ACKs have bit 3 clear and at
+least 65 + N octets. The type-13 packet takes `unused_type` (5.4, point
+4). The prototype's output in SR3 shows the packets the released peer
+received in those exchanges.
+
 ### 10.2 Round-trip properties
 
 In `crates/ironafs-rx/tests/it/roundtrip.rs`, with the project's own
@@ -3143,8 +3173,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 
 ### 10.6 Gaps
 
-- Peer behaviour is OBSERVED only for the cases in 12.1. The remaining
-  capture work and reduced fixtures are in Q1.
+- Peer behaviour is OBSERVED only for the cases in 12.1. See 10.1 for
+  the reduced fixtures and Q1 for the remaining capture work.
 - Q26 gates transmit-window and retransmission work on reordered ACKs.
 
 - ADR 0006's test 14 is the test cell's, not this crate's.
@@ -4046,7 +4076,7 @@ Observations of stock-client sends come from the stock campaigns.
     open nothing while their provenance is MISSING.
   - A wire fact enters the code with its reduced fixture under
     `crates/ironafs-rx/tests/fixtures/` ([README](README.md), rule 14).
-    None is there yet.
+    The packet codec fixtures are listed in 10.1.
   - A row changes only by a reviewed change to this page that records
     the new evidence in 12.1.
 
@@ -4274,8 +4304,8 @@ Observations of stock-client sends come from the stock campaigns.
   a refused datagram and a silent server, holds none of them (SC1).
   SR1 gives three abort values and their situations. SR4 gives type,
   call number, four-octet payload and code `0xffffffff` for the
-  opening-call ABORT. The reduced fixture still needs the matching
-  header and payload length.
+  opening-call ABORT. The last row of `rx-sr01.txt` in 10.1 keeps the
+  matching header fields and the four-octet body.
 - **Q23. Anonymous calls.** Compare independent anonymous accesses
   to world-readable and private objects. Record which calls
   succeed, the error on refusal and any security exchange. Use the
