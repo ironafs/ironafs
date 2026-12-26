@@ -3046,7 +3046,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 
 - **A33 First anonymous contact** (5.7, point 14; 5.10, point 11;
   Q1, row 8). Use SR4's first-contact forms and a simulator socket
-  that reports actual acceptance. Each row fails with its named
+  that reports actual acceptance. Use the 65538 and 213 results of
+  callbacks.md 5.1.1, point 2. Each row fails with its named
   guard removed. The wider acceptor's cases exercise a separate
   path.
 
@@ -3055,7 +3056,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Valid question before admission, before accepted outgoing DATA, and after an outgoing send error counted as handed. Repeat after actual acceptance, with wrong peer port, local generation, service or security index, then with all fields right | Only the last can draw a reply. No earlier input claims a slot or changes a send quota. |
   | Admit a 65538; repeat it before the send, after acceptance and after the ACK. In a separate run send a higher valid 213 before acceptance, then again after acceptance with the identity ACK omitted | One identity DATA only. The early higher start leaves the queued reply intact. The later higher start replaces the call and draws one header-only DATA. |
   | Drop the reply or the ACK, or return would-block or an error. Also deliver an ACK before acceptance and a matching ABORT before the send | No retransmission. An early ACK has no effect. The ABORT purges a queued reply; a send failure ends the call; a missing ACK cannot hold it past the reply deadline or sponsor's end. |
-  | Change a valid start to nonfinal, channel 1, unknown procedure, or a reset of an unaccepted length. Follow each with a valid higher supported start | No assembly, control packet or payload kept for the invalid input, and no obstruction to the valid start. |
+  | Change a valid start to nonfinal, channel 1, procedure 205, an unknown procedure, or a reset of an unaccepted length. Follow each with a valid higher supported start | No assembly, control packet or payload kept for the invalid input, and no obstruction to the valid start. |
   | Spend a large reply; vary the incoming epoch and connection, then the outgoing connection, peer port, local generation and admission period within a second. Repeat on 33 eligible addresses, and with a clock doubt | No repeat of the large allowance on the original outgoing connection or address inside its window. At most four packets and 552 octets per address, 32 and 14,976 total. No send under doubt. Attempts that return errors count. |
   | At slot and byte caps, interleave excess unknown inputs and traffic from one known hostile source with an eligible other server and outgoing replies. Rebind or complete a closing with an answer queued, then replay its old numbers before and after a new accepted fileserver request | No excess state, receive pause or stale queued send. Timers and outgoing sends run between batches. Replay before fresh eligibility draws nothing. After it, any answer uses only the new state's checks and quotas. Test-cell delivery and timing under load are still ADR 0015, row 3. |
 
@@ -3975,7 +3976,7 @@ Observations of stock-client sends come from the stock campaigns.
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
   | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). With in-order DATA, reason 1 answers request-ack with first packet one past that DATA, previous packet its sequence, and its serial echoed. Reason 8 on delay or completion has first packet one past the contiguous prefix, previous packet the last sequence received, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | Locally initiated PINGs, ACKs reporting gaps, and duplicate, out-of-sequence and exceeds-window feedback stay out. Only in the failed phase did the prototype answer PINGs without ever receiving reply DATA. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call and hand on its code (5.4, point 13; 5.9, point 1) | narrowed | SR1; SR4 records type 4 on the live opening call with a four-octet body, `0xffffffff`. The fixture must show type, four-octet body and live-call match | Drop all other ABORTs and the other control types. Send none | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
-  | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 gives the one-packet exchange. SR4 identifies 65538 and 213 in the completed exchange, and 205 after unanswered calls on the other server. SB7 corroborates the sizes only | The named path is specified for isolated evidence under ADR 0015. Wire layouts, fixtures, reachable admission and the in-flight fetch fence still gate use. No callback-based reuse | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
+  | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 gives the one-packet exchange. SR4 identifies 65538 and 213 in the completed exchange. Callbacks CB1 records the stock 65538 layout and empty 213 result. It records no stock 205 | The named path is specified for isolated evidence under ADR 0015. The 65538 proposal still needs a reduced fixture and acceptance evidence. 205 stays silent. Reachable admission and the core requirements in callbacks.md 5.1.1, point 2 gate mounted use | Q28 for the outstanding transport paths; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 6 use | open | `[OWN]` and decisions | — | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
@@ -4250,13 +4251,15 @@ Observations of stock-client sends come from the stock campaigns.
   65538 then 213 before the opening reply in O2, and five copies each
   of 65538 and 205, no reply DATA, and an ABORT at about 112 s in S1.
   The unanswered run changed server as well as reply policy. This
-  motivates an acceptor and leaves 205's necessity unproved.
+  motivates an acceptor. No stock recording in callbacks.md CB1 shows
+  205. The first-read path leaves it silent.
   - **First read.** Only the evidence runs ADR 0015 allows may use this
-    path before its gates are met. The missing identity layout, the
-    205 reply, supported source endpoints, loss and reopening are
-    tested by A33 and [callbacks.md](callbacks.md), TC1, TC3 and TC5.
-    A mounted read also needs C16's in-flight and submission fences
-    even when nothing is cached (callbacks.md, 5.1.1, point 2).
+    path before its gates are met. [Callbacks](callbacks.md) 5.5
+    specifies the 65538 result from the stock shape. A33 and TC1,
+    TC3 and TC5 cover the proposed answer's acceptance, the silent
+    205 case, supported source endpoints, loss and reopening.
+    Callbacks 5.1.1, point 2 gives the core requirements for
+    mounted delivery, including C16's in-flight fence.
   - **Still open.** The other server-role paths in 5.2, 5.4 to 5.12
     and section 6, and every path that retains or serves
     callback-dependent state, wait for the complete Q28. Settle

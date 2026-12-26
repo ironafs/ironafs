@@ -4,7 +4,8 @@
 # The callback service: procedures and the allowlist
 
 Status: draft (2026-12-25). Raised in issue #66. The first-read rules
-use the lab repeat of recording 001. The wider allowlist and layouts
+use the lab repeat of recording 001 and the reduced stock callback
+records from window 002. The wider allowlist and layouts
 wait for the test cell (#47) and the capture-backed revision (#51)
 (section 13, Q1 and Q2).
 
@@ -382,9 +383,10 @@ is broken.
    abort code, within a refusal budget, and changes nothing.
 3. Breaks only lower trust. A break naming files suspends those files'
    promises in every context; a reset, a break naming no file, a
-   malformed break from a known server, and break work over the rate
-   limit move the server to a new suspect epoch. Probes never do. The effect is recorded in the core before the reply leaves, and
-   stands whatever happens to the reply.
+   malformed break from a known server move the affected servers to new
+   suspect epochs. Over-limit breaks advance every key they could cover
+   (5.6, points 7 to 9). Probes never do. The effect is recorded in the
+   core before the reply leaves, and stands whatever happens to it.
 4. The client keeps, per server, address family and local endpoint
    generation, a suspect epoch (from one client-wide counter that never
    repeats), a trust state, a lowering count and a hold. A cached entry
@@ -399,14 +401,14 @@ is broken.
    credential and rights generations are the request's ticket's, checked
    at submission, not the fence's.
 5. Work the service cannot do now (Rx's overload events, breaks over a
-   server's rate limit) waits for one **advance tick**: at most once per
+   rate limit) waits for one **advance tick**: at most once per
    second, the service advances every affected suspect epoch, and only
-   then confirms the overloads and acknowledges the calls. So no work is
-   dropped or acknowledged before the epoch moves, and a sustained flood
-   moves any one epoch at most once a second.
-6. Identity and probe calls are answered only to addresses the client is
-   talking to; they carry the host UUID, no addresses and no capability
-   bit. Nothing the service receives raises trust.
+   then confirms the overloads and answers or discards the calls. Work
+   at the tick is covered before it is dropped or acknowledged, and a
+   sustained flood moves any one epoch at most once a second.
+6. Identity and probe calls are answered only to eligible addresses.
+   The first-read identity answer carries the host UUID, no addresses
+   and no capability bit. Nothing the service receives raises trust.
 7. Every state the service keeps is a fixed table, a field of a record
    the cache already holds, or one record per live incoming call, which
    Rx's own caps bound.
@@ -508,15 +510,15 @@ is broken.
    **First anonymous read** ([rx.md](rx.md), Q1, row 8 and Q28).
    On this path register caps of 48 request and 440 reply payload
    octets. Use only the single-packet rules of rx.md 5.7, point 14 and
-   5.10, point 11, with the following procedure table. Until the
-   missing codecs and the applicable admission gates are settled,
-   only the evidence runs ADR 0015 allows may exercise the path.
+   5.10, point 11, with the following procedure table. Only the evidence
+   runs ADR 0015 allows may exercise the path until the applicable
+   admission gates and the mounted-read requirements below are met.
 
    | Procedure | Whole request after the Rx header | Result after the Rx header |
    |---|---|---|
-   | 65538 | `00 01 00 02`, no argument octets in SR4 | Host UUID, no listed address, one zero capability word (5.5, points 3 and 4). SR4 records 440 payload octets, with no fields recorded. Q1 and TC3 must establish the encoding and acceptance before use. |
+   | 65538 | `00 01 00 02`, no argument octets in SR4 and CB1 | The exact 440 octets in 5.5, points 3 and 4. CB1 gives the stock shape. TC3 must show acceptance of IronAFS's values. |
    | 213 | `00 00 00 d5` and 44 argument octets in SR4. Match the length and leave the argument opaque (5.1.3, point 4) | Empty result, a 28-octet Rx DATA datagram (SR4). |
-   | 205 | `00 00 00 cd`, no argument octets in SR4 | Discard until TC1 records its successful result. Add a header-only answer only if the measurement confirms it. The unanswered request alone establishes no reply layout or requirement. |
+   | 205 | `00 00 00 cd`, no argument octets in SR4's unanswered prototype run. Absent from the stock recordings (CB1) | Discard silently. TC1 must establish any need to answer it and the result to send. |
    | Any other number or length | Read only the number if present | Discard silently in this evidence path. The unsupported abort (5.7) needs its own evidence (Q3); a break needs the rules below before this path can serve a mounted read. |
 
    **What a fresh read means.** Take each fileserver status, name lookup
@@ -538,19 +540,27 @@ is broken.
    5.6, points 1 to 10. TC1 and ADR
    0015 row 7 still cover any callback record the server itself holds.
 
-   **What fresh reads still owe.** A reset or break can cross a fetch
-   which has no cache entry: C16, points 1 to 3 still require its
-   counters at send, rejection of a crossed reply, bounded retry, and
-   the submission check. See 5.6, point 3 (a reply that is never cached)
-   and vfs-contract.md 5.9, points 1 to 7, including pending purges and
-   the out-of-process epoch. Local changes still fence where supported
-   (C16, point 4). C31's break, reset and overload rules and N22,
-   point 7's plain-break rule still matter to this work in flight.
-   Merely discarding a break or acknowledging a reset without that
-   effect can fail these rules. This is a conflict for a mounted read,
-   including with zero lifetimes. C16 and N22 remain Firm. Resolve the
-   in-flight fence or obtain a superseding decision before enabling
-   mounted delivery with this service.
+   **Core requirements before a mounted read ships.** C16 fences a
+   read in flight even with no cache and zero OS lifetimes. The core
+   must provide all three:
+
+   - Record the fetch's fence at send (object and volume break counters,
+     server suspect epoch, socket pause and clock resume generations).
+     Recheck on return and reject and retry a crossed fetch within the
+     retry bound. Local changes still fence where supported (5.6,
+     points 2 and 3; C16, points 2 and 4).
+   - Record break, reset and overload effects before answering or
+     dropping for a local limit. An unprotected extended break has
+     plain-break effects. Cover Rx loss paths before mounted delivery
+     (5.6, points 7 to 9 and 13; [rx.md](rx.md), Q28; N22, point 7).
+   - Carry the fence and authority through completion. At submission
+     recheck the fence, credential and rights generations, grant and
+     live binding state, including pending invalidations and the
+     out-of-process binding's epoch. Claim the reply once
+     ([vfs-contract.md](vfs-contract.md), 5.8 to 5.10; Q9 and Q11).
+
+   A service that only answers identity and acknowledges resets
+   cannot supply this fence.
 
    **Where Q28 becomes mandatory for reuse.** Resolve the wider Q28
    before the first install or export of a promise, an entry, a grant
@@ -595,12 +605,12 @@ list (5.7, point 1), and no handler for it is written (C6, point 4).
 | IronAFS name | Registry name | Number | Registry source | Role (O15, point 2) | What the service does | Status | Label |
 |---|---|---|---|---|---|---|---|
 | `cb.callback` | CallBack | 204 | IBM AFS 3.0 | callback delivery: the server invalidates the client's cached copies of the files it names `[K3 §3.1: UNVERIFIED]` | a break naming files (5.6, point 9, rows B1 to B4) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
-| `cb.init_state` | InitCallBackState | 205 | IBM AFS 3.0 | state management: the server resets the callback state it holds for the client `[K2 §6.1: UNVERIFIED]` | a reset (5.6, point 9, rows R1 and R2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
+| `cb.init_state` | InitCallBackState | 205 | IBM AFS 3.0 | state management: the server resets the callback state it holds for the client `[K2 §6.1: UNVERIFIED]` | silent on the first-read evidence path (5.1.1, point 2). A reset in the wider service once its codec is settled (5.6, point 9, rows R1 and R2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.init_state2` | InitCallBackState2 | 211 | IBM AFS 3.5, marked deprecated by the registry | as `cb.init_state` `[K2 §6.1: UNVERIFIED]` | as `cb.init_state` | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.init_state3` | InitCallBackState3 | 213 | IBM AFS 3.5 | as `cb.init_state` `[K2 §6.1: UNVERIFIED]` | as `cb.init_state` | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.probe` | Probe | 206 | IBM AFS 3.0 | probe: by its name, a check that the client answers; K2 names WhoAreYou as its successor for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with an empty result, to a known server only (5.5, point 2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.who_are_you` | WhoAreYou | 212 | IBM AFS 3.5 | identity and address discovery: a probe that also reports the client's interface addresses, for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with the host UUID and an empty address list (5.5, point 3) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
-| `cb.tell_me` | TellMeAboutYourself | 65538 | (names an implementation's change history; not used) | identity, address and capability discovery: the same addresses as WhoAreYou, and a capability vector `[K2 §5: UNVERIFIED]` `[K1 cap/client.txt: UNVERIFIED]` | answered with the host UUID, an empty address list and no capability bit (5.5, points 3 and 4) | listed | `[K2 §5: UNVERIFIED]` |
+| `cb.tell_me` | TellMeAboutYourself | 65538 | (names an implementation's change history; not used) | identity, address and capability discovery: the same addresses as WhoAreYou, and a capability vector `[K2 §5: UNVERIFIED]` `[K1 cap/client.txt: UNVERIFIED]` | 440-octet first-read answer with the host UUID, zero listed addresses and zero capability bits (5.5, points 3 and 4; TC3) | listed | `[CB1: OBSERVED]` for number and stock shape |
 | `cb.ext_callback` | ExtendedCallBack | 65543 | a registration request (`matt (#124161)`) | callback delivery with extension data: a break of the files it names, with details of the change `[K3 §4.2.1: UNVERIFIED]` | a plain break only (N22, point 7): its extension part is never used. Until the layout is captured (Q1), its arguments are not read and it is acted on as a break naming no file IronAFS can read (5.6, point 9, rows X1 and X2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.probe_uuid` | ProbeUuid | 214 | IBM AFS 3.5 | a probe naming a UUID; its meaning is MISSING (section 13, Q2) | refused with −455 until the test cell settles it (5.5, point 5) | pending | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 
@@ -729,7 +739,7 @@ exceeds it (xdr.md, 5.2, point 4).
 | `cb.ext_callback.request` | message | message | MISSING | 65 536 bytes | in | 0 bytes | | as `cb.callback.request`; not decoded until its layout is captured (5.1.2, note 2) |
 | `cb.init_state.request` | message (each of the three resets) | message | MISSING | 4 096 bytes | in | 0 bytes | | the arguments are not decoded (5.1.3, point 4); 4 KiB is far above a number, an identity and an address list |
 | `cb.identity.request` | message (each identity-class call) | message | MISSING | 256 bytes | in | 64 bytes | | a number and at most one UUID |
-| `cb.identity.reply` | message (each identity-class reply) | message | MISSING | 1 024 bytes | out | — | | a UUID, an empty address list and one capability word (5.5) |
+| `cb.identity.reply` | message (each identity-class reply) | message | MISSING | 1 024 bytes | out | — | | 65538 is exactly 440 octets (5.5, points 3 and 4). Wider identity layouts still wait for Q1 |
 
 Other limits `[OWN]`:
 
@@ -741,7 +751,7 @@ Other limits `[OWN]`:
 | `cb.rate.key_burst` | 8 192 work units | the bucket size for one server key | holds one break at `cb.callback.request`'s largest from a source whose servers are in one cell (2 731 units if a file id is 12 bytes) with room for more; a largest break looked up in four or more cells (1 + 2 730 × 4 = 10 921 units; three cells is 8 191, within the burst), rare, passes the burst and goes to the over-limit path (row B3), which covers it with a server-wide advance and never discards it |
 | `cb.rate.total_units` | 32 768 work units per second, burst 65 536 | all break-class calls from known servers together | bounds the callback thread's time per second, so breaks from one server cannot starve the others or the service's other work |
 | `cb.unmatched.table_entries` | 256 sources | the per-source table for sources that match no known server | a fixed table, as Rx's drop table ([rx.md](rx.md), 5.9, point 4); one aggregate entry beyond it |
-| `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | such a break only suspends the files it names (5.6, point 9, row B2), so a low rate costs little; beyond it, the call is discarded (row B4) |
+| `cb.unmatched.units` | 1 024 work units per second per source, burst 4 096; 4 096 per second in total, burst 8 192 | break-class calls from sources that match no known server | caps per-file work (row B2). Beyond it, B4 covers the break at the existing advance tick before silent discard |
 | `cb.refuse.table_entries` | 256 sources | the per-source table for refusals | a fixed table; one aggregate entry beyond it |
 | `cb.refuse.rate` | 10 aborts per second per source, burst 20; 100 per second in total, burst 200 | the unsupported-operation aborts the service sends (5.7, point 1) | a refusal is 32 bytes, no larger than the smallest request that can carry a procedure number, so it is no amplifier; the rate makes the client a negligible reflector even then |
 | `cb.fair_batch` | 16 calls | break-class calls the callback thread takes before it takes one waiting identity-class call (5.6, point 14) | a break flood cannot starve identity replies, while breaks keep almost all of the thread |
@@ -823,37 +833,53 @@ peer that has not answered Rx's reachability test, and a reply that does
 not fit waits for that test or ends with the call ([rx.md](rx.md), 5.10,
 point 7). The service never sends a datagram itself.
 
-1. **Break-class replies.** An empty result: the call's results hold no
-   bytes. Whether the procedures return any result is MISSING (Q1); an
-   empty result is IronAFS's reading, UNVERIFIED until a capture shows
-   it, and nothing is coded from it before then (C6, point 4).
+1. **Break-class replies.** The first-read 213 result is empty
+   `[SR4, CB1: OBSERVED]`. For the remaining procedures an empty result
+   is IronAFS's reading, UNVERIFIED until a capture shows it, and
+   nothing is coded from it before then (Q1; C6, point 4).
 2. **Probe:** an empty result, as point 1.
-3. **WhoAreYou and TellMeAboutYourself** report the client's interface
-   addresses `[K2 §5: UNVERIFIED]`. IronAFS reports its host UUID (C26,
-   point 5) and an empty address list `[OWN]`: an unauthenticated query
-   that describes the client's network is exposure with no local owner
-   (O15, "Why"), and a client with one address per family is known to a
-   server by the address its own calls come from. Whether supported
-   servers accept an empty list is pending the test cell (Q5). The
-   UUID is stable across starts (C26, point 5) and changes on the
-   events in O42, point 5. In an isolated evidence run use a throwaway
-   test UUID (ADR 0015); keep it fixed across that run's test restarts.
-   A party on the path can read the UUID and link contacts. A caller
-   that can receive traffic at an eligible endpoint can also obtain it.
-   First-contact delivery is limited by rx.md 5.10, point 11. The
-   address record and this UUID's encoding are MISSING (Q1). The VL
-   and FS read UUID layout supplies a lead for the differential capture.
-4. **TellMeAboutYourself's capability vector:** a variable-length vector
-   of 32-bit words whose first word is a bit mask, bit 0 its least
-   significant bit `[K2 §3, §3.1: UNVERIFIED]` `[K1 cap/client.txt:
-   UNVERIFIED]`. IronAFS sets no bit `[ADR 0004 N21.1: Working]`: the
+3. **Identity and addresses.** The 65538 answer uses the persistent
+   host UUID, stable across starts (C26, point 5) and replaced on the
+   events in O42, point 5. An isolated evidence run uses a disposable
+   test UUID, fixed across that run's test restarts (ADR 0015). A party
+   on the path can read the UUID and link contacts. A caller that
+   receives traffic at an eligible endpoint can also obtain it.
+   First-contact delivery is limited by rx.md 5.10, point 11. Choose
+   count 0 and disclose no interface address, netmask or MTU (O15,
+   "Why"; Q5 and TC3). A server already sees the source of the call
+   that invited the query `[OWN]`.
+
+   Write exactly these 440 result octets, after the Rx header. Words and
+   octets are numbered from zero. Let `u[0]` through `u[15]` be the
+   UUID octets in UUID order, with the most significant octet of each
+   time field first. Each entry gives wire octets in order `[OWN]`.
+
+   | Words | Octets | Bytes to write |
+   |---|---|---|
+   | 0 | 0–3 | `00 00 00 00` (address count) |
+   | 1 | 4–7 | `u[0] u[1] u[2] u[3]` |
+   | 2 | 8–11 | `00 00 u[4] u[5]` |
+   | 3 | 12–15 | `00 00 u[6] u[7]` |
+   | 4–11 | 16–47 | `00 00 00 u[w+4]` for word `w` (clock sequence, then node octets) |
+   | 12–43 | 48–175 | 128 zero octets (address slots) |
+   | 44–75 | 176–303 | 128 zero octets (netmask slots) |
+   | 76–107 | 304–431 | 128 zero octets (MTU slots) |
+   | 108 | 432–435 | `00 00 00 01` (capability word count) |
+   | 109 | 436–439 | `00 00 00 00` (capability word) |
+
+   The table describes the first-read answer only. The stock shape
+   is in 12.1, CB1. WhoAreYou's reply layout still waits for Q1.
+4. **TellMeAboutYourself's capability vector.** IronAFS sends one
+   zero word, the same to every server `[OWN]` (point 3). It
+   sets no bit `[ADR 0004 N21.1: Working]`. The leads describe a
+   variable-length vector of 32-bit words whose first word is a bit mask,
+   bit 0 its least significant bit `[K2 §3, §3.1: UNVERIFIED]`. The
    registry's client bits are error translation (0), extended callbacks
    (1) and byte-range locks (5) `[K1 cap/client.txt: UNVERIFIED]`, and
    this build implements none of them; extended callbacks and byte-range
    locks are extensions IronAFS takes only under N22 and N23. A zero word
-   means the same as an absent one `[K2 §3: UNVERIFIED]`. Test a
-   single zero word (TC3); count, offset and acceptance are still due
-   in Q1. The vector is the same to every server (N21, point 1).
+   means the same as an absent one `[K2 §3: UNVERIFIED]`. TC3
+   tests whether the server accepts the specified count and zero word.
 5. **ProbeUuid (pending):** what a client returns for its own UUID and for
    another is MISSING (Q2). Until the test cell settles it, every
    ProbeUuid call is refused with the unsupported-operation abort (5.7,
@@ -1019,13 +1045,15 @@ point 7). The service never sends a datagram itself.
      it. No entry keeps its tuple, so no serve compares it again, and
      no later reader can reach it under any epoch.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
-   ([rx.md](rx.md), 5.12, point 5). On every serve of an entry from K,
-   before the answer is given, the cache runs the fence check (point 2)
-   against the entry's recorded tuple. A difference makes the entry
+   ([rx.md](rx.md), 5.12, point 5). Every cached fileserver serve and
+   every submission that relied on one obeys the service failure
+   cutoff in section 7, point 5, independently of Rx's pause generation.
+   Before giving an answer from K, the cache also runs the fence check
+   (point 2) against the entry's recorded tuple. A difference makes the entry
    suspect: it is not delivered until it is revalidated by a call that
    recorded the current tuple `[ADR 0004 C24.2: Firm]`. The comparison is
-   made on every serve, never only on an event, so it holds however late
-   the service handles any event.
+   made on every serve, never only on an event, so this tuple check
+   holds however late the service handles any event.
 5. **When an entry may be served,** with its recorded tuple equal to the
    current one:
    - K trusted, `hold` = 0, `lowerings` below `u64::MAX` (section 6,
@@ -1075,7 +1103,9 @@ point 7). The service never sends a datagram itself.
      empty break, rows R1 and B0; an extended callback, row X1; a
      malformed break from a known server, row M1): the keys of the
      servers its source could be get `advance_pending`, and the call
-     waits, holding only its record.
+     waits, holding only its record. For B4 set the same flag on every
+     key of both families as in O3, since the named files can be in
+     any cell and the work budget does not allow per-file processing.
    - **The tick** runs at most once per `cb.advance_interval`; it runs at
      once when work arrives and no tick ran in the last interval, and
      otherwise at the end of the interval. In order:
@@ -1084,14 +1114,15 @@ point 7). The service never sends a datagram itself.
      2. only then is every `Overload` event taken since the last tick
         confirmed to Rx ([rx.md](rx.md), 5.10, point 5), so Rx may drop
         what it held;
-     3. only then is every waiting call answered (5.5), or, for a
-        malformed one, discarded (5.7, point 3).
-   So the suspect epoch of every affected server moves before any of its
-   work is dropped or acknowledged, however late the service took the
-   event `[ADR 0004 C31: Working, the rate-limit row]`. A call that ends
-   while it waits (by an ABORT, ADR 0006 D1.8, or by Rx's reply deadline)
-   loses only its reply: its key's advance stays pending and runs at the
-   tick (point 9, row A1).
+     3. only then is every waiting call answered (5.5), or, for B4 and
+        malformed calls, discarded (5.7, point 3).
+   So the tick covers every affected key before discarding or
+   acknowledging the work `[ADR 0004 C31: Working, the rate-limit row]`.
+   A peer ABORT while a call waits suppresses only the reply. Every
+   pending advance still runs at the tick (point 9, row A1).
+   A local deadline must not bypass that ordering (ADR 0015, point 6).
+   Rx deadline and overload paths that can drop a break before its
+   scope is suspect remain gated by Q28.
 8. **The rate limit** `[ADR 0004 C31.2: Working]`. Each break-class call
    from a known server costs its work units against its key's bucket and
    the total bucket (5.2). A call whose units are available is processed
@@ -1114,10 +1145,11 @@ point 7). The service never sends a datagram itself.
    probe from a held break.
    A break from a known server is so never discarded: it is either
    applied per file or covered by a server-wide advance before its reply.
-   A call from a source that matches no known server costs its units
-   against that source's entry in the unmatched table (an aggregate entry
-   once the table is full) and against the unmatched total; one whose
-   units are not available is discarded (point 9, row B4).
+   A break-class call from a source that matches no known server costs
+   its units against that source's entry in the unmatched table (an
+   aggregate entry once the table is full) and against the unmatched
+   total. A CallBack whose units are not available follows row B4
+   before silent discard.
 9. **C31's table, restated.** Each row says what is received, what it
    does, and what is sent. "Record first" means the change is made in
    the core before the reply is submitted and before any event is queued,
@@ -1131,7 +1163,7 @@ point 7). The service never sends a datagram itself.
    | B0 | CallBack from a known server naming no file, within the rate limit | as R1: every key of each server the source could be waits for the tick and advances there, before the reply `[ADR 0004 C31, row 3: Working]` | empty result, after the advance |
    | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named files only, in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
    | B3 | CallBack from a known server, over the rate limit | waits for the tick: every key of the servers the source could be advances, then the reply (point 7) | empty result, after the advance |
-   | B4 | CallBack from a source that matches no known server, over its rate | discarded (5.7, point 3), counted | none |
+   | B4 | CallBack from a source that matches no known server, over its rate | counted and covered by the advance tick for every key of both families (point 7) before silent discard (5.7, point 3) `[ADR 0015 point 6: Firm]` | none |
    | B5 | CallBack naming no file, from a source that matches no known server | counted; nothing else changes, as R2 | empty result |
    | X1 | ExtendedCallBack from a known server | a plain break (N22, point 7): until its layout is captured, as B0 (the widest plain break its source allows, 5.1.2, note 2); its extension part is never used. Over the rate limit, as B3 | empty result, after the advance (5.5, point 1) |
    | X2 | ExtendedCallBack from a source that matches no known server | counted; nothing else changes until its layout is captured, since no file id can be read (C34, point 6's residual, section 8); then as B2 | empty result |
@@ -1296,14 +1328,15 @@ wider service uses the following rules.
    not a known server (row I2), an identity-class call over its message
    cap (row I4), a break from a source that matches no known server over
    its rate (row B4), or a refusal over `cb.refuse.rate` `[ADR 0004
-   O15.4: Working]`. A refusal given to Rx does not serve here: it sends
+   O15.4: Working]`. M1 and B4 wait for the advance tick before discard
+   (5.6, point 7). A refusal given to Rx does not serve here: it sends
    an ABORT whenever Rx's budget allows one, and Rx has no other action
    that ends a call at once (section 13, Q8). Until it has, the service
    submits no reply and Rx ends the call at `rx.in.reply_deadline`, its
    charge released then ([rx.md](rx.md), 5.7, point 14).
 4. **Required traffic under diagnostic load** `[ADR 0004 O15.5:
-   Working]`. Refused and discarded calls never take work units from the
-   break buckets, never enter the break-class queue, and never use a
+   Working]`. Diagnostic refusals and discards never take work units
+   from the break buckets, never enter the break-class queue, and never use a
    break's reply: Rx's budget is per connection, so a refusal sent to one
    peer takes nothing from another's. What a diagnostic flood from one
    source can take is that source's own Rx budget and one source's
@@ -1357,7 +1390,8 @@ of a break, or the host UUID.
 - **Counters**, per server key for known servers, per table entry for
   other sources, and in aggregate: breaks applied (B1, B2) and the file
   ids they named; volumes broken; `break_unknown_fid`; resets (R1, R2);
-  over-limit calls (B3); discarded breaks (B4); empty breaks (B0, B5);
+  over-limit calls (B3, B4); breaks discarded after the tick (B4);
+  empty breaks (B0, B5);
   extended callbacks (X1, X2); malformed calls (M1, M2); overloads taken
   and confirmed, by row (O1 to O3); advances made and advances skipped
   (5.6, point 6); ticks; identity calls answered and discarded (I1, I2,
@@ -1415,25 +1449,31 @@ Every value read from a request is untrusted (coding standards rule 2).
 ## 7. Errors and failure
 
 1. **No outcome is an error to the peer** except the refusal (5.7, point
-   1). Malformed, unmatched or over-rate input is counted and discarded,
-   never answered with a code that describes why (O15, point 4).
+   1). A silent discard is counted (5.7, point 3; O15, point 4).
 2. **No panic** is reachable from any request, any sequence of requests,
    or any order of Rx's events (coding standards rule 1). A field that
    fails a check ends that call's processing at that check (5.4).
-3. **Fail towards suspicion.** Every failure the service cannot attribute
-   to a call that changes nothing (U1, I2, B4, M2, O2) changes only
-   counters. Every failure that could hide a break from a known server
-   (M1, B3, O1, O3, and the end of a hold) advances a suspect epoch, or
-   leaves it pending for the tick, before the work is dropped or
-   acknowledged. A break that Rx drops before the service sees it is not
-   covered (5.1.1, point 2; [rx.md](rx.md), Q28).
+3. **Fail towards suspicion.** U1, I2 and M2 change only counters.
+   Failures in M1, B3, B4, O1 and O3 and the end of a hold
+   make all covered entries suspect, whatever the source address. When
+   an advance is pending, the work waits for the tick before local
+   discard or acknowledgement (5.6, point 7; ADR 0015, point 6).
+   A break Rx drops before the service sees it still needs coverage,
+   including if it could be among the packets dropped in O2
+   (5.1.1, point 2; [rx.md](rx.md), Q28).
 4. **State left behind.** A call's record is freed when its call ends;
    its key's pending advance is not, until the tick runs it (5.6, point
    7).
-5. **A tick that cannot run** (the service is stopped): nothing is
-   confirmed and nothing is answered, so Rx keeps holding, then pauses,
-   and the pause generation fences every server (5.6, point 4). Failing
-   to run the tick only ever delays work; it never drops a break unseen.
+5. **Callback service stops or cannot go on.** While admission is open,
+   even with no closing begun, stop serving all cached fileserver
+   entries and stop submission of every reply that relied on one. Apply
+   the cutoff at a known stop and no later than 1 s after loss of
+   progress `[OWN]` (one advance interval). Both checks must enforce the
+   cutoff independently of the callback thread, without waiting for an
+   advance tick or for Rx to pause. Confirm no pending overload and
+   send no pending callback answer as done without its required effects.
+   ADR 0015, row 2 stays closed until D proves this bound at serve and
+   submission and proves bounded closing under the ADR's closing rules.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -1453,11 +1493,11 @@ local user hold where this section differs.
 |---|---|
 | Making stale data look fresh with a forged probe, reply or identity call | nothing the service receives raises trust (5.6, point 9, row I1, and point 11; C24, point 7) |
 | Destroying cached data or pending writes with forged breaks | a break only suspends, revokes grants and marks entries suspect; nothing is evicted, no handle or journal record is retired (5.6, point 9; C24, points 3 and 6) |
-| Hiding a genuine break by flooding | a known server's break is applied or covered by a server-wide advance before its reply (5.6, points 7 and 8); an overload moves the epoch before Rx drops (row O1); a pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4). Not covered: a start that Rx drops ([rx.md](rx.md) 5.7, point 14) and an incomplete request that ends (row E1) raise no event; they wait for rx.md, Q28 |
+| Hiding a genuine break by flooding | a known server's break is applied or covered by a server-wide advance before its reply. B4 covers an over-limit unmatched break across both families before discarding it (5.6, points 7 to 9). An overload moves the affected epochs before Rx drops (rows O1 and O3). A pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4). A start that Rx drops ([rx.md](rx.md), 5.7, point 14) and an incomplete request that ends (row E1) raise no event and wait for rx.md, Q28 |
 | Forcing repeated revalidation by a sustained flood that names one known server | not stopped; bounded: that server's epoch moves at most once per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7), so a validation fails its fence only when a tick falls inside its round trip; C16, point 2's retries are bounded (10.5, C8). Other servers are unaffected |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
-| The same, from the attacker's own address | no epoch moves: its address matches no known server (row O2); its breaks name only files (row B2) at its own rate |
-| Forcing global revalidation through Rx's unknown-source events and pauses | bounded: confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per `cb.advance_interval` whatever the flood's bandwidth (5.6, point 7) |
+| The same, from the attacker's own address | within the unmatched budget, a break covers the named objects or volumes (row B2). Over that budget, B4 can fence entries and in-flight reads across both families |
+| Forcing global revalidation through B4, Rx's unknown-source events and pauses | each key advances at most once per `cb.advance_interval`. Confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per interval (5.6, points 6 and 7) |
 | Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); a refusal is 32 bytes and rate-limited per source and in total (5.7, point 1); identity calls from sources that match no known server get nothing (row I2) |
 | Forcing revalidation with forged probes | the service moves no epoch for a probe (5.6, point 8). A probe flood that fills Rx's caps is an overload like any other, and moves the affected keys at most once per `cb.advance_interval`, only if a call recorded the current epoch (rows O1 to O3; 5.6, points 6 and 7): the same bound as section 8's other floods |
 | Spending the client's time and bandwidth on probes | not capped by the service: each answer is O(1), prebuilt and allocation-free, and the identity queue is served after breaks (5.6, point 14). To a peer Rx has not verified, replies are at most twice the bytes received ([rx.md](rx.md), 5.10, point 7); a peer that answers Rx's reachability test (a real host at that address, such as a hostile server) can draw replies at its own rate, bounded only by Rx's caps and the callback thread. Neither changes trust, epochs or data |
@@ -1480,7 +1520,7 @@ local user hold where this section differs.
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 2 | fuzz targets (10.4); reject corpus (10.3) |
-| C6, points 1 and 4; N31, points 1 and 2 | every point labelled; layouts MISSING; nothing coded from an UNVERIFIED wire fact | review of this specification; the capture-backed revision (Q1) |
+| C6, points 1 and 4; N31, points 1 and 2 | CB1 gives the observed 65538 layout. Other missing layouts wait. Nothing coded from an UNVERIFIED wire fact | review of this specification; G4, TC3 and the capture-backed revision (Q1) |
 | C16, point 1: record first | 5.6, points 9 and 13 | C2 |
 | C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
@@ -1492,6 +1532,8 @@ local user hold where this section differs.
 | C30, point 1, and C34, point 2: both families, port 7001 | 5.1.1, point 2 | C1 |
 | C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C21 |
 | C31, rate-limit row, and point 2 | 5.6, points 7 and 8 (R1, B0, B3, X1, M1, O1, O3); not claimed across Rx yet (5.1.1, point 2) | C4, C5, C6, C15, C21 |
+| ADR 0015, point 6: suspicion before a break or reset is answered or dropped for a limit | 5.6, points 7 to 9; 7, point 3; Rx gaps wait for Q28 | C4, C5, C6, C15, C21 |
+| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 4; 7, point 5 | C29; gate proof by D |
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
 | C31, point 4, and O15, point 2: closed allowlist | 5.1.2; 5.7, point 1 | C1, C19 |
@@ -1518,7 +1560,7 @@ scope (C23, point 3), in every context, whatever the data version:
 |---|---|---|
 | file break | the named objects | rows B1, B2 |
 | volume break | every object of the volume | 5.4, point 6 |
-| server advance | every object whose entry recorded the server's key | rows R1, B0, B3, X1, M1, O1, O3; the hold's exit |
+| server advance | every object whose entry recorded an affected key | rows R1, B0, B3, B4, X1, M1, O1, O3; the hold's exit |
 | fence change | every object of every server on one family | row P1 |
 
 ## 10. Tests
@@ -1535,17 +1577,18 @@ does nothing. Values are IronAFS's own `[OWN]`.
 
 In `crates/ironafs-proto/tests/it/callback_golden.rs`, derived by hand
 from [xdr.md](xdr.md), 5.1 (a 32-bit integer is 4 bytes, most significant
-first), with the derivation beside each vector. The numbers are
-UNVERIFIED (5.1.2), so these vectors fix only IronAFS's encoding of the
-numbers it reads and the code it sends:
+first), with the derivation beside each vector. G1 to G3 fix IronAFS's
+encoding of numbers (5.1.2). G4 fixes its proposed answer from the
+observed layout (5.5, points 3 and 4):
 
 | Id | Value | Bytes | Proves |
 |---|---|---|---|
 | G1 | the unsupported-operation code, −455 | `fffffe39` (2³² − 455) | the refusal's ABORT payload (5.5, point 6) |
 | G2 | the numbers 204, 205, 206, 211, 212, 213, 214 | `000000cc`, `000000cd`, `000000ce`, `000000d3`, `000000d4`, `000000d5`, `000000d6` | the dispatcher reads the number as written |
 | G3 | TellMeAboutYourself, 65538, and ExtendedCallBack, 65543 | `00010002`, `00010007` (2¹⁶ + 2 and 2¹⁶ + 7) | numbers above 2¹⁶ are read as 32-bit, never truncated to 16 |
+| G4 | 65538 result for synthetic UUID `01234567-89ab-4def-807f-fedcba987654` | words 0–11: `00000000 01234567 000089ab 00004def 00000080 0000007f 000000fe 000000dc 000000ba 00000098 00000076 00000054`. Then 384 zero octets, `00000001 00000000` | exactly 440 octets, with all 96 table slots and zero-extended UUID octets |
 
-Vectors for CallBack's arguments and for every reply wait on the
+Vectors for CallBack's arguments and for the other replies wait on the
 capture-backed revision (Q1).
 
 ### 10.2 Round-trip properties
@@ -1626,11 +1669,18 @@ with a callback state record on the family named.
   garbage or empty, are not read; another server's keys do not move. A
   stream of resets from one address within the rate limit moves the
   epoch at most once per `cb.advance_interval`.
-- **C5 Rate limit** (row B3). A known server sends breaks above
+- **C5 Rate limit** (rows B3 and B4). A known server sends breaks above
   `cb.rate.key_units`: the first within the bucket are applied per file;
   the excess wait; at the tick the key advances, then each waiting call
   gets its reply, in that order; no break is discarded; another server's
-  breaks within its bucket are applied at once meanwhile.
+  breaks within its bucket are applied at once meanwhile. Then exhaust
+  an unmatched source's bucket, and separately the unmatched total.
+  Hold a fetch and a validated entry on each family. Deliver a break
+  from an unmatched source with a file id present in multiple cells.
+  It waits without a reply or discard until the tick. Require both
+  families' covered entries to be suspect and the fetches fenced
+  before silent discard. A matching ABORT during the wait leaves the
+  advance pending.
 - **C6 Overload order** (rows O1, O3). Rx's held allowance and caps are
   driven to an overload naming a known server, then to one with an
   unknown source: the service takes each event, advances the keys at the
@@ -1813,6 +1863,13 @@ with a callback state record on the family named.
   change, the rejection and bounded retry, and the binding check in
   their prescribed order. An acknowledgement-only service fails this
   case even when C27 passes. This remains a mounted-read gate.
+- **C29 Callback service failure** (7, point 5; ADR 0015, row 2).
+  With admission open and no closing or Rx pause, stop the service,
+  then repeat with it unable to make progress. Keep Rx running and
+  exercise cached serves and replies held just before submission.
+  At a known stop, and by 1 s after loss of progress on both binding
+  kinds, require that neither succeeds. Plant waiting for an Rx pause
+  or omitting either cutoff check.
 
 **Test-cell cases**, in the revision that waits on #47 (section 13, Q2),
 in the test cell's harness, each recorded under the venue rules of
@@ -1821,23 +1878,33 @@ in the test cell's harness, each recorded under the venue rules of
 - **TC1 What servers call.** Record successful first calls, after start
   with the same test UUID, rebind, reopening on the same local endpoint,
   and server restart. For each server in SR4, capture both ends with
-  answers enabled, then with only the first identity reply withheld and
-  with only the reset reply withheld. A successful stock exchange
-  carrying 205, or a registered source, must give its result shape.
-  Verify that the measured 205 reply, if needed, gets the original
-  read through. Repeat with the first identity reply dropped and then
-  with only its ACK dropped. Record retries, higher calls and final
-  outcome. Include a volume release and record the effect of a
-  documented unsupported-operation refusal separately.
+  answers enabled for 65538 and 213, then with only the first identity
+  reply withheld and with only the reset reply withheld. Keep 205
+  silent. If it occurs, record when and whether the original read
+  completes. An answer would require a successful stock exchange or
+  registered source for its result shape and a paired run showing
+  that answering it is needed. Repeat with the first identity reply
+  dropped and then with only its ACK dropped. Record retries, higher
+  calls and final outcome. Include a volume release and record the
+  effect of a documented unsupported-operation refusal separately.
 - **TC2 A14.** Every retransmission of a break dropped while keepalives
   succeed (A14's "Settled by"): what the server does with the client's
   promise, and how and when the client learns of the loss.
-- **TC3 Identity replies.** Capture raw 65538 result octets with
-  controlled UUID, address count, addresses and capability values,
-  varying one field at a time. Decode from registered material or the
-  resulting differential fixtures. Test an empty address list and
-  one zero capability word. Require the identity ACK, reset and
-  successful original read. Treat failure of an empty list as Q5.
+- **TC3 Identity replies.** For each SR4 server and supported path,
+  run a successful stock control, then send 5.5's 440-octet answer
+  with a fixed disposable UUID whose last eight octets include values
+  above 127. Capture both ends and check all octets against the table.
+  Require the identity ACK and a successful original read, including
+  the 213 exchange where the stock control uses it. Repeat on a fresh
+  connection with the same UUID, one zero capability word and the
+  same transport and reset policy, changing
+  only word 0 to 1 and word 12 to the concrete local IPv4 address that
+  received the query, in network octet order, on the isolated IPv4
+  path. Keep count 0 if it works. If only count 1 works, record that
+  dependency and take it to the owner under Q5. If neither works,
+  use differential stock captures to isolate count, address metadata
+  or capability values, one at a time. Record the connection and read
+  outcomes alongside the raw result octets in the private lab record.
 - **TC4 ProbeUuid** (Q2).
 - **TC5 Source of callbacks.** Compare the exact source address and port
   of each server's calls with the destination of the live outgoing call,
@@ -1897,7 +1964,8 @@ This specification's own choices:
 
 - TC1 shows a supported server calling a procedure outside the allowlist
   and depending on an answer, or using a reset variant this table lacks;
-- TC3 shows a server that needs an address list or a capability bit;
+- TC3 shows a server that needs a listed address, interface metadata
+  or a capability bit;
 - a capture shows breaks larger than `cb.request_max`, a whole-volume
   break encoded other than 5.4, point 6, reads it, or per-file promises
   on read-only volumes;
@@ -1927,6 +1995,7 @@ This specification's own choices:
 | D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding) | 5.1.3, 5.5 |
 | D5 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | SR4 | OBSERVED | [rx.md](rx.md), 12.1, repeat of recording 001 | 5.1.1, 12.1, 13 |
+| CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -1949,11 +2018,40 @@ other name here is IronAFS's own.
 
 [rx.md](rx.md), 12.1, SC10 and SR4 record single-packet exchanges.
 SR4 identifies 65538 and 213 on the completed path and 205 on the
-unanswered path. The sizes and results used in 5.1.1, point 2 are
-`[SR4: OBSERVED]`. The repeat's log has lengths and headers, without
-the identity result octets. SB7 corroborates the sizes with provenance
-still due in rx.md. The capture-backed revision records the remaining
-layouts (#51). The test-cell revision records TC1 to TC5 (#47) with
+unanswered path. The repeat's log gives lengths and headers
+`[SR4: OBSERVED]`. SB7 corroborates the sizes with provenance
+still due in rx.md.
+
+**CB1. Stock identity answer.** In the third campaign of rx.md 12.1
+(2026-12-26 UTC, server release 1.8.16.1-1, one stock IPv4 client
+configuration), window 002 records two completed 65538 calls with
+4-octet requests and 440-octet results, and two 213 calls with
+48-octet requests and empty results. No stock recording in the
+campaign contains 205 `[CB1: OBSERVED]`. Only reduced word classes
+are used here. Both 65538 results have 110 big-endian words:
+
+| Words | Octets | Observed value or class |
+|---|---|---|
+| 0 | 0–3 | 1 |
+| 1 | 4–7 | identity's full 32-bit word |
+| 2–3 | 8–15 | identity's two words below 65 536 |
+| 4–11 | 16–47 | identity's eight words below 256, some above 127, zero-extended |
+| 12, 13–43 | 48–175 | client's IPv4 address, then 31 zero words |
+| 44, 45–75 | 176–303 | netmask-like value, then 31 zero words |
+| 76, 77–107 | 304–431 | 1500, then 31 zero words |
+| 108, 109 | 432–439 | 1, 1 |
+
+Words 1–11 match the stock client form in [vl-fs-read.md](vl-fs-read.md),
+5.1.3, point 6, including the zero extension used in its VL request.
+The VL server's reply there sign-extends the eight octets. Reading the
+result as an address count followed by the UUID, three fixed tables of
+32 words (addresses, netmasks, MTUs), then a capability count and one
+capability word fits the two results. Those field meanings, the table
+shape at other counts and the meaning of bit 0 do not follow from the
+two samples alone. Acceptance of IronAFS's values is MISSING (TC3).
+
+The capture-backed revision records the remaining layouts (#51).
+The test-cell revision records TC1 to TC5 (#47) with
 synthetic cell names, users, keys and data. Use raw bytes first and a
 protocol analyser as a later cross-check. Give the venue, server
 release, date, scenario and evidence label EXECUTED.
@@ -1961,10 +2059,11 @@ release, date, scenario and evidence label EXECUTED.
 ## 13. Open questions
 
 - **Q1. The capture-backed revision** (#51, stage B). 5.1.1, point 2
-  gives the recorded lengths, opcodes and empty 213 result. The 205
-  result and 65538 result fields (UUID encoding, address count and
-  storage, capability count and words) need TC1 and TC3 or a
-  registered source. Length alone supplies none of those fields.
+  gives the lengths, opcodes and empty 213 result. CB1 gives the
+  observed 65538 result layout for one release and configuration.
+  5.5 specifies the first-read answer. The reduced fixture and TC3's
+  acceptance evidence are due. No stock recording shows 205. It
+  stays silent on the first-read path pending TC1.
   The wider revision still needs CallBack's lists, their lengths and
   whole-volume form; the promise words and their expiry, meaning and
   scope; and other allowlisted arguments and results. Pair the run
@@ -1991,12 +2090,12 @@ release, date, scenario and evidence label EXECUTED.
   store is MISSING. Recommendation: measure it at the test cell (TC1's
   release case) and in the M2 load tests; lower nothing below the
   measured peak.
-- **Q5. The empty address list.** WhoAreYou and TellMeAboutYourself
-  report no address (5.5, point 3). If a supported server needs one,
-  the choice is between the receiving socket's local address and the
-  host's configured addresses; both disclose more. Recommendation: keep
-  the empty list unless TC3 fails, then send only the address the query
-  arrived on.
+- **Q5. The first-read address count.** Recommend count 0 and all
+  address slots zero (5.5, point 3). No IronAFS result has been observed
+  with either count. TC3 compares it with count 1 and only the local
+  IPv4 address on which the query arrived. If only count 1 works, the
+  owner decides whether to disclose that one address. A translated path
+  or a socket's wildcard bind gives no additional address to advertise.
 - **Q6. An incomplete break that expires.** Rx drops an incomplete
   request at its receive deadline without an event (row E1;
   [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
