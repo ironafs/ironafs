@@ -260,9 +260,9 @@ notification for an uncached entry (its 5.10, point 4). Sections 5.7,
      more than the record's layout. A reply is such records one after
      another, and `off` is the position after the entry: the kernel gives
      it back as a later READDIR's `offset` [OBSERVED: 12.1, FM1 and FM2].
-     `type` is 0 when the kind is absent, 4 for a directory, 8 for a
-     regular file and 10 for a symbolic link, and a program reads the byte
-     as it was sent [OBSERVED: 12.1, FM6].
+     `type` is 4 for a directory, 8 for a regular file and 10 for a
+     symbolic link, and a program reads the byte as it was sent [OBSERVED:
+     12.1, FM6]. It is 0 when the kind is absent [OWN: 5.5, point 12].
    - FLUSH, RELEASE, RELEASEDIR, ACCESS and DESTROY on success: the
      header alone `[E73 FUSE_FLUSH, FUSE_RELEASE, FUSE_ACCESS:
      CONFIRMED]`; DESTROY likewise [OWN: E73 says every request is
@@ -645,8 +645,8 @@ In this order; the first failure is the result.
       them: the kernel asks again, and it asks again after the end each
       time the program does [OBSERVED: 12.1, FM3].
     - `type` is the entry's kind: 4, 8 or 10 when known, and 0 when absent
-      (5.1, point 5). A program may act on a non-zero kind without a look
-      at the node: `find -type d`, of GNU findutils 4.9.0, looked up the
+      (5.1, point 5). A program may act on a kind without a look at the
+      node: `find -type d`, of GNU findutils 4.9.0, looked up the
       entries sent as 0 and 4, and not those sent as 8 and 10 [OBSERVED:
       12.1, FM6]. So a wrong kind can be a false answer, while 0 asks a
       program that cares to look the node up. Where the directory does not
@@ -1201,8 +1201,9 @@ matter. Section 13, Q11, lists the kernels still to be measured.
 - **Q12. FORGET of the mount's root.** Does a kernel ever send FORGET or
   BATCH_FORGET for node 1, at unmount or before, and with what count? No
   registered source says so. The core counts a `forget` it cannot match as
-  a layer fault (vfs-contract 5.6, point 4); if a healthy mount sends one,
-  the layer leaves it out. Observed at the first mount, on Linux 7.1.4,
+  a layer fault (vfs-contract 5.6, point 4). Until a healthy mount is seen
+  to send one, the driver passes it on, so that the count shows it; once
+  one is, the layer leaves it out. Observed at the first mount, on Linux 7.1.4,
   Arm64: after listing the root and an unmount the core had counted no
   fault, so none came that it could not match. Not observed: other kernels
   (Q11).
