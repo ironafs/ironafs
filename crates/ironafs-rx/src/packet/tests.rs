@@ -7,7 +7,10 @@ use super::{DropReason, Frame, Peer, normalize_peer};
 
 #[test]
 fn source_is_unchanged_or_refused_before_type() {
-    let g1 = include_bytes!("../../../../fuzz/seeds/ironafs-rx_packet/request");
+    // G1 of rx.md 10.1.
+    let g1 = b"\
+        \x2b\x1c\x9d\x07\x0f\x3a\x5c\x42\x00\x00\x00\x01\x00\x00\x00\x01\
+        \x00\x00\x00\x01\x01\x05\x00\x00\x00\x00\x12\x34\x00\x00\x00\x07";
     for address in [
         "192.0.2.1:7000",
         "[::1]:7000",
