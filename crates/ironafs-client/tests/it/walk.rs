@@ -368,6 +368,8 @@ impl Walk<'_> {
                 read.counts = Some((first, self.count));
                 read.period = self.period;
                 read.tries.insert(read.number);
+                let most = 1 + usize::from(read.plan.is_none() && link.kind == Server::File);
+                assert!(read.tries.len() <= most, "seed {}: a try more", self.seed);
                 read.accepted = result == Io::Accepted(());
             }
         }
@@ -423,6 +425,10 @@ impl Walk<'_> {
         let again = read.plan.is_none()
             && read.tries.len() == 1
             && link.kind == Server::File
+            && read
+                .tries
+                .iter()
+                .any(|&number| self.replies.contains(&(link.word, number)))
             && read.counts.is_some_and(|c| c.0 != self.count);
         let handed = read.handed_at.is_some();
         let left = read.deadline.saturating_sub(self.now);
@@ -455,14 +461,18 @@ impl Walk<'_> {
                 "success"
             }
             Err(CallError::Stale) => {
-                let planned = read.plan.is_some();
-                let first = read
-                    .plan
-                    .map(|plan| plan.count)
-                    .or(read.counts.map(|c| c.0));
-                assert!(current && first.unwrap() < self.count, "{self}: stale");
+                assert!(current, "{self}: stale");
                 assert!(link.kind == Server::File, "{self}: stale location");
-                assert!(planned || read.tries.len() == 2, "{self}: stale at once");
+                assert!(!handed || self.replies.contains(&at), "{self}: no reply");
+                // A crossed call without a plan has its second try first.
+                let crossed = match (&read.plan, read.counts) {
+                    (Some(plan), _) => plan.count < self.count,
+                    (None, Some((first, second))) => {
+                        read.tries.len() == 2 && first < second && second < self.count
+                    }
+                    (None, None) => false,
+                };
+                assert!(crossed, "{self}: stale at once");
                 "stale"
             }
             Err(CallError::Rpc(RpcError::Aborted { code, .. })) => {
@@ -489,7 +499,8 @@ impl Walk<'_> {
                     "closed" => link.ended,
                     "cancelled" => read.cancelled,
                     "deadline" if handed && !again => left.is_zero(),
-                    "deadline" => left < MARGIN,
+                    // A plan's own deadline needs no time for the hand-off.
+                    "deadline" => left.is_zero() || read.end.saturating_sub(self.now) < MARGIN,
                     "clock" => read.unclear_clock,
                     _ => self.since(read.handed_at.unwrap()) >= SILENCE,
                 };
@@ -555,6 +566,7 @@ impl Walk<'_> {
             ("published", Ok(()))
         };
         assert_eq!(published, expected, "{self}");
+        assert!(published.is_err() || self.script.unread() == 0, "{self}");
         *seen.entry(name).or_default() += 1;
     }
 
