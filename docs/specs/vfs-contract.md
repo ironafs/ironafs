@@ -313,7 +313,7 @@ named, and nothing else happens.
    refuse a longer one with `ENAMETOOLONG` rather than truncate it `[E63:
    CONFIRMED]` (`FSVolume.h`, `maximumNameLength`, `truncatesLongNames`), so
    the macOS layer declares 255 and never truncates; Linux's `NAME_MAX` is
-   255 bytes [UNVERIFIED: no registered source yet, section 13, Q6]. A
+   255 bytes `[E74 limits.h: CONFIRMED]`. A
    longer name could reach a POSIX application only by truncation, which
    L29, point 1, forbids. A name the server returns that is not a valid
    `Name` fails the operation that met it (5.12, point 5). The Windows name
@@ -1619,13 +1619,14 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
-| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.1; 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.4 point 6, 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |
 | E63 | DOCUMENTATION | macOS 27.2 SDK headers: `sys/errno.h`, `sys/syslimits.h`, FSKit's `FSKitFunctions.h`, `FSVolume.h`, `FSTask.h`; register row E63 | 5.2, 5.8, 5.12 |
 | E64 | SPECIFICATION | [MS-ERREF] 2.3, "NTSTATUS" (page updated 2024-10-30), and 2.3.1, "NTSTATUS Values" (page updated 2024-11-20); register row E64 | 5.12 |
 | E65 | SPECIFICATION | [MS-SMB2] 2.2.30, "SMB2 CANCEL Request", page updated 2026-03-06; register row E65 | 5.8 |
+| E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h` at v7.3; register row E74 | 5.2 |
 | OWN | OWN | IronAFS's own design: the caps, the table's size, the request deadline, the claim, the submission step, the drain, the fence retry count, the acknowledgement rules, the Mint check, the error table's OWN rows | as labelled |
 
 No other implementation's source was read for this page. The Linux
@@ -1677,10 +1678,10 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   **Recommendation:** name them in C46, point 1, so the ADR's list and
   the crate's agree, and have the local IPC specification (issue #62)
   number them.
-- **Q6. Platform limits to register.** Linux's `NAME_MAX` (255) and its
-  extended-attribute value limit, and whether every Windows name of 255
-  UTF-16 units fits 255 bytes after L25's mapping, are UNVERIFIED here.
-  **Recommendation:** register the Linux limits with the FUSE codec (issue
+- **Q6. Platform limits to register.** Linux's extended-attribute value
+  limit, and whether every Windows name of 255 UTF-16 units fits 255 bytes
+  after L25's mapping, are UNVERIFIED here.
+  **Recommendation:** register the Linux limit with the FUSE codec (issue
   #92); settle the Windows question with L24's table, where a longer cap
   for Windows names would be a change of this page.
 - **Q7. Handle operations to add to C7, point 3.**
