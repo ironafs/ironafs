@@ -3,11 +3,10 @@
 
 # The callback service: procedures and the allowlist
 
-Status: draft (2026-12-25). Raised in issue #66. This is the first
-version, written from documents only. Two revisions follow: one that
-settles the allowlist entries marked "pending" against the test cell
-(#47), and one that adds the request and reply layouts observed in the
-observation lab's stage B record (#51) (section 13, Q1 and Q2).
+Status: draft (2026-12-25). Raised in issue #66. The first-read rules
+use the lab repeat of recording 001. The wider allowlist and layouts
+wait for the test cell (#47) and the capture-backed revision (#51)
+(section 13, Q1 and Q2).
 
 Kind: protocol, with behaviour parts (5.6 to 5.8: the callback state,
 the order of the service's steps, and assumption A14). Class: S. Any
@@ -22,17 +21,9 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (K1, X1, D1
 and so on) are in section 12.
 
-**This is the documents-only version.** No admissible document gives the
-argument and result layouts of the callback procedures (section 12,
-"What was not used"). So every layout point in 5.1 is MISSING or
-UNVERIFIED, and no codec is written from it until the capture-backed
-revision (section 13, Q1). No production code of the service is written
-or merged, and no service is registered, before [rx.md](rx.md), Q28 is
-settled (5.1.1, point 2). What this version fixes is everything that
-does not depend on the byte layout: which procedures are answered, which
-are refused and with what, what each does to the cache's trust, the
-caps, the hostile-input rule for every field, the order of the service's
-steps against Rx's overload and pause, and the tests.
+The recorded first-contact shapes and the admission gates are in
+5.1.1, point 2. Missing wire layouts still wait for Q1. The wider service
+and callback-cache machinery wait for [rx.md](rx.md), Q28.
 
 ## 1. What this implements
 
@@ -511,16 +502,63 @@ is broken.
    [ADR 0015](../adr/0015-callback-admission.md). It registers with:
    - security index 0 only `[ADR 0004 C31: Working]`; Rx drops a call for
      any other index without a reply (`bad_security_index`);
-   - request cap `cb.request_max` and reply cap `cb.reply_max` (5.2).
+   - for the wider service, request cap `cb.request_max` and reply cap
+     `cb.reply_max` (5.2).
 
-   **The service waits for [rx.md](rx.md), Q28.** Until that is settled,
-   no production code that receives, handles or answers these calls is
-   written or merged, this service is not registered, and this page does
-   not claim that ADR 0004, C31, point 2 holds across Rx. Rx can drop a
-   start while a call is live, and can end an incomplete request (row
-   E1). Either can be a break that never reaches the service. How cached
-   data is fenced after a loss is open there, for the rest of this page
-   too.
+   **First anonymous read** ([rx.md](rx.md), Q1, row 8 and Q28).
+   On this path register caps of 48 request and 440 reply payload
+   octets. Use only the single-packet rules of rx.md 5.7, point 14 and
+   5.10, point 11, with the following procedure table. Until the
+   missing codecs and the applicable admission gates are settled,
+   only the evidence runs ADR 0015 allows may exercise the path.
+
+   | Procedure | Whole request after the Rx header | Result after the Rx header |
+   |---|---|---|
+   | 65538 | `00 01 00 02`, no argument octets in SR4 | Host UUID, no listed address, one zero capability word (5.5, points 3 and 4). SR4 records 440 payload octets, with no fields recorded. Q1 and TC3 must establish the encoding and acceptance before use. |
+   | 213 | `00 00 00 d5` and 44 argument octets in SR4. Match the length and leave the argument opaque (5.1.3, point 4) | Empty result, a 28-octet Rx DATA datagram (SR4). |
+   | 205 | `00 00 00 cd`, no argument octets in SR4 | Discard until TC1 records its successful result. Add a header-only answer only if the measurement confirms it. The unanswered request alone establishes no reply layout or requirement. |
+   | Any other number or length | Read only the number if present | Discard silently in this evidence path. The unsupported abort (5.7) needs its own evidence (Q3); a break needs the rules below before this path can serve a mounted read. |
+
+   **What a fresh read means.** Take each fileserver status, name lookup
+   (including absence), listing and data from RPCs of that request;
+   discard the promise words. Keep no reusable status, negative
+   entry, data, listing, fetch or grant derived from it, including in
+   the OS. Use zero entry and attribute lifetimes, direct file I/O and
+   uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
+   location keeps C33's own rules. A cookie
+   may locate a continuation of the same enumeration. Check its handle
+   and version and fetch the listing and authority afresh (C22,
+   points 6 and 7; [vfs-contract.md](vfs-contract.md), 5.5, point 3).
+   A changed directory fails with `Stale`. A binding likewise keeps
+   file mappings out of this path unless its C15 gate establishes the
+   required fault and revocation behavior. Keep callback trust at none
+   and send no keepalive in this path. The K establishment, scheduling
+   and trust rules apply to the wider service.
+   See [keepalive-and-server-time.md](keepalive-and-server-time.md),
+   5.6, points 1 to 10. TC1 and ADR
+   0015 row 7 still cover any callback record the server itself holds.
+
+   **What fresh reads still owe.** A reset or break can cross a fetch
+   which has no cache entry: C16, points 1 to 3 still require its
+   counters at send, rejection of a crossed reply, bounded retry, and
+   the submission check. See 5.6, point 3 (a reply that is never cached)
+   and vfs-contract.md 5.9, points 1 to 7, including pending purges and
+   the out-of-process epoch. Local changes still fence where supported
+   (C16, point 4). C31's break, reset and overload rules and N22,
+   point 7's plain-break rule still matter to this work in flight.
+   Merely discarding a break or acknowledging a reset without that
+   effect can fail these rules. This is a conflict for a mounted read,
+   including with zero lifetimes. C16 and N22 remain Firm. Resolve the
+   in-flight fence or obtain a superseding decision before enabling
+   mounted delivery with this service.
+
+   **Where Q28 becomes mandatory for reuse.** Resolve the wider Q28
+   before the first install or export of a promise, an entry, a grant
+   or an OS lifetime that a later request can use without its own
+   fileserver check, or reuse of data that depends on hearing a
+   break, including in the bounded-revalidation branch. Retaining
+   anonymous file data for reuse also requires revisiting C20.
+   In-flight and submission fencing are required before reuse begins.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -536,8 +574,9 @@ is broken.
 
 #### 5.1.2 The allowlist
 
-The allowlist is closed: a procedure number not in this table is refused
-(5.7, point 1). Numbers and names are from the registry's procedure table
+The wider service refuses a procedure number outside this closed
+allowlist (5.7, point 1). The first-read path has its own smaller table
+(5.1.1, point 2). Numbers and names are from the registry's procedure table
 for the cache manager's callback interface `[K1 rx/RXAFSCB.txt]`; no
 passage of the registry is allowlisted for wire facts yet (section 13,
 Q3), so every number is UNVERIFIED until a capture shows it. None is
@@ -616,6 +655,7 @@ Notes on the table:
 
 #### 5.1.3 Fields IronAFS reads
 
+The first-contact shapes already recorded are in 5.1.1, point 2.
 The order, width and signedness of every field below are MISSING unless
 a point says otherwise: no admissible document gives them (section 12,
 "What was not used"). The capture-backed revision fills them in from raw
@@ -776,7 +816,8 @@ and nothing from the request is used beyond what the outcome names
 
 ### 5.5 Encoding
 
-Every reply is built by the service and sent by Rx, within Rx's caps and
+Every reply is built by the service and sent by Rx. For the first
+anonymous read use rx.md 5.10, point 11. On the wider path use Rx's caps and
 its unverified-source budget: at most twice the bytes received from a
 peer that has not answered Rx's reachability test, and a reply that does
 not fit waits for that test or ends with the call ([rx.md](rx.md), 5.10,
@@ -794,9 +835,14 @@ point 7). The service never sends a datagram itself.
    (O15, "Why"), and a client with one address per family is known to a
    server by the address its own calls come from. Whether supported
    servers accept an empty list is pending the test cell (Q5). The
-   UUID's encoding is the one the VL and FS read specification decodes
-   for a server's identity (#65, its 5.1.3, point 6), UNVERIFIED there;
-   the address record's layout is MISSING (Q1).
+   UUID is stable across starts (C26, point 5) and changes on the
+   events in O42, point 5. In an isolated evidence run use a throwaway
+   test UUID (ADR 0015); keep it fixed across that run's test restarts.
+   A party on the path can read the UUID and link contacts. A caller
+   that can receive traffic at an eligible endpoint can also obtain it.
+   First-contact delivery is limited by rx.md 5.10, point 11. The
+   address record and this UUID's encoding are MISSING (Q1). The VL
+   and FS read UUID layout supplies a lead for the differential capture.
 4. **TellMeAboutYourself's capability vector:** a variable-length vector
    of 32-bit words whose first word is a bit mask, bit 0 its least
    significant bit `[K2 §3, §3.1: UNVERIFIED]` `[K1 cap/client.txt:
@@ -805,10 +851,9 @@ point 7). The service never sends a datagram itself.
    (1) and byte-range locks (5) `[K1 cap/client.txt: UNVERIFIED]`, and
    this build implements none of them; extended callbacks and byte-range
    locks are extensions IronAFS takes only under N22 and N23. A zero word
-   means the same as an absent one `[K2 §3: UNVERIFIED]`, so IronAFS
-   sends one word of 0 `[OWN]`, the shortest vector whose first word
-   exists; whether servers accept an empty vector as well does not
-   matter. The vector is the same to every server (N21, point 1).
+   means the same as an absent one `[K2 §3: UNVERIFIED]`. Test a
+   single zero word (TC3); count, offset and acceptance are still due
+   in Q1. The vector is the same to every server (N21, point 1).
 5. **ProbeUuid (pending):** what a client returns for its own UUID and for
    another is MISSING (Q2). Until the test cell settles it, every
    ProbeUuid call is refused with the unsupported-operation abort (5.7,
@@ -1223,6 +1268,9 @@ point 7). The service never sends a datagram itself.
     its answers.
 
 ### 5.7 What is refused, and what is discarded
+
+For the first-read evidence path use the table in 5.1.1, point 2. The
+wider service uses the following rules.
 
 1. **The unsupported-operation abort.** A call whose procedure number is
    not in the allowlist (5.1.2) is refused with an Rx ABORT carrying the
@@ -1751,27 +1799,57 @@ with a callback state record on the family named.
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
 
+- **C27 First-read cache boundary** (5.1.1, point 2). Two successive
+  anonymous status requests, lookups (positive and negative), directory
+  reads and file reads, with server values changed and the intervening
+  break lost. Each request makes its own RPC and uses its own result.
+  Inspect the binding's cache lifetimes and open flags as well as the
+  daemon. Plant reuse of a status, a negative entry, listing or data,
+  or a positive attribute lifetime; each makes the case fail.
+- **C28 Break during a fresh read** (5.1.1, point 2; C16, points 1 to 3
+  and 6). Hold the reply to an anonymous fetch, deliver a reset or a
+  break covering it, then release the reply. Repeat with the reply
+  between core completion and binding submission. Require the recorded
+  change, the rejection and bounded retry, and the binding check in
+  their prescribed order. An acknowledgement-only service fails this
+  case even when C27 passes. This remains a mounted-read gate.
+
 **Test-cell cases**, in the revision that waits on #47 (section 13, Q2),
 in the test cell's harness, each recorded under the venue rules of
 [README](README.md), "Sources and provenance", rule 4:
 
-- **TC1 What servers call.** Which allowlisted procedures a released
-  fileserver calls on the client's first contact, after the client
-  restarts with the same host UUID, after a server restart, and on a
-  volume release; whether any calls a procedure not in the allowlist and
-  what it does after −455.
+- **TC1 What servers call.** Record successful first calls, after start
+  with the same test UUID, rebind, reopening on the same local endpoint,
+  and server restart. For each server in SR4, capture both ends with
+  answers enabled, then with only the first identity reply withheld and
+  with only the reset reply withheld. A successful stock exchange
+  carrying 205, or a registered source, must give its result shape.
+  Verify that the measured 205 reply, if needed, gets the original
+  read through. Repeat with the first identity reply dropped and then
+  with only its ACK dropped. Record retries, higher calls and final
+  outcome. Include a volume release and record the effect of a
+  documented unsupported-operation refusal separately.
 - **TC2 A14.** Every retransmission of a break dropped while keepalives
   succeed (A14's "Settled by"): what the server does with the client's
   promise, and how and when the client learns of the loss.
-- **TC3 Identity replies.** Whether servers accept an empty address list
-  (Q5), and the capability word of 0.
+- **TC3 Identity replies.** Capture raw 65538 result octets with
+  controlled UUID, address count, addresses and capability values,
+  varying one field at a time. Decode from registered material or the
+  resulting differential fixtures. Test an empty address list and
+  one zero capability word. Require the identity ACK, reset and
+  successful original read. Treat failure of an empty list as Q5.
 - **TC4 ProbeUuid** (Q2).
-- **TC5 Source of callbacks.** The source address and port of each
-  server's callbacks, on IPv4 and through NAT64.
+- **TC5 Source of callbacks.** Compare the exact source address and port
+  of each server's calls with the destination of the live outgoing call,
+  on IPv4 and through NAT64, at start, rebind and reopening. Include a
+  delayed packet from the prior period and a different source port.
+  Record the disposition and the outcome of the original call. A
+  needed identity reply to an unmatched address returns to the owner
+  under ADR 0015, row 4.
 
 ### 10.6 Gaps
 
-- Every layout: MISSING until the capture-backed revision (Q1).
+- The remaining layouts wait for the capture-backed revision (Q1).
 - The pending row (ProbeUuid) and the test-cell cases: the revision that
   waits on #47 (Q2).
 - C7 and C8 need Rx's driver model and the cache's serve path; until both
@@ -1848,6 +1926,7 @@ This specification's own choices:
 | D3 | DECISION | [rx.md](rx.md): 5.2, 5.4, 5.6, 5.7, 5.9 to 5.12 and section 7; [xdr.md](xdr.md): 5.1, 5.2 and 5.4 | 2, 5, 6, 10 |
 | D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding) | 5.1.3, 5.5 |
 | D5 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
+| SR4 | OBSERVED | [rx.md](rx.md), 12.1, repeat of recording 001 | 5.1.1, 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -1868,30 +1947,30 @@ other name here is IronAFS's own.
 
 ### 12.1 Observed behaviour
 
-None yet. The capture-backed revision records the observation lab's
-stage B captures here (#51), and the test-cell revision records TC1 to
-TC5 (#47): a test venue with synthetic cell names, users, keys and data;
-raw bytes first, a protocol analyser only as a later cross-check; each
-observation with its venue, server release, date, scenario and the
-evidence label EXECUTED.
+[rx.md](rx.md), 12.1, SC10 and SR4 record single-packet exchanges.
+SR4 identifies 65538 and 213 on the completed path and 205 on the
+unanswered path. The sizes and results used in 5.1.1, point 2 are
+`[SR4: OBSERVED]`. The repeat's log has lengths and headers, without
+the identity result octets. SB7 corroborates the sizes with provenance
+still due in rx.md. The capture-backed revision records the remaining
+layouts (#51). The test-cell revision records TC1 to TC5 (#47) with
+synthetic cell names, users, keys and data. Use raw bytes first and a
+protocol analyser as a later cross-check. Give the venue, server
+release, date, scenario and evidence label EXECUTED.
 
 ## 13. Open questions
 
-- **Q1. The capture-backed revision** (#51, stage B). Every layout in
-  5.1.3 and 5.5 is MISSING: CallBack's two lists and whether they have
-  equal lengths; how a break names a whole volume, and whether a vnode
-  of 0 occurs; the promise record's three words, the expiry's width,
-  signedness and epoch (a duration, or a time on the server's clock),
-  and which values of the other two words mean "no promise" or another
-  scope; whether read-only volumes get per-file promises; the arguments,
-  if any, of every allowlisted call; the results of each, and whether
-  the break-class results are empty; the address record of WhoAreYou and
-  TellMeAboutYourself; the UUID's encoding there. Recommendation: one
-  campaign with the VL and FS read specification's (#65, Q1), varying
-  one input at a time: a break of one file, of many, on a read-only
-  volume during a release, after a server restart. Blocks: every codec
-  of this specification. All production code of the service, and its
-  registration, also wait for [rx.md](rx.md), Q28 (5.1.1, point 2).
+- **Q1. The capture-backed revision** (#51, stage B). 5.1.1, point 2
+  gives the recorded lengths, opcodes and empty 213 result. The 205
+  result and 65538 result fields (UUID encoding, address count and
+  storage, capability count and words) need TC1 and TC3 or a
+  registered source. Length alone supplies none of those fields.
+  The wider revision still needs CallBack's lists, their lengths and
+  whole-volume form; the promise words and their expiry, meaning and
+  scope; and other allowlisted arguments and results. Pair the run
+  with the VL and FS read specification (#65, Q1), using one-file,
+  many-file, read-only release and restart cases. Codecs wait for their
+  evidence; admission waits for [ADR 0015](../adr/0015-callback-admission.md).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
   then ProbeUuid's row is pending, and every "listed" row rests on leads.
   Recommendation: run TC1 first, since it settles whether the allowlist
@@ -1922,9 +2001,9 @@ evidence label EXECUTED.
   request at its receive deadline without an event (row E1;
   [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
   server, the client never suspects that server for it. How cached data
-  is fenced then is open and blocks the service: [rx.md](rx.md), Q28
-  (5.1.1, point 2). A14 only assumes that the client learns of the loss
-  no later than its next call to that server, through a reset of its
+  is fenced then is open for the wider service. Fresh reads still
+  need their in-flight fence (5.1.1, point 2; [rx.md](rx.md), Q28). A14
+  assumes that the client learns of the loss by its next call, through a reset of its
   callback state or an error; it does not close this. Recommendation: an
   rx.md amendment (class S) that hands the service a notice, with the
   source, for each expired incomplete request on a service that asks for
@@ -1938,8 +2017,9 @@ evidence label EXECUTED.
   which codes servers use for a lost callback. Recommendation: keep the
   conservative reading for M2a and narrow it only from TC2's evidence,
   by an amendment of this specification.
-- **Q8. Discarding an incoming call in Rx.** [rx.md](rx.md) lets a
-  service refuse a call (5.7, point 15), which sends an ABORT whenever
+- **Q8. Discarding an incoming call in Rx.** [rx.md](rx.md), 5.7,
+  point 14 defines immediate silent discard for the first read. On
+  the wider path Rx lets a service refuse a call (5.7, point 15), which sends an ABORT whenever
   the budget allows one, but names no action that ends an incoming call
   at once and never sends. Until it has one, a discarded call (5.7,
   point 3) holds its Rx charge until `rx.in.reply_deadline`, and Rx
@@ -1981,3 +2061,5 @@ Reviewed by DeepSeek and GLM in three rounds on 2026-11-21; the record
 is [2026-11-21-m2a-66-callbacks](../reviews/2026-11-21-m2a-66-callbacks.md).
 What waits for rx.md, Q28, has
 [its own record](../reviews/2026-12-24-55-rx-facts.md).
+The first-read design has a separate
+[author record](../reviews/2026-12-25-55-first-incoming-calls.md).
