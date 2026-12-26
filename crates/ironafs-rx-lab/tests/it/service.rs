@@ -5,26 +5,21 @@
 
 use ironafs_rx::{ServiceId, acceptor::Acceptor, acceptor::Request};
 use ironafs_rx_lab::{IDENTITY_QUESTION, Identity};
+use ironafs_test_support::wire::fixture;
 
-const OWN: &str = include_str!("../fixtures/first-contact/cb2-own.txt");
+pub(super) const OWN: &str = include_str!("../fixtures/first-contact/cb2-own.txt");
 const STOCK: &str = include_str!("../fixtures/first-contact/cb1-stock.txt");
 const UUID: [u8; 16] = [
     0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0x4d, 0xef, 0x80, 0x7f, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
 ];
 
-fn payload(sample: &str, name: &str) -> Vec<u8> {
+pub(super) fn payload(sample: &str, name: &str) -> Vec<u8> {
     let line = sample
         .lines()
         .find(|line| line.starts_with(name))
         .expect("the sample has the line");
     let hex = line.split_once('|').unwrap().1.trim();
-    assert_eq!(hex.len() % 2, 0);
-    hex.as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
+    fixture(hex)
 }
 
 #[test]

@@ -95,8 +95,10 @@ name = "ironafs-rx-lab"
 version = "0.0.0"
 dependencies = [
  "ironafs-client",
+ "ironafs-config",
  "ironafs-net",
  "ironafs-os",
+ "ironafs-proto",
  "ironafs-rx",
  "ironafs-test-support",
  "ironafs-time",

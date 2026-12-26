@@ -15,7 +15,9 @@ publish.workspace = true
 
 [dependencies]
 ironafs-client.workspace = true
+ironafs-config.workspace = true
 ironafs-net.workspace = true
+ironafs-proto.workspace = true
 ironafs-rx.workspace = true
 ironafs-time.workspace = true
 
