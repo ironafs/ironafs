@@ -20,7 +20,7 @@ fn word(input: &[u8], offset: usize) -> Option<u32> {
 }
 
 // rx.md 5.4 and Q1 rows 1 and 7, up to lookup eligibility from the header.
-fn expected_header(input: &[u8], source: Peer) -> Result<[u8; 2], DropReason> {
+fn expected_header(input: &[u8], source: Peer, routed: bool) -> Result<[u8; 2], DropReason> {
     if input.len() > 1444 {
         return Err(DropReason::TooLong);
     }
@@ -43,7 +43,7 @@ fn expected_header(input: &[u8], source: Peer) -> Result<[u8; 2], DropReason> {
         3 | 5..=13 => Err(DropReason::UnusedType),
         1 | 2 if zero_call => Err(DropReason::BadContext),
         1 if flags & 0x20 != 0 => Err(DropReason::Jumbo),
-        4 if zero_call || flags & 1 != 0 => Err(DropReason::Unmatched),
+        4 if zero_call || (flags & 1 != 0 && !routed) => Err(DropReason::Unmatched),
         _ => Ok([kind, flags]),
     }
 }
@@ -67,7 +67,12 @@ fn expected_body(input: &[u8], kind: u8, flags: u8) -> Result<u8, DropReason> {
 
 #[track_caller]
 pub(super) fn check_input(input: &[u8], source: Peer) -> Result<Body<'_>, DropReason> {
-    let expected = expected_header(input, source);
+    let expected = expected_header(input, source, false);
+    assert_eq!(
+        Frame::decode_routed(input, source).map(|_| ()),
+        expected_header(input, source, true).map(|_| ()),
+        "routed header stage, source {source:?}, datagram {input:02x?}"
+    );
     let frame = Frame::decode(input, source);
     assert_eq!(frame, Frame::decode(input, source));
     assert_eq!(

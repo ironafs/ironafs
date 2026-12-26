@@ -130,6 +130,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ironafs-rx_acceptor"
+path = "fuzz_targets/ironafs-rx_acceptor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ironafs-rx_machine"
 path = "fuzz_targets/ironafs-rx_machine.rs"
 test = false

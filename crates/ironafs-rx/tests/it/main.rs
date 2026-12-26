@@ -14,3 +14,7 @@ mod seed_replay;
 
 mod machine;
 mod machine_invariants;
+
+mod acceptor;
+mod acceptor_script;
+mod support;

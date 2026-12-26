@@ -29,7 +29,7 @@ struct Source {
 /// Cumulative run counters. Traffic never evicts source rows.
 pub struct Counts {
     sources: [Option<Source>; 256],
-    drops: [u64; DropReason::AfterLast as usize + 1],
+    drops: [u64; DropReason::ReplyRefused as usize + 1],
     /// Opens that ran out of redraws.
     pub redraws: u64,
     /// Opens that reached the identity bound.
@@ -74,7 +74,7 @@ impl Counts {
             .map(|row| row.counts)
     }
 
-    pub(super) fn drop_packet(&mut self, ip: IpAddr, now: AwakeInstant, reason: DropReason) {
+    pub(crate) fn drop_packet(&mut self, ip: IpAddr, now: AwakeInstant, reason: DropReason) {
         if reason == DropReason::Unmatched
             && let Some(slot) = self
                 .sources
@@ -103,7 +103,7 @@ impl Counts {
         }
     }
 
-    pub(super) fn mismatches(&mut self, service: bool, index: bool) {
+    pub(crate) fn mismatches(&mut self, service: bool, index: bool) {
         self.service_mismatch = self.service_mismatch.saturating_add(u64::from(service));
         self.security_index_mismatch = self
             .security_index_mismatch

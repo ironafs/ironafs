@@ -14,7 +14,7 @@ pub const PACKET_MAX: usize = 1444;
 /// Maximum DATA payload with the null class.
 pub const PAYLOAD_MAX: usize = PACKET_MAX - HEADER_SIZE;
 
-const DATA: u8 = 1;
+pub(crate) const DATA: u8 = 1;
 const ACK: u8 = 2;
 pub(crate) const ABORT: u8 = 4;
 const INITIATOR: u8 = 0x01;
@@ -94,7 +94,7 @@ pub enum DropReason {
     BadContext,
     /// DATA carries the jumbo flag.
     Jumbo,
-    /// ABORT has no eligible outgoing call context in this subset.
+    /// Packet has no eligible call context.
     Unmatched,
     /// Plain ACK lacks the full table and trailer.
     AckShort,
@@ -112,6 +112,20 @@ pub enum DropReason {
     AckBackwards,
     /// DATA is inconsistent with the accepted end of the reply.
     AfterLast,
+    /// Call number is outside the allowed advancing range.
+    StaleCall,
+    /// Service or procedure is unavailable.
+    NoService,
+    /// A start names an unregistered security index.
+    BadSecurityIndex,
+    /// A first-read resource or quota limit refused the candidate.
+    OverloadDropped,
+    /// An incoming reply reached its deadline.
+    ReplyExpired,
+    /// A datagram could not be encoded.
+    EncodeRefused,
+    /// The answer exceeds the service's send budget.
+    ReplyRefused,
 }
 
 impl fmt::Display for DropReason {
@@ -134,6 +148,13 @@ impl fmt::Display for DropReason {
             Self::AckInvalid => "ack_invalid",
             Self::AckBackwards => "ack_backwards",
             Self::AfterLast => "after_last",
+            Self::StaleCall => "stale_call",
+            Self::NoService => "no_service",
+            Self::BadSecurityIndex => "bad_security_index",
+            Self::OverloadDropped => "overload_dropped",
+            Self::ReplyExpired => "reply_expired",
+            Self::EncodeRefused => "encode_refused",
+            Self::ReplyRefused => "reply_refused",
         })
     }
 }
@@ -159,7 +180,7 @@ pub(crate) fn normalize_peer(peer: Peer) -> Result<Peer, DropReason> {
 }
 
 /// Header and source that passed the checks preceding lookup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Frame<'a> {
     header: Header,
     peer: Peer,
@@ -175,6 +196,21 @@ impl<'a> Frame<'a> {
     ///
     /// Returns the first applicable drop reason.
     pub fn decode(datagram: &'a [u8], source: Peer) -> Result<Self, DropReason> {
+        let frame = Self::decode_routed(datagram, source)?;
+        if frame.header.packet_type == ABORT && frame.header.from_initiator() {
+            return Err(DropReason::Unmatched);
+        }
+        Ok(frame)
+    }
+
+    /// Decodes a frame for role dispatch. Either direction of nonzero
+    /// ABORT can reach lookup. Callers check the exact live call before
+    /// interpreting an ABORT body.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first applicable pre-lookup drop reason.
+    pub fn decode_routed(datagram: &'a [u8], source: Peer) -> Result<Self, DropReason> {
         if datagram.len() > PACKET_MAX {
             return Err(DropReason::TooLong);
         }
@@ -213,7 +249,7 @@ impl<'a> Frame<'a> {
         match header.packet_type {
             DATA | ACK if header.call == 0 => return Err(DropReason::BadContext),
             DATA if header.flags & JUMBO != 0 => return Err(DropReason::Jumbo),
-            ABORT if header.call == 0 || header.from_initiator() => {
+            ABORT if header.call == 0 => {
                 return Err(DropReason::Unmatched);
             }
             DATA | ACK | ABORT => {}
@@ -304,6 +340,12 @@ impl<'a> Frame<'a> {
     }
 }
 
+impl fmt::Debug for Frame<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Frame").finish_non_exhaustive()
+    }
+}
+
 /// Packet contents after body checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Body<'a> {
@@ -343,10 +385,10 @@ impl AckBody<'_> {
     }
 }
 
-/// Identity and serial for a packet on an outgoing call.
+/// Identity and serial for a packet on a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SendHeader {
-    /// Whole outgoing epoch word, with bit 31 clear.
+    /// Whole epoch word. The outgoing encoder requires bit 31 clear.
     pub epoch: u32,
     /// Whole connection word.
     pub connection: u32,
@@ -416,14 +458,49 @@ pub fn encode_request(
     payload: &[u8],
     out: &mut [u8],
 ) -> Result<usize, EncodeRefused> {
-    if payload.is_empty() || payload.len() > PAYLOAD_MAX {
+    if payload.is_empty() || header.epoch & 0x8000_0000 != 0 {
+        return Err(EncodeRefused);
+    }
+    encode_data(header, payload, INITIATOR | LAST, out)
+}
+
+/// Writes a one-packet acceptor reply with the initiator's whole identity.
+///
+/// # Errors
+///
+/// Refuses a nonzero channel, an out-of-range call number, an oversized
+/// payload or a short output buffer. An empty final payload is valid.
+pub fn encode_reply(
+    header: SendHeader,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, EncodeRefused> {
+    if header.connection & 3 != 0 || header.call > NUMBER_MAX {
+        return Err(EncodeRefused);
+    }
+    encode_data(header, payload, LAST, out)
+}
+
+pub(crate) const NUMBER_MAX: u32 = 0x7fff_ffff;
+
+pub(crate) fn next_serial(previous: u32) -> u32 {
+    previous.checked_add(1).unwrap_or(1)
+}
+
+fn encode_data(
+    header: SendHeader,
+    payload: &[u8],
+    flags: u8,
+    out: &mut [u8],
+) -> Result<usize, EncodeRefused> {
+    if payload.len() > PAYLOAD_MAX {
         return Err(EncodeRefused);
     }
     let length = HEADER_SIZE
         .checked_add(payload.len())
         .ok_or(EncodeRefused)?;
     let (head, body) = packet_output(header, length, out)?;
-    let mut wire = send_header(header, DATA, 1, INITIATOR | LAST);
+    let mut wire = send_header(header, DATA, 1, flags);
     let sealed = NullClass.seal(&wire, payload);
     wire.security_specific = sealed.security_specific;
     write_header(wire, head);
@@ -459,6 +536,9 @@ pub fn encode_ack(
         ),
         OutgoingAck::PingResponse { serial } => (1, 0, serial, 7),
     };
+    if header.epoch & 0x8000_0000 != 0 {
+        return Err(EncodeRefused);
+    }
     let length = PLAIN_ACK_SIZE;
     let (head, body) = packet_output(header, length, out)?;
     let (prefix, trailers) = body
@@ -487,7 +567,7 @@ fn packet_output(
     length: usize,
     out: &mut [u8],
 ) -> Result<(&mut [u8; HEADER_SIZE], &mut [u8]), EncodeRefused> {
-    if header.call == 0 || header.epoch & 0x8000_0000 != 0 {
+    if header.call == 0 {
         return Err(EncodeRefused);
     }
     out.get_mut(..length)
