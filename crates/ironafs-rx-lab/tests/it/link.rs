@@ -36,7 +36,10 @@ fn next(link: &mut Link, bytes: &mut [u8]) -> Received {
 
 #[test]
 fn a_datagram_arrives_with_the_endpoint_and_its_source() {
-    let (mut a, mut b) = (Link::bind(0).unwrap(), Link::bind(0).unwrap());
+    let (mut a, mut b) = (
+        Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap(),
+        Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap(),
+    );
     let (at_a, at_b) = (at(&a), at(&b));
     let mut bytes = [0; PACKET_MAX + 1];
     assert_eq!(b.receive(&mut bytes).map_len(), Io::WouldBlock);
@@ -53,7 +56,7 @@ fn a_datagram_arrives_with_the_endpoint_and_its_source() {
 
 #[test]
 fn another_generation_and_a_small_buffer_are_refused() {
-    let mut a = Link::bind(0).unwrap();
+    let mut a = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
     let to = at(&a);
     let other = (AddrFamily::V4, EndpointGeneration(2));
     let refused = Io::Error(ErrorKind::InvalidInput);

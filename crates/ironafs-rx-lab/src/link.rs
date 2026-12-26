@@ -3,10 +3,10 @@
 
 //! The IPv4 socket as the connection owner's transport.
 
-use std::io::{self, ErrorKind};
+use std::{io::ErrorKind, net::Ipv4Addr};
 
 use ironafs_client::{Datagram, Io, Received};
-use ironafs_net::{RECEIVE_SIZE, Udp4};
+use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error};
 use ironafs_rx::{AddrFamily, EndpointGeneration, Peer, machine::Local};
 
 /// The one local endpoint of a run. It is never opened again.
@@ -19,14 +19,14 @@ pub struct Link {
 }
 
 impl Link {
-    /// Binds the port; 0 lets the system choose.
+    /// Binds a local address and port, as [`Udp4::bind`] does.
     ///
     /// # Errors
     ///
     /// Returns the system's error.
-    pub fn bind(port: u16) -> io::Result<Self> {
+    pub fn bind(address: Ipv4Addr, port: u16) -> Result<Self, Udp4Error> {
         Ok(Self {
-            socket: Udp4::bind(port)?,
+            socket: Udp4::bind(address, port)?,
         })
     }
 
@@ -35,7 +35,7 @@ impl Link {
     /// # Errors
     ///
     /// Returns the system's error.
-    pub fn port(&self) -> io::Result<u16> {
+    pub fn port(&self) -> Result<u16, Udp4Error> {
         self.socket.port()
     }
 }
