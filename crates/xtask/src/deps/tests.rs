@@ -122,6 +122,8 @@ fn crate_table_names_every_crate_of_the_architecture_once() {
         "xtask",
         "ironafs-sim",
         "ironafs-test-support",
+        // The evidence runs of ADR 0015, outside the architecture's list.
+        "ironafs-rx-lab",
         // check-bans' canary, outside the architecture's list.
         "ironafs-bans-canary",
     ];
@@ -132,6 +134,7 @@ fn crate_table_names_every_crate_of_the_architecture_once() {
     assert_eq!(kind_of("ironafs-os"), Some(Kind::Driver));
     assert_eq!(kind_of("ironafs-disk"), Some(Kind::Driver));
     assert_eq!(kind_of("ironafs-sim"), Some(Kind::TestOnly));
+    assert_eq!(kind_of("ironafs-rx-lab"), Some(Kind::TestOnly));
     assert_eq!(kind_of("xtask"), Some(Kind::Automation));
     assert_eq!(kind_of("ironafs-unknown"), None);
 }

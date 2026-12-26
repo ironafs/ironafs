@@ -91,6 +91,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironafs-rx-lab"
+version = "0.0.0"
+dependencies = [
+ "ironafs-client",
+ "ironafs-net",
+ "ironafs-os",
+ "ironafs-rx",
+ "ironafs-test-support",
+ "ironafs-time",
+]
+
+[[package]]
 name = "ironafs-sim"
 version = "0.0.0"
 dependencies = [

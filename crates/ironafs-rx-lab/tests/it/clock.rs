@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The clock's counts and waits over scripted reads.
+
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
+
+use ironafs_rx_lab::{Source, SystemClock};
+use ironafs_test_support::Flag;
+use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Stamp, Waited, WallTime};
+
+const SECOND: u64 = 1_000_000_000;
+
+/// The three clocks in nanoseconds, moved by the test and by `sleep`.
+#[derive(Clone, Copy)]
+struct Now {
+    boot: u64,
+    awake: u64,
+    wall: u64,
+    failing: Option<ClockKind>,
+}
+
+struct Script {
+    now: Mutex<Now>,
+    /// Values of the next boot reads, before the clock's own.
+    boots: Mutex<VecDeque<u64>>,
+    slept: Mutex<Vec<Duration>>,
+}
+
+struct Handle(&'static Script);
+
+impl Script {
+    fn start() -> (&'static Self, SystemClock<Handle>) {
+        let script: &'static Self = Box::leak(Box::new(Self {
+            now: Mutex::new(Now {
+                boot: 500 * SECOND,
+                awake: 300 * SECOND,
+                wall: 1_000 * SECOND,
+                failing: None,
+            }),
+            boots: Mutex::default(),
+            slept: Mutex::default(),
+        }));
+        (script, SystemClock::new(Handle(script)))
+    }
+
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap()
+    }
+
+    fn pass(&self, nanos: u64) {
+        let mut now = self.now();
+        now.boot += nanos;
+        now.awake += nanos;
+        now.wall += nanos;
+    }
+}
+
+impl Source for Handle {
+    fn monotonic(&self, clock: ClockKind) -> Option<u64> {
+        let now = *self.0.now();
+        if now.failing == Some(clock) {
+            return None;
+        }
+        match clock {
+            ClockKind::Boot => Some(self.0.boots.lock().unwrap().pop_front().unwrap_or(now.boot)),
+            ClockKind::Awake => Some(now.awake),
+            ClockKind::Wall => None,
+        }
+    }
+
+    fn wall(&self) -> Option<WallTime> {
+        let now = *self.0.now();
+        if now.failing == Some(ClockKind::Wall) {
+            return None;
+        }
+        WallTime::UNIX_EPOCH.checked_add(Duration::from_nanos(now.wall))
+    }
+
+    fn sleep(&self, time: Duration) {
+        self.0.slept.lock().unwrap().push(time);
+        self.0.pass(u64::try_from(time.as_nanos()).unwrap());
+    }
+}
+
+/// Boot doubt, awake doubt, episodes.
+fn counts(stamp: Stamp) -> (u64, u64, u64) {
+    (stamp.doubt.boot, stamp.doubt.awake, stamp.episodes)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test builds its deadline from the sample it has just taken"
+)]
+fn after(stamp: &Stamp, kind: ClockKind, time: Duration) -> Deadline {
+    match kind {
+        ClockKind::Boot => Deadline::boot_after(stamp, stamp, time).unwrap(),
+        _ => Deadline::awake_after(stamp, stamp, time).unwrap(),
+    }
+}
+
+#[test]
+fn a_sample_holds_the_three_clocks_and_no_doubt() {
+    let (script, clock) = Script::start();
+    let stamp = clock.sample().unwrap();
+    assert_eq!(stamp.boot.as_nanos(), 500 * SECOND);
+    assert_eq!(stamp.awake.as_nanos(), 300 * SECOND);
+    assert_eq!((stamp.wall.seconds(), counts(stamp)), (1_000, (0, 0, 0)));
+    script.pass(3_600 * SECOND);
+    assert_eq!(counts(clock.sample().unwrap()), (0, 0, 0));
+}
+
+#[test]
+fn each_failed_read_adds_doubt_and_a_run_of_them_is_one_episode() {
+    for kind in [ClockKind::Boot, ClockKind::Awake, ClockKind::Wall] {
+        let (script, clock) = Script::start();
+        clock.sample().unwrap();
+        script.now().failing = Some(kind);
+        for _ in 0..3 {
+            assert_eq!(clock.sample(), Err(ClockError::new(kind)));
+        }
+        script.now().failing = None;
+        assert_eq!(counts(clock.sample().unwrap()), (3, 3, 1), "{kind:?}");
+        script.now().failing = Some(kind);
+        assert!(clock.sample().is_err());
+        script.now().failing = None;
+        assert_eq!(counts(clock.sample().unwrap()), (4, 4, 2), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_clock_that_goes_back_moves_only_the_boot_doubt_and_counts_once() {
+    for kind in [ClockKind::Boot, ClockKind::Awake] {
+        let (script, clock) = Script::start();
+        clock.sample().unwrap();
+        match kind {
+            ClockKind::Boot => script.now().boot -= 5 * SECOND,
+            _ => script.now().awake -= 5 * SECOND,
+        }
+        assert_eq!(counts(clock.sample().unwrap()), (1, 0, 1), "{kind:?}");
+        assert_eq!(counts(clock.sample().unwrap()), (1, 0, 1), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_single_read_that_goes_back_is_seen_by_the_next_sample() {
+    let (script, clock) = Script::start();
+    clock.sample().unwrap();
+    script.now().boot -= 1;
+    clock.boot().unwrap();
+    script.now().boot += 1;
+    assert_eq!(counts(clock.sample().unwrap()), (1, 0, 1));
+}
+
+#[test]
+fn the_second_boot_read_of_a_sample_may_not_fall_below_the_first() {
+    let (script, clock) = Script::start();
+    let start = clock.sample().unwrap().boot.as_nanos();
+    script.boots.lock().unwrap().extend([start + 9, start + 8]);
+    assert_eq!(counts(clock.sample().unwrap()), (1, 0, 1));
+}
+
+#[test]
+fn a_suspend_and_a_wall_jump_count_past_one_second_only() {
+    for (boot, wall, episodes) in [
+        (SECOND, SECOND, 0),
+        (SECOND + 1, SECOND + 1, 1),
+        (0, SECOND, 0),
+        (0, SECOND + 1, 1),
+        (5 * SECOND, 0, 2),
+    ] {
+        let (script, clock) = Script::start();
+        clock.sample().unwrap();
+        script.now().boot += boot;
+        script.now().wall += wall;
+        let stamp = clock.sample().unwrap();
+        assert_eq!(counts(stamp), (0, 0, episodes), "{boot} {wall}");
+    }
+    let (script, clock) = Script::start();
+    clock.sample().unwrap();
+    script.now().wall -= SECOND + 1;
+    assert_eq!(counts(clock.sample().unwrap()), (0, 0, 1), "wall went back");
+}
+
+#[test]
+fn the_time_a_sample_took_is_allowed_for() {
+    let (script, clock) = Script::start();
+    clock.sample().unwrap();
+    let start = script.now().boot;
+    script.now().boot += SECOND + 7;
+    script.now().wall += SECOND + 7;
+    script.boots.lock().unwrap().push_back(start + SECOND);
+    assert_eq!(counts(clock.sample().unwrap()), (0, 0, 0));
+}
+
+#[test]
+fn a_wait_sleeps_in_short_slices_up_to_its_deadline() {
+    for kind in [ClockKind::Boot, ClockKind::Awake] {
+        let (script, clock) = Script::start();
+        let (signal, cancel) = (Flag::default(), Flag::default());
+        let stamp = clock.sample().unwrap();
+        let deadline = after(&stamp, kind, Duration::from_micros(2_500));
+        assert_eq!(
+            clock.wait(&signal, &deadline, &cancel),
+            Waited::DeadlinePassed
+        );
+        assert_eq!(
+            *script.slept.lock().unwrap(),
+            [1_000, 1_000, 500].map(Duration::from_micros)
+        );
+    }
+}
+
+#[test]
+fn a_wait_ends_in_the_order_cancel_clock_deadline_signal() {
+    let (script, clock) = Script::start();
+    let (signal, cancel) = (Flag::set(), Flag::default());
+    let deadline = after(
+        &clock.sample().unwrap(),
+        ClockKind::Boot,
+        Duration::from_secs(1),
+    );
+    assert_eq!(clock.wait(&signal, &deadline, &cancel), Waited::Signalled);
+    script.pass(SECOND);
+    assert_eq!(
+        clock.wait(&signal, &deadline, &cancel),
+        Waited::DeadlinePassed
+    );
+    script.now().failing = Some(ClockKind::Boot);
+    assert_eq!(clock.wait(&signal, &deadline, &cancel), Waited::ClockFailed);
+    script.now().failing = None;
+    assert_eq!(
+        clock.wait(&signal, &deadline, &cancel),
+        Waited::ClockFailed,
+        "the doubt stays above the latch"
+    );
+    assert_eq!(clock.wait(&signal, &deadline, &signal), Waited::Cancelled);
+    assert!(script.slept.lock().unwrap().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_real_clocks_can_be_sampled_and_waited_on() {
+    let clock = SystemClock::new(ironafs_rx_lab::OsTime);
+    let flag = Flag::default();
+    let first = clock.sample().unwrap();
+    let deadline = after(&first, ClockKind::Awake, Duration::from_millis(5));
+    assert_eq!(clock.wait(&flag, &deadline, &flag), Waited::DeadlinePassed);
+    let second = clock.sample().unwrap();
+    assert!(second.awake.checked_duration_since(first.awake).unwrap() >= Duration::from_millis(5));
+    assert_eq!(second.doubt, first.doubt);
+}
+
+#[test]
+fn single_reads_after_a_step_back_do_not_count_it_again() {
+    for kind in [ClockKind::Boot, ClockKind::Awake] {
+        let (script, clock) = Script::start();
+        clock.sample().unwrap();
+        match kind {
+            ClockKind::Boot => script.now().boot -= SECOND / 2,
+            _ => script.now().awake -= SECOND / 2,
+        }
+        for _ in 0..3 {
+            clock.boot().unwrap();
+            clock.awake().unwrap();
+        }
+        assert_eq!(counts(clock.sample().unwrap()), (1, 0, 1), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_suspend_after_a_step_back_is_still_counted() {
+    let (script, clock) = Script::start();
+    clock.sample().unwrap();
+    script.now().boot -= SECOND / 2;
+    assert_eq!(counts(clock.sample().unwrap()), (1, 0, 1));
+    script.pass(SECOND);
+    assert_eq!(counts(clock.sample().unwrap()), (1, 0, 1));
+    script.now().boot += 5 * SECOND;
+    script.now().wall += 5 * SECOND;
+    assert_eq!(counts(clock.sample().unwrap()), (1, 0, 2));
+}
