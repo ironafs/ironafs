@@ -11,6 +11,9 @@ and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
 Amended 2026-12-20 (#77): C5, point 1.
+Partly superseded by [ADR 0015](0015-callback-admission.md) (C40, N1, N7 and
+O23, for incoming connections only, as its "What it supersedes" states),
+2026-12-25.
 
 ## Context
 

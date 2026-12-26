@@ -13,7 +13,7 @@ decides anything that is hard to change later.
 | [0001](0001-licence-and-dont-copy.md) | Licence and the don't-copy rule: GPL-3.0-or-later, no code from other AFS implementations | accepted; partly superseded by 0007 (2026-11-30) |
 | [0002](0002-ai-use-and-attribution.md) | AI use, commit attribution and working in the open | accepted; partly superseded by 0003 |
 | [0003](0003-branch-work-and-ai-disclosure.md) | Branch work and AI disclosure | accepted 2026-11-19 (#10) |
-| [0004](0004-architecture.md) | The architecture: core, OS layers, operations, negotiation and formats | accepted 2026-11-20; amended 2026-11-20 (#32), 2026-11-21 (#101, #53) and 2026-11-27 (#213); partly superseded by 0006 (2026-11-21) and by 0007 (N31, point 2) (2026-11-30); amended 2026-12-15 (#394) |
+| [0004](0004-architecture.md) | The architecture: core, OS layers, operations, negotiation and formats | accepted 2026-11-20; amended 2026-11-20 (#32), 2026-11-21 (#101, #53) and 2026-11-27 (#213); partly superseded by 0006 (2026-11-21) and by 0007 (N31, point 2) (2026-11-30); amended 2026-12-15 (#394); partly superseded by 0015 (2026-12-25) |
 | [0005](0005-ironafs-os.md) | `ironafs-os`, the crate for the operating-system calls that need `unsafe` | accepted 2026-11-21 (#101); amended 2026-11-22 (#152; #153); amended 2026-11-24 (#146) and 2026-11-25 (#187); amended 2026-12-05 (#246); partly superseded by 0008 (2026-12-05); partly superseded by [0010](0010-linux-role-id-and-capability-validators.md) (2026-12-14, point 6.5's validator list only); partly superseded by [0011](0011-linux-abi-headers-before-implementation.md) (2026-12-14, #401); amended 2026-12-15 (#394); amended 2026-12-15 (#343) |
 | [0006](0006-rx-unprotected-packets.md) | Rx: what an unprotected packet may change | accepted 2026-11-21 (#102) |
 | [0007](0007-fuse-sources-not-read.md) | The don't-copy rule for FUSE: the kernel's implementation is not read | accepted 2026-11-30 (#279) |
@@ -21,6 +21,7 @@ decides anything that is hard to change later.
 | [0009](0009-bind-macos-cell-host-guard-to-directory-descriptors.md) | Bind the macOS cell host guard to directory descriptors | accepted 2026-12-08 by the owner (#356) |
 | [0010](0010-linux-role-id-and-capability-validators.md) | Fuzz the Linux role ID and capability read-back validators | accepted 2026-12-14 by the owner (#403) |
 | [0011](0011-linux-abi-headers-before-implementation.md) | Mirror approved Linux ABI headers before implementation | accepted 2026-12-14 by the owner (#401); partly supersedes [0005](0005-ironafs-os.md), points 2 and 6.7 |
+| [0015](0015-callback-admission.md) | When the client answers a fileserver's callbacks | accepted 2026-12-25 by the owner (#492); partly supersedes [0004](0004-architecture.md) (C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23, what remains), for incoming connections only |
 
 ## How an ADR is made
 
