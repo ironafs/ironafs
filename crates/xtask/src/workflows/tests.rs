@@ -36,14 +36,22 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_refuses_a_step_between_the_two_it_removes() {
-    let first = "        run: cargo --locked xtask check-retries\n";
+fn approved_base_removes_only_the_reuse_report_self_test() {
+    let step = "      - name: Prove the reuse report catches planted cases and historical pairs\n";
     for source in [
         include_str!("../../../../.github/workflows/ci.yml"),
         include_str!("../../../../.github/workflows/ci-main.yml"),
     ] {
-        self_test::approved_base(source).unwrap();
-        let planted = source.replace(first, &format!("{first}      - run: \"true\"\n"));
+        let base = self_test::approved_base(source).unwrap();
+        assert_eq!(base.lines().count() + 2, source.lines().count());
+        assert!(!base.contains("xtask reuse-report --self-test"));
+        for kept in [
+            "        run: cargo --locked xtask check-retries\n",
+            "        run: cargo --locked xtask check-retries --self-test\n",
+        ] {
+            assert!(base.contains(kept), "{kept}");
+        }
+        let planted = source.replace(step, &format!("{step}        if: always()\n"));
         assert_ne!(planted, source);
         let found = self_test::approved_base(&planted);
         assert!(
@@ -51,6 +59,49 @@ fn approved_base_refuses_a_step_between_the_two_it_removes() {
                 if *found == ["fixture replacement did not change the input"]),
             "{found:?}"
         );
+    }
+}
+
+#[test]
+fn both_ci_workflows_name_every_xtask_self_test() {
+    // By command alone: the reviewed blob pins bind each step's job and
+    // conditions.
+    // TODO(#73): add a CI step for `plant --self-test`.
+    let unwired = ["plant"];
+    let usage = crate::args::UsageError::MissingCommand.to_string();
+    let (_, commands) = usage.split_once("usage: cargo xtask ").unwrap();
+    let inventory: std::collections::BTreeSet<&str> = commands
+        .split(" | ")
+        .filter(|entry| entry.contains("--self-test"))
+        .filter_map(|entry| entry.split_whitespace().next())
+        .filter(|command| !unwired.contains(command))
+        .collect();
+    assert!(inventory.contains("reuse-report"), "{inventory:?}");
+    for (file, source) in [
+        (
+            "ci.yml",
+            include_str!("../../../../.github/workflows/ci.yml"),
+        ),
+        (
+            "ci-main.yml",
+            include_str!("../../../../.github/workflows/ci-main.yml"),
+        ),
+    ] {
+        let run: std::collections::BTreeSet<&str> = source
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim_start();
+                let mut words = line
+                    .strip_prefix("run: ")
+                    .unwrap_or(line)
+                    .strip_prefix("cargo --locked xtask ")?
+                    .split_whitespace();
+                let command = words.next()?;
+                words.any(|word| word == "--self-test").then_some(command)
+            })
+            .collect();
+        let missing: Vec<_> = inventory.difference(&run).collect();
+        assert_eq!(missing, Vec::<&&str>::new(), "{file}");
     }
 }
 

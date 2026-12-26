@@ -4,26 +4,30 @@
 //! Per-input invariants for the FUSE codec tests and fuzz target
 //! (fuse-codec.md 10.4).
 
+use ironafs_fuse::errno::for_read_only_mount;
 use ironafs_fuse::init::InitConfig;
-use ironafs_fuse::request::{DecodeError, Header, Request};
+use ironafs_fuse::request::{DecodeError, Header, Malformed, Read, Request};
 use ironafs_fuse::session::Session;
+use ironafs_fuse::{Errno, NotDecodedOpcode};
 
 /// The size of the input header (fuse-codec.md 5.1, point 2).
 const HEADER_SIZE: usize = 40;
 /// The fuzz input budget (fuse-codec.md 10.4).
 const INPUT_CAP: usize = 4096;
+/// The most bytes a READDIR may ask for (fuse-codec.md 5.2).
+pub(super) const SIZE_CAP: u32 = 1_048_576;
 
 type Decoded<'a> = Result<(Header, Request<'a>), DecodeError>;
 
 /// Decodes inputs within the harness budget twice in each phase, checks
-/// that the outcomes agree, and checks any accepted LOOKUP name against
-/// the wire bytes. Returns the phase outcomes for stable replay, or `None`
-/// for an input over the budget.
+/// that the outcomes agree, and checks what was accepted against the wire
+/// bytes ([`assert_wire_values`]). Returns the phase outcomes for stable
+/// replay, or `None` for an input over the budget.
 ///
 /// # Panics
 ///
 /// Panics if the fixture cannot negotiate, the outcomes differ within a
-/// phase, or a decoded name differs from the wire bytes.
+/// phase, or a decoded value differs from the wire bytes.
 #[track_caller]
 pub(super) fn check_input(input: &[u8]) -> Option<(Decoded<'_>, Decoded<'_>)> {
     if input.len() > INPUT_CAP {
@@ -39,10 +43,8 @@ pub(super) fn check_input(input: &[u8]) -> Option<(Decoded<'_>, Decoded<'_>)> {
     assert_same_decode(&before, &Session::new().decode(input));
     let after = decode_negotiated();
     assert_same_decode(&after, &decode_negotiated());
-    for outcome in [&before, &after] {
-        if let Ok((_, Request::Lookup { name, .. })) = outcome {
-            assert_lookup_name(input, name.as_bytes());
-        }
+    for (_, request) in [&before, &after].into_iter().flatten() {
+        assert_wire_values(input, request);
     }
     Some((before, after))
 }
@@ -130,6 +132,7 @@ fn assert_same_decode(first: &Decoded<'_>, second: &Decoded<'_>) {
                         second,
                         Request::NotDecoded { opcode: other, reply: _ } if opcode == other
                     ),
+                    Request::NotifyReply => matches!(second, Request::NotifyReply),
                     Request::Unknown { opcode, reply: _ } => matches!(
                         second,
                         Request::Unknown { opcode: other, reply: _ } if opcode == other
@@ -166,13 +169,91 @@ fn assert_same_decode_rejects_different_forget_nlookup() {
     );
 }
 
+/// Checks an accepted LOOKUP, READDIR or request that is not decoded
+/// against the wire bytes (fuse-codec.md 10.2).
+///
+/// # Panics
+///
+/// Panics if a value differs from the wire bytes, or if a request that is
+/// not decoded is answered with another error than `EROFS` or
+/// `EOPNOTSUPP`, or a RENAME2 with another than `EINVAL`.
+#[track_caller]
+pub(super) fn assert_wire_values(input: &[u8], request: &Request<'_>) {
+    match request {
+        Request::Lookup { name, .. } => assert_lookup_name(input, name.as_bytes()),
+        Request::Readdir { read, .. } => assert_readdir(input, read),
+        Request::NotDecoded { opcode, .. } => {
+            assert_eq!(wire_u32(input, 4), Some(*opcode as u32));
+            let errno = for_read_only_mount(*opcode);
+            let allowed = match opcode {
+                NotDecodedOpcode::Rename2 => errno == Errno::EINVAL,
+                _ => matches!(errno, Errno::EROFS | Errno::EOPNOTSUPP),
+            };
+            assert!(allowed, "{opcode:?} is answered {errno:?}");
+        }
+        _ => {}
+    }
+}
+
+/// Why a READDIR with this body is refused, if it is, in the order of
+/// fuse-codec.md 5.4: 40 bytes, no `read_flags` but bit 1, and a size of at
+/// most 1 MiB.
+pub(super) fn readdir_refusal(body: &[u8]) -> Option<Malformed> {
+    let found = body.len();
+    if found != 40 {
+        let expected = 40;
+        return Some(Malformed::BodyLength { expected, found });
+    }
+    if !matches!(wire_u32(body, 20), Some(0 | 2)) {
+        return Some(Malformed::UnknownFlags);
+    }
+    if wire_u32(body, 16) > Some(SIZE_CAP) {
+        return Some(Malformed::OutOfRange);
+    }
+    None
+}
+
+/// Checks a decoded READDIR against its body (fuse-codec.md 5.1, point 4).
+///
+/// # Panics
+///
+/// Panics if the body is one to refuse or a field differs from the wire
+/// bytes.
+#[track_caller]
+fn assert_readdir(input: &[u8], read: &Read) {
+    let body = input.get(HEADER_SIZE..).unwrap_or_default();
+    assert_eq!(readdir_refusal(body), None);
+    assert_eq!(wire_u64(input, 40), Some(read.fh));
+    assert_eq!(wire_u64(input, 48), Some(read.offset));
+    assert_eq!(wire_u32(input, 56), Some(read.size));
+    // Bit 1 of `read_flags` says `lock_owner` is set.
+    let lock_owner = wire_u64(input, 64).filter(|_| wire_u32(input, 60) == Some(2));
+    assert_eq!(read.lock_owner, lock_owner);
+    assert_eq!(wire_u32(input, 72), Some(read.flags));
+}
+
+/// The `N` bytes at `offset`, if the input holds them.
+fn wire<const N: usize>(input: &[u8], offset: usize) -> Option<[u8; N]> {
+    input.get(offset..)?.first_chunk().copied()
+}
+
+/// The little-endian u32 at `offset`, if the input holds it.
+fn wire_u32(input: &[u8], offset: usize) -> Option<u32> {
+    wire(input, offset).map(u32::from_le_bytes)
+}
+
+/// The little-endian u64 at `offset`, if the input holds it.
+fn wire_u64(input: &[u8], offset: usize) -> Option<u64> {
+    wire(input, offset).map(u64::from_le_bytes)
+}
+
 /// Checks that the decoded LOOKUP name is the wire body before its NUL.
 ///
 /// # Panics
 ///
 /// Panics if the input has no terminating NUL or the name bytes differ.
 #[track_caller]
-pub(super) fn assert_lookup_name(input: &[u8], name: &[u8]) {
+fn assert_lookup_name(input: &[u8], name: &[u8]) {
     let wire_name = input
         .get(HEADER_SIZE..)
         .and_then(|body| body.strip_suffix(&[0]));

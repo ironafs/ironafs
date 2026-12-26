@@ -5,11 +5,11 @@
 //! (fuse-codec.md 10.2): it never panics, and what it accepts it reports
 //! faithfully.
 
-use ironafs_fuse::request::{DecodeError, Header, Request};
+use ironafs_fuse::request::{DecodeError, Header, Malformed, Request};
 use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
 
-use super::decode_invariants::{assert_lookup_name, settle};
+use super::decode_invariants::{SIZE_CAP, assert_wire_values, readdir_refusal, settle};
 
 #[test]
 fn decode_never_panics_on_any_bytes() {
@@ -37,9 +37,79 @@ struct Framed {
     minor: u32,
 }
 
+/// A request with this header, `total_extlen` and body (fuse-codec.md 5.1,
+/// point 2).
+pub(super) fn frame(header: &Header, extlen: u16, body: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(40 + body.len()).unwrap();
+    [
+        &len.to_le_bytes()[..],
+        &header.opcode.to_le_bytes(),
+        &header.unique.to_le_bytes(),
+        &header.nodeid.to_le_bytes(),
+        &header.uid.to_le_bytes(),
+        &header.gid.to_le_bytes(),
+        &header.pid.to_le_bytes(),
+        &extlen.to_le_bytes(),
+        &[0, 0],
+        body,
+    ]
+    .concat()
+}
+
+/// What the specification makes of a framed request.
+#[derive(Debug, PartialEq, Eq)]
+enum Expected {
+    /// Refused, for this reason.
+    Refused(Malformed),
+    /// Accepted as a READDIR.
+    Readdir,
+    /// Named, with its body unread.
+    NotDecoded,
+    /// `NOTIFY_REPLY`, likewise.
+    NotifyReply,
+    /// A number the interface does not define.
+    Unknown,
+    /// An opcode the codec decodes, whose body this property does not judge.
+    Unjudged,
+}
+
+/// A READDIR body with these fields (fuse-codec.md 5.1, point 4).
+pub(super) fn readdir_body(
+    [fh, offset, lock_owner]: [u64; 3],
+    [size, read_flags, flags, padding]: [u32; 4],
+) -> Vec<u8> {
+    [
+        &fh.to_le_bytes()[..],
+        &offset.to_le_bytes(),
+        &size.to_le_bytes(),
+        &read_flags.to_le_bytes(),
+        &lock_owner.to_le_bytes(),
+        &flags.to_le_bytes(),
+        &padding.to_le_bytes(),
+    ]
+    .concat()
+}
+
+/// A READDIR body around the size cap, with known or unknown `read_flags`.
+fn any_readdir_body(source: &mut Source) -> Vec<u8> {
+    let size = if source.bool() {
+        u32::try_from(source.u64_in(0..=u64::from(SIZE_CAP))).unwrap()
+    } else {
+        u32::try_from(source.u64_in(u64::from(SIZE_CAP - 1)..=u64::from(SIZE_CAP + 2))).unwrap()
+    };
+    let read_flags = *source.pick(&[0, 2, 1]);
+    readdir_body(
+        [source.u64(), source.u64(), source.u64()],
+        [size, read_flags, source.u32(), source.u32()],
+    )
+}
+
 impl Framed {
     fn generate(source: &mut Source) -> Self {
-        let opcode = if source.bool() {
+        let readdir = source.weighted(&[3, 1]) == 1;
+        let opcode = if readdir {
+            28
+        } else if source.bool() {
             u32::try_from(source.u64_in(0..=60)).unwrap()
         } else {
             source.u32()
@@ -54,49 +124,132 @@ impl Framed {
                 pid: source.u32(),
             },
             extlen: if source.bool() { 0 } else { source.u16() },
-            body: source.bytes(0..=300),
+            body: if readdir {
+                any_readdir_body(source)
+            } else {
+                source.bytes(0..=300)
+            },
             minor: u32::try_from(source.u64_in(0..=46)).unwrap(),
         }
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let len = u32::try_from(40 + self.body.len()).unwrap();
-        [
-            &len.to_le_bytes()[..],
-            &self.header.opcode.to_le_bytes(),
-            &self.header.unique.to_le_bytes(),
-            &self.header.nodeid.to_le_bytes(),
-            &self.header.uid.to_le_bytes(),
-            &self.header.gid.to_le_bytes(),
-            &self.header.pid.to_le_bytes(),
-            &self.extlen.to_le_bytes(),
-            &[0, 0],
-            &self.body,
-        ]
-        .concat()
+        frame(&self.header, self.extlen, &self.body)
+    }
+
+    /// What the request must decode to, from its fields alone
+    /// (fuse-codec.md 5.4).
+    fn expected(&self) -> Expected {
+        let opcode = self.header.opcode;
+        if self.minor < 23 {
+            // Still before INIT, whose own body is not judged here.
+            return if opcode == 26 {
+                Expected::Unjudged
+            } else {
+                Expected::Refused(Malformed::BeforeInit)
+            };
+        }
+        if opcode == 26 {
+            return Expected::Refused(Malformed::InitAgain);
+        }
+        if self.minor >= 38 && self.extlen != 0 {
+            return Expected::Refused(Malformed::Extensions);
+        }
+        match opcode {
+            28 => readdir_refusal(&self.body).map_or(Expected::Readdir, Expected::Refused),
+            41 => Expected::NotifyReply,
+            0 | 7 | 19 | 54.. => Expected::Unknown,
+            // The 32 opcodes of 5.4, point 12, by their numbers.
+            4 | 6 | 8..=13 | 16 | 20..=24 | 30..=33 | 35 | 37 | 39 | 40 | 43..=51 | 53 => {
+                Expected::NotDecoded
+            }
+            _ => Expected::Unjudged,
+        }
+    }
+
+    /// Decodes the framed bytes in a session at its minor.
+    fn decode<'a>(&self, bytes: &'a [u8]) -> Result<(Header, Request<'a>), DecodeError> {
+        let mut session = Session::new();
+        if self.minor >= 23 {
+            settle(&mut session, self.minor);
+        }
+        session.decode(bytes)
+    }
+
+    /// Marks which of the cases the property is about this one is.
+    fn mark(self, source: &mut Source) -> Self {
+        match self.expected() {
+            Expected::Readdir if self.body[20] == 2 => {
+                source.mark_label("a readdir with a lock owner");
+            }
+            Expected::Readdir => source.mark_label("a readdir without a lock owner"),
+            Expected::Refused(_) if self.header.opcode == 28 => {
+                source.mark_label("a refused readdir");
+            }
+            Expected::NotDecoded => source.mark_label("not decoded"),
+            _ => {}
+        }
+        self
+    }
+}
+
+/// Checks that the outcome is the one expected of the input.
+#[track_caller]
+fn assert_expected(expected: &Expected, outcome: &Result<(Header, Request<'_>), DecodeError>) {
+    let holds = match (expected, outcome) {
+        (Expected::Refused(malformed), Err(DecodeError::Request(error))) => {
+            *malformed == error.malformed
+        }
+        (
+            Expected::Unjudged,
+            Ok((_, Request::NotDecoded { .. } | Request::NotifyReply | Request::Unknown { .. })),
+        ) => false,
+        (Expected::Readdir, Ok((_, Request::Readdir { .. })))
+        | (Expected::NotDecoded, Ok((_, Request::NotDecoded { .. })))
+        | (Expected::NotifyReply, Ok((_, Request::NotifyReply)))
+        | (Expected::Unknown, Ok((_, Request::Unknown { .. })))
+        | (Expected::Unjudged, _) => true,
+        _ => false,
+    };
+    assert!(holds, "expected {expected:?}, not {outcome:?}");
+}
+
+/// The id the reply of a LOOKUP, a READDIR or a request that is not decoded
+/// carries.
+fn reply_unique(request: &Request<'_>) -> Option<u64> {
+    match request {
+        Request::Lookup { reply, .. } => Some(reply.unique()),
+        Request::Readdir { reply, .. } => Some(reply.unique()),
+        Request::NotDecoded { reply, .. } => Some(reply.unique()),
+        _ => None,
     }
 }
 
 #[test]
 fn decode_reports_framed_requests_faithfully() {
-    Property::new("decode keeps the header and the name of a framed request")
+    Property::new("decode keeps the header and the values of a framed request")
         .cases(4096)
-        .check(Framed::generate, |framed| {
-            let bytes = framed.bytes();
-            let mut session = Session::new();
-            if framed.minor >= 23 {
-                settle(&mut session, framed.minor);
-            }
-            match session.decode(&bytes) {
-                Ok((header, request)) => {
-                    assert_eq!(header, framed.header);
-                    if let Request::Lookup { name, reply } = request {
-                        assert_eq!(reply.unique(), framed.header.unique);
-                        assert_lookup_name(&bytes, name.as_bytes());
+        .require_label("a readdir with a lock owner", 50)
+        .require_label("a readdir without a lock owner", 50)
+        .require_label("a refused readdir", 50)
+        .require_label("not decoded", 50)
+        .check(
+            |source| Framed::generate(source).mark(source),
+            |framed| {
+                let bytes = framed.bytes();
+                let outcome = framed.decode(&bytes);
+                assert_expected(&framed.expected(), &outcome);
+                match outcome {
+                    Ok((header, request)) => {
+                        assert_eq!(header, framed.header);
+                        assert_wire_values(&bytes, &request);
+                        if let Some(unique) = reply_unique(&request) {
+                            assert_eq!(unique, framed.header.unique);
+                        }
                     }
+                    Err(DecodeError::Request(error)) => assert_eq!(error.header, framed.header),
+                    Err(DecodeError::Frame(error)) => panic!("a framed request: {error:?}"),
                 }
-                Err(DecodeError::Request(error)) => assert_eq!(error.header, framed.header),
-                Err(DecodeError::Frame(error)) => panic!("a framed request: {error:?}"),
-            }
-        });
+            },
+        );
 }

@@ -24,7 +24,7 @@ an ADR decides, and restates no decision as its own.
 | C7 | 1 to 6 | Working | 5.1, 5.4 to 5.7 |
 | C8 | 1 to 3 | Firm | 5.3, 5.11 |
 | C9 | 1 to 5 | Working | 5.6, point 2; 5.8, points 3 and 4; 5.12, point 6 |
-| C10 | 6 | Working | 5.6, point 9; 5.12, point 2 |
+| C10 | 6 | Working | 5.6, point 9; 5.12, point 2; 13, Q10 |
 | C11 | 2, 4, 10 | Working | 5.2; 5.6, point 1 |
 | C13 | 1 to 5 | Firm | 5.3; 5.5 |
 | C14 | 1, 3 | Working | 5.3, point 3; 5.8, point 9 |
@@ -41,7 +41,7 @@ an ADR decides, and restates no decision as its own.
 | L29 | 1, 2 | Firm | 5.2, point 2 |
 | N41 | 1 to 4, 7, 9, 10 | Firm | 5.2, point 5 |
 | N43 | 1, 2 | Working | 5.12 |
-| N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8 |
+| N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8; 13, Q10 |
 | N47 | 3, 5 | Firm | 5.10; 5.12 |
 | O45 | 3 | Working | 5.8 |
 | ADR 0004 S1 | | (specification item) | 2 |
@@ -288,7 +288,7 @@ named, and nothing else happens.
 | A `control` reply | 1,048,576 bytes (the local IPC specification's reply cap) | `Protocol` | [OWN] point 6 |
 | Subscriptions | one per directory handle; 1,024 per binding | a second on one handle: `Conflict`; past 1,024: `Busy` | [OWN] point 9 |
 | Byte-range locks held | 4,096 per credential context | `Busy` | [OWN] point 9 |
-| `forget` count | the references the binding holds | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
+| `forget` count | the references the binding holds, its hold on its root aside | saturates; a layer fault, counted | [OWN] 5.6, point 4 |
 | Open requests per binding | the request table's size, 1,024 entries | `Busy`, counted | [ADR 0004 C39.2: Working]; [OWN] size, 5.8 |
 | Open handles per binding | the context's budget (C27, point 4) | `Busy` | [ADR 0004 C11.10: Working] |
 | Pinned nodes | the pinning context's budget | `Busy` | [ADR 0004 C11.10: Working] |
@@ -313,7 +313,7 @@ named, and nothing else happens.
    refuse a longer one with `ENAMETOOLONG` rather than truncate it `[E63:
    CONFIRMED]` (`FSVolume.h`, `maximumNameLength`, `truncatesLongNames`), so
    the macOS layer declares 255 and never truncates; Linux's `NAME_MAX` is
-   255 bytes [UNVERIFIED: no registered source yet, section 13, Q6]. A
+   255 bytes `[E74 limits.h: CONFIRMED]`. A
    longer name could reach a POSIX application only by truncation, which
    L29, point 1, forbids. A name the server returns that is not a valid
    `Name` fails the operation that met it (5.12, point 5). The Windows name
@@ -485,23 +485,39 @@ value (5.7, point 1).
    ADR 0004's C7, point 2, which names only an open's disposition and share
    access [OWN]. `open_directory` takes a node from every layer. The rules
    below hold for both. How the binding's reference is checked at the claim
-   is open (section 13, Q10), and so is how a lookup is recorded (Q11).
-   Until both are settled, no core opens a file or directory by node.
+   is open (section 13, Q11), and so is how a lookup is recorded (Q12).
+   Until both are settled, `ironafs-client` opens no file or directory by
+   node. The scripted core of `ironafs-test-support` may, by the rules
+   below. It settles neither question.
 
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
    the open with `Stale` and releases anything the open acquired, as for
-   a reply that lost its claim (section 13, Q10). The open gives the
+   a reply that lost its claim (section 13, Q11). The open gives the
    binding no further reference.
 
    The id grants no rights. The caller's own credential context, at its
    current generation, must have looked the node up on this binding (C18,
    point 1; C19, point 1); otherwise the open is refused with `Stale`.
-   What holds for the binding's root node is open (section 13, Q11).
+   `open_directory` on the binding's root, below, is the one exception.
+
    The open uses the volume routing of that lookup (C11, point 9). The
    core checks the caller's effective AFS rights on the node and the
    node's kind. Rights on the directories above the node were checked at
    the lookup and are not checked again.
+
+   **The binding's root node.** A layer has no name to look the root up
+   by. So attaching a binding tells the layer the id of its root, a
+   directory, and makes the binding hold that node for every rule of this
+   page, from then until teardown (5.8, point 9). `forget` and `reclaim` do
+   not end this hold, and a layer keeps the id until teardown whatever its
+   system forgets. `open_directory` on the root needs no earlier lookup
+   by its caller. Every other rule for a directory that the caller looked
+   up applies, those of 5.9 and 5.10 included. Rights, routing, status and
+   entries are the ones that the caller's own context obtains (C18, point 1;
+   C19, point 1) [OWN]. That context may be one without a login. This is
+   for a root that is the same node in every context. A root that differs
+   by context (C11, point 9) is open (section 13, Q12).
 
    For `open` by node the core also checks share access. A file that it
    still tracks as unlinked while open (C10, point 1) is refused with
@@ -555,6 +571,12 @@ C13.2, C13.3: Firm].
    entries were returned in earlier replies fails its next call; a cookie
    the core did not issue for this handle, or one from before the
    directory changed, fails with `Stale` [OWN; ADR 0004 C46.4: Working].
+   **No entries is the end only if the completion says that the listing
+   ended.** No entries without that end has one cause: the next entry alone
+   is over the budget. A layer carries the end state to its reply, and
+   answers that case with an error, never with what its system reads as the
+   end; on Linux the error is `EINVAL` (fuse-codec.md 5.5, point 12) [OWN;
+   ADR 0004 C46.4: Working].
 4. **Rename and delete through a handle** also need the delete right on
    the source directory; a rename needs fresh authority on the target
    directory [ADR 0004 C7.3: Working].
@@ -635,7 +657,8 @@ C13.2, C13.3: Firm].
    [ADR 0004 C7.4: Working].
 4. **`forget` counts are bounded.** A count larger than the references the
    binding holds drops them all and is counted as a layer fault; it never
-   wraps [OWN].
+   wraps [OWN]. The hold on the binding's root that attaching gave is no
+   such reference, and stays (5.4, point 6).
 5. **Unknown critical extensions.** A request whose `Extensions` holds a
    critical tag the core does not know is refused whole with
    `NotSupported` before any effect [ADR 0004 N41.4: Firm]. The completion
@@ -662,7 +685,24 @@ C13.2, C13.3: Firm].
    `NotSupported`, per operation, never by refusing the kind for the whole
    binding [ADR 0004 N46.1: Working; N43.1, N43.2: Working]. Each value a
    reserved operation carries is checked against 5.2's caps first, so a
-   refusal never follows an unchecked value. Copy-range, allocate and punch
+   refusal never follows an unchecked value. **One exception, on a
+   read-only mount only:** a layer may refuse a change that it does not
+   decode by its kind alone, with its values unread. It refuses each
+   request by itself, never the kind for the whole binding. A kind of
+   request reserved whole, or one that the contract does not name, stays
+   `NotSupported`: the contract offers no form of it, so the mount is not
+   what refuses it. A rename with flags, or one that carries flags the
+   layer did not read, stays `NotSupported` as well, shown as point 9 says; section
+   13, Q10, asks whether it may be `ReadOnly`. Any
+   other change is `ReadOnly`, and so is a create, whatever kind of node it
+   asks for. The reason: no value can make the change
+   succeed there, and none reaches the core; a malformed request gets this
+   refusal in place of its value's error [OWN; fuse-codec.md 5.4, point
+   12]. **A request that is no change,** and that the layer does not
+   decode, is refused by its kind alone too, with `NotSupported`, on any
+   mount. Where the contract offers its operation, the layer's
+   specification says what must be decoded before the layer ships [OWN].
+   Copy-range, allocate and punch
    are handle operations (two handles for a copy); extended-attribute
    writes and removals are caller operations (C7's rule) [OWN].
    A successful copy-range requires a reviewed enabling specification.
@@ -674,7 +714,8 @@ C13.2, C13.3: Firm].
    application sees the operating system's "invalid argument" for "do not
    replace". Both hold: the POSIX layers present `NotSupported` from a
    rename with flags as `EINVAL`, a per-operation row of 5.12, point 2,
-   and every other `NotSupported` as that table says [ADR 0004 N46.1,
+   and every other `NotSupported` as that table says. Windows would show
+   `STATUS_INVALID_PARAMETER` (proposed; S2 settles) [ADR 0004 N46.1,
    C10.6: Working; OWN: the reconciliation]. `Reserved::RenameFlags`'s
    refusal in `ironafs-vfs` is `NotSupported`, which this keeps.
 
@@ -716,8 +757,8 @@ C13.2, C13.3: Firm].
 
 ### 5.8 The request table, deadlines and the completion owner
 
-Whether the steps of this section are enough is open (section 13, Q10).
-Until that is settled, nothing is built on them.
+Whether the steps of this section are enough is open (section 13, Q11).
+Until that is settled, nothing is built on them but what Q11 excepts.
 
 1. **One table per binding.** The core keeps, per binding, a table of
    contract requests, bounded at 1,024 entries [OWN: twice a generous
@@ -833,7 +874,7 @@ Until that is settled, nothing is built on them.
    that wait is bounded by the kernel's acceptance of a reply, and a write
    that fails empties its place (point 5) [the seams specification, 5.7,
    point 4; OWN: the writing set]. Teardown also revokes the binding's
-   handles [ADR 0004 C14.3: Working].
+   handles [ADR 0004 C14.3: Working] and ends its hold on every node.
 10. **Suspend.** A suspend that crosses an open request's boot-clock
     deadline completes the request at the first instant the host runs
     after it, with the deadline's error [the seams specification, 5.6,
@@ -846,7 +887,7 @@ This is how a binding in the daemon's process makes C16, point 3's check
 and the write one serialised step without holding a core lock across the
 write [ADR 0004 C16.3: Firm; C39.4: Working]. A binding in its own process
 makes it with the fence epoch of C16, point 6, under S1 (point 7). Whether
-these steps are enough is open (section 13, Q10). Until that is settled,
+these steps are enough is open (section 13, Q11). Until that is settled,
 this page does not claim that no old data is delivered after a break.
 
 1. **The lock set.** A reply depends on every node whose state it carries
@@ -1030,9 +1071,18 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    is acknowledged [ADR 0004 C17.6: Working]. `Ack::Overflow { revision }`
    clears the overflow of that revision; a slot merged after it stays.
 4. **Only after the purge.** A binding acknowledges only after the
-   operating system accepted the purge. For FUSE, a notification the kernel
-   answers with "not cached" is a purge applied [UNVERIFIED: the kernel's
-   answer for an uncached entry; settled with the FUSE codec, issue #92].
+   operating system accepted the purge. For FUSE, a correctly encoded
+   invalidation that the kernel answers with "not cached" is a purge
+   applied [OWN]. That answer was `ENOENT` on the one kernel observed, for
+   an entry invalidated just before, one never looked up, a name that does
+   not exist, an unknown parent, and an inode forgotten or never given to
+   the kernel [OBSERVED: fuse-codec.md 12.1, FM11; other kernels: its 13,
+   Q11]. `ENOENT` alone does not prove it: a wrongly encoded notification
+   got the same error, and the cached inode stayed cached (FM8). So the
+   sender's acceptance test, on a mount, must tell the two apart for each
+   encoder, of an inode and of an entry: for what is cached it is accepted
+   and the next use asks the server again; for what is not cached it gets
+   `ENOENT` [OWN].
 5. **A purge that fails** is reported, never acknowledged, with
    `purge_failed`, carrying a `PurgeFailed`: either `Node { node,
    revision }`, for a delivery of that node's slot, or `OverflowNode {
@@ -1047,7 +1097,8 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    the purge again, as a new delivery widened to every effect, and the
    node's stale state ends when that binding acknowledges it or is torn
    down [OWN]. How these steps are ordered against an open is open
-   (section 13, Q10). Until that is settled, nothing is built on them.
+   (section 13, Q11). Until that is settled, nothing is built on them but
+   what Q11 excepts.
 6. **Reports are untrusted, and one rule covers both kinds.** A report is
    **valid** only if it answers an open delivery to this binding:
    - `Ack::Node` and `PurgeFailed::Node`: the revision equals the node's
@@ -1351,7 +1402,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
-| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: no core opens a file or directory by node until Q10 and Q11 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context and the caller's rights on the node |
+| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: `ironafs-client` opens no file or directory by node until Q11 and Q12 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context (except for `open_directory` on the binding's root) and the caller's rights on the node |
 | A buggy or compromised layer | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
@@ -1386,7 +1437,7 @@ lookup (5.4, point 6).
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
 | L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
-| N46, point 1 | 5.6, points 8 and 9 | `ironafs-vfs`: `reserved::every_reserved_refused`; `ironafs-client`: `reserved::refused_per_operation`; `ironafs-fuse`: `errno::rename_flags_is_einval` |
+| N46, point 1 | 5.6, points 8 and 9 | `ironafs-vfs`: `reserved::every_reserved_refused_as_not_supported`; `ironafs-client`: `reserved::refused_per_operation`; `ironafs-fuse`: `errno::rename_flags_is_einval` |
 
 ## 10. Tests
 
@@ -1487,7 +1538,9 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 12. **Executor full.** Result: `Busy`, counted, no table entry.
 13. **Reserved operations.** Each of N46, point 1's operations answers
     `NotSupported` per request, and the next request of the same kind
-    reaches the core again (no `ENOSYS`, N43).
+    reaches the core again (no `ENOSYS`, N43). On a read-only mount a layer
+    may give the refusal itself (5.6, point 8), with the same value, and the
+    next request of the same kind is judged again.
 14. **A drain that cannot finish.** Start: a submission registered and
     held before its write. Events: an event for that node reaches its
     deadline. Result: no purge is applied, nothing is acknowledged, and the
@@ -1525,10 +1578,19 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     Repeat the two-binding, caller lookup and `forget` cases with
     `open_directory` on a directory. The same results apply. Without
     the right to list the directory the result is `Access`.
+    On the binding's root, `open_directory` succeeds for each of two
+    callers who looked nothing up and may list it, one of them without a
+    login, and gives `Access` to a third who may not. A `forget` of the
+    root with a count above zero is counted as a fault and changes
+    nothing. On a binding with another root, and after a failed purge, it
+    gives `Stale`. After teardown it is not admitted and opens nothing. An
+    `open` by node of the root gives `Stale` to a caller who did not look
+    it up.
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
-Mint check waits on section 13, Q4; the Windows and macOS mapping tests wait
+Mint check waits on section 13, Q4; the scripted core's opening by node
+waits on its operation code (issue #98); the Windows and macOS mapping tests wait
 on their layers.
 
 ## 11. Revisit if
@@ -1560,9 +1622,9 @@ Copied from the working decisions this page rests on:
   losing what the user needs to act on it."
 - **N43:** "the kernel's handling of `ENOSYS` for these requests changes so
   that it is no longer permanent for the mount."
-- **N46:** "the M2a check below finds that the kernel or common tools do not
-  fall back when copy-range is unsupported; or a supported cell offers one
-  of the reserved operations."
+- **N46:** "the M3 check of point 3 finds that the kernel or common tools do
+  not fall back when copy-range is unsupported; or a supported cell offers
+  one of the reserved operations."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour costs
   more than the tests return."
@@ -1584,12 +1646,14 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.1; 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.4 point 6, 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |
 | E63 | DOCUMENTATION | macOS 27.2 SDK headers: `sys/errno.h`, `sys/syslimits.h`, FSKit's `FSKitFunctions.h`, `FSVolume.h`, `FSTask.h`; register row E63 | 5.2, 5.8, 5.12 |
 | E64 | SPECIFICATION | [MS-ERREF] 2.3, "NTSTATUS" (page updated 2024-10-30), and 2.3.1, "NTSTATUS Values" (page updated 2024-11-20); register row E64 | 5.12 |
 | E65 | SPECIFICATION | [MS-SMB2] 2.2.30, "SMB2 CANCEL Request", page updated 2026-03-06; register row E65 | 5.8 |
+| E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h` at v7.3; register row E74 | 5.2 |
 | OWN | OWN | IronAFS's own design: the caps, the table's size, the request deadline, the claim, the submission step, the drain, the fence retry count, the acknowledgement rules, the Mint check, the error table's OWN rows | as labelled |
 
 No other implementation's source was read for this page. The Linux
@@ -1600,8 +1664,8 @@ servers.
 
 ### 12.1 Observed behaviour
 
-None yet. The FUSE kernel's answer to a notification for an uncached
-entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
+The FUSE kernel's answer to a notification for an uncached entry (5.10,
+point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
 
 ## 13. Open questions
 
@@ -1641,11 +1705,11 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   **Recommendation:** name them in C46, point 1, so the ADR's list and
   the crate's agree, and have the local IPC specification (issue #62)
   number them.
-- **Q6. Platform limits to register.** Linux's `NAME_MAX` (255) and its
-  extended-attribute value limit, and whether every Windows name of 255
-  UTF-16 units fits 255 bytes after L25's mapping, are UNVERIFIED here.
-  **Recommendation:** register the Linux limits with the FUSE codec (issue
-  #92); settle the Windows question with L24's table, where a longer cap
+- **Q6. Platform limits.** Linux's limits for an extended attribute's name
+  and value, and whether every Windows name of 255 UTF-16 units fits 255
+  bytes after L25's mapping, are UNVERIFIED here.
+  **Recommendation:** take the two Linux values from `limits.h` of row E74
+  with the FUSE codec (issue #92; fuse-codec.md section 13, Q1, part 3); settle the Windows question with L24's table, where a longer cap
   for Windows names would be a change of this page.
 - **Q7. Handle operations to add to C7, point 3.**
   N46, point 2, requires the core to answer `seek`, and it acts on an open
@@ -1680,7 +1744,19 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   advance. **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.
-- **Q10. The fence step** (5.8; 5.9; 5.10, point 5). Checking a reply,
+- **Q10. A rename with flags on a read-only mount.** May a layer refuse it
+  with `ReadOnly`? N46, point 1, has a reserved rename flag "refused with
+  'not supported'", and C10, point 6, has "do not replace" refused with
+  "invalid argument"; neither excepts a read-only mount, so today's answer
+  is `NotSupported` there too, shown as `EINVAL` (5.6, points 8 and 9).
+  **Recommendation:** allow it, since no flag could make the rename succeed
+  there and the mount is the true cause. An amendment of the two Working
+  points, by its own issue, settles it; until then this contract and
+  fuse-codec.md 5.4, point 12, keep today's answer. Blocks: freezing that
+  part of the two specifications; and shipping the Linux layer, if a target
+  kernel sends a RENAME2 that carries no flags and the codec does not
+  decode RENAME2 by then (fuse-codec.md 5.4, point 12).
+- **Q11. The fence step** (5.8; 5.9; 5.10, point 5). Checking a reply,
   claiming its request, adding to what the binding holds, publishing a
   change and tearing a binding down need one design. These must never
   happen:
@@ -1728,12 +1804,22 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   teardown; the publication of changes (5.9, point 3) and `purge_failed`
   (5.10, point 5); the core's operation handlers; and a layer's locking
   around its calls and its completions. Only the types and the trait
-  `Core` of `ironafs-vfs` are free.
-- **Q11. `open` by node and `open_directory` on a shared binding.**
+  `Core` of `ironafs-vfs` are free. **Excepted:** the scripted core of
+  `ironafs-test-support`, and code of a read-only layer that is compiled
+  for tests alone (`tests/`, or a module under `#[cfg(test)]`) and used
+  with that core. The scripted core submits each request in one step and
+  has no clock, so such tests show none of the races above and no
+  deadline. A layer's tests hold completions back and release them in
+  another order, or they hide a layer that expects a call of the core to
+  complete before it returns (C39, point 2).
+  The code leaves the tests when Q11 is settled and it was checked against
+  the answer.
+- **Q12. `open` by node and `open_directory` on a shared binding.**
   How does the node table record which credential contexts looked a node
   up, at which generation and by which volume routing, so that 5.4,
-  point 6, can be kept? How does a binding acquire its root node, and
-  what lookup, if any, must precede an open of that node?
+  point 6, can be kept? Point 6 says what holds for a root that is the
+  same node in every context. How does a binding get a root that differs
+  by context, and which reference and lookup then hold for it?
   The node table (issue #91) must settle these questions before
   `ironafs-client` can open a file or directory by node.
 

@@ -342,3 +342,105 @@ anchor: if LinkTarget::check(target).is_err() {
 change: if let Err(ironafs_vfs::LinkTargetError::Empty) = LinkTarget::check(target) {
 package: ironafs-fuse
 test: reply::tests::link_target_caps
+
+# ironafs-fuse: only requests owed a reply get one, a read-only mount
+# refuses undecoded operations by cause, and READDIR returns a prefix of
+# whole records or a true end (docs/specs/fuse-codec.md, 5.4 to 5.6).
+
+guard: NOTIFY_REPLY never reserves a pending id or takes an error reply
+file: crates/ironafs-fuse/src/opcode.rs
+anchor: Self::Forget | Self::BatchForget | Self::Interrupt | Self::NotifyReply
+change: Self::Forget | Self::BatchForget | Self::Interrupt
+package: ironafs-fuse
+test: session::tests::a_notify_reply_takes_no_reply_and_no_id
+
+guard: a request with a pending id is refused, whatever its opcode
+file: crates/ironafs-fuse/src/session.rs
+anchor: if self.pending.contains(&header.unique) {
+change: if header.opcode != 41 && self.pending.contains(&header.unique) {
+package: ironafs-fuse
+test: session::tests::a_no_reply_request_with_a_pending_id_is_refused
+
+guard: a request that is not decoded reserves its id for the refusal
+file: crates/ironafs-fuse/src/session.rs
+anchor: && opcode::takes_reply(header.opcode)
+change: && opcode::takes_reply(header.opcode) && header.opcode != 16
+package: ironafs-fuse
+test: session::tests::a_request_that_is_not_decoded_is_owed_its_refusal
+
+guard: the decoder gives a well-formed NOTIFY_REPLY no reply token
+file: crates/ironafs-fuse/src/request.rs
+anchor: Opcode::NotifyReply => Request::NotifyReply,
+change: Opcode::NotifyReply => Request::Unknown { opcode: opcode.number(), reply: ReplyTo::new(session, unique, 0) },
+package: ironafs-fuse
+test: request::tests::opcodes_not_decoded_and_unknown
+
+guard: an undecoded WRITE must be answered with an error
+file: crates/ironafs-fuse/src/request.rs
+anchor: Opcode::Write => not_decoded(NotDecodedOpcode::Write),
+change: Opcode::Write => Request::NotifyReply,
+package: ironafs-fuse
+test: request::tests::each_opcode_not_decoded_is_answered_by_its_cause
+
+guard: a read-only mount refuses RENAME2 as a rename with flags
+file: crates/ironafs-fuse/src/errno.rs
+anchor: NotDecodedOpcode::Rename2 => return for_rename_with_flags(VfsError::NotSupported),
+change: NotDecodedOpcode::Rename2 => VfsError::NotSupported,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
+guard: a read-only mount refuses a change as read-only
+file: crates/ironafs-fuse/src/errno.rs
+anchor: | NotDecodedOpcode::Create => VfsError::ReadOnly,
+change: | NotDecodedOpcode::Create => VfsError::NotSupported,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
+guard: a read-only mount refuses what the contract lacks as not supported
+file: crates/ironafs-fuse/src/errno.rs
+anchor: | NotDecodedOpcode::CopyFileRange64 => VfsError::NotSupported,
+change: | NotDecodedOpcode::CopyFileRange64 => VfsError::ReadOnly,
+package: ironafs-fuse
+test: errno::tests::a_read_only_mount_refuses_each_opcode_by_its_cause
+
+guard: the READDIR reply token is limited to the size requested
+file: crates/ironafs-fuse/src/request.rs
+anchor: Request::Readdir {
+change: let read = Read { size: MAX_DATA, ..read }; Request::Readdir {
+package: ironafs-fuse
+test: directory::a_directory_reply_is_the_entries_that_fit_in_order
+
+guard: the READDIR size limit applies to all records together
+file: crates/ironafs-fuse/src/reply.rs
+anchor: .filter(|end| u32::try_from(*end).is_ok_and(|end| end <= limit))
+change: .filter(|end| u32::try_from(*end - out.len()).is_ok_and(|size| size <= limit))
+package: ironafs-fuse
+test: reply::tests::a_directory_reply_fills_the_largest_size
+
+guard: a directory record must fit with its padding
+file: crates/ironafs-fuse/src/reply.rs
+anchor: .and_then(|size| size.checked_next_multiple_of(DIRENT_ALIGN))
+change: .map(|size| size)
+package: ironafs-fuse
+test: reply::tests::a_first_entry_that_does_not_fit_is_not_an_end
+
+guard: READDIR stops at the first entry that does not fit
+file: crates/ironafs-fuse/src/reply.rs
+anchor: break;
+change: continue;
+package: ironafs-fuse
+test: reply::tests::a_later_entry_never_takes_the_place_of_one_that_does_not_fit
+
+guard: a first entry that does not fit overrides the reported end
+file: crates/ironafs-fuse/src/reply.rs
+anchor: rest = Listing::Continues;
+change: rest = Listing::Ended;
+package: ironafs-fuse
+test: session::tests::a_refused_listing_can_be_answered_with_the_recorded_einval
+
+guard: an empty batch from a continuing listing cannot signal the end
+file: crates/ironafs-fuse/src/reply.rs
+anchor: if records.is_empty() && rest == Listing::Continues {
+change: if !records.is_empty() && rest == Listing::Continues {
+package: ironafs-fuse
+test: reply::tests::no_entries_are_an_end_only_when_the_listing_ended

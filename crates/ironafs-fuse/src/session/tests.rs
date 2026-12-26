@@ -3,20 +3,30 @@
 
 //! Tests for a connection's codec state (fuse-codec.md 5.6, point 3).
 
+use ironafs_vfs::Name;
+
 use super::{FinishError, Session};
+use crate::errno::Errno;
 use crate::init::InitConfig;
-use crate::reply::InitAnswer;
+use crate::reply::{DirEntry, EncodeError, InitAnswer, Kind, Listing, ReplyTo, shape};
 use crate::request::{DecodeError, Malformed, Request};
 
-/// A request with this opcode, unique and body.
+/// A request with this opcode, unique and body, on node 1 from process 0.
 fn frame(opcode: u32, unique: u64, body: &[u8]) -> Vec<u8> {
+    frame_from(opcode, unique, 1, 0, body)
+}
+
+/// A request for this node from this process.
+fn frame_from(opcode: u32, unique: u64, nodeid: u64, pid: u32, body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(40 + body.len()).unwrap();
     [
         &len.to_le_bytes()[..],
         &opcode.to_le_bytes(),
         &unique.to_le_bytes(),
-        &1u64.to_le_bytes(),
-        &[0; 16],
+        &nodeid.to_le_bytes(),
+        &[0; 8], // uid, gid
+        &pid.to_le_bytes(),
+        &[0; 4], // total_extlen, padding
         body,
     ]
     .concat()
@@ -90,6 +100,50 @@ fn requests_without_a_reply_take_no_id() {
     let forget = frame(2, 9, &3u64.to_le_bytes());
     assert!(session.decode(&forget).is_ok());
     assert!(session.decode(&forget).is_ok());
+    assert_eq!(session.pending(), 0);
+}
+
+/// A `NOTIFY_REPLY` as a kernel sent it (fuse-codec.md 12.1, FM12), for a
+/// file with nothing cached: its `unique` is the notification's tag.
+const NOTIFY_REPLY: [u8; 80] = {
+    let mut bytes = [0; 80];
+    bytes[0] = 80; // len
+    bytes[4] = 41; // opcode
+    bytes[8] = 0x03; // unique 0x7703
+    bytes[9] = 0x77;
+    bytes[16] = 3; // nodeid
+    bytes[32] = 1; // pid
+    bytes
+};
+
+#[test]
+fn a_notify_reply_takes_no_reply_and_no_id() {
+    let mut session = ready(39);
+    for _ in 0..2 {
+        let (_, request) = session.decode(&NOTIFY_REPLY).unwrap();
+        assert_eq!(request, Request::NotifyReply);
+        assert_eq!(session.pending(), 0);
+    }
+    // Refused for its extensions, it is owed nothing either.
+    let mut extended = NOTIFY_REPLY;
+    extended[36] = 1; // total_extlen
+    match session.decode(&extended) {
+        Err(DecodeError::Request(error)) => {
+            assert_eq!(error.malformed, Malformed::Extensions);
+            assert_eq!(error.into_reply(), None);
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(session.pending(), 0);
+    // Refused before INIT, it is still owed nothing.
+    let mut session = Session::new();
+    match session.decode(&NOTIFY_REPLY) {
+        Err(DecodeError::Request(error)) => {
+            assert_eq!(error.malformed, Malformed::BeforeInit);
+            assert_eq!(error.into_reply(), None);
+        }
+        other => panic!("not refused: {other:?}"),
+    }
     assert_eq!(session.pending(), 0);
 }
 
@@ -230,14 +284,36 @@ fn a_new_init_may_follow_a_finished_major_only_reply() {
 fn a_no_reply_request_with_a_pending_id_is_refused() {
     let mut session = ready(40);
     assert!(session.decode(&frame(3, 9, &[0; 16])).is_ok());
-    for (opcode, body) in [(2, 3u64.to_le_bytes()), (36, 5u64.to_le_bytes())] {
-        match session.decode(&frame(opcode, 9, &body)) {
+    let requests: [(u32, &[u8]); 3] = [
+        (2, &3u64.to_le_bytes()),
+        (36, &5u64.to_le_bytes()),
+        (41, &[0; 40]),
+    ];
+    for (opcode, body) in requests {
+        match session.decode(&frame(opcode, 9, body)) {
             Err(DecodeError::Request(error)) => {
                 assert_eq!(error.malformed, Malformed::DuplicateUnique, "{opcode}");
                 assert_eq!(error.into_reply(), None);
             }
             other => panic!("opcode {opcode} not refused: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn a_request_that_is_not_decoded_is_owed_its_refusal() {
+    let mut session = ready(39);
+    // A WRITE, and a number outside the table.
+    for (opcode, unique, errno) in [(16, 9, Errno::EROFS), (4095, 10, Errno::EOPNOTSUPP)] {
+        let bytes = frame(opcode, unique, &[]);
+        let reply = match session.decode(&bytes) {
+            Ok((_, Request::NotDecoded { reply, .. } | Request::Unknown { reply, .. })) => reply,
+            other => panic!("opcode {opcode}: {other:?}"),
+        };
+        assert_eq!(session.pending(), 1, "{opcode}");
+        let bytes = session.finish(reply.error(errno)).unwrap();
+        assert_eq!(bytes[8..16], u64::to_le_bytes(unique), "{opcode}");
+        assert_eq!(session.pending(), 0, "{opcode}");
     }
 }
 
@@ -305,4 +381,133 @@ fn a_malformed_init_owed_a_reply_holds_the_init_guard() {
     };
     session.finish(reply.answer(&config()).0).unwrap();
     assert_eq!(session.minor(), Some(40));
+}
+
+/// A READDIR of 4,096 bytes as a kernel sent it (fuse-codec.md 12.1): its
+/// `flags` are the directory's `open(2)` flags, and only the id, node,
+/// handle, offset and calling process differ from one to the next. The
+/// process is always 8 here.
+fn recorded_readdir(unique: u64, nodeid: u64, offset: u64) -> Vec<u8> {
+    let body = [
+        &(nodeid + 1000).to_le_bytes()[..], // fh
+        &offset.to_le_bytes(),              // offset
+        &[0, 0x10, 0, 0],                   // size
+        &[0; 12],                           // read_flags, lock_owner
+        &[0x00, 0x80, 0x01, 0, 0, 0, 0, 0], // flags, padding
+    ]
+    .concat();
+    frame_from(28, unique, nodeid, 8, &body)
+}
+
+/// Decodes a READDIR, returning the offset it asks from and its reply.
+#[track_caller]
+fn readdir(session: &mut Session, bytes: &[u8]) -> (u64, ReplyTo<shape::Readdir>) {
+    let Ok((_, Request::Readdir { read, reply })) = session.decode(bytes) else {
+        panic!("readdir refused");
+    };
+    (read.offset, reply)
+}
+
+/// The records a kernel accepted for a directory, a regular file and a
+/// symbolic link, and whose entries a program then read back
+/// (fuse-codec.md 12.1, FM6).
+const RECORDED_RECORDS: [u8; 96] = [
+    0x0f, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, // ino 15, off 2
+    4, 0, 0, 0, 4, 0, 0, 0, b'a', b's', b'-', b'd', 0, 0, 0, 0, // directory
+    0x10, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, // ino 16, off 3
+    4, 0, 0, 0, 8, 0, 0, 0, b'a', b's', b'-', b'f', 0, 0, 0, 0, // file
+    0x11, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, // ino 17, off 4
+    4, 0, 0, 0, 10, 0, 0, 0, b'a', b's', b'-', b'l', 0, 0, 0, 0, // link
+];
+
+#[test]
+fn a_recorded_readdir_is_answered_with_the_recorded_records() {
+    let names = [b"as-d", b"as-f", b"as-l"].map(|name| Name::new(name).unwrap());
+    let kinds = [Kind::Directory, Kind::File, Kind::Symlink];
+    let mut session = ready(39);
+    let (offset, reply) = readdir(&mut session, &recorded_readdir(8, 13, 0));
+    assert_eq!(offset, 0);
+    let entries = (2..)
+        .zip(names.iter().zip(kinds))
+        .map(|(next, (name, kind))| DirEntry {
+            ino: next + 13,
+            next,
+            kind,
+            name,
+        });
+    let reply = reply.directory(entries, Listing::Ended).unwrap();
+    let head = [112, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        session.finish(reply).unwrap(),
+        [&head[..], &RECORDED_RECORDS].concat()
+    );
+    assert_eq!(session.pending(), 0);
+}
+
+#[test]
+fn a_cookie_comes_back_as_a_later_offset() {
+    // The cookie of an entry that is not the reply's last, over `i64::MAX`,
+    // taken from the reply's bytes. That a kernel does send one back is FM2,
+    // seen on a mount.
+    let name = Name::new(b"top-1").unwrap();
+    let cookies = [0x8000_0000_0000_0010, 0x20];
+    let mut session = ready(39);
+    let (_, reply) = readdir(&mut session, &recorded_readdir(82, 5, 0));
+    let entries = cookies.map(|next| DirEntry {
+        ino: 31,
+        next,
+        kind: Kind::File,
+        name: &name,
+    });
+    let reply = reply.directory(entries, Listing::Ended).unwrap();
+    let bytes = session.finish(reply).unwrap();
+    // Two records of 32 bytes, so the first cookie is not the last.
+    assert_eq!(bytes.len(), 16 + 2 * 32);
+    assert_eq!(bytes[56..64], [0x20, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(bytes[24..32], [0x10, 0, 0, 0, 0, 0, 0, 0x80]);
+    let cookie = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+    let (offset, _) = readdir(&mut session, &recorded_readdir(84, 5, cookie));
+    assert_eq!(offset, cookies[0]);
+}
+
+#[test]
+fn the_end_of_a_listing_is_the_recorded_empty_reply() {
+    // The requests are supplied here; that a kernel sends one for each
+    // further call is FM3. Each is answered with the same empty reply.
+    let mut session = ready(39);
+    for unique in [0x5e, 0x60, 0x62] {
+        let (_, reply) = readdir(&mut session, &recorded_readdir(unique, 6, 0));
+        let bytes = session
+            .finish(reply.directory([], Listing::Ended).unwrap())
+            .unwrap();
+        let low = u8::try_from(unique).unwrap();
+        assert_eq!(bytes, [16, 0, 0, 0, 0, 0, 0, 0, low, 0, 0, 0, 0, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn a_refused_listing_can_be_answered_with_the_recorded_einval() {
+    let name = Name::new(&[b'a'; 255]).unwrap();
+    let entry = DirEntry {
+        ino: 40,
+        next: 1,
+        kind: Kind::File,
+        name: &name,
+    };
+    let mut bytes = recorded_readdir(0xb4, 8, 0);
+    // A made-up size, one byte too small: the run's requests asked for 4,096.
+    bytes[56..60].copy_from_slice(&279u32.to_le_bytes());
+    let mut session = ready(39);
+    let (_, reply) = readdir(&mut session, &bytes);
+    let refused = reply.directory([entry], Listing::Ended).unwrap_err();
+    assert_eq!(refused.error, EncodeError::DirectoryTooSmall);
+    // The test names the error, as the layer will. FM5: these bytes, to a
+    // listing's first READDIR, reached the program as an error, not an end.
+    let reply = refused.reply.error(crate::Errno::EINVAL);
+    assert_eq!(
+        session.finish(reply).unwrap(),
+        [
+            16, 0, 0, 0, 0xea, 0xff, 0xff, 0xff, 0xb4, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
 }

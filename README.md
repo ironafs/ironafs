@@ -306,6 +306,11 @@ in, including how to disclose AI use. Everyone taking part follows the
 
 Please report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
 
+IronAFS code and installers have no telemetry, crash uploads, usage
+statistics or update checks, even as options, and send operational data only
+to the OS log, the site’s chosen collector or a support bundle an
+administrator chooses to share.
+
 ## Licence
 
 Copyright © 2026 Adrian Ana. IronAFS is free software under the
