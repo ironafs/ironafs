@@ -3,7 +3,7 @@
 
 [package]
 name = "ironafs-proto"
-description = "IronAFS volume location and file-service protocol"
+description = "IronAFS volume location, file-service and directory codecs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,9 @@ publish.workspace = true
 [dependencies]
 ironafs-time.workspace = true
 ironafs-xdr.workspace = true
+
+[dev-dependencies]
+ironafs-test-support.workspace = true
 
 [[test]]
 name = "it"
