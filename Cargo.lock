@@ -62,6 +62,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironafs-net"
+version = "0.0.0"
+dependencies = [
+ "ironafs-rx",
+]
+
+[[package]]
 name = "ironafs-os"
 version = "0.0.0"
 
