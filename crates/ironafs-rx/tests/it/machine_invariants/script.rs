@@ -228,6 +228,7 @@ pub(in super::super) fn check_input(input: &[u8]) {
         let (local, peer) = (site.open.local, site.open.peer);
         let mut time = Some(now);
         match op {
+            0 if raw & 0x80 != 0 => run.step(time, Input::ClockFault),
             0 => run.step(time, Input::Tick),
             1 => run.step(time, Input::Writable),
             2 => {

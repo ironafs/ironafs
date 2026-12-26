@@ -106,6 +106,52 @@ fn due_includes_each_clock_and_every_expired_call_ends() {
 }
 
 #[test]
+fn clock_fault_ends_queued_and_handed_calls_despite_its_stamp() {
+    let mut run = Run::new(8);
+    assert_eq!(run.prepare(), Some(SendKind::Request));
+    run.send(SendResult::Request(RequestResult::Accepted(Bracket {
+        pre: Some(stamp(0)),
+        post: Some(stamp(1)),
+    })));
+    run.step(Some(stamp(2)), Input::ClockFault);
+    assert!(run.sites.iter().all(|site| site.call.is_none()));
+    assert_eq!(run.prepare(), None);
+}
+
+#[test]
+fn start_needs_a_sample_without_new_doubt_before_it_looks_at_the_connection() {
+    let doubtful = |boot, awake| {
+        Some(Stamp {
+            doubt: Doubt { boot, awake },
+            ..stamp(2)
+        })
+    };
+    // The first connection's calls have a boot deadline, the second's an awake one.
+    for (index, now) in [
+        (0, None),
+        (1, None),
+        (0, doubtful(1, 0)),
+        (1, doubtful(0, 1)),
+        (0, doubtful(0, 1)),
+        (1, doubtful(1, 0)),
+    ] {
+        for state in 0..3 {
+            let mut run = live();
+            let handle = run.sites[index].open.handle;
+            if state > 0 {
+                run.step(Some(stamp(1)), Input::Cancel(CallId(handle.0)));
+            }
+            if state > 1 {
+                run.step(Some(stamp(1)), Input::Close(handle));
+            }
+            let next = start(&run.sites[index], 9, 8, stamp(1)).unwrap();
+            run.step(now, Input::Start(next));
+            drain(&mut run, stamp(2), 4, 4);
+        }
+    }
+}
+
+#[test]
 fn hearing_restarts_only_for_accepted_packets() {
     for case in 0..5 {
         let mut run = live();
