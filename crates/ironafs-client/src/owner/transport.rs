@@ -19,7 +19,7 @@ use super::{
     Admission, Owner,
     calls::{CallError, check_time, rpc},
 };
-use crate::{Datagram, Io};
+use crate::{Datagram, Io, Received};
 
 impl<D: Datagram> Owner<'_, D> {
     /// Runs due work, sends and a bounded receive turn.
@@ -43,11 +43,13 @@ impl<D: Datagram> Owner<'_, D> {
         if self.active.as_ref().is_some_and(|call| !call.handed) {
             return true;
         }
+        let mut read = false;
         for _ in 0..READ_BATCH {
             match self.receive(false) {
-                Ok(true) => return true,
+                Ok(Io::WouldBlock) => break,
+                Ok(Io::Error(_)) => continue,
                 Err(_) => return false,
-                Ok(false) => {}
+                Ok(Io::Accepted(())) => read = true,
             }
             if self.acceptor.ready().is_some()
                 || self
@@ -55,20 +57,19 @@ impl<D: Datagram> Owner<'_, D> {
                     .as_ref()
                     .is_some_and(|call| call.outcome.is_some())
             {
-                break;
+                return false;
             }
         }
-        false
+        !read
     }
 
     fn tick(&mut self, now: Stamp) {
         if let Some(call) = &self.active
             && call.cancel.is_set()
         {
-            self.step(Input::Cancel(call.id), Some(now));
+            self.step_machine(Input::Cancel(call.id), Some(now));
         }
         self.step(Input::Tick, Some(now));
-        let _ = self.acceptor.tick(Some(now));
     }
 
     pub(super) fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
@@ -104,9 +105,6 @@ impl<D: Datagram> Owner<'_, D> {
             Ok(()) => {
                 let sent = self.attempt(action, bytes);
                 post = self.clock.sample().ok();
-                if let Some(now) = post {
-                    let _ = self.acceptor.tick(Some(now));
-                }
                 let bracket = Bracket { pre, post };
                 fault = post.is_none()
                     || self
@@ -168,22 +166,24 @@ impl<D: Datagram> Owner<'_, D> {
             self.stage(outcome);
             if let Some(error) = refusal
                 && let Some(call) = &mut self.active
+                && call.id == action.call
             {
                 call.refusal.get_or_insert(error);
                 if call.outcome.is_none() && !fault {
-                    let now = post.or(pre).or_else(|| {
-                        let now = self.sample().ok()?;
-                        let _ = self.acceptor.tick(Some(now));
-                        Some(now)
-                    });
-                    if let Some(now) = now {
+                    if let Some(now) = post.or(pre) {
+                        self.step_machine(Input::Cancel(action.call), Some(now));
+                    } else if let Ok(now) = self.sample() {
                         self.step(Input::Cancel(action.call), Some(now));
                     }
                 }
             }
-            if fault {
-                self.fault();
-            }
+        }
+        // Resolve the outgoing action and its sponsor before expiring replies.
+        for now in pre.into_iter().chain(post) {
+            let _ = self.acceptor.tick(Some(now));
+        }
+        if fault {
+            self.fault();
         }
     }
 
@@ -221,7 +221,6 @@ impl<D: Datagram> Owner<'_, D> {
             .sample()
             .map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
         *pre = Some(now);
-        let _ = self.acceptor.tick(Some(now));
         let margin = if action.kind == SendKind::Request {
             self.margin
         } else {
@@ -309,20 +308,37 @@ impl<D: Datagram> Owner<'_, D> {
         }
     }
 
-    pub(super) fn receive(&mut self, publishing: bool) -> Result<bool, NotSentCause> {
+    pub(super) fn receive(&mut self, publishing: bool) -> Result<Io<()>, NotSentCause> {
         let mut bytes = [0; PACKET_MAX + 1];
         let read = match self.io.receive(&mut bytes) {
-            Io::WouldBlock => return Ok(true),
+            Io::WouldBlock => return Ok(Io::WouldBlock),
             Io::Error(kind) => {
                 self.hint(kind);
-                return Ok(false);
+                return Ok(Io::Error(kind));
             }
             Io::Accepted(read) => read,
         };
         let cut = read.cut || read.len > PACKET_MAX;
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
         let now = self.clock.sample().ok();
-        self.before_drop(bytes, cut, now);
+        let exhausted = self.before_drop(bytes, cut, now);
+        // Account for this read's sample before closing can take another.
+        let result = self.route_read(read, bytes, cut, now, publishing || exhausted);
+        if exhausted {
+            self.enter_closing();
+            self.retire_refused();
+        }
+        result
+    }
+
+    fn route_read(
+        &mut self,
+        read: Received,
+        bytes: &[u8],
+        cut: bool,
+        now: Option<Stamp>,
+        discard: bool,
+    ) -> Result<Io<()>, NotSentCause> {
         let Some(now) = now else {
             self.fault();
             return Err(NotSentCause::ClockFailed);
@@ -335,10 +351,9 @@ impl<D: Datagram> Owner<'_, D> {
         };
         match frame {
             Err(reason) => self.drop_packet(incoming, read.peer, now, reason),
-            Ok(_) if read.local != self.local => {
+            Ok(_) if read.local != self.local || discard => {
                 self.drop_packet(incoming, read.peer, now, DropReason::Unmatched);
             }
-            Ok(_) if publishing => {}
             Ok(frame) if incoming => {
                 if self.admission == Admission::Closed {
                     let reason = if frame.header().starts_incoming() {
@@ -348,7 +363,7 @@ impl<D: Datagram> Owner<'_, D> {
                     };
                     self.drop_packet(true, read.peer, now, reason);
                 } else {
-                    self.step(Input::Tick, Some(now));
+                    self.step_machine(Input::Tick, Some(now));
                     let sponsor = self.sponsor(now);
                     let _ = self
                         .acceptor
@@ -364,17 +379,18 @@ impl<D: Datagram> Owner<'_, D> {
                 Some(now),
             ),
         }
-        if publishing {
-            return Ok(false);
+        if discard {
+            return Ok(Io::Accepted(()));
         }
         let (boot, awake) = self.due();
         if boot.is_some_and(|at| at <= now.boot) || awake.is_some_and(|at| at <= now.awake) {
             return Err(NotSentCause::Deadline);
         }
-        Ok(false)
+        Ok(Io::Accepted(()))
     }
 
     fn drop_packet(&mut self, incoming: bool, peer: Peer, now: Stamp, reason: DropReason) {
+        let _ = self.acceptor.tick(Some(now));
         if incoming {
             self.acceptor.record_drop(peer, now, reason);
         } else {
@@ -382,7 +398,7 @@ impl<D: Datagram> Owner<'_, D> {
         }
     }
 
-    fn before_drop(&mut self, bytes: &[u8], cut: bool, now: Option<Stamp>) {
+    fn before_drop(&mut self, bytes: &[u8], cut: bool, now: Option<Stamp>) -> bool {
         let exceptional = !cut
             && bytes
                 .split_first_chunk::<HEADER_SIZE>()
@@ -403,10 +419,10 @@ impl<D: Datagram> Owner<'_, D> {
                 self.count = count;
             } else {
                 self.veto = true;
-                self.enter_closing();
-                self.retire_refused();
+                return true;
             }
         }
+        false
     }
 }
 

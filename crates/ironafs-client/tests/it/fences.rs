@@ -264,6 +264,57 @@ fn publication_checks_both_ticket_times_and_fences_before_stale() {
 }
 
 #[test]
+fn foreign_tickets_are_stale_after_local_refusal_cancel_and_time_checks() {
+    for (case, expected) in [
+        ("absent", PublishError::Stale),
+        ("location collision", PublishError::Stale),
+        ("closed", PublishError::Refused(NotSentCause::Closed)),
+        ("cancel", PublishError::Refused(NotSentCause::Cancelled)),
+        ("deadline", PublishError::Refused(NotSentCause::Deadline)),
+        ("sample", PublishError::Refused(NotSentCause::ClockFailed)),
+    ] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut source = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut source, Server::File);
+        let deadline = time.deadline_in(Duration::from_millis(100));
+        let plan = ticket(&mut source, &script, fs, 1, deadline, None);
+        let result = ticket(&mut source, &script, fs, 2, deadline, Some(&plan));
+
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        open(&mut site, Server::Location);
+        let site_fs = open(&mut site, Server::File);
+        if case != "location collision" {
+            site.close(Close::Connection(fs));
+        }
+        let cancel = Cancel::default();
+        match case {
+            "closed" => site.close(Close::Shutdown),
+            "cancel" => cancel.fire(),
+            "deadline" => time.advance(Duration::from_millis(100)),
+            "sample" => time.samples([None]),
+            _ => {}
+        }
+        let written = script.writes();
+        assert_eq!(
+            site.publish(
+                [&plan, &result],
+                &cancel,
+                |_| panic!("foreign tickets reached rights"),
+                ()
+            ),
+            Err(expected),
+            "{case}"
+        );
+        if case == "absent" {
+            site.begin(call(site_fs, deadline, Some(&plan))).unwrap();
+            site.turn();
+            assert_eq!(site.take().unwrap().unwrap_err(), CallError::Stale);
+        }
+        assert_eq!(script.writes(), written);
+    }
+}
+
+#[test]
 fn publication_checks_second_ticket_time_before_first_ticket_stale() {
     for case in ["valid", "deadline", "doubt"] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
@@ -346,9 +397,15 @@ fn publication_drain_counts_hints_and_pre_lookup_drops_without_routing() {
             .source(peer().0.ip())
             .unwrap()
             .unmatched,
+        2
+    );
+    assert_eq!(
+        site.outgoing_counts()
+            .source(peer().0.ip())
+            .unwrap()
+            .unmatched,
         1
     );
-    assert_eq!(site.outgoing_counts().source(peer().0.ip()), None);
     site.turn();
     assert_eq!(script.writes(), writes);
 }
@@ -359,18 +416,22 @@ fn publication_drain_rechecks_time_before_each_read_after_hint() {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut site, Server::File);
-        let deadline = time.deadline_in(Duration::from_millis(100));
+        let deadline = time.deadline_in(Duration::from_micros(50_500));
         let plan = ticket(&mut site, &script, fs, 1, deadline, None);
         let result = ticket(&mut site, &script, fs, 2, deadline, Some(&plan));
         script.receive_error(ErrorKind::ConnectionRefused);
         script.read(callback(1));
         if cause == NotSentCause::Deadline {
-            time.samples([Some(Duration::ZERO), Some(Duration::from_millis(100))]);
+            time.advance(Duration::from_millis(50));
         } else {
             let good = time.sample().unwrap();
             let mut doubtful = good;
             doubtful.doubt.boot += 1;
-            time.scripted([Sample::Exact(good), Sample::Exact(doubtful)]);
+            time.scripted([
+                Sample::Exact(good),
+                Sample::Exact(doubtful),
+                Sample::Exact(doubtful),
+            ]);
         }
         let writes = script.writes();
         assert_eq!(

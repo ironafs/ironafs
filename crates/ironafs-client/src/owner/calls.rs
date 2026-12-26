@@ -13,7 +13,7 @@ use ironafs_rx::{
 use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
 
 use super::{Connection, Owner};
-use crate::{Datagram, Server, time::deadline_after};
+use crate::{Datagram, Io, Server, time::deadline_after};
 
 /// An encoded read and its request-local bounds.
 pub struct Call<'a> {
@@ -181,13 +181,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 notice = Some((id, result));
             }
         });
-        if !self.machine.is_open(active.link.wire.handle) {
-            self.links.remove(&active.link.wire.handle);
-        }
+        let handle = active.link.wire.handle;
         self.active = Some(active);
         self.stage(notice);
-        if now.is_none() {
+        if now.is_some() {
+            let _ = self.acceptor.tick(now);
+        } else {
             self.fault();
+        }
+        if !self.machine.is_open(handle) {
+            self.links.remove(&handle);
         }
     }
 
@@ -262,9 +265,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             return Err(error.clone());
         }
-        let now = self
-            .call_time(call.cancel.as_ref(), call.deadline, Duration::ZERO)
-            .map_err(|cause| rpc(cause, handed))?;
+        let now = self.sample_acceptor().map_err(|cause| rpc(cause, handed))?;
+        check_time(call.deadline, now, Duration::ZERO).map_err(|cause| rpc(cause, handed))?;
         if checks_tickets {
             for ticket in call.ticket.iter().chain(&call.planning) {
                 ticket.check_time(now).map_err(|cause| rpc(cause, handed))?;
@@ -300,24 +302,28 @@ impl<'a, D: Datagram> Owner<'a, D> {
             if let Some(result) = self.take() {
                 return result;
             }
-            if idle {
-                self.poll();
+            if idle && let Some(call) = &self.active {
+                let cancel = call.cancel.clone();
+                let _ = self.poll(cancel.as_ref(), &[]);
             }
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, cancel: &dyn Watch, tickets: &[&Ticket]) -> Result<(), NotSentCause> {
         struct Poll {
             arrival: Stamp,
         }
-        let Ok(arrival) = self.sample() else { return };
+        if cancel.is_set() {
+            return Ok(());
+        }
+        let arrival = self.sample_acceptor()?;
         let poll = Poll { arrival };
         let (boot, awake) = self.due();
         if boot.is_some_and(|at| at <= arrival.boot) || awake.is_some_and(|at| at <= arrival.awake)
         {
-            return;
+            return Ok(());
         }
-        let delay = boot
+        let mut delay = boot
             .and_then(|at| at.checked_duration_since(arrival.boot))
             .unwrap_or(Duration::MAX)
             .min(
@@ -326,33 +332,19 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     .unwrap_or(Duration::MAX),
             )
             .min(Duration::from_millis(1));
-        let Some(call) = &self.active else { return };
-        let cancel = call.cancel.clone();
+        for ticket in tickets {
+            ticket.check_time(arrival)?;
+            delay = delay.min(remaining(ticket.deadline, arrival));
+        }
         let deadline = deadline_after(self.clock, ClockKind::Awake, &poll.arrival, delay);
-        match deadline {
-            Ok(deadline) => {
-                if self.clock.wait(cancel.as_ref(), &deadline, cancel.as_ref())
-                    == Waited::ClockFailed
-                {
-                    self.fault();
-                }
-            }
-            Err(_) => self.fault(),
+        if deadline
+            .is_ok_and(|deadline| self.clock.wait(cancel, &deadline, cancel) != Waited::ClockFailed)
+        {
+            Ok(())
+        } else {
+            self.fault();
+            Err(NotSentCause::ClockFailed)
         }
-    }
-
-    pub(super) fn call_time(
-        &mut self,
-        cancel: &dyn Watch,
-        deadline: Deadline,
-        margin: Duration,
-    ) -> Result<Stamp, NotSentCause> {
-        if cancel.is_set() {
-            return Err(NotSentCause::Cancelled);
-        }
-        let now = self.sample()?;
-        check_time(deadline, now, margin)?;
-        Ok(now)
     }
 
     pub(super) fn make_ticket(&self, call: &Active<'_>) -> Ticket {
@@ -382,11 +374,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         ticket: &Ticket,
         requires_open: bool,
     ) -> Result<(), NotSentCause> {
+        self.check(Server::File, None, requires_open)?;
+        if self.permit().is_none() {
+            return Err(NotSentCause::Closed);
+        }
+        if !std::sync::Arc::ptr_eq(&self.identity, &ticket.owner) {
+            return Ok(());
+        }
         let link = self
             .links
             .get(&ticket.connection)
             .ok_or(NotSentCause::Closed)?;
-        self.check(link.kind, Some(link.wire), requires_open)
+        self.check(Server::File, Some(link.wire), false)
     }
 
     /// Drains available reads and delivers a value under two current fileserver
@@ -405,8 +404,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.finish_close();
         loop {
             self.publication(tickets, cancel)?;
-            if self.receive(true).map_err(PublishError::Refused)? {
-                break;
+            match self.receive(true).map_err(PublishError::Refused)? {
+                Io::WouldBlock => break,
+                Io::Error(_) => self.poll(cancel, &tickets).map_err(PublishError::Refused)?,
+                Io::Accepted(()) => {}
             }
         }
         let now = self.publication(tickets, cancel)?;
@@ -428,7 +429,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if cancel.is_set() {
             return Err(PublishError::Refused(NotSentCause::Cancelled));
         }
-        let now = self.sample().map_err(PublishError::Refused)?;
+        let now = self.sample_acceptor().map_err(PublishError::Refused)?;
         for ticket in tickets {
             ticket.check_time(now).map_err(PublishError::Refused)?;
         }

@@ -16,11 +16,11 @@ use crate::{Call, CallError, Io, Received, time::deadline_after};
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
 
 #[derive(Default)]
-pub(super) struct Socket(pub(super) Vec<Vec<u8>>);
+pub(super) struct Socket(pub(super) Vec<Vec<u8>>, pub(super) Option<Received>);
 
 impl Datagram for Socket {
     fn receive(&mut self, _bytes: &mut [u8]) -> Io<Received> {
-        Io::WouldBlock
+        self.1.take().map_or(Io::WouldBlock, Io::Accepted)
     }
 
     fn send(&mut self, _local: Local, _peer: Peer, bytes: &[u8]) -> Io<()> {
@@ -137,4 +137,105 @@ fn start_drops_retired_machine_handle_from_owner_links() {
         Err(RpcError::NotSent(NotSentCause::Closed))
     );
     assert_eq!(owner.io.0, [] as [Vec<u8>; 0]);
+}
+
+#[test]
+fn owner_reply_limit_applies_even_with_a_larger_budget() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    owner.budget = usize::MAX;
+    let fs = open(&mut owner, Server::File);
+    let mut read = site.read(fs, Server::File, Duration::from_secs(1));
+    read.reply_cap = ironafs_rx::packet::NUMBER_MAX as usize + 1;
+    assert_eq!(
+        owner.begin(read),
+        Err(RpcError::NotSent(NotSentCause::Admission))
+    );
+    assert!(owner.active.is_none());
+}
+
+#[test]
+fn open_checks_the_fixed_local_family_and_peer() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    for peer in [
+        Peer((Ipv4Addr::LOCALHOST, 0).into()),
+        Peer((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), 7000).into()),
+    ] {
+        assert_eq!(
+            owner.open(Server::File, peer, ServiceId(1), &NullClass),
+            Err(RpcError::NotSent(NotSentCause::ProtocolViolation))
+        );
+    }
+    owner.local.0 = AddrFamily::V6;
+    let v6 = Peer((std::net::Ipv6Addr::LOCALHOST, 7000).into());
+    assert_eq!(
+        owner.open(Server::File, v6, ServiceId(1), &NullClass),
+        Err(RpcError::NotSent(NotSentCause::Admission))
+    );
+    assert!(owner.admission == Admission::Closed);
+}
+
+#[test]
+fn wall_time_cannot_supply_a_monotonic_deadline() {
+    let site = Site::new();
+    let now = site.clock.sample().unwrap();
+    assert_eq!(
+        deadline_after(&site.clock, ClockKind::Wall, &now, Duration::from_secs(1)),
+        Err(ironafs_time::DeadlineError::Clock(
+            ironafs_time::ClockError::new(ClockKind::Wall)
+        ))
+    );
+}
+
+#[test]
+fn owner_clock_steps_start_the_acceptor_wait_at_the_sample() {
+    for source in [
+        "step",
+        "sample only",
+        "closing entry",
+        "closing finish",
+        "retire",
+        "dropped read",
+    ] {
+        let site = Site::new();
+        site.advance(Duration::from_millis(10));
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        if source == "closing finish" {
+            owner.close(Close::ServiceLost);
+        }
+        site.clock
+            .regress(ClockKind::Boot, Duration::from_millis(1))
+            .unwrap();
+        let at = site.clock.boot().unwrap();
+        match source {
+            "step" => {
+                let now = owner.clock.sample().unwrap();
+                owner.step(Input::Tick, Some(now));
+            }
+            "sample only" => {
+                owner.sample_acceptor().unwrap();
+            }
+            "closing entry" => owner.enter_closing(),
+            "closing finish" => owner.finish_close(),
+            "retire" => owner.retire(fs),
+            "dropped read" => {
+                let wire = owner.links[&fs].wire;
+                owner.io.1 = Some(Received {
+                    len: 20,
+                    cut: true,
+                    local: wire.local,
+                    peer: wire.peer,
+                });
+                assert_eq!(owner.receive(false), Ok(Io::Accepted(())));
+            }
+            _ => panic!("unexpected sample site"),
+        }
+        assert_eq!(
+            owner.acceptor.due().0,
+            at.checked_add(Duration::from_secs(1)),
+            "{source}"
+        );
+    }
 }

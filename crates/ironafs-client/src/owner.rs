@@ -137,9 +137,30 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if let Admission::Closing(entry) = self.admission
             && !closing_within_bound(entry, now)
         {
+            let _ = self.acceptor.tick(Some(now));
             let _ = self.acceptor.purge(None);
             self.end_closing(false);
+            return Err(RpcError::NotSent(NotSentCause::Closed));
         }
+        let opened = self.open_connection(kind, peer, service, class, now);
+        let _ = self.acceptor.tick(Some(now));
+        let link = opened?;
+        let handle = link.wire.handle;
+        self.links.insert(handle, link);
+        if kind == Server::File && self.admission == Admission::Closed {
+            self.admission = Admission::Open;
+        }
+        Ok(handle)
+    }
+
+    fn open_connection(
+        &mut self,
+        kind: Server,
+        peer: Peer,
+        service: ServiceId,
+        class: &dyn SecurityObject,
+        now: Stamp,
+    ) -> Result<Connection<'a>, RpcError> {
         self.check(kind, None, false).map_err(RpcError::NotSent)?;
         let null = ironafs_rx::NullClass;
         if class.index() != null.index()
@@ -185,18 +206,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if !opened {
             return Err(refused);
         }
-        self.links.insert(
-            handle,
-            Connection {
-                wire,
-                kind,
-                context,
-            },
-        );
-        if kind == Server::File && self.admission == Admission::Closed {
-            self.admission = Admission::Open;
-        }
-        Ok(handle)
+        Ok(Connection {
+            wire,
+            kind,
+            context,
+        })
     }
 
     fn next_id(&mut self) -> Result<u64, RpcError> {
@@ -269,6 +283,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if self.admission == Admission::Open {
             self.closing_permit = self.permit();
             let entry = self.clock.sample().ok();
+            if entry.is_some() {
+                let _ = self.acceptor.tick(entry);
+            }
             self.admission = Admission::Closing(entry);
             if entry.is_none() {
                 self.veto = true;
@@ -314,7 +331,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         self.retire_refused();
         let purged = self.acceptor.purge(None).is_ok();
-        let finish = self.sample().ok();
+        let finish = self.sample_acceptor().ok();
         self.end_closing(purged && finish.is_some_and(|now| closing_within_bound(entry, now)));
     }
 
@@ -333,6 +350,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         })
     }
 
+    fn sample_acceptor(&mut self) -> Result<Stamp, NotSentCause> {
+        let now = self.sample()?;
+        let _ = self.acceptor.tick(Some(now));
+        Ok(now)
+    }
+
     fn fault(&mut self) {
         if let Some(call) = &mut self.active
             && matches!(
@@ -348,6 +371,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn step(&mut self, input: Input<'_>, now: Option<Stamp>) {
+        self.step_machine(input, now);
+        if now.is_some() {
+            let _ = self.acceptor.tick(now);
+        }
+    }
+
+    fn step_machine(&mut self, input: Input<'_>, now: Option<Stamp>) {
         let mut outcome = None;
         if self
             .machine

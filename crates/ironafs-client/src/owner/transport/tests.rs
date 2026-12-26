@@ -16,57 +16,68 @@ use crate::{
 
 #[test]
 fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
-    let site = Site::new();
-    let mut owner = site.owner();
-    let fs = open(&mut owner, Server::File);
-    let other = open(&mut owner, Server::File);
-    let short = Duration::from_millis(100);
-    owner.begin(site.read(fs, Server::File, short)).unwrap();
-    owner.turn();
+    for matched in [true, false] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        let other = open(&mut owner, Server::File);
+        let short = Duration::from_secs(60);
+        owner.begin(site.read(fs, Server::File, short)).unwrap();
+        owner.turn();
 
-    let mut fragment = owner.io.0[0].clone();
-    fragment[21] = 2;
-    let wire = owner.links[&fs].wire;
-    let now = owner.clock.sample().unwrap();
-    owner.step(
-        Input::Read {
-            local: wire.local,
-            peer: wire.peer,
-            bytes: &fragment,
-        },
-        Some(now),
-    );
-    let second = site.read(other, Server::File, Duration::from_secs(120));
-    let second_start = Start {
-        handle: other,
-        call: CallId(90),
-        request: second.bytes,
-        request_cap: second.request_cap,
-        reply_cap: second.reply_cap,
-        deadline: second.deadline,
-        timeout: None,
-        keepalive: false,
-    };
-    owner.step(Input::Start(second_start), Some(now));
+        let mut fragment = owner.io.0[0].clone();
+        fragment[21] = 2;
+        let wire = owner.links[&fs].wire;
+        let now = owner.clock.sample().unwrap();
+        owner.step(
+            Input::Read {
+                local: wire.local,
+                peer: wire.peer,
+                bytes: &fragment,
+            },
+            Some(now),
+        );
+        let second = site.read(other, Server::File, Duration::from_secs(120));
+        let second_start = Start {
+            handle: other,
+            call: CallId(90),
+            request: second.bytes,
+            request_cap: second.request_cap,
+            reply_cap: second.reply_cap,
+            deadline: second.deadline,
+            timeout: None,
+            keepalive: false,
+        };
+        owner.step(Input::Start(second_start), Some(now));
 
-    let mut bytes = [0; PACKET_MAX];
-    let ack = owner
-        .machine
-        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
-        .unwrap();
-    assert_eq!(ack.kind, SendKind::Ack);
-    site.advance(short);
-    owner.send(ack, &bytes[..ack.len]);
-    let next = owner
-        .machine
-        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
-        .unwrap();
-    assert_eq!((next.call, next.kind), (CallId(90), SendKind::Request));
-    assert_eq!(owner.io.0.len(), 1);
-    assert_eq!(
-        owner.active.as_ref().unwrap().refusal,
-        Some(rpc(NotSentCause::Deadline, true))
-    );
+        let mut bytes = [0; PACKET_MAX];
+        let ack = owner
+            .machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        assert_eq!(ack.kind, SendKind::Ack);
+        let sponsor = owner.sponsor(now).unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        if !matched {
+            owner.active.as_mut().unwrap().id = CallId(99);
+        }
+        site.advance(short);
+        owner.send(ack, &bytes[..ack.len]);
+        let next = owner
+            .machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        assert_eq!((next.call, next.kind), (CallId(90), SendKind::Request));
+        assert_eq!(owner.io.0.len(), 1);
+        assert_eq!(
+            owner.active.as_ref().unwrap().refusal,
+            matched.then(|| rpc(NotSentCause::Deadline, true))
+        );
+        if matched {
+            assert!(owner.acceptor.ready().is_none());
+            assert_eq!(owner.incoming_counts().dropped(DropReason::ReplyExpired), 0);
+        }
+    }
 }
 
 #[test]
@@ -201,14 +212,91 @@ fn staged_reply_and_publication_check_current_generation() {
 fn closing_counts_cut_prefixes_until_admission_is_closed() {
     let site = Site::new();
     let mut owner = site.owner();
-    open(&mut owner, Server::File);
-    owner.enter_closing();
+    let fs = open(&mut owner, Server::File);
+    let wire = owner.links[&fs].wire;
     let now = owner.clock.sample().unwrap();
+    // Isolate the closing purge from the notice path that ends a sponsor.
+    let sponsor = Sponsor {
+        key: SponsorKey {
+            connection: fs,
+            call: CallId(1),
+            local: wire.local,
+            peer: wire.peer,
+        },
+        accepted: Some(now.awake),
+    };
+    queue_candidate(&mut owner, now, sponsor);
+    let ready = owner.acceptor.ready().unwrap();
+    let mut bytes = [0; PACKET_MAX];
+    assert!(
+        owner
+            .acceptor
+            .prepare(ready.id, now, Some(sponsor), &mut bytes)
+            .unwrap()
+            .is_some()
+    );
+    assert!(owner.acceptor.sent(ready.id, true));
+    owner.enter_closing();
     owner.before_drop(&[0; 20], true, Some(now));
     assert_eq!(owner.suspect_count(), 1);
     owner.before_drop(&[0; 20], false, Some(now));
     assert_eq!(owner.suspect_count(), 1);
+    assert!(owner.acceptor.due().1.is_some());
     owner.finish_close();
+    assert!(owner.acceptor.due().1.is_none());
     owner.before_drop(&[0; 20], true, Some(now));
     assert_eq!(owner.suspect_count(), 1);
+}
+
+#[track_caller]
+fn queue_candidate(
+    owner: &mut Owner<'_, crate::owner::tests::Socket>,
+    now: Stamp,
+    sponsor: Sponsor,
+) {
+    use ironafs_rx::acceptor::{Acceptor, Procedure, Request};
+
+    const PROCEDURES: &[Procedure<'_>] = &[Procedure {
+        request: Request::Exact(b"read"),
+        reply: &[],
+        identity: false,
+    }];
+    owner.acceptor = Acceptor::new(ServiceId(1), PROCEDURES).unwrap();
+    let mut bytes = [0; 32];
+    bytes[3] = 7;
+    bytes[7] = 8;
+    bytes[11] = 1;
+    bytes[15] = 1;
+    bytes[19] = 1;
+    bytes[20] = 1;
+    bytes[21] = 5;
+    bytes[27] = 1;
+    bytes[28..].copy_from_slice(b"read");
+    let frame = Frame::decode_routed(&bytes, sponsor.key.peer).unwrap();
+    owner
+        .acceptor
+        .read(sponsor.key.local, frame, now, &[sponsor])
+        .unwrap();
+    assert!(owner.acceptor.ready().is_some());
+}
+
+#[test]
+fn exhausting_the_suspect_count_drops_the_read_and_latches_the_fence() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let wire = owner.links[&fs].wire;
+    owner.count = u64::MAX;
+    owner.io.1 = Some(Received {
+        len: 20,
+        cut: true,
+        local: wire.local,
+        peer: wire.peer,
+    });
+    assert!(!owner.turn());
+    assert_eq!(owner.suspect_count(), u64::MAX);
+    assert_eq!(owner.outgoing_counts().dropped(DropReason::TooLong), 1);
+    assert!(matches!(owner.admission, Admission::Closing(_)));
+    assert!(!owner.machine.is_open(fs));
+    assert!(owner.veto);
 }

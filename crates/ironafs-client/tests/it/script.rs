@@ -245,16 +245,23 @@ impl Clock for Time {
     }
 }
 
-pub(super) struct Draw(Mutex<u32>);
+pub(super) struct Draw(Mutex<u32>, bool);
 
 impl Draw {
     pub(super) const fn new() -> Self {
-        Self(Mutex::new(0))
+        Self(Mutex::new(0), false)
+    }
+
+    pub(super) const fn failing() -> Self {
+        Self(Mutex::new(0), true)
     }
 }
 
 impl Rng for Draw {
     fn fill(&self, bytes: &mut [u8]) -> Result<(), RngError> {
+        if self.1 {
+            return Err(RngError::new());
+        }
         let mut value = self.0.lock().unwrap();
         *value += 1;
         bytes.copy_from_slice(&[42_u32.to_be_bytes(), value.to_be_bytes()].concat());
@@ -393,6 +400,10 @@ pub(super) fn feedback(reason: u8) -> (Vec<u8>, Vec<u8>) {
                 ack(1, 2, 7, 1, 0, 5),
             )
         }
+        10 => (
+            packet([42, 4, 1, 1, 5], 1, 6, 1, b"final"),
+            ack(1, 2, 1, 2, 1, 5),
+        ),
         8 => (packet([42, 4, 1, 1, 5], 1, 0, 1, b"more"), completion(1, 2)),
         _ => (reply(1, b"final"), completion(1, 2)),
     }

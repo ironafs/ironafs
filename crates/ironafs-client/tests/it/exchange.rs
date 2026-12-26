@@ -8,7 +8,7 @@ use std::{io::ErrorKind, time::Duration};
 use ironafs_client::{CallError, Close, Io, PublishError, Server};
 use ironafs_rx::{NoReplyCause, NotSentCause, NullClass, RpcError, ServiceId};
 use ironafs_test_support::Flag;
-use ironafs_time::Clock;
+use ironafs_time::{Clock, ClockKind};
 
 use super::script::{
     Draw, Sample, Script, Time, answer, call, callback, cell, completion, open, owner, packet,
@@ -123,22 +123,28 @@ fn failed_read_counts_once_and_ends_both_roles() {
 
 #[test]
 fn uncertain_send_repeats_the_bytes_but_cannot_sponsor_a_reply() {
-    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone());
-    let fs = open(&mut owner, Server::File);
-    owner.begin(call(fs, time.deadline(), None)).unwrap();
-    script.send_result(Io::Error(ErrorKind::ConnectionRefused));
-    script.send_result(Io::WouldBlock);
-    script.read(callback(1));
-    owner.turn();
-    owner.turn();
-    assert_eq!(script.writes(), [request(1, 1), request(1, 1)]);
-    assert_eq!(owner.socket_hints(), 1);
-    owner.close(Close::Shutdown);
-    assert_eq!(
-        owner.take().unwrap().unwrap_err(),
-        CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed))
-    );
+    for retried in [Io::WouldBlock, Io::Accepted(())] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut owner = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut owner, Server::File);
+        owner.begin(call(fs, time.deadline(), None)).unwrap();
+        script.send_result(Io::Error(ErrorKind::ConnectionRefused));
+        script.send_result(retried);
+        script.read(callback(1));
+        owner.turn();
+        owner.turn();
+        let mut writes = vec![request(1, 1), request(1, 1)];
+        if retried == Io::Accepted(()) {
+            writes.push(answer(1));
+        }
+        assert_eq!(script.writes(), writes);
+        assert_eq!(owner.socket_hints(), 1);
+        owner.close(Close::Shutdown);
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed))
+        );
+    }
 }
 
 #[test]
@@ -326,6 +332,16 @@ fn null_permission_changes_apply_to_both_kinds() {
                 owner.take().unwrap().unwrap_err(),
                 CallError::Rpc(RpcError::NotSent(NotSentCause::Closed))
             );
+            // The current context loses its permit without closing admission
+            // for all contexts.
+            let count = owner.suspect_count();
+            script.read(vec![0; 20]);
+            script.read_at(peer(), super::script::LOCAL, true, vec![0; 20]);
+            owner.turn();
+            assert_eq!(
+                owner.suspect_count() - count,
+                u64::from(kind == Server::File)
+            );
             assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
             assert_eq!(
                 owner.open(kind, peer(), ServiceId(1), &NullClass),
@@ -337,17 +353,23 @@ fn null_permission_changes_apply_to_both_kinds() {
 
 #[test]
 fn each_ack_form_obeys_its_send_fence() {
-    for reason in [1, 7, 8, 9] {
+    for reason in [1, 7, 8, 9, 10] {
         for close in [false, true] {
             let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
             let mut owner = owner(&time, &draw, &cell, script.clone());
             let fs = open(&mut owner, Server::File);
-            owner.begin(call(fs, time.deadline(), None)).unwrap();
+            let cancel = std::sync::Arc::new(super::script::Cancel::default());
+            let mut read = call(fs, time.deadline(), None);
+            read.cancel = cancel.clone();
+            owner.begin(read).unwrap();
             let (incoming, expected) = super::script::feedback(reason);
             script.read(incoming);
-            owner.turn();
-            if close {
+            assert!(!owner.turn(), "read made progress for reason {reason}");
+            assert_eq!(script.writes(), [request(1, 1)]);
+            if close && reason != 10 {
                 owner.close(Close::Connection(fs));
+            } else if close {
+                cancel.fire();
             }
             time.advance(Duration::from_millis(100));
             owner.turn();
@@ -355,7 +377,11 @@ fn each_ack_form_obeys_its_send_fence() {
                 assert_eq!(script.writes(), [request(1, 1)], "reason {reason}");
                 assert_eq!(
                     owner.take().unwrap().unwrap_err(),
-                    CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed))
+                    CallError::Rpc(RpcError::NoReply(if reason == 10 {
+                        NoReplyCause::Cancelled
+                    } else {
+                        NoReplyCause::Closed
+                    }))
                 );
             } else {
                 assert_eq!(
@@ -449,11 +475,16 @@ fn location_permit_never_returns_to_a_fenced_connection() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let mut owner = owner(&time, &draw, &cell, script.clone());
     let vl = open(&mut owner, Server::Location);
+    open(&mut owner, Server::File);
     let mut read = call(vl, time.deadline(), None);
     read.server = Server::Location;
     owner.begin(read).unwrap();
     owner.close(Close::Policy(None));
     owner.close(Close::Policy(Some(policy(&cell, false, false))));
+    assert_eq!(
+        owner.open(Server::Location, peer(), ServiceId(52), &NullClass),
+        Err(RpcError::NotSent(NotSentCause::Closed))
+    );
     owner.turn();
     assert_eq!(
         owner.take().unwrap().unwrap_err(),
@@ -464,17 +495,31 @@ fn location_permit_never_returns_to_a_fenced_connection() {
 }
 
 #[test]
-fn require_fips_and_anonymous_deny_refuse_each_server_kind() {
-    use ironafs_config::{Read, SourceName, validate_policy_source};
-    for settings in [
-        b"[security]\nfips = \"require\"\nanonymous = \"allow\"\n".as_slice(),
-        b"[security]\nanonymous = \"deny\"\n".as_slice(),
+fn effective_policy_controls_each_server_kind() {
+    use ironafs_config::{KnownValue, Protocol, Read, SourceName, validate_policy_source};
+    for (anonymous, fips, allowed) in [
+        ("allow", "auto", true),
+        ("allow", "permit-nonapproved", true),
+        ("allow", "require", false),
+        ("deny", "auto", false),
+        ("other", "auto", false),
+        ("allow", "other", false),
     ] {
+        let settings = format!(
+            "[security]\nanonymous = \"{}\"\nfips = \"{}\"\n",
+            if anonymous == "other" {
+                "allow"
+            } else {
+                anonymous
+            },
+            if fips == "other" { "auto" } else { fips },
+        );
+        let other = KnownValue::Protocol(Protocol::Afs3);
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut owner = owner(&time, &draw, &cell, script.clone());
         let parsed = validate_policy_source(Read {
             name: SourceName::new(b"test.toml".as_slice().into()),
-            bytes: settings,
+            bytes: settings.as_bytes(),
         });
         let values = parsed.values().unwrap().settings();
         let value = |path| {
@@ -490,18 +535,139 @@ fn require_fips_and_anonymous_deny_refuse_each_server_kind() {
                 configuration: 1,
                 credential: (1, 1),
             },
-            value("security.anonymous"),
-            value("security.fips"),
+            if anonymous == "other" {
+                Some(&other)
+            } else {
+                value("security.anonymous")
+            },
+            if fips == "other" {
+                Some(&other)
+            } else {
+                value("security.fips")
+            },
             false,
             false,
         );
         owner.close(Close::Policy(Some(effective)));
         for kind in [Server::File, Server::Location] {
-            assert_eq!(
-                owner.open(kind, peer(), ServiceId(1), &NullClass),
-                Err(RpcError::NotSent(NotSentCause::Closed))
-            );
+            let result = owner.open(kind, peer(), ServiceId(1), &NullClass);
+            if allowed {
+                assert!(result.is_ok(), "{anonymous} {fips} {kind:?}");
+            } else {
+                assert_eq!(result, Err(RpcError::NotSent(NotSentCause::Closed)));
+            }
         }
         assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
     }
+}
+
+#[test]
+fn begin_refuses_incompatible_plans_and_oversized_reservations() {
+    use ironafs_rx::packet::PAYLOAD_MAX;
+
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    let vl = open(&mut owner, Server::Location);
+    let deadline = time.deadline();
+    let plan = super::script::ticket(&mut owner, &script, fs, 1, deadline, None);
+    let written = script.writes();
+    let mut location = call(vl, deadline, Some(&plan));
+    location.server = Server::Location;
+    assert_eq!(
+        owner.begin(location),
+        Err(RpcError::NotSent(NotSentCause::ProtocolViolation))
+    );
+    for (bytes, request_cap, reply_cap) in [
+        (b"".as_slice(), 4, 4),
+        (b"read", PAYLOAD_MAX + 1, 4),
+        (b"read", 3, 4),
+        (b"read", 4, 65_533),
+    ] {
+        let mut read = call(fs, deadline, None);
+        read.bytes = bytes;
+        read.request_cap = request_cap;
+        read.reply_cap = reply_cap;
+        assert_eq!(
+            owner.begin(read),
+            Err(RpcError::NotSent(NotSentCause::Admission)),
+            "bytes={} request_cap={request_cap} reply_cap={reply_cap}",
+            bytes.len()
+        );
+    }
+    let mut boundary = call(fs, deadline, None);
+    boundary.request_cap = PAYLOAD_MAX;
+    boundary.reply_cap = 65_532;
+    owner.begin(boundary).unwrap();
+    let mut concurrent = call(vl, deadline, None);
+    concurrent.server = Server::Location;
+    assert_eq!(
+        owner.begin(concurrent),
+        Err(RpcError::NotSent(NotSentCause::Admission))
+    );
+    assert_eq!(script.writes(), written);
+}
+
+#[test]
+fn handed_failure_retires_the_connection() {
+    for cause in [
+        NoReplyCause::PeerLost,
+        NoReplyCause::Cancelled,
+        NoReplyCause::ReplyTooLarge,
+    ] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut owner = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut owner, Server::File);
+        let deadline = time.deadline();
+        let cancel = std::sync::Arc::new(super::script::Cancel::default());
+        let mut read = call(fs, deadline, None);
+        read.reply_cap = 4;
+        read.cancel = cancel.clone();
+        owner.begin(read).unwrap();
+        owner.turn();
+        match cause {
+            NoReplyCause::PeerLost => time.advance(Duration::from_secs(60)),
+            NoReplyCause::Cancelled => cancel.fire(),
+            NoReplyCause::ReplyTooLarge => script.read(reply(1, b"large")),
+            _ => panic!("unexpected handed failure"),
+        }
+        owner.turn();
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(cause))
+        );
+        assert_eq!(
+            owner.begin(call(fs, deadline, None)),
+            Err(RpcError::NotSent(NotSentCause::Closed))
+        );
+        assert_eq!(script.writes(), [request(1, 1)]);
+    }
+}
+
+#[test]
+fn fetch_polls_an_error_only_batch_and_stops_at_the_deadline() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    let deadline = time.deadline_on(ClockKind::Awake, Duration::from_micros(50_500));
+    // Move to 500 us before the deadline at the accepted hand-off.
+    time.samples(
+        [Some(Duration::ZERO); 3]
+            .into_iter()
+            .chain([Some(Duration::from_millis(50))]),
+    );
+    for _ in 0..128 {
+        script.receive_error(ErrorKind::ConnectionRefused);
+    }
+    assert_eq!(
+        owner.fetch(call(fs, deadline, None)).unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+    );
+    assert_eq!(
+        time.awake().unwrap(),
+        ironafs_time::AwakeInstant::from_nanos(50_500_000)
+    );
+    assert_eq!(owner.socket_hints(), 64);
+    assert_eq!(script.unread(), 64);
+    assert_eq!(script.writes(), [request(1, 1)]);
 }

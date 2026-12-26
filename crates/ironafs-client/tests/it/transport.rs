@@ -82,7 +82,7 @@ fn before_drop_counts_possible_starts_except_the_exact_question() {
 
 #[test]
 fn closed_admission_counts_only_valid_starts_as_no_service() {
-    for closing_first in [false, true] {
+    for admission in ["initial", "location", "failed file open", "after closing"] {
         for (name, expected) in [
             ("valid", DropReason::NoService),
             ("ack requested", DropReason::NoService),
@@ -94,11 +94,33 @@ fn closed_admission_counts_only_valid_starts_as_no_service() {
             ("zero call", DropReason::BadContext),
             ("truncated", DropReason::TooLong),
         ] {
-            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+            let draw = if admission == "failed file open" {
+                Draw::failing()
+            } else {
+                Draw::new()
+            };
+            let (time, cell, script) = (Time::new(), cell(), Script::default());
             let mut site = owner(&time, &draw, &cell, script.clone());
-            if closing_first {
-                open(&mut site, Server::File);
-                site.close(Close::ServiceLost);
+            match admission {
+                "after closing" => {
+                    open(&mut site, Server::File);
+                    site.close(Close::ServiceLost);
+                }
+                "location" => {
+                    open(&mut site, Server::Location);
+                }
+                "failed file open" => {
+                    assert_eq!(
+                        site.open(
+                            Server::File,
+                            peer(),
+                            ironafs_rx::ServiceId(1),
+                            &ironafs_rx::NullClass
+                        ),
+                        Err(RpcError::NotSent(NotSentCause::Admission))
+                    );
+                }
+                _ => {}
             }
             let mut bytes = callback(1);
             match name {
@@ -260,9 +282,9 @@ fn regressed_or_missing_send_clock_faults_both_roles() {
                 "{action} {clock:?}"
             );
 
-            // A fault starts its wait at the next good sample, even if a
-            // second has already passed since the bad bracket.
-            time.advance(Duration::from_secs(2));
+            // Taking a handed failure can retire its connection and
+            // provide the first good sample of the wait.
+            time.advance(Duration::from_millis(500));
             let next = open(&mut site, Server::File);
             site.begin(call(next, time.deadline(), None)).unwrap();
             let writes = script.writes().len();
@@ -291,6 +313,9 @@ fn incoming_candidate_refused_before_attempt_does_not_commit() {
         "doubt",
         "wrong generation",
         "wrong port",
+        "retire sample failed",
+        "answer error",
+        "answer blocked",
     ] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
@@ -308,6 +333,13 @@ fn incoming_candidate_refused_before_attempt_does_not_commit() {
         site.turn();
         match name {
             "fenced" => site.close(Close::Connection(fs)),
+            "retire sample failed" => {
+                let other = open(&mut site, Server::Location);
+                time.samples([None]);
+                site.close(Close::Connection(other));
+            }
+            "answer error" => script.send_result(Io::Error(std::io::ErrorKind::ConnectionRefused)),
+            "answer blocked" => script.send_result(Io::WouldBlock),
             "answer clock failed" => time.samples([Some(Duration::ZERO), None]),
             "doubt" => {
                 let now = time.sample().unwrap();
@@ -318,13 +350,28 @@ fn incoming_candidate_refused_before_attempt_does_not_commit() {
             _ => {}
         }
         site.turn();
+        if matches!(name, "answer error" | "answer blocked") {
+            assert_eq!(script.writes(), [request(1, 1), answer(1)]);
+            assert_eq!(script.accepted(), 1);
+            assert_eq!(site.socket_hints(), u64::from(name == "answer error"));
+            time.advance(Duration::from_secs(1));
+            script.read(callback(1));
+            site.turn();
+            site.turn();
+            assert_eq!(script.writes(), [request(1, 1), answer(1)]);
+            assert_eq!(site.incoming_counts().dropped(DropReason::StaleCall), 1);
+            continue;
+        }
         assert_eq!(script.writes(), [request(1, 1)], "{name}");
         assert_eq!(
             site.acceptor_reply_refused(),
             u64::from(name == "fenced"),
             "{name}"
         );
-        if matches!(name, "fenced" | "answer clock failed" | "doubt") {
+        if matches!(
+            name,
+            "fenced" | "answer clock failed" | "doubt" | "retire sample failed"
+        ) {
             let result = site.take().unwrap().unwrap_err();
             let cause = if name == "fenced" {
                 NoReplyCause::Closed
@@ -332,11 +379,20 @@ fn incoming_candidate_refused_before_attempt_does_not_commit() {
                 NoReplyCause::ClockFailed
             };
             assert_eq!(result, CallError::Rpc(RpcError::NoReply(cause)), "{name}");
-            // Observe the first good clock in the recovery era.
-            site.turn();
-            time.advance(Duration::from_secs(1));
+            // Start a fresh sponsor while the clock wait is pending.
             let next = open(&mut site, Server::File);
             site.begin(call(next, time.deadline(), None)).unwrap();
+            if name == "retire sample failed" {
+                script.read(callback(1));
+                site.turn();
+                site.turn();
+                assert_eq!(
+                    site.incoming_counts().dropped(DropReason::OverloadDropped),
+                    1
+                );
+                assert_eq!(script.writes().len(), 2);
+            }
+            time.advance(Duration::from_secs(1));
         }
         script.read(callback(1));
         site.turn();
@@ -407,6 +463,45 @@ fn wrong_generation_reply_and_abort_do_not_settle_the_call() {
                 .unwrap()
                 .unmatched,
             1
+        );
+    }
+}
+
+#[test]
+fn open_and_start_share_the_first_clock_era_with_the_acceptor() {
+    for rise_at_start in [false, true] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let deadline = time.deadline_on(ClockKind::Awake, Duration::from_secs(120));
+        let mut now = time.sample().unwrap();
+        if rise_at_start {
+            now.doubt.boot += 1;
+            time.scripted([Sample::Exact(now)]);
+        }
+        if !rise_at_start {
+            now.doubt.boot += 1;
+            time.scripted([Sample::Exact(now)]);
+            site.turn();
+            time.advance(Duration::from_millis(500));
+            now.boot = BootInstant::from_nanos(500_000_000);
+            now.awake = AwakeInstant::from_nanos(500_000_000);
+            time.scripted([Sample::Exact(now)]);
+        }
+        site.begin(call(fs, deadline, None)).unwrap();
+        if rise_at_start {
+            // A later equal stamp must not start the wait again.
+            time.advance(Duration::from_secs(1));
+            now.boot = BootInstant::from_nanos(1_000_000_000);
+            now.awake = AwakeInstant::from_nanos(1_000_000_000);
+        }
+        time.scripted((0..4).map(|_| Sample::Exact(now)));
+        script.read(callback(1));
+        site.turn();
+        assert_eq!(script.writes(), [request(1, 1)]);
+        assert_eq!(
+            site.incoming_counts().dropped(DropReason::OverloadDropped),
+            u64::from(!rise_at_start)
         );
     }
 }
