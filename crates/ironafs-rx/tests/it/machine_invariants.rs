@@ -16,7 +16,9 @@ use ironafs_rx::{
     AddrFamily, ConnId, EndpointGeneration, NullClass, Peer, Reply, ReplyEvidence, SecurityLevel,
     ServiceId,
 };
-use ironafs_time::{AwakeInstant, BootInstant, Deadline, Doubt, Stamp, WallTime};
+use ironafs_time::{AwakeInstant, Deadline, Stamp};
+
+pub(super) use super::support::stamp;
 
 #[path = "machine_invariants/call.rs"]
 mod call;
@@ -48,16 +50,6 @@ const DROP_REASONS: [DropReason; 17] = [
     DropReason::AckBackwards,
     DropReason::AfterLast,
 ];
-
-pub(super) fn stamp(ms: u64) -> Stamp {
-    Stamp {
-        boot: BootInstant::from_nanos(ms * 1_000_000),
-        awake: AwakeInstant::from_nanos(ms * 1_000_000),
-        wall: WallTime::UNIX_EPOCH,
-        doubt: Doubt { boot: 0, awake: 0 },
-        episodes: 0,
-    }
-}
 
 pub(super) fn draw_pair(epoch: u32, id: u32) -> impl FnMut(&mut [u8; 8]) -> bool {
     move |bytes| {
@@ -148,14 +140,13 @@ impl Site {
     }
 
     fn packet(&self, kind: u8, flags: u8, sequence: u32, serial: u32, body: &[u8]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for word in [self.epoch, self.id, self.number, sequence, serial] {
-            bytes.extend(word.to_be_bytes());
-        }
-        bytes.extend([kind, flags, 0, 0, 0, 0]);
-        bytes.extend(self.open.service.0.to_be_bytes());
-        bytes.extend_from_slice(body);
-        bytes
+        super::support::datagram(
+            [self.epoch, self.id, self.number, sequence, serial],
+            kind,
+            flags,
+            self.open.service,
+            body,
+        )
     }
 
     fn outgoing(&mut self, call: CallId, ack: Option<Ack>) -> Datagram {

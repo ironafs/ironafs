@@ -10,8 +10,8 @@ use core::{mem, time::Duration};
 use ironafs_time::{AwakeInstant, BootInstant, MonotonicDeadline, Stamp};
 
 use crate::packet::{
-    self, ABORT, Body, DropReason, Frame, OutgoingAck, PACKET_MAX, PAYLOAD_MAX, PLAIN_ACK_SIZE,
-    SendHeader,
+    self, ABORT, Body, DropReason, Frame, NUMBER_MAX, OutgoingAck, PACKET_MAX, PAYLOAD_MAX,
+    PLAIN_ACK_SIZE, SendHeader,
 };
 use crate::{AddrFamily, ConnId, NullClass, Reply, ReplyEvidence, SecurityObject};
 
@@ -23,9 +23,8 @@ use call::{Call, deadline_failure, remaining};
 pub use counts::{Counts, SourceCounts};
 pub use types::*;
 
-const IDENTITIES: usize = 4096;
+pub(crate) const IDENTITIES: usize = 4096;
 const READ_BATCH: usize = 64;
-const NUMBER_MAX: u32 = 0x7fff_ffff;
 const PING_INTERVAL: Duration = Duration::from_millis(250);
 
 struct Connection {
@@ -45,7 +44,7 @@ impl Connection {
     }
 
     fn header(&mut self) -> SendHeader {
-        self.serial = self.serial.checked_add(1).unwrap_or(1);
+        self.serial = packet::next_serial(self.serial);
         SendHeader {
             epoch: self.epoch,
             connection: self.id,

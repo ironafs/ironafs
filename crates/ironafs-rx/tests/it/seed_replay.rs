@@ -8,6 +8,7 @@ use std::{fs, path::Path};
 use ironafs_rx::packet::{Body, DropReason};
 
 use super::{
+    acceptor_script,
     decode_invariants::{PEER, check_input},
     machine_invariants,
 };
@@ -59,5 +60,18 @@ fn machine_seeds_replay() {
         let bytes = read_seed("ironafs-rx_machine", name);
         assert_eq!(bytes.len(), length, "{name}");
         machine_invariants::check_input(&bytes);
+    }
+}
+
+#[test]
+fn acceptor_seeds_replay() {
+    for (name, length) in [
+        ("exchange-and-doubt", 40),
+        ("script-at-cap", 2048),
+        ("script-over-cap", 2049),
+    ] {
+        let bytes = read_seed("ironafs-rx_acceptor", name);
+        assert_eq!(bytes.len(), length, "{name}");
+        acceptor_script::check_input(&bytes);
     }
 }

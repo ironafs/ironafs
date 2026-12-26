@@ -31,6 +31,7 @@ decoder	ironafs-proto	crates/ironafs-proto/src/directory.rs	decode	ironafs-proto
 decoder	ironafs-proto	crates/ironafs-proto/src/codec/vl.rs	decode	ironafs-proto_vl_decode
 decoder	ironafs-proto	crates/ironafs-proto/src/codec/fs/fetch.rs	decode	ironafs-proto_fs_decode
 decoder	ironafs-rx	crates/ironafs-rx/src/packet.rs	decode	ironafs-rx_packet
+decoder	ironafs-rx	crates/ironafs-rx/src/packet.rs	decode_routed	ironafs-rx_acceptor
 decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
 decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
 property	ironafs-crypto	ironafs-crypto_sha256_split	Streaming SHA-256 and HMAC-SHA-256 match one call for every split. The 4096-byte budget covers a count byte, up to 15 two-byte cuts and a message of several 64-byte blocks.
@@ -58,6 +59,7 @@ target	ironafs-os_statvfs	fixed_width	16
 target	ironafs-proto_directory	cap	51212
 target	ironafs-proto_fs_decode	cap	1050624
 target	ironafs-proto_vl_decode	cap	4096
+target	ironafs-rx_acceptor	cap	2048
 target	ironafs-rx_machine	cap	2048
 target	ironafs-rx_packet	cap	1444
 target	ironafs-vfs_name_linux	cap	255

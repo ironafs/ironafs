@@ -10,4 +10,7 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../../crates/ironafs-rx/tests/it/machine_invariants.rs"]
 mod machine_invariants;
 
+#[path = "../../crates/ironafs-rx/tests/it/support.rs"]
+mod support;
+
 fuzz_target!(|bytes: &[u8]| machine_invariants::check_input(bytes));

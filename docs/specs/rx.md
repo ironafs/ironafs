@@ -2679,18 +2679,19 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20; where
    datagram takes exactly one drop reason. Apply the applicable P3 check
    to each accepted datagram, including direct checks of decoded fields
    for ACKs outside the encoder’s form.
-2. `ironafs-rx_machine`: a machine with live outgoing and incoming calls,
-   fed arbitrary datagrams interleaved with mutated copies of the
-   genuine packets of the run, and arbitrary time steps (ADR 0006,
-   test 12). Coverage of incoming calls and `rx.in.total_bytes` comes
-   with Q1 row 8. Asserts: no panic; each outgoing reply stays within its
-   byte cap and incoming calls together stay within `rx.in.total_bytes`; a call
-   ends by `Aborted` only on a packet that matches its full call lookup
-   on an eligible connection; a mutated copy whose identity field matches
-   no live call or connection leaves every outcome equal to the run
-   without it, except counters; nothing is sent in reply to a packet that
-   matches no connection and opens none (5.10, point 3); no DATA or PING
-   of a call leaves after the call ended (5.12, point 4).
+2. `ironafs-rx_machine`: outgoing calls fed arbitrary datagrams, mutated
+   copies of packets of the run and arbitrary time steps (ADR 0006,
+   test 12). Assert no panic, the outgoing reply cap and exact eligible
+   lookup for every ABORT verdict. A mutated identity that matches no
+   live call or connection leaves outcomes unchanged except for counts.
+   Nothing is sent to an unmatched packet. No DATA or PING of an ended
+   call leaves (5.12, point 4).
+3. `ironafs-rx_acceptor`: first-read calls with an independent model of
+   slots, watermarks and rolling quotas. Mix synthetic whole exchanges,
+   faults, timer steps and arbitrary datagrams. Assert exact matching
+   for ABORT, live sponsorship at each hand-off, and that no attempt
+   follows the end of its call or exceeds the first-read caps. The wider
+   acceptor's incoming byte-cap and receive-window coverage waits for Q28.
 
 ### 10.5 Acceptance cases
 
