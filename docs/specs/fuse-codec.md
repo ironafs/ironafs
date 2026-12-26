@@ -653,7 +653,8 @@ In this order; the first failure is the result.
       give the kind (vfs-contract 5.5, point 9), the encoder writes 0
       rather than inventing one [OWN].
     - `.` and `..` are never written: a `Name` cannot hold them
-      [vfs-contract 5.2]. The kernel adds none, so a program that lists the
+      [vfs-contract 5.2], and the layer leaves those of a listing out
+      [OWN]. The kernel adds none, so a program that lists the
       directory does not see them; `ls`, `find`, and `stat` of either name
       work [OBSERVED: 12.1, FM7].
 
@@ -1201,7 +1202,10 @@ matter. Section 13, Q11, lists the kernels still to be measured.
   BATCH_FORGET for node 1, at unmount or before, and with what count? No
   registered source says so. The core counts a `forget` it cannot match as
   a layer fault (vfs-contract 5.6, point 4); if a healthy mount sends one,
-  the layer leaves it out. To be observed at the first mount (M2a-30).
+  the layer leaves it out. Observed at the first mount, on Linux 7.1.4,
+  Arm64: after listing the root and an unmount the core had counted no
+  fault, so none came that it could not match. Not observed: other kernels
+  (Q11).
 
 ## 14. Review
 
