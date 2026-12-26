@@ -1433,9 +1433,10 @@ wire fact, since it governs only what IronAFS sends.
        when DATA is held beyond `E`.
 
     2. **At once.** One received datagram draws at most one ACK, by the
-       first line that fits. For Q1, row 6, use only the reasons it opens
-       and send no immediate ACK if DATA is still held beyond `E` after
-       processing the datagram.
+       first line that fits. For Q1, row 6, use only the reasons it opens,
+       answer a PING only before any reply DATA (`E = 1` with nothing
+       held), and send no immediate ACK if DATA is still held beyond `E`
+       after processing the datagram.
 
        | Datagram | Reason |
        |---|---|
@@ -2916,7 +2917,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 
 - **A32 What an outgoing call sends** (5.7, points 12 and 16). Await Q1.
   The row marked Q1, row 6 uses the narrowed ACK rules. Cases requiring
-  feedback ACKs or locally initiated PINGs wait for their Q1 gates.
+  feedback ACKs, locally initiated PINGs or a PING response after reply
+  DATA wait for their Q1 gates.
   Unless stated, use non-final reply DATA without request-ack, timely
   steps and no competing end. Check caller outcomes at the driver
   (5.12, point 4). Calls stay pending unless the row ends them. By default
@@ -3883,7 +3885,7 @@ Observations of stock-client sends come from the stock campaigns.
   | 3 | A request of one DATA packet with flags `0x05` (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10; SR2, including the request for the 47-packet reply | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. Send the packet once with request-ack clear. A lost request costs the call its timeout | Q19 and Q26 |
   | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 show a reply through sequence 47 with row 6's ACKs | Send only the ACKs in row 6 | — |
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
-  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | While any DATA is held beyond `E`, send no immediate ACK. Let an armed delay timer fire reason 8 with first `E`, previous `E − 1`, echo 0 and `N = 0` to acknowledge the contiguous prefix. Arm it when `E` advances without closing the last gap, unless already armed. When the last gap closes, use the drained state and 5.7, point 16. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
+  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | PINGs after any reply DATA are not answered. While any DATA is held beyond `E`, send no immediate ACK. Let an armed delay timer fire reason 8 with first `E`, previous `E − 1`, echo 0 and `N = 0` to acknowledge the contiguous prefix. Arm it when `E` advances without closing the last gap, unless already armed. When the last gap closes, use the drained state and 5.7, point 16. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | Drop all other ABORTs and the other control types. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
   | 8 | A fileserver's own call during the read | waits | SA11, SC10 and SR4. The prototype read went ahead with the server's calls answered. With them unanswered on a fresh connection to the other fileserver, the opening call drew no reply DATA and ended in ABORT | The first fileserver read needs answers to the server's calls. Q28 holds the code that answers | A separate change settling Q28 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | open | `[OWN]` and decisions | — | Q6, for the driver |

@@ -351,16 +351,15 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 Numbers are from the registry's procedure-number tables. The registry is
 registered (row E7) but no passage of it is allowlisted yet (section 13,
-Q2), so a number is UNVERIFIED until an observation shows it. Five
-have been shown: a server answered a request under each of 132, 65537,
-527 and 533 with a reply that fits the procedure
-`[B2, B3: OBSERVED (12.1)]`, and the stock client's calls under those
-four and under 65536 were answered with replies whose known values
-are those of the objects asked for
-`[B4, B5: OBSERVED (12.1, L1, L3, L4, L6, L7, L9, L10)]`. None is
-taken from an interface definition or a generated definition (ADR 0004,
-N31, point 2). The "Registry source" column is the registry's own note of
-where each number came from.
+Q2), so a number is UNVERIFIED until an observation shows it. The lab
+received the expected replies under 132, 65537, 527 and 533
+`[B2, B3: OBSERVED (12.1)]`. Volume ids, server addresses, object
+attributes and file digests tie the stock client's replies to its
+requests under those four numbers and 65536
+`[B4, B5: OBSERVED (12.1, L1, L3, L4, L6, L7, L9, L10)]`.
+None is taken from an interface definition or a generated definition
+(ADR 0004, N31, point 2). The "Registry source" column is the registry's
+own note of where each number came from.
 
 | IronAFS name | Registry name | Service | Number | Registry source | Purpose in M2a | Label |
 |---|---|---|---|---|---|---|
@@ -776,15 +775,13 @@ control"). Variants of a procedure are catalogue entries (5.8).
 
 Every reply is decoded with the strict rules of [xdr.md](xdr.md), 5.4.
 No field relaxes the XDR rules (xdr.md, 5.4, point 11). The site
-flags in point 11 below are a raw word. In a `fs.fetch_data64` reply,
-the counted octets are taken as they stand, with no fill after them
-(5.1.1, point 4): they are not an XDR opaque, and the words before
-and after them follow the XDR rules. So the checks an opaque would
-bring are made here: before any octet is taken or any buffer sized,
-the count is at most the length asked (point 9) and the reply is
-exactly 8 bytes, the count and 120 bytes long (section 6, A12);
-otherwise `FetchLengthMismatch` for the first and `ReplyInvalid` for
-the second. The checks run in this order.
+flags in point 11 below are a raw word. In `fs.fetch_data64`, XDR applies
+to the words flanking the unpadded data (5.1.1, point 4; 12.1, L10).
+Reject a reply under 128 octets as `ReplyInvalid` before reading its
+count. Then return `FetchLengthMismatch` if the count exceeds `len`
+(point 9). Finally, require the exact size in A12 (section 6) or return
+`ReplyInvalid`. Slice the reply or allocate a buffer only after all
+three checks pass.
 A framing or decode failure ends the decode and nothing from the
 reply is used (xdr.md, 5.4, point 13) `[OWN]`. The field-specific
 rules below state when an unresolved value stops an operation.
@@ -1294,7 +1291,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 | A9 | the variant memo's expiry, `now + fs.variant_memo_ttl` (5.6, point 2) | the monotonic clock's 64-bit nanoseconds (C37) | `checked_add`; overflow treats the memo as expired |
 | A10 | a volume status count in bytes, `count × block size` (5.4, point 14) | count from the reply; block size from Q9 | `checked_mul` in `u64`, after a negative count is refused; overflow makes the count unusable |
 | A11 | UUID octets (5.1.3, point 6) | request octet 0 to 255, reply word −128 to 127 | request widens with `u32::from`. Reply uses `i8::try_from` (`ReplyInvalid` on failure) then a bit-exact `u8` reinterpretation through `from_ne_bytes` |
-| A12 | a `fs.fetch_data64` reply's length, `8 + n + 120`, against the bytes Rx delivered (5.4, first paragraph) | *n* one 32-bit word, already at most `len` ≤ `fs.fetch.chunk_max` (5.4, point 9) | a reply under 128 bytes is `ReplyInvalid` before *n* is read; then `checked_add` in `u64`, compared with the reply's length for equality; a difference is `ReplyInvalid`. Nothing is sliced or allocated before it |
+| A12 | exact `fs.fetch_data64` frame size (5.4, first paragraph) | 128 fixed octets (8 before data, 120 after) and the 32-bit count *n* ≤ `len` ≤ `fs.fetch.chunk_max` | Widen *n* to `u64` and compute `128 + n` with `checked_add`. Overflow or a sum different from the byte count delivered by Rx is `ReplyInvalid` |
 
 `[OWN]` for every row; each follows from the section it names.
 
@@ -1327,8 +1324,9 @@ conversions throughout (coding standards rule 2); nothing saturates.
 2. **The reads that fail without a call** `[OWN]` return `BadLength`
    when a directory's planning length fails the directory format's
    length check (5.4, point 9), `SymlinkTooLong` when the planning record
-   already shows it, `RangeNotSupported` or `NameInvalid`, with the
-   contract errors in the table.
+   already shows it, `ReplyInvalid` when a symbolic link's planning
+   length is 0 (5.4, point 9), `RangeNotSupported` or `NameInvalid`, with
+   the contract errors in the table.
 3. **Fail closed.** A rejected reply mints nothing, caches nothing and
    serves nothing. The operation fails or takes a listed fallback
    (5.8, C46, point 4). Site exclusions apply to individual sites
