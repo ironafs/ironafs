@@ -358,3 +358,17 @@ fn error_displays_the_link_position_without_the_value() {
         "directory index out of range at offset 160"
     );
 }
+
+#[test]
+fn debug_output_leaves_out_every_name() {
+    let mut bytes = pages(1);
+    entry(&mut bytes, 13, b"private", 7, 9);
+    let directory = Directory::decode(&bytes, OWN, false).unwrap();
+    assert_eq!(format!("{directory:?}"), "Directory { entries: 1, .. }");
+    let listed = directory.entries().next().unwrap();
+    assert_eq!(listed.name, b"private");
+    assert_eq!(
+        format!("{listed:?}"),
+        format!("DirectoryEntry {{ id: {:?}, .. }}", listed.id)
+    );
+}

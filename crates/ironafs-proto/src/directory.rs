@@ -4,6 +4,7 @@
 //! Whole-object AFS directory decoding and exact byte lookup.
 
 use alloc::vec::Vec;
+use core::fmt;
 use core::ops::Range;
 
 use crate::{FileId, Uniquifier, Vnode};
@@ -39,7 +40,8 @@ pub struct DecodeTrace {
 }
 
 /// One validated directory entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `Debug` leaves out the name, which can be private.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DirectoryEntry<'a> {
     /// The name, exactly as received, before its terminator.
     pub name: &'a [u8],
@@ -47,12 +49,31 @@ pub struct DirectoryEntry<'a> {
     pub id: FileId,
 }
 
+impl fmt::Debug for DirectoryEntry<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DirectoryEntry")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A complete directory whose listing and lookup share the same entries.
-#[derive(Debug, PartialEq, Eq)]
+/// `Debug` gives the number of entries and no name.
+#[derive(PartialEq, Eq)]
 pub struct Directory {
     records: Vec<Record>,
     names: Vec<u8>,
     by_name: Vec<usize>,
+}
+
+impl fmt::Debug for Directory {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Directory")
+            .field("entries", &self.by_name.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

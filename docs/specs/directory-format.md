@@ -587,7 +587,9 @@ wraps, except the hash, whose wrapping is the defined behaviour `[OWN]`.
    offset of a field. An error never carries octets of a name, an index
    that failed 5.4, point 6, a vnode, a uniquifier, a page count or any
    other value read from the object `[OWN]`: names can be sensitive (I1
-   §12 says as much), and errors reach logs and events.
+   §12 says as much), and errors reach logs and events. The `Debug`
+   output of a decoded directory or of an entry carries no name either
+   `[OWN]`.
 
    | Kinds | Location |
    |---|---|
