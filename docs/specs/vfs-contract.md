@@ -1678,11 +1678,11 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   **Recommendation:** name them in C46, point 1, so the ADR's list and
   the crate's agree, and have the local IPC specification (issue #62)
   number them.
-- **Q6. Platform limits to register.** Linux's extended-attribute value
-  limit, and whether every Windows name of 255 UTF-16 units fits 255 bytes
-  after L25's mapping, are UNVERIFIED here.
-  **Recommendation:** register the Linux limit with the FUSE codec (issue
-  #92); settle the Windows question with L24's table, where a longer cap
+- **Q6. Platform limits.** Linux's limits for an extended attribute's name
+  and value, and whether every Windows name of 255 UTF-16 units fits 255
+  bytes after L25's mapping, are UNVERIFIED here.
+  **Recommendation:** take the two Linux values from `limits.h` of row E74
+  with the FUSE codec (issue #92; fuse-codec.md section 13, Q1, part 3); settle the Windows question with L24's table, where a longer cap
   for Windows names would be a change of this page.
 - **Q7. Handle operations to add to C7, point 3.**
   N46, point 2, requires the core to answer `seek`, and it acts on an open
