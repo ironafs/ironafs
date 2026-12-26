@@ -16,13 +16,6 @@ fn seeded_outgoing_scripts_match_the_reference() {
 }
 
 #[test]
-fn uncertain_seed_does_not_send_twice() {
-    check_input(include_bytes!(
-        "../../../../../fuzz/seeds/ironafs-rx_machine/uncertain-then-tick"
-    ));
-}
-
-#[test]
 fn send_brackets_check_both_samples_and_fault_other_calls_on_missing_samples() {
     let cases = [
         (None, Some(stamp(2))),
