@@ -183,7 +183,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         });
         let handle = active.link.wire.handle;
         self.active = Some(active);
-        self.stage(notice);
+        self.stage(notice, now);
         if now.is_some() {
             let _ = self.acceptor.tick(now);
         } else {

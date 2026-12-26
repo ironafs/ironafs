@@ -355,3 +355,98 @@ fn failed_closing_entry_after_an_exhausted_count_faults_the_acceptor() {
         now.boot.checked_add(Duration::from_secs(1))
     );
 }
+
+#[test]
+fn an_exhausted_count_outranks_the_end_of_a_call_at_the_same_read() {
+    for failed in [false, true] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let broken = FailsSecond(owner.clock, AtomicBool::new(true));
+        let fs = open(&mut owner, Server::File);
+        let end = Duration::from_secs(1);
+        owner.begin(site.read(fs, Server::File, end)).unwrap();
+        owner.turn();
+        let wire = owner.links[&fs].wire;
+        let call = owner.active.as_ref().unwrap();
+        let sponsor = Sponsor {
+            key: SponsorKey {
+                connection: fs,
+                call: call.id,
+                local: wire.local,
+                peer: wire.peer,
+            },
+            accepted: call.accepted,
+        };
+        let now = owner.clock.sample().unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        if failed {
+            owner.clock = &broken;
+        } else {
+            site.advance(end);
+        }
+        owner.count = u64::MAX;
+        owner.io.1 = Some(Received {
+            len: 20,
+            cut: true,
+            local: wire.local,
+            peer: wire.peer,
+        });
+        assert_eq!(owner.receive(false).is_err(), failed);
+        assert_eq!(owner.acceptor_reply_refused(), 1, "failed={failed}");
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed)),
+            "failed={failed}"
+        );
+    }
+}
+
+#[test]
+fn a_retired_connection_refuses_only_a_reply_that_is_still_in_time() {
+    for (seconds, refused, expired) in [(59, 1, 0), (60, 0, 1)] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        let wire = owner.links[&fs].wire;
+        let now = owner.clock.sample().unwrap();
+        let sponsor = Sponsor {
+            key: SponsorKey {
+                connection: fs,
+                call: CallId(1),
+                local: wire.local,
+                peer: wire.peer,
+            },
+            accepted: Some(now.awake),
+        };
+        queue_candidate(&mut owner, now, sponsor);
+        site.advance(Duration::from_secs(seconds));
+        owner.close(Close::Connection(fs));
+        assert_eq!(owner.acceptor_reply_refused(), refused, "{seconds} s");
+        assert_eq!(
+            owner.incoming_counts().dropped(DropReason::ReplyExpired),
+            expired,
+            "{seconds} s"
+        );
+        assert!(owner.acceptor.ready().is_none());
+    }
+}
+
+#[test]
+fn a_failed_finish_sample_faults_the_acceptor() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    open(&mut owner, Server::File);
+    // The entry retires the only connection, so nothing else can report it.
+    owner.close(Close::ServiceLost);
+    let good = owner.clock;
+    let clock = FailsSecond(good, AtomicBool::new(true));
+    owner.clock = &clock;
+    owner.finish_close();
+    assert!(owner.veto);
+    owner.clock = good;
+    let now = owner.observe().unwrap();
+    assert_eq!(
+        owner.acceptor.due().0,
+        now.boot.checked_add(Duration::from_secs(1))
+    );
+}

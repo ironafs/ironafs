@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use ironafs_rx::{
     AddrFamily, ConnId, NotSentCause, Peer, RpcError, SecurityFailure, SecurityObject, ServiceId,
     acceptor::{Acceptor, BadService, Procedure},
-    machine::{CallId, IDENTITIES, Input, Local, Machine, Notice, Open, Outcome},
+    machine::{CallId, Failure, IDENTITIES, Input, Local, Machine, Notice, Open, Outcome},
 };
 use ironafs_time::{Clock, Rng, Stamp};
 
@@ -201,7 +201,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 },
             )
             .map_err(|_| refused)?;
-        self.stage(outcome);
+        self.stage(outcome, Some(now));
         if !opened {
             return Err(refused);
         }
@@ -318,16 +318,28 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     fn retire(&mut self, id: ConnId) {
         if self.links.remove(&id).is_some() {
-            if let Some(ready) = self.acceptor.ready()
-                && ready.sponsor.connection == id
-            {
-                let _ = self.acceptor.refuse(ready.id);
-            }
             let now = self.clock.sample().ok();
+            self.refuse_ready(id, now);
             self.step(Input::Close(id), now);
             if now.is_none() {
                 self.fault();
             }
+        }
+    }
+
+    /// Refuses the ready reply of an ended connection, unless its own time is
+    /// up at this sample.
+    fn refuse_ready(&mut self, id: ConnId, now: Option<Stamp>) {
+        let ready = |acceptor: &Acceptor<'_>| {
+            acceptor
+                .ready()
+                .filter(|ready| ready.sponsor.connection == id)
+        };
+        if ready(&self.acceptor).is_some() && now.is_some() {
+            let _ = self.acceptor.tick(now);
+        }
+        if let Some(ready) = ready(&self.acceptor) {
+            let _ = self.acceptor.refuse(ready.id);
         }
     }
 
@@ -338,7 +350,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         self.retire_refused();
         let purged = self.acceptor.purge(None).is_ok();
-        let finish = self.sample().ok();
+        let finish = self.clock.sample().ok();
         if finish.is_some() {
             let _ = self.acceptor.tick(finish);
         }
@@ -346,6 +358,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.end_closing(clean);
         if clean {
             self.step_machine(Input::Tick, finish);
+        } else if finish.is_none() {
+            self.fault();
         }
     }
 
@@ -403,19 +417,31 @@ impl<'a, D: Datagram> Owner<'a, D> {
             })
             .is_ok()
         {
-            self.stage(outcome);
+            self.stage(outcome, now);
         }
     }
 
-    fn stage(&mut self, outcome: Option<(CallId, Outcome)>) {
-        if let Some((id, result)) = outcome
-            && let Some(call) = &mut self.active
-            && id == call.id
-            && call.outcome.is_none()
+    /// Records the active call's end, reported by a step at `now`. A refusal
+    /// that already covers its connection outranks any other failure.
+    fn stage(&mut self, outcome: Option<(CallId, Outcome)>, now: Option<Stamp>) {
+        let Some((id, mut result)) = outcome else {
+            return;
+        };
+        let live = self.active.as_ref().filter(|call| call.outcome.is_none());
+        let Some((kind, wire)) = live
+            .filter(|call| call.id == id)
+            .map(|call| (call.link.kind, call.link.wire))
+        else {
+            return;
+        };
+        if let Outcome::Failed(_, sent) = result
+            && self.check(kind, Some(wire), false).is_err()
         {
-            let _ = self
-                .acceptor
-                .sponsor_ended(call.link.wire.handle, id, false);
+            self.refuse_ready(wire.handle, now);
+            result = Outcome::Failed(Failure::Fenced, sent);
+        }
+        let _ = self.acceptor.sponsor_ended(wire.handle, id, false);
+        if let Some(call) = &mut self.active {
             call.outcome = Some(result);
         }
     }

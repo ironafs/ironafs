@@ -90,7 +90,7 @@ impl<D: Datagram> Owner<'_, D> {
                     outcome = Some((id, result));
                 }
             });
-            self.stage(outcome);
+            self.stage(outcome, None);
             let Some(action) = action else { break };
             self.send(action, bytes.get(..action.len).unwrap_or_default());
         }
@@ -163,7 +163,7 @@ impl<D: Datagram> Owner<'_, D> {
                 outcome = Some((id, result));
             }
         }) {
-            self.stage(outcome);
+            self.stage(outcome, post.or(pre));
             if let Some(error) = refusal
                 && let Some(call) = &mut self.active
                 && call.id == action.call
@@ -322,7 +322,8 @@ impl<D: Datagram> Owner<'_, D> {
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
         let now = self.clock.sample().ok();
         let exhausted = self.before_drop(bytes, cut, now);
-        // Account for this read's sample before closing can take another.
+        // Account for this read's sample before closing can take another. A
+        // call that it ends is `Closed` by the veto of an exhausted count.
         let result = self.route_read(read, bytes, cut, now, publishing || exhausted);
         if exhausted {
             self.enter_closing();

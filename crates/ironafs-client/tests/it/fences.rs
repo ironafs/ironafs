@@ -558,9 +558,11 @@ fn take_rechecks_refusals_after_a_stale_handoff_was_staged() {
 #[test]
 fn a_closing_outranks_a_call_that_ran_out_at_the_same_sample() {
     for close in [Close::Shutdown, Close::ServiceLost, Close::Policy(None)] {
-        for cause in ["deadline", "doubt", "silence"] {
+        for cause in ["deadline", "doubt", "silence", "clock"] {
             let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
             let mut site = owner(&time, &draw, &cell, script.clone());
+            // This one is retired first, at a sample of its own.
+            open(&mut site, Server::File);
             let fs = open(&mut site, Server::File);
             let end = Duration::from_secs(if cause == "deadline" { 1 } else { 120 });
             site.begin(call(fs, time.deadline_in(end), None)).unwrap();
@@ -568,6 +570,7 @@ fn a_closing_outranks_a_call_that_ran_out_at_the_same_sample() {
             match cause {
                 "deadline" => time.advance(end),
                 "silence" => time.advance(Duration::from_secs(60)),
+                "clock" => time.samples([None, None]),
                 _ => {
                     let mut now = time.sample().unwrap();
                     now.doubt.boot += 1;
@@ -586,9 +589,10 @@ fn a_closing_outranks_a_call_that_ran_out_at_the_same_sample() {
 
 #[test]
 fn an_overdue_closing_outranks_a_location_deadline_at_the_same_sample() {
-    for at_open in [true, false] {
+    for case in ["open", "finish", "failed finish"] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
+        open(&mut site, Server::Location);
         let vl = open(&mut site, Server::Location);
         open(&mut site, Server::File);
         let end = Duration::from_millis(100);
@@ -597,8 +601,12 @@ fn an_overdue_closing_outranks_a_location_deadline_at_the_same_sample() {
         site.begin(read).unwrap();
         site.turn();
         site.close(Close::ServiceLost);
-        time.advance(end);
-        if at_open {
+        if case == "failed finish" {
+            time.samples([None]);
+        } else {
+            time.advance(end);
+        }
+        if case == "open" {
             let result = site.open(Server::Location, peer(), ServiceId(1), &NullClass);
             assert_eq!(result, Err(RpcError::NotSent(NotSentCause::Closed)));
         } else {
@@ -607,7 +615,7 @@ fn an_overdue_closing_outranks_a_location_deadline_at_the_same_sample() {
         assert_eq!(
             site.take().unwrap().unwrap_err(),
             CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed)),
-            "at_open={at_open}"
+            "{case}"
         );
     }
 }
