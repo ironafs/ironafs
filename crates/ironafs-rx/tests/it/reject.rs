@@ -108,23 +108,47 @@ fn ack_requires_full_plain_body_and_extended_flag_always_refuses() {
 }
 
 #[test]
-fn g6_with_two_trailer_words_is_ack_short() {
-    // G6 of rx.md 10.1, then the three leading octets of `00000040`.
-    let bytes = b"\
+fn g3_g5_and_g6_are_refused_at_their_listed_octets() {
+    // The receive-only vectors of rx.md 10.1 that Q1 refuses.
+    let g3 = b"\
+        \x2b\x1c\x9d\x07\x0f\x3a\x5c\x42\x00\x00\x00\x06\x00\x00\x00\x00\
+        \x00\x00\x00\x0a\x03\x00\x00\x00\x00\x00\x12\x34";
+    assert_eq!(Frame::decode(g3, PEER), Err(DropReason::UnusedType));
+
+    let mut g5 = b"\
         \x2b\x1c\x9d\x07\x0f\x3a\x5c\x42\x00\x00\x00\x01\x00\x00\x00\x00\
-        \x00\x00\x00\x09\x02\x00\x00\x00\x00\x00\x12\x34\
-        \x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\
-        \x08\x02\x01\x01\x00\x00\x00\x00\x00\x04\xb0\x00\x00\x04\xb0\
-        \x00\x00\x00";
-    for len in 59..=62 {
-        assert_eq!(
-            Frame::decode(&bytes[..len], PEER)
-                .unwrap()
-                .decode_body(NullClass),
-            Err(DropReason::AckShort),
-            "length {len}"
-        );
+        \x00\x00\x00\x02\x02\x08\x00\x00\x00\x00\x12\x34\x00\x00\x00\x00\
+        \x00\x00\x00\x0a\x00\x00\x01\x35\x00\x00\x00\x07\x01\xff"
+        .to_vec();
+    g5.push(0x81);
+    g5.extend([0; 253]);
+    g5.extend(b"\x01\xff\x04\x00");
+    for word in [1200_u32, 1200, 64, 1] {
+        g5.extend(word.to_be_bytes());
     }
+    assert_eq!(g5.len(), 320);
+    for count in [4, 2] {
+        g5[302] = count;
+        assert_eq!(body_refusal(&g5), DropReason::AckTrailerCount);
+    }
+
+    // G6, then the three leading octets of `00000040`.
+    let g6 = b"\
+        \x2b\x1c\x9d\x07\x0f\x3a\x5c\x42\x00\x00\x00\x01\x00\x00\x00\x00\
+        \x00\x00\x00\x09\x02\x00\x00\x00\x00\x00\x12\x34\x00\x00\x00\x00\
+        \x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x08\x02\x01\x01\
+        \x00\x00\x00\x00\x00\x04\xb0\x00\x00\x04\xb0\x00\x00\x00";
+    for len in 59..=62 {
+        assert_eq!(body_refusal(&g6[..len]), DropReason::AckShort);
+    }
+}
+
+#[track_caller]
+fn body_refusal(packet: &[u8]) -> DropReason {
+    Frame::decode(packet, PEER)
+        .unwrap()
+        .decode_body(NullClass)
+        .unwrap_err()
 }
 
 #[test]

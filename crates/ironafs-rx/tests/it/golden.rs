@@ -134,6 +134,27 @@ fn request_ack_delay_and_ping_response_match_q1_bytes() {
 }
 
 #[test]
+fn g4_decodes_to_its_listed_fields() {
+    let mut packet = ACK_HEADER.to_vec();
+    packet.extend_from_slice(b"\0\0\0\0\0\0\0\x02\0\0\0\x03\0\0\0\x07\x01\x02\x01\x01\0\0\0");
+    packet.extend_from_slice(ADVERTISEMENTS);
+    assert_eq!(packet.len(), 67);
+    assert_eq!(
+        check_input(&packet, PEER),
+        Ok(Body::Ack(AckBody {
+            buffer_space: 0,
+            max_skew: 0,
+            first_packet: 2,
+            previous_packet: 3,
+            serial: 7,
+            reason: 1,
+            entries: &[1, 1],
+            trailers: [1444, 1444, 32, 1],
+        }))
+    );
+}
+
+#[test]
 fn plain_ack_preserves_unaligned_words_and_ignores_extras() {
     let mut packet = ACK_HEADER.to_vec();
     // G4's layout with noncanonical fields, two reports and excess octets.

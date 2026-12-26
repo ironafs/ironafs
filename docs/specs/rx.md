@@ -2543,8 +2543,7 @@ are receive-only. Its ACK encoder follows row 6, so it refuses G4's
 listed fields, whose previous packet is past the first packet and whose
 SACK entries are positive. G4's listed bytes are then receive-only, and
 its header is checked with a row 6 body: previous packet 1 and `N = 0`.
-G6's listed bytes, with none to three of its appended octets, are refused
-by the row 5 length rule.
+Tests hold the listed bytes of G3, G4, G5 and G6 to these results.
 
 In `crates/ironafs-rx/tests/it/golden.rs`. Derive send vectors from 5.1
 and 5.5 and receive-only vectors from 5.1 and 5.4. Record the derivation
