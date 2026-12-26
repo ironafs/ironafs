@@ -1604,8 +1604,8 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
      builds the RESPONSE only if that is the connection's current permit
      generation, and the driver sends it only if it still is at the send
      (5.12, point 4). A change of the credential generation, or of a
-     fence that applies to the connection, raises it, so a RESPONSE that
-     such a change precedes is discarded, never sent (N7, points 2 and 5;
+     fence that applies to the connection, raises it, and a RESPONSE that
+     the raise precedes is discarded, never sent (N7, points 2 and 5;
      ADR 0006 D1.3: Firm). The RESPONSE goes to that connection's peer
      endpoint, from its receiving local endpoint, on its own wire
      identity and class (D1.3). A repeated CHALLENGE is answered again
@@ -2102,9 +2102,10 @@ call, so an event the queue does not hold never loses an outcome.
      Before retrying, run a stamped timer step, then rebuild and seal
      with a fresh serial and check the send again.
    - On any other error, send the same bytes once more in the same hold.
-     If both sends fail, count the packet as handed and lost to err on the
-     safe side for the caller's outcome, and let Q6's measurement decide
-     whether an error drain is needed. For a call's first packet, sample
+     If the second is not accepted either, "would block" included, count
+     the packet as handed and lost to err on the safe side for the
+     caller's outcome, and let Q6's measurement decide whether an error
+     drain is needed. For a call's first packet, sample
      `post` after the last send returns. Each error other than "would
      block" from either send is a hint (5.9, point 9).
 

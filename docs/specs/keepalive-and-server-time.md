@@ -863,11 +863,13 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    machine's:
    - **A failed keepalive:** a call that was handed to the transport and
      ended without a valid reply: a reply that fails to decode (5.4,
-     point 2); `Aborted`; and `NoReply` with the causes `Deadline`,
-     `PeerLost`, `ReplyTooLarge` and `Security`.
+     point 2); `Aborted`; `KeyExhausted` with `sent_any` set; and
+     `NoReply` with the causes `Deadline`, `PeerLost`, `ReplyTooLarge`
+     and `Security`.
    - **A local outcome:** the server was not asked, or the client itself
      ended the call: every `NotSent` cause; `NoReply` with the causes
-     `Cancelled`, `Closed`, `NetworkChanged` and `ClockFailed`; and what
+     `Cancelled`, `Closed`, `NetworkChanged` and `ClockFailed`;
+     `KeyExhausted` with `sent_any` clear; and what
      Rx refuses to open, start or encode, for which the seams
      specification names no cause (`IdentityExhausted`, `StartRefused`,
      `DeadlineInvalid` and `ProtocolViolation`, [rx.md](rx.md), section
