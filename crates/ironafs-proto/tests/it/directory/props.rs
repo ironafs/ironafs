@@ -15,23 +15,36 @@ use super::invariants::{
 
 type PlacedEntry = (usize, Vec<u8>, FileId);
 
+const NAME_ATTEMPTS: usize = 16;
+
 fn seeded_directory(source: &mut Source) -> (Vec<u8>, Vec<PlacedEntry>) {
     const PAGES: usize = 4;
     let count = source.usize_in(3..=10);
     let mut names = vec![(b".".to_vec(), OWN), (b"..".to_vec(), fid(17, 2, 1))];
-    for _ in 0..count {
+    for index in 0..count {
         let length = source.usize_in(1..=NAME_MAX);
-        let name = loop {
-            let name: Vec<_> = std::iter::repeat_with(|| source.u8())
-                .filter(|&octet| octet != 0 && octet != b'/')
-                .take(length)
-                .collect();
-            if bucket(&name) == bucket_with(&name, signed_octet)
-                && !names.iter().any(|(used, _)| *used == name)
-            {
-                break name;
-            }
-        };
+        let random_names = (0..NAME_ATTEMPTS).map(|_| {
+            (0..length)
+                .map(|_| {
+                    let octet = u8::try_from(source.u64_in(1..=254)).unwrap();
+                    octet + u8::from(octet >= b'/')
+                })
+                .collect::<Vec<_>>()
+        });
+        // Even an exhausted replay can use the drawn length. These ASCII candidates
+        // agree in both hashes and outnumber the earlier ordinary names by one.
+        let fallback_names = (b'A'..=b'A' + u8::try_from(index).unwrap()).map(|first| {
+            let mut name = vec![b'a'; length];
+            name[0] = first;
+            name
+        });
+        let name = random_names
+            .chain(fallback_names)
+            .find(|name| {
+                bucket(name) == bucket_with(name, signed_octet)
+                    && !names.iter().any(|(used, _)| used == name)
+            })
+            .unwrap();
         let id = fid(17, source.u32(), source.u32());
         names.push((name, if id == OWN { fid(17, 1, 2) } else { id }));
     }
@@ -61,6 +74,22 @@ fn seeded_directory(source: &mut Source) -> (Vec<u8>, Vec<PlacedEntry>) {
     }
     placed.sort_unstable_by_key(|&(record, _, _)| record);
     (bytes, placed)
+}
+
+#[test]
+fn seeded_directory_finishes_on_exhausted_and_truncated_replays() {
+    // The three-choice prefix requests ten entries and starts a 255-octet name.
+    for (choices, count, longest_name) in [(vec![], 3, 2), (vec![7, 254, 127], 10, NAME_MAX)] {
+        let mut source = Source::from_choices(choices);
+        let (bytes, _) = seeded_directory(&mut source);
+        let directory = Directory::decode(&bytes, OWN, false).unwrap();
+        assert_eq!(directory.entries().count(), count + 2);
+        assert_eq!(
+            directory.entries().map(|entry| entry.name.len()).max(),
+            Some(longest_name)
+        );
+        assert!(source.choices().len() <= 3 + count * (NAME_ATTEMPTS * NAME_MAX + 4));
+    }
 }
 
 #[test]
