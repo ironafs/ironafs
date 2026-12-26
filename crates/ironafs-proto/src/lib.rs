@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod codec;
+pub mod directory;
 mod error;
 mod grants;
 mod ids;

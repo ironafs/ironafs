@@ -452,7 +452,9 @@ every implementation. No octet is read before the checks that guard it.
    of a continuation record, that record must not lie inside the span
    of an entry already decoded:
    otherwise `SpanOverlap` `[OWN]`. No zero octet in the checked range:
-   `NameUnterminated` `[OWN]`. The span is the first record through the
+   `NameUnterminated` `[OWN]`. While Q7 is open, a terminator in a page's
+   last octet gives `NameUnterminated`. This check precedes the name
+   checks in point 10. The span is the first record through the
    record holding that zero octet; the octets after it are never read
    (point 5). With point 7's check of the first record, this keeps every
    record in at most one span, whichever entry was reached first. Because
@@ -645,8 +647,11 @@ refused.
 All paths are in the `ironafs-proto` crate, laid out as coding standards
 rules 15 and 20 set out. The tests build objects with a test-only
 builder, `crates/ironafs-proto/tests/it/directory/builder.rs`, written
-from 5.1 and taking every constant from the decoder's named constants, so
-the capture-backed revision changes values in one place `[OWN]`.
+from 5.1. The builder and the reference in
+`crates/ironafs-proto/tests/it/directory/invariants.rs` write the layout
+constants of 5.1 and 5.2 out a second time and take none from the decoder,
+so a wrong value in the decoder fails a test. A capture-backed revision
+changes both copies `[OWN]`.
 
 These tests prove only that the decoder meets this specification.
 Interoperability is shown by fixtures alone. The
@@ -717,7 +722,7 @@ In `crates/ironafs-proto/tests/it/directory/reject.rs`, each as
 | R9 | an entry whose `next` is itself, including the root's `..` in G11 | `RecordReused` | 5.4, point 7 |
 | R10 | two buckets whose chains reach the same record | `RecordReused` | 5.4, point 7 |
 | R11 | a chain of three that loops to its first | `RecordReused` | 5.4, point 7 |
-| R12 | a name with no zero octet by its page's end or within the first 256 octets of its name field, whichever comes first | `NameUnterminated` | 5.4, point 9 |
+| R12 | a name with no zero octet by its page's end or within the first 256 octets of its name field, whichever comes first, or a terminator in the page's last octet while Q7 is open | `NameUnterminated` before the name checks | 5.4, point 9 |
 | R13 | an entry whose first record lies inside another entry's span, once with that entry reached first and once with it reached second | `SpanOverlap` | 5.4, points 7 and 9 |
 | R14 | an entry whose span covers another entry's first record | `SpanOverlap` | 5.4, point 9 |
 | R15 | a first octet of zero | `NameEmpty` | 5.4, point 10 |
@@ -760,7 +765,7 @@ fixtures (section 13, Q1).
 ### 10.6 Gaps
 
 - Section 13, Q1 governs which vectors can check observed layouts (#51).
-- No fixture from a real fileserver yet (#51).
+- Two one-page fixtures from B3 are tracked under `crates/ironafs-proto/tests/fixtures/directory/`.
 - Write vectors and cases for a waiting claim when its Q1 row opens.
   Until then its tests assert the refusal.
 
@@ -1006,7 +1011,7 @@ observations unless a question says otherwise.
   | 2 | Read the vnode and uniquifier as four-octet big-endian values at offsets 4 and 8. Read the start of the name at offset 12 (5.1, points 8 and 11; 5.4, points 8 and 9) | open | P2 to P4, P9, P10 | — | — |
   | 3 | Bucket check including the zero case of `baacy`, and high-octet names where the two readings agree (5.1, point 12; 5.4, point 11; section 6, point 5) | narrowed | P5, P10 | `WrongBucket` if the signed and unsigned readings differ or the entry is on a different chain. An ordinary non-ASCII UTF-8 name can give different readings. In that case the entire directory fails lookup and listing with `WrongBucket` (section 7, point 4) | An observed bucket that distinguishes the two readings (Q5) |
   | 4 | Check `.` and `..` at roots and below them (5.4, point 13). The namespace may mark the root requested as (volume id, 1, 1). A nested `..` may carry the parent pair | narrowed | P6, P8, P9 | A self-naming `..` is `SelfEntry` below the root. The decoder imposes no slot or presence rule and follows neither stored target | Namespace review (#80); other releases or different placements (Q6) |
-  | 5 | Read through 25 pages, including links to later pages and contiguous name records within one page through 255 name octets (5.1, points 1, 3, 7, 9 and 10; 5.4, points 2 to 9 as they apply to these pages and spans; section 6, points 1 to 4) | narrowed | P1, P2, P9 (including all page tags), P10 | The decoder rejects a length outside 5.4, point 2 with `BadLength`. Fetches apply the ordered checks in VL/FS 5.4, point 9 before decoding the directory. Search through the octet after the first 255 name octets within the page. A longer name or a span without a terminator within that range fails lookup and listing with `NameUnterminated`. Check page 0's count against the length, tag 1234 on every page, and record indexes. Ignore the count field on later pages | Objects above 25 pages, longer or page-edge spans, and unusual headers (Q2, Q4, Q7) |
+  | 5 | Read through 25 pages, including links to later pages and contiguous name records within one page through 255 name octets (5.1, points 1, 3, 7, 9 and 10; 5.4, points 2 to 9 as they apply to these pages and spans; section 6, points 1 to 4) | narrowed | P1, P2, P9 (including all page tags), P10 | The decoder rejects a length outside 5.4, point 2 with `BadLength`. Fetches apply the ordered checks in VL/FS 5.4, point 9 before decoding the directory. Search through the octet after the first 255 name octets within the page. A longer name or a span without a terminator within that range fails lookup and listing with `NameUnterminated`. While Q7 is open, a terminator in a page's last octet gives `NameUnterminated` before the name checks. Check page 0's count against the length, tag 1234 on every page, and record indexes. Ignore the count field on later pages | Objects above 25 pages, longer or page-edge spans, and unusual headers (Q2, Q4, Q7) |
   | 6 | The reader's own checks, results and errors (5.2; 5.4, points 1, 2, 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | open | `[OWN]` | — | — |
 
 - **Q2. Index byte order.** Both identifier words match the known
@@ -1023,7 +1028,8 @@ observations unless a question says otherwise.
   For a wider limit, record length and all headers in an object of
   more than 25 pages. To change the header checks, show a supported
   server sending pages past page 0's count or an uninitialised page
-  within it. Fetching a directory is #65's.
+  within it. Fetching a directory is #65's. Raising the page limit needs
+  a name index that does not insert into a sorted vector.
 - **Q5. High-octet bucket rule.** The crafted name `baacy` uses bucket
   0 (P10), where I1's subtraction gives 128. Both readings predict
   82 and 23 for the two high-octet

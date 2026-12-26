@@ -3,7 +3,10 @@
 
 //! Reduced observations are read from the crate's fixture directory.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use ironafs_rx::packet::{Body, DropReason, Frame};
 
@@ -113,10 +116,19 @@ const FIXTURES: [Fixture; 10] = [
     },
 ];
 
+fn fixture_directory() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packet")
+}
+
+#[track_caller]
+pub(super) fn read_fixture(name: &str) -> String {
+    fs::read_to_string(fixture_directory().join(name))
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
 #[test]
 fn reduced_packets_decode_from_crate_fixtures() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packet");
-    let mut names: Vec<_> = fs::read_dir(&directory)
+    let mut names: Vec<_> = fs::read_dir(fixture_directory())
         .unwrap()
         .map(|entry| {
             let entry = entry.unwrap();
@@ -133,8 +145,7 @@ fn reduced_packets_decode_from_crate_fixtures() {
         packets,
     } in FIXTURES
     {
-        let fixture = fs::read_to_string(directory.join(name))
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let fixture = read_fixture(name);
         // FNV-1a over the complete file also detects edits to notes and comments.
         let actual = fixture
             .bytes()
@@ -159,16 +170,21 @@ fn reduced_packets_decode_from_crate_fixtures() {
     }
 }
 
+#[track_caller]
+pub(super) fn packet_bytes(hex: &str, location: &str) -> Vec<u8> {
+    let (pairs, remainder) = hex.trim().as_bytes().as_chunks::<2>();
+    assert!(remainder.is_empty(), "{location}");
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
 fn check_packet(location: &str, row: &str, expected: &Outcome) {
     let (description, hex) = row.rsplit_once('|').expect("packet column");
     let (_, note) = description.split_once('|').expect("note column");
     let fields: Vec<_> = note.split_whitespace().collect();
-    let (pairs, remainder) = hex.trim().as_bytes().as_chunks::<2>();
-    assert!(remainder.is_empty(), "{location}");
-    let packet: Vec<u8> = pairs
-        .iter()
-        .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect();
+    let packet = packet_bytes(hex, location);
 
     let decoded = check_input(&packet, PEER);
     match (expected, decoded, fields.as_slice()) {
