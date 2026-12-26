@@ -952,3 +952,61 @@ fn replacing_directory_stales_existing_cookies() {
     );
     assert_eq!(take_err(&next, binding, 3).0, VfsError::Stale);
 }
+
+#[test]
+fn caller_of_another_binding_cannot_look_up_or_open_by_name() {
+    let (core, _, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let second = core.attach();
+    core.set_root(second, ROOT).unwrap();
+    let next = completions(&core);
+
+    Core::lookup(&core, envelope(second, 1), &alice, ROOT, name(b"file"));
+    assert_eq!(take_err(&next, second, 1).0, VfsError::Stale);
+    assert_eq!(core.held_refs(second, FILE), 0);
+
+    Core::open(
+        &core,
+        envelope(second, 2),
+        &alice,
+        open_read(OpenTarget::Entry {
+            parent: ROOT,
+            name: name(b"file"),
+        }),
+    );
+    assert_eq!(take_err(&next, second, 2).0, VfsError::Stale);
+    assert_eq!(core.held_refs(second, FILE), 0);
+    assert_eq!(core.open_handles(second), 0);
+}
+
+#[test]
+fn guest_lookup_does_not_authorize_another_callers_open_by_node() {
+    let (core, binding, alice) = setup(ScriptedCore::DEFAULT_EVENT_BOUND);
+    let guest = core
+        .mint_caller(binding, Attestation::FuseUid { uid: 2000 })
+        .unwrap();
+    let next = completions(&core);
+
+    Core::lookup(&core, envelope(binding, 1), &guest, ROOT, name(b"file"));
+    assert!(matches!(take_ok(&next, binding, 1).0, Reply::Entry(entry) if entry.node == FILE));
+    assert_eq!(core.held_refs(binding, FILE), 1);
+
+    Core::open(
+        &core,
+        envelope(binding, 2),
+        &alice,
+        open_read(OpenTarget::Node(FILE)),
+    );
+    assert_eq!(take_err(&next, binding, 2).0, VfsError::Stale);
+    assert_eq!(core.open_handles(binding), 0);
+    assert_eq!(core.held_refs(binding, FILE), 1);
+
+    Core::lookup(&core, envelope(binding, 3), &alice, ROOT, name(b"file"));
+    assert!(matches!(take_ok(&next, binding, 3).0, Reply::Entry(entry) if entry.node == FILE));
+    Core::open(
+        &core,
+        envelope(binding, 4),
+        &alice,
+        open_read(OpenTarget::Node(FILE)),
+    );
+    assert!(matches!(take_ok(&next, binding, 4).0, Reply::Opened { .. }));
+}
