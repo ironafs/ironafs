@@ -394,11 +394,12 @@ order is part of the contract. The same inputs give the same error in
 every implementation. No octet is read before the checks that guard it.
 
 1. **One whole object.** The caller passes the complete object of one
-   data version. Before calling this decoder it applies the ordered
-   fetch checks, including the single fetch's count against the length
-   in its own status and the length bounds in point 2. Any assembly must
-   also cover exactly its agreed length and contain just one data
-   version. [Fetch consistency](vl-fs-read.md#54-decoding)
+   data version. In the first anonymous read, the caller fetches once
+   at offset 0 with w7 set to 999,999,999. The checked planning length
+   sets the reply cap. Before calling this decoder the caller applies
+   the ordered fetch checks, including equality of the count with the
+   planning length and the reply's checked status length, and the
+   length bounds in point 2. [Fetch consistency](vl-fs-read.md#54-decoding)
 2. **Length.** The length is at least `dir.page_size`, a whole multiple of
    it, and at most `dir.object_max`. Otherwise `BadLength` `[OWN]`.
 3. **Page 0's header.** Its tag is `dir.tag`, or `BadTag` with page 0. Its
