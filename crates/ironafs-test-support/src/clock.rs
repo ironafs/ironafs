@@ -7,7 +7,7 @@
 use std::error::Error;
 use std::fmt;
 use std::ops::ControlFlow::{self, Break, Continue};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use ironafs_time::{
@@ -16,6 +16,7 @@ use ironafs_time::{
 };
 
 use crate::SplitMix64;
+use crate::locking::lock;
 
 #[cfg(test)]
 mod tests;
@@ -182,7 +183,7 @@ impl SeededClock {
 
     /// Sets wall time to `wall`, forwards or backwards: a jump.
     pub fn set_wall(&self, wall: WallTime) {
-        self.state().wall = wall;
+        lock(&self.state).wall = wall;
     }
 
     /// Moves `clock` back by `duration`: a regression.
@@ -192,7 +193,7 @@ impl SeededClock {
     /// Returns [`TimeOverflow`], and moves nothing, if the clock would
     /// pass its origin (or, for wall time, its first value).
     pub fn regress(&self, clock: ClockKind, duration: Duration) -> Result<(), TimeOverflow> {
-        let mut state = self.state();
+        let mut state = lock(&self.state);
         let back = u64::try_from(duration.as_nanos()).map_err(|_| TimeOverflow)?;
         match clock {
             ClockKind::Boot => {
@@ -218,7 +219,7 @@ impl SeededClock {
 
     /// Makes every later read of `clock` fail while `failing` is true.
     pub fn set_failing(&self, clock: ClockKind, failing: bool) {
-        let mut state = self.state();
+        let mut state = lock(&self.state);
         match clock {
             ClockKind::Boot => state.failing.boot = failing,
             ClockKind::Awake => state.failing.awake = failing,
@@ -229,7 +230,7 @@ impl SeededClock {
     /// Moves the boot clock and wall time by `duration`, and the awake
     /// clock too if `awake` is true; all or nothing.
     fn move_by(&self, duration: Duration, awake: bool) -> Result<(), TimeOverflow> {
-        let mut state = self.state();
+        let mut state = lock(&self.state);
         let boot = state.boot.checked_add(duration).ok_or(TimeOverflow)?;
         let wall = state.wall.checked_add(duration).ok_or(TimeOverflow)?;
         let awake = if awake {
@@ -241,10 +242,6 @@ impl SeededClock {
         state.awake = awake;
         state.wall = wall;
         Ok(())
-    }
-
-    fn state(&self) -> MutexGuard<'_, ClockState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -341,19 +338,19 @@ fn wall_nanos(wall: WallTime) -> i128 {
 
 impl Clock for SeededClock {
     fn boot(&self) -> Result<BootInstant, ClockError> {
-        self.state().read_boot()
+        lock(&self.state).read_boot()
     }
 
     fn awake(&self) -> Result<AwakeInstant, ClockError> {
-        self.state().read_awake()
+        lock(&self.state).read_awake()
     }
 
     fn wall(&self) -> Result<WallTime, ClockError> {
-        self.state().read_wall()
+        lock(&self.state).read_wall()
     }
 
     fn sample(&self) -> Result<Stamp, ClockError> {
-        let mut state = self.state();
+        let mut state = lock(&self.state);
         let first = state.read_boot()?;
         let awake = state.read_awake()?;
         let wall = state.read_wall()?;
@@ -400,7 +397,7 @@ impl SeededClock {
             return Break(Waited::Cancelled);
         }
         let raised = signal();
-        let mut state = self.state();
+        let mut state = lock(&self.state);
         let remaining = match (deadline.boot_at(), deadline.awake_at()) {
             (Some(at), _) => state
                 .read_boot()

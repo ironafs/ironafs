@@ -9,11 +9,12 @@
 //! crate that depends on this one.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use ironafs_time::{Rng, RngError};
 
 use crate::SplitMix64;
+use crate::locking::lock;
 
 #[cfg(test)]
 mod tests;
@@ -64,17 +65,13 @@ impl SeededRng {
     /// Makes every later [`Rng::fill`] fail while `failing` is true. A
     /// failed fill draws nothing, so the stream resumes where it stopped.
     pub fn set_failing(&self, failing: bool) {
-        self.state().failing = failing;
-    }
-
-    fn state(&self) -> MutexGuard<'_, RngState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state).failing = failing;
     }
 }
 
 impl Rng for SeededRng {
     fn fill(&self, bytes: &mut [u8]) -> Result<(), RngError> {
-        let mut state = self.state();
+        let mut state = lock(&self.state);
         if state.failing {
             return Err(RngError::new());
         }

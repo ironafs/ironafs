@@ -45,7 +45,9 @@ dependencies = [
 name = "ironafs-fuse"
 version = "0.0.0"
 dependencies = [
+ "ironafs-os",
  "ironafs-test-support",
+ "ironafs-time",
  "ironafs-vfs",
 ]
 
