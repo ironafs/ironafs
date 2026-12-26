@@ -6,7 +6,7 @@
 Class S. Author draft, 2026-12-25, updated against `df3de456`.
 Written by codex:gpt-6.2-sol (xhigh, fast mode, as assigned).
 The Rx and callback specifications use ADR 0015, including its amended
-row 2. The reviews of `c0301b01` and `c0a79c79` are below.
+row 2. The reviews of `c0301b01`, `c0a79c79` and `f8d58e82` are below.
 
 ## Evidence and decisions
 
@@ -45,10 +45,11 @@ row 2. The reviews of `c0301b01` and `c0a79c79` are below.
   accepted. A need for count 1 returns to the owner.
   [Encoding](../specs/callbacks.md#55-encoding) · [TC3](../specs/callbacks.md#105-acceptance-cases)
 - **OWN.** B4 and O2 advance all keys on both families before discard
-  or confirmation. R2, B5 and pre-layout X2 do so before an empty reply
-  within the wider service's budget. A known stop latches the cutoff
-  for cached serves and submissions relying on them. After a service
-  gap the loop advances all keys before it publishes a fresh stamp.
+  or confirmation. R2, B5 and pre-layout X2 follow B4. They charge no
+  units and are discarded silently after the advance. A known stop
+  latches the cutoff for cached serves and submissions relying on them.
+  After a service gap the loop advances all keys before it publishes a
+  fresh stamp.
   [Ordering](../specs/callbacks.md#56-states-and-ordering)
   · [Failure](../specs/callbacks.md#7-errors-and-failure)
 - **MISSING.** The reduced fixture and peer acceptance of our values,
@@ -138,14 +139,32 @@ confirmed all four against ADR 0004 (C31, C34 and C37) and ADR 0015.
 | 3. Unmatched resets and breaks with no usable file ids are discarded | Major | Contract | No advance pre-existing. Silent discard from `c0a79c79`. | In the wider service R2, B5 and pre-layout X2 advance both families at the tick before the empty reply, within the existing budgets. Callbacks 5.6, C3, C19 and C21 specify the order. The first-read evidence path uses Rx 5.10, point 11's exact endpoint. |
 | 4. The allowlist describes 213 as silent on the first read | Minor | Consistency between parts | `c0301b01` | Callbacks 5.1.2 labels the observed empty first-read result and the wider reset rule separately. |
 
+## Whole-change review of `f8d58e82`
+
+Gemini's third whole read returned **FAIL** (0 blockers, 1 major,
+0 minor) and security **FAIL**. The earlier four findings were closed.
+The controller confirmed the new major in the repair of finding 3.
+Answering R2, B5 and pre-layout X2 could send up to thousands of replies
+per second to forged addresses and consume the work units that genuine
+unmatched file breaks (B2) need.
+
+The controller's disposition replaces the reply part of finding 3's
+previous disposition. R2, B5 and pre-layout X2 follow B4. They charge
+no work units, set `advance_pending` on every key of both families and
+are discarded silently after the tick advances those keys. This keeps
+C31 row 3, C34 point 6 and ADR 0015 point 6. C3, C9, C19 and C21 cover
+the updated behavior. TC5 measures whether a real server's unanswered
+reset from an unmatched NAT64 address stalls a call. ADR 0015 row 4
+stays closed for that path pending TC5.
+
 ## Checks
 
 At `c0a79c79`, `git diff --check`, `reuse lint`, local link and anchor
 checks, and test and evidence label checks passed.
 
-This round passed `cargo fmt --all --check`, `cargo xtask check-length`,
+At `f8d58e82`, `cargo fmt --all --check`, `cargo xtask check-length`,
 `reuse lint-file` for the edited documents, local documentation link and
-case label checks, and `git diff --check`.
+case label checks, and `git diff --check` passed.
 
 The acceptance cases are specifications for later runs. TC1, TC3 and TC5,
 runtime evidence and independent verification of these fixes are pending.
