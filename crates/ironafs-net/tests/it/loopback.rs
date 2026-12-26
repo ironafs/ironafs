@@ -3,10 +3,12 @@
 
 //! What one host can show without a network: sizes, sources and refusals.
 
+#[cfg(unix)]
+use std::net::UdpSocket;
 use std::{
     error::Error,
     io::ErrorKind,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     thread,
     time::Duration,
 };
