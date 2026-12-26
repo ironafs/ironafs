@@ -19,14 +19,14 @@ fn at(port: u16) -> Peer {
     Peer(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
-fn pair() -> (Udp4, Udp4, Peer, Peer) {
+pub(crate) fn pair() -> (Udp4, Udp4, Peer, Peer) {
     let (a, b) = (Udp4::bind(0).unwrap(), Udp4::bind(0).unwrap());
     let (at_a, at_b) = (at(a.port().unwrap()), at(b.port().unwrap()));
     (a, b, at_a, at_b)
 }
 
 /// Reads until a datagram is there, for two seconds at most.
-fn next(socket: &Udp4, bytes: &mut [u8; RECEIVE_SIZE]) -> Received {
+pub(crate) fn next(socket: &Udp4, bytes: &mut [u8; RECEIVE_SIZE]) -> Received {
     for _ in 0..READS {
         if let Some(read) = socket.receive(bytes).unwrap() {
             return read;
