@@ -13,6 +13,7 @@ publish.workspace = true
 
 [dependencies]
 ironafs-config.workspace = true
+ironafs-proto.workspace = true
 ironafs-rx.workspace = true
 ironafs-time.workspace = true
 

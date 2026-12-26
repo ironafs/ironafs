@@ -235,7 +235,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 )))
             )
         {
-            self.retire(call.link.wire.handle);
+            let _ = self.retire(call.link.wire.handle);
         }
         Some(verdict)
     }

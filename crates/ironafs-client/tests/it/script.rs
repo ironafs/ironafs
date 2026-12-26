@@ -5,7 +5,7 @@
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     io::ErrorKind,
     net::Ipv4Addr,
     rc::Rc,
@@ -31,6 +31,7 @@ use ironafs_time::{
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
 pub(super) const QUESTION: &[u8; 4] = b"\0\x01\0\x02";
 pub(super) const BODY: &[u8] = b"read";
+pub(super) const FILE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 17);
 const TEMPLATE: [u8; 440] = [0x17; 440];
 
 #[derive(Default)]
@@ -73,7 +74,7 @@ const PLAN: [Procedure<'_>; 2] = [
 ];
 
 pub(super) fn peer() -> Peer {
-    Peer((Ipv4Addr::new(192, 0, 2, 17), 7000).into())
+    Peer((FILE, 7000).into())
 }
 
 #[derive(Clone, Default)]
@@ -89,9 +90,27 @@ struct Packets {
     accepted: usize,
     cancel_on_read: Option<Arc<Cancel>>,
     cancel_on_send: Option<Arc<Cancel>>,
+    other_peer: Option<Peer>,
+    destinations: Vec<Peer>,
+    reads: usize,
+    read_effects: BTreeMap<usize, Box<dyn FnOnce()>>,
 }
 
 impl Script {
+    pub(super) fn allow_peer(&self, peer: Peer) {
+        self.0.borrow_mut().other_peer = Some(peer);
+    }
+
+    pub(super) fn before_read(&self, number: usize, effect: impl FnOnce() + 'static) {
+        assert!(
+            self.0
+                .borrow_mut()
+                .read_effects
+                .insert(number, Box::new(effect))
+                .is_none()
+        );
+    }
+
     pub(super) fn read(&self, bytes: Vec<u8>) {
         self.read_at(peer(), LOCAL, false, bytes);
     }
@@ -130,15 +149,31 @@ impl Script {
     pub(super) fn writes(&self) -> Vec<Vec<u8>> {
         self.0.borrow().sent.clone()
     }
+
+    pub(super) fn destinations(&self) -> Vec<Peer> {
+        self.0.borrow().destinations.clone()
+    }
 }
 
 impl Datagram for Script {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
-        let mut state = self.0.borrow_mut();
-        if let Some(cancel) = state.cancel_on_read.take() {
+        let (packet, effect, cancel) = {
+            let mut state = self.0.borrow_mut();
+            state.reads += 1;
+            let number = state.reads;
+            (
+                state.receive.pop_front(),
+                state.read_effects.remove(&number),
+                state.cancel_on_read.take(),
+            )
+        };
+        if let Some(cancel) = cancel {
             cancel.fire();
         }
-        let (peer, local, cut, packet) = match state.receive.pop_front() {
+        if let Some(effect) = effect {
+            effect();
+        }
+        let (peer, local, cut, packet) = match packet {
             Some(Io::Accepted(packet)) => packet,
             Some(Io::Error(error)) => return Io::Error(error),
             Some(Io::WouldBlock) | None => return Io::WouldBlock,
@@ -155,11 +190,12 @@ impl Datagram for Script {
 
     fn send(&mut self, local: Local, peer_addr: Peer, bytes: &[u8]) -> Io<()> {
         assert_eq!(local, LOCAL);
-        assert_eq!(peer_addr, peer());
         let mut state = self.0.borrow_mut();
         if let Some(cancel) = state.cancel_on_send.take() {
             cancel.fire();
         }
+        assert!(peer_addr == peer() || state.other_peer == Some(peer_addr));
+        state.destinations.push(peer_addr);
         state.sent.push(bytes.to_vec());
         let result = state.send.pop_front().unwrap_or(Io::Accepted(()));
         if result == Io::Accepted(()) {

@@ -37,6 +37,45 @@
 #[cfg(test)]
 mod tests;
 
+/// Reads a hex fixture under its fixture directory.
+///
+/// # Panics
+///
+/// Panics if the file cannot be read or its data lines are malformed.
+#[must_use]
+#[track_caller]
+#[expect(
+    clippy::unwrap_used,
+    reason = "rule 15: a missing fixture fails the test"
+)]
+pub fn read_fixture(directory: &std::path::Path, name: &str) -> Vec<u8> {
+    let text = std::fs::read_to_string(directory.join(name)).unwrap();
+    fixture(&text)
+}
+
+/// Reads hand-written hex fixture octets, skipping lines starting with `#`.
+///
+/// # Panics
+///
+/// Panics if a data line is not a sequence of two-digit hex octets.
+#[must_use]
+#[track_caller]
+#[expect(
+    clippy::unwrap_used,
+    reason = "rule 15: malformed test fixtures fail the test"
+)]
+pub fn fixture(text: &str) -> Vec<u8> {
+    text.lines()
+        .filter(|line| !line.starts_with('#'))
+        .flat_map(|line| {
+            assert!(line.len().is_multiple_of(2));
+            (0..line.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(line.get(at..at + 2).unwrap(), 16).unwrap())
+        })
+        .collect()
+}
+
 /// A fixed-width integer, as wire formats carry them: implemented for
 /// `u8` to `u64` and `i8` to `i64`.
 pub trait FixedWidth: Copy + Into<i128> + TryFrom<i128> {
