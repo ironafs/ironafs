@@ -239,7 +239,30 @@ fn owner_clock_steps_reach_both_roles_at_the_sample() {
             at.checked_add(Duration::from_secs(1)),
             "{source}"
         );
-        // The same sample ended the call whose deadline is now in doubt.
-        assert!(owner.active.unwrap().outcome.is_some(), "{source}");
+        // The same sample ended the call whose deadline is now in doubt. At a
+        // closing's entry the call waits for its own refusal.
+        assert_eq!(
+            owner.active.unwrap().outcome.is_some(),
+            source != "closing entry",
+            "{source}"
+        );
     }
+}
+
+#[test]
+fn a_clean_finish_ends_a_location_call_at_its_deadline() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let vl = open(&mut owner, Server::Location);
+    open(&mut owner, Server::File);
+    let read = site.read(vl, Server::Location, Duration::from_millis(100));
+    owner.begin(read).unwrap();
+    owner.turn();
+    site.advance(Duration::from_millis(60));
+    owner.close(Close::ServiceLost);
+    site.advance(Duration::from_millis(40));
+    owner.finish_close();
+    assert!(!owner.veto);
+    assert!(owner.links.contains_key(&vl));
+    assert!(owner.active.unwrap().outcome.is_some());
 }

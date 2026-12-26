@@ -133,14 +133,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
     ) -> Result<ConnId, RpcError> {
-        let now = self.observe().map_err(RpcError::NotSent)?;
+        let now = self.sample().map_err(RpcError::NotSent)?;
         if let Admission::Closing(entry) = self.admission
             && !closing_within_bound(entry, now)
         {
+            let _ = self.acceptor.tick(Some(now));
             let _ = self.acceptor.purge(None);
             self.end_closing(false);
             return Err(RpcError::NotSent(NotSentCause::Closed));
         }
+        self.step(Input::Tick, Some(now));
         let link = self.open_connection(kind, peer, service, class, now)?;
         let handle = link.wire.handle;
         self.links.insert(handle, link);
@@ -286,7 +288,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.closing_permit = self.permit();
             let entry = self.clock.sample().ok();
             if entry.is_some() {
-                self.step(Input::Tick, entry);
+                // A reply out of time expires first. The outgoing machine
+                // waits: a call that this closing ends is `Closed`, even if
+                // its deadline is also up.
+                let _ = self.acceptor.tick(entry);
             }
             self.admission = Admission::Closing(entry);
             if entry.is_none() {
@@ -333,8 +338,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         self.retire_refused();
         let purged = self.acceptor.purge(None).is_ok();
-        let finish = self.observe().ok();
-        self.end_closing(purged && finish.is_some_and(|now| closing_within_bound(entry, now)));
+        let finish = self.sample().ok();
+        if finish.is_some() {
+            let _ = self.acceptor.tick(finish);
+        }
+        let clean = purged && finish.is_some_and(|now| closing_within_bound(entry, now));
+        self.end_closing(clean);
+        if clean {
+            self.step_machine(Input::Tick, finish);
+        }
     }
 
     fn end_closing(&mut self, clean: bool) {

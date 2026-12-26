@@ -179,11 +179,8 @@ impl<D: Datagram> Owner<'_, D> {
             }
         }
         // Resolve the outgoing action and its sponsor before expiring replies.
-        if !fault && post.is_some() {
-            self.step_machine(Input::Tick, post);
-        }
         for now in pre.into_iter().chain(post) {
-            let _ = self.acceptor.tick(Some(now));
+            self.step(Input::Tick, Some(now));
         }
         if fault {
             self.fault();
