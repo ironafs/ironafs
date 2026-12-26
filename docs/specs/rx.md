@@ -1364,8 +1364,7 @@ wire fact, since it governs only what IronAFS sends.
     sequence-1 DATA on channel 0 with flags exactly `0x05` or `0x07`
     (client-initiated and last-packet, optional request-ack) `[OWN]`.
     Check the procedure and length ([callbacks.md](callbacks.md), 5.1.1,
-    point 2), the sponsor connection's spent bit for 65538, the
-    clock-doubt wait and the rate quotas (5.10, point 11) before
+    point 2), the clock-doubt wait and the rate quotas (5.10, point 11) before
     changing any slot or watermark. A refused start changes only a
     count.
 
@@ -1949,18 +1948,21 @@ Q28. The first anonymous read uses points 1 and 11.
     - **Send budget.** Each answer is at most `rx.unverified_factor`
       times the accepted request's Rx datagram length. The
       sole exception is one 65538 reply of at most 468 octets per
-      sponsoring outgoing connection for its lifetime, and one such
-      reply per normalised peer address in any rolling boot-clock second.
-      Count across ports, local endpoints, rebinds and admission periods
+      normalised peer address in any rolling boot-clock second. A later
+      question with a new call number can be answered, so one forged
+      question does not silence the client towards that server for the
+      rest of the connection. A repeat of a number already used stays
+      unanswered, also after a failed send or a lost reply, and the read
+      can then fail (TC1). Count across ports, local endpoints, rebinds and admission periods
       within the run. All replies together are capped at four per such
       second per address and 32 globally. Immediately before the one
       nonblocking send, sample the clock and check admission, generation,
       sponsor and quotas. Hold the admission, generation and live-call checks
       through the socket call. A quota refusal ends the call. At the
       socket attempt, commit the call's wire identity and number as
-      the slot's identity and watermark, spend its quotas and, for
-      65538, set the spent bit. An error still uses the number and
-      spends the allowances. It ends the call without retry.
+      the slot's identity and watermark and spend its quotas. An error
+      still uses the number and spends the allowances. It ends the call
+      without retry.
     - **Clock doubt.** A failed `Clock::sample` or a rise in
       `Stamp.doubt.boot` (seams 5.3, point 2) ends all live first-read
       incoming calls and purges their queued replies without spending.
@@ -1968,13 +1970,15 @@ Q28. The first anonymous read uses points 1 and 11.
       or at the `Stamp` that reports the rise. Refuse starts and sends
       until one boot-clock second elapses at that same doubt count,
       then remove all older rate entries. Further doubt restarts the
-      wait. An already-set spent bit stays set.
+      wait.
     - **Cost of a forged source.** Without a qualifying outgoing call
       to the forged endpoint there is no reply. With one, a 32-octet
       identity question can draw one packet up to 468 octets (14.625
       times, 404 above the ordinary 64-octet budget), using that
-      connection's allowance before the real peer. With additional
-      valid requests the address can draw at most four packets and
+      address's identity allowance for the second before the real peer.
+      The peer's own question is then refused until the second has
+      passed, without using its number, and a repeat is answered. With
+      additional valid requests the address can draw at most four packets and
       552 octets in a second (468 + 3 × 28); across all addresses,
       at most 32 packets and 14,976 octets. These are Rx datagram
       lengths including the 28-octet header. A forged start can also
@@ -1991,8 +1995,7 @@ Q28. The first anonymous read uses points 1 and 11.
       Apply the start checks in 5.7, point 14 before changing the slot.
       Any call that ends before the socket attempt leaves the committed
       identity and watermark as they were. Free a slot made for that
-      call. The spent bit belongs to the outgoing connection and rate
-      quotas stay with the address and global table.
+      call. Rate quotas stay with the address and global table.
     - **Storage.** Charge 1,540 octets (512 + 512 + 48 + 468) to the peer
       address and total when the slot is made. Release the charge when the
       slot is freed. At most `rx.in.conns_per_peer_max` slots per address
@@ -3106,16 +3109,17 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   |---|---|
   | Valid question before admission, before accepted outgoing DATA, and after an outgoing send error counted as handed. Repeat after actual acceptance, with wrong peer port, local generation, service or security index, then with all fields right | Only the last can draw a reply. No earlier input claims a slot or changes a send quota. |
   | Admit a 65538; repeat it before the send, after acceptance and after the ACK. In a separate run send a higher valid 213 before acceptance, then again after acceptance with the identity ACK omitted | One identity DATA only. The early higher start leaves the queued reply intact. The later higher start replaces the call and draws one header-only DATA. |
-  | SC4 restart order: with the opening call live, send 65538 as call 3 (repeat with 4) on connection word X. Send 213 as call 1 on X + 4 with the same epoch before the first reply is accepted, then again after acceptance without its ACK. Repeat with the ACK | The early 213 leaves the queued reply intact. The later 213 replaces the slot's wire identity and sets the watermark to 1 at its socket attempt. The spent bit and rate entries survive replacement. |
+  | SC4 restart order: with the opening call live, send 65538 as call 3 (repeat with 4) on connection word X. Send 213 as call 1 on X + 4 with the same epoch before the first reply is accepted, then again after acceptance without its ACK. Repeat with the ACK | The early 213 leaves the queued reply intact. The later 213 replaces the slot's wire identity and sets the watermark to 1 at its socket attempt. The rate entries survive replacement. |
+  | Answer a 65538, or fail its one send. Then ask again from the same server on the same outgoing connection with a higher number, or on a new wire identity, just before and at one boot-clock second. In a second run let a forged question on another wire identity take the first answer | Before the second has passed the question is refused and leaves the slot, watermark and quotas alone. At the boundary the same number draws one identity DATA. |
   | Drop the reply or ACK | No retransmission. The reply deadline or sponsor's end retires the call. |
   | Exhaust a rate quota before a valid 213 start. Separately, let the quota fill between the start check and the send check. Retry the same wire identity and call number once the quota has room. Run with a new slot and with an existing slot on the same or a different wire identity | The refused call makes no attempt and spends nothing. Any slot made for it is freed. An existing identity and watermark stay as they were. After recovery the same number is answered. |
   | Attempt a 213 reply with the socket returning would-block or another error, then retry the same wire identity and call number after the rate window | The attempt spends its allowance and commits the identity and watermark. The repeat is dropped. |
   | Deliver a matching ABORT before a queued 213 send. Repeat after a socket-accepted reply before its ACK. Replay the same wire identity and call number after each | Before the attempt, ABORT purges the reply and the repeat is answered. After the attempt, ABORT ends the live call and the repeat is dropped. |
   | Try an early matching ACK, then after acceptance try the matching plain ACK at 46, 64 and 65 octets. Repeat the accepted case with extra octets within the cap | Only the 65-octet and longer post-acceptance forms end the call. |
-  | Try nonfinal DATA, channel 1, flags `0x0d`, 205, an unknown procedure, a wrong-length 213 and a spent 65538. Use call `2³¹ − 1` on the current and on a different wire identity, both without a slot and with an accepted live reply. Follow each with a valid 213 at the same candidate number and, in a separate run, below it but above any watermark on its wire identity | Each invalid input changes only a count. The valid start takes effect. |
+  | Try nonfinal DATA, channel 1, flags `0x0d`, 205, an unknown procedure, a wrong-length 213 and a 65538 inside the address's rolling second. Use call `2³¹ − 1` on the current and on a different wire identity, both without a slot and with an accepted live reply. Follow each with a valid 213 at the same candidate number and, in a separate run, below it but above any watermark on its wire identity | Each invalid input changes only a count. The valid start takes effect. |
   | In a multi-call fixture with a committed watermark, complete the sponsor with a new reply queued. Keep two eligible calls on its connection, one with a later start but earlier request acceptance | Drop the incoming call and queued reply. The committed watermark stays. The next valid start takes the eligible call with earlier request acceptance. |
-  | Spend a large reply. Vary incoming identity, then outgoing connection, peer port, local generation and admission period within a second. Repeat on 33 eligible addresses | No repeat of the large allowance on the original outgoing connection or address inside its window. At most four packets and 552 octets per address, 32 and 14,976 total. |
-  | With prior rate entries and unspent 65538 replies queued, fail the pre-send sample. Repeat with a boot doubt rise and an awake-deadline sponsor. Try starts just before and at one boot-clock second from the first good stamp after failure or from the stamp reporting the rise, respectively | Doubt purges queued replies. During the wait no start changes a slot or watermark and nothing is spent. At the boundary retire the older rate entries and answer the same unattempted number on an eligible sponsor. Prior spent bits stay set. |
+  | Spend a large reply. Vary incoming identity, then outgoing connection, peer port, local generation and admission period within a second. Repeat on 33 eligible addresses | No repeat of the large allowance to that address inside its window. At most four packets and 552 octets per address, 32 and 14,976 total. |
+  | With prior rate entries and unsent 65538 replies queued, fail the pre-send sample. Repeat with a boot doubt rise and an awake-deadline sponsor. Try starts just before and at one boot-clock second from the first good stamp after failure or from the stamp reporting the rise, respectively | Doubt purges queued replies. During the wait no start changes a slot or watermark and nothing is spent. At the boundary retire the older rate entries and answer the same unattempted number on an eligible sponsor. |
   | At slot and byte caps, interleave excess unknown inputs and traffic from one known hostile source with an eligible other server and outgoing replies. Rebind or complete a closing with an answer queued, then replay its old numbers before and after a new accepted fileserver request | No excess state, receive pause or stale queued send. Timers and outgoing sends run between batches. Replay before fresh eligibility draws nothing. After it, any answer uses only the new state's checks and quotas. Test-cell delivery and timing under load are still ADR 0015, row 3. |
 
   **Load measurement for row 3.** In the isolated test venue, for

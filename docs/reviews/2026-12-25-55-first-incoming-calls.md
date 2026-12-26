@@ -157,7 +157,25 @@ the updated behavior. TC5 measures whether a real server's unanswered
 reset from an unmatched NAT64 address stalls a call. ADR 0015 row 4
 stays closed for that path pending TC5.
 
+Gemini checked the repair at `4976c914`, joined with `main` at
+`439330aa`: **PASS** (0/0/0), security **PASS**.
+
+## Whole-change review of `4976c914`
+
+`glm:glm-5.3` (effort max) read the whole change with security for the
+first time. Verdict **FAIL** (1 blocker, 0 major, 1 minor). Security
+**FAIL** on the wider service, on finding 1. It found the first-read
+rules bounded as stated. The controller confirmed both.
+
+| Finding | Severity | Kind | Origin | Disposition and acceptance case |
+|---|---|---|---|---|
+| 1. A malformed break from an address that matches no known server is only counted | Blocker | Contract | Pre-existing. The rounds before gave B5, R2 and pre-layout X2 to B4 and left this row. | M2 follows B4 in every case, with no units charged and no reply. Callbacks 5.4, point 4, 5.6, points 8 and 9, section 8, C9 and C15 agree. |
+| 2. One failed send or one forged question ends the identity answer for the whole outgoing connection | Minor | Correctness | Pre-existing | The limit per connection is removed. One identity answer per address in a rolling second already bounds the traffic, and the stated ceilings do not change. A number already used stays unanswered, so a failed send or a lost reply can still fail the read. Rx 5.10, point 11 says so, and A33 has a new row. |
+
 ## Checks
+
+At `4976c914`, `cargo xtask check` passed; its test step passed 2,950 tests
+with two skipped.
 
 At `c0a79c79`, `git diff --check`, `reuse lint`, local link and anchor
 checks, and test and evidence label checks passed.

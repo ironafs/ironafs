@@ -798,7 +798,7 @@ and nothing from the request is used beyond what the outcome names
    carries no secret, a NAT may rewrite it, and C31, point 3, matches by
    address.
 4. **Message cap.** A break-class call over its message cap (5.2) goes
-   to M1 if matched, or to the advance tick as B4 under M2 if unmatched
+   to M1 if matched, or to M2 if unmatched, which goes to the tick as B4
    (5.6, point 9). An over-cap identity call is counted and discarded (I4).
 5. **XDR decode**, with [xdr.md](xdr.md)'s strict rules and the caps of
    5.2, for CallBack only; the other allowlisted calls are not decoded
@@ -1143,7 +1143,7 @@ point 7). The service never sends a datagram itself.
    entry in the unmatched table (an aggregate entry once the table is
    full) and against the unmatched total. If either bucket lacks the
    units, use B4. Calls handled as B4 charge neither bucket. This
-   includes B5, R2 and X2 before its layout is known, regardless of
+   includes B5, M2, R2 and X2 before its layout is known, regardless of
    the units available.
 9. **C31's table, restated.** Each row says what is received, what it
    does, and what is sent. "Record first" means the change is made in
@@ -1170,7 +1170,7 @@ point 7). The service never sends a datagram itself.
    | R1 | InitCallBackState, InitCallBackState2 or InitCallBackState3 from a known server | every key of each server the source could be, on both families, waits for the tick and advances there (point 6), before the reply `[ADR 0004 C31, row 3: Working]`. A reset goes to the tick even within the rate limit `[OWN]`, so forged resets move an epoch no more often than a flood does (point 7); the tick runs at once when none ran in the last interval, so a genuine reset waits for nothing | empty result, after the advance |
    | R2 | a reset from a source that matches no known server | as B4 `[ADR 0004 C31, row 3; C34.6: Working]` | none |
    | M1 | a break-class call from a known server that is malformed (5.4, points 4 and 5) | as B3: its key waits for the tick and advances `[ADR 0004 C31.2: Working]` | none: discarded after the tick (5.7, point 3) |
-   | M2 | an unmatched break-class call that fails a message check | over its message cap as B4, otherwise count only | none |
+   | M2 | an unmatched break-class call that fails a message check | as B4, over its message cap or not | none |
    | O1 | an `Overload` event naming a known server's address | the keys of the servers that source could be wait for the tick; the event is confirmed after they advance (point 7) | Rx's, as it holds and then drops |
    | O2 | an `Overload` event naming an address that matches no known server | as O3 | as O1 |
    | O3 | an `Overload` event whose source is unknown | every key of both families waits for the tick; confirmed after they advance | as O1 |
@@ -1386,7 +1386,7 @@ of a break, or the host UUID.
 - **Counters**, per server key for known servers, per table entry for
   other sources, and in aggregate: breaks applied (B1, B2) and the file
   ids they named; volumes broken; `break_unknown_fid`; resets (R1, R2);
-  over-limit calls (B3, B4); breaks discarded after the tick (B4);
+  over-limit calls (B3, B4); breaks discarded after the tick (B4, M2);
   empty breaks (B0, B5);
   extended callbacks (X1, X2); malformed calls (M1, M2); overloads taken
   and confirmed, by row (O1 to O3); advances made and advances skipped
@@ -1500,8 +1500,8 @@ local user hold where this section differs.
 | Hiding a genuine break by flooding | B3 and B4 cover over-limit breaks before reply or discard. O1 to O3 advance affected epochs before Rx drops held datagrams. A pause fences its family before Rx stops reading (P1). Rx losses without an event wait for Q28 |
 | Forcing repeated revalidation by a sustained flood that names one known server | not stopped; bounded: that server's epoch moves at most once per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7), so a validation fails its fence only when a tick falls inside its round trip; C16, point 2's retries are bounded (10.5, C8). Other servers are unaffected |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
-| The same, from the attacker's own address | within the unmatched budget, a break covers the named objects or volumes (B2). Over that budget, B4 can fence entries and in-flight reads across both families. B5, R2 and pre-layout X2 do the same without charging units or drawing a reply |
-| Forcing global revalidation | any host that can reach the port can force every entry to be rechecked once per `cb.advance_interval` through B4, B5, R2 or pre-layout X2, and gets no reply. O2 and O3 use the same tick. Confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per interval (5.6, points 6 and 7) |
+| The same, from the attacker's own address | within the unmatched budget, a break covers the named objects or volumes (B2). Over that budget, B4 can fence entries and in-flight reads across both families. B5, M2, R2 and pre-layout X2 do the same without charging units or drawing a reply |
+| Forcing global revalidation | any host that can reach the port can force every entry to be rechecked once per `cb.advance_interval` through B4, B5, M2, R2 or pre-layout X2, and gets no reply. O2 and O3 use the same tick. Confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per interval (5.6, points 6 and 7) |
 | Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); a refusal is 32 bytes and rate-limited per source and in total (5.7, point 1); identity calls from sources that match no known server get nothing (row I2) |
 | Forcing revalidation with forged probes | the service moves no epoch for a probe (5.6, point 8). A probe flood that fills Rx's caps is an overload like any other, and moves the affected keys at most once per `cb.advance_interval`, only if a call recorded the current epoch (rows O1 to O3; 5.6, points 6 and 7): the same bound as section 8's other floods |
 | Spending the client's time and bandwidth on probes | not capped by the service: each answer is O(1), prebuilt and allocation-free, and the identity queue is served after breaks (5.6, point 14). To a peer Rx has not verified, replies are at most twice the bytes received ([rx.md](rx.md), 5.10, point 7); a peer that answers Rx's reachability test (a real host at that address, such as a hostile server) can draw replies at its own rate, bounded only by Rx's caps and the callback thread. Neither changes trust, epochs or data |
@@ -1514,7 +1514,7 @@ local user hold where this section differs.
 | Forged extended callbacks or extension calls | an extended callback is only a plain break and its extension part is never used (N22, point 7). Before its layout is known, X1 costs at most a server-wide advance per tick and X2 follows B4 and draws no reply. Other extension calls are refused before any argument is read. Nothing advertised invites them (5.1.2, notes 2 and 4; N22) |
 | An ABORT on the client's reply undoing a break | effects are recorded before the reply and stand (row A1; ADR 0006 D1.8) |
 | A forged ABORT lowering trust through an outgoing call | only on an eligible connection, and only to bounded revalidation, never an epoch advance (5.6, point 11; ADR 0006 D1.5, D1.6) |
-| A reset or break from a NAT64 translator's unmatched address | a break suspends the files it names (B2) or goes to the tick for silent discard when over a limit (B4). R2, B5 and pre-layout X2 follow B4. A real server's reset from an unmatched address gets no answer. TC5 measures whether a supported server then stalls a call. ADR 0015 row 4 stays closed for that path pending TC5 |
+| A reset or break from a NAT64 translator's unmatched address | a break suspends the files it names (B2) or goes to the tick for silent discard when over a limit (B4). R2, B5, M2 and pre-layout X2 follow B4. A real server's reset from an unmatched address gets no answer. TC5 measures whether a supported server then stalls a call. ADR 0015 row 4 stays closed for that path pending TC5 |
 | A keepalive reply putting an entry back under trust after a failed call or an ABORT showed a possible loss | an entry is served under trust only if its recorded lowering count is K's current one, so it is revalidated first (5.6, points 5 and 11); no suspect epoch moves for an ABORT (ADR 0006 D1.5) |
 | A server that drops the client's callbacks without telling it | A14's residual (5.8); bounded meanwhile by the promise's cut expiry and 5.6, point 11 |
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); fuzz targets (10.4) |
@@ -1546,7 +1546,7 @@ local user hold where this section differs.
 | C32, point 3, and ADR 0006 D1.5 and D1.6: a known loss ends serving under trust until revalidation, with no epoch advanced for an ABORT | 5.6, points 3, 5 and 11 (the lowering count) | C26 |
 | ADR 0006 D2.5: the hold and its exit | 5.6, point 12 | C13 |
 | ADR 0006 D1.8 and D2.3: ABORT and BUSY on an incoming call | 5.6, point 9 (A1, A2) | C12 |
-| C34, point 6: unattributable sources | 5.6, point 9 (B2, B4, B5, R2, X2, O2) | C3, C5, C6, C9, C19, C21 |
+| C34, point 6: unattributable sources | 5.6, point 9 (B2, B4, B5, M2, R2, X2, O2) | C3, C5, C6, C9, C15, C19, C21 |
 | C39, point 3: queues bounded in bytes | 5.2; 5.6, point 14 | C18, C24 |
 | C46, point 3: codes classified by procedure and server | 5.6, point 11 (loss signals per server); 5.7, point 1 (the service's one code) | C14 |
 | O15, points 1, 3, 4 and 5 | 5.1.1, point 3; 5.7 | C1, C10, C19, C20 |
@@ -1712,10 +1712,10 @@ with a callback state record on the family named.
   C16, point 2's retry bound at 3, every read completes; a second
   server's reads are never fenced.
 - **C9 Flood from the attacker's own address.** The same flood from an
-  address that matches no known server: B4, B5, R2, pre-layout X2 and O2
+  address that matches no known server: B4, B5, M2, R2, pre-layout X2 and O2
   can advance every key on both families at most once per tick. Calls
   handled as B4 draw no replies. With Rx below its caps, a
-  flood of B5, R2 and pre-layout X2 leaves both unmatched work buckets
+  flood of B5, M2, R2 and pre-layout X2 leaves both unmatched work buckets
   available for a genuine B2, which is applied per file. Known servers'
   breaks keep their latency within one `cb.advance_interval` of the
   run without the flood.
@@ -1778,9 +1778,9 @@ with a callback state record on the family named.
   they were while making entries suspect.
 - **C15 Malformed break** (rows M1, M2). A truncated CallBack from a
   known server: the key advances at the tick, then the call is discarded
-  silently. The same from an unmatched source is counted only. For an
-  unmatched break-class call over its message cap, require every key on
-  both families to advance before silent discard. Test a reset over
+  silently. For the same from an unmatched source, and for an unmatched
+  break-class call over its message cap, require every key on both
+  families to advance before silent discard, with no units charged. Test a reset over
   `cb.init_state.request` and the CallBack cap at the decoder seam.
 - **C16 Promise time.** Promises of lifetime 0, negative (if the field is
   signed, Q1), 3 600 s, 7 201 s and the field's maximum: none, none,
@@ -2198,6 +2198,5 @@ is [2026-11-21-m2a-66-callbacks](../reviews/2026-11-21-m2a-66-callbacks.md).
 What waits for rx.md, Q28, has
 [its own record](../reviews/2026-12-24-55-rx-facts.md).
 The first-read design has a separate
-[author record](../reviews/2026-12-25-55-first-incoming-calls.md), with
-the third whole-change read and the disposition for B5, R2 and
-pre-layout X2 as B4.
+[review record](../reviews/2026-12-25-55-first-incoming-calls.md), with
+the disposition for B5, M2, R2 and pre-layout X2 as B4.
