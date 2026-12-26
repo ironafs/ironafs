@@ -3,10 +3,29 @@
 
 # #55 First incoming calls for an anonymous read
 
-Class S. Author draft, 2026-12-25, updated against `df3de456`.
-Written by codex:gpt-6.2-sol (xhigh, fast mode, as assigned).
-The Rx and callback specifications use ADR 0015, including its amended
-row 2. The reviews of `c0301b01`, `c0a79c79` and `f8d58e82` are below.
+Class S, documents only. Part of
+[#55](https://github.com/ironafs/ironafs/issues/55) and
+[#66](https://github.com/ironafs/ironafs/issues/66).
+Written by `codex:gpt-6.2-sol` (xhigh) and
+`claude-code:claude-opus-5-6` (the controller, which judged every
+finding and wrote the last repair). The required seats come from other
+families. The Rx and callback specifications use ADR 0015, including its
+amended row 2.
+
+## Seats
+
+| Seat | Agent, served model | Verdict |
+|---|---|---|
+| Design and contract | `gemini:gemini-4-neon-high` | FAIL 2/4/3 at `c0301b01`, FAIL 1/2/1 at `c0a79c79`, FAIL 0/1/0 at `f8d58e82`, PASS 0/0/0 at `4976c914`, FAIL 0/0/1 at `65768020` (security PASS); the minor is fixed |
+| Whole change | `glm:glm-5.3`, effort max | FAIL 1/0/1 at `4976c914`. Repaired, then PASS 0/0/0 at `65768020` |
+| Security | `glm:glm-5.3`, effort max | FAIL at `4976c914` on the wider service, PASS at `65768020` |
+
+Counts are blockers, majors and minors. Both seats were read-only, had
+repository access and are uncalibrated on IronAFS for this kind of read.
+No run reported a quota headroom. The repairs after Gemini's third read
+and after GLM's read are fix rounds past the second. The approval of the
+merge covers them. The findings narrowed from nine to four, one and two,
+and the last two were in text that the earlier repairs had not reached.
 
 ## Evidence and decisions
 
@@ -172,10 +191,17 @@ rules bounded as stated. The controller confirmed both.
 | 1. A malformed break from an address that matches no known server is only counted | Blocker | Contract | Pre-existing. The rounds before gave B5, R2 and pre-layout X2 to B4 and left this row. | M2 follows B4 in every case, with no units charged and no reply. Callbacks 5.4, point 4, 5.6, points 8 and 9, section 8, C9 and C15 agree. |
 | 2. One failed send or one forged question ends the identity answer for the whole outgoing connection | Minor | Correctness | Pre-existing | The limit per connection is removed. One identity answer per address in a rolling second already bounds the traffic, and the stated ceilings do not change. A number already used stays unanswered, so a failed send or a lost reply can still fail the read. Rx 5.10, point 11 says so, and A33 has a new row. |
 
+GLM checked both repairs at `65768020` on its resumed session: **PASS**
+(0/0/0), security **PASS**. Gemini checked them in a fresh session:
+**FAIL** (0/0/1), security **PASS**. Its minor: the summary in callbacks
+section 3, point 3 still limited malformed breaks to known servers. It
+now states the rule of 5.6, point 9 for both kinds of source, and vector
+J6 names M2 as well. Nothing else changed after `65768020`.
+
 ## Checks
 
-At `4976c914`, `cargo xtask check` passed; its test step passed 2,950 tests
-with two skipped.
+At `4976c914` and at `65768020`, `cargo xtask check` passed; its test step
+passed 2,950 tests with two skipped.
 
 At `c0a79c79`, `git diff --check`, `reuse lint`, local link and anchor
 checks, and test and evidence label checks passed.
@@ -184,5 +210,5 @@ At `f8d58e82`, `cargo fmt --all --check`, `cargo xtask check-length`,
 `reuse lint-file` for the edited documents, local documentation link and
 case label checks, and `git diff --check` passed.
 
-The acceptance cases are specifications for later runs. TC1, TC3 and TC5,
-runtime evidence and independent verification of these fixes are pending.
+The acceptance cases are specifications for later runs. TC1, TC3, TC5
+and all runtime evidence are pending.

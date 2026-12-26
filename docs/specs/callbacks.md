@@ -382,10 +382,10 @@ is broken.
    procedure number, the diagnostic ones included, is refused with one
    abort code, within a refusal budget, and changes nothing.
 3. Breaks only lower trust. A break naming files suspends those files'
-   promises in every context; a reset, a break naming no file, a
-   malformed break from a known server move the affected servers to new
-   suspect epochs. Over-limit breaks advance every key they could cover
-   (5.6, points 7 to 9). Probes never do. The effect is recorded in the
+   promises in every context. Resets, breaks naming no file, malformed
+   breaks and over-limit breaks advance every key they could cover: the
+   keys of the servers a known source could be, or every key when the
+   source matches none (5.6, points 7 to 9). Probes never do. The effect is recorded in the
    core before the reply leaves, and stands whatever happens to it.
 4. The client keeps, per server, address family and local endpoint
    generation, a suspect epoch (from one client-wide counter that never
@@ -1617,7 +1617,7 @@ handled by the row named, with the named counter and no other change:
 | J3 | CallBack with a file-id count that claims more bytes than remain | malformed: M1 from a known server, M2 otherwise | 5.4, point 5 |
 | J4 | CallBack of 65 537 bytes | Rx's overload, not the service's (row O1); with a service test double, malformed | 5.2 |
 | J5 | CallBack with trailing bytes | malformed | 5.4, point 5 |
-| J6 | a reset of 4 097 bytes | malformed: M1 from a known server | 5.2 |
+| J6 | a reset of 4 097 bytes | malformed: M1 from a known server, M2 otherwise | 5.2 |
 | J7 | WhoAreYou of 257 bytes from a known server | discarded, no advance (row I4) | 5.2; 5.4, point 4 |
 
 ### 10.4 Fuzz targets
