@@ -97,6 +97,14 @@ impl Model {
         self.replies[3] = data;
     }
 
+    /// Gives a file another name of the same length.
+    pub(super) fn rename(&mut self, from: &[u8], to: &[u8]) {
+        let data = &mut self.replies[3];
+        let at = data.windows(from.len()).position(|name| name == from);
+        let at = at.unwrap();
+        data[at..at + from.len()].copy_from_slice(to);
+    }
+
     /// Takes a datagram at the specified server and returns packets from it
     /// in delivery order. The second callback crosses the first status call.
     pub(super) fn receive(&mut self, port: u16, bytes: &[u8]) -> Vec<Vec<u8>> {

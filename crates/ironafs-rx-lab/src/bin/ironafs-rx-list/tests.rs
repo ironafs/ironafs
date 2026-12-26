@@ -3,7 +3,7 @@
 
 //! The program's count report and exit status.
 
-use std::process::ExitCode;
+use std::{io::BufWriter, process::ExitCode};
 
 use ironafs_rx_lab::{Counts, RunError};
 
@@ -39,4 +39,10 @@ fn a_listing_without_its_report_is_no_success() {
     let mut full = [0; 4];
     let code = finish(Counts::default(), &Ok(()), &mut full.as_mut_slice());
     assert_eq!(code, ExitCode::FAILURE);
+
+    let mut late = BufWriter::new(full.as_mut_slice());
+    let code = finish(Counts::default(), &Ok(()), &mut late);
+    assert_eq!(code, ExitCode::FAILURE, "refused at the flush");
+    // What is left was already refused.
+    drop(late.into_parts());
 }

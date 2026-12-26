@@ -140,8 +140,14 @@ impl Datagram for Transport<'_> {
 
 impl Drop for Transport<'_> {
     fn drop(&mut self) {
-        if let Some((clock, ClockFault::Drop)) = self.fault {
-            clock.set_failing(ClockKind::Boot, true);
+        match self.fault {
+            Some((clock, ClockFault::Drop)) => clock.set_failing(ClockKind::Boot, true),
+            Some((clock, ClockFault::DropBack)) => {
+                clock
+                    .regress(ClockKind::Boot, Duration::from_nanos(1))
+                    .unwrap();
+            }
+            _ => {}
         }
         self.dropped.set(self.dropped.get() + 1);
     }
@@ -151,6 +157,8 @@ impl Drop for Transport<'_> {
 enum ClockFault {
     Receive,
     Drop,
+    /// The clock goes back at the drop, and can be read again after it.
+    DropBack,
 }
 
 /// Each invocation owns its sole transport through shutdown and drops it once.
@@ -426,20 +434,43 @@ fn run_retires_after_the_clock_fails_on_a_reply() {
 #[test]
 fn run_refuses_output_if_the_clock_fails_after_listing_acceptance() {
     let plan = Plan::parse(ARGS).unwrap();
+    for fault in [ClockFault::Drop, ClockFault::DropBack] {
+        let mut model = Model::new(plan.files[0], Reply::Directory);
+        let mut out = Vec::new();
+        let (counts, result) = attempt(
+            &plan,
+            &mut model,
+            &SeededClock::from_seed(18),
+            &SeededRng::new(67),
+            &mut out,
+            Some(fault),
+        );
+        assert!(matches!(result, Err(RunError::Clock)), "{result:?}");
+        assert_eq!((model.calls, model.answers), (5, 2));
+        assert_eq!(counts.suspect, 1);
+        assert_eq!(out, b"");
+    }
+}
+
+#[test]
+fn run_escapes_the_names_that_it_prints() {
+    let plan = Plan::parse(ARGS).unwrap();
     let mut model = Model::new(plan.files[0], Reply::Directory);
+    model.rename(b"small.txt", b"aaa\\\x07\x1b\x7f\xffx");
     let mut out = Vec::new();
-    let (counts, result) = attempt(
+    let (_, result) = attempt(
         &plan,
         &mut model,
         &SeededClock::from_seed(18),
         &SeededRng::new(67),
         &mut out,
-        Some(ClockFault::Drop),
+        None,
     );
-    assert!(matches!(result, Err(RunError::Clock)), "{result:?}");
-    assert_eq!((model.calls, model.answers), (5, 2));
-    assert_eq!(counts.suspect, 1);
-    assert_eq!(out, b"");
+    result.unwrap();
+    assert_eq!(
+        out,
+        b".\n..\naaa\\\\\\x07\\x1b\\x7f\\xffx\nmid.bin\nbig.bin\n"
+    );
 }
 
 #[derive(Default)]

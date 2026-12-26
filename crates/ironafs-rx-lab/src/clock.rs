@@ -18,6 +18,11 @@ use ironafs_time::{
 const SLICE: Duration = Duration::from_millis(1);
 /// The threshold of ADR 0004, C37, point 4, for a suspend or a wall jump.
 const THRESHOLD: i128 = 1_000_000_000;
+/// The longest that a sample may take on the boot clock. A longer one could
+/// hold a suspend of that length, so it is taken again.
+const MAX_SKEW: i128 = 10_000_000;
+/// How often a sample is taken before it counts as an episode.
+const TRIES: u32 = 3;
 
 /// Raw reads and the sleep under them. A failed read says nothing more.
 pub trait Source: Send + Sync {
@@ -50,10 +55,10 @@ impl Source for OsTime {
         reason = "rule 7: this is the clock seam's own read of wall time"
     )]
     fn wall(&self) -> Option<WallTime> {
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        WallTime::UNIX_EPOCH.checked_add(since)
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(since) => WallTime::UNIX_EPOCH.checked_add(since),
+            Err(before) => WallTime::UNIX_EPOCH.checked_sub(before.duration()),
+        }
     }
 
     fn sleep(&self, time: Duration) {
@@ -66,7 +71,7 @@ struct Sample {
     boot: BootInstant,
     awake: AwakeInstant,
     wall: WallTime,
-    /// How long the sample took on the boot clock.
+    /// How long the sample took on the boot clock, up to [`MAX_SKEW`].
     skew: i128,
 }
 
@@ -244,17 +249,32 @@ impl<S: Source> Clock for SystemClock<S> {
 
     fn sample(&self) -> Result<Stamp, ClockError> {
         let mut state = self.state();
-        let first = self.read_boot(&mut state)?;
-        // The second boot read may not fall below the first one either.
-        state.boot = Some(first);
-        let awake = self.read_awake(&mut state)?;
-        let wall = self.read_wall(&mut state)?;
-        let boot = self.read_boot(&mut state)?;
+        let mut tries = 0;
+        let (boot, awake, wall, skew) = loop {
+            let first = self.read_boot(&mut state)?;
+            // The second boot read may not fall below the first one either.
+            state.boot = Some(first);
+            let awake = self.read_awake(&mut state)?;
+            state.awake = Some(awake);
+            let wall = self.read_wall(&mut state)?;
+            let boot = self.read_boot(&mut state)?;
+            state.boot = Some(boot);
+            let skew = (signed(boot.as_nanos()) - signed(first.as_nanos())).max(0);
+            tries += 1;
+            if skew <= MAX_SKEW {
+                break (boot, awake, wall, skew);
+            }
+            if tries == TRIES {
+                // Nothing shows that no suspend fell into it.
+                state.episode();
+                break (boot, awake, wall, MAX_SKEW);
+            }
+        };
         state.accept(Sample {
             boot,
             awake,
             wall,
-            skew: (signed(boot.as_nanos()) - signed(first.as_nanos())).max(0),
+            skew,
         });
         Ok(Stamp {
             boot,

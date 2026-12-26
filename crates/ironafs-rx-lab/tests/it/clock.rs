@@ -198,6 +198,33 @@ fn the_time_a_sample_took_is_allowed_for() {
 }
 
 #[test]
+fn a_suspend_inside_a_sample_is_counted_and_hides_no_later_one() {
+    let (script, clock) = Script::start();
+    clock.sample().unwrap();
+    // The first boot read comes before a suspend, all later reads after it.
+    let before = script.now().boot;
+    script.now().boot += 5 * SECOND;
+    script.now().wall += 5 * SECOND;
+    script.boots.lock().unwrap().push_back(before);
+    assert_eq!(counts(clock.sample().unwrap()), (0, 0, 1));
+    script.now().boot += 2 * SECOND;
+    script.now().wall += 2 * SECOND;
+    assert_eq!(counts(clock.sample().unwrap()), (0, 0, 2));
+}
+
+#[test]
+fn a_sample_that_stays_slow_is_an_episode() {
+    const LIMIT: u64 = 10_000_000;
+    for (took, episodes) in [(LIMIT, 0), (LIMIT + 1, 1)] {
+        let (script, clock) = Script::start();
+        let start = clock.sample().unwrap().boot.as_nanos();
+        let tries = (0..3).flat_map(|n| [start + n * took, start + (n + 1) * took]);
+        script.boots.lock().unwrap().extend(tries);
+        assert_eq!(counts(clock.sample().unwrap()), (0, 0, episodes), "{took}");
+    }
+}
+
+#[test]
 fn a_wait_sleeps_in_short_slices_up_to_its_deadline() {
     for kind in [ClockKind::Boot, ClockKind::Awake] {
         let (script, clock) = Script::start();
@@ -240,6 +267,36 @@ fn a_wait_ends_in_the_order_cancel_clock_deadline_signal() {
     );
     assert_eq!(clock.wait(&signal, &deadline, &signal), Waited::Cancelled);
     assert!(script.slept.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_awake_deadline_outlives_a_step_back_but_not_a_failed_read() {
+    let (script, clock) = Script::start();
+    let (signal, cancel) = (Flag::set(), Flag::default());
+    let stamp = clock.sample().unwrap();
+    let deadline = after(&stamp, ClockKind::Awake, Duration::from_secs(1));
+    script.now().boot -= 1;
+    clock.boot().unwrap();
+    assert_eq!(clock.wait(&signal, &deadline, &cancel), Waited::Signalled);
+    script.now().failing = Some(ClockKind::Awake);
+    assert_eq!(clock.wait(&signal, &deadline, &cancel), Waited::ClockFailed);
+    script.now().failing = None;
+    assert_eq!(clock.wait(&signal, &deadline, &cancel), Waited::ClockFailed);
+}
+
+#[test]
+fn a_cancelled_wait_reads_no_clock() {
+    let (script, clock) = Script::start();
+    let deadline = after(
+        &clock.sample().unwrap(),
+        ClockKind::Boot,
+        Duration::from_secs(1),
+    );
+    script.now().failing = Some(ClockKind::Boot);
+    let set = Flag::set();
+    assert_eq!(clock.wait(&set, &deadline, &set), Waited::Cancelled);
+    script.now().failing = None;
+    assert_eq!(counts(clock.sample().unwrap()), (0, 0, 0));
 }
 
 #[cfg(target_os = "linux")]
