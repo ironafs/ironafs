@@ -60,11 +60,11 @@ const SPECIAL: NodeId = NodeId(8);
 const HELLO_BYTES: &[u8] = b"hello from ironafs\n";
 const SECRET_BYTES: &[u8] = b"owner only\n";
 const LINK_TARGET: &str = "hello.txt";
-/// 520 bytes: two 512-byte blocks (exactly one 1 KiB block in `ls -la`).
+/// 520 bytes: two 512-byte blocks.
 const NESTED_LINE: &[u8] = b"nested file in sub!\n";
 const NESTED_REPEATS: usize = 26;
 /// 1,053,184 bytes (`MAX_DATA + 4608`, 2,057 blocks): strictly larger than
-/// one 1 MiB or 128 KiB `READ` request, and an even root block total.
+/// one 1 MiB or 128 KiB `READ` request.
 const LARGE_SIZE: usize = RECEIVE_BUFFER_SIZE + 512;
 
 /// Polling interval and step budget for bounded child execution (5 s).
@@ -74,17 +74,15 @@ const CLEANUP_MAX_POLLS: usize = 600;
 
 const STAT_FORMAT: &str = "%F|%s|%b|%B|%o|%i|%h|%a|%A|%u|%g|%X|%Y|%Z|%w";
 
-const EXPECTED_ROOT_TOTAL: &str = "total 1030";
 const EXPECTED_ROOT_ENTRIES: &[&str] = &[
-    "-rw-r--r-- 1 12345 23456      19 Nov 14  2023 hello.txt",
-    "-rw-r--r-- 1 12345 23456 1053184 Nov 14  2023 large.bin",
-    "lrwxrwxrwx 1 12345 23456       9 Nov 14  2023 link -> hello.txt",
-    "-rw------- 1 12345 23456      11 Nov 14  2023 secret.txt",
-    "drwxr-xr-x 2 12345 23456       0 Nov 14  2023 sub",
+    "-rw-r--r-- 1 12345 23456 19 Nov 14 2023 hello.txt",
+    "-rw-r--r-- 1 12345 23456 1053184 Nov 14 2023 large.bin",
+    "lrwxrwxrwx 1 12345 23456 9 Nov 14 2023 link -> hello.txt",
+    "-rw------- 1 12345 23456 11 Nov 14 2023 secret.txt",
+    "drwxr-xr-x 2 12345 23456 0 Nov 14 2023 sub",
 ];
 
-const EXPECTED_SUB_LISTING: &str =
-    "total 1\n-rw-r--r-- 1 12345 23456 520 Nov 14  2023 nested.txt\n";
+const EXPECTED_SUB_ENTRIES: &[&str] = &["-rw-r--r-- 1 12345 23456 520 Nov 14 2023 nested.txt"];
 
 fn expected_stat(kind: &str, size: usize, blocks: u64, ino: u64, links: u32, mode: &str) -> String {
     format!(
@@ -459,55 +457,39 @@ fn verify_ended(ended: &Ended, core: &ScriptedCore, binding: BindingId) {
     assert_eq!(core.layer_faults(binding), 0);
 }
 
-/// `ls -l` output without the `.` that coreutils puts after the ten mode
-/// characters on a system with `SELinux`. The label is the kernel's, not ours.
-fn without_label_mark(stdout: &[u8]) -> String {
+/// The entries of `ls -la`, one space between fields. GNU coreutils and the uutils of Ubuntu 26.04
+/// differ in the column widths, in the total and in adding `.` and `..`; those are left out, as is
+/// the mark that `SELinux` or an access list puts after the ten mode characters.
+fn listed_entries(stdout: &[u8]) -> Vec<String> {
     let text = std::str::from_utf8(stdout).expect("ls stdout must be UTF-8");
     text.lines()
-        .map(|line| match line.split_at_checked(10) {
-            Some((mode, rest)) if !line.starts_with("total ") => {
-                format!("{mode}{}\n", rest.strip_prefix('.').unwrap_or(rest))
+        .filter(|line| !line.starts_with("total "))
+        .map(|line| {
+            let mut fields: Vec<_> = line.split_whitespace().collect();
+            if let Some(mode) = fields.first_mut() {
+                *mode = mode.get(..10).unwrap_or(mode);
             }
-            _ => format!("{line}\n"),
+            fields.join(" ")
         })
+        .filter(|entry| !entry.ends_with(" .") && !entry.ends_with(" .."))
         .collect()
 }
 
 #[track_caller]
 fn check_root_listing_with_special(output: &Output) {
+    // GNU ls reports the failed look at `special` and exits with an error; the ls of Ubuntu 26.04
+    // does neither. `check_stats_and_link` checks the EIO itself.
+    let mut entries = listed_entries(&output.stdout);
+    assert_eq!(entries.len(), EXPECTED_ROOT_ENTRIES.len() + 1, "{output:?}");
+    let special = entries.remove(4);
     assert!(
-        !output.status.success(),
-        "ls -la on root must report EIO for the special node: {output:?}"
+        matches!(
+            special.as_str(),
+            "?????????? ? ? ? ? ? special" | "-????????? ? ? ? ? ? special"
+        ),
+        "special node must sort before sub and never present a device or attributes: {special:?}"
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("special") && stderr.contains("Input/output error"),
-        "expected EIO on special node in stderr, got: {stderr:?}"
-    );
-    let stdout = without_label_mark(&output.stdout);
-    let mut lines = stdout.lines();
-    assert_eq!(lines.next(), Some(EXPECTED_ROOT_TOTAL), "stdout:\n{stdout}");
-    let mut healthy = Vec::new();
-    let mut saw_special = false;
-    for line in lines {
-        if line.ends_with(" special") {
-            assert!(!saw_special, "duplicate special entry in stdout:\n{stdout}");
-            assert!(
-                line.starts_with('?'),
-                "special node must never present a file or device mode: {line:?}"
-            );
-            assert_eq!(
-                healthy.len(),
-                4,
-                "special entry must sort between secret.txt and sub:\n{stdout}"
-            );
-            saw_special = true;
-        } else {
-            healthy.push(line);
-        }
-    }
-    assert!(saw_special, "missing special entry in stdout:\n{stdout}");
-    assert_eq!(healthy, EXPECTED_ROOT_ENTRIES, "stdout:\n{stdout}");
+    assert_eq!(entries, EXPECTED_ROOT_ENTRIES);
 }
 
 #[track_caller]
@@ -767,7 +749,7 @@ fn mount_serves_scripted_tree_and_enforces_read_only_rules() {
         sub_out.status.success() && sub_out.stderr.is_empty(),
         "{sub_out:?}"
     );
-    assert_eq!(without_label_mark(&sub_out.stdout), EXPECTED_SUB_LISTING);
+    assert_eq!(listed_entries(&sub_out.stdout), EXPECTED_SUB_ENTRIES);
 
     check_cat_files(&mountpoint);
     check_stats_and_link(&mountpoint);
@@ -804,13 +786,7 @@ fn show_a_listing() {
         ls_out.status.success() && ls_out.stderr.is_empty(),
         "{ls_out:?}"
     );
-    assert_eq!(
-        without_label_mark(&ls_out.stdout),
-        format!(
-            "{EXPECTED_ROOT_TOTAL}\n{}\n",
-            EXPECTED_ROOT_ENTRIES.join("\n")
-        )
-    );
+    assert_eq!(listed_entries(&ls_out.stdout), EXPECTED_ROOT_ENTRIES);
 
     let hello_path = mountpoint.join("hello.txt");
     let cat_out = cat(&hello_path);
