@@ -3,7 +3,7 @@
 
 # AFS directory format
 
-Status: draft (2026-12-24). Raised in issue #56.
+Status: draft (2026-12-25). Raised in issue #56.
 
 Kind: protocol. Class: S. A fileserver, or anyone on the path while the
 null security class is in use, controls every byte of a directory object,
@@ -14,16 +14,10 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (I1, F1, D1 and
 so on) are in section 12.
 
-**The observations in 12.1 cover `..` at three volume roots (B1) and
-one page that a lab prototype fetched and searched (B2).**
-No published source found so far settles the layout (section 12). Points 1 to
-14 of 5.1 are UNVERIFIED, and nothing is coded from 5.1 (ADR 0004, C6, point 4;
-N31, point 3). The reader's checks in 5.4 are IronAFS's own and hold whatever
-values the layout is confirmed to have. A revision backed by black-box captures
-from the observation lab (#51) confirms or corrects each layout fact; code
-written from this specification merges only after that revision is reviewed
-(section 13, Q1). What B2 shows of one page is in 5.1, point 15, and opens
-nothing.
+**Section 13, Q1 lists the layout facts that may be coded from the
+stock client's observations in 12.1.** Other layout facts remain
+UNVERIFIED (ADR 0004, C6, point 4; N31, point 3). The decoder's checks
+in 5.4 are IronAFS's own.
 
 ## 1. What this implements
 
@@ -150,11 +144,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
    points to chains of entries by a hash of their names. An entry is one
    record, followed by more records when its name is long
    `[I1 §§1, 4 to 9: UNVERIFIED]`.
-2. Every layout fact above and in 5.1, points 1 to 14, comes from one expired
-   Internet-Draft that no independent source corroborates yet, and that disagrees with
-   another lead on one point (5.1, point 14). So the layout is a set of
-   named constants and offsets, each UNVERIFIED, which the capture-backed
-   revision confirms.
+2. Every layout fact above and in 5.1, points 1 to 14, comes from one
+   expired Internet-Draft, which disagrees with another lead on one
+   point (5.1, point 14). Recorded pages bear out what 5.1, point 15
+   lists; the rest is UNVERIFIED. So the layout is a set of named
+   constants and offsets.
 3. The reader is written so that its safety does not depend on those
    values being right, as long as the relations among them that 5.2,
    point 4 asserts at build time hold. Every index read from the object is range-checked
@@ -200,14 +194,12 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 ### 5.1 Layout
 
-Points 1 to 14 of this section are leads from I1, in IronAFS's own
-words. They are UNVERIFIED: nothing is coded from this section until the
-capture-backed revision confirms them (section 13, Q1). Point 15 records
-what one page showed; it lifts no label of points 1 to 14. The constant
-names are IronAFS's own.
+The layout in points 1 to 14 is UNVERIFIED except where section 13,
+Q1 opens a point using observations in 12.1. The constant names are
+IronAFS's own.
 
-1. A directory object is between 1 and `dir.pages_max` = 1023 pages
-   `[I1 §4: UNVERIFIED]`.
+1. I1 gives a format limit of 1023 pages `[I1 §4: UNVERIFIED]`.
+   The reader accepts 1 through `dir.pages_max` pages (5.2).
 2. A page is `dir.page_size` = 2048 octets, made of
    `dir.records_per_page` = 64 records of `dir.record_size` = 32 octets
    `[I1 §§3, 5: UNVERIFIED]`.
@@ -245,25 +237,28 @@ names are IronAFS's own.
    | 2 | 2 | next | Record index of the next entry on the same chain; 0 ends the chain. |
    | 4 | 4 | vnode | The target's vnode number, unsigned. |
    | 8 | 4 | uniquifier | The target's uniquifier, unsigned. |
-   | 12 | 20 | name | The first 20 octets of the name and its terminator. |
+   | 12 | 20 | name | The start of the name, including the terminator if it fits. |
 
 9. **A continuation record** is 32 octets of name. The last record of a
    span holds the name's terminating zero octet `[I1 §8.2: UNVERIFIED]`.
 10. An entry's records are contiguous and never cross a page boundary
     `[I1 §8: UNVERIFIED]`.
-11. **Byte order.** I1 states the byte order of the page count and the tag
-    only. Its figures are drawn most significant bit first, which suggests
-    the same order for `next`, the vnode, the uniquifier and the bucket
-    heads, but its text does not say so `[I1 §§4 to 8: UNVERIFIED]`
-    (section 13, Q2).
-12. **The bucket of a name** `[I1 §9: UNVERIFIED]`: an unsigned 32-bit
+11. **Byte order.** The page count, tag, `next`, bucket heads, vnode
+    and uniquifier are read most significant octet first
+    `[B3, B4: OBSERVED (12.1, P1 to P3, P9)]`. Q2 names the remaining
+    index comparisons.
+12. **The bucket of a name.** The recorded rule agrees with the
+    arithmetic of `[I1 §9: UNVERIFIED]` through the remainder step.
+    An unsigned 32-bit
     value starts at 0; for each octet of the name, in order and before the
     terminator, it is multiplied by 173 and the octet's value is added,
-    both modulo 2³². If the result is below 2³¹, the bucket is the result
-    modulo 128; otherwise it is 128 minus (the result modulo 128). I1
-    does not say whether an octet of 0x80 or more counts as its unsigned
-    value, and its rule yields 128, outside the 128 buckets, for some
-    names (section 13, Q5).
+    both modulo 2³². Take the remainder modulo 128. Use that remainder
+    when the result is below 2³¹ or the remainder is zero. Otherwise
+    subtract the remainder from 128. For octets below 0x80, add their
+    value from 0 to 127 `[B3, B4: OBSERVED (12.1, P5, P10)]`.
+    For higher octets, compute both readings, unsigned 128 to 255 and
+    signed −128 to −1. Use the bucket only if they agree `[OWN]`
+    (P10, Q5).
 13. **Derived, not stated by any source:** the longest name that fits in
     one span is 2003 octets (a first record in slot 1 and 62 continuation
     records give 20 + 62 × 32 = 2004 octets, less the terminator), and
@@ -282,39 +277,47 @@ names are IronAFS's own.
     the name reaches (5.4, point 9). Which rule writers follow is
     section 13, Q7. F1's count of about 64,000 entries is consistent
     with point 13's figure, but F1 is itself a lead, so it corroborates
-    nothing.
-15. **What one fetched page showed** `[B2: OBSERVED (12.1)]`. In three
-    recorded runs a program fetched a directory object of 2,048 octets
-    from a released file server and found a file's name in it, reading
-    the object as points 2, 4, 6, 8 and 11 say; a separate checker found
-    the same entry in the recorded page; and the file server then served
-    that file under the two identifier words of the entry. For that one
-    page and that entry this shows: the page and record sizes of point
-    2; the page count and the tag of point 4, at their offsets and most
-    significant octet first; the bucket heads of point 6; and, of point
-    8, the two identifier words in their order and the start of the
-    name, each most significant octet first as point 11 supposes. The
-    entry's `next` was read at its offset; whether it was other than 0
-    is not recorded. The rule of point 12 gave the bucket of every name
-    that the page's chains reach (program); which branch of the rule
-    those names took, and whether any held an octet of 128 or more, is
-    not recorded. Not shown: a second page (points 1, 3 and 7), the
-    slots of point 5 below the bucket heads, a chain of two entries, a
-    name beyond its first record (points 9, 10, 13 and 14), a page count
-    other than 1, the fields of 5.4, point 5, and which identifier word
-    is the vnode, which rests on I1 alone.
+    nothing. One recorded page bears on it: a name of 17 octets lay
+    whole in its first record, zero octet included, and the page's
+    allocation bits and free count showed two slots taken for it,
+    while five names of 15 octets took one slot each
+    `[B3: OBSERVED (12.1, P7)]`. That is F1's count, and the reader
+    needs neither.
+15. **What the recorded pages bear out** `[B3: OBSERVED (12.1)]`. In
+    seven one-page objects, the roots of four volumes, with 48 entries
+    and 30 distinct names:
+    - points 2 and 4: the object is 2,048 octets, its page count 1 and
+      its tag 1234, most significant octet first (P1);
+    - points 6 and 8: every entry is reached from a bucket head by
+      `next`, each a two-octet index, most significant octet first, and
+      every chain ends in 0 (P2);
+    - point 8: the file service answered the two words at offsets 4 and
+      8, sent in that order after the volume id, with the object of that
+      name (P3). Both words match the known vnode and uniquifier in
+      that order in the later recordings (P9);
+    - point 8: a name starts at offset 12 and ends with a zero octet
+      (P4);
+    - point 12: the rule gives the bucket of all 30 names, by both of
+      its branches (P5);
+    - point 5: the first entry is in slot 13 (P6).
+
+    P8 to P10 also show the root requests and parent targets, page
+    counts and cross-page links, name spans and crafted name buckets.
+    The prototype's reads agree for one page and one entry
+    `[B2: OBSERVED (12.1)]` and open nothing.
 
 ### 5.2 Caps
 
-Each cap is a named constant. Its value follows from 5.1 and changes with
-it when the capture-backed revision confirms or corrects the layout `[OWN]`:
-a cap that rests on an UNVERIFIED value is UNVERIFIED with it.
+Each cap is a named constant. The reader limits come from Q1, row 5,
+and the sizes used to derive caps come from 5.1 `[OWN]`. A cap that
+rests on an UNVERIFIED value is UNVERIFIED with it.
 
-| Cap | Bounds | Value from 5.1 | Checked |
+| Cap | Bounds | Value | Checked |
 |---|---|---|---|
-| `dir.object_max` | the object's length | `dir.pages_max` × `dir.page_size` = 2,095,104 octets | before anything is read (5.4, point 2) |
-| `dir.records_max` | record indexes in any object, chain steps, entries | `dir.pages_max` × `dir.records_per_page` = 65,472 | by the records present, which never exceed it (6, point 3; 5.4, point 6) |
-| `dir.name_max` | octets scanned for a terminator | to the end of the entry's page (5.1, point 13) | each name (5.4, point 9) |
+| `dir.pages_max` | pages per object | 25 (Q1, row 5) | against the object length and page 0's count (5.4, points 2 and 3) |
+| `dir.object_max` | the object's length | `dir.pages_max` × `dir.page_size` = 51,200 octets | before anything is read (5.4, point 2) |
+| `dir.records_max` | record indexes in any object, chain steps, entries | `dir.pages_max` × `dir.records_per_page` = 1,600 | by the records present, which never exceed it (6, point 3; 5.4, point 6) |
+| `dir.name_max` | name octets before the terminator | 255 (Q1, row 5) | each name, searching through the next octet within the page (5.4, point 9) |
 | `dir.budget` | bytes the decoder requests for one decode: the result and its working state | what the largest valid object needs, from the reservations of point 3 | before each request (6, point 6) |
 
 1. No cap is read from the input, and every cap is a constant. The
@@ -391,10 +394,12 @@ order is part of the contract. The same inputs give the same error in
 every implementation. No octet is read before the checks that guard it.
 
 1. **One whole object.** The caller passes the complete object of one
-   data version. Assembling it, and proving every range came from the same
-   data version, is the fetch specification's duty (#65). This decoder
-   never sees a partial object `[OWN]`: a directory decoded from ranges of
-   two versions could show an entry twice or not at all.
+   data version. In the first anonymous read, the caller fetches once
+   at offset 0 with w7 set to 999,999,999. The checked planning length
+   sets the reply cap. Before calling this decoder the caller applies
+   the ordered fetch checks, including equality of the count with the
+   planning length and the reply's checked status length, and the
+   length bounds in point 2. [Fetch consistency](vl-fs-read.md#54-decoding)
 2. **Length.** The length is at least `dir.page_size`, a whole multiple of
    it, and at most `dir.object_max`. Otherwise `BadLength` `[OWN]`.
 3. **Page 0's header.** Its tag is `dir.tag`, or `BadTag` with page 0. Its
@@ -412,9 +417,10 @@ every implementation. No octet is read before the checks that guard it.
    `dir.object_max` octets meets the header checks before any buffer is
    sized from its length, and a header error always comes before a
    budget or allocation error.
-5. **Ignored fields.** The page map, the allocation bits, the flags, every
-   reserved octet, and the octets of a span after the terminating zero
-   are never read `[OWN]`. They are a writer's bookkeeping or undefined
+5. **Ignored fields.** The count field after page 0, the page map, the
+   allocation bits, the flags, every reserved octet, and the octets of a
+   span after the terminating zero are never read `[OWN]`.
+   They are a writer's bookkeeping or undefined
    (I1's example shows undefined octets after a name). The reader's
    safety rests on its own checks (points 6 to 10), and its tolerance of
    these fields is total: any value is accepted. Their bit order and
@@ -440,11 +446,12 @@ every implementation. No octet is read before the checks that guard it.
    the vnode and the uniquifier, at the offsets of 5.1, point 8, in the
    byte order of 5.1, point 11.
 9. **Each entry's name and span.** The name starts at offset 12 of the
-   first record. The decoder reads it one record at a time, from there to
-   the end of the first record's page and no further, and stops at the
-   first zero octet. Before it reads any octet of a continuation record,
-   that record must not lie inside the span of an entry already decoded:
-   otherwise `SpanOverlap` `[OWN]`. No zero octet before the page's end:
+   first record. The decoder searches for the first zero octet one record
+   at a time, within that page and within `dir.name_max` + 1 octets of the
+   name's start. Before it reads any octet
+   of a continuation record, that record must not lie inside the span
+   of an entry already decoded:
+   otherwise `SpanOverlap` `[OWN]`. No zero octet in the checked range:
    `NameUnterminated` `[OWN]`. The span is the first record through the
    record holding that zero octet; the octets after it are never read
    (point 5). With point 7's check of the first record, this keeps every
@@ -465,9 +472,8 @@ every implementation. No octet is read before the checks that guard it.
     as 5.1, point 12 says, equals the bucket whose chain reached it.
     Otherwise `WrongBucket` `[OWN]`: an entry on the wrong chain is one
     that a client looking it up by hash would not find, so a listing and a
-    lookup would disagree. A computed bucket outside 0 to
-    `dir.buckets` − 1 is `WrongBucket` too. This check rests on the hash
-    of 5.1, point 12, which section 13, Q5 must settle first.
+    lookup would disagree. An out-of-range bucket, or a high-octet name
+    whose two readings disagree, also gives `WrongBucket` (Q1, row 3).
 12. **Names are unique.** A name, compared as raw octets, that appears in
     two entries is `DuplicateName` `[OWN]`: lookup could not choose, and
     the exact-match rules of ADR 0004, L25, point 4 and L29, point 4 rest
@@ -477,11 +483,12 @@ every implementation. No octet is read before the checks that guard it.
       `DuplicateName` (point 12);
     - an entry named `.` whose identifier is not the own identifier:
       `DotWrong`;
-    - At all three volume roots in 12.1, `..` names the directory
-      itself `[B1: OBSERVED]`. If `..` carries the own identifier,
+    - At all four recorded roots, `..` names the directory itself;
+      in the two nested directories it names the parent
+      `[B3, B4: OBSERVED (12.1, P6, P9)]`. If
+      `..` carries the own identifier,
       accept it when `is_volume_root` is true and return `SelfEntry`
-      when false. Until Q6 settles the root's identity, even a real
-      root with a self-naming `..` is unreadable. This is the safe state.
+      when false. Q1, row 4 limits when the caller may mark a root.
     - A name other than `.` or `..` with the own identifier is
       `SelfEntry` even at a root. A directory cannot be its own child.
     - Neither `.` nor `..` is required (section 13, Q6). Keep each
@@ -546,13 +553,14 @@ wraps, except the hash, whose wrapping is the defined behaviour `[OWN]`.
    page count, and the records present are at most `dir.records_max`
    (5.2, point 1).
 4. **Name search end:** the end of the first record's page, (page + 1) ×
-   `dir.page_size`, checked against the length. A span's last record is
-   the offset of the zero octet ÷ `dir.record_size`.
+   `dir.page_size`, checked against the length and bounded by Q1,
+   row 5. A span's last record is the offset of the zero octet ÷
+   `dir.record_size`.
 5. **The bucket of a name:** multiplication by 173 and addition, modulo
    2³², with explicit wrapping operations, since 5.1, point 12 defines the
-   value that way. The final step's subtraction, 128 minus a value from 0
-   to 127, cannot underflow. Its result is checked against `dir.buckets`
-   (5.4, point 11).
+   value that way. The final step's subtraction, 128 minus a nonzero
+   remainder of at most 127, stays in range. The chosen result is
+   checked against `dir.buckets` (5.4, point 11).
 6. **The ledger:** each allocation request is added with checked addition
    and compared with `dir.budget` before the allocation (5.2, point 3).
    An overflow is `BudgetExceeded`.
@@ -628,7 +636,7 @@ refused.
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2, 5.4, 6, 7; the compile-time assertions of 5.2, point 4 | the fuzz target (10.4); `decode_rejects_*` cases of 10.3 |
 | C4, point 1: `ironafs-proto` is pure, has no I/O and no `unsafe`, and is fuzzed | the decoder is a function of bytes, the own identifier and `is_volume_root` (5.4) | the pure-crate check of `cargo xtask check` (#46); the fuzz target (10.4) |
 | C6, points 1 and 3: no code before the text it rests on is reviewed | Status line; ADR 0004, C6, point 3 | review: no decoder merges before the sections it rests on are reviewed |
-| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, points 1 to 14 UNVERIFIED, point 15 not to be coded from (12.1); section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
+| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1's labels and its point 15; section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
 | L1, point 2, and L25, point 2: no empty or short listing in place of an error | 5.4, points 13 to 15; 5.6, point 4; 7, point 4 | `decode_rejects_whole_object_on_one_bad_entry` (10.3, R23) |
 | L1, point 5, and L29, point 1: raw octets, never normalised | 5.4, point 10; 5.6, point 3 | `decode_keeps_name_octets_exactly` (10.1, G6) |
 
@@ -640,8 +648,8 @@ builder, `crates/ironafs-proto/tests/it/directory/builder.rs`, written
 from 5.1 and taking every constant from the decoder's named constants, so
 the capture-backed revision changes values in one place `[OWN]`.
 
-Until section 13, Q1 closes, these tests prove only that the decoder
-meets this specification. They prove nothing about interoperability. The
+These tests prove only that the decoder meets this specification.
+Interoperability is shown by fixtures alone. The
 capture-backed revision adds reduced, inspected fixtures under
 `crates/ironafs-proto/tests/fixtures/directory/`, each with its fixture
 provenance (README, "Sources and provenance", rule 4). No fixture or
@@ -661,19 +669,16 @@ beside the vector. Names and identifiers are IronAFS's own.
 | G3 | As G2, plus `ab` (bucket 111) in slot 14 | two entries, `a` then `ab` | enumeration order by first record (5.6, point 2) |
 | G4 | Two entries in one bucket, linked by `next` | both, in first-record order | chain walking (5.4, point 7) |
 | G5 | One entry with a 40-octet name: first record plus continuation records to the terminator | the full name | spans and continuation records (5.4, point 9) |
-| G6 | Names with octets 0x01 and 0x7F, the name 0x61 0xC3 0xA9 (`aé` in UTF-8; bucket 57 whether octets of 0x80 or more count as unsigned or signed), a name with a trailing space and one with a trailing `.` | each name's octets unchanged | raw names (5.4, point 10) |
-| G7 | Two pages, page count 2, an entry in page 1 slot 1 (record index 65) | the entry | record index across pages (5.1, point 3) |
+| G6 | Names with octets 0x01 and 0x7F, a name with a trailing space and one with a trailing `.`; `caf\xC3\xA9` in bucket 82 and `x\xFF` in bucket 23 (P10) | each name's octets unchanged | raw names (5.4, point 10) |
+| G7 | Two pages, page count 2, an entry in page 0 whose `next` points to page 1 slot 1 (record index 65) | both entries | a chain across pages (5.1, point 3) |
 | G8 | The name `hello`, whose 32-bit value is 0xCFFB95C8 (at least 2³¹), in bucket 56 | the entry | the bucket rule's second branch |
-| G9 | A 2003-octet name from page 1 slot 1 to slot 63 | the name | the longest span (5.1, point 13) |
+| G9 | Names of 20, 21, 40 and 255 octets, with the terminator in record 2, 2, 2 and 9 of the span | the four full names | the observed span boundaries (P10) |
 | G10 | Non-zero page map, allocation bits, flags and reserved octets, and octets after a terminator | the same set as without them | 5.4, point 5: these fields are ignored |
 | G11 | Below a root, `.` naming the own identifier and `..` naming another directory. At a volume root, both naming the own identifier | both entries listed, lookup finds each | 5.4, point 13 and 5.6, point 3 |
-| G12 | `dir.pages_max` pages, every entry slot holding an entry of one record (64,437 entries) | the full set, with the ledger within `dir.budget` | 5.2, point 3: the largest valid object fits the budget |
+| G12 | 25 pages, every entry slot holding an entry of one record, tag 1234 on every page and zero count fields on later pages | the full set, with the ledger within `dir.budget` | 5.2, point 3; 5.4, points 3 to 5; Q1, row 5 |
+| G13 | `baacy` on bucket 0's chain | the entry | zero remainder with the high bit set (P10) |
 
-Every vector that holds an entry (G2 to G12) places it on its name's
-chain, so all of them rest on the bucket rule of 5.1, point 12 and change
-if section 13, Q5 corrects it; G2, G3 and G8 also state bucket values.
-G6's high-octet name is chosen so that its bucket is the same under both
-readings that Q5 leaves open, so G6 does not wait on that part of Q5.
+Every vector with an entry places it on its name's chain (5.1, point 12).
 
 ### 10.2 Round-trip properties
 
@@ -702,7 +707,7 @@ In `crates/ironafs-proto/tests/it/directory/reject.rs`, each as
 | Id | Input | Error | Breaks |
 |---|---|---|---|
 | R1 | 0 octets; 2047 octets; 2049 octets | `BadLength` | 5.4, point 2 |
-| R2 | 1024 pages | `BadLength` | 5.4, point 2 |
+| R2 | 26 pages (53,248 octets), one over the reader cap | `BadLength` | 5.4, point 2 |
 | R3 | page count 0 | `LegacyFormat` | 5.4, point 3 |
 | R4 | page count 2, one page present; page count 1, two pages present | `PageCountMismatch` | 5.4, point 3 |
 | R5 | page 0's tag 1235 | `BadTag`, page 0 | 5.4, point 3 |
@@ -712,13 +717,13 @@ In `crates/ironafs-proto/tests/it/directory/reject.rs`, each as
 | R9 | an entry whose `next` is itself, including the root's `..` in G11 | `RecordReused` | 5.4, point 7 |
 | R10 | two buckets whose chains reach the same record | `RecordReused` | 5.4, point 7 |
 | R11 | a chain of three that loops to its first | `RecordReused` | 5.4, point 7 |
-| R12 | a name with no zero octet before its page's end | `NameUnterminated` | 5.4, point 9 |
+| R12 | a name with no zero octet by its page's end or within the first 256 octets of its name field, whichever comes first | `NameUnterminated` | 5.4, point 9 |
 | R13 | an entry whose first record lies inside another entry's span, once with that entry reached first and once with it reached second | `SpanOverlap` | 5.4, points 7 and 9 |
 | R14 | an entry whose span covers another entry's first record | `SpanOverlap` | 5.4, point 9 |
 | R15 | a first octet of zero | `NameEmpty` | 5.4, point 10 |
 | R16 | `a/b` | `NameHasSlash` | 5.4, point 10 |
 | R17 | `a` placed on bucket 98's chain | `WrongBucket` | 5.4, point 11 |
-| R18 | `baacy`, whose bucket by 5.1, point 12 is 128 | `WrongBucket` | 5.4, point 11; section 13, Q5 |
+| R18 | The name with octets 0xC3 0xA9 alone (unsigned bucket 112, signed bucket 16) | `WrongBucket` | 5.4, point 11; section 13, Q5 |
 | R19 | the name `x` twice, on one chain | `DuplicateName` | 5.4, point 12 |
 | R20 | two entries named `.` or two named `..`, including two `..` entries naming the root itself at a volume root | `DuplicateName` | 5.4, points 12 and 13 |
 | R21 | `.` naming another identifier | `DotWrong` | 5.4, point 13 |
@@ -727,8 +732,7 @@ In `crates/ironafs-proto/tests/it/directory/reject.rs`, each as
 | R24 | a budget set below what a valid object needs | `BudgetExceeded` | 5.2, point 3; 6, point 6 |
 | R25 | lookup of an empty name; of `a\0b`; of `a/b` | `NameEmpty`; `NameHasZero`; `NameHasSlash`; each with no location | 5.6, point 3; section 7, point 2 |
 
-R18 changes if Q5 corrects the bucket rule. R22 and G11 check both
-sides of the exception in 5.4, point 13.
+R22 and G11 check both sides of the exception in 5.4, point 13.
 
 ### 10.4 Fuzz target
 
@@ -755,9 +759,10 @@ fixtures (section 13, Q1).
 
 ### 10.6 Gaps
 
-- Every test above checks the decoder against UNVERIFIED values until
-  section 13, Q1 closes (#51).
+- Section 13, Q1 governs which vectors can check observed layouts (#51).
 - No fixture from a real fileserver yet (#51).
+- Write vectors and cases for a waiting claim when its Q1 row opens.
+  Until then its tests assert the refusal.
 
 ## 11. Revisit if
 
@@ -796,9 +801,11 @@ The ids are this page's own. B2 here is B3 of [vl-fs-read.md](vl-fs-read.md).
 | D2 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D3 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10 |
 | D4 | DECISION | [XDR profile](xdr.md), 5.2, point 9, for the ledger's method | 5.2 |
-| D5 | DECISION | The namespace specification (#80) owns the root's identity. Its rule is MISSING (Q6). | 5.4, 5.6, 13 |
+| D5 | DECISION | The namespace specification (#80) owns the root's identity (Q1, row 4; Q6). | 5.4, 5.6, 13 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, directory row and “Limits” | 5.4, 12.1, 13 |
 | B2 | OBSERVED | [Second lab session](../reviews/2026-12-23-462-second-read.md), 2026-12-23, “Runs”, “How it was checked”, the directory rows of “What the runs say about the specifications” and “Limits”: three recorded reads by name | 5.1, 12.1, 13 |
+| B3 | OBSERVED | The stock client's first two recorded campaigns, 2026-12-08 and 2026-12-12, whose venue and reading [vl-fs-read.md](vl-fs-read.md), 12.1 records as its B4 and B5 ([record](../reviews/2026-12-25-65-read-gates.md)): seven fetched directory pages | 5.1, 5.4, 12.1, 13 |
+| B4 | OBSERVED | The stock client's directory and first-request results on 2026-12-26 UTC, with page, entry and bucket comparisons reduced from the same recordings | 5.1, 5.4, 12.1, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 No source code, test data or interface definitions of any AFS
@@ -835,7 +842,7 @@ was released software run as a black box, so the directory's bytes
 are that server's. A separate checker compared each recording with
 the program's log: the identifier the program asked for is the one
 the checker itself found in the recorded page. No model read a
-recording. 5.1, point 15 says what this shows and what it does not.
+recording.
 
 Its limits are the record's own. The record marks the release and the
 tools MISSING. The session's own logs, kept in the private campaign
@@ -851,55 +858,190 @@ checker applies the rules for `.` and `..`. While the version is
 MISSING, these runs are no fixture under README, rule 14, and nothing is
 coded from them.
 
+**B3 (EXECUTED recordings, read on 2026-12-24).** The runs are
+`P20261208T150938Z-c5e368826004` and `P20261212T115248Z-485b3400dc54`.
+Their venue, releases, known
+values, the program that read the recordings and the limits of that
+reading are those of [vl-fs-read.md](vl-fs-read.md), 12.1, B4 and B5,
+and its locators are used here: a window, then "C" and the pcap
+record index of the first packet of the call that fetched the page.
+No model read a recording; a model read the program's table of
+header fields, bucket heads and entries. The names are the lab's
+synthetic file and mount names. B1's earlier readings of the first
+run agree with this one at every position.
+
+| Page | Fetched in | Entries besides `.` and `..` |
+|---|---|---|
+| 1 | first run, 001 C24 | 2 mount objects: names of 8 and 9 octets |
+| 2 | first run, 001 C58 | 1 mount object: a name of 4 octets |
+| 3 | first run, 001 C75 | 3 files: names of 7, 7 and 9 octets |
+| 4 | second run, 001 C24 | as page 1, the same volume made again |
+| 5 | second run, 001 C58 | 2 mount objects: names of 4 and 5 octets |
+| 6 | second run, 001 C75 | 20 files: names of 7 to 15 octets |
+| 7 | second run, 004 C20566 | 4 files: three names of 12 octets and one of 17 |
+
+Pages 1, 2, 4 and 5 are the roots of two volumes that hold mount
+objects; pages 3, 6 and 7 the roots of the volumes the lab filled with
+files. Each was the root directory of its volume, and each was fetched
+whole in one reply of 2,048 octets.
+
+1. **P1. Header.** Octets 0 to 3 of each page were 00 01 04 D2: a
+   count of 1 and the tag 1234. Seven pages.
+2. **P2. Chains.** Walking from each nonzero bucket head by `next`
+   reached 4, 3, 5, 4, 4, 22 and 6 entries, which is every record
+   that holds a name, each once. Three chains held two entries
+   (page 3: record 17 then 16; page 6: 33 then 20, and 29 then 19); in each
+   the entry made later came first. Every other chain held one.
+3. **P3. Identifier words.** Entries took records in the order the
+   lab made them, from record 15 on, and their two words were (2, 2),
+   (4, 3), (6, 4) and so on in that order. The file service's replies
+   to those words, in that order after the volume id, had the logged
+   size of the file of that name, for the 27 files of pages 3, 6 and 7;
+   the same held for the 5 mount objects, by the length of their
+   contents.
+4. **P4. Names.** 30 distinct names of 1, 2, 4, 5, 7, 8, 9, 11, 12, 15
+   and 17 octets, all of octets below 128. Each ended with a zero
+   octet in its first record, and the rest of the record was zero.
+   Every record no entry holds was zero throughout.
+5. **P5. The bucket rule.** For all 48 entries the rule of 5.1, point
+   12, with each octet taken as its value from 0 to 127, gave the
+   bucket whose chain reached the entry. 16 of the 30 names had a
+   32-bit value of 2³¹ or more, among them names of 5, 9, 11, 12, 15
+   and 17 octets. No name gave 128.
+6. **P6. `.` and `..`.** In all seven pages record 13 held `.` and
+   record 14 held `..`, on buckets 46 and 68, and both held the words
+   1 and 1. The file ids the client used to fetch these pages ended
+   in the words 1 and 1.
+7. **P7. A writer's fields.** Octet 4 of each page header was 0x33.
+   The allocation bits were set, lowest bit first, for slots 0 to 12
+   and for one slot for each entry, in six pages; in page 7 one slot
+   more was set, the one after the 17-octet name's record. The first
+   octet of the page map was 47, 48, 46, 47, 47, 29 and 44: 64 less
+   the slots marked. Octets 0 and 1 of each entry's first record were
+   1 and 0.
+
+Not exercised in B3: an object of more than one page; a name past its
+first record; a name with an octet of 128 or more; a rule result of
+128; an index or word of 256 or more; a directory below a volume's
+root; an empty directory; a second server release.
+
 The capture-backed revision uses synthetic cell names, users, keys and
 data in the observation lab (#51). Read raw bytes first. Use a protocol
 analyser only as a later cross-check.
 
+**B4 (EXECUTED).** On 2026-12-26 UTC (2026-12-25 local), the closed lab
+used three Debian 13 amd64 machines and synthetic cell data. The
+server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
+4.99.5-2 recorded both ends. No capture dropped a packet and all digests were checked.
+
+1. **P8. First root requests (002).** The stock client's first
+   fileserver request for each of seven roots used procedure 132 and
+   a file id ending in 1, 1. In the table's order the packet numbers
+   were 55, 75, 111, 131, 151, 171 and 238, with volume ids
+   536870918, 536870921, 536870925, 536870928, 536870931, 536870933
+   and 536870942. The table gives procedure 132 at request 20 for a
+   child directory and 65536 at request 28 for its child. It gives no
+   file ids for those two requests.
+2. **P9. Directory objects (003).** The reply count, the status length
+   word and the object length agreed in each single fetch (see
+   [vl-fs-read.md](vl-fs-read.md), 12.1, L18). The count field in
+   page 0 agreed with length divided by 2,048. Section 3 of the
+   supplemental reduction records tag 1234 at octets 2 and 3 of every
+   page of each 1-, 2-, 3- and 25-page directory. Every page after
+   page 0 had a zero count field.
+   [Campaign evidence](../reviews/2026-12-25-65-read-gates.md#round-3)
+
+   | Object | Octets | Page-count fields from page 0 | Links to a higher page | Entries besides dots | Both words match the log | With an identifier above 255 |
+   |---|---:|---|---:|---:|---:|---:|
+   | `one` | 2,048 | 1 | 0 | 1 | 1 | 0 |
+   | `one/two` | 2,048 | 1 | 0 | 1 | 1 | 0 |
+   | `p2` | 4,096 | 2, 0 | 10 | 100 | 100 | 0 |
+   | `p3` | 6,144 | 3, 0, 0 | 21 | 150 | 150 | 124 |
+   | `many` | 51,200 | 25, then 24 zeros | 986 | 1500 | 1500 | 1500 |
+   | `names` | 2,048 | 1 | 0 | 10 | 10 | 10 |
+
+   The four-octet words at offsets 4 and 8, read most significant
+   octet first, matched the server log's vnode and uniquifier,
+   respectively. The names were digested. A file in the deeper
+   directory and a file in the 25-page directory were each read with
+   procedure 65537, with digests. For an identifier above 255 the table reports
+   one status item.
+
+   In volume 536870936 the logged root pair was (1, 1); the two
+   nested directories' own pairs were (3, 2) and (5, 3). In each
+   the first dot entry was in record 13 on bucket 46 and named the
+   own pair. Record 14, on bucket 68, named (1, 1) in `one` and
+   (3, 2) in `one/two`: each named its logged parent.
+3. **P10. Names and buckets (003).** The crafted listing exited 0.
+   Names of 16 and 19 octets ended in the first record. Names of 20,
+   21 and 40 octets used one continuation record each; 255 octets
+   used eight. None of these spans crossed a page. These are the
+   records the name reached through its zero terminator (Q7).
+
+   | Name octets | Recorded bucket | With unsigned octets | With signed high octets |
+   |---|---:|---:|---:|
+   | `baacy` | 0 | 0 | 0 |
+   | `caf\xC3\xA9` | 82 | 82 | 82 |
+   | `x\xFF` | 23 | 23 | 23 |
+
+   Both readings use the zero-remainder rule of 5.1, point 12.
+   The two calculations agreed with every recorded bucket in the
+   six directories, including all 12 entries with dots in `names`.
+
 ## 13. Open questions
 
-Each question below is answered by observation in the lab (#51) unless it
-says otherwise. Q1 blocks all code written from this specification; the
-others block the point they name.
+The questions block the points they name. The lab (#51) supplies
+observations unless a question says otherwise.
 
-- **Q1. Corroborate the layout.** Points 1 to 14 of 5.1 are UNVERIFIED.
-  The capture-backed revision confirms or corrects each, from reduced
-  black-box fixtures: directories of one and of several pages, short and
-  long names, names on one chain, names with octets of 0x80 and more, an
-  empty directory, a volume's root directory. Until then nothing is
-  coded from 5.1, and the decoder does not merge. B1 and B2 (12.1) open
-  nothing here. No code of `ironafs-proto` is written before the table
-  of wire time fields ([wire-time.md](wire-time.md)) is reviewed (ADR
-  0004, C6, point 3: Firm).
-- **Q2. Byte order** of `next`, the vnode, the uniquifier and the bucket
-  heads (5.1, point 11). Settled by directories whose entries have known
-  vnode numbers above 255.
+- **Q1. What the first anonymous read may rest on.** The states and
+  what holds beside every row are those of [vl-fs-read.md](vl-fs-read.md),
+  section 13, Q1: the hold on `ironafs-proto` and the fixtures, here
+  under `crates/ironafs-proto/tests/fixtures/directory/`. The decoder
+  also waits for the review of this specification (ADR 0004, C6, points
+  1 and 3). The rows rest on B3 and B4. B1 and B2 open nothing (12.1).
+
+  | Row | Claims | State | Evidence | Kept out | Opened by |
+  |---|---|---|---|---|---|
+  | 1 | Page 0 layout, including offset `r * 32` for its records (5.1, points 2, 3 and 4 to 6; 5.3; 5.4, points 3 and 4) | open | P1, P2, P6 | — | — |
+  | 2 | Read the vnode and uniquifier as four-octet big-endian values at offsets 4 and 8. Read the start of the name at offset 12 (5.1, points 8 and 11; 5.4, points 8 and 9) | open | P2 to P4, P9, P10 | — | — |
+  | 3 | Bucket check including the zero case of `baacy`, and high-octet names where the two readings agree (5.1, point 12; 5.4, point 11; section 6, point 5) | narrowed | P5, P10 | `WrongBucket` if the signed and unsigned readings differ or the entry is on a different chain. An ordinary non-ASCII UTF-8 name can give different readings. In that case the entire directory fails lookup and listing with `WrongBucket` (section 7, point 4) | An observed bucket that distinguishes the two readings (Q5) |
+  | 4 | Check `.` and `..` at roots and below them (5.4, point 13). The namespace may mark the root requested as (volume id, 1, 1). A nested `..` may carry the parent pair | narrowed | P6, P8, P9 | A self-naming `..` is `SelfEntry` below the root. The decoder imposes no slot or presence rule and follows neither stored target | Namespace review (#80); other releases or different placements (Q6) |
+  | 5 | Read through 25 pages, including links to later pages and contiguous name records within one page through 255 name octets (5.1, points 1, 3, 7, 9 and 10; 5.4, points 2 to 9 as they apply to these pages and spans; section 6, points 1 to 4) | narrowed | P1, P2, P9 (including all page tags), P10 | The decoder rejects a length outside 5.4, point 2 with `BadLength`. Fetches apply the ordered checks in VL/FS 5.4, point 9 before decoding the directory. Search through the octet after the first 255 name octets within the page. A longer name or a span without a terminator within that range fails lookup and listing with `NameUnterminated`. Check page 0's count against the length, tag 1234 on every page, and record indexes. Ignore the count field on later pages | Objects above 25 pages, longer or page-edge spans, and unusual headers (Q2, Q4, Q7) |
+  | 6 | The reader's own checks, results and errors (5.2; 5.4, points 1, 2, 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | open | `[OWN]` | — | — |
+
+- **Q2. Index byte order.** Both identifier words match the known
+  values, including above 255 (P9). The chain walks use big-endian
+  heads and links (P2, P9). For separate high-index examples, retain
+  a raw bucket head and a raw `next` above 255, each with the record
+  index it reached.
 - **Q3. The legacy format.** Does any supported fileserver send an object
   whose page count is zero, for example a directory created long ago and
   never rewritten? If so, 5.3 needs a source for that format; until one
   exists, such a directory cannot be read and fails explicitly.
-- **Q4. Length and page count.** Is the object's length always the page
-  count times `dir.page_size`? Can a page within the count be
-  uninitialised? How a directory is fetched (whole, or in ranges) is #65's.
-- **Q5. The bucket rule.** As I1 §9 is written, an octet of 0x80 or more
-  has no stated value (as an unsigned octet, `é` in UTF-8, octets 0xC3
-  0xA9, gives bucket 112; as a signed one, 16), and the plain ASCII name
-  `baacy` gives bucket 128, outside the table. So I1's rule cannot be
-  complete as written. Settled by fixtures with crafted names, including
-  `baacy` and names with high octets. Until then 5.4, point 11 cannot be
-  coded.
-- **Q6. `.` and `..`.** Must either be present? On which chains and
-  in which slots? Compare entries and targets with known directory and
-  parent identifiers at volume roots and below them, including on
-  another release. B1 covers only `..` at three roots. Presence and
-  placement rules in 5.4, point 13 wait on these fixtures.
-  How the caller knows the root's vnode and uniquifier without trusting
-  peer-controlled bytes is MISSING (#80). Settle it from an allowlisted
-  protocol passage that fixes both values or clean lab runs across
-  releases and volume versions. Supply only the volume id and record
-  the first root request's file id before any fileserver reply.
+- **Q4. Length and page count.** P9 establishes the equality in the
+  recorded objects, tag 1234 on every page and zero in every later count field.
+  For a wider limit, record length and all headers in an object of
+  more than 25 pages. To change the header checks, show a supported
+  server sending pages past page 0's count or an uninitialised page
+  within it. Fetching a directory is #65's.
+- **Q5. High-octet bucket rule.** The crafted name `baacy` uses bucket
+  0 (P10), where I1's subtraction gives 128. Both readings predict
+  82 and 23 for the two high-octet
+  names. Record the bucket of a name whose readings differ, for
+  example the two octets 0xC3 0xA9 alone (unsigned 112, signed 16).
+- **Q6. `.` and `..`.** P6 and P9 give the placement and targets at
+  roots and below them. To generalise, compare known directory and
+  parent ids on another release, recording any absent dot entry or
+  different placement. Traversal and root identification await the
+  namespace review (#80).
 - **Q7. Records per name.** Which rule do writers follow: I1's field
   layout or F1's 15-octet rule (5.1, point 14)? The reader does not
-  depend on it; a future writer would.
+  depend on it; a future writer would. One recorded name of 17
+  octets had two slots marked, and five of 15 octets one each
+  (P7). P10 gives the reader's spans through 255 name octets. The
+  writer question needs the allocation bits and free counts for the
+  crafted lengths, including 16 and 19. For a wider reader span,
+  record a longer name or one ending at a page boundary.
 - **Q8. Name contents.** Which octets do supported fileservers accept in a
   name a client creates (control octets, `/`, octets of 0x80 and more)?
   The reader's rules stand either way; the answer tells how often 5.4,
@@ -928,4 +1070,6 @@ others block the point they name.
 
 The review record is
 [2026-11-21-m2a-56-directory-format](../reviews/2026-11-21-m2a-56-directory-format.md).
-The prototype's read, B2, has [its own record](../reviews/2026-12-24-55-rx-facts.md).
+The prototype's read, B2, has
+[its own record](../reviews/2026-12-24-55-rx-facts.md), and so have the
+recorded pages with Q1's rows ([record](../reviews/2026-12-25-65-read-gates.md)).
