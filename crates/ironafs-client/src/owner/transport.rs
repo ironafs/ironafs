@@ -64,12 +64,16 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn tick(&mut self, now: Stamp) {
+        self.apply_cancel(now);
+        self.step(Input::Tick, Some(now));
+    }
+
+    fn apply_cancel(&mut self, now: Stamp) {
         if let Some(call) = &self.active
             && call.cancel.is_set()
         {
             self.step_machine(Input::Cancel(call.id), Some(now));
         }
-        self.step(Input::Tick, Some(now));
     }
 
     pub(super) fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
@@ -371,14 +375,18 @@ impl<D: Datagram> Owner<'_, D> {
                         .read(read.local, frame, now, sponsor.as_slice());
                 }
             }
-            Ok(_) => self.step(
-                Input::Read {
-                    local: read.local,
-                    peer: read.peer,
-                    bytes,
-                },
-                Some(now),
-            ),
+            Ok(_) => {
+                // A cancel can fire while a turn reads.
+                self.apply_cancel(now);
+                self.step(
+                    Input::Read {
+                        local: read.local,
+                        peer: read.peer,
+                        bytes,
+                    },
+                    Some(now),
+                );
+            }
         }
         if discard {
             return Ok(Io::Accepted(()));

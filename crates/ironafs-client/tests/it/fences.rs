@@ -14,8 +14,8 @@ use ironafs_test_support::Flag;
 use ironafs_time::{AwakeInstant, Clock, ClockKind};
 
 use super::script::{
-    Cancel, Draw, LOCAL, Sample, Script, Time, call, callback, cell, open, owner, peer, reply,
-    ticket,
+    Cancel, Draw, LOCAL, Sample, Script, Time, abort, call, callback, cell, open, owner, peer,
+    reply, request, ticket,
 };
 
 #[test]
@@ -662,6 +662,35 @@ fn a_fired_cancel_outranks_the_clock_the_deadline_and_silence() {
             CallError::Rpc(RpcError::NoReply(NoReplyCause::Cancelled)),
             "{case}"
         );
+    }
+}
+
+#[test]
+fn a_cancel_during_a_read_outranks_the_datagram_it_returns() {
+    for (case, bytes) in [
+        ("reply", reply(1, b"done")),
+        ("reply over the cap", reply(1, &[7; 65])),
+        ("abort", abort()),
+    ] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let mut read = call(fs, time.deadline(), None);
+        read.cancel = cancel.clone();
+        site.begin(read).unwrap();
+        script.read(bytes);
+        script.cancel_on_read(cancel);
+        site.turn();
+        assert_eq!(
+            site.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Cancelled)),
+            "{case}"
+        );
+        // Only the request left, and the datagram found no call.
+        assert_eq!(script.writes(), [request(1, 1)], "{case}");
+        let source = site.outgoing_counts().source(peer().0.ip());
+        assert_eq!(source.unwrap().unmatched, 1, "{case}");
     }
 }
 
