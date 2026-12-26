@@ -3,7 +3,7 @@
 
 //! Recorded pages and synthetic golden objects.
 
-use ironafs_proto::directory::layout::{
+use super::invariants::{
     HEADER_RECORDS, NAME_MAX, OBJECT_MAX, PAGE_SIZE, PAGES_MAX, RECORDS_MAX, RECORDS_PER_PAGE,
 };
 use ironafs_proto::directory::{
@@ -11,6 +11,7 @@ use ironafs_proto::directory::{
 };
 
 use super::builder::{OWN, bucket, entry, fid, head, next, pages, put, word};
+use crate::support::capture;
 
 #[test]
 fn decode_accepts_empty_page_and_unlinked_records() {
@@ -56,19 +57,13 @@ fn decode_follows_collisions_and_links_above_one_octet() {
     put(&mut bytes, 13, 0, third, 9, 11);
     word(&mut bytes, head(97), 259);
     let directory = Directory::decode(&bytes, OWN, false).unwrap();
-    let listed: Vec<_> = directory
-        .entries()
-        .map(|entry| (entry.record, entry.name))
-        .collect();
-    assert_eq!(
-        listed,
-        [(13, third.as_slice()), (258, collision), (259, b"a")]
-    );
+    let listed: Vec<_> = directory.entries().map(|entry| entry.name).collect();
+    assert_eq!(listed, [third.as_slice(), collision, b"a"]);
 }
 
 #[test]
 fn decode_keeps_name_octets_exactly() {
-    let names: [&[u8]; 8] = [
+    let names: [&[u8]; 9] = [
         b"\x01",
         b"\x7f",
         b"Tail ",
@@ -77,11 +72,22 @@ fn decode_keeps_name_octets_exactly() {
         b"x\xff",
         b"hello",
         b"baacy",
+        b"long\\name",
     ];
     let mut bytes = pages(1);
     for (index, (name, expected_bucket)) in names
         .into_iter()
-        .zip([1, 127, bucket(b"Tail "), bucket(b"tail."), 82, 23, 56, 0])
+        .zip([
+            1,
+            127,
+            bucket(b"Tail "),
+            bucket(b"tail."),
+            82,
+            23,
+            56,
+            0,
+            bucket(b"long\\name"),
+        ])
         .enumerate()
     {
         assert_eq!(bucket(name), expected_bucket);
@@ -107,12 +113,14 @@ fn decode_keeps_name_octets_exactly() {
 fn decode_reads_full_names_through_the_255_octet_cap() {
     let mut bytes = pages(2);
     let names = [
+        vec![b'a'; 19],
         vec![b'a'; 20],
         vec![b'b'; 21],
         vec![b'c'; 40],
+        vec![b'e'; 51],
         vec![b'd'; NAME_MAX],
     ];
-    for (record, name) in [13, 15, 17, 65].into_iter().zip(&names) {
+    for (record, name) in [13, 14, 16, 18, 20, 65].into_iter().zip(&names) {
         entry(&mut bytes, record, name, 7, 9);
     }
     let decoded = Directory::decode(&bytes, OWN, false).unwrap();
@@ -123,7 +131,45 @@ fn decode_reads_full_names_through_the_255_octet_cap() {
             .collect::<Vec<_>>(),
         names
     );
-    assert_eq!(decoded.lookup(&names[3]).unwrap().unwrap().record, 65);
+    assert_eq!(
+        decoded.lookup(&names[5]).unwrap().unwrap().id,
+        fid(17, 7, 9)
+    );
+}
+
+#[test]
+fn decode_accepts_span_ending_in_the_final_slot() {
+    let mut bytes = pages(1);
+    let name = [b'a'; 50];
+    entry(&mut bytes, 62, &name, 7, 9);
+    let directory = Directory::decode(&bytes, OWN, false).unwrap();
+    assert_eq!(directory.lookup(&name).unwrap().unwrap().id, fid(17, 7, 9));
+}
+
+#[test]
+fn decode_ignores_nonzero_count_on_page_two() {
+    let mut bytes = pages(3);
+    word(&mut bytes, 2 * PAGE_SIZE, 0xffff);
+    entry(&mut bytes, 129, b"later", 7, 9);
+    let directory = Directory::decode(&bytes, OWN, false).unwrap();
+    assert_eq!(
+        directory.lookup(b"later").unwrap().unwrap().id,
+        fid(17, 7, 9)
+    );
+}
+
+#[test]
+fn lookup_requires_exact_octets_without_a_length_cap() {
+    let mut bytes = pages(1);
+    let longest = [b'a'; NAME_MAX];
+    entry(&mut bytes, 13, &longest, 7, 9);
+    entry(&mut bytes, 22, b"longer-name", 7, 10);
+    let directory = Directory::decode(&bytes, OWN, false).unwrap();
+    assert!(directory.lookup(&longest).unwrap().is_some());
+    assert!(directory.lookup(b"longer-name").unwrap().is_some());
+    assert_eq!(directory.lookup(&[b'a'; NAME_MAX + 1]), Ok(None));
+    assert_eq!(directory.lookup(b"longer-name "), Ok(None));
+    assert_eq!(directory.lookup(b"LONGER-NAME"), Ok(None));
 }
 
 #[test]
@@ -133,7 +179,10 @@ fn decode_keeps_dots_at_any_record_and_accepts_absence() {
     entry(&mut bytes, 127, b".", 1, 1);
     let directory = Directory::decode(&bytes, OWN, false).unwrap();
     assert_eq!(directory.lookup(b"..").unwrap().unwrap().id, fid(17, 3, 7));
-    assert_eq!(directory.lookup(b".").unwrap().unwrap().record, 127);
+    assert_eq!(directory.lookup(b".").unwrap().unwrap().id, OWN);
+
+    let root = Directory::decode(&bytes, OWN, true).unwrap();
+    assert_eq!(root.lookup(b"..").unwrap().unwrap().id, fid(17, 3, 7));
 
     entry(&mut bytes, 13, b".", 1, 1);
     word(&mut bytes, next(13), 0);
@@ -191,7 +240,7 @@ fn decode_bounds_work_at_maximum_entries_then_refuses_a_cycle() {
 fn decode_matches_recorded_pages() {
     let fixtures = [
         (
-            "directory-3-files.page.hex",
+            "directory/directory-3-files.page.hex",
             &[
                 (b"small.txt".as_slice(), 2, 2),
                 (b"mid.bin", 4, 3),
@@ -199,7 +248,7 @@ fn decode_matches_recorded_pages() {
             ][..],
         ),
         (
-            "directory-17-octet-name.page.hex",
+            "directory/directory-17-octet-name.page.hex",
             &[
                 (b"burst-b4.bin".as_slice(), 2, 2),
                 (b"burst-b5.bin", 4, 3),
@@ -208,20 +257,8 @@ fn decode_matches_recorded_pages() {
             ][..],
         ),
     ];
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/directory");
     for (file, files) in fixtures {
-        let text = std::fs::read_to_string(path.join(file)).unwrap();
-        let bytes: Vec<_> = text
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .flat_map(|line| {
-                let (pairs, rest) = line.as_bytes().as_chunks::<2>();
-                assert_eq!(rest, []);
-                pairs.iter().map(|pair| {
-                    u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap()
-                })
-            })
-            .collect();
+        let bytes = capture(file);
         assert_eq!(bytes.len(), PAGE_SIZE);
         let directory = Directory::decode(&bytes, OWN, true).unwrap();
         let expected = [(b".".as_slice(), 1, 1), (b"..", 1, 1)]

@@ -4,39 +4,39 @@
 //! Directory page and record layout and reader limits.
 
 /// The number of octets in a page.
-pub const PAGE_SIZE: usize = 2048;
+pub(crate) const PAGE_SIZE: usize = 2048;
 /// The number of octets in a record.
-pub const RECORD_SIZE: usize = 32;
+pub(super) const RECORD_SIZE: usize = 32;
 /// The number of records in a page.
-pub const RECORDS_PER_PAGE: usize = 64;
+pub(super) const RECORDS_PER_PAGE: usize = 64;
 /// The number of directory header records after the page header.
-pub const HEADER_RECORDS: usize = 12;
+pub(super) const HEADER_RECORDS: usize = 12;
 /// The number of bucket heads in the directory header.
-pub const BUCKETS: usize = 128;
+pub(super) const BUCKETS: usize = 128;
 /// The object offset of the first bucket head.
-pub const HEADS_OFFSET: usize = 160;
+pub(super) const HEADS_OFFSET: usize = 160;
 /// The page offset of the count.
-pub const COUNT_OFFSET: usize = 0;
+pub(super) const COUNT_OFFSET: usize = 0;
 /// The page offset of the tag.
-pub const TAG_OFFSET: usize = 2;
+pub(super) const TAG_OFFSET: usize = 2;
 /// The required page tag.
-pub const TAG: u16 = 1234;
+pub(super) const TAG: u16 = 1234;
 /// The entry record offset of the next link.
-pub const NEXT_OFFSET: usize = 2;
+pub(super) const NEXT_OFFSET: usize = 2;
 /// The entry record offset of the vnode.
-pub const VNODE_OFFSET: usize = 4;
+pub(super) const VNODE_OFFSET: usize = 4;
 /// The entry record offset of the uniquifier.
-pub const UNIQUE_OFFSET: usize = 8;
+pub(super) const UNIQUE_OFFSET: usize = 8;
 /// The entry record offset of the first name octet.
-pub const NAME_OFFSET: usize = 12;
+pub(super) const NAME_OFFSET: usize = 12;
 /// The maximum number of pages the decoder accepts.
-pub const PAGES_MAX: usize = 25;
+pub(super) const PAGES_MAX: usize = 25;
 /// The maximum object size in octets.
-pub const OBJECT_MAX: usize = PAGES_MAX * PAGE_SIZE;
+pub(crate) const OBJECT_MAX: usize = PAGES_MAX * PAGE_SIZE;
 /// The maximum number of records in an admitted object.
-pub const RECORDS_MAX: usize = PAGES_MAX * RECORDS_PER_PAGE;
+pub(super) const RECORDS_MAX: usize = PAGES_MAX * RECORDS_PER_PAGE;
 /// The maximum name length before its terminator.
-pub const NAME_MAX: usize = 255;
+pub(super) const NAME_MAX: usize = 255;
 
 pub(super) const LINK_WIDTH: usize = size_of::<u16>();
 const ID_WIDTH: usize = size_of::<u32>();

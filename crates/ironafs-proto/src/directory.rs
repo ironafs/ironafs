@@ -9,7 +9,7 @@ use core::ops::Range;
 use crate::{FileId, Uniquifier, Vnode};
 
 mod error;
-pub mod layout;
+pub(crate) mod layout;
 
 #[cfg(test)]
 mod tests;
@@ -23,9 +23,11 @@ use self::layout::{
 };
 
 /// The total requested octets for the three reservations at the object cap.
+/// Used by the integration tests and directory fuzz target.
 pub const BUDGET: usize = RECORDS_MAX * (size_of::<Record>() + size_of::<usize>()) + OBJECT_MAX;
 
 /// Work counted during one decode, including one that fails.
+/// Used by the integration tests and directory fuzz target.
 #[derive(Debug, Default)]
 pub struct DecodeTrace {
     /// Cumulative octets requested from the allocator.
@@ -43,10 +45,6 @@ pub struct DirectoryEntry<'a> {
     pub name: &'a [u8],
     /// The target in the directory's volume.
     pub id: FileId,
-    /// The object's first record index for this entry.
-    pub record: usize,
-    /// The bucket whose chain reached the entry.
-    pub bucket: usize,
 }
 
 /// A complete directory whose listing and lookup share the same entries.
@@ -68,7 +66,6 @@ enum Record {
 struct Entry {
     name: Range<usize>,
     id: FileId,
-    bucket: usize,
 }
 
 impl Directory {
@@ -91,7 +88,7 @@ impl Directory {
         Self::decode_traced(bytes, own, is_volume_root, &mut DecodeTrace::default())
     }
 
-    /// Decodes while recording the work of this call in the supplied trace.
+    /// Decodes while recording work for the integration tests and fuzz target.
     ///
     /// # Errors
     ///
@@ -108,10 +105,7 @@ impl Directory {
 
     /// Lists entries in order of their first record.
     pub fn entries(&self) -> impl Iterator<Item = DirectoryEntry<'_>> {
-        self.records
-            .iter()
-            .enumerate()
-            .filter_map(|(record, slot)| self.entry(record, slot))
+        self.records.iter().filter_map(|slot| self.entry(slot))
     }
 
     /// Looks up one raw name.
@@ -125,22 +119,16 @@ impl Directory {
             .find(name)
             .ok()
             .and_then(|position| self.by_name.get(position))
-            .and_then(|&record| {
-                self.records
-                    .get(record)
-                    .and_then(|slot| self.entry(record, slot))
-            }))
+            .and_then(|&record| self.records.get(record).and_then(|slot| self.entry(slot))))
     }
 
-    fn entry(&self, record: usize, slot: &Record) -> Option<DirectoryEntry<'_>> {
+    fn entry(&self, slot: &Record) -> Option<DirectoryEntry<'_>> {
         let Record::Start(entry) = slot else {
             return None;
         };
         Some(DirectoryEntry {
             name: self.names.get(entry.name.clone())?,
             id: entry.id,
-            record,
-            bucket: entry.bucket,
         })
     }
 
@@ -148,7 +136,7 @@ impl Directory {
         self.by_name.binary_search_by(|&record| {
             self.records
                 .get(record)
-                .and_then(|slot| self.entry(record, slot))
+                .and_then(|slot| self.entry(slot))
                 .map(|entry| entry.name)
                 .cmp(&Some(name))
         })
@@ -315,7 +303,7 @@ impl<'a> Reader<'a, '_> {
         self.directory.names.extend_from_slice(name);
         let name = start..self.directory.names.len();
         let slot = self.directory.records.get_mut(record).ok_or(index_error)?;
-        *slot = Record::Start(Entry { name, id, bucket });
+        *slot = Record::Start(Entry { name, id });
         // The insertion point comes from the search, and each start adds one index.
         self.directory.by_name.insert(position, record);
         Ok((next, next_record))

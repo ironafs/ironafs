@@ -3,50 +3,80 @@
 
 //! Seeded names, ignored-field invariance and single-octet mutations.
 
+use ironafs_proto::FileId;
 use ironafs_proto::directory::Directory;
-use ironafs_proto::directory::layout::{PAGE_SIZE, RECORD_SIZE};
 use ironafs_test_support::{Property, Source};
 
-use super::builder::{OWN, entry, fid, name_at, pages};
-use super::invariants::{check_directory, check_input};
+use super::builder::{OWN, bucket, entry, fid, name_at, pages};
+use super::invariants::{
+    HEADER_RECORDS, NAME_MAX, PAGE_SIZE, RECORD_SIZE, RECORDS_PER_PAGE, bucket as bucket_with,
+    check_directory, check_input, signed_octet,
+};
+
+type PlacedEntry = (usize, Vec<u8>, FileId);
+
+fn seeded_directory(source: &mut Source) -> (Vec<u8>, Vec<PlacedEntry>) {
+    const PAGES: usize = 4;
+    let count = source.usize_in(3..=10);
+    let mut names = vec![(b".".to_vec(), OWN), (b"..".to_vec(), fid(17, 2, 1))];
+    for _ in 0..count {
+        let length = source.usize_in(1..=NAME_MAX);
+        let name = loop {
+            let name: Vec<_> = std::iter::repeat_with(|| source.u8())
+                .filter(|&octet| octet != 0 && octet != b'/')
+                .take(length)
+                .collect();
+            if bucket(&name) == bucket_with(&name, signed_octet)
+                && !names.iter().any(|(used, _)| *used == name)
+            {
+                break name;
+            }
+        };
+        let id = fid(17, source.u32(), source.u32());
+        names.push((name, if id == OWN { fid(17, 1, 2) } else { id }));
+    }
+
+    let mut occupied = [false; PAGES * RECORDS_PER_PAGE];
+    let mut bytes = pages(PAGES);
+    let mut placed = Vec::new();
+    for (name, id) in names {
+        let mut free = Vec::new();
+        for record in HEADER_RECORDS + 1..occupied.len() {
+            let end = name_at(record) + name.len();
+            let last = end / RECORD_SIZE;
+            if !record.is_multiple_of(RECORDS_PER_PAGE)
+                && last / RECORDS_PER_PAGE == record / RECORDS_PER_PAGE
+                && !(end + 1).is_multiple_of(PAGE_SIZE)
+                && occupied
+                    .get(record..=last)
+                    .is_some_and(|span| !span.contains(&true))
+            {
+                free.push((record, last));
+            }
+        }
+        let (record, last) = free[source.usize_in(0..=free.len() - 1)];
+        occupied[record..=last].fill(true);
+        entry(&mut bytes, record, &name, id.vnode.0, id.uniquifier.0);
+        placed.push((record, name, id));
+    }
+    placed.sort_unstable_by_key(|&(record, _, _)| record);
+    (bytes, placed)
+}
 
 #[test]
 fn decode_returns_exact_seeded_entries_and_lookup() {
-    Property::new("directory entries and lookup").check(
-        |source| {
-            let count = source.usize_in(1..=15);
-            (0..count)
-                .map(|_| (source.u32(), source.u32()))
-                .collect::<Vec<_>>()
-        },
-        |ids| {
-            let mut bytes = pages(2);
-            let expected: Vec<_> = ids
-                .iter()
-                .enumerate()
-                .map(|(i, &(vnode, unique))| (format!("name-{i}"), fid(17, vnode, unique)))
-                .collect();
-            for (i, (name, id)) in expected.iter().enumerate() {
-                entry(
-                    &mut bytes,
-                    65 + i,
-                    name.as_bytes(),
-                    id.vnode.0,
-                    id.uniquifier.0,
-                );
+    Property::new("directory entries and lookup").check(seeded_directory, |(bytes, expected)| {
+        for root in [false, true] {
+            let directory = Directory::decode(bytes, OWN, root).unwrap();
+            assert_eq!(directory.entries().count(), expected.len());
+            for (listed, (_, name, id)) in directory.entries().zip(expected) {
+                assert_eq!((listed.name, listed.id), (name.as_slice(), *id));
+                assert_eq!(directory.lookup(name), Ok(Some(listed)));
             }
-            for root in [false, true] {
-                let directory = Directory::decode(&bytes, OWN, root).unwrap();
-                assert_eq!(directory.entries().count(), expected.len());
-                for (listed, (name, id)) in directory.entries().zip(&expected) {
-                    assert_eq!((listed.name, listed.id), (name.as_bytes(), *id));
-                    assert_eq!(directory.lookup(name.as_bytes()), Ok(Some(listed)));
-                }
-                assert_eq!(directory.lookup(b"missing"), Ok(None));
-                check_directory(&bytes, OWN, root);
-            }
-        },
-    );
+            assert_eq!(directory.lookup(b"missing"), Ok(None));
+            check_directory(bytes, OWN, root);
+        }
+    });
 }
 
 #[test]
@@ -71,6 +101,7 @@ fn decode_ignores_writer_fields_and_octets_after_terminator() {
             Directory::decode(&bytes, OWN, false).as_ref(),
             Ok(&expected)
         );
+        check_directory(&bytes, OWN, false);
     });
 }
 

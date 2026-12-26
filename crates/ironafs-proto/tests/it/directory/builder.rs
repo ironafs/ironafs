@@ -3,7 +3,7 @@
 
 //! Synthetic objects built from directory-format.md, section 5.1.
 
-use ironafs_proto::directory::layout::{
+use super::invariants::{
     COUNT_OFFSET, HEADS_OFFSET, NAME_OFFSET, NEXT_OFFSET, PAGE_SIZE, RECORD_SIZE, TAG, TAG_OFFSET,
     UNIQUE_OFFSET, VNODE_OFFSET,
 };

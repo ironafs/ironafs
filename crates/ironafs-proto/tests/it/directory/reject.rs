@@ -3,7 +3,7 @@
 
 //! Directory refusals in check order, with exact error positions.
 
-use ironafs_proto::directory::layout::{NAME_MAX, PAGE_SIZE, PAGES_MAX, TAG_OFFSET};
+use super::invariants::{NAME_MAX, PAGE_SIZE, PAGES_MAX, TAG_OFFSET, check_directory};
 use ironafs_proto::directory::{DecodeTrace, DirError, DirErrorKind, DirLocation, Directory};
 
 use super::builder::{OWN, entry, head, name_at, next, pages, put, word};
@@ -14,6 +14,7 @@ fn rejects(bytes: &[u8], root: bool, kind: DirErrorKind, location: Option<DirLoc
         Directory::decode(bytes, OWN, root),
         Err(DirError { kind, location })
     );
+    check_directory(bytes, OWN, root);
 }
 
 #[test]
@@ -88,6 +89,18 @@ fn decode_rejects_tags_in_header_order_before_allocating() {
         })
     );
     assert_eq!(trace.requested_bytes, 0);
+}
+
+#[test]
+fn decode_rejects_bad_tag_on_page_two() {
+    let mut bytes = pages(3);
+    word(&mut bytes, 2 * PAGE_SIZE + TAG_OFFSET, 1235);
+    rejects(
+        &bytes,
+        false,
+        DirErrorKind::BadTag,
+        Some(DirLocation::Page(2)),
+    );
 }
 
 #[test]
@@ -166,12 +179,30 @@ fn decode_rejects_missing_long_and_page_edge_terminators() {
 
     word(&mut bytes, head(1), 62);
     put(&mut bytes, 62, 0, &[b'a'; 51], 2, 3);
+    bytes[name_at(62)] = b'/';
     rejects(
         &bytes,
         false,
         DirErrorKind::NameUnterminated,
         Some(DirLocation::Record(62)),
     );
+}
+
+#[test]
+fn decode_rejects_overlap_at_the_third_record_in_both_walk_orders() {
+    // The zero after 52 octets is at record 15's start. A and x put
+    // that start on either side of the outer name's bucket (100).
+    for (inner, second) in [(b"A", 13), (b"x", 15)] {
+        let mut bytes = pages(1);
+        entry(&mut bytes, 13, &[b'a'; 52], 2, 3);
+        entry(&mut bytes, 15, inner, 2, 4);
+        rejects(
+            &bytes,
+            false,
+            DirErrorKind::SpanOverlap,
+            Some(DirLocation::Record(second)),
+        );
+    }
 }
 
 #[test]
@@ -202,17 +233,52 @@ fn decode_rejects_empty_slash_and_wrong_bucket_in_order() {
         put(&mut bytes, 13, 65535, name, 1, 1);
         rejects(&bytes, false, kind, Some(DirLocation::Record(13)));
     }
+}
 
-    // The unsigned reading is 112, the signed reading 16.
-    word(&mut bytes, head(98), 0);
-    word(&mut bytes, head(112), 13);
-    put(&mut bytes, 13, 0, b"\xc3\xa9", 2, 3);
+#[test]
+fn decode_rejects_disagreeing_hash_readings_on_either_chain() {
+    for (name, unsigned, signed) in [
+        (b"\xc3\xa9".as_slice(), 112, 16),
+        (b"\xc3\xa9abcdefghij", 29, 99),
+    ] {
+        for chain in [unsigned, signed] {
+            let mut bytes = pages(1);
+            word(&mut bytes, head(chain), 13);
+            put(&mut bytes, 13, 0, name, 2, 3);
+            rejects(
+                &bytes,
+                false,
+                DirErrorKind::WrongBucket,
+                Some(DirLocation::Record(13)),
+            );
+        }
+    }
+}
+
+#[test]
+fn decode_checks_bucket_then_duplicate_then_identity() {
+    let mut bytes = pages(1);
+    entry(&mut bytes, 13, b"a", 2, 3);
+    put(&mut bytes, 14, 0, b"a", 2, 3);
+    word(&mut bytes, head(98), 14);
     rejects(
         &bytes,
         false,
         DirErrorKind::WrongBucket,
-        Some(DirLocation::Record(13)),
+        Some(DirLocation::Record(14)),
     );
+
+    for (name, first_vnode, second_vnode) in [(b".".as_slice(), 1, 2), (b"child", 2, 1)] {
+        let mut bytes = pages(1);
+        entry(&mut bytes, 14, name, second_vnode, 1);
+        entry(&mut bytes, 13, name, first_vnode, 1);
+        rejects(
+            &bytes,
+            true,
+            DirErrorKind::DuplicateName,
+            Some(DirLocation::Record(14)),
+        );
+    }
 }
 
 #[test]
@@ -243,6 +309,8 @@ fn decode_rejects_wrong_dot_and_self_entries() {
         (b"..", false, 1, 1, DirErrorKind::SelfEntry),
         (b"sub", false, 1, 1, DirErrorKind::SelfEntry),
         (b"sub", true, 1, 1, DirErrorKind::SelfEntry),
+        (b"ab", true, 1, 1, DirErrorKind::SelfEntry),
+        (b"..a", true, 1, 1, DirErrorKind::SelfEntry),
     ] {
         let mut bytes = pages(1);
         entry(&mut bytes, 13, name, vnode, unique);

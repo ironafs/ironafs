@@ -3,7 +3,7 @@
 
 #![no_main]
 
-//! Exercises the whole directory decoder and its validated result.
+//! Compares directory decoding and lookup with a test reference.
 
 use libfuzzer_sys::fuzz_target;
 
