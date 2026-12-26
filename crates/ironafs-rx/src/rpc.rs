@@ -12,6 +12,8 @@ use core::net::SocketAddr;
 
 use ironafs_time::{Deadline, Stamp, WatchRef};
 
+use crate::SecurityLevel;
+
 #[cfg(test)]
 mod tests;
 
@@ -81,11 +83,18 @@ pub trait Rpc: Send + Sync {
     fn respond(&self, call: Incoming, reply: Response<'_>) -> Result<(), RpcError>;
 }
 
-/// The security-class interface of Rx: a pure state machine (C3, point 1).
-/// Any credential work that needs I/O is done before [`Rpc::open`], by the
-/// driver that obtains the token. Its operations are the Rx
-/// specification's; until then it is the name `Rpc::open` takes.
-pub trait SecurityObject: Send {}
+/// The security-class interface of Rx. The driver obtains any credentials
+/// that require I/O before opening a connection.
+pub trait SecurityObject: Send {
+    /// Index stamped on packets of a connection using this class.
+    fn index(&self) -> u8;
+
+    /// Protection level of this class.
+    fn level(&self) -> SecurityLevel;
+
+    /// Maximum octets added when sealing DATA.
+    fn overhead(&self) -> usize;
+}
 
 /// The peer of a connection: its address and port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -164,7 +173,7 @@ pub enum Response<'a> {
     /// Reply bytes.
     Reply(&'a [u8]),
     /// An abort code.
-    Abort(u32),
+    Abort(i32),
 }
 
 /// What the call owner knows about transmission: the seam's only error
@@ -181,7 +190,7 @@ pub enum RpcError {
     Aborted {
         /// The abort code, classified by the RPC and the server that
         /// returned it, never by its number alone (C46, point 3).
-        code: u32,
+        code: i32,
         /// Where and when the abort arrived.
         via: ReplyEvidence,
     },
