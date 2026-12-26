@@ -235,9 +235,9 @@ clock or the file's time one known value at a time ([README](README.md),
 
 | Row | Field | Owner | Procedures that carry it | Direction | Width | Signedness | Epoch and unit | Granularity | Label |
 |---|---|---|---|---|---|---|---|---|---|
-| WT1 | a file's client modification time (`client_mtime`), in the status record | S3, 5.1.3, point 2 | `fs.fetch_status` (132), `fs.bulk_status` (155), `fs.inline_bulk_status` (65536), `fs.fetch_data` (130), `fs.fetch_data64` (65537): each returns a status record (S3, 5.1.4, points 4 to 6) | in | MISSING | MISSING | MISSING | MISSING | that the record carries it: UNVERIFIED (S3); layout MISSING (S3 Q1) |
-| WT2 | a file's server modification time (`server_mtime`), in the status record | S3, 5.1.3, point 2 | as WT1 | in | MISSING | MISSING | MISSING | MISSING | as WT1 |
-| WT3 | a callback promise's expiry, in a fileserver's reply | S1, 5.1.4 (S3 decodes the promise record unread and hands it over, its 5.1.3, point 3) | the procedures of WT1: `fs.fetch_status` and both fetches return one promise, the bulk calls one per file (S3, 5.1.4, points 4 to 6) | in | MISSING | MISSING | MISSING: whether a span or a timestamp on the server's clock (S1 Q1) | MISSING | the record's three words: `[K3 §3.1: UNVERIFIED]` in S1; layout MISSING (S1 Q1) |
+| WT1 | a file's client modification time (`client_mtime`), at w13 of the status record | S3, 5.1.3, point 2 | 132, 65536 and 65537 | in | 32 bits, most significant octet first | MISSING | seconds since 1970-01-01T00:00:00Z in the observed range | sub-second behaviour MISSING | OBSERVED in [S3, 12.1, L16](vl-fs-read.md#121-observed-behaviour); procedures 130 and 155 UNVERIFIED |
+| WT2 | a file's server modification time (`server_mtime`), in the status record | S3, 5.1.3, point 2 | MISSING | in | MISSING | MISSING | MISSING | MISSING | compare w14 with an independently known server modification time (S3 Q7) |
+| WT3 | a callback promise's expiry, in a fileserver's reply | S1, 5.1.4 (S3 decodes the promise record unread and hands it over, its 5.1.3, point 3) | `fs.fetch_status` and both fetches return one promise, the bulk calls one per file (S3, 5.1.4, points 4 to 6) | in | MISSING | MISSING | MISSING: whether a span or a timestamp on the server's clock (S1 Q1) | MISSING | the record's three words: `[K3 §3.1: UNVERIFIED]` in S1; layout MISSING (S1 Q1) |
 | WT4 | the same expiry, in each promise record of a break | S1, 5.1.3, point 1, and 5.1.4's last paragraph | `cb.callback` (204), an incoming request; `cb.ext_callback` (65543) is not read at all until its layout is captured (S1, 5.1.2) | in | as WT3 | as WT3 | as WT3 | as WT3 | decoded for its bounds only; never converted (5.1.2) |
 | WT5 | the server's current time, in the keepalive's reply | S2, 5.1.4 and 5.8 | `fs.get_time` (153) | in | MISSING: one field, or a seconds part and a sub-second part (S2 Q1) | MISSING | MISSING | MISSING | the reply's layout: MISSING (S2 Q1); the procedure number: UNVERIFIED (S2, 5.1.2) |
 
@@ -790,17 +790,16 @@ adds no row to the register of editions.
 
 ### 12.1 Observed behaviour
 
-None yet. The capture-backed revision records here, or takes from the
-participating specifications' records, the lab's fixtures for each row
-(#51): a test venue with synthetic cell names, users, keys and data; raw
-bytes first; each with its venue, server release, date, the values set
-and the evidence label EXECUTED.
+**WT1.** The stock-client lab set a file's time to
+2001-02-03T04:05:06Z and read 981173106 in w13 in procedure 65536.
+The same word matched the logged modification time in 132 and 65537.
+The values, comparison counts and provenance are in
+[S3, 12.1, B6, L16](vl-fs-read.md#121-observed-behaviour).
 
 ## 13. Open questions
 
-- **Q1. The capture-backed revision** (#51). Every cell marked MISSING in
-  5.1.1: the width, signedness, epoch, unit and granularity of WT1, WT2,
-  WT3 and WT5, and whether WT3 is a span or a timestamp. Method, per
+- **Q1. The capture-backed revision** (#51). The remaining cells marked
+  MISSING in 5.1.1, including whether WT3 is a span or a timestamp. Method, per
   field, varying one value at a time: for WT1 and WT2, files whose times
   are set to known values through a released client of the test venue,
   including 2³¹ − 1 seconds, the latest the venue accepts, and one
