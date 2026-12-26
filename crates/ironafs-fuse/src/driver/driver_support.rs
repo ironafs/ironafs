@@ -632,10 +632,14 @@ pub(super) fn init_frame(unique: u64, minor: u32, flags: u32, flags2: u32) -> Ve
     frame(26, unique, 0, 0, &body)
 }
 
+pub(super) fn default_init_frame() -> Vec<u8> {
+    let flags = u32::try_from(INIT_EXT.bits()).unwrap();
+    init_frame(1, 46, flags, 1 << 6)
+}
+
 #[track_caller]
 pub(super) fn negotiate_default(peer: &ChannelPeer) -> Vec<u8> {
-    let flags = u32::try_from(INIT_EXT.bits()).unwrap();
-    peer.send_request(init_frame(1, 46, flags, 1 << 6));
+    peer.send_request(default_init_frame());
     let reply = peer.recv_reply();
     assert_eq!(reply_header(&reply), (80, 0, 1));
     reply

@@ -363,8 +363,9 @@ fn command_as_user(uid: u32, gid: u32, program: &str, args: &[&str]) -> Command 
     cmd
 }
 
-/// Live FUSE mount whose `Drop` unmounts and joins the server thread even
-/// when an assertion panics.
+/// Live FUSE mount with best-effort cleanup in `Drop`, including on panic.
+/// If it still owns the server handle, `Drop` attempts to unmount, detaches
+/// the attachment and calls `ServeHandle::wait`, which can time out before joining.
 struct MountedFuse {
     mountpoint: PathBuf,
     uid: u32,

@@ -16,10 +16,10 @@ use ironafs_vfs::{
 
 use super::driver_support::{
     ChannelDevice, ChannelPeer, Gate, SendHook, ServeHandle, TestAttachment, access_frame,
-    destroy_frame, forget_frame, getattr_frame, init_frame, interrupt_frame, lookup_frame,
-    make_attrs, negotiate_default, notify_reply_frame, open_frame, opendir_frame, parse_dirents,
-    read_frame, readdir_frame, readlink_frame, release_frame, releasedir_frame, reply_header,
-    setxattr_frame, statfs_frame, statx_frame,
+    default_init_frame, destroy_frame, forget_frame, getattr_frame, init_frame, interrupt_frame,
+    lookup_frame, make_attrs, negotiate_default, notify_reply_frame, open_frame, opendir_frame,
+    parse_dirents, read_frame, readdir_frame, readlink_frame, release_frame, releasedir_frame,
+    reply_header, setxattr_frame, statfs_frame, statx_frame,
 };
 use super::{Device, DriverError, EndReason, UNIX_ENODEV, serve};
 use crate::init::{ALLOWED, DIRECT_IO_ALLOW_MMAP, INIT_EXT, NEVER};
@@ -756,8 +756,7 @@ fn reader_enodev_on_init_reply_ends_cleanly() {
     let (core, binding, _, peer, handle) = setup_basic_tree();
 
     let failed = peer.fail_send(1, io::Error::from_raw_os_error(UNIX_ENODEV));
-    let flags = u32::try_from(INIT_EXT.bits()).unwrap();
-    peer.send_request(init_frame(1, 46, flags, 1 << 6));
+    peer.send_request(default_init_frame());
     failed.wait("init ENODEV send");
 
     let ended = handle.join().unwrap();
