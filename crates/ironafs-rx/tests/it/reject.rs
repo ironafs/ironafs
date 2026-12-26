@@ -108,6 +108,26 @@ fn ack_requires_full_plain_body_and_extended_flag_always_refuses() {
 }
 
 #[test]
+fn g6_with_two_trailer_words_is_ack_short() {
+    // G6 of rx.md 10.1, then the three leading octets of `00000040`.
+    let bytes = b"\
+        \x2b\x1c\x9d\x07\x0f\x3a\x5c\x42\x00\x00\x00\x01\x00\x00\x00\x00\
+        \x00\x00\x00\x09\x02\x00\x00\x00\x00\x00\x12\x34\
+        \x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x08\x02\x01\x01\x00\x00\x00\x00\x00\x04\xb0\x00\x00\x04\xb0\
+        \x00\x00\x00";
+    for len in 59..=62 {
+        assert_eq!(
+            Frame::decode(&bytes[..len], PEER)
+                .unwrap()
+                .decode_body(NullClass),
+            Err(DropReason::AckShort),
+            "length {len}"
+        );
+    }
+}
+
+#[test]
 fn abort_needs_acceptor_direction_nonzero_call_and_four_octets() {
     let mut bytes = [0; 36];
     bytes[..32].copy_from_slice(G1);

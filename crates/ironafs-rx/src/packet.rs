@@ -158,6 +158,8 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     /// Decodes the header and checks size, source, type, context and jumbo flag.
+    /// An ABORT with call number 0 or the client-initiated flag is refused
+    /// as `unmatched` here (rx.md, Q1, row 7).
     ///
     /// # Errors
     ///
@@ -227,7 +229,8 @@ impl<'a> Frame<'a> {
     /// The caller has matched the connection and live call, checked ABORT
     /// eligibility, compared the wire service id and security index with the
     /// connection's values, and selected its stored class (rx.md, 5.4,
-    /// points 7, 8, 13 and 15).
+    /// points 7, 8 and 15; 5.9, point 1). This function checks the ABORT
+    /// length itself (5.4, point 13).
     ///
     /// # Errors
     ///
