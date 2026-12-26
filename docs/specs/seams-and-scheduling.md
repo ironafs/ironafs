@@ -1066,7 +1066,7 @@ encoding is the simulator's specification's.
        /// The peer ended the call with an abort that matched the live call.
        /// The call is over; whether the procedure took effect is not
        /// established by the abort (the last bullet below).
-       Aborted { code: u32, via: ReplyEvidence },
+       Aborted { code: i32, via: ReplyEvidence },
    }
 
    pub enum NotSentCause {

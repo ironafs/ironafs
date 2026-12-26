@@ -19,9 +19,8 @@ fn word(input: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(*input.get(offset..)?.first_chunk()?))
 }
 
-// rx.md 5.4 and Q1 rows 1, 5 and 7. For lookup eligibility this oracle
-// assumes a live match wherever the codec cannot decide from the header.
-fn expected_kind(input: &[u8], source: Peer) -> Result<u8, DropReason> {
+// rx.md 5.4 and Q1 rows 1 and 7, up to lookup eligibility from the header.
+fn expected_header(input: &[u8], source: Peer) -> Result<[u8; 2], DropReason> {
     if input.len() > 1444 {
         return Err(DropReason::TooLong);
     }
@@ -45,6 +44,13 @@ fn expected_kind(input: &[u8], source: Peer) -> Result<u8, DropReason> {
         1 | 2 if zero_call => Err(DropReason::BadContext),
         1 if flags & 0x20 != 0 => Err(DropReason::Jumbo),
         4 if zero_call || flags & 1 != 0 => Err(DropReason::Unmatched),
+        _ => Ok([kind, flags]),
+    }
+}
+
+// The body oracle assumes a live match and the null class (rx.md 5.4 and Q1).
+fn expected_body(input: &[u8], kind: u8, flags: u8) -> Result<u8, DropReason> {
+    match kind {
         2 if flags & 8 != 0 => Err(DropReason::AckTrailerCount),
         2 if input
             .get(45)
@@ -61,21 +67,15 @@ fn expected_kind(input: &[u8], source: Peer) -> Result<u8, DropReason> {
 
 #[track_caller]
 pub(super) fn check_input(input: &[u8], source: Peer) -> Result<Body<'_>, DropReason> {
-    let expected = expected_kind(input, source);
+    let expected = expected_header(input, source);
     let frame = Frame::decode(input, source);
     assert_eq!(frame, Frame::decode(input, source));
-    let parsed = frame.and_then(|frame| frame.decode_body(NullClass));
-    assert_eq!(parsed, frame.and_then(|frame| frame.decode_body(NullClass)));
     assert_eq!(
-        parsed.map(|body| match body {
-            Body::Data(_) => 1,
-            Body::Ack(_) => 2,
-            Body::Abort(_) => 4,
-        }),
-        expected,
-        "source {source:?}, datagram {input:02x?}"
+        frame.map(|_| ()),
+        expected.map(|_| ()),
+        "header stage, source {source:?}, datagram {input:02x?}"
     );
-    let body = parsed?;
+    let [kind, flags] = expected?;
     let frame = frame?;
     assert_eq!(frame.peer(), source);
     let head = frame.header();
@@ -102,6 +102,26 @@ pub(super) fn check_input(input: &[u8], source: Peer) -> Result<Body<'_>, DropRe
             .as_slice()
         )
     );
+    assert_eq!(head.from_initiator(), flags & 0x01 != 0, "from_initiator");
+    assert_eq!(
+        head.requests_ack(),
+        matches!(kind, 1 | 2) && flags & 0x02 != 0,
+        "requests_ack"
+    );
+    assert_eq!(head.is_last(), kind == 1 && flags & 0x04 != 0, "is_last");
+
+    let parsed = frame.decode_body(NullClass);
+    assert_eq!(parsed, frame.decode_body(NullClass));
+    assert_eq!(
+        parsed.map(|body| match body {
+            Body::Data(_) => 1,
+            Body::Ack(_) => 2,
+            Body::Abort(_) => 4,
+        }),
+        expected_body(input, kind, flags),
+        "body stage, source {source:?}, datagram {input:02x?}"
+    );
+    let body = parsed?;
     let send = SendHeader {
         epoch: head.epoch,
         connection: head.connection,
