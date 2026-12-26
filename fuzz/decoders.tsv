@@ -13,6 +13,7 @@ crate	ironafs-config	decoders
 crate	ironafs-crypto	none	No decoder. SHA-256 and HMAC-SHA-256 share a split property.
 crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only counts server bytes and keeps none of them.
 crate	ironafs-fuse	decoders
+crate	ironafs-net	none	Copies datagrams between the system and the caller and reads none of their octets.
 crate	ironafs-os	sites
 crate	ironafs-proto	decoders
 crate	ironafs-rx	decoders
