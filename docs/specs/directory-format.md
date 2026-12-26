@@ -647,8 +647,11 @@ refused.
 All paths are in the `ironafs-proto` crate, laid out as coding standards
 rules 15 and 20 set out. The tests build objects with a test-only
 builder, `crates/ironafs-proto/tests/it/directory/builder.rs`, written
-from 5.1 and taking every constant from the decoder's named constants, so
-the capture-backed revision changes values in one place `[OWN]`.
+from 5.1. The builder and the reference in
+`crates/ironafs-proto/tests/it/directory/invariants.rs` write the layout
+constants of 5.1 and 5.2 out a second time and take none from the decoder,
+so a wrong value in the decoder fails a test. A capture-backed revision
+changes both copies `[OWN]`.
 
 These tests prove only that the decoder meets this specification.
 Interoperability is shown by fixtures alone. The
