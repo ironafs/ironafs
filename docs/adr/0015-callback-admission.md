@@ -104,7 +104,7 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
      answered as done nor dropped for a limit of ours, whatever address it
      comes from.
    - The client sends only the answers C31 allows, and the Rx packets that
-     carry or end that call.
+     carry or end that call, the PING that verifies its peer included.
    - While admission is closed, no packet to the callback service is accepted
      or answered. Nothing is accepted or sent on a connection or call that a
      closing ended, even when admission has opened again. This is about the client's own state; a later packet that
@@ -144,7 +144,7 @@ planted fault.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
-| 1 | Points 1 to 6 hold in every order of events | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), 5.10 and 5.12; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6. G, for rxkad and the FIPS switch only: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply) or opens any fileserver connection. Until G is decided, also any code that opens an rxkad connection to any server or checks the host's FIPS switch |
+| 1 | Points 1 to 6 hold in every order of events | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), its Q28 included; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6; vfs-contract.md, Q11. G, for rxkad and the FIPS switch only: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply) or opens any fileserver connection. Until G is decided, also any code that opens an rxkad connection to any server or checks the host's FIPS switch |
 | 1a | Point 2 holds for servers of every kind, also while admission is closed. Once a change is in force, or no policy is, every connection that is no longer permitted ends, and nothing is handed to the transport on it | D: seams, 5.4 (its allowance for a hand-off before `close` returns goes); rx.md; config-schema.md, reload. G, for the FIPS switch only | any code that opens an outgoing connection, or hands a packet to the transport on one. Until G is decided, also any code that checks the switch |
 | 2 | A closing always ends, within a stated bound. If its progress fails, nothing new is permitted or sent, and no cached fileserver entry is served | D | any code that opens admission |
 | 3 | The work, packets and bytes that incoming peers can cause are bounded in total: strangers, peers that Rx has verified, known servers and local ones. Under a stated load from strangers and one hostile known server, other servers' breaks and the replies to our own calls still arrive in time. What a sender with a forged address can draw is bounded and stated | C: rx.md, 5.10 (its point 7 names this residual), and its load test | reachable admission |
@@ -582,6 +582,21 @@ check the refutation, counts the finding as not confirmed.
 | The note on convergence asked for the tests of row 5 before any code opens admission; the table holds back less | Codex; major | contract | round 16 | the sentence is gone |
 | The note on convergence did not say how many findings the fixes had brought in | both; minor | other | round 15, and again round 16 | below |
 | The refutation in round 16 said "at any time", and the note for the owner promised a check before the next use as soon as a reset has arrived | Codex; minor | correctness | round 16; for the note not known | both sentences |
+
+**Round 19, the whole change on the join with `main`.** Two new sessions,
+read-only, on bf995d75: `gemini:gemini-4-neon-high` PASS 0/0/1;
+`codex:gpt-6.2-sol` FAIL 3/3/0, security FAIL. They had a new measurement: a
+fileserver that is asked for something calls the client first, and answers
+nothing until that call is answered (the third lab campaign, #55).
+
+| Finding | Seat; severity | Kind | Origin | Repair |
+|---|---|---|---|---|
+| Row 1 names only two sections of rx.md, and leaves out the hold of its Q28 and the higher start that its 5.7, point 14 drops | Codex; major. Gemini; minor | contract | main, since round 14 | row 1 names rx.md whole, with Q28 |
+| Row 1 does not name the open question on the check at submission | Codex; blocker | contract | main | row 1 names vfs-contract.md, Q11 |
+| Read by the letter, point 6 forbids the PING that verifies a peer before a longer answer | Codex; major | correctness | before | point 6 |
+| callbacks.md drops a break for a rate limit without making its files suspect (its row B4) | Codex; blocker | consistency between parts | callbacks.md | none here: point 6 forbids it, and row 1 keeps admission closed until callbacks.md agrees |
+| callbacks.md's stop of the callback service leaves entries usable | Codex; blocker | consistency between parts | callbacks.md | none here: points 5 and 6 and rows 1 and 2 hold it back in the same way |
+| The seams still allow a hand-off before `close` returns | Codex; major | consistency between parts | seams | none here: row 1a says that this allowance goes |
 
 **Convergence, after round 17.** Blockers and majors by seat:
 `gemini:gemini-4-neon-high` 6, 0, 1, 1, 0, 7, 4, 6, 4, 2 and 1 (rounds 1, 2, 4,
