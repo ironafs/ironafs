@@ -94,6 +94,7 @@ fn sponsor_is_exact_current_and_selected_by_acceptance_then_order() {
     let frame = Frame::decode_routed(&next, site.peer).unwrap();
     rx.read(site.local, frame, now, &[site.sponsor(clock(0)), first])
         .unwrap();
+    rx.sponsor_ended(other.connection, CallId(9), true).unwrap();
     assert_eq!(rx.ready().unwrap().sponsor, first.key);
     rx.sponsor_ended(other.connection, other.call, true)
         .unwrap();
@@ -145,6 +146,7 @@ fn attempt_error_spends_and_commits_and_pending_result_blocks_mutation() {
         ),
         Ok(Some(468))
     );
+    assert_eq!(rx.ready(), None);
     assert_eq!(
         rx.prepare(
             second.id,
@@ -647,6 +649,9 @@ fn exact_request_checks_arguments_and_live_zero_sequence_is_refused() {
     let ready = rx.ready().unwrap();
     read(&mut rx, site, now, &wire(0, 1, 1, 5, 0, 0, &payload));
     assert_eq!(rx.counts().dropped(DropReason::BadSequence), 1);
+    read(&mut rx, site, now, &wire(0, 2, 1, 5, 0, 0, &payload));
+    assert_eq!(rx.counts().dropped(DropReason::BadSequence), 1);
+    assert_eq!(rx.counts().source(site.peer.0.ip()).unwrap().unmatched, 1);
     assert_eq!(rx.ready(), Some(ready));
 }
 
