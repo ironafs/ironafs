@@ -7,7 +7,7 @@ use std::{fs, path::Path};
 
 use ironafs_rx::packet::Body;
 
-use super::decode_invariants::check_input;
+use super::decode_invariants::{PEER, check_input};
 
 #[test]
 #[ignore = "requires the inspected reduced observations"]
@@ -42,7 +42,7 @@ fn reduced_packets_decode_from_crate_fixtures() {
                 .iter()
                 .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect();
-            let decoded = check_input(&packet);
+            let decoded = check_input(&packet, PEER);
             assert!(
                 match kind {
                     b'D' => matches!(decoded, Ok(Body::Data(_))),

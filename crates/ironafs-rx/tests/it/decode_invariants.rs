@@ -8,7 +8,7 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use ironafs_rx::packet::{
     AckBody, Body, DropReason, Frame, OutgoingAck, SendHeader, encode_ack, encode_request,
 };
-use ironafs_rx::{Peer, ServiceId};
+use ironafs_rx::{NullClass, Peer};
 
 pub(super) const PEER: Peer = Peer(SocketAddr::V4(SocketAddrV4::new(
     Ipv4Addr::new(192, 0, 2, 1),
@@ -19,13 +19,65 @@ fn word(input: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(*input.get(offset..)?.first_chunk()?))
 }
 
-pub(super) fn check_input(input: &[u8]) -> Result<Body<'_>, DropReason> {
-    let parsed = Frame::decode(input, PEER);
-    assert_eq!(parsed, Frame::decode(input, PEER));
-    let frame = parsed?;
-    let parsed = frame.decode_body();
-    assert_eq!(parsed, frame.decode_body());
+// rx.md 5.4 and Q1 rows 1, 5 and 7. For lookup eligibility this oracle
+// assumes a live match wherever the codec cannot decide from the header.
+fn expected_kind(input: &[u8], source: Peer) -> Result<u8, DropReason> {
+    if input.len() > 1444 {
+        return Err(DropReason::TooLong);
+    }
+    let [.., kind, flags, _, _, _, _, _, _] =
+        *input.first_chunk::<28>().ok_or(DropReason::TooShort)?;
+    if let SocketAddr::V6(address) = source.0
+        && address
+            .ip()
+            .octets()
+            .starts_with(b"\0\0\0\0\0\0\0\0\0\0\xff\xff")
+    {
+        return Err(DropReason::MappedSource);
+    }
+    if source.0.port() == 0 {
+        return Err(DropReason::BadSource);
+    }
+    let zero_call = word(input, 8) == Some(0);
+    match kind {
+        0 | 14..=255 => Err(DropReason::UnknownType),
+        3 | 5..=13 => Err(DropReason::UnusedType),
+        1 | 2 if zero_call => Err(DropReason::BadContext),
+        1 if flags & 0x20 != 0 => Err(DropReason::Jumbo),
+        4 if zero_call || flags & 1 != 0 => Err(DropReason::Unmatched),
+        2 if flags & 8 != 0 => Err(DropReason::AckTrailerCount),
+        2 if input
+            .get(45)
+            .is_none_or(|&count| input.len() < 65 + usize::from(count)) =>
+        {
+            Err(DropReason::AckShort)
+        }
+        4 if input.len() != 32 => Err(DropReason::AbortLength),
+        1 if word(input, 12) == Some(0) => Err(DropReason::BadSequence),
+        1 if input.len() == 28 && flags & 4 == 0 => Err(DropReason::EmptyData),
+        _ => Ok(kind),
+    }
+}
+
+#[track_caller]
+pub(super) fn check_input(input: &[u8], source: Peer) -> Result<Body<'_>, DropReason> {
+    let expected = expected_kind(input, source);
+    let frame = Frame::decode(input, source);
+    assert_eq!(frame, Frame::decode(input, source));
+    let parsed = frame.and_then(|frame| frame.decode_body(NullClass));
+    assert_eq!(parsed, frame.and_then(|frame| frame.decode_body(NullClass)));
+    assert_eq!(
+        parsed.map(|body| match body {
+            Body::Data(_) => 1,
+            Body::Ack(_) => 2,
+            Body::Abort(_) => 4,
+        }),
+        expected,
+        "source {source:?}, datagram {input:02x?}"
+    );
     let body = parsed?;
+    let frame = frame?;
+    assert_eq!(frame.peer(), source);
     let head = frame.header();
     assert_eq!(Some(head.epoch), word(input, 0));
     assert_eq!(Some(head.connection), word(input, 4));
@@ -55,21 +107,25 @@ pub(super) fn check_input(input: &[u8]) -> Result<Body<'_>, DropReason> {
         connection: head.connection,
         call: head.call,
         serial: head.serial,
-        service: ServiceId(head.service.0),
+        service: head.service,
     };
-    let canonical_header = head.epoch & 0x8000_0000 == 0
-        && head.user_status == 0
-        && head.security_index == 0
-        && head.security_specific == 0;
+    let send_epoch = head.epoch & 0x8000_0000 == 0;
+    let canonical_header = send_epoch && input.get(22..26) == Some(&[0; 4]);
     let mut out = [0; 1444];
     match body {
         Body::Data(bytes) => {
             assert_eq!(head.packet_type, 1);
-            assert_eq!(input.get(28..), Some(bytes));
-            assert!(head.sequence != 0 && (head.is_last() || !bytes.is_empty()));
-            if canonical_header && head.flags == 5 && head.sequence == 1 && !bytes.is_empty() {
+            assert!(input.get(28..).is_some_and(|raw| core::ptr::eq(raw, bytes)));
+            // P3: re-encode request DATA. Canonical sends clear octets 22–25.
+            if send_epoch && head.flags == 5 && head.sequence == 1 && !bytes.is_empty() {
                 assert_eq!(encode_request(send, bytes, &mut out), Ok(input.len()));
-                assert_eq!(out.get(..input.len()), Some(input));
+                if canonical_header {
+                    assert_eq!(out.get(..input.len()), Some(input));
+                } else {
+                    assert_eq!(out.get(..22), input.get(..22));
+                    assert_eq!(out.get(22..26), Some([0; 4].as_slice()));
+                    assert_eq!(out.get(26..input.len()), input.get(26..));
+                }
             }
         }
         Body::Ack(ack) => {
@@ -93,7 +149,15 @@ fn check_ack(input: &[u8], ack: AckBody<'_>, canonical_send: Option<SendHeader>)
     assert!(end.is_some());
     let Some(end) = end else { return };
     assert_eq!(input.get(45).copied().map(usize::from), Some(count));
-    assert_eq!(input.get(46..end), Some(ack.entries));
+    assert!(
+        input
+            .get(46..end)
+            .is_some_and(|raw| core::ptr::eq(raw, ack.entries))
+    );
+    assert!(
+        ack.reports()
+            .eq(ack.entries.iter().map(|entry| entry & 1 != 0))
+    );
     assert_eq!(
         word(input, 28),
         Some((u32::from(ack.buffer_space) << 16) | u32::from(ack.max_skew))
@@ -107,11 +171,13 @@ fn check_ack(input: &[u8], ack: AckBody<'_>, canonical_send: Option<SendHeader>)
         [3, 7, 11, 15].map(|offset| end.checked_add(offset).and_then(|start| word(input, start)))
     );
     let form = match ack.reason {
-        1 if ack.first_packet != 0 && ack.previous_packet != 0 => Some(OutgoingAck::Requested {
-            first_packet: ack.first_packet,
-            previous_packet: ack.previous_packet,
-            serial: ack.serial,
-        }),
+        1 if ack.previous_packet != 0 && ack.previous_packet < ack.first_packet => {
+            Some(OutgoingAck::Requested {
+                first_packet: ack.first_packet,
+                previous_packet: ack.previous_packet,
+                serial: ack.serial,
+            })
+        }
         8 if ack.first_packet.checked_sub(1) == Some(ack.previous_packet) && ack.serial == 0 => {
             Some(OutgoingAck::Delay {
                 first_packet: ack.first_packet,
@@ -122,6 +188,7 @@ fn check_ack(input: &[u8], ack: AckBody<'_>, canonical_send: Option<SendHeader>)
         }
         _ => None,
     };
+    // P3: only the three outgoing Q1 ACK forms can be emitted byte for byte.
     if let (Some(form), Some(send)) = (form, canonical_send)
         && input.len() == 65
         && count == 0

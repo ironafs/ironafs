@@ -61,7 +61,7 @@ table! {
         ReplyTooLarge => "no reply: reply too large",
         Security(SecurityFailure::new()) as (_) => "no reply: security",
     }
-    aborted { 5 => "aborted with code 5" }
+    aborted { -1 => "aborted with code -1" }
 }
 
 #[test]

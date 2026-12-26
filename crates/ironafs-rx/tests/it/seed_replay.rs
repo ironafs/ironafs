@@ -7,7 +7,7 @@ use std::{fs, path::Path};
 
 use ironafs_rx::packet::{Body, DropReason};
 
-use super::decode_invariants::check_input;
+use super::decode_invariants::{PEER, check_input};
 
 #[test]
 fn packet_seeds_replay() {
@@ -26,7 +26,7 @@ fn packet_seeds_replay() {
             fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(bytes.len(), length, "{name}");
         assert_eq!(
-            check_input(&bytes).map(|body| match body {
+            check_input(&bytes, PEER).map(|body| match body {
                 Body::Data(_) => 1,
                 Body::Ack(_) => 2,
                 Body::Abort(_) => 4,

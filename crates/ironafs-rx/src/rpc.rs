@@ -173,7 +173,7 @@ pub enum Response<'a> {
     /// Reply bytes.
     Reply(&'a [u8]),
     /// An abort code.
-    Abort(u32),
+    Abort(i32),
 }
 
 /// What the call owner knows about transmission: the seam's only error
@@ -190,7 +190,7 @@ pub enum RpcError {
     Aborted {
         /// The abort code, classified by the RPC and the server that
         /// returned it, never by its number alone (C46, point 3).
-        code: u32,
+        code: i32,
         /// Where and when the abort arrived.
         via: ReplyEvidence,
     },

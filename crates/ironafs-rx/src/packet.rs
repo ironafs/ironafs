@@ -136,7 +136,7 @@ impl Error for DropReason {}
 /// # Errors
 ///
 /// Drops mapped IPv6 sources first, then sources with port zero.
-pub fn normalize_peer(peer: Peer) -> Result<Peer, DropReason> {
+pub(crate) fn normalize_peer(peer: Peer) -> Result<Peer, DropReason> {
     if let core::net::SocketAddr::V6(addr) = peer.0
         && addr.ip().to_ipv4_mapped().is_some()
     {
@@ -223,19 +223,22 @@ impl<'a> Frame<'a> {
         self.peer
     }
 
-    /// Interprets the body under the null class. The caller establishes call
-    /// eligibility before invoking this method for a received packet.
+    /// Interprets the body using the class selected by the caller.
+    /// The caller has matched the connection and live call, checked ABORT
+    /// eligibility, compared the wire service id and security index with the
+    /// connection's values, and selected its stored class (rx.md, 5.4,
+    /// points 7, 8, 13 and 15).
     ///
     /// # Errors
     ///
     /// Returns the first applicable body refusal.
-    pub fn decode_body(self) -> Result<Body<'a>, DropReason> {
+    pub fn decode_body(self, class: NullClass) -> Result<Body<'a>, DropReason> {
         match self.header.packet_type {
             DATA => {
                 if self.header.sequence == 0 {
                     return Err(DropReason::BadSequence);
                 }
-                let payload = NullClass.open(&self.header, self.body);
+                let payload = class.open(&self.header, self.body);
                 if payload.is_empty() && !self.header.is_last() {
                     return Err(DropReason::EmptyData);
                 }
@@ -419,8 +422,8 @@ pub fn encode_request(
 ///
 /// # Errors
 ///
-/// Refuses an invalid outgoing identity, a zero first or triggering DATA
-/// sequence, or an output slice too short for the packet.
+/// Refuses an invalid outgoing identity, a zero first sequence, a triggering
+/// DATA sequence outside `1..first_packet`, or an output slice too short.
 pub fn encode_ack(
     header: SendHeader,
     ack: OutgoingAck,
@@ -431,7 +434,7 @@ pub fn encode_ack(
             first_packet,
             previous_packet,
             serial,
-        } if first_packet != 0 && previous_packet != 0 => {
+        } if previous_packet != 0 && previous_packet < first_packet => {
             (first_packet, previous_packet, serial, 1)
         }
         OutgoingAck::Requested { .. } => return Err(EncodeRefused),
@@ -516,3 +519,6 @@ fn write_header(header: Header, out: &mut [u8; HEADER_SIZE]) {
         *slot = word;
     }
 }
+
+#[cfg(test)]
+mod tests;

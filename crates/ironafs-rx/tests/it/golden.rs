@@ -3,12 +3,12 @@
 
 //! Independent octets from rx.md, 10.1, within Q1.
 
-use ironafs_rx::ServiceId;
 use ironafs_rx::packet::{
     AckBody, Body, Frame, Header, OutgoingAck, SendHeader, encode_ack, encode_request,
 };
+use ironafs_rx::{NullClass, ServiceId};
 
-use super::decode_invariants::PEER;
+use super::decode_invariants::{PEER, check_input};
 
 // G1, including the four payload octets.
 pub(super) const G1: &[u8; 32] = b"\
@@ -61,11 +61,15 @@ fn request_matches_g1_and_borrows_payload() {
     assert!(header.from_initiator());
     assert!(header.is_last());
     assert!(!header.requests_ack());
-    let Body::Data(decoded) = frame.decode_body().unwrap() else {
+    let Body::Data(decoded) = frame.decode_body(NullClass).unwrap() else {
         panic!("expected DATA")
     };
     assert_eq!(decoded, payload);
     assert!(core::ptr::eq(decoded, &raw const G1[28..]));
+
+    let mut noncanonical = *G1;
+    noncanonical[22..26].copy_from_slice(b"\x13\x12\xa5\xa5");
+    assert_eq!(check_input(&noncanonical, PEER), Ok(Body::Data(payload)));
 }
 
 #[test]
@@ -114,7 +118,7 @@ fn request_ack_delay_and_ping_response_match_q1_bytes() {
         assert!(!frame.header().is_last());
         assert!(!frame.header().requests_ack());
         assert_eq!(
-            frame.decode_body(),
+            frame.decode_body(NullClass),
             Ok(Body::Ack(AckBody {
                 buffer_space: 0,
                 max_skew: 0,
@@ -135,9 +139,9 @@ fn plain_ack_preserves_unaligned_words_and_ignores_extras() {
     // G4's layout with noncanonical fields, two reports and excess octets.
     packet.extend_from_slice(
         b"\x81\x02\x83\x04\0\0\0\x02\0\0\0\x03\0\0\0\x07\
-                               \xff\x02\x81\x80\xaa\xbb\xcc",
+                               \xff\x02\x81\xfe\xaa\xbb\xcc",
     );
-    packet.extend_from_slice(ADVERTISEMENTS);
+    packet.extend_from_slice(b"\0\0\x04\xb0\0\0\x05\x14\0\0\0\x40\0\0\0\x02");
     packet.extend_from_slice(b"\x33\x44\x55\x66\x77");
     packet[12..16].copy_from_slice(&u32::MAX.to_be_bytes());
     packet[16..20].copy_from_slice(&0u32.to_be_bytes());
@@ -147,7 +151,7 @@ fn plain_ack_preserves_unaligned_words_and_ignores_extras() {
     assert!(!frame.header().from_initiator());
     assert!(frame.header().requests_ack());
     assert!(!frame.header().is_last());
-    let body = frame.decode_body();
+    let body = frame.decode_body(NullClass);
     assert!(matches!(body, Ok(Body::Ack(_))), "{body:?}");
     let Ok(Body::Ack(ack)) = body else {
         panic!("expected ACK")
@@ -161,8 +165,8 @@ fn plain_ack_preserves_unaligned_words_and_ignores_extras() {
             previous_packet: 3,
             serial: 7,
             reason: 0xff,
-            entries: &[0x81, 0x80],
-            trailers: [1444, 1444, 32, 1],
+            entries: &[0x81, 0xfe],
+            trailers: [1200, 1300, 64, 2],
         }
     );
     assert!(core::ptr::eq(ack.entries, &raw const packet[46..48]));
@@ -178,7 +182,11 @@ fn plain_ack_reads_all_255_base_entries() {
     packet.extend([0; 253]);
     packet.extend_from_slice(b"\x01\0\0\0");
     packet.extend_from_slice(ADVERTISEMENTS);
-    let Body::Ack(ack) = Frame::decode(&packet, PEER).unwrap().decode_body().unwrap() else {
+    let Body::Ack(ack) = Frame::decode(&packet, PEER)
+        .unwrap()
+        .decode_body(NullClass)
+        .unwrap()
+    else {
         panic!("expected ACK")
     };
     assert_eq!(ack.entries.len(), 255);
@@ -202,9 +210,31 @@ fn abort_reads_g2_g7_and_sr4_as_signed() {
         let mut packet = header.to_vec();
         packet.extend_from_slice(body);
         assert_eq!(
-            Frame::decode(&packet, PEER).unwrap().decode_body(),
+            Frame::decode(&packet, PEER).unwrap().decode_body(NullClass),
             Ok(Body::Abort(code))
         );
+    }
+}
+
+#[test]
+fn abort_ignores_non_direction_flags_and_advisory_fields() {
+    // G2 with bit 31 set in the epoch, a nonzero sequence, flags 0xfe,
+    // and nonzero status, index and class-specific field.
+    let packet = b"\xab\x1c\x9d\x07\x0f\x3a\x5c\x42\0\0\0\x05\x01\x02\x03\x04\
+                   \0\0\0\x09\x04\xfe\x13\x12\xa5\xa5\x12\x34\0\0\x04\x25";
+    let frame = Frame::decode(packet, PEER).unwrap();
+    assert!(!frame.header().requests_ack());
+    assert_eq!(check_input(packet, PEER), Ok(Body::Abort(1061)));
+}
+
+#[test]
+fn nonfinal_data_keeps_full_nonzero_sequence_and_payload() {
+    // G1 with acceptor direction, LAST clear and later sequence numbers.
+    for sequence in [b"\0\0\0\x02", b"\x01\x02\x03\x04"] {
+        let mut packet = *G1;
+        packet[12..16].copy_from_slice(sequence);
+        packet[21] = 0;
+        assert_eq!(check_input(&packet, PEER), Ok(Body::Data(&G1[28..])));
     }
 }
 
@@ -220,7 +250,7 @@ fn reply_data_is_opaque_even_when_empty() {
         assert!(!frame.header().from_initiator());
         assert!(frame.header().is_last());
         assert_eq!(frame.header().security_specific, 0xa5a5);
-        assert_eq!(frame.decode_body(), Ok(Body::Data(&packet[28..])));
+        assert_eq!(frame.decode_body(NullClass), Ok(Body::Data(&packet[28..])));
     }
 }
 
@@ -239,5 +269,5 @@ fn data_advisory_and_reserved_bits_do_not_reject() {
     assert!(frame.header().from_initiator());
     assert!(frame.header().requests_ack());
     assert!(frame.header().is_last());
-    assert_eq!(frame.decode_body(), Ok(Body::Data(&packet[28..])));
+    assert_eq!(frame.decode_body(NullClass), Ok(Body::Data(&packet[28..])));
 }

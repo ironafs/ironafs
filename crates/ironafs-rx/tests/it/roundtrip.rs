@@ -22,14 +22,18 @@ fn encoded_fields_round_trip() {
             serial: source.u32(),
             service: ServiceId(source.u16()),
         };
-        let first = source.u32().max(1);
-        let previous = source.u32().max(1);
+        let first = source.u32().max(2);
+        let previous = 1 + source.u32() % (first - 1);
         let serial = source.u32();
         let payload = source.bytes(1..=1416);
         let mut out = [0; 1444];
         let used = encode_request(header, &payload, &mut out).expect(&context);
         let packet = &out[..used];
-        assert_eq!(check_input(packet), Ok(Body::Data(&payload)), "{context}");
+        assert_eq!(
+            check_input(packet, PEER),
+            Ok(Body::Data(&payload)),
+            "{context}"
+        );
         let decoded = Frame::decode(packet, PEER).expect(&context).header();
         assert_eq!(
             (
@@ -66,7 +70,7 @@ fn encoded_fields_round_trip() {
             (OutgoingAck::PingResponse { serial }, (1, 0, serial, 7)),
         ] {
             let used = encode_ack(header, form, &mut out).expect(&context);
-            let Ok(Body::Ack(ack)) = check_input(&out[..used]) else {
+            let Ok(Body::Ack(ack)) = check_input(&out[..used], PEER) else {
                 panic!("expected ACK, {context}");
             };
             assert_eq!(

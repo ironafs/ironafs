@@ -20,4 +20,4 @@ pub use rpc::{
     ReplyEvidence, Response, Rpc, RpcError, SecurityFailure, SecurityObject, ServiceId,
 };
 
-pub use security::{NullClass, SealedData, SecurityLevel};
+pub use security::{NullClass, SecurityLevel};

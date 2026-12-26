@@ -3,11 +3,10 @@
 
 //! Rejection boundaries and precedence from rx.md, 5.4, 5.5 and Q1.
 
-use ironafs_rx::Peer;
 use ironafs_rx::packet::{
     Body, DropReason, EncodeRefused, Frame, OutgoingAck, SendHeader, encode_ack, encode_request,
-    normalize_peer,
 };
+use ironafs_rx::{NullClass, Peer};
 
 use super::{
     decode_invariants::PEER,
@@ -23,34 +22,11 @@ fn size_precedes_source_and_cap_is_inclusive() {
     assert_eq!(Frame::decode(&bytes, bad), Err(DropReason::TooLong));
     assert_eq!(Frame::decode(&bytes, PEER), Err(DropReason::TooLong));
     assert_eq!(
-        Frame::decode(&bytes[..1444], PEER).unwrap().decode_body(),
+        Frame::decode(&bytes[..1444], PEER)
+            .unwrap()
+            .decode_body(NullClass),
         Ok(Body::Data(&bytes[28..1444]))
     );
-}
-
-#[test]
-fn source_is_unchanged_or_refused_before_type() {
-    for address in [
-        "192.0.2.1:7000",
-        "[64:ff9b::c000:0201]:7000",
-        "[fe80::1234%3]:7000",
-    ] {
-        let peer = Peer(address.parse().unwrap());
-        assert_eq!(normalize_peer(peer), Ok(peer));
-        assert_eq!(Frame::decode(G1, peer).unwrap().peer(), peer);
-    }
-    let mut bytes = *G1;
-    bytes[20] = 0;
-    for (address, error) in [
-        ("[::ffff:192.0.2.1]:7000", DropReason::MappedSource),
-        ("[::ffff:192.0.2.1]:0", DropReason::MappedSource),
-        ("192.0.2.1:0", DropReason::BadSource),
-        ("[2001:db8::1]:0", DropReason::BadSource),
-    ] {
-        let peer = Peer(address.parse().unwrap());
-        assert_eq!(normalize_peer(peer), Err(error));
-        assert_eq!(Frame::decode(&bytes, peer), Err(error));
-    }
 }
 
 #[test]
@@ -86,12 +62,16 @@ fn context_precedes_jumbo_and_data_requires_valid_sequence_and_shape() {
     bytes[21] = 0;
     bytes[15] = 0;
     assert_eq!(
-        Frame::decode(&bytes[..28], PEER).unwrap().decode_body(),
+        Frame::decode(&bytes[..28], PEER)
+            .unwrap()
+            .decode_body(NullClass),
         Err(DropReason::BadSequence)
     );
     bytes[15] = 1;
     assert_eq!(
-        Frame::decode(&bytes[..28], PEER).unwrap().decode_body(),
+        Frame::decode(&bytes[..28], PEER)
+            .unwrap()
+            .decode_body(NullClass),
         Err(DropReason::EmptyData)
     );
 }
@@ -105,19 +85,23 @@ fn ack_requires_full_plain_body_and_extended_flag_always_refuses() {
     for len in [28, 45, 47, 48, 50, 59, 64, 65, 66] {
         let frame = Frame::decode(&bytes[..len], PEER).unwrap();
         assert_eq!(
-            frame.decode_body(),
+            frame.decode_body(NullClass),
             Err(DropReason::AckShort),
             "length {len}"
         );
     }
     assert!(matches!(
-        Frame::decode(&bytes[..67], PEER).unwrap().decode_body(),
+        Frame::decode(&bytes[..67], PEER)
+            .unwrap()
+            .decode_body(NullClass),
         Ok(Body::Ack(_))
     ));
     bytes[21] = 0x08;
     for len in [28, 45, 66, 67, 68] {
         assert_eq!(
-            Frame::decode(&bytes[..len], PEER).unwrap().decode_body(),
+            Frame::decode(&bytes[..len], PEER)
+                .unwrap()
+                .decode_body(NullClass),
             Err(DropReason::AckTrailerCount)
         );
     }
@@ -130,7 +114,9 @@ fn abort_needs_acceptor_direction_nonzero_call_and_four_octets() {
     bytes[20..22].copy_from_slice(b"\x04\x00");
     for len in [28, 31, 33, 36] {
         assert_eq!(
-            Frame::decode(&bytes[..len], PEER).unwrap().decode_body(),
+            Frame::decode(&bytes[..len], PEER)
+                .unwrap()
+                .decode_body(NullClass),
             Err(DropReason::AbortLength)
         );
     }
@@ -179,13 +165,47 @@ fn encoding_refuses_invalid_arguments_without_touching_output() {
             previous_packet: 0,
             serial: 0,
         },
+        OutgoingAck::Requested {
+            first_packet: 2,
+            previous_packet: 2,
+            serial: 7,
+        },
+        OutgoingAck::Requested {
+            first_packet: 2,
+            previous_packet: 3,
+            serial: 7,
+        },
     ] {
         assert_eq!(encode_ack(SEND, ack, &mut out), Err(EncodeRefused));
     }
     assert_eq!(out, [0xff; 1444]);
     assert_eq!(encode_request(SEND, &payload[..1416], &mut out), Ok(1444));
     assert_eq!(
-        Frame::decode(&out, PEER).unwrap().decode_body(),
+        Frame::decode(&out, PEER).unwrap().decode_body(NullClass),
         Ok(Body::Data(&payload[..1416]))
     );
+}
+
+#[test]
+fn refusal_messages_match_counter_names() {
+    // rx.md, 5.11, including the Q1 refusal names.
+    for (reason, name) in [
+        (DropReason::TooLong, "too_long"),
+        (DropReason::TooShort, "too_short"),
+        (DropReason::MappedSource, "mapped_source"),
+        (DropReason::BadSource, "bad_source"),
+        (DropReason::UnknownType, "unknown_type"),
+        (DropReason::UnusedType, "unused_type"),
+        (DropReason::BadContext, "bad_context"),
+        (DropReason::Jumbo, "jumbo"),
+        (DropReason::Unmatched, "unmatched"),
+        (DropReason::AckShort, "ack_short"),
+        (DropReason::AckTrailerCount, "ack_trailer_count"),
+        (DropReason::AbortLength, "abort_length"),
+        (DropReason::BadSequence, "bad_sequence"),
+        (DropReason::EmptyData, "empty_data"),
+    ] {
+        assert_eq!(reason.to_string(), name, "{reason:?}");
+    }
+    assert_eq!(EncodeRefused.to_string(), "encode_refused");
 }

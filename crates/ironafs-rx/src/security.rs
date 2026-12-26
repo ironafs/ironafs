@@ -18,11 +18,11 @@ pub struct NullClass;
 
 /// A sealed DATA payload and its class-specific header field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SealedData<'a> {
+pub(crate) struct SealedData<'a> {
     /// The payload to transmit.
-    pub payload: &'a [u8],
+    pub(crate) payload: &'a [u8],
     /// The field to stamp on the transmitted header.
-    pub security_specific: u16,
+    pub(crate) security_specific: u16,
 }
 
 impl SecurityObject for NullClass {
@@ -42,7 +42,8 @@ impl SecurityObject for NullClass {
 impl NullClass {
     /// Seals DATA in place with a zero security-specific field.
     #[must_use]
-    pub const fn seal<'a>(self, _header: &Header, payload: &'a [u8]) -> SealedData<'a> {
+    pub(crate) const fn seal<'a>(self, _header: &Header, payload: &'a [u8]) -> SealedData<'a> {
+        let Self = self;
         SealedData {
             payload,
             security_specific: 0,
@@ -51,7 +52,8 @@ impl NullClass {
 
     /// Opens DATA in place, ignoring its class-specific header field.
     #[must_use]
-    pub const fn open<'a>(self, _header: &Header, payload: &'a [u8]) -> &'a [u8] {
+    pub(crate) const fn open<'a>(self, _header: &Header, payload: &'a [u8]) -> &'a [u8] {
+        let Self = self;
         payload
     }
 }
