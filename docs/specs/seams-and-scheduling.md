@@ -1406,9 +1406,9 @@ encoding is the simulator's specification's.
    other no-longer-permitted connection has ended, all incoming slots,
    calls and replies are cleared, and no send for anything ended
    remains queued. Measure from entry to that purge. A failed
-   entry or finish sample, a rise in awake doubt or an awake clock
-   regression makes the bound unmeasurable. A finish that fails,
-   exceeds 50 ms awake or cannot be measured ends all connections and
+   entry or finish sample, a rise in boot or awake doubt (5.3, point 2),
+   or a finish awake instant below the entry awake instant makes the
+   bound unmeasurable. A finish that fails, exceeds 50 ms awake or cannot be measured ends all connections and
    latches the lasting veto. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
    every latched refusal. When idle, poll through `Clock::wait` for at
