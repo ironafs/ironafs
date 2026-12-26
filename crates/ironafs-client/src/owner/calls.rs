@@ -47,6 +47,12 @@ pub struct Ticket {
     deadline: Deadline,
 }
 
+impl Ticket {
+    pub(super) fn check_time(&self, now: Stamp) -> Result<(), NotSentCause> {
+        check_time(self.deadline, now, Duration::ZERO)
+    }
+}
+
 /// A reply with a ticket if it came from a fileserver.
 pub struct ResultReply {
     /// Complete RPC payload and transport evidence.
@@ -175,6 +181,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 notice = Some((id, result));
             }
         });
+        if !self.machine.is_open(active.link.wire.handle) {
+            self.links.remove(&active.link.wire.handle);
+        }
         self.active = Some(active);
         self.stage(notice);
         if now.is_none() {
@@ -229,7 +238,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     fn verdict(&mut self, call: &Active<'_>, outcome: Outcome) -> Result<ResultReply, CallError> {
         let handed = call.handed || call.retried;
-        if let Outcome::Failed(failure, sent) = outcome {
+        let stale = matches!(call.refusal, Some(CallError::Stale));
+        if let Outcome::Failed(failure, sent) = outcome
+            && !stale
+        {
             return Err(call
                 .refusal
                 .clone()
@@ -237,22 +249,34 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         self.check(call.link.kind, Some(call.link.wire), false)
             .map_err(|cause| rpc(cause, handed))?;
+        let checks_tickets = stale || matches!(outcome, Outcome::Completed(_));
+        if checks_tickets && let Some(plan) = &call.planning {
+            self.check_ticket_link(plan, false)
+                .map_err(|cause| rpc(cause, handed))?;
+        }
         if call.cancel.is_set() {
             return Err(rpc(NotSentCause::Cancelled, handed));
         }
-        if let Some(error) = &call.refusal {
+        if let Some(error) = &call.refusal
+            && !stale
+        {
             return Err(error.clone());
         }
         let now = self
             .call_time(call.cancel.as_ref(), call.deadline, Duration::ZERO)
             .map_err(|cause| rpc(cause, handed))?;
+        if checks_tickets {
+            for ticket in call.ticket.iter().chain(&call.planning) {
+                ticket.check_time(now).map_err(|cause| rpc(cause, handed))?;
+            }
+        }
+        if stale {
+            return Err(CallError::Stale);
+        }
         match outcome {
             Outcome::Completed(reply) => {
                 for ticket in call.ticket.iter().chain(&call.planning) {
-                    self.fence_ticket(ticket, now).map_err(|why| match why {
-                        PublishError::Refused(cause) => rpc(cause, handed),
-                        _ => CallError::Stale,
-                    })?;
+                    self.fence_ticket(ticket).map_err(|_| CallError::Stale)?;
                 }
                 Ok(ResultReply {
                     reply,
@@ -343,8 +367,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
     }
 
-    pub(super) fn fence_ticket(&self, ticket: &Ticket, now: Stamp) -> Result<(), PublishError> {
-        check_time(ticket.deadline, now, Duration::ZERO).map_err(PublishError::Refused)?;
+    pub(super) fn fence_ticket(&self, ticket: &Ticket) -> Result<(), PublishError> {
         if !std::sync::Arc::ptr_eq(&self.identity, &ticket.owner)
             || self.count != ticket.count
             || self.period != ticket.period
@@ -352,6 +375,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(PublishError::Stale);
         }
         Ok(())
+    }
+
+    pub(super) fn check_ticket_link(
+        &self,
+        ticket: &Ticket,
+        requires_open: bool,
+    ) -> Result<(), NotSentCause> {
+        let link = self
+            .links
+            .get(&ticket.connection)
+            .ok_or(NotSentCause::Closed)?;
+        self.check(link.kind, Some(link.wire), requires_open)
     }
 
     /// Drains available reads and delivers a value under two current fileserver
@@ -368,13 +403,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         value: T,
     ) -> Result<T, PublishError> {
         self.finish_close();
-        let [plan, result] = tickets;
-        if self.active.is_some()
-            || plan.connection != result.connection
-            || result.planned_from != Some(plan.call)
-        {
-            return Err(PublishError::Stale);
-        }
         loop {
             self.publication(tickets, cancel)?;
             if self.receive(true).map_err(PublishError::Refused)? {
@@ -394,11 +422,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         cancel: &dyn Watch,
     ) -> Result<Stamp, PublishError> {
         for ticket in tickets {
-            let link = self
-                .links
-                .get(&ticket.connection)
-                .ok_or(PublishError::Refused(NotSentCause::Closed))?;
-            self.check(link.kind, Some(link.wire), true)
+            self.check_ticket_link(ticket, true)
                 .map_err(PublishError::Refused)?;
         }
         if cancel.is_set() {
@@ -406,7 +430,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         let now = self.sample().map_err(PublishError::Refused)?;
         for ticket in tickets {
-            self.fence_ticket(ticket, now)?;
+            ticket.check_time(now).map_err(PublishError::Refused)?;
+        }
+        let [plan, result] = tickets;
+        if self.active.is_some()
+            || plan.connection != result.connection
+            || result.planned_from != Some(plan.call)
+        {
+            return Err(PublishError::Stale);
+        }
+        for ticket in tickets {
+            self.fence_ticket(ticket)?;
         }
         Ok(now)
     }

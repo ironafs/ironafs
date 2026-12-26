@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Arbitration of prepared sends with internal connection state.
+
+use ironafs_rx::{
+    EndpointGeneration, NoReplyCause, RpcError,
+    machine::{CallId, Start},
+};
+
+use super::*;
+use crate::{
+    Server,
+    owner::tests::{Site, open},
+};
+
+#[test]
+fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let other = open(&mut owner, Server::File);
+    let short = Duration::from_millis(100);
+    owner.begin(site.read(fs, Server::File, short)).unwrap();
+    owner.turn();
+
+    let mut fragment = owner.io.0[0].clone();
+    fragment[21] = 2;
+    let wire = owner.links[&fs].wire;
+    let now = owner.clock.sample().unwrap();
+    owner.step(
+        Input::Read {
+            local: wire.local,
+            peer: wire.peer,
+            bytes: &fragment,
+        },
+        Some(now),
+    );
+    let second = site.read(other, Server::File, Duration::from_secs(120));
+    let second_start = Start {
+        handle: other,
+        call: CallId(90),
+        request: second.bytes,
+        request_cap: second.request_cap,
+        reply_cap: second.reply_cap,
+        deadline: second.deadline,
+        timeout: None,
+        keepalive: false,
+    };
+    owner.step(Input::Start(second_start), Some(now));
+
+    let mut bytes = [0; PACKET_MAX];
+    let ack = owner
+        .machine
+        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert_eq!(ack.kind, SendKind::Ack);
+    site.advance(short);
+    owner.send(ack, &bytes[..ack.len]);
+    let next = owner
+        .machine
+        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert_eq!((next.call, next.kind), (CallId(90), SendKind::Request));
+    assert_eq!(owner.io.0.len(), 1);
+    assert_eq!(
+        owner.active.as_ref().unwrap().refusal,
+        Some(rpc(NotSentCause::Deadline, true))
+    );
+}
+
+#[test]
+fn handoff_checks_generation_and_closing_on_prepared_action() {
+    for form in [
+        "DATA",
+        "request ACK",
+        "delay ACK",
+        "PING response",
+        "completion ACK",
+    ] {
+        for kind in [Server::File, Server::Location] {
+            for generation_changed in [false, true] {
+                let site = Site::new();
+                let mut owner = site.owner();
+                let connection = open(&mut owner, kind);
+                if kind == Server::Location {
+                    open(&mut owner, Server::File);
+                }
+                owner
+                    .begin(site.read(connection, kind, Duration::from_secs(120)))
+                    .unwrap();
+                if form != "DATA" {
+                    owner.turn();
+                    let mut trigger = owner.io.0[0].clone();
+                    trigger[21] = match form {
+                        "delay ACK" => 0,
+                        "completion ACK" => 4,
+                        _ => 2,
+                    };
+                    if form == "PING response" {
+                        trigger[12..16].fill(0);
+                        trigger[20] = 2;
+                        trigger.resize(65, 0);
+                        trigger[28..].fill(0);
+                        trigger[35] = 1;
+                        trigger[44] = 6;
+                    }
+                    let wire = owner.links[&connection].wire;
+                    let now = owner.clock.sample().unwrap();
+                    owner.step(
+                        Input::Read {
+                            local: wire.local,
+                            peer: wire.peer,
+                            bytes: &trigger,
+                        },
+                        Some(now),
+                    );
+                    if form == "delay ACK" {
+                        site.advance(Duration::from_millis(100));
+                        let now = owner.clock.sample().unwrap();
+                        owner.step(Input::Tick, Some(now));
+                    }
+                }
+                let before = owner.io.0.len();
+                let mut bytes = [0; PACKET_MAX];
+                let action = owner
+                    .machine
+                    .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+                    .unwrap();
+                assert_eq!(
+                    action.kind,
+                    if form == "DATA" {
+                        SendKind::Request
+                    } else {
+                        SendKind::Ack
+                    }
+                );
+                if generation_changed {
+                    owner.local.1 = EndpointGeneration(8);
+                } else {
+                    owner.enter_closing();
+                }
+                owner.send(action, &bytes[..action.len]);
+                if generation_changed || kind == Server::File {
+                    assert_eq!(owner.io.0.len(), before, "{form} {kind:?}");
+                    let closed = if form == "DATA" {
+                        RpcError::NotSent(NotSentCause::Closed)
+                    } else {
+                        RpcError::NoReply(NoReplyCause::Closed)
+                    };
+                    assert_eq!(owner.take().unwrap().unwrap_err(), CallError::Rpc(closed));
+                } else {
+                    assert_eq!(owner.io.0.len(), before + 1, "{form} {kind:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn staged_reply_and_publication_check_current_generation() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(120)))
+        .unwrap();
+    owner.turn();
+    let mut reply = owner.io.0[0].clone();
+    reply[21] = 4;
+    let wire = owner.links[&connection].wire;
+    let now = owner.clock.sample().unwrap();
+    owner.step(
+        Input::Read {
+            local: wire.local,
+            peer: wire.peer,
+            bytes: &reply,
+        },
+        Some(now),
+    );
+    let ticket = owner.active.as_ref().unwrap().ticket.clone().unwrap();
+    let cancel = owner.active.as_ref().unwrap().cancel.clone();
+    owner.local.1 = EndpointGeneration(8);
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed)),
+    );
+    assert_eq!(
+        owner.publish(
+            [&ticket, &ticket],
+            cancel.as_ref(),
+            |_| panic!("premature rights"),
+            ()
+        ),
+        Err(crate::PublishError::Refused(NotSentCause::Closed)),
+    );
+    assert_eq!(owner.io.0.len(), 1);
+}
+
+#[test]
+fn closing_counts_cut_prefixes_until_admission_is_closed() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    open(&mut owner, Server::File);
+    owner.enter_closing();
+    let now = owner.clock.sample().unwrap();
+    owner.before_drop(&[0; 20], true, Some(now));
+    assert_eq!(owner.suspect_count(), 1);
+    owner.before_drop(&[0; 20], false, Some(now));
+    assert_eq!(owner.suspect_count(), 1);
+    owner.finish_close();
+    owner.before_drop(&[0; 20], true, Some(now));
+    assert_eq!(owner.suspect_count(), 1);
+}

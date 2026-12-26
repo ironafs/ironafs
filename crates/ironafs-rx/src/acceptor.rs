@@ -351,7 +351,7 @@ impl<'a> Acceptor<'a> {
         if (numbered && head.call > NUMBER_MAX) || existing.is_some_and(|slot| slot.stale(head)) {
             return Err(DropReason::StaleCall);
         }
-        if head.sequence != 1 || head.connection & 3 != 0 || !matches!(head.flags, 0x05 | 0x07) {
+        if !head.starts_incoming() {
             return Err(DropReason::Unmatched);
         }
         if head.service != self.service.id {

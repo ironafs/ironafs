@@ -4,7 +4,7 @@
 //! Nonblocking datagrams under the connection owner's ordering.
 
 use ironafs_rx::{Peer, machine::Local};
-use std::io::ErrorKind;
+use std::{fmt, io::ErrorKind};
 
 /// One transport operation's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub enum Io<T> {
 }
 
 /// Metadata of the prefix copied into the receive buffer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Received {
     /// End of the copied prefix.
     pub len: usize,
@@ -28,6 +28,16 @@ pub struct Received {
     pub local: Local,
     /// Reported source endpoint.
     pub peer: Peer,
+}
+
+impl fmt::Debug for Received {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Received")
+            .field("len", &self.len)
+            .field("cut", &self.cut)
+            .field("local", &self.local)
+            .finish_non_exhaustive()
+    }
 }
 
 /// I/O supplied by the wrapper. Both operations return without waiting.

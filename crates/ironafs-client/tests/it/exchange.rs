@@ -8,10 +8,11 @@ use std::{io::ErrorKind, time::Duration};
 use ironafs_client::{CallError, Close, Io, PublishError, Server};
 use ironafs_rx::{NoReplyCause, NotSentCause, NullClass, RpcError, ServiceId};
 use ironafs_test_support::Flag;
+use ironafs_time::Clock;
 
 use super::script::{
-    Draw, Script, Time, ack, answer, call, callback, cell, completion, open, owner, packet, peer,
-    policy, reply, request,
+    Draw, Sample, Script, Time, answer, call, callback, cell, completion, open, owner, packet,
+    peer, policy, reply, request,
 };
 
 #[test]
@@ -67,12 +68,22 @@ fn crossed_first_contact_retries_once_then_publishes_current_tickets() {
 
 #[test]
 fn failed_send_stamp_has_a_fixed_late_verdict() {
-    for post in [None, Some(Duration::from_secs(120))] {
+    for bracket in ["failed", "deadline", "doubt"] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut owner = owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut owner, Server::File);
         owner.begin(call(fs, time.deadline(), None)).unwrap();
-        time.samples([Some(Duration::ZERO), Some(Duration::ZERO), post]);
+        let now = time.sample().unwrap();
+        let post = match bracket {
+            "failed" => Sample::Failed,
+            "deadline" => Sample::Advance(Duration::from_secs(120)),
+            _ => {
+                let mut doubtful = now;
+                doubtful.doubt.boot += 1;
+                Sample::Exact(doubtful)
+            }
+        };
+        time.scripted([Sample::Exact(now), Sample::Exact(now), post]);
         script.read(reply(1, b"too late"));
         owner.turn();
         let result = owner.take().unwrap().unwrap_err();
@@ -332,23 +343,7 @@ fn each_ack_form_obeys_its_send_fence() {
             let mut owner = owner(&time, &draw, &cell, script.clone());
             let fs = open(&mut owner, Server::File);
             owner.begin(call(fs, time.deadline(), None)).unwrap();
-            let (incoming, expected) = match reason {
-                1 => (
-                    packet([42, 4, 1, 1, 5], 1, 2, 1, b"more"),
-                    ack(1, 2, 1, 2, 1, 5),
-                ),
-                7 => {
-                    let mut body = [0; 37];
-                    body[7] = 1;
-                    body[16] = 6;
-                    (
-                        packet([42, 4, 1, 0, 5], 2, 2, 1, &body),
-                        ack(1, 2, 7, 1, 0, 5),
-                    )
-                }
-                8 => (packet([42, 4, 1, 1, 5], 1, 0, 1, b"more"), completion(1, 2)),
-                _ => (reply(1, b"final"), completion(1, 2)),
-            };
+            let (incoming, expected) = super::script::feedback(reason);
             script.read(incoming);
             owner.turn();
             if close {

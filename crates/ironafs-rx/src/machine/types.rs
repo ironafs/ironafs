@@ -213,13 +213,20 @@ pub struct Bracket {
 }
 
 impl Bracket {
+    /// Whether either clock used to measure hand-off moved backwards.
+    #[must_use]
+    pub fn regressed(self, deadline: Deadline) -> bool {
+        self.pre.zip(self.post).is_some_and(|(pre, post)| {
+            pre.awake > post.awake || (deadline.boot_at().is_some() && pre.boot > post.boot)
+        })
+    }
+
     /// Tests the bracket with the same clocks as the outgoing machine.
     #[must_use]
     pub fn failure(self, deadline: Deadline) -> Option<Failure> {
         let clock_failed = match (self.pre, self.post) {
-            (Some(pre), Some(post)) => {
-                pre.awake > post.awake
-                    || (deadline.boot_at().is_some() && pre.boot > post.boot)
+            (Some(_), Some(_)) => {
+                self.regressed(deadline)
                     || [self.pre, self.post].into_iter().any(|stamp| {
                         matches!(
                             deadline_failure(deadline, stamp),

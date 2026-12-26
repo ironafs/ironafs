@@ -1,0 +1,457 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Closing, crossed tickets and the receive-only publication drain.
+
+use std::{io::ErrorKind, time::Duration};
+
+use ironafs_client::{CallError, Close, PublishError, Server};
+use ironafs_rx::{
+    EndpointGeneration, NoReplyCause, NotSentCause, NullClass, RpcError, ServiceId,
+    packet::DropReason,
+};
+use ironafs_test_support::Flag;
+use ironafs_time::{AwakeInstant, Clock, ClockKind};
+
+use super::script::{
+    Cancel, Draw, LOCAL, Sample, Script, Time, call, callback, cell, open, owner, peer, reply,
+    ticket,
+};
+
+#[test]
+fn closing_uses_the_same_bound_at_open_and_finish() {
+    for at_open in [true, false] {
+        for (name, elapsed) in [
+            ("exact bound", Duration::from_millis(50)),
+            ("over bound", Duration::from_millis(51)),
+            ("entry failed", Duration::ZERO),
+            ("finish failed", Duration::ZERO),
+            ("awake backwards", Duration::ZERO),
+            ("boot doubt", Duration::ZERO),
+            ("awake doubt", Duration::ZERO),
+        ] {
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+            let mut site = owner(&time, &draw, &cell, script.clone());
+            let vl = open(&mut site, Server::Location);
+            open(&mut site, Server::File);
+            time.advance(Duration::from_millis(1));
+            let mut now = time.sample().unwrap();
+            if name == "entry failed" {
+                time.samples([None]);
+            }
+            site.close(Close::ServiceLost);
+            if name == "entry failed" {
+                // Closing is still in progress, so the public open would
+                // finish it and mask a missing veto in the entry step.
+                let result = site.open(Server::File, peer(), ServiceId(1), &NullClass);
+                assert_eq!(result, Err(RpcError::NotSent(NotSentCause::Closed)));
+            }
+            time.advance(elapsed);
+            match name {
+                "finish failed" => time.samples([None]),
+                "awake backwards" => {
+                    now.awake = AwakeInstant::from_nanos(0);
+                    time.scripted([Sample::Exact(now)]);
+                }
+                "boot doubt" => {
+                    now.doubt.boot += 1;
+                    time.scripted([Sample::Exact(now)]);
+                }
+                "awake doubt" => {
+                    now.doubt.awake += 1;
+                    time.scripted([Sample::Exact(now)]);
+                }
+                _ => {}
+            }
+            if !at_open {
+                site.finish_close();
+            }
+            let result = site.open(Server::Location, peer(), ServiceId(1), &NullClass);
+            if name == "exact bound" {
+                assert_eq!(result, Ok(ironafs_rx::ConnId(3)));
+                // A permitted open during Closing leaves its finish to a
+                // separate step, which must still measure from entry.
+                time.advance(Duration::from_millis(1));
+                site.finish_close();
+            } else {
+                let cause = if at_open && name == "finish failed" {
+                    NotSentCause::ClockFailed
+                } else {
+                    NotSentCause::Closed
+                };
+                assert_eq!(
+                    result,
+                    Err(RpcError::NotSent(cause)),
+                    "{name} at_open={at_open}"
+                );
+            }
+            let closed = match name {
+                "exact bound" => at_open,
+                "finish failed" => !at_open,
+                _ => true,
+            };
+            let mut read = call(vl, time.deadline(), None);
+            read.server = Server::Location;
+            assert_eq!(
+                site.begin(read),
+                if closed {
+                    Err(RpcError::NotSent(NotSentCause::Closed))
+                } else {
+                    Ok(())
+                },
+                "{name} at_open={at_open}"
+            );
+            assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+        }
+    }
+}
+
+#[test]
+fn planned_read_checks_time_before_crossing_at_handoff_and_take() {
+    for at_handoff in [true, false] {
+        for (cause, after) in [
+            (NotSentCause::Deadline, NoReplyCause::Deadline),
+            (NotSentCause::ClockFailed, NoReplyCause::ClockFailed),
+        ] {
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+            let mut site = owner(&time, &draw, &cell, script.clone());
+            let fs = open(&mut site, Server::File);
+            let plan = ticket(
+                &mut site,
+                &script,
+                fs,
+                1,
+                time.deadline_in(Duration::from_millis(100)),
+                None,
+            );
+            let target = if at_handoff {
+                open(&mut site, Server::File)
+            } else {
+                fs
+            };
+            let deadline = time.deadline_on(ClockKind::Awake, Duration::from_secs(120));
+            site.begin(call(target, deadline, Some(&plan))).unwrap();
+            if !at_handoff {
+                script.read(callback(2));
+                site.turn();
+                site.turn();
+                script.read(reply(2, b"crossed"));
+                site.turn();
+                site.turn();
+                assert_eq!(site.suspect_count(), 1);
+            }
+            if cause == NotSentCause::Deadline {
+                time.advance(Duration::from_millis(100));
+            } else {
+                let mut now = time.sample().unwrap();
+                now.doubt.boot += 1;
+                time.scripted([Sample::Exact(now), Sample::Exact(now)]);
+            }
+            let sent = script.writes();
+            if at_handoff {
+                site.turn();
+            }
+            assert_eq!(
+                site.take().unwrap().unwrap_err(),
+                CallError::Rpc(if at_handoff {
+                    RpcError::NotSent(cause)
+                } else {
+                    RpcError::NoReply(after)
+                }),
+                "at_handoff={at_handoff} {cause:?}"
+            );
+            assert_eq!(script.writes(), sent);
+            if !at_handoff {
+                assert_eq!(
+                    site.begin(call(fs, deadline, None)),
+                    Err(RpcError::NotSent(NotSentCause::Closed))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn publication_checks_both_ticket_times_and_fences_before_stale() {
+    for case in [
+        "shutdown",
+        "veto",
+        "service",
+        "policy",
+        "permit",
+        "cancel",
+        "sample",
+        "active",
+        "relationship",
+        "rights",
+    ] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let long = time.deadline_on(ClockKind::Awake, Duration::from_secs(120));
+        let plan = ticket(&mut site, &script, fs, 1, long, None);
+        let result = ticket(
+            &mut site,
+            &script,
+            fs,
+            2,
+            time.deadline_in(Duration::from_millis(100)),
+            Some(&plan),
+        );
+        let cancel = Cancel::default();
+        let mut pair = [&plan, &plan];
+        let expected = match case {
+            "shutdown" => {
+                site.close(Close::Shutdown);
+                PublishError::Refused(NotSentCause::Closed)
+            }
+            "veto" => {
+                time.samples([None]);
+                site.close(Close::ServiceLost);
+                PublishError::Refused(NotSentCause::Closed)
+            }
+            "service" => {
+                site.close(Close::ServiceLost);
+                PublishError::Refused(NotSentCause::Closed)
+            }
+            "policy" => {
+                site.close(Close::Policy(None));
+                PublishError::Refused(NotSentCause::Closed)
+            }
+            "permit" => {
+                site.close(Close::Policy(Some(super::script::policy(
+                    &cell, true, false,
+                ))));
+                PublishError::Refused(NotSentCause::Closed)
+            }
+            "cancel" => {
+                cancel.fire();
+                site.begin(call(fs, long, None)).unwrap();
+                PublishError::Refused(NotSentCause::Cancelled)
+            }
+            "sample" => {
+                time.samples([None]);
+                PublishError::Refused(NotSentCause::ClockFailed)
+            }
+            "active" => {
+                site.begin(call(fs, long, None)).unwrap();
+                pair = [&plan, &result];
+                PublishError::Stale
+            }
+            "relationship" => PublishError::Stale,
+            "rights" => {
+                pair = [&plan, &result];
+                PublishError::Rights
+            }
+            _ => panic!("unexpected test row"),
+        };
+        let writes = script.writes();
+        assert_eq!(
+            site.publish(
+                pair,
+                &cancel,
+                |_| {
+                    assert_eq!(case, "rights");
+                    false
+                },
+                ()
+            ),
+            Err(expected),
+            "{case}"
+        );
+        assert_eq!(script.writes(), writes);
+    }
+}
+
+#[test]
+fn publication_checks_second_ticket_time_before_first_ticket_stale() {
+    for case in ["valid", "deadline", "doubt"] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let long = time.deadline_on(ClockKind::Awake, Duration::from_secs(120));
+        let plan = ticket(&mut site, &script, fs, 1, long, None);
+        let result = ticket(
+            &mut site,
+            &script,
+            fs,
+            2,
+            time.deadline_in(Duration::from_millis(100)),
+            Some(&plan),
+        );
+        let cancel = Cancel::default();
+
+        // Make only the first ticket's owner wrong while keeping
+        // the pair structurally valid and the second ticket local.
+        let other_draw = Draw::new();
+        let other_script = Script::default();
+        let mut other = owner(&time, &other_draw, &cell, other_script.clone());
+        let other_fs = open(&mut other, Server::File);
+        let foreign = ticket(&mut other, &other_script, other_fs, 1, long, None);
+        let expected = if case == "deadline" {
+            time.advance(Duration::from_millis(100));
+            PublishError::Refused(NotSentCause::Deadline)
+        } else if case == "doubt" {
+            let mut now = time.sample().unwrap();
+            now.doubt.boot += 1;
+            time.scripted([Sample::Exact(now)]);
+            PublishError::Refused(NotSentCause::ClockFailed)
+        } else {
+            PublishError::Stale
+        };
+        let writes = script.writes();
+        assert_eq!(
+            site.publish(
+                [&foreign, &result],
+                &cancel,
+                |_| panic!("premature rights"),
+                ()
+            ),
+            Err(expected),
+            "{case}"
+        );
+        assert_eq!(script.writes(), writes);
+    }
+}
+
+#[test]
+fn publication_drain_counts_hints_and_pre_lookup_drops_without_routing() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    let deadline = time.deadline();
+    let plan = ticket(&mut site, &script, fs, 1, deadline, None);
+    let result = ticket(&mut site, &script, fs, 2, deadline, Some(&plan));
+    let writes = script.writes();
+    script.receive_error(ErrorKind::ConnectionRefused);
+    script.read(vec![0; 20]);
+    let mut invalid = callback(1);
+    invalid[20] = 0;
+    script.read(invalid);
+    script.read_at(peer(), (LOCAL.0, EndpointGeneration(8)), false, callback(1));
+    script.read(callback(1));
+    script.read(reply(2, b"late"));
+    assert_eq!(
+        site.publish([&plan, &result], &Flag::default(), |_| true, 7),
+        Ok(7)
+    );
+    assert_eq!(script.unread(), 0);
+    assert_eq!(site.socket_hints(), 1);
+    assert_eq!(site.suspect_count(), 0);
+    assert_eq!(site.acceptor_reply_refused(), 0);
+    assert_eq!(site.outgoing_counts().dropped(DropReason::TooShort), 1);
+    assert_eq!(site.incoming_counts().dropped(DropReason::UnknownType), 1);
+    assert_eq!(
+        site.incoming_counts()
+            .source(peer().0.ip())
+            .unwrap()
+            .unmatched,
+        1
+    );
+    assert_eq!(site.outgoing_counts().source(peer().0.ip()), None);
+    site.turn();
+    assert_eq!(script.writes(), writes);
+}
+
+#[test]
+fn publication_drain_rechecks_time_before_each_read_after_hint() {
+    for cause in [NotSentCause::Deadline, NotSentCause::ClockFailed] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let deadline = time.deadline_in(Duration::from_millis(100));
+        let plan = ticket(&mut site, &script, fs, 1, deadline, None);
+        let result = ticket(&mut site, &script, fs, 2, deadline, Some(&plan));
+        script.receive_error(ErrorKind::ConnectionRefused);
+        script.read(callback(1));
+        if cause == NotSentCause::Deadline {
+            time.samples([Some(Duration::ZERO), Some(Duration::from_millis(100))]);
+        } else {
+            let good = time.sample().unwrap();
+            let mut doubtful = good;
+            doubtful.doubt.boot += 1;
+            time.scripted([Sample::Exact(good), Sample::Exact(doubtful)]);
+        }
+        let writes = script.writes();
+        assert_eq!(
+            site.publish(
+                [&plan, &result],
+                &Flag::default(),
+                |_| panic!("premature rights"),
+                ()
+            ),
+            Err(PublishError::Refused(cause))
+        );
+        assert_eq!(site.socket_hints(), 1);
+        assert_eq!(script.unread(), 1);
+        assert_eq!(script.writes(), writes);
+    }
+}
+
+#[test]
+fn publication_drain_checks_cancel_between_reads() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    let deadline = time.deadline();
+    let plan = ticket(&mut site, &script, fs, 1, deadline, None);
+    let result = ticket(&mut site, &script, fs, 2, deadline, Some(&plan));
+    let cancel = std::sync::Arc::new(Cancel::default());
+    script.cancel_on_read(cancel.clone());
+    script.read(callback(1));
+    script.read(callback(2));
+    let writes = script.writes();
+    assert_eq!(
+        site.publish(
+            [&plan, &result],
+            cancel.as_ref(),
+            |_| panic!("premature rights"),
+            ()
+        ),
+        Err(PublishError::Refused(NotSentCause::Cancelled)),
+    );
+    assert_eq!(script.unread(), 1);
+    assert_eq!(site.suspect_count(), 0);
+    assert_eq!(script.writes(), writes);
+}
+
+#[test]
+fn take_rechecks_refusals_after_a_stale_handoff_was_staged() {
+    for cause in [
+        NotSentCause::Closed,
+        NotSentCause::Cancelled,
+        NotSentCause::ClockFailed,
+        NotSentCause::Deadline,
+    ] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let plan = ticket(
+            &mut site,
+            &script,
+            fs,
+            1,
+            time.deadline_in(Duration::from_millis(100)),
+            None,
+        );
+        let target = open(&mut site, Server::File);
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let mut read = call(target, time.deadline(), Some(&plan));
+        read.cancel = cancel.clone();
+        site.begin(read).unwrap();
+        let writes = script.writes();
+        site.turn();
+        match cause {
+            NotSentCause::Closed => site.close(Close::Connection(fs)),
+            NotSentCause::Cancelled => cancel.fire(),
+            NotSentCause::ClockFailed => time.samples([None]),
+            NotSentCause::Deadline => time.advance(Duration::from_millis(100)),
+            _ => panic!("unexpected test row"),
+        }
+        assert_eq!(
+            site.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NotSent(cause))
+        );
+        assert_eq!(script.writes(), writes);
+    }
+}

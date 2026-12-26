@@ -98,10 +98,21 @@ impl Header {
         bytes.get(20) == Some(&DATA) && bytes.get(21).is_none_or(|flags| flags & INITIATOR != 0)
     }
 
+    /// Whether a receive prefix includes the packet type octet.
+    #[must_use]
+    pub fn has_type(bytes: &[u8]) -> bool {
+        bytes.get(20).is_some()
+    }
+
     /// Whether this header can start a single-packet incoming call.
     #[must_use]
     pub const fn starts_incoming(self) -> bool {
-        self.packet_type == DATA && self.sequence == 1 && self.from_initiator()
+        self.packet_type == DATA
+            && self.sequence == 1
+            && self.connection.trailing_zeros() >= 2
+            && self.call != 0
+            && self.call <= NUMBER_MAX
+            && matches!(self.flags, 0x05 | 0x07)
     }
 
     /// Whether the packet came from the connection initiator.

@@ -11,13 +11,13 @@ use ironafs_rx::{
         AckResult, Bracket, Input, Notice, READ_BATCH, RequestResult, Send, SendKind, SendResult,
         deadline_failure,
     },
-    packet::{DropReason, Frame, HEADER_SIZE, Header, NUMBER_MAX, PACKET_MAX},
+    packet::{DropReason, Frame, HEADER_SIZE, Header, PACKET_MAX},
 };
 use ironafs_time::{AwakeInstant, BootInstant, Stamp};
 
 use super::{
     Admission, Owner,
-    calls::{CallError, PublishError, check_time, rpc},
+    calls::{CallError, check_time, rpc},
 };
 use crate::{Datagram, Io};
 
@@ -96,12 +96,23 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn send(&mut self, action: Send, bytes: &[u8]) {
-        let mut fault = false;
+        let fault;
         let mut refusal = None;
+        let mut pre = None;
         let mut post = None;
-        let result = match self.pre_send(action) {
-            Ok(pre) => {
+        let result = match self.pre_send(action, &mut pre) {
+            Ok(()) => {
                 let sent = self.attempt(action, bytes);
+                post = self.clock.sample().ok();
+                if let Some(now) = post {
+                    let _ = self.acceptor.tick(Some(now));
+                }
+                let bracket = Bracket { pre, post };
+                fault = post.is_none()
+                    || self
+                        .active
+                        .as_ref()
+                        .is_some_and(|call| bracket.regressed(call.deadline));
                 if action.kind == SendKind::Ack {
                     SendResult::Ack(if matches!(sent, Io::Accepted(())) {
                         AckResult::Accepted
@@ -109,12 +120,9 @@ impl<D: Datagram> Owner<'_, D> {
                         AckResult::Lost
                     })
                 } else {
-                    post = self.clock.sample().ok();
-                    fault = post.is_none();
                     let request = if sent == Io::WouldBlock {
                         RequestResult::Blocked(post.map(|stamp| stamp.awake))
                     } else {
-                        let bracket = Bracket { pre, post };
                         if let Some(call) = &self.active {
                             let ticket = (call.link.kind == crate::Server::File)
                                 .then(|| self.make_ticket(call));
@@ -162,19 +170,24 @@ impl<D: Datagram> Owner<'_, D> {
                 && let Some(call) = &mut self.active
             {
                 call.refusal.get_or_insert(error);
-                if call.outcome.is_none() {
-                    self.step(Input::Cancel(action.call), post);
+                if call.outcome.is_none() && !fault {
+                    let now = post.or(pre).or_else(|| {
+                        let now = self.sample().ok()?;
+                        let _ = self.acceptor.tick(Some(now));
+                        Some(now)
+                    });
+                    if let Some(now) = now {
+                        self.step(Input::Cancel(action.call), Some(now));
+                    }
                 }
             }
             if fault {
                 self.fault();
-            } else if let Some(now) = post {
-                let _ = self.acceptor.tick(Some(now));
             }
         }
     }
 
-    fn pre_send(&self, action: Send) -> Result<Option<Stamp>, (CallError, bool)> {
+    fn pre_send(&mut self, action: Send, pre: &mut Option<Stamp>) -> Result<(), (CallError, bool)> {
         let call = self
             .active
             .as_ref()
@@ -191,7 +204,14 @@ impl<D: Datagram> Owner<'_, D> {
         self.check(call.link.kind, Some(wire), false)
             .map_err(error)?;
         if action.completion {
-            return Ok(None);
+            return Ok(());
+        }
+        let plan = call
+            .planning
+            .as_ref()
+            .filter(|_| action.kind == SendKind::Request);
+        if let Some(plan) = plan {
+            self.check_ticket_link(plan, false).map_err(error)?;
         }
         if call.cancel.is_set() {
             return Err(error(NotSentCause::Cancelled));
@@ -200,25 +220,23 @@ impl<D: Datagram> Owner<'_, D> {
             .clock
             .sample()
             .map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
+        *pre = Some(now);
+        let _ = self.acceptor.tick(Some(now));
         let margin = if action.kind == SendKind::Request {
             self.margin
         } else {
             Duration::ZERO
         };
         check_time(call.deadline, now, margin).map_err(error)?;
-        if let Some(plan) = &call.planning
-            && action.kind == SendKind::Request
-        {
+        if let Some(plan) = plan {
+            plan.check_time(now).map_err(error)?;
             if plan.connection != wire.handle {
                 return Err((CallError::Stale, false));
             }
-            self.fence_ticket(plan, now)
-                .map_err(|reason| match reason {
-                    PublishError::Refused(cause) => error(cause),
-                    _ => (CallError::Stale, false),
-                })?;
+            self.fence_ticket(plan)
+                .map_err(|_| (CallError::Stale, false))?;
         }
-        Ok(Some(now))
+        Ok(())
     }
 
     fn attempt(&mut self, action: Send, bytes: &[u8]) -> Io<()> {
@@ -297,11 +315,7 @@ impl<D: Datagram> Owner<'_, D> {
             Io::WouldBlock => return Ok(true),
             Io::Error(kind) => {
                 self.hint(kind);
-                return if publishing {
-                    Err(NotSentCause::ProtocolViolation)
-                } else {
-                    Ok(false)
-                };
+                return Ok(false);
             }
             Io::Accepted(read) => read,
         };
@@ -313,9 +327,6 @@ impl<D: Datagram> Owner<'_, D> {
             self.fault();
             return Err(NotSentCause::ClockFailed);
         };
-        if publishing {
-            return Ok(false);
-        }
         let incoming = bytes.get(21).is_some_and(|flags| flags & 1 != 0);
         let frame = if cut {
             Err(DropReason::TooLong)
@@ -327,6 +338,7 @@ impl<D: Datagram> Owner<'_, D> {
             Ok(_) if read.local != self.local => {
                 self.drop_packet(incoming, read.peer, now, DropReason::Unmatched);
             }
+            Ok(_) if publishing => {}
             Ok(frame) if incoming => {
                 if self.admission == Admission::Closed {
                     let reason = if frame.header().starts_incoming() {
@@ -352,6 +364,9 @@ impl<D: Datagram> Owner<'_, D> {
                 Some(now),
             ),
         }
+        if publishing {
+            return Ok(false);
+        }
         let (boot, awake) = self.due();
         if boot.is_some_and(|at| at <= now.boot) || awake.is_some_and(|at| at <= now.awake) {
             return Err(NotSentCause::Deadline);
@@ -376,14 +391,13 @@ impl<D: Datagram> Owner<'_, D> {
                         && Header::decode(head).is_ok_and(|head| {
                             head.service == ServiceId(1)
                                 && head.security_index == 0
-                                && head.connection.trailing_zeros() >= 2
-                                && (1..=NUMBER_MAX).contains(&head.call)
-                                && head.sequence == 1
-                                && matches!(head.flags, 0x05 | 0x07)
+                                && head.starts_incoming()
                         })
                 });
         if self.admission != Admission::Closed
-            && (now.is_none() || (Header::possible_initiator_data(bytes) && !exceptional))
+            && (now.is_none()
+                || (cut && !Header::has_type(bytes))
+                || (Header::possible_initiator_data(bytes) && !exceptional))
         {
             if let Some(count) = self.count.checked_add(1) {
                 self.count = count;
@@ -395,3 +409,6 @@ impl<D: Datagram> Owner<'_, D> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

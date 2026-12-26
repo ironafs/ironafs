@@ -134,8 +134,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         class: &dyn SecurityObject,
     ) -> Result<ConnId, RpcError> {
         let now = self.sample().map_err(RpcError::NotSent)?;
+        if let Admission::Closing(entry) = self.admission
+            && !closing_within_bound(entry, now)
+        {
+            let _ = self.acceptor.purge(None);
+            self.end_closing(false);
+        }
         self.check(kind, None, false).map_err(RpcError::NotSent)?;
-        if class.index() != ironafs_rx::NullClass.index() {
+        let null = ironafs_rx::NullClass;
+        if class.index() != null.index()
+            || class.level() != null.level()
+            || class.overhead() != null.overhead()
+        {
             return Err(RpcError::NotSent(NotSentCause::Security(
                 SecurityFailure::new(),
             )));
@@ -258,7 +268,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn enter_closing(&mut self) {
         if self.admission == Admission::Open {
             self.closing_permit = self.permit();
-            self.admission = Admission::Closing(self.clock.sample().ok());
+            let entry = self.clock.sample().ok();
+            self.admission = Admission::Closing(entry);
+            if entry.is_none() {
+                self.veto = true;
+            }
             if let Some(period) = self.period.checked_add(1) {
                 self.period = period;
             } else {
@@ -301,14 +315,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.retire_refused();
         let purged = self.acceptor.purge(None).is_ok();
         let finish = self.sample().ok();
-        let measured = entry.zip(finish).is_some_and(|(entry, end)| {
-            entry.doubt == end.doubt
-                && end
-                    .awake
-                    .checked_duration_since(entry.awake)
-                    .is_some_and(|d| d <= CLOSE_BOUND)
-        });
-        if !purged || !measured {
+        self.end_closing(purged && finish.is_some_and(|now| closing_within_bound(entry, now)));
+    }
+
+    fn end_closing(&mut self, clean: bool) {
+        if !clean {
             self.veto = true;
             self.retire_refused();
         }
@@ -395,8 +406,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 }
 
+fn closing_within_bound(entry: Option<Stamp>, now: Stamp) -> bool {
+    entry.is_some_and(|entry| {
+        entry.doubt == now.doubt
+            && now
+                .awake
+                .checked_duration_since(entry.awake)
+                .is_some_and(|elapsed| elapsed <= CLOSE_BOUND)
+    })
+}
+
 impl<D> fmt::Debug for Owner<'_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Owner").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests;

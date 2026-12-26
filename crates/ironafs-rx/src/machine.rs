@@ -156,6 +156,12 @@ impl Machine {
         Some(self.live.get(self.handles.get(&conn)?)?.aborts)
     }
 
+    /// Whether the connection still has a live machine entry.
+    #[must_use]
+    pub fn is_open(&self, conn: ConnId) -> bool {
+        self.handles.contains_key(&conn)
+    }
+
     /// Earliest due instant on each clock. Ready sends can be drained at once.
     #[must_use]
     pub fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {

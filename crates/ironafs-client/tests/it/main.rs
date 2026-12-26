@@ -6,4 +6,7 @@
 //! Scripted exchanges through the connection owner's public API.
 
 mod exchange;
+mod fences;
+mod refusals;
 mod script;
+mod transport;

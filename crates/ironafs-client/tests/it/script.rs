@@ -6,6 +6,7 @@
 use std::{
     cell::RefCell,
     collections::VecDeque,
+    io::ErrorKind,
     net::Ipv4Addr,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -23,14 +24,37 @@ use ironafs_rx::{
 };
 use ironafs_test_support::{Flag, SeededClock};
 use ironafs_time::{
-    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Rng, RngError, Stamp,
-    Waited, WallTime, Watch,
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Registration, Rng, RngError,
+    Stamp, Waited, Waker, WallTime, Watch, WatchFull,
 };
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
 pub(super) const QUESTION: &[u8; 4] = b"\0\x01\0\x02";
 pub(super) const BODY: &[u8] = b"read";
 const TEMPLATE: [u8; 440] = [0x17; 440];
+
+#[derive(Default)]
+pub(super) struct Cancel(Mutex<Flag>);
+
+impl Cancel {
+    pub(super) fn fire(&self) {
+        *self.0.lock().unwrap() = Flag::set();
+    }
+}
+
+impl Watch for Cancel {
+    fn is_set(&self) -> bool {
+        self.0.lock().unwrap().is_set()
+    }
+
+    fn register(&self, waker: Arc<dyn Waker>) -> Result<Registration, WatchFull> {
+        self.0.lock().unwrap().register(waker)
+    }
+
+    fn deregister(&self, registration: Registration) {
+        self.0.lock().unwrap().deregister(registration);
+    }
+}
 
 const PLAN: [Procedure<'_>; 2] = [
     Procedure {
@@ -55,11 +79,15 @@ pub(super) fn peer() -> Peer {
 #[derive(Clone, Default)]
 pub(super) struct Script(Rc<RefCell<Packets>>);
 
+type DatagramPrefix = (Peer, Local, bool, Vec<u8>);
+
 #[derive(Default)]
 struct Packets {
-    receive: VecDeque<(Peer, Local, bool, Vec<u8>)>,
+    receive: VecDeque<Io<DatagramPrefix>>,
     send: VecDeque<Io<()>>,
     sent: Vec<Vec<u8>>,
+    accepted: usize,
+    cancel_on_read: Option<Arc<Cancel>>,
 }
 
 impl Script {
@@ -71,7 +99,23 @@ impl Script {
         self.0
             .borrow_mut()
             .receive
-            .push_back((source, local, cut, bytes));
+            .push_back(Io::Accepted((source, local, cut, bytes)));
+    }
+
+    pub(super) fn receive_error(&self, error: ErrorKind) {
+        self.0.borrow_mut().receive.push_back(Io::Error(error));
+    }
+
+    pub(super) fn unread(&self) -> usize {
+        self.0.borrow().receive.len()
+    }
+
+    pub(super) fn cancel_on_read(&self, cancel: Arc<Cancel>) {
+        self.0.borrow_mut().cancel_on_read = Some(cancel);
+    }
+
+    pub(super) fn accepted(&self) -> usize {
+        self.0.borrow().accepted
     }
 
     pub(super) fn send_result(&self, io: Io<()>) {
@@ -85,8 +129,14 @@ impl Script {
 
 impl Datagram for Script {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
-        let Some((peer, local, cut, packet)) = self.0.borrow_mut().receive.pop_front() else {
-            return Io::WouldBlock;
+        let mut state = self.0.borrow_mut();
+        if let Some(cancel) = state.cancel_on_read.take() {
+            cancel.fire();
+        }
+        let (peer, local, cut, packet) = match state.receive.pop_front() {
+            Some(Io::Accepted(packet)) => packet,
+            Some(Io::Error(error)) => return Io::Error(error),
+            Some(Io::WouldBlock) | None => return Io::WouldBlock,
         };
         let len = packet.len().min(bytes.len());
         bytes[..len].copy_from_slice(&packet[..len]);
@@ -103,13 +153,23 @@ impl Datagram for Script {
         assert_eq!(peer_addr, peer());
         let mut state = self.0.borrow_mut();
         state.sent.push(bytes.to_vec());
-        state.send.pop_front().unwrap_or(Io::Accepted(()))
+        let result = state.send.pop_front().unwrap_or(Io::Accepted(()));
+        if result == Io::Accepted(()) {
+            state.accepted += 1;
+        }
+        result
     }
 }
 
 pub(super) struct Time {
     clock: SeededClock,
-    samples: Mutex<VecDeque<Option<Duration>>>,
+    samples: Mutex<VecDeque<Sample>>,
+}
+
+pub(super) enum Sample {
+    Advance(Duration),
+    Failed,
+    Exact(Stamp),
 }
 
 impl Time {
@@ -125,6 +185,14 @@ impl Time {
     }
 
     pub(super) fn samples(&self, script: impl IntoIterator<Item = Option<Duration>>) {
+        self.scripted(
+            script
+                .into_iter()
+                .map(|sample| sample.map_or(Sample::Failed, Sample::Advance)),
+        );
+    }
+
+    pub(super) fn scripted(&self, script: impl IntoIterator<Item = Sample>) {
         self.samples.lock().unwrap().extend(script);
     }
 
@@ -133,19 +201,21 @@ impl Time {
     }
 
     pub(super) fn deadline(&self) -> Deadline {
+        self.deadline_in(Duration::from_secs(120))
+    }
+
+    pub(super) fn deadline_in(&self, duration: Duration) -> Deadline {
+        self.deadline_on(ClockKind::Boot, duration)
+    }
+
+    pub(super) fn deadline_on(&self, kind: ClockKind, duration: Duration) -> Deadline {
         struct Request {
             arrival: Stamp,
         }
         let request = Request {
             arrival: self.sample().unwrap(),
         };
-        deadline_after(
-            self,
-            ClockKind::Boot,
-            &request.arrival,
-            Duration::from_secs(120),
-        )
-        .unwrap()
+        deadline_after(self, kind, &request.arrival, duration).unwrap()
     }
 }
 
@@ -161,11 +231,12 @@ impl Clock for Time {
     }
     fn sample(&self) -> Result<Stamp, ClockError> {
         match self.samples.lock().unwrap().pop_front() {
-            Some(None) => Err(ClockError::new(ClockKind::Boot)),
-            Some(Some(d)) => {
+            Some(Sample::Failed) => Err(ClockError::new(ClockKind::Boot)),
+            Some(Sample::Advance(d)) => {
                 self.advance(d);
                 self.clock.sample()
             }
+            Some(Sample::Exact(stamp)) => Ok(stamp),
             None => self.clock.sample(),
         }
     }
@@ -305,6 +376,47 @@ pub(super) fn ack(
 
 pub(super) fn completion(call: u32, serial: u32) -> Vec<u8> {
     ack(call, serial, 8, 2, 1, 0)
+}
+
+pub(super) fn feedback(reason: u8) -> (Vec<u8>, Vec<u8>) {
+    match reason {
+        1 => (
+            packet([42, 4, 1, 1, 5], 1, 2, 1, b"more"),
+            ack(1, 2, 1, 2, 1, 5),
+        ),
+        7 => {
+            let mut body = [0; 37];
+            body[7] = 1;
+            body[16] = 6;
+            (
+                packet([42, 4, 1, 0, 5], 2, 2, 1, &body),
+                ack(1, 2, 7, 1, 0, 5),
+            )
+        }
+        8 => (packet([42, 4, 1, 1, 5], 1, 0, 1, b"more"), completion(1, 2)),
+        _ => (reply(1, b"final"), completion(1, 2)),
+    }
+}
+
+pub(super) fn abort() -> Vec<u8> {
+    packet([42, 4, 1, 0, 5], 4, 0, 1, &(-1_i32).to_be_bytes())
+}
+
+#[track_caller]
+pub(super) fn ticket(
+    owner: &mut Owner<'_, Script>,
+    script: &Script,
+    connection: ConnId,
+    number: u32,
+    deadline: Deadline,
+    plan: Option<&Ticket>,
+) -> Ticket {
+    script.read(reply(number, b"success"));
+    owner
+        .fetch(call(connection, deadline, plan))
+        .unwrap()
+        .ticket
+        .unwrap()
 }
 
 pub(super) fn open(owner: &mut Owner<'_, Script>, kind: Server) -> ConnId {
