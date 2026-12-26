@@ -9,7 +9,7 @@
 use ironafs_test_support::ScriptedCore;
 use ironafs_vfs::{
     Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, HandleId, Mint,
-    VfsError,
+    Reply, VfsError,
 };
 
 use crate::support::{ALICE, FILE};
@@ -254,6 +254,31 @@ fn release_of_a_dead_handle_is_not_a_fault() {
     core.release(first, revoked);
     core.retire_generation(ALICE_CONTEXT);
     core.release(first, retired);
+    assert_eq!(core.layer_faults(first), 0);
+}
+
+#[test]
+fn release_completes_with_success_even_when_it_is_a_fault() {
+    let (mut core, first, _) = core();
+    let cap = handle(&mut core, first);
+    let again = Mint::new().handle(first, cap.handle(), cap.nonce());
+    for (released, faults) in [(cap, 0), (again, 1)] {
+        let completion = core.release(first, released).unwrap();
+        assert!(matches!(completion.outcome, Ok(Reply::Done)));
+        assert_eq!(completion.ignored_extensions.tags(), []);
+        assert_eq!(core.layer_faults(first), faults);
+    }
+}
+
+#[test]
+fn release_after_detach_gets_no_completion_and_is_not_a_fault() {
+    let (mut core, first, _) = core();
+    let cap = handle(&mut core, first);
+    let probe = Mint::new().handle(first, cap.handle(), cap.nonce());
+    core.detach(first);
+    // The teardown ended the handle before its release arrived.
+    assert_eq!(core.check_handle(first, &probe), Err(VfsError::Stale));
+    assert!(core.release(first, cap).is_none());
     assert_eq!(core.layer_faults(first), 0);
 }
 

@@ -11,7 +11,7 @@
 //! cap is checked. A decoded request borrows the read buffer, and carries
 //! the one [`ReplyTo`] it takes, if it takes one.
 
-use ironafs_vfs::{Name, NameError, linux};
+use ironafs_vfs::{ByteRange, Name, NameError, linux};
 
 use crate::init::{InitDefect, decode_init};
 use crate::reply::{InitReply, ReplyTo, shape};
@@ -627,13 +627,7 @@ fn decode_body(
         },
         Opcode::Read => {
             let read = decode_read(body)?;
-            let end = read
-                .offset
-                .checked_add(u64::from(read.size))
-                .ok_or(Malformed::OutOfRange)?;
-            if i64::try_from(end).is_err() {
-                return Err(Malformed::OutOfRange);
-            }
+            ByteRange::new(read.offset, u64::from(read.size)).map_err(|_| Malformed::OutOfRange)?;
             Request::Read {
                 read,
                 reply: ReplyTo::new(session, unique, read.size),

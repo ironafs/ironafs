@@ -19,11 +19,15 @@
 //! - weak and authoritative breaks (C24), and an injected purge failure,
 //!   which stales one node in every binding (C15, point 6).
 //!
-//! `ironafs-vfs` has the contract's values and not its operations, so this
-//! core has no read, lookup or reply path, and
-//! [`ScriptedCore::open_handle`] stands in for the contract's open.
+//! It does not implement the contract's operations
+//! ([`Core`](ironafs_vfs::Core)): it has no read, lookup or reply path.
+//! [`ScriptedCore::open_handle`] stands in for the contract's open, and
+//! [`ScriptedCore::release`] returns the completion that the contract's
+//! release writes to the binding.
 //!
 //! What it does not model:
+//! - request ids and the request table (5.8, point 1), so no release here
+//!   can name the id of an open request (5.2, point 1);
 //! - time: the core has no clock, so an event a binding neither
 //!   acknowledges nor reports stays open for ever, where the contract
 //!   treats it as a failed purge once its deadline passes (contract
@@ -40,8 +44,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ironafs_vfs::{
-    Ack, Attestation, BindingId, CallerCap, ContextId, Effects, Event, HandleCap, HandleId, NodeId,
-    PurgeFailed, Scope, VfsError,
+    Ack, Attestation, BindingId, CallerCap, Completion, ContextId, Effects, Event, HandleCap,
+    HandleId, IgnoredExtensions, NodeId, PurgeFailed, Reply, Scope, VfsError,
 };
 
 use ledger::Ledger;
@@ -241,8 +245,16 @@ impl ScriptedCore {
     /// `binding`, live or revoked. Release never fails (C9, point 4): any
     /// other capability releases nothing and is counted as a layer fault
     /// (contract specification, 5.6, point 2).
-    pub fn release(&mut self, binding: BindingId, cap: HandleCap) {
+    ///
+    /// Returns the release's one completion, always a success with nothing
+    /// ignored, or `None` if `binding` is not attached, so that nothing is
+    /// left to complete it to.
+    pub fn release(&mut self, binding: BindingId, cap: HandleCap) -> Option<Completion> {
         self.ledger.release(binding, cap);
+        self.streams.contains_key(&binding).then(|| Completion {
+            outcome: Ok(Reply::Done),
+            ignored_extensions: IgnoredExtensions::default(),
+        })
     }
 
     /// Scripts that `binding` has handed its operating system `node`, so

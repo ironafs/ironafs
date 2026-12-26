@@ -647,9 +647,11 @@ In this order; the first failure is the result.
       act on it without a look at the node: `find -type d`, of GNU
       findutils 4.9.0, looked up the entries sent as 0 and 4, and not those
       sent as 8 and 10 [OBSERVED: 12.1, FM6]. So a wrong kind can be a false
-      answer. The core gives the kind with each entry [vfs-contract 5.5],
-      and the encoder never writes zero, which says nothing of the kind
-      [OWN].
+      answer. The encoder takes a kind with each entry, and never writes
+      zero, which says nothing of the kind [OWN]. The contract's entry may
+      lack one, and may be `.` or `..` (vfs-contract 5.5, point 9). How a
+      layer passes such an entry on comes with the driver (issue #485), and
+      this point changes with it. Until then no layer lists a directory.
     - `.` and `..` are never written: a `Name` cannot hold them
       [vfs-contract 5.2]. The kernel adds none, so a program that lists the
       directory does not see them; `ls`, `find`, and `stat` of either name

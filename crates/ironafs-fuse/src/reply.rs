@@ -128,7 +128,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use ironafs_vfs::Name;
+use ironafs_vfs::{LinkTarget, Name};
 
 use crate::Errno;
 use crate::init::{
@@ -159,8 +159,6 @@ const STATX_OUT_SIZE: usize = 288;
 const DIRENT_HEAD_SIZE: usize = 24;
 /// Each directory record is padded to a multiple of this.
 const DIRENT_ALIGN: usize = 8;
-/// The longest symbolic-link target, in bytes (vfs-contract 5.2).
-const MAX_LINK_TARGET: usize = 4095;
 /// Linux's `NAME_MAX`, reported as `namelen`; [`ironafs_vfs::MAX_NAME_BYTES`].
 const NAME_MAX: u32 = 255;
 
@@ -731,7 +729,7 @@ impl ReplyTo<shape::Readlink> {
     /// [`EncodeError::LinkTarget`] for an empty target, one over 4,095
     /// bytes, or one holding a NUL.
     pub fn readlink(self, target: &[u8]) -> Result<Reply, Refused<shape::Readlink>> {
-        if target.is_empty() || target.len() > MAX_LINK_TARGET || target.contains(&0) {
+        if LinkTarget::check(target).is_err() {
             return Err(Refused {
                 error: EncodeError::LinkTarget,
                 reply: self,
