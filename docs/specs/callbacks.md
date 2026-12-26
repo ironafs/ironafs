@@ -2092,11 +2092,11 @@ two samples alone.
 SR5, the project's unshipped prototype answered both fileservers. In the
 first run it sent the 440 octets of 5.5, point 3: a program compared
 them, as captured at both ends, with that table and with the run's
-disposable UUID, and every word agreed. The UUID has octets above 127
-among its last eight. The second run changed word 0 to 1 and word 12 to
-the client's IPv4 address, and no other word. All four 213 results were
-empty. With either count, both servers acknowledged both answers and
-completed the opening call and all reads. No 205 occurred
+configured test UUID, and every word agreed. The UUID has octets above
+127 among its last eight. The second run changed word 0 to 1 and word 12
+to the configured client IPv4 address, and no other word. All four 213
+results were empty. With either count, both servers acknowledged both
+answers and completed the opening call and all reads. No 205 occurred
 `[CB2: OBSERVED]`. This is one release, one IPv4 path and first contact
 only. It gives no meaning to any field.
 
@@ -2145,13 +2145,14 @@ release, date, scenario and evidence label EXECUTED.
   release case) and in the M2 load tests; lower nothing below the
   measured peak.
 - **Q5. The first-read address count.** Recommend count 0 and all
-  address slots zero (5.5, point 3). Two servers accepted count 0, and
-  count 1 with only the local IPv4 address on which the query arrived
-  gave the same exchange (12.1, CB2), so count 0 stays. Rebind, reopening, loss, other
-  paths and other releases wait for TC3. If a
+  address slots zero (5.5, point 3). At first contact on one IPv4 path,
+  both servers of one release completed the exchange with count 0 and
+  with count 1 carrying the configured client IPv4 address (12.1, CB2).
+  Count 0 stays. How count 1 would choose its address, rebind,
+  reopening, loss, other paths and other releases wait for TC3. If a
   supported case needs count 1, the owner decides whether to disclose
-  that one address. A translated path
-  or a socket's wildcard bind gives no additional address to advertise.
+  that one address. A translated path or a socket's wildcard bind gives
+  no additional address to advertise.
 - **Q6. An incomplete break that expires.** Rx drops an incomplete
   request at its receive deadline without an event (row E1;
   [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known

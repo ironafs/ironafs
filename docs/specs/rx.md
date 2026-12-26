@@ -4025,29 +4025,35 @@ Observations of stock-client sends come from the stock campaigns.
 
 **Answer runs (EXECUTED).** On 2026-12-26 UTC, two runs in a fresh
 installation of the same lab, with the same releases. The client was the
-project's unshipped prototype, which now answers. Each run began from one
-saved state of the three machines and read from both fileservers. No
-capture dropped a packet, and for each server both ends hold the same
-packets. The observations are a program's counts, sizes, times, header
-fields and comparisons.
+project's unshipped prototype, which now answers. By the lab's own
+record, each run began from one saved state of the three machines, on
+the closed network, with a UUID made up for the lab. It read from both
+fileservers. The capture logs report no dropped packet, and for each
+server the measured Rx packets are the same at both ends. The
+observations are a program's counts, sizes, times, header fields and
+comparisons.
 
-5. **SR5. Answered first contact, two servers.** The runs' settings
-   differ only in the identity answer: address count 0 in the first, and
-   in the second count 1 with the client's IPv4 address
+5. **SR5. Answered first contact, two servers.** The runs' recorded
+   settings differ only in the identity answer: address count 0 in the
+   first, and in the second count 1 with the configured client IPv4
+   address, to which the servers had sent their questions
    ([callbacks.md](callbacks.md), 12.1, CB2). In all four first contacts
-   the fileserver sent 65538 as call 1, 0.879 to 2.318 ms after the
-   opening request, and 213 as call 2 on the same connection 0.341 to
-   0.499 ms later, after its ACK of the first answer. The questions were
-   one DATA packet each, of 32 and 76 octets, and the answers one each,
-   of 468 and 28. The server sent one ACK for each answer, with reason 8,
-   first packet 2 and no entries, and one PING, on the opening call. The
-   opening reply came after both answers. The opening call (65540) and
-   three status calls (132) drew one reply DATA packet each, and the
-   fetches (65537) of the root directory, a 40-octet file and a
-   65,536-octet file drew 2, 1 and 47. For both files the prototype's
-   digest, the digest of the octets on the wire and the server's own
-   agree. No 205 occurred and no DATA packet was sent twice. The runs
-   exercised no loss, no rebind, no reopening and no server restart.
+   the fileserver sent 65538 as call 1 and 213 as call 2 on the same
+   connection. In the client's captures, 65538 came 0.92 to 1.99 ms
+   after the opening request and 213 came 0.30 to 0.50 ms after 65538.
+   The questions were one DATA packet each, of 32 and 76 octets, and the
+   answers one each, of 468 and 28. The server sent one ACK for each
+   answer, with reason 8, first packet 2 and no entries, and one PING,
+   on the opening call. In the captures at both ends, the ACK of the
+   first answer came before 213, and the opening reply after both
+   answers. The opening call (65540) and three status calls (132) drew
+   one reply DATA packet each, and the fetches (65537) of the root
+   directory, a 40-octet file and a 65,536-octet file drew 2, 1 and 47.
+   For both files the prototype's digest and the digest of the octets on
+   the wire match the reference digest in the lab's volume log. No 205
+   occurred, and each DATA sequence number occurs once per call and
+   direction in each capture. The runs did not exercise loss, rebind,
+   reopening or a server restart.
 
 ## 13. Open questions
 
