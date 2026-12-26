@@ -1,0 +1,557 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The outgoing call machine (rx.md, 5.6–5.7 and Q1). One owner
+//! supplies time, applies permits and resolves each prepared send.
+
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use core::{mem, time::Duration};
+
+use ironafs_time::{AwakeInstant, BootInstant, MonotonicDeadline, Stamp};
+
+use crate::packet::{
+    self, ABORT, Body, DropReason, Frame, OutgoingAck, PACKET_MAX, PAYLOAD_MAX, PLAIN_ACK_SIZE,
+    SendHeader,
+};
+use crate::{AddrFamily, ConnId, NullClass, Reply, ReplyEvidence, SecurityObject};
+
+mod call;
+mod counts;
+mod types;
+
+use call::{Call, deadline_failure, remaining};
+pub use counts::{Counts, SourceCounts};
+pub use types::*;
+
+const IDENTITIES: usize = 4096;
+const READ_BATCH: usize = 64;
+const NUMBER_MAX: u32 = 0x7fff_ffff;
+const PING_INTERVAL: Duration = Duration::from_millis(250);
+
+struct Connection {
+    open: Open,
+    epoch: u32,
+    id: u32,
+    number: u32,
+    serial: u32,
+    last_ping: Option<AwakeInstant>,
+    aborts: u64,
+    call: Option<Call>,
+}
+
+impl Connection {
+    fn header(&mut self) -> SendHeader {
+        self.serial = self.serial.checked_add(1).unwrap_or(1);
+        SendHeader {
+            epoch: self.epoch,
+            connection: self.id,
+            call: self.number,
+            serial: self.serial,
+            service: self.open.service,
+        }
+    }
+
+    fn evidence(&self, stamp: Stamp) -> ReplyEvidence {
+        ReplyEvidence {
+            family: self.open.local.0,
+            local_generation: self.open.local.1,
+            epoch: self.epoch,
+            conn_id: self.id,
+            call_number: self.number,
+            security_index: NullClass.index(),
+            security_level: NullClass.level(),
+            received: Some(stamp),
+        }
+    }
+
+    fn finish(&mut self, outcome: Outcome, acks: &mut VecDeque<QueuedAck>, sink: &mut Sink<'_>) {
+        if let Some(call) = self.call.take() {
+            if !matches!(outcome, Outcome::Completed(_)) {
+                acks.retain(|ack| ack.call != call.id);
+            }
+            sink(Notice::Call(call.id, outcome));
+        }
+    }
+
+    fn fail(&mut self, cause: Failure, acks: &mut VecDeque<QueuedAck>, sink: &mut Sink<'_>) {
+        if let Some(call) = &self.call {
+            self.finish(Outcome::Failed(cause, call.sent()), acks, sink);
+        }
+    }
+
+    fn queue_ack(
+        &mut self,
+        form: OutgoingAck,
+        acks: &mut VecDeque<QueuedAck>,
+    ) -> Result<(), Failure> {
+        let header = self.header();
+        let call = self.call.as_mut().ok_or(Failure::ProtocolViolation)?;
+        let mut bytes = [0; PLAIN_ACK_SIZE];
+        packet::encode_ack(header, form, &mut bytes).map_err(|_| Failure::ProtocolViolation)?;
+        call.reply.delay = None;
+        if acks.len() >= READ_BATCH + IDENTITIES {
+            return Err(Failure::ProtocolViolation);
+        }
+        acks.try_reserve_exact(1)
+            .map_err(|_| Failure::ProtocolViolation)?;
+        acks.push_back(QueuedAck {
+            open: self.open,
+            call: call.id,
+            bytes,
+        });
+        Ok(())
+    }
+}
+
+struct QueuedAck {
+    open: Open,
+    call: CallId,
+    bytes: [u8; PLAIN_ACK_SIZE],
+}
+
+/// Bounded, deterministic state for one owner and one lab run.
+#[derive(Default)]
+pub struct Machine {
+    live: BTreeMap<u32, Connection>,
+    handles: BTreeMap<ConnId, u32>,
+    // Includes the live pairs so retirement needs no allocation.
+    pairs: BTreeSet<(u32, u32)>,
+    acks: VecDeque<QueuedAck>,
+    action: Option<Send>,
+    serial: u64,
+    reads: usize,
+    counts: Counts,
+}
+
+impl Machine {
+    /// Starts with no connections, reservations or work.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the run's counters.
+    #[must_use]
+    pub const fn counts(&self) -> &Counts {
+        &self.counts
+    }
+
+    /// Returns the matched ABORT count of a live connection.
+    #[must_use]
+    pub fn matched_aborts(&self, conn: ConnId) -> Option<u64> {
+        Some(self.live.get(self.handles.get(&conn)?)?.aborts)
+    }
+
+    /// Earliest due instant on each clock. Ready sends can be drained at once.
+    #[must_use]
+    pub fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
+        let calls = || self.live.values().filter_map(|conn| conn.call.as_ref());
+        let boot = calls()
+            .filter_map(|call| call.deadline.boot_at().map(MonotonicDeadline::instant))
+            .min();
+        let awake = calls().flat_map(Call::awake_due).flatten().min();
+        (boot, awake)
+    }
+
+    /// Applies one owner input. The sink stages notices without re-entry.
+    ///
+    /// # Errors
+    ///
+    /// An outstanding send blocks all inputs. After a full read batch,
+    /// a read waits until a drain reaches the end.
+    pub fn step(
+        &mut self,
+        stamp: Option<Stamp>,
+        input: Input<'_>,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DrainRequired> {
+        if self.action.is_some()
+            || (matches!(input, Input::Read { .. }) && self.reads >= READ_BATCH)
+        {
+            return Err(DrainRequired);
+        }
+        let stamp = if matches!(input, Input::ClockFault) {
+            None
+        } else {
+            stamp
+        };
+        match input {
+            Input::Close(handle) => self.close(handle, sink),
+            Input::Cancel(id) => {
+                if let Some(conn) = self
+                    .live
+                    .values_mut()
+                    .find(|conn| conn.call.as_ref().is_some_and(|call| call.id == id))
+                {
+                    conn.fail(Failure::Cancelled, &mut self.acks, sink);
+                }
+            }
+            _ => {}
+        }
+        // Count a valid ABORT on a call that time is about to remove.
+        // This pre-check can neither accept the datagram nor end the call.
+        if let (Input::Read { local, peer, bytes }, Some(now)) = (&input, stamp)
+            && bytes.len() == packet::HEADER_SIZE + size_of::<i32>()
+            && let Ok(frame) = Frame::decode(bytes, *peer)
+        {
+            self.count_overtaken_abort(*local, frame, now);
+        }
+        self.expire(stamp, sink);
+        match input {
+            Input::Open(open, draw) => sink(Notice::Opened(open.handle, self.open(open, draw))),
+            Input::Start(start) => {
+                if let Err(failure) = self.start(stamp, start) {
+                    sink(Notice::Call(start.call, Outcome::Failed(failure, false)));
+                }
+            }
+            Input::Read { local, peer, bytes } => {
+                self.reads = self.reads.saturating_add(1);
+                if let Some(now) = stamp
+                    && let Err(reason) = Frame::decode(bytes, peer)
+                        .and_then(|frame| self.read(local, frame, now, sink))
+                {
+                    self.counts.drop_packet(peer.0.ip(), now.awake, reason);
+                }
+            }
+            Input::Tick | Input::Writable => {
+                if let Some(now) = stamp {
+                    self.ready(now.awake, matches!(input, Input::Writable), sink);
+                }
+            }
+            Input::Close(_) | Input::Cancel(_) | Input::ClockFault => {}
+        }
+        Ok(())
+    }
+
+    fn open(
+        &mut self,
+        mut open: Open,
+        draw: &mut dyn FnMut(&mut [u8; 8]) -> bool,
+    ) -> Result<(), OpenError> {
+        open.peer = packet::normalize_peer(open.peer).map_err(|_| OpenError::BadEndpoint)?;
+        if open.peer.0.is_ipv4() != (open.local.0 == AddrFamily::V4) {
+            return Err(OpenError::BadEndpoint);
+        }
+        if self.handles.contains_key(&open.handle) {
+            return Err(OpenError::DuplicateHandle);
+        }
+        if open.permit == 0 {
+            return Err(OpenError::BadEndpoint);
+        }
+        if self.pairs.len() >= IDENTITIES {
+            self.counts.bound = self.counts.bound.saturating_add(1);
+            return Err(OpenError::Bound);
+        }
+        for _ in 0..8 {
+            let mut bytes = [0; 8];
+            if !draw(&mut bytes) {
+                return Err(OpenError::RandomFailed);
+            }
+            let ([epoch, id], []) = bytes.as_chunks::<4>() else {
+                return Err(OpenError::RandomFailed);
+            };
+            let epoch = u32::from_be_bytes(*epoch) & NUMBER_MAX;
+            let id = (u32::from_be_bytes(*id) & 0x3fff_ffff) << 2;
+            if epoch != 0
+                && id != 0
+                && !self.live.contains_key(&id)
+                && self.pairs.insert((epoch, id))
+            {
+                self.handles.insert(open.handle, id);
+                self.live.insert(
+                    id,
+                    Connection {
+                        open,
+                        epoch,
+                        id,
+                        number: 0,
+                        serial: 0,
+                        last_ping: None,
+                        aborts: 0,
+                        call: None,
+                    },
+                );
+                return Ok(());
+            }
+        }
+        self.counts.redraws = self.counts.redraws.saturating_add(1);
+        Err(OpenError::Redraws)
+    }
+
+    fn close(&mut self, handle: ConnId, sink: &mut Sink<'_>) {
+        if let Some(mut conn) = self
+            .handles
+            .remove(&handle)
+            .and_then(|id| self.live.remove(&id))
+        {
+            conn.fail(Failure::Fenced, &mut self.acks, sink);
+            self.acks.retain(|ack| ack.open.handle != handle);
+        }
+    }
+
+    fn start(&mut self, stamp: Option<Stamp>, start: Start<'_>) -> Result<(), Failure> {
+        if let Some(failure) = deadline_failure(start.deadline, stamp) {
+            return Err(failure);
+        }
+        let id = *self
+            .handles
+            .get(&start.handle)
+            .ok_or(Failure::StartRefused)?;
+        let conn = self.live.get_mut(&id).ok_or(Failure::StartRefused)?;
+        if conn.call.is_some() {
+            return Err(Failure::StartRefused);
+        }
+        let now = stamp.ok_or(Failure::DeadlineExceeded { clock_failed: true })?;
+        if remaining(start.deadline, now) > Duration::from_mins(30) {
+            return Err(Failure::DeadlineInvalid);
+        }
+        let timeout = start.timeout.unwrap_or(Duration::from_mins(1));
+        if !(Duration::from_secs(10)..=Duration::from_mins(10)).contains(&timeout)
+            || start.keepalive
+            || start.request.is_empty()
+            || start.request_cap > PAYLOAD_MAX
+            || start.request.len() > start.request_cap
+            || start.reply_cap > NUMBER_MAX as usize
+        {
+            return Err(Failure::StartRefused);
+        }
+        let Some(number) = conn.number.checked_add(1).filter(|&n| n <= NUMBER_MAX) else {
+            self.live.remove(&id);
+            self.handles.remove(&start.handle);
+            self.acks.retain(|ack| ack.open.handle != start.handle);
+            return Err(Failure::StartRefused);
+        };
+        conn.call = Some(Call::new(start, timeout)?);
+        conn.number = number;
+        Ok(())
+    }
+
+    fn ready(&mut self, now: AwakeInstant, writable: bool, sink: &mut Sink<'_>) {
+        for conn in self.live.values_mut() {
+            let Some(call) = &mut conn.call else { continue };
+            if let Some(request) = &mut call.request
+                && (writable || request.retry.is_some_and(|at| now >= at))
+            {
+                request.ready = true;
+                request.retry = None;
+            }
+            if !writable && call.reply.delay.is_some_and(|at| now >= at) {
+                let form = call.reply.delay_ack();
+                if let Err(failure) = conn.queue_ack(form, &mut self.acks) {
+                    conn.fail(failure, &mut self.acks, sink);
+                }
+            }
+        }
+    }
+
+    fn lookup<'a>(
+        live: &'a mut BTreeMap<u32, Connection>,
+        local: Local,
+        frame: Frame<'_>,
+    ) -> Result<&'a mut Connection, DropReason> {
+        let head = frame.header();
+        live.get_mut(&head.connection)
+            .filter(|conn| {
+                !head.from_initiator()
+                    && conn.epoch == head.epoch
+                    && conn.open.local == local
+                    && conn.open.peer == frame.peer()
+                    && conn.number == head.call
+                    && conn.call.as_ref().is_some_and(Call::sent)
+            })
+            .ok_or(DropReason::Unmatched)
+    }
+
+    fn count_overtaken_abort(&mut self, local: Local, frame: Frame<'_>, now: Stamp) {
+        if frame.header().packet_type == ABORT
+            && let Ok(conn) = Self::lookup(&mut self.live, local, frame)
+            && conn
+                .call
+                .as_ref()
+                .and_then(|call| call.expired(Some(now)))
+                .is_some()
+            && matches!(frame.decode_body(NullClass), Ok(Body::Abort(_)))
+        {
+            conn.aborts = conn.aborts.saturating_add(1);
+        }
+    }
+
+    fn read(
+        &mut self,
+        local: Local,
+        frame: Frame<'_>,
+        now: Stamp,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DropReason> {
+        let head = frame.header();
+        let conn = Self::lookup(&mut self.live, local, frame)?;
+        let body = frame.decode_body(NullClass)?;
+        let via = conn.evidence(now);
+        let service_mismatch = head.service != conn.open.service;
+        let call = conn.call.as_mut().ok_or(DropReason::Unmatched)?;
+        let (ack, outcome) = match body {
+            Body::Ack(ack) => {
+                call.accept_ack(ack)?;
+                let ping_due = conn.last_ping.is_none_or(|last| {
+                    now.awake
+                        .checked_duration_since(last)
+                        .is_some_and(|d| d >= PING_INTERVAL)
+                });
+                let form =
+                    if ack.reason == 6 && head.requests_ack() && call.reply.empty() && ping_due {
+                        conn.last_ping = Some(now.awake);
+                        Some(OutgoingAck::PingResponse {
+                            serial: head.serial,
+                        })
+                    } else {
+                        None
+                    };
+                (form, None)
+            }
+            Body::Data(bytes) => match call.reply.keep(head, bytes, now.awake)? {
+                Err(failure) => {
+                    conn.fail(failure, &mut self.acks, sink);
+                    return Ok(());
+                }
+                Ok((kept, form)) => {
+                    if kept {
+                        call.first_unacked = 2;
+                    }
+                    let outcome = call.reply.complete().then(|| {
+                        Outcome::Completed(Reply {
+                            bytes: mem::take(&mut call.reply.prefix),
+                            first_sent: call.first_sent,
+                            via,
+                        })
+                    });
+                    (form, outcome)
+                }
+            },
+            Body::Abort(code) => {
+                conn.aborts = conn.aborts.saturating_add(1);
+                (None, Some(Outcome::Aborted(code, via)))
+            }
+        };
+        call.heard = now.awake.checked_add(call.timeout);
+        self.counts
+            .mismatches(service_mismatch, head.security_index != NullClass.index());
+        if let Some(ack) = ack
+            && let Err(failure) = conn.queue_ack(ack, &mut self.acks)
+        {
+            conn.fail(failure, &mut self.acks, sink);
+        } else if let Some(outcome) = outcome {
+            conn.finish(outcome, &mut self.acks, sink);
+        }
+        Ok(())
+    }
+
+    /// Prepares one send. Resolve its id with [`Self::sent`] before stepping
+    /// or preparing another. Reaching the end of the drain allows more reads.
+    pub fn next_send(&mut self, out: &mut [u8; PACKET_MAX], sink: &mut Sink<'_>) -> Option<Send> {
+        if self.action.is_some() {
+            return None;
+        }
+        let serial = self.serial.checked_add(1).unwrap_or(1);
+        let id = SendId(serial);
+        let action = if let Some(ack) = self.acks.pop_front() {
+            out.get_mut(..PLAIN_ACK_SIZE)?.copy_from_slice(&ack.bytes);
+            Send::new(id, ack.open, ack.call, SendKind::Ack, PLAIN_ACK_SIZE)
+        } else {
+            loop {
+                let Some(conn) = self.live.values_mut().find(|conn| {
+                    conn.call
+                        .as_ref()
+                        .and_then(|call| call.request.as_ref())
+                        .is_some_and(|request| request.ready)
+                }) else {
+                    self.reads = 0;
+                    return None;
+                };
+                let head = conn.header();
+                let call = conn.call.as_ref()?;
+                let request = call.request.as_ref()?;
+                if let Ok(len) = packet::encode_request(head, &request.bytes, out) {
+                    break Send::new(id, conn.open, call.id, SendKind::Request, len);
+                }
+                conn.fail(Failure::ProtocolViolation, &mut self.acks, sink);
+            }
+        };
+        self.serial = serial;
+        self.action = Some(action);
+        Some(action)
+    }
+
+    /// Resolves a prepared send. A wrong id or result kind consumes nothing.
+    pub fn sent(&mut self, id: SendId, result: SendResult, sink: &mut Sink<'_>) -> bool {
+        let Some(action) = self
+            .action
+            .filter(|action| action.id == id && action.kind == result.kind())
+        else {
+            return false;
+        };
+        self.action = None;
+        if let SendResult::Request(result) = result {
+            self.request_sent(action.connection, result, sink);
+        }
+        true
+    }
+
+    fn request_sent(&mut self, handle: ConnId, result: RequestResult, sink: &mut Sink<'_>) {
+        let Some(conn) = self
+            .handles
+            .get(&handle)
+            .and_then(|id| self.live.get_mut(id))
+        else {
+            return;
+        };
+        let Some(call) = conn.call.as_mut() else {
+            return;
+        };
+        let (failure, missing) = match result {
+            RequestResult::Refused => (Some(Failure::Cancelled), false),
+            RequestResult::Blocked(Some(now)) => {
+                if let Some(request) = &mut call.request {
+                    request.block(now);
+                }
+                return;
+            }
+            RequestResult::Blocked(None) => (deadline_failure(call.deadline, None), true),
+            RequestResult::Accepted(bracket) | RequestResult::Uncertain(bracket) => {
+                call.request = None;
+                let failure = bracket.failure(call.deadline);
+                if failure.is_some() {
+                    self.counts.late = self.counts.late.saturating_add(1);
+                } else {
+                    call.first_sent = bracket.pre;
+                    call.heard = bracket
+                        .post
+                        .and_then(|post| post.awake.checked_add(call.timeout));
+                }
+                (failure, bracket.pre.is_none() || bracket.post.is_none())
+            }
+        };
+        if let Some(failure) = failure {
+            conn.fail(failure, &mut self.acks, sink);
+        }
+        if missing {
+            self.expire(None, sink);
+        }
+    }
+
+    fn expire(&mut self, stamp: Option<Stamp>, sink: &mut Sink<'_>) {
+        for conn in self.live.values_mut() {
+            if let Some(failure) = conn.call.as_ref().and_then(|call| call.expired(stamp)) {
+                conn.fail(failure, &mut self.acks, sink);
+            }
+        }
+    }
+}
+
+impl core::fmt::Debug for Machine {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.debug_struct("Machine").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests;

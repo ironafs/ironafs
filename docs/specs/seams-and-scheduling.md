@@ -1014,6 +1014,8 @@ encoding is the simulator's specification's.
        pub epoch: u32,
        pub conn_id: u32,
        pub call_number: u32,
+       pub security_index: u8,
+       pub security_level: SecurityLevel,
        /// A `Clock::sample` the loop took when it read the datagram that
        /// completed the reply, before feeding it to the endpoint. `None` if
        /// the sample failed.
@@ -1070,13 +1072,13 @@ encoding is the simulator's specification's.
    }
 
    pub enum NotSentCause {
-       Deadline, Cancelled, Unreachable, Admission, Closed, ClockFailed,
-       Security(SecurityFailure),
+       Deadline, Cancelled, Admission, Closed, ClockFailed,
+       Security(SecurityFailure), ProtocolViolation,
    }
 
    pub enum NoReplyCause {
        Deadline, Cancelled, PeerLost, NetworkChanged, Closed, ClockFailed,
-       ReplyTooLarge, Security(SecurityFailure),
+       ReplyTooLarge, Security(SecurityFailure), ProtocolViolation,
    }
    ```
 
@@ -1085,8 +1087,9 @@ encoding is the simulator's specification's.
      failed its check) is `NoReply(Security)`.
    - A reply over `reply_cap` (coding standards rule 3) is
      `NoReply(ReplyTooLarge)`: the peer ran the call.
-   - Nothing produces `NotSent(Unreachable)`: a send leaves the call
-     queued or hands it over (point 4). Issue #90 removes the cause.
+   - A local encoder refusal is `NotSent(ProtocolViolation)` or
+     `NoReply(ProtocolViolation)` according to whether any packet may
+     have been sent.
    - There is no retryable "busy" result. An admission refusal is
      `NotSent(Admission)` (point 8). A peer's Rx BUSY is not evidence
      that the call was rejected; how an unprotected BUSY may act is the
@@ -1175,6 +1178,12 @@ encoding is the simulator's specification's.
      call's guard, then its connection's send lock; `close` takes only
      the send lock and the caller's abandon only the guard, so neither
      can deadlock with the owner [OWN].
+   - **One owner.** A single owner can order the permit check, hand-off,
+     retry, abandon, cancellation, fence and verdict in its own steps.
+     That order provides the exclusion above. A request to raise a
+     permit, fence or close takes effect when the owner applies it. The
+     request returns only after that step. The owner still makes the
+     fresh checks at hand-off and publication.
    - **The hand-off is inside the guard.** The owner hands the prepared
      first packet to the transport with a non-blocking send inside the
      same hold of the guard that made the arbitration (the fences' part
@@ -1205,8 +1214,8 @@ encoding is the simulator's specification's.
        `NotSent(Deadline)` from queued, as if the deadline had passed.
      - **Sample after.** The owner samples the deadline's clock again,
        `post`, as soon as the last send returns for an accepted hand-off,
-       before the hold ends. If `post` is at or before the deadline,
-       the call was handed in time. If `post` is after it (a preemption overran the margin),
+       before the hold ends. If both samples precede the deadline,
+       the call was handed in time. If either sample is at or past it,
        the call is **handed late**: handed, since the packet cannot be
        withdrawn, with its verdict fixed in the same transition as
        `NoReply(Deadline)`, so no later reply or abort can win and the

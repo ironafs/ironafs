@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod machine;
 pub mod packet;
 mod rpc;
 mod security;
