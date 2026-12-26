@@ -268,6 +268,21 @@ struct Progress {
 }
 
 impl<'a> FileAssembly<'a> {
+    /// Returns the checked destination size before the caller allocates it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the planning status cannot describe a whole file
+    /// within the fetch profile.
+    pub fn buffer_len(reply: StatusReply) -> Result<usize, Error> {
+        let plan = FetchPlan::from_status(reply, 0)?;
+        if plan.kind != ObjectKind::File {
+            return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "kind"));
+        }
+        usize::try_from(plan.length)
+            .map_err(|_| PROCEDURE.error(ErrorKind::RangeNotSupported, "object length"))
+    }
+
     /// Checks the planning status and an exactly sized destination.
     ///
     /// # Errors
@@ -275,16 +290,14 @@ impl<'a> FileAssembly<'a> {
     /// Returns an error for unusable planning status, a non-file kind or
     /// a destination with the wrong length.
     pub fn new(reply: StatusReply, buffer: &'a mut [u8]) -> Result<Self, Error> {
-        let plan = FetchPlan::from_status(reply, 0)?;
-        if plan.kind != ObjectKind::File {
-            return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "kind"));
-        }
-        if u64::try_from(buffer.len()) != Ok(plan.length) {
+        let length = Self::buffer_len(reply)?;
+        if buffer.len() != length {
             return Err(PROCEDURE.error(ErrorKind::RequestInvalid, "assembly buffer"));
         }
         Ok(Self {
-            fid: plan.fid,
-            length: plan.length,
+            fid: reply.fid,
+            length: u64::try_from(length)
+                .map_err(|_| PROCEDURE.error(ErrorKind::RangeNotSupported, "object length"))?,
             buffer,
             progress: Some(Progress {
                 written: 0,

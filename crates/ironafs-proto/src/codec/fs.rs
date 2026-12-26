@@ -63,8 +63,8 @@ pub struct Status {
     group: DisplayId,
     masks: [u32; 2],
     mode: u32,
+    mode_high_bits: u32,
     mtime: Result<WallTime, TimeOutOfRange>,
-    unknown: [[u8; 4]; 13],
 }
 
 impl Status {
@@ -107,7 +107,14 @@ impl Status {
     /// The number of set bits above the twelve mode bits.
     #[must_use]
     pub const fn mode_high_bits(self) -> u32 {
-        (self.mode & !0o7777).count_ones()
+        self.mode_high_bits
+    }
+
+    /// The two wire access masks in their original order. Their roles
+    /// remain unassigned in the anonymous read profile.
+    #[must_use]
+    pub const fn raw_masks(self) -> [u32; 2] {
+        self.masks
     }
 
     /// Client modification time for the anonymous listing.
@@ -141,6 +148,8 @@ pub struct StatusReply {
     pub fid: FileId,
     /// The object's status.
     pub status: Status,
+    /// The unmodified status record, including uninterpreted words.
+    pub wire_status: [u8; STATUS_SIZE],
     /// The unmodified callback record for the callback service.
     pub callback: [u8; PROMISE_SIZE],
     /// The unmodified record for volume incarnation checks.
@@ -220,21 +229,21 @@ fn status_reply(
         .map_err(|_| procedure.error(ErrorKind::ReplyInvalid, "volume_sync"))?;
     let (words, _) = status.as_chunks::<4>();
     let [
-        w0,
+        _,
         kind,
         links,
         length,
         version,
-        w5,
+        _,
         owner,
         first,
         second,
         mode,
-        w10,
-        w11,
-        w12,
+        _,
+        _,
+        _,
         mtime,
-        w14,
+        _,
         group,
         w16,
         w17,
@@ -261,22 +270,22 @@ fn status_reply(
     } else {
         None
     };
-    let status = Status {
+    let mode = u32::from_be_bytes(*mode);
+    let decoded = Status {
         kind,
         extent,
         links: u32::from_be_bytes(*links),
         owner: DisplayId(u32::from_be_bytes(*owner)),
         group: DisplayId(u32::from_be_bytes(*group)),
         masks: [u32::from_be_bytes(*first), u32::from_be_bytes(*second)],
-        mode: u32::from_be_bytes(*mode),
+        mode: mode & 0o7777,
+        mode_high_bits: (mode & !0o7777).count_ones(),
         mtime: client_mtime(u32::from_be_bytes(*mtime)),
-        unknown: [
-            *w0, *length, *version, *w5, *w10, *w11, *w12, *w14, *w16, *w17, *w18, *w19, *w20,
-        ],
     };
     Ok(StatusReply {
         fid,
-        status,
+        status: decoded,
+        wire_status: *status,
         callback: *callback,
         volume_sync,
     })
