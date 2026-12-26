@@ -432,7 +432,7 @@ fn a_recorded_readdir_is_answered_with_the_recorded_records() {
         .map(|(next, (name, kind))| DirEntry {
             ino: next + 13,
             next,
-            kind,
+            kind: Some(kind),
             name,
         });
     let reply = reply.directory(entries, Listing::Ended).unwrap();
@@ -456,7 +456,7 @@ fn a_cookie_comes_back_as_a_later_offset() {
     let entries = cookies.map(|next| DirEntry {
         ino: 31,
         next,
-        kind: Kind::File,
+        kind: Some(Kind::File),
         name: &name,
     });
     let reply = reply.directory(entries, Listing::Ended).unwrap();
@@ -491,7 +491,7 @@ fn a_refused_listing_can_be_answered_with_the_recorded_einval() {
     let entry = DirEntry {
         ino: 40,
         next: 1,
-        kind: Kind::File,
+        kind: Some(Kind::File),
         name: &name,
     };
     let mut bytes = recorded_readdir(0xb4, 8, 0);

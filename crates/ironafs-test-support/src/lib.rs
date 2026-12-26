@@ -84,6 +84,7 @@ pub mod wire;
 
 pub use clock::{SeededClock, TimeOverflow};
 pub use flag::Flag;
+pub use locking::lock;
 pub use property::{Counterexample, Property, Verdict};
 pub use rng::SeededRng;
 pub use scripted::{Evidence, ScriptedCore, SubmitOutcome};

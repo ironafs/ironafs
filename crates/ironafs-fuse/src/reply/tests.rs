@@ -299,13 +299,13 @@ fn two_entries(size: u32) -> Result<Reply, Refused<shape::Readdir>> {
         DirEntry {
             ino: 0x0102,
             next: 0x8000_0000_0000_0011,
-            kind: Kind::Directory,
+            kind: Some(Kind::Directory),
             name: first,
         },
         DirEntry {
             ino: 3,
             next: 0x12,
-            kind: Kind::Symlink,
+            kind: Some(Kind::Symlink),
             name: second,
         },
     ];
@@ -321,6 +321,29 @@ fn directory_reply_layout() {
             "{size}"
         );
     }
+}
+
+#[test]
+fn directory_reply_writes_unknown_kind_as_zero() {
+    let name = Name::new(b"unknown").unwrap();
+    let entry = DirEntry {
+        ino: 9,
+        next: 10,
+        kind: None,
+        name: &name,
+    };
+    let reply = ReplyTo::new(0, 7, 64)
+        .directory([entry], Listing::Ended)
+        .unwrap();
+    let expected = le(&[
+        &head(48, 0, 7),
+        &9u64.to_le_bytes(),
+        &10u64.to_le_bytes(),
+        &7u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        b"unknown\0",
+    ]);
+    assert_eq!(reply.as_bytes(), expected);
 }
 
 #[test]
@@ -373,7 +396,7 @@ fn named_entries(size: u32, lengths: &[usize]) -> Result<Reply, Refused<shape::R
     let entries = (1..).zip(&names).map(|(ino, name)| DirEntry {
         ino,
         next: ino + 100,
-        kind: Kind::File,
+        kind: Some(Kind::File),
         name,
     });
     ReplyTo::new(0, 7, size).directory(entries, Listing::Continues)
