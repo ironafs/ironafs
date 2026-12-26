@@ -235,13 +235,15 @@ Section 9 shows where each is kept and which test fails if it is broken.
    not interpreted.
 5. A reply is checked against its own request before anything is minted
    from it: the bulk reply has one item per file asked for, a fetch
-   returns no more than was asked and no less than the reply's own status
-   says the file holds.
+   returns the count its own status and the requested range imply, and
+   a whole-object read covers exactly the length in the fetch status.
 6. Rights come only from the caller's own status reply, item by item. A
    known bit grants the operations its letter allows; an unknown bit
    grants nothing. Mode bits only narrow a file's read and execute
    grants. Where the mask and the mode bits cannot settle it, no grant is
    minted and the server decides on a fresh fetch (C22, point 2).
+   For the first anonymous read only directory lookup and listing use
+   the mask to decide a grant (5.7, point 4; Q1, row 8).
 7. Three optional procedures have catalogue fallbacks: the 64-bit fetch
    falls back to the 32-bit fetch inside its range, the inline bulk
    status to the bulk status, and either bulk status to one status call
@@ -434,12 +436,13 @@ code that reads it merges.
    | w14 | a time within the listing's minute in L7 | compare with an independently varied server modification time (Q7) |
    | w7, w8 | 9 in L7; L17 varies the two masks together | access masks; their order waits (Q7) |
    | w15 | group 1002 in L16 | group |
-   | w16 to w20 | 0 in L7 | roles MISSING |
+   | w16 to w20 | 0 in L7 and all 144 records of the later reduction (12.1, L16) | roles MISSING |
    | other words | 0 or 1 in L7 | roles MISSING |
 
    The comparisons cover procedures 132, 65536 and 65537. The
    deliberately varied owner, group, link count, client modification
    time and modes occur in 65536 `[B6: OBSERVED (12.1, L16)]`.
+   L16 cites the supplemental reduction for the `0o4755` word.
 
    The fields IronAFS uses, by role, follow. That the record
    carries a role is UNVERIFIED unless the table above ties it to a
@@ -449,7 +452,7 @@ code that reads it merges.
    |---|---|---|---|
    | `file_type` | closed enumeration: file, directory, symbolic link | the object's kind; selects which grants apply (5.7) | w1: 1 file, 2 directory, 3 link or mount object (L7, L15) |
    | `link_count` | `u32` | attribute only | w2 (L7, L16) |
-   | `length` | `u64` | the object's size; bounds the data a fetch reply may hold (5.4, point 9; section 6, A3), never the length a request asks for, which is never 0 (5.5, point 2) | w3 for lengths below 2³¹ `[B4, B5: OBSERVED (12.1, L7)]`; its signedness UNVERIFIED and an upper half MISSING (Q1, Q3) |
+   | `length` | `u64` | the object's size; bounds the data a fetch reply may hold (5.4, point 9; section 6, A3). The planning status sets the request length for a directory or link (5.1.4, point 6) | w3 for lengths below 2³¹ `[B4, B5: OBSERVED (12.1, L7)]`; its signedness UNVERIFIED and an upper half MISSING (Q1, Q3) |
    | `data_version` | `u64` | the version of the bytes; compared for equality only | `[ADR 0004 N38.1: Firm]`; w4 for the observed low versions (L7, L14); the upper word waits (Q4) |
    | `author` | protection id, `i32` | attribute only | position MISSING (Q7) |
    | `owner` | protection id, `i32`, when resolved | display only; unresolved ids use the reserved unmapped display (5.4, point 4) | w6 (L16); `[ADR 0004 N38.3: Firm]` for the type; wire signedness waits (Q6) |
@@ -658,8 +661,13 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      id, a zero word, the offset, a zero word and the most octets
      wanted `[B4, B5: OBSERVED (12.1, L10)]`. For a directory the
      stock client asked for 999,999,999 at offset 0 and received the
-     whole object `[B6: OBSERVED (12.1, L18)]`. IronAFS asks for its
-     checked planning length within the reply cap `[OWN]` (Q1, row 7).
+     whole object `[B6: OBSERVED (12.1, L18)]`. For a directory or link,
+     IronAFS sends one request at offset 0 with w7 equal to its checked
+     planning length, within the reply cap. For a regular file up to
+     4,194,304 octets, w7 is always 262,144, even for an empty file or
+     the final request. Start at offset 0 and advance by 262,144 for each
+     remaining chunk of the checked planning length, stopping once the
+     checked replies cover the file `[OWN]` (Q1, row 7).
      The offset word took
      sixteen values up to 3,932,160, and the pieces it placed joined
      into files with the digests the lab logged. That each zero word
@@ -808,6 +816,8 @@ rules below state when an unresolved value stops an operation.
    because the observations cannot rule out an upper half. A listing
    that needs the size and a fetch that needs the length or version
    fail with `ReplyInvalid` in that case or when w3 is at least 2³¹.
+   This includes ordinary locked files if they set one of those words,
+   and files of 2 GiB or more when their size cannot be read by this rule.
    Other decoded fields stand.
    The data version is compared for equality only. A data version
    lower than the one cached is C25, point 4's ambiguity, handed on
@@ -845,19 +855,26 @@ rules below state when an unresolved value stops an operation.
    - the reply's `file_type` is the kind the fetch was planned for
      (file, directory or symbolic link); otherwise `FetchObjectMismatch`,
      and the reply is not used;
+   - every single fetch meant to read a whole directory or whole regular
+     file starts at offset 0 and must return a count equal to the checked
+     `length` in its own status. A mismatch is `FetchLengthMismatch`.
+     No bytes from such a reply reach the directory decoder or the file
+     reader before this check passes;
    - the size caps are checked twice: on the status record the fetch was
      planned from, so no fetch is sent for an object over them, and again
      on the reply's own status record, so an object that grew, or a reply
      that claims more, is caught. A directory's `length` meets the
-     directory format's caps (#56); a symbolic link's `length` is at most
-     `fs.symlink.target_max`, else `SymlinkTooLong`;
+     directory format's length check ([directory-format.md](directory-format.md),
+     5.4, point 2), including its nonzero minimum. A length outside
+     those bounds fails the directory read with the format's `BadLength`.
+     A symbolic link's `length` is at most `fs.symlink.target_max`, else
+     `SymlinkTooLong`.
+     For a regular file in Q1, row 7, a planning length above 4,194,304
+     is `RangeNotSupported` and a reply length above it is
+     `FetchLengthMismatch`;
    - a symbolic link whose `length` is 0, on the planning record or on a
      fetch reply's record, is `ReplyInvalid`: a link with no target
      cannot be served, and no 0-byte fetch is ever asked for;
-   - a file or directory whose planning `length` is 0 needs no data
-     fetch: it is empty under that record's data version. An undecided
-     read of it (5.7, point 7) asks for status again in the reader's own
-     context instead, which decides it;
    - a symbolic link is read whole: one fetch at offset 0 for its whole
      `length`. If the reply's `length` differs from the planned one and
      is still within `fs.symlink.target_max`, the link is fetched once
@@ -866,7 +883,9 @@ rules below state when an unresolved value stops an operation.
    - an object read in several fetches is assembled only from
      contiguous replies that agree on `data_version` and `length`.
      A disagreement discards the assembly with `FetchObjectMismatch`
-     while Q1, row 7 is narrowed;
+     while Q1, row 7 is narrowed. Finish only when the assembled bytes
+     cover exactly the agreed length from offset 0. If the planned
+     requests end before then, fail with `FetchLengthMismatch`;
    - the data bytes are bound to the reply's `data_version`; nothing is
      cached under any other version.
 
@@ -890,23 +909,29 @@ rules below state when an unresolved value stops an operation.
       (C22, point 1), and hands callback promise i, with file id i, to
       #66 only together with status record i.
 11. **VL entries, field rules.** `[OWN]`:
-    - `name` is at most its cap and holds no NUL; otherwise
-      `ReplyInvalid`;
+    - read the name from w0 through w64, stopping at the first zero word.
+      Require a zero word within that range and require each word before
+      it to be in 1 through 127 under Q1, row 3. A failure is
+      `ReplyInvalid`. Ignore every word after the terminator in that range;
     - the count of site rows is at most 13, the rows the recorded
       entry has room for (5.1.3, point 5); a larger count is
-      `ReplyInvalid`, before any row is read;
+      `ReplyInvalid`, before any row is read. Ignore unused site rows;
     - a volume id of 0 means the version is absent
       `[V7 vos_examine(1), "OUTPUT": UNVERIFIED]`; such a version is never
       called. The converse does not hold: a recorded entry carried
       nonzero ids for versions that did not exist (5.1.3, point 5), so
       a nonzero id is never taken as evidence that a version exists;
-    - Keep the whole flag words. With two site rows in order 0x14,
-      0x12 and entry flags 0x3000, use w248 for read/write
+    - Keep the whole flag words. With entry flags 0x3000 and site rows
+      in order 0x14, 0x12 or 0x14, 0x12, 0x12, use w248 for read/write
       and w249 for read-only, as requested. With 0x1000 and one row
       0x14 or two rows 0x14, 0x32, qualify only the read/write site.
-      In all cases a zero id excludes that version. The namespace
-      chooses the version.
-    - Other combinations have no selection rule yet (Q8). Count an
+      The namespace chooses the version. Check only the id used for that
+      version. A zero id excludes it and an id at or above 2³¹ is
+      `ReplyInvalid` under Q1, row 3. Leave w250 uninterpreted.
+    - Other combinations have no selection rule yet (Q8). This includes
+      four or more sites, RO-before-RW order, a backup-bearing entry and
+      a row combining RW and RO. These combinations leave no usable site,
+      so lookup fails with `offline`. Count an
       unusable site once in `site_unknown_flags` for an unrecognised
       flag word, bounded by the site cap (5.2). Exclude an old or
       unreleased read-only site before ranking (ADR 0004, C25, point 6).
@@ -1068,6 +1093,11 @@ function, the rights report (point 4), which reads only `caller_access`.
    met) is granted, any clear is denied. With any needed bit not yet in
    the known table, the operation is undecided.
 
+   In the first anonymous read, Q1, row 8 uses only `lookup` and
+   `read_directory` from the mask table. `search`, `read`, `execute`
+   and `read_link` remain undecided regardless of mask or mode and
+   follow point 7. The other rows describe rules that await their gates.
+
    **Mask operations**, the evaluator's output:
 
    | Operation | Object | Needs | Lead |
@@ -1109,7 +1139,7 @@ function, the rights report (point 4), which reads only `caller_access`.
    ACL (Q7).
 7. **Undecided operations** `[ADR 0004 C22.2: Firm]`. No grant is
    minted for an undecided operation, and the reader's own fresh call
-   decides `[OWN]`:
+   decides a data or directory read `[OWN]`:
    - `read` and `read_link`: the reader's own data fetch (5.1.4,
      point 6);
    - `read_directory` and `lookup`: the reader's own fetch of the
@@ -1128,9 +1158,10 @@ function, the rights report (point 4), which reads only `caller_access`.
    The case where a server lets a file's owner read
    it without `r` in a directory where the owner has `l` and `i`
    `[V6 fs_setacl(1), "DROPBOXES": UNVERIFIED]` needs the owner and the
-   caller's id, which the evaluator does not take; in M2a such a read is
-   denied when the bits are known, and the ACL specification (M2b)
-   decides whether it becomes undecided. An access answer
+   caller's id, which the evaluator does not take. The full mask rule of
+   point 4 would deny that read when the bits are known. In the first
+   anonymous read the local decision stays undecided and the fetch
+   decides. An access answer
    (`R_OK`, `X_OK`) is given only from a grant `[ADR 0004 N28.4: Firm]`,
    so where this point applies the access answer is "not permitted",
    even though a read may then succeed. Q7 must be settled before M2a's
@@ -1309,12 +1340,12 @@ ADR 0006). They can try:
 | Exhausting memory with large lists, names or data | per-message reply caps enforced by Rx while it buffers, field caps and memory budgets (5.2); the fetch data never more than asked (5.4, point 9) |
 | Growing the variant memo table with forged aborts from many addresses | only refusals are stored, per catalogue entry; per-context and total caps with least-recently-used eviction, which only restores the preferred procedure (5.2; 5.6, point 2) |
 | Fanning out `vl.get_addrs` calls from one entry | `vl.get_addrs.per_lookup_max` (5.2; 5.4, point 11) |
-| A link or directory that grows between status and fetch, or a reply of another kind | caps and kind checked again on the reply's own record; links read whole (5.4, point 9) |
+| An object that grows between status and fetch, or a reply of another kind | caps and kind checked again on the reply's own record; whole reads require exact length coverage (5.4, point 9) |
 | Server text with terminal escapes | volume status strings shown only escaped, never parsed (5.4, point 14) |
 | Widening a user's rights with extra mask bits | unknown bits grant nothing (5.7, point 3); grants only from the caller's own record (5.7, point 6); only the bits of 5.7, point 2 |
 | Using one user's reply for another | grants bind the context and generation (5.7, point 8; C22, point 4); variant memos are per context (5.6, point 2) |
 | Mode bits that seem to allow more | mode bits only narrow (5.7, point 5) |
-| A short or long fetch served as the file | 5.4, point 9, against the reply's own status record |
+| A partial or oversized fetch served as the whole file or directory | 5.4, point 9 checks the count against the request and the complete read against the fetch status length |
 | A bulk reply with misaligned or missing items | count check; any rejected item discards the whole reply; per-file fallback (5.4, point 10; 5.8, F3) |
 | A VL reply naming another volume, or steering to loopback, link-local, multicast or reserved addresses | 5.4, points 11 and 12 |
 | A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one context, one server, files of 2 GiB and more, for at most `fs.variant_memo_ttl` |
@@ -1383,6 +1414,9 @@ every accepted reply re-encodes, with a test encoder, to the bytes
 received (P2, xdr.md, 5.4, point 8). For UUIDs the test decoder uses
 the request form and the test encoder uses the reply form. Sending a
 reply's UUID in `vl.get_addrs` preserves all 16 octets (5.1.3, point 6).
+For a VL entry, exclude the words ignored by 5.4, point 11 from the
+byte comparison and check that varying them preserves the decoded
+result (S1).
 
 ### 10.3 Reject corpus
 
@@ -1395,12 +1429,12 @@ they exist; the rules are fixed now.
 | R1 | a reply one byte over its cap | Rx `ReplyTooLarge`; nothing decoded | 5.2; 5.4, point 1 |
 | R2 | a reply with trailing bytes | `ReplyInvalid` | 5.4, point 2 |
 | R3 | a status record with an unknown file type | `UnknownFileType` | 5.4, point 3 |
-| R4 | a VL entry name over 64 bytes, or holding NUL | `ReplyInvalid` | 5.4, point 11 |
+| R4 | a VL entry with no zero word in w0 through w64, or a name word above 127 before the first zero | `ReplyInvalid` | 5.4, point 11 |
 | R5 | a VL entry for a different name, or without the id asked | `VlEntryMismatch` | 5.4, point 12 |
 | R6 | once Q8 names the bits, an otherwise eligible site at 0.0.0.1, 127.0.0.1, 169.254.1.1, 224.0.0.1, 240.0.0.1 or 255.255.255.255 (with the VL servers not at loopback) | the site unusable; no call to it | 5.4, point 11 |
 | R7 | a reply UUID with a clock-sequence or node word of −129, 128, 255 or 256, or a 16-bit time field of 65 536 | `ReplyInvalid` | 5.1.3, point 6 and 5.4, point 13 |
 | R8 | a fetch reply with one byte more than asked | `FetchLengthMismatch` | 5.4, point 9 |
-| R9 | a fetch reply one byte short of what its own status record implies | `FetchLengthMismatch` | 5.4, point 9 |
+| R9 | a fetch reply one byte short of what its own status record implies, or a single whole-directory or whole-file fetch whose count fills the request but is less than its own status length | `FetchLengthMismatch`; no file bytes served and no call to the directory decoder | 5.4, point 9 |
 | R10 | a bulk reply with one item fewer, or more, than asked | `BulkCountMismatch`; per-file calls | 5.4, point 10 |
 | R11 | a size or version needed from a status record with w3 at or above 2³¹ or any of w16 through w20 nonzero | `ReplyInvalid`; the operation needing the size or version fails | 5.4, point 5; Q1, row 6 |
 | R13 | a request: a 65-byte volume name (`NameInvalid`); a volume id of 0, an empty or 33-item bulk list, a fetch of 0 bytes or over 1 MiB (`RequestInvalid`); a 32-bit fetch ending at 2³¹ (`RangeNotSupported`) | refused before sending | 5.5, point 2 |
@@ -1434,6 +1468,12 @@ decoder and site selection, and the others in the simulator (#96).
   With no usable site the lookup fails with
   `offline` (5.4, point 11).
 
+  For lookup by name, vary words after the first zero in w0 through w64
+  and words in unused site rows. The result is independent of those
+  words. For a read/write lookup with a valid w248, set w249 and w250 at
+  or above 2³¹. The lookup still succeeds. A selected id at or above
+  2³¹ gives `ReplyInvalid`.
+
 - **G1 `unknown_bits_grant_nothing`.** For every mask m and every bit b
   not in the known table, and every mode and type: the output for
   `m | b` equals the output for `m & !b`, for every mask operation
@@ -1442,7 +1482,9 @@ decoder and site selection, and the others in the simulator (#96).
   (the set of granted operations) with any mode is a subset of the grant
   with mode 0o7777. A file with the owner read bit clear gets neither
   `read` nor `execute`. A directory's whole output (granted, denied and
-  undecided) does not depend on mode. (N28, point 4.)
+  undecided) does not depend on mode. For Q1, row 8, `read`, `execute`
+  and `read_link` stay undecided even with both masks 9 and mode
+  `0o000` or `0o777`. (N28, point 4.)
 - **G3 per item.** A bulk reply that passes, where item 1 grants `read`
   and item 2 does not: file 1 gets its grant, file 2 none. A bulk reply
   where item 2 is rejected: neither file gets a grant from it, and both
@@ -1455,7 +1497,14 @@ decoder and site selection, and the others in the simulator (#96).
 - **G6 the fetch decides.** With the needed mask or mode rule undecided,
   a read, a link read and a listing each send a fresh fetch, deliver
   what the server returned to that caller once, and cache nothing; an
-  `X_OK` answer is "not permitted". (C22, point 2.)
+  `X_OK` answer is "not permitted". In the first anonymous read, also
+  exercise `read_link` with equal masks containing only `l`, and a file
+  read with planning length zero. Each sends the reader's own data fetch
+  and returns any refusal from it. (C22, point 2.)
+- **Whole-file request lengths.** Exercise planning lengths of 40,
+  262,145 and 1,500,001 octets. Every request is for 262,144 octets,
+  including the last. The last replies contain 40, 1 and 189,281
+  octets respectively when the files are unchanged (5.1.4, point 6).
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with
@@ -1713,7 +1762,8 @@ four octets, most significant first; w*N* is the word at offset 4*N*.
    listing's read/write and read-only ids. For the volume with no
    read-only version (B5 004 C20462) the listing gives no read-only
    id, w249 was the read/write id plus 1, and w252 was 0x1000 where
-   the other three volumes had 0x3000. w250 was the read/write id
+   the other three volumes had 0x3000. The three-site entry had site
+   flags 0x14, 0x12, 0x12 in that order. w250 was the read/write id
    plus 2 for all four, and no volume had a backup version.
    The prototype's three recorded entries (B3) had the same layout.
 4. **L4. `vl.get_addrs`.** Eight calls, four distinct identities (the
@@ -1884,11 +1934,11 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
 
    The **unmatched mode record** is `lab.files/m4755` in window 004.
    The server's inline bulk status reply (65536) kept and sent
-   `0o4755` in w9. The stock client showed `0o0755` on both machines,
-   and the volume log also shows `0o0755` because it was made through
-   a stock client. This is one file on one release. Whether a client
-   setting governs the display is open
-   ([campaign record](../reviews/2026-12-25-65-read-gates.md#2026-12-26-utc-lab-campaign)).
+   `0o4755` in w9. The volume log shows `0o0755`, a difference of
+   `0o4000`. The maintainer's correction records `0o0755` in the stock
+   client display on both machines. This is one file on one release.
+   Whether a client setting governs the display is open.
+   [Campaign evidence](../reviews/2026-12-25-65-read-gates.md#round-3)
 
    In procedure 65536, the varied values were 1001 at w6 (owner),
    1002 at w15 (group), 2 at w2 (two status items for the file with
@@ -1905,6 +1955,10 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
    | 65536 | 37 of 37 | 36 of 37 exact; `lab.files/m4755` differs by `0o4000` |
    | 65537 | 38 of 38 | 38 of 38 |
 
+   Each of w16 through w20 was zero in all 144 status records in the
+   supplemental reduction, section 4. Their roles remain unknown.
+   [Campaign evidence](../reviews/2026-12-25-65-read-gates.md#round-3)
+
 6. **L17. Rights and refusals (002–004).** Both status masks were
    0 with no rights, and 1, 2, 4, 8, 16, 32 and 64 in the respective
    single-right cases `r`, `w`, `i`, `l`, `d`, `k` and `a`.
@@ -1916,6 +1970,12 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
    gave 106. The public seeded directory listed (exit 0), with two
    file digests; the private one was refused locally. A local refusal
    sent no request that the server refused.
+
+   Section 2 of the supplemental reduction locates the paired masks at
+   w7 and w8 in window 004. The link records all have the pair 9, 9,
+   so they give no controlled comparison of link rights. The reduction
+   also leaves mask order unresolved.
+   [Campaign evidence](../reviews/2026-12-25-65-read-gates.md#round-3)
 7. **L18. Directory fetches (003).** Procedure 65537 asked for
    999,999,999 octets at offset 0 for each of the six directory
    objects in [directory-format.md](directory-format.md), 12.1, P9.
@@ -1987,14 +2047,14 @@ The observation lab (#51) supplies the evidence these questions name.
 
   | Row | Claims | State | Evidence | Kept out | Opened by |
   |---|---|---|---|---|---|
-  | 1 | IronAFS's own rules, which read no layout: 5.2; 5.3; 5.4, points 1 to 5, 7 to 9 and 12, as rules over decoded values; 5.5, points 1 and 2; 5.6, points 1 and 3; 5.7, but for points 1, 2 and 5; section 6, A2 to A7; section 7, but for `Aborted` | open | `[OWN]` and decisions | — | — |
+  | 1 | IronAFS's own rules, which read no layout: 5.2; 5.3; 5.4, points 1 to 5, 7 to 9 and 12, as rules over decoded values; 5.5, points 1 and 2; 5.6, points 1 and 3; 5.7, points 3 and 6 to 9, and point 4's attribute and rights-report rules; section 6, A2 to A7; section 7, but for `Aborted` | open | `[OWN]` and decisions | — | — |
   | 2 | The framing of a request and of a reply, the two services, and the numbers 527, 533, 132 and 65537 (5.1.1, points 1, 2 and 5; 5.1.2) | open | L1, L3, L4, L6, L10; [rx.md](rx.md), SA18 | — | — |
-  | 3 | Lookup by name (5.1.3, point 5 except flags; 5.1.4, point 1; 5.4, point 11's name, count and zero-id checks) | narrowed | L2, L3, L12 | Send the canonical XDR name including lengths 10 and 11. Keep the name and unused-row checks. Refuse a reply name word above 127 or an id at or above 2³¹ | High octets and ids at or above 2³¹ (Q6) |
-  | 4 | Select sites by the whole flag combinations in 5.4, point 11 | narrowed | L3, L12, [directory-format.md](directory-format.md), 12.1, P8 | Other combinations remain unusable. No independent bit rules, backup selection or freshness inference | Other site and release states (Q8) |
-  | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1 | A server with two addresses (Q8) |
-  | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. Otherwise a size-dependent listing or fetch fails (5.4, point 5). Keep unknown words raw and apply the owner and group display rule of 5.4, point 4 | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
-  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). One bounded fetch at offset 0 for a directory, link or file. Also assemble regular files up to 4,194,304 octets from contiguous requests of 262,144 octets starting at 0, with a short final reply where the length calls for it | narrowed | L7, L10, L14, L15, L18; directory Q1, row 5 | Keep the zero first count word, exact reply length, no fill, and transport caps. A whole read requires all replies to agree on length and version. A fetch outside these bounds or shapes fails as `RangeNotSupported`. A length or version change fails the whole read with no prefix served. The regular-file fetch cap does not limit sizes in a listing | Upper words, 32-bit fetch and restart after a change during assembly (Q3) |
-  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and anonymous cases (5.7, points 1, 2, 4 and 7) | narrowed | L16, L17 | Special mode bits and unequal masks do not fail metadata. For ambiguous masks or unverified mode restrictions use the caller's fresh request. A WT1 word at or above 2³¹ fails the time-dependent listing (5.4, point 8) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7); WT1 signedness beyond its agreed range (#82) |
+  | 3 | Lookup by name (5.1.3, point 5 except flags; 5.1.4, point 1; 5.4, point 11's name, count and zero-id checks) | narrowed | L2, L3, L12 | Send the canonical XDR name including lengths 10 and 11. Require a zero name word within w0 through w64. Refuse a word above 127 before it or an id at or above 2³¹ for the version used. Ignore words after the zero and unused site rows (5.4, point 11) | High octets and ids at or above 2³¹ (Q6) |
+  | 4 | Select sites by the whole flag combinations in 5.4, point 11 | narrowed | L3, L12, [directory-format.md](directory-format.md), 12.1, P8 | Includes L3’s three-site case. Four or more sites, reordered rows, backup-bearing entries and combined RW/RO rows fail lookup with `offline`. Independent bit rules and freshness wait | Other site and release states (Q8) |
+  | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1. A multi-address server’s reply makes that site unusable. Lookup returns `offline` if no usable site remains | A server with two addresses (Q8) |
+  | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20, such as a large file or one with a lock recorded there, fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Keep unknown words raw and apply the owner and group display rule of 5.4, point 4 | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
+  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). For a directory or link, send the checked planning length as w7 at offset 0. For a regular file up to 4,194,304 octets, send w7 = 262,144 on every request, starting at offset 0 and advancing by 262,144, with a short final reply where the length calls for it | narrowed | L7, L10, L14, L15, L18; directory Q1, row 5 | Keep the zero first count word, exact reply length, no fill, and transport caps. A single whole directory or file fetch must return exactly its own status length or fail with `FetchLengthMismatch`. An assembly must cover exactly its agreed status length, with every reply agreeing on length and version (5.4, point 9). Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The regular-file fetch cap does not limit sizes in a listing | Upper words, 32-bit fetch and restart after a change during assembly (Q3) |
+  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and apply `l` only to anonymous directory lookup and listing when both masks agree (5.7, points 1, 2 and 4) | narrowed | L16, L17 | File read, execute and `read_link` stay undecided. File and link reads, plus directory operations with unequal masks, use the caller’s fresh fetch. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). A full POSIX attributes reply for `ls -l` waits for an access- and change-time contract decision | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). Track the access- and change-time decision as a contract issue ([wire time Q5](wire-time.md#13-open-questions) and [VFS 5.6 and 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A listing asks for each file's status on its own. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
 
@@ -2047,7 +2107,7 @@ The observation lab (#51) supplies the evidence these questions name.
   Use unequal caller and anonymous masks to order the words. L16's
   unmatched mode record is `lab.files/m4755` (65536). Its w9 is
   `0o4755`, and the stock client's display and volume log give
-  `0o0755`. To measure the scope of that behaviour, compare wire
+  `0o0755` (L16). To measure the scope of that behaviour, compare wire
   modes and client display for set-user-id, set-group-id and sticky
   bits across releases, client settings and callers. Hold rights
   fixed while clearing the owner read or execute bit. Vary the

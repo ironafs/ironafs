@@ -433,9 +433,10 @@ from the start of the UDP payload unless stated otherwise.
    observed type-`0x0d` packets, bit 0 is clear and bit 2 is set `[SA8:
    OBSERVED (12.1 SA8)]`. Their meaning on that type is open.
 
-4. **ABORT payload:** one 4-byte code, read as a signed 32-bit integer
-   `[X1 "Packet Types": UNVERIFIED]`. Rx does not interpret it (C46,
-   point 3) `[OWN]`.
+4. **ABORT payload:** one 4-byte code, most significant octet first
+   `[SR1: OBSERVED (12.1 SR1)]`. Read it as a signed 32-bit integer
+   `[X1 "Packet Types": UNVERIFIED]`. Rx hands on the code unchanged
+   (C46, point 3) `[OWN]`.
 
 5. **ACK payload**, at offsets from the start of its body. The table
    names the fields as X1 does. Meanings beyond the observed associations
@@ -1444,6 +1445,12 @@ wire fact, since it governs only what IronAFS sends.
        reason 8. This timer and that of rule 6 run only in the loop's
        timer step (5.12, point 3). Where both are due in one step, the
        PING goes first and disarms this one.
+
+       For Q1, row 6, disarm the delay timer when DATA is held beyond
+       `E` and keep it disarmed while that gap remains. When DATA closes
+       the last gap, apply rules 1 and 2 to the drained receive state.
+       If the closing DATA draws no immediate ACK, arm the delay timer
+       from its read time.
     4. **Reply bytes.** A packet that would bring the payload the call
        holds, in order and beyond a gap together, above
        `rx.call.reply_max` ends the call with `ReplyTooLarge`. The machine
@@ -2387,7 +2394,7 @@ everything. Values are IronAFS's own `[OWN]`; none is taken from X1.
 In `crates/ironafs-rx/tests/it/golden.rs`. Derive send vectors from 5.1
 and 5.5 and receive-only vectors from 5.1 and 5.4. Record the derivation
 beside each vector. Check send vectors against both encoder and decoder.
-G5 and G6 exercise receive decoding. Bytes are
+G5 to G7 exercise receive decoding. Bytes are
 hexadecimal, grouped by four. The common header fields: epoch word
 `2b1c9d07` (epoch 0x2b1c9d07, ignore-source clear); connection id
 0x03ce9710 on channel 2, so the connection word is
@@ -2401,6 +2408,7 @@ hexadecimal, grouped by four. The common header fields: epoch word
 | G4 | ACK from IronAFS as initiator, call 1, serial 2, flags client-initiated and slow-start-ok (0x21); first packet 2, previous packet 3, serial field 7, reason requested, N = 2, SACK `01 01`, reserved 0, trailers 1444, 1444, 32, 1 | header `2b1c9d07 0f3a5c42 00000001 00000000 00000002 02210000 00001234`, then payload `00000000 00000002 00000003 00000007 01020101 000000` + `000005a4 000005a4 00000020 00000001` | Supply G4’s listed fields, including `F = 2`, `N = 2` and SACK `01 01`, directly to the encoder. Check the listed bytes and decode them back to the same fields. G4 exercises plain ACK layout, unaligned trailers at offset `21 + N` and the advertised values. Its positive entry at offset 0 is a field-level fixture. ACK generation from call receive state follows 5.5, point 4. |
 | G5 | Receive-only extended ACK from the acceptor, call 1, header serial 2, flags `08`, first packet 10, previous packet 309, echo 7, reason 1, `N = 255`, trailer count 4 | Header `2b1c9d07 0f3a5c42 00000001 00000000 00000002 02080000 00001234`. Body `00000000 0000000a 00000135 00000007 01ff`, then `81`, 253 `00` octets, `01`, then `ff 04 00`, then `000004b0 000004b0 00000040 00000001`. Body length 292, UDP payload length 320. | The decoder takes exactly 255 base entries. It reads count 4 at body offset 274 and words 1200, 1200, 64 and 1 from offset 276. The first post-table octet contributes no report. Change only the count to 2 and check that only the first two words are present despite the same remaining bytes. |
 | G6 | Receive-only plain ACK from the acceptor, flags `00`, `N = 2`, two complete trailer words | Header `2b1c9d07 0f3a5c42 00000001 00000000 00000009 02000000 00001234`. Body `00000000 00000002 00000000 00000000 0802 0101 000000 000004b0 000004b0`. Body length 31. | Two words are present at offset 23. Append one, two or three leading octets of `00000040` and check that the same two words are present. Initial defaults and retention follow 5.1, point 6 and 5.7, point 7. |
+| G7 | Received ABORTs on eligible live outgoing calls (SR1) | bodies `0000006a`, `00058c04`, `02f6df0c` | Each fixture shows type 4, a four-octet body and the live-call match. Assert `Aborted` with code 106, 363524 or 49733388 respectively and check that the code is handed on unchanged (5.1, point 4; 5.9, point 1). |
 
 ### 10.2 Round-trip properties
 
@@ -2905,6 +2913,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | The same, with a ping answered on the connection 100 ms before | No answer to the ping. Reason 8 at 100 ms. |
   | DATA 1, 3, 4 and 6 kept, then DATA 2 with request-ack | For DATA 2 one ACK: reason 1, first 5, previous 2, `N = 2`, entries `00 01`. |
   | DATA 1 kept, then DATA 3, final, without request-ack, then DATA 2 with it. Repeat with the flag on 3 and not on 2 | DATA 3 draws reason 3 both times: first 2, previous 3, `N = 2`, entries `00 01`. DATA 2 completes the call with one ACK, first 4: reason 1 with its serial, then in the repeat reason 8 with previous 3 and serial 0. |
+  | Q1, row 6 only: DATA 1 at 0 ms, then DATA 3 at 50 ms with request-ack, then run the timers through 160 ms. DATA 2 arrives at 170 ms with request-ack. Repeat with request-ack clear on DATA 2 | No ACK while the gap is open, including at 100 ms and 150 ms. After DATA 2, reason 1 has first 4, previous 2, `N = 0` and DATA 2's serial. The repeat queues reason 8 at 270 ms with first 4, previous 3, `N = 0` and serial 0. |
   | Duplicate DATA 4 then DATA 37 with `E = 5`, each requesting an ACK. Repeat with DATA 7 held | Reasons 2 then 4, each echoing its packet's serial. Previous 4 with nothing held, 7 in the repeat. |
   | An accepted ACK with request-ack and a reason other than ping | No ACK. |
   | A 65 536-byte reply in order at cap, no events taken. Repeat one byte over cap, then exceed the cap beyond a gap | `Completed` in the first run, window respected, every ACK advertises 32. Otherwise `ReplyTooLarge` at the excess packet, no ACK for it. |
@@ -3761,6 +3770,19 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
    The table reports other refusals locally, with no request that the
    server refused. See [vl-fs-read.md](vl-fs-read.md), 12.1, L17.
 
+   The supplemental reduction, section 5, records these four-octet
+   ABORT bodies from the answering side. Each word reads most
+   significant octet first. All three values are in the common range of
+   signed and unsigned 32-bit integers.
+
+   | Window | Procedure | Body (hex) | Code | Count |
+   |---|---:|---|---:|---:|
+   | 002 | 132 | `0000006a` | 106 | 7 |
+   | 002 | 527 | `00058c04` | 363524 | 1 |
+   | 004 | 132 | `02f6df0c` | 49733388 | 1 |
+
+   [Campaign evidence](../reviews/2026-12-25-65-read-gates.md#round-3)
+
 **Repeat of recording 001 (EXECUTED).** The repeat used the same lab
 and releases on 2026-12-26 UTC. Only recording 001 was made again.
 No capture dropped a packet and all digests were checked. The
@@ -3840,10 +3862,10 @@ Observations of stock-client sends come from the stock campaigns.
   | 3 | A request of one DATA packet with flags `0x05` (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10; SR2, including the request for the 47-packet reply | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. Send the packet once with request-ack clear. A lost request costs the call its timeout | Q19 and Q26 |
   | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 show a reply through sequence 47 with row 6's ACKs | Send only the ACKs in row 6 | — |
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
-  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). With in-order DATA, reason 1 answers request-ack with first packet one past that DATA, previous packet its sequence, and its serial echoed. Reason 8 on delay or completion has first packet one past the contiguous prefix, previous packet the last sequence received, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | Locally initiated PINGs, ACKs reporting gaps, and duplicate, out-of-sequence and exceeds-window feedback stay out. Only in the failed phase did the prototype answer PINGs without ever receiving reply DATA. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
-  | 7 | Receive an ABORT on an eligible live outgoing call and hand on its code (5.4, point 13; 5.9, point 1) | narrowed | SR1; SR4 records type 4 on the live opening call with a four-octet body, `0xffffffff`. The fixture must show type, four-octet body and live-call match | Drop all other ABORTs and the other control types. Send none | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
+  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | While any DATA is held beyond `E`, send no ACK and keep the delay timer disarmed. After the gap closes, use the drained state and the reason's fields above. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
+  | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | Drop all other ABORTs and the other control types. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
   | 8 | A fileserver's own call during the read | waits | SA11, SC10 and SR4. The prototype read went ahead with the server's calls answered. With them unanswered on a fresh connection to the other fileserver, the opening call drew no reply DATA and ended in ABORT | The first fileserver read needs answers to the server's calls. Q28 holds the code that answers | A separate change settling Q28 |
-  | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 6 use | open | `[OWN]` and decisions | — | Q6, for the driver |
+  | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | open | `[OWN]` and decisions | — | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
   sender-dependent cases in #236 and the keepalive receipt on #81. Q26
