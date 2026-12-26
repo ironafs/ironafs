@@ -18,12 +18,12 @@ const OPERATIONS: [Operation; 6] = [
 fn unknown_bits_grant_nothing() {
     for kind in [ObjectKind::File, ObjectKind::Directory, ObjectKind::Link] {
         for mask in 0..128 {
-            for unknown_bit in 7..32 {
-                let decorated = mask | (1 << unknown_bit);
+            let bare = grants_from_afs3(kind, Afs3Rights(mask, mask), 0);
+            for unknown in (7..32).map(|bit| 1 << bit).chain([!0x7f]) {
+                let decorated = mask | unknown;
                 for mode in [0, 0o400, 0o100, 0o777, 0o7777, u32::MAX] {
                     let equal = grants_from_afs3(kind, Afs3Rights(decorated, decorated), mode);
-                    let bare = grants_from_afs3(kind, Afs3Rights(mask, mask), 0);
-                    assert_eq!(equal, bare, "{kind:?}, {mask}, {unknown_bit}, {mode}");
+                    assert_eq!(equal, bare, "{kind:?}, {mask:#x}, {unknown:#x}, {mode:#o}");
                 }
             }
         }

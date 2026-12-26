@@ -52,7 +52,6 @@ fn extent(bytes: &[u8]) -> Option<(u32, u32)> {
 #[track_caller]
 fn check_status_fields(reply: StatusReply, bytes: &[u8], kind: ObjectKind) {
     let status = reply.status;
-    assert_eq!(Some(reply.wire_status.as_slice()), bytes.get(..84));
     assert_eq!(reply.fid, FID);
     assert_eq!(status.kind(), kind);
     assert_eq!(status.link_count(), word(bytes, 2));
@@ -68,7 +67,6 @@ fn check_status_fields(reply: StatusReply, bytes: &[u8], kind: ObjectKind) {
 
     let masks = [word(bytes, 7), word(bytes, 8)];
     let [a, b] = masks;
-    assert_eq!(status.raw_masks(), masks);
     let mode = word(bytes, 9);
     assert_eq!(status.permissions(), mode % 512);
     assert_eq!(status.mode_high_bits(), (mode / 4096).count_ones());
@@ -117,40 +115,8 @@ fn check_status_fields(reply: StatusReply, bytes: &[u8], kind: ObjectKind) {
         .collect();
     assert_eq!(report, (a == b).then_some((letters, a > 127)));
 
-    assert_eq!(encode_status(reply), bytes);
-}
-
-fn encode_status(reply: StatusReply) -> Vec<u8> {
-    let status = reply.status;
-    let mut bytes = reply.wire_status.to_vec();
-    let kind = match status.kind() {
-        ObjectKind::File => 1,
-        ObjectKind::Directory => 2,
-        ObjectKind::Link => 3,
-    };
-    let [first, second] = status.raw_masks();
-    let mode = word(&bytes, 9) & !0o777;
-    for (at, value) in [
-        (1, kind),
-        (2, status.link_count()),
-        (6, status.owner().raw()),
-        (7, first),
-        (8, second),
-        (9, mode | status.permissions()),
-        (15, status.group().raw()),
-    ] {
-        put_word(&mut bytes, at, value);
-    }
-    if let Some((length, version)) = status.extent() {
-        put_word(&mut bytes, 3, u32::try_from(length).unwrap());
-        put_word(&mut bytes, 4, u32::try_from(version.0).unwrap());
-    }
-    if let Ok(time) = status.client_mtime() {
-        put_word(&mut bytes, 13, u32::try_from(time.seconds()).unwrap());
-    }
-    bytes.extend(reply.callback);
-    bytes.extend(reply.volume_sync);
-    bytes
+    assert_eq!(bytes.get(84..96), Some(reply.callback.as_slice()));
+    assert_eq!(bytes.get(96..120), Some(reply.volume_sync.as_slice()));
 }
 
 pub(crate) fn encode_fetch(data: &[u8], status: &[u8]) -> Vec<u8> {
@@ -175,6 +141,15 @@ pub(crate) fn check_status(bytes: &[u8]) -> Result<(), ErrorKind> {
     let actual = request.decode(bytes).map_err(|error| error.kind);
     assert_eq!(actual.map(|reply| reply.status.kind()), expected);
     if let Ok(reply) = actual {
+        for at in [0, 5, 10, 11, 12, 14] {
+            let mut changed = bytes.to_vec();
+            put_word(&mut changed, at, !word(bytes, at));
+            assert_eq!(
+                request.decode(&changed).map(|reply| reply.status),
+                Ok(reply.status),
+                "status word {at}"
+            );
+        }
         check_status_fields(reply, bytes, expected.unwrap());
         let expected_len = extent(bytes).ok_or(ReplyInvalid).and_then(|(length, _)| {
             let kind = expected.unwrap();
@@ -312,10 +287,7 @@ pub(crate) fn check_fetch(bytes: &[u8], case: FetchCase) -> Result<(), ErrorKind
         assert_eq!(reply.data().as_ptr(), data.as_ptr());
         check_status_fields(reply.status_reply(), tail, case.kind);
         assert_eq!(reply.data_version(), DataVersion(u64::from(word(tail, 4))));
-        assert_eq!(
-            encode_fetch(reply.data(), &encode_status(reply.status_reply())),
-            bytes
-        );
+        assert_eq!(encode_fetch(reply.data(), tail), bytes);
     }
     expected.map(|_| ())
 }

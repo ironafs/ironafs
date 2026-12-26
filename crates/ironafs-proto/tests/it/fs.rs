@@ -220,16 +220,12 @@ fn status_permissions_display_ids_and_wt1_have_independent_refusals() {
             seconds.map(|s| (s, 0)).ok_or(TimeOutOfRange)
         );
         assert_eq!(reply.callback, wire[84..96]);
-        assert_eq!(reply.wire_status, wire[..84]);
     }
     let mut wire = capture(STATUS);
     put_word(&mut wire, 6, 0x8000_0000);
-    put_word(&mut wire, 7, 0x8000_0008);
-    put_word(&mut wire, 8, 1);
     let decoded = request.decode(&wire).unwrap().status;
     assert_eq!(decoded.owner().raw(), 0x8000_0000);
     assert_eq!(decoded.owner().resolved(), None);
-    assert_eq!(decoded.raw_masks(), [0x8000_0008, 1]);
 }
 
 #[test]

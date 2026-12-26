@@ -110,13 +110,6 @@ impl Status {
         self.mode_high_bits
     }
 
-    /// The two wire access masks in their original order. Their roles
-    /// remain unassigned in the anonymous read profile.
-    #[must_use]
-    pub const fn raw_masks(self) -> [u32; 2] {
-        self.masks
-    }
-
     /// Client modification time for the anonymous listing.
     ///
     /// # Errors
@@ -148,8 +141,6 @@ pub struct StatusReply {
     pub fid: FileId,
     /// The object's status.
     pub status: Status,
-    /// The unmodified status record, including uninterpreted words.
-    pub wire_status: [u8; STATUS_SIZE],
     /// The unmodified callback record for the callback service.
     pub callback: [u8; PROMISE_SIZE],
     /// The unmodified record for volume incarnation checks.
@@ -285,7 +276,6 @@ fn status_reply(
     Ok(StatusReply {
         fid,
         status: decoded,
-        wire_status: *status,
         callback: *callback,
         volume_sync,
     })

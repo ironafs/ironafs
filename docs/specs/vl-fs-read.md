@@ -1094,10 +1094,12 @@ function, the rights report (point 4), which reads only `caller_access`.
    the caller's fresh request (point 7).
 3. **Unknown bits grant nothing** `[ADR 0004 N28.3: Firm]`. A bit not in
    the known table, and each of `A` to `H` once their bits are known,
-   adds no operation, whatever other bits are set. Any difference
+   adds no operation, whatever other bits are set. Setting or clearing
+   an unknown bit in `caller_access` never changes an operation decision.
+   The test is `unknown_bits_grant_nothing` (10.5, G1). In the anonymous
+   case of Q1, row 8, while Q7 leaves w7 and w8 unordered, any difference
    between the raw masks leaves rights undecided, including a difference
-   in unknown bits. Changing unknown bits in the common mask leaves
-   every operation decision unchanged (10.5, G1).
+   in unknown bits.
 4. **The read-only M2a operations** `[OWN]`, each from point 1's lead
    and C22. For a mask operation, "needs" means the known bits of the
    object's own `caller_access`, from a status record fetched in the
