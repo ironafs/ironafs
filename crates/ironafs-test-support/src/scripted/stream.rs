@@ -157,7 +157,7 @@ pub(super) enum Answer {
 #[derive(Debug)]
 pub(super) struct Stream {
     bound: usize,
-    held: BTreeSet<NodeId>,
+    refs: BTreeMap<NodeId, u64>,
     slots: BTreeMap<NodeId, Slot>,
     /// Each node's delivery not yet answered, by its revision.
     unanswered: BTreeMap<NodeId, Revision>,
@@ -177,7 +177,7 @@ impl Stream {
     pub(super) const fn new(bound: usize) -> Self {
         Self {
             bound,
-            held: BTreeSet::new(),
+            refs: BTreeMap::new(),
             slots: BTreeMap::new(),
             unanswered: BTreeMap::new(),
             delivered_for: BTreeMap::new(),
@@ -190,11 +190,48 @@ impl Stream {
     }
 
     pub(super) fn hold(&mut self, node: NodeId) {
-        self.held.insert(node);
+        let count = self.refs.entry(node).or_insert(0);
+        *count = count.saturating_add(1);
     }
 
-    fn holds(&self, node: NodeId) -> bool {
-        self.held.contains(&node)
+    pub(super) fn ref_count(&self, node: NodeId) -> u64 {
+        self.refs.get(&node).copied().unwrap_or(0)
+    }
+
+    /// Drops `count` references to `node`. Returns `(excess_fault,
+    /// dropped_to_zero)` and preserves the root's pinned reference (5.6,
+    /// point 4).
+    pub(super) fn forget(&mut self, node: NodeId, count: u64, is_root: bool) -> (bool, bool) {
+        if count == 0 {
+            return (false, false);
+        }
+        let pinned = u64::from(is_root);
+        let given = self.ref_count(node).saturating_sub(pinned);
+        let excess = count > given;
+        let remaining = pinned.saturating_add(given.saturating_sub(count));
+        if remaining == 0 {
+            self.unhold(node);
+            (excess, true)
+        } else {
+            self.refs.insert(node, remaining);
+            (excess, false)
+        }
+    }
+
+    fn unhold(&mut self, node: NodeId) {
+        self.refs.remove(&node);
+        self.slots.remove(&node);
+        self.unanswered.remove(&node);
+        self.delivered_for.remove(&node);
+        self.reoffers.remove(&node);
+    }
+
+    pub(super) const fn has_overflow(&self) -> bool {
+        self.open.is_some() || self.next_overflow.is_some()
+    }
+
+    pub(super) fn holds(&self, node: NodeId) -> bool {
+        self.refs.contains_key(&node)
     }
 
     /// Whether a failed purge of `node` here has not yet been followed by
@@ -239,7 +276,7 @@ impl Stream {
         {
             self.open = Some(OpenOverflow {
                 revision,
-                held: self.held.clone(),
+                held: self.refs.keys().copied().collect(),
                 reported: BTreeSet::new(),
             });
             self.overflow_delivered = Some(revision);
@@ -326,7 +363,7 @@ impl Stream {
                 (node, answer)
             }
         };
-        if answer == Answer::Valid {
+        if answer == Answer::Valid && self.holds(node) {
             let revision = self.push(node, Scope::Object, &EVERYTHING);
             let reoffer = if self.slots.contains_key(&node) {
                 Reoffer::Slot(revision)
@@ -340,8 +377,7 @@ impl Stream {
 
     pub(super) fn gated(&self, node: NodeId) -> bool {
         self.holds(node)
-            && (self.open.is_some()
-                || self.next_overflow.is_some()
+            && (self.has_overflow()
                 || self.slots.contains_key(&node)
                 || self.unanswered.contains_key(&node))
     }

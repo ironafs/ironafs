@@ -190,9 +190,10 @@ The client crates, under `crates/`, and what each holds now:
   only from the entropy source it is given.
 - `ironafs-time`: the clock and randomness interfaces and the 64-bit time
   types. Interfaces and types only.
-- `ironafs-vfs`: the values of the contract between the core and the platform
-  layers: capabilities, names, errors, extensions and invalidations. The
-  operations are not there yet.
+- `ironafs-vfs`: the contract between the core and the platform layers: its
+  values (capabilities, names, attributes, errors, extensions and
+  invalidations) and the operations of the read-only milestone. The
+  operations that change a volume are not there yet.
 - `ironafs-rx`: the `Rpc` interface only, so far; Rx itself comes with its
   specification.
 - `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
@@ -304,6 +305,11 @@ in, including how to disclose AI use. Everyone taking part follows the
 ## Security
 
 Please report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
+
+IronAFS code and installers have no telemetry, crash uploads, usage
+statistics or update checks, even as options, and send operational data only
+to the OS log, the site’s chosen collector or a support bundle an
+administrator chooses to share.
 
 ## Licence
 

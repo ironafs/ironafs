@@ -51,6 +51,34 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 }
 
 #[test]
+fn classify_refuses_a_changed_fuse_driver_mount_block() {
+    use crate::workflows::{Workflow, self_test::inventory};
+
+    let inventory = inventory(Role::Candidate, &[]).unwrap();
+    let sources = std::slice::from_ref(&inventory);
+    for (name, source, class) in [
+        ("ci.yml", PR, Classification::Pr),
+        ("ci-main.yml", MAIN, Classification::Main),
+    ] {
+        let file = Workflow::new(name.into(), source.into()).unwrap();
+        assert_eq!(super::classify(&file, &inventory, None, sources), Ok(class));
+
+        let changed = source.replacen(
+            "run_fuse_mount_test show_a_listing",
+            "run_fuse_mount_test show_a_listing_changed",
+            1,
+        );
+        assert_ne!(changed, source);
+        let file = Workflow::new(name.into(), changed).unwrap();
+        assert_eq!(
+            super::classify(&file, &inventory, None, sources),
+            Err("unreviewed workflow definition: shell, action, data flow or syntax differs from the approved blob".into()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn terminal_step_refuses_overrides_that_skip_or_mask_the_check() {
     let marker = "      - name: Require lint,";
     for field in ["continue-on-error: true", "if: false", "shell: echo {0}"] {
@@ -217,19 +245,12 @@ fn review_compatibility_job_refuses_a_checkout_and_changes_to_validation() {
 
 #[test]
 fn minor_local_action_without_inventory_metadata_is_refused_as_absent() {
-    use crate::workflows::{Inventory, Workflow};
+    use crate::workflows::{Workflow, self_test::inventory};
 
     let changed = PR.replacen(super::CHECKOUT, "./.github/actions/example", 1);
     assert_ne!(changed, PR);
     let file = Workflow::new("ci.yml".into(), changed).unwrap();
-    let inventory = Inventory {
-        role: Role::Candidate,
-        reference: String::new(),
-        tree: String::new(),
-        commit: String::new(),
-        local_actions: std::collections::BTreeSet::new(),
-        files: Vec::new(),
-    };
+    let inventory = inventory(Role::Candidate, &[]).unwrap();
     assert_eq!(
         super::classify(&file, &inventory, None, std::slice::from_ref(&inventory)),
         Err(

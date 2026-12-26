@@ -378,7 +378,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
+pub(super) fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
     Ok(Inventory {
         role,
         reference: String::new(),
@@ -624,23 +624,44 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// An approved base workflow: `source` without the two retries checks.
+/// Removes the exact FUSE driver mount-test block from an approved workflow.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
-        "approved base without the retries checks",
+        "approved base without the FUSE driver mount-test block",
         source,
-        concat!(
-            "      - name: Check that no test is retried\n",
-            "        run: cargo --locked xtask check-retries\n",
-            "      - name: Prove the retries check catches planted retries\n",
-            "        run: cargo --locked xtask check-retries --self-test\n",
-        ),
+        r#"
+          fuse_binary=$(cargo test -p ironafs-fuse --lib --target "$TARGET" --locked --no-run --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
+                  print(item["executable"])')
+          test -x "$fuse_binary"
+          run_fuse_mount_test() {
+            test_name="driver::mount_tests::$1"
+            shift
+            if ! output=$(sudo -n timeout --signal=KILL 20s unshare --mount --propagation private --pid --fork --kill-child -- \
+              "$@" env "IRONAFS_FUSE_TEST_OUTSIDE_MNT_NS=$outside" "IRONAFS_FUSE_TEST_MOUNT_DIR=$test_dir" \
+              "$fuse_binary" --ignored --exact "$test_name" 2>&1); then
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            printf '%s\n' "$output"
+            grep -Fx "test $test_name ... ok" <<< "$output"
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"
+          }
+          run_fuse_mount_test mount_serves_scripted_tree_and_enforces_read_only_rules \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+          run_fuse_mount_test show_a_listing \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+"#,
         "",
     )
 }
 
-/// Each approved base workflow passes in the base, as at the parent commit
-/// of the change that moved the pins, and is refused as a candidate.
+/// Approved base workflows pass in base and default inventories and are refused as candidates.
 fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
     let [pr, main] = SPLIT;
     let base = approved_base(PR)?;
@@ -652,12 +673,12 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
     for (contents, positive, refusal) in [
         (
             base.as_str(),
-            "approved PR base without the retries checks",
+            "approved PR base without the FUSE driver mount-test block",
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base without the retries checks or ci-ok",
+            "approved PR base without the FUSE driver mount-test block or ci-ok",
             "approved PR base without ci-ok as a candidate",
         ),
     ] {

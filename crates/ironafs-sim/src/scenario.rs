@@ -13,9 +13,10 @@
 //! `Disk` implementations will use.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use ironafs_test_support::lock;
 use ironafs_time::{Clock, ClockError, ClockKind, Deadline, DeadlineError, Stamp, Waited};
 
 use crate::replay::Replay;
@@ -160,11 +161,6 @@ impl Scenario {
             build(setup, plants);
         })
     }
-}
-
-/// Locks simulator state, recovering the guard if a task poisoned the mutex.
-pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn clock_code(error: ClockError) -> ErrorCode {

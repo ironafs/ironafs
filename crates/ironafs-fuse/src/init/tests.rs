@@ -153,6 +153,10 @@ fn config_refuses_max_write_over_the_data_cap() {
         InitConfig::new(0, 1_048_577, 12, 9, 1).unwrap_err(),
         ConfigError::MaxWrite
     );
+    assert_eq!(
+        super::DRIVER_INIT_CONFIG,
+        InitConfig::new(0, crate::MAX_DATA, 64, 48, 1).unwrap()
+    );
 }
 
 /// An INIT body at protocol 7.23, by hand: `major`, `minor`,

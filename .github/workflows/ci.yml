@@ -138,6 +138,8 @@ jobs:
         run: cargo --locked xtask check-os
       - name: Prove the site inventory catches planted changes
         run: cargo --locked xtask check-os --self-test
+      - name: Prove the reuse report catches planted cases and historical pairs
+        run: cargo --locked xtask reuse-report --self-test
 
   test:
     if: >-
@@ -513,6 +515,33 @@ jobs:
           run_mount_test the_mount_without_cap_sys_admin_returns_eperm \
             setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             --bounding-set=-all --inh-caps=-all --ambient-caps=-all
+
+          fuse_binary=$(cargo test -p ironafs-fuse --lib --target "$TARGET" --locked --no-run --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
+                  print(item["executable"])')
+          test -x "$fuse_binary"
+          run_fuse_mount_test() {
+            test_name="driver::mount_tests::$1"
+            shift
+            if ! output=$(sudo -n timeout --signal=KILL 20s unshare --mount --propagation private --pid --fork --kill-child -- \
+              "$@" env "IRONAFS_FUSE_TEST_OUTSIDE_MNT_NS=$outside" "IRONAFS_FUSE_TEST_MOUNT_DIR=$test_dir" \
+              "$fuse_binary" --ignored --exact "$test_name" 2>&1); then
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            printf '%s\n' "$output"
+            grep -Fx "test $test_name ... ok" <<< "$output"
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"
+          }
+          run_fuse_mount_test mount_serves_scripted_tree_and_enforces_read_only_rules \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+          run_fuse_mount_test show_a_listing \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
       - name: Run the filesystem tests of linux-statvfs on filesystems made for them
         # A tmpfs of one mebibyte, and an ext4 that reserves 5% for its
         # superuser (so a query of the wrong field is caught).

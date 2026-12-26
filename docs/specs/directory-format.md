@@ -3,7 +3,7 @@
 
 # AFS directory format
 
-Status: draft (2026-12-22). Raised in issue #56.
+Status: draft (2026-12-24). Raised in issue #56.
 
 Kind: protocol. Class: S. A fileserver, or anyone on the path while the
 null security class is in use, controls every byte of a directory object,
@@ -14,14 +14,16 @@ Sections keep their numbers once the specification is reviewed. Labels
 follow [README](README.md), "Labelling claims". Source ids (I1, F1, D1 and
 so on) are in section 12.
 
-**The observation in 12.1 covers only `..` at three volume roots.**
-No published source found so far settles the layout (section 12). Every
-layout fact in 5.1 is UNVERIFIED, and nothing is coded from it (ADR
-0004, C6, point 4; N31, point 3). The reader's checks in 5.4 are IronAFS's
-own and hold whatever values the layout is confirmed to have. A revision
-backed by black-box captures from the observation lab (#51) confirms or
-corrects each layout fact; code written from this specification merges
-only after that revision is reviewed (section 13, Q1).
+**The observations in 12.1 cover `..` at three volume roots (B1) and
+one page that a lab prototype fetched and searched (B2).**
+No published source found so far settles the layout (section 12). Points 1 to
+14 of 5.1 are UNVERIFIED, and nothing is coded from 5.1 (ADR 0004, C6, point 4;
+N31, point 3). The reader's checks in 5.4 are IronAFS's own and hold whatever
+values the layout is confirmed to have. A revision backed by black-box captures
+from the observation lab (#51) confirms or corrects each layout fact; code
+written from this specification merges only after that revision is reviewed
+(section 13, Q1). What B2 shows of one page is in 5.1, point 15, and opens
+nothing.
 
 ## 1. What this implements
 
@@ -148,8 +150,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    points to chains of entries by a hash of their names. An entry is one
    record, followed by more records when its name is long
    `[I1 §§1, 4 to 9: UNVERIFIED]`.
-2. Every layout fact above and in 5.1 comes from one expired Internet-Draft
-   that no independent source corroborates yet, and that disagrees with
+2. Every layout fact above and in 5.1, points 1 to 14, comes from one expired
+   Internet-Draft that no independent source corroborates yet, and that disagrees with
    another lead on one point (5.1, point 14). So the layout is a set of
    named constants and offsets, each UNVERIFIED, which the capture-backed
    revision confirms.
@@ -198,9 +200,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 ### 5.1 Layout
 
-Every point in this section is a lead from I1, in IronAFS's own words. It
-is UNVERIFIED: nothing is coded from it until the capture-backed revision
-confirms it (section 13, Q1). The constant names are IronAFS's own.
+Points 1 to 14 of this section are leads from I1, in IronAFS's own
+words. They are UNVERIFIED: nothing is coded from this section until the
+capture-backed revision confirms them (section 13, Q1). Point 15 records
+what one page showed; it lifts no label of points 1 to 14. The constant
+names are IronAFS's own.
 
 1. A directory object is between 1 and `dir.pages_max` = 1023 pages
    `[I1 §4: UNVERIFIED]`.
@@ -279,6 +283,26 @@ confirms it (section 13, Q1). The constant names are IronAFS's own.
     section 13, Q7. F1's count of about 64,000 entries is consistent
     with point 13's figure, but F1 is itself a lead, so it corroborates
     nothing.
+15. **What one fetched page showed** `[B2: OBSERVED (12.1)]`. In three
+    recorded runs a program fetched a directory object of 2,048 octets
+    from a released file server and found a file's name in it, reading
+    the object as points 2, 4, 6, 8 and 11 say; a separate checker found
+    the same entry in the recorded page; and the file server then served
+    that file under the two identifier words of the entry. For that one
+    page and that entry this shows: the page and record sizes of point
+    2; the page count and the tag of point 4, at their offsets and most
+    significant octet first; the bucket heads of point 6; and, of point
+    8, the two identifier words in their order and the start of the
+    name, each most significant octet first as point 11 supposes. The
+    entry's `next` was read at its offset; whether it was other than 0
+    is not recorded. The rule of point 12 gave the bucket of every name
+    that the page's chains reach (program); which branch of the rule
+    those names took, and whether any held an octet of 128 or more, is
+    not recorded. Not shown: a second page (points 1, 3 and 7), the
+    slots of point 5 below the bucket heads, a chain of two entries, a
+    name beyond its first record (points 9, 10, 13 and 14), a page count
+    other than 1, the fields of 5.4, point 5, and which identifier word
+    is the vnode, which rests on I1 alone.
 
 ### 5.2 Caps
 
@@ -603,8 +627,8 @@ refused.
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2, 5.4, 6, 7; the compile-time assertions of 5.2, point 4 | the fuzz target (10.4); `decode_rejects_*` cases of 10.3 |
 | C4, point 1: `ironafs-proto` is pure, has no I/O and no `unsafe`, and is fuzzed | the decoder is a function of bytes, the own identifier and `is_volume_root` (5.4) | the pure-crate check of `cargo xtask check` (#46); the fuzz target (10.4) |
-| C6, points 1 and 3: no code before this specification is reviewed | Status line; README "Status" | review: no decoder merges while the status is `draft` |
-| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, every point UNVERIFIED; section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
+| C6, points 1 and 3: no code before the text it rests on is reviewed | Status line; ADR 0004, C6, point 3 | review: no decoder merges before the sections it rests on are reviewed |
+| C6, point 4, and N31, points 1 to 3: nothing coded from an unconfirmed fact | 5.1, points 1 to 14 UNVERIFIED, point 15 not to be coded from (12.1); section 13, Q1 | review of the capture-backed revision: each constant in 5.1 cites a fixture or an allowlisted passage before code uses it |
 | L1, point 2, and L25, point 2: no empty or short listing in place of an error | 5.4, points 13 to 15; 5.6, point 4; 7, point 4 | `decode_rejects_whole_object_on_one_bad_entry` (10.3, R23) |
 | L1, point 5, and L29, point 1: raw octets, never normalised | 5.4, point 10; 5.6, point 3 | `decode_keeps_name_octets_exactly` (10.1, G6) |
 
@@ -762,6 +786,8 @@ This specification's own choices:
 
 ## 12. Sources
 
+The ids are this page's own. B2 here is B3 of [vl-fs-read.md](vl-fs-read.md).
+
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | I1 | SPECIFICATION | T. Keiser, "AFS-3 Directory Object Type Definition", Internet-Draft draft-keiser-afs3-directory-object-00, 2012-04-23, expired, register of editions row E3 ([README](README.md)), <https://datatracker.ietf.org/doc/draft-keiser-afs3-directory-object/>. A lead only: no passage is allowlisted (register row E3), so every fact taken from it is UNVERIFIED. Its Appendix B is excluded by name. | 3, 5.1, 5.3, 5.4, 7 |
@@ -772,6 +798,7 @@ This specification's own choices:
 | D4 | DECISION | [XDR profile](xdr.md), 5.2, point 9, for the ledger's method | 5.2 |
 | D5 | DECISION | The namespace specification (#80) owns the root's identity. Its rule is MISSING (Q6). | 5.4, 5.6, 13 |
 | B1 | OBSERVED | [First file read by the lab prototype](../reviews/2026-12-22-462-first-file-read.md#contradictions-found-earlier-not-by-these-runs), 2026-12-22, directory row and “Limits” | 5.4, 12.1, 13 |
+| B2 | OBSERVED | [Second lab session](../reviews/2026-12-23-462-second-read.md), 2026-12-23, “Runs”, “How it was checked”, the directory rows of “What the runs say about the specifications” and “Limits”: three recorded reads by name | 5.1, 12.1, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 No source code, test data or interface definitions of any AFS
@@ -796,7 +823,33 @@ itself `[B1: OBSERVED]`.
 The EXECUTED file reads of 2026-12-22 used one server release and did
 not exercise directories. B1 gives no verified release number, client
 system or capture tool for the earlier readings. A reduced directory
-fixture is MISSING (Q1).
+fixture is MISSING (Q1). So B1 is no fixture under README, rule 14, and
+nothing is coded from it.
+
+**B2 (EXECUTED).** In the night after 2026-12-22, a program that is
+never shipped and never merges read one known file by a volume name
+and a file name, in three recorded runs in the same lab, each from
+freshly reset machines. It fetched the whole directory, 2,048
+octets, before it first asked for the file. The file server
+was released software run as a black box, so the directory's bytes
+are that server's. A separate checker compared each recording with
+the program's log: the identifier the program asked for is the one
+the checker itself found in the recorded page. No model read a
+recording. 5.1, point 15 says what this shows and what it does not.
+
+Its limits are the record's own. The record marks the release and the
+tools MISSING. The session's own logs, kept in the private campaign
+record, hold most of it; INSPECTED on 2026-12-24 by fixed patterns, and
+not shown by the record. It is the same in all three runs: both file
+servers ran OpenAFS 1.8.16.1-1 (Debian package), the capture tool was
+tcpdump 4.99.6 with libpcap 1.10.6, and the client's kernel was
+7.1.8+deb14-amd64. The version of the client's distribution is MISSING.
+The checker had not passed its last review, and the maintainer ruled
+that its result counts. One page, one server release, and names of at
+most 19 octets in the program's own tests. Neither the program nor the
+checker applies the rules for `.` and `..`. While the version is
+MISSING, these runs are no fixture under README, rule 14, and nothing is
+coded from them.
 
 The capture-backed revision uses synthetic cell names, users, keys and
 data in the observation lab (#51). Read raw bytes first. Use a protocol
@@ -808,12 +861,15 @@ Each question below is answered by observation in the lab (#51) unless it
 says otherwise. Q1 blocks all code written from this specification; the
 others block the point they name.
 
-- **Q1. Corroborate the layout.** Every point of 5.1 is UNVERIFIED. The
-  capture-backed revision confirms or corrects each, from reduced
+- **Q1. Corroborate the layout.** Points 1 to 14 of 5.1 are UNVERIFIED.
+  The capture-backed revision confirms or corrects each, from reduced
   black-box fixtures: directories of one and of several pages, short and
   long names, names on one chain, names with octets of 0x80 and more, an
-  empty directory, a volume's root directory. Until then nothing is coded
-  from 5.1, and the decoder does not merge.
+  empty directory, a volume's root directory. Until then nothing is
+  coded from 5.1, and the decoder does not merge. B1 and B2 (12.1) open
+  nothing here. No code of `ironafs-proto` is written before the table
+  of wire time fields ([wire-time.md](wire-time.md)) is reviewed (ADR
+  0004, C6, point 3: Firm).
 - **Q2. Byte order** of `next`, the vnode, the uniquifier and the bucket
   heads (5.1, point 11). Settled by directories whose entries have known
   vnode numbers above 255.
@@ -872,3 +928,4 @@ others block the point they name.
 
 The review record is
 [2026-11-21-m2a-56-directory-format](../reviews/2026-11-21-m2a-56-directory-format.md).
+The prototype's read, B2, has [its own record](../reviews/2026-12-24-55-rx-facts.md).
