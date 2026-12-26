@@ -622,8 +622,11 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
    - Sent for an object the caller holds a lookup grant on, through its
      directory (C22, point 6), or for a root the namespace names (#80).
      The server is the authority: the call is always allowed to be sent.
+     For the [evidence program](callbacks.md#511-framing-and-registration),
+     ask for the explicit read/write root `(volume id, 1, 1)`, using the
+     volume id from this request's own checked location entry `[OWN]`.
    - Mints: the grants of 5.7 for that file, in the caller's context and
-     generation.
+     generation, subject to 5.7, point 9.
    - Errors: 5.9, rows FS.
 5. **`fs.inline_bulk_status`, `fs.bulk_status`.**
    - Arguments: a list of 1 to `fs.bulk.fids_max` file ids, all in one
@@ -1192,6 +1195,22 @@ function, the rights report (point 4), which reads only `caller_access`.
    real cell in M2a a grant is minted for one request and used once.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
+
+   The [evidence program](callbacks.md#511-framing-and-registration)
+   evaluates `read_directory` from 132's own status before the fetch
+   and from 65537's own status before use `[OWN]`. A denial by either
+   refuses the listing. If 132's status leaves the operation undecided,
+   the fetch is still sent (point 7). If 65537's own status leaves it
+   undecided, refuse the listing: names need a grant (C22, point 6), so
+   point 7's delivery without one does not apply here. When 65537's own
+   status grants `read_directory`, mint a private grant for this request. Bind the context and its generation, the file id,
+   the status record's data version, the operations, the endpoint
+   generation, the request's volume incarnation and its deadline as
+   expiry. Make the incarnation from the request's own checked
+   location entry. Keep it only for this request and compare it only
+   within this request. The grant ends when its ticket fails or on
+   cancel. Return names only under a current grant, checked at
+   publication (callbacks.md, 5.1.1, point 2).
 
 ### 5.8 The fallback catalogue
 
@@ -2104,7 +2123,7 @@ The observation lab (#51) supplies the evidence these questions name.
   | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or 262,144 for a link. For a regular file up to 4,194,304 octets, send w7 = 262,144 for every request, starting at offset 0 and advancing by 262,144, with a short final reply where the length calls for it | narrowed | L7, L10, L14, L15, L18, L19; directory Q1, row 5. No reply with count 0 for an empty file was recorded, and no other w7 was answered | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The regular-file fetch cap does not limit sizes in a listing | Upper words, 32-bit fetch and restart after a change during assembly (Q3) |
   | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and apply `l` only to anonymous directory lookup and listing when both masks agree (5.7, points 1, 2 and 4) | narrowed | L16, L17 | File read, execute and `read_link` stay undecided. File and link reads, plus directory operations with unequal masks, use the caller’s fresh fetch. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). A full POSIX attributes reply for `ls -l` waits for an access- and change-time contract decision | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). Track the access- and change-time decision as a contract issue ([wire time Q5](wire-time.md#13-open-questions) and [VFS 5.6 and 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
-  | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A listing asks for each file's status on its own. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
+  | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A status-bearing listing asks for each file's status on its own. The [evidence program](callbacks.md#511-framing-and-registration) emits names from the one checked directory object and makes no per-entry status call. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
 
 - **Q2. Allowlisting the registry.** The registry (E7) is a published
   list of assigned numbers, kept apart from any implementation's

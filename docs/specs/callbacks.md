@@ -538,10 +538,64 @@ is broken.
    5.6, points 1 to 10. TC1 and ADR
    0015 row 7 still cover any callback record the server itself holds.
 
+   **Evidence program** `[OWN]`. The direct listing program is only for
+   [ADR 0015](../adr/0015-callback-admission.md)'s evidence runs. Use
+   Linux IPv4 on an isolated lab network and throw away the host UUID
+   after the run. Keep nothing from the run for reuse. Callback trust
+   stays at none and the program sends no keepalive. ADR 0015's gates
+   hold as written.
+
+   Build the 120 s boot-clock deadline with
+   `ironafs_client::time::deadline_after`. When printing names, write
+   `\` as `\\`. Write each octet below `0x20`, equal to `0x7f` or at
+   least `0x80` as `\xHH` with lower-case hex digits.
+
+   - **Before dropping a read.** While admission is open or closing,
+     advance the run-wide fileserver suspect count once for every
+     possible initiator DATA before source validation, routing or a
+     drop. Use the type and direction octets even in malformed or
+     oversized input. Treat DATA with missing direction as suspect.
+     The sole exception is the exact 65538 question above in a
+     32-octet datagram on service 1, index 0, channel 0, sequence 1,
+     with a call number from 1 through 2³¹ − 1 and flags `0x05` or
+     `0x07`. Sample just after each datagram. On a good sample apply
+     this check first, then route the datagram. If the sample fails,
+     advance once while open or closing, give both Rx machines
+     ClockFault and discard the octets. If the count or period cannot
+     advance, latch the lasting veto in
+     [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4,
+     and fail the run closed.
+   - **Fileserver tickets.** At hand-off record the count, admission
+     period, connection and permit, deadline and its doubt latch.
+     Recheck on return. The 65537 call carries, as its planning ticket,
+     the ticket of the 132 call whose status gave its length, and is
+     never sent without one. A call that carries a planning ticket checks it
+     before sending and again on success. A crossing at either check
+     gives `Stale` and the program exits with an error. For a call
+     without a planning ticket, discard a crossed success and retry
+     once within the same deadline and current permit. A second
+     crossing gives `Stale`. Close, cancel and time refusals precede
+     these crossing verdicts. Volume location keeps C33's rules.
+   - **Publication.** `publish(tickets, cancel, rights, listing) -> Result<Listing, PublishError>`
+     requires both fileserver tickets after the calls end. Run receive
+     turns with the before-drop fence until one ends with `WouldBlock`
+     on every socket. Start no call and send no incoming reply during
+     the drain. Apply the publication row in
+     [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4,
+     and check cancel and both tickets (count, period, deadline and
+     doubt) throughout. Stop and refuse on any refusal or failed
+     sample. After the drain take a fresh sample. Failure gives both
+     machines ClockFault and refuses the listing. Repeat the row,
+     cancel and ticket checks and require the request's
+     [rights result](vl-fs-read.md#57-operation-grants), point 9, to
+     pass. Check the reader's own current listing grant immediately
+     before returning the listing. Read nothing between the final
+     checks and return. Print the accepted listing in the same turn.
+
    **Core requirements for reachable reads.** Any reachable real-server
    read, mounted or CLI, requires ADR 0015's gates, including point 6's
-   break and reset rules. Until then only its evidence runs may use this
-   path. C16 fences reads in flight even with no cache:
+   break and reset rules. Until then only its evidence runs may use the
+   first-read path. C16 fences reads in flight even with no cache:
 
    - Record the fetch's fence at send (object and volume break counters,
      server suspect epoch, socket pause and clock resume generations).
@@ -1479,7 +1533,9 @@ Every value read from a request is untrusted (coding standards rule 2).
    effects. Out-of-process bindings stay gated on
    [vfs-contract.md](vfs-contract.md) Q9 for this cutoff.
    ADR 0015 row 2 stays closed until D proves the cutoff and bounded
-   closing.
+   closing. For the evidence program of 5.1.1, point 2 it is met only as ADR
+   0015, "Prerequisites" says, on the closing of [seams](seams-and-scheduling.md#54-the-rpc-interface),
+   points 4 and 5.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -1539,7 +1595,7 @@ local user hold where this section differs.
 | C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C19, C21 |
 | C31, rate-limit row, and point 2 | 5.6, points 7 to 9. Rx gaps wait for Q28 | C4, C5, C6, C15, C21 |
 | ADR 0015, point 6: suspicion before a break or reset is answered or dropped for a limit | 5.6, points 7 to 9; 7, point 3; Rx gaps wait for Q28 | C3, C4, C5, C6, C15, C19, C21 |
-| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 2; 7, point 5 | C29; gate proof by D |
+| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 2; 7, point 5 | C29; gate proof by D, and for the evidence program as 7, point 5 says |
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
 | C31, point 4, and O15, point 2: closed allowlist | 5.1.2; 5.7, point 1 | C1, C19 |

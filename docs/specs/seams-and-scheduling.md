@@ -396,6 +396,20 @@ encoding is the simulator's specification's.
    then evaluates 5.3, point 4, once more, the deadline's latched doubt
    included; an overflow returns `ClockFailed`, never `DeadlinePassed`.
 
+   **Direct calls** `[OWN]`. For the [evidence program](callbacks.md#511-framing-and-registration)
+   one thread calls one owner in `ironafs-client` directly. The owner
+   holds the N7 policy checks, permits, admission, suspect count,
+   tickets and loop. It uses a datagram trait it defines and makes no
+   socket or operating-system call. `ironafs-rx` holds the pure outgoing
+   machine and a second pure machine, the Acceptor. The Acceptor takes
+   procedure descriptors, caps and a reply template and knows no AFS.
+   `ironafs-net` supplies the Linux IPv4 UDP sockets.
+   The unpublished test-only `ironafs-rx-lab` joins them. It holds the
+   `Clock` adapter over `ironafs-os`, the 65538 and 213 descriptors, the
+   UUID reply template and the listing program. Give it a `TestOnly`
+   row in xtask's crate table, like `ironafs-bans-canary`. No shipped
+   crate may depend on it, directly or through other crates.
+
 4. **Real RPC** is performed by `ironafs-net`: the UDP sockets and the
    `rx` thread (C4, point 3; C30, points 1 and 2). **Real file I/O** is
    performed by a new thin driver crate, **`ironafs-disk`**, over
@@ -1128,7 +1142,73 @@ encoding is the simulator's specification's.
    request's deadline is on is the contract specification's (section 13,
    Q3); this interface works for either.
 
-4. **One call lifecycle, one owner.** The `rx` loop owns every call's
+4. **One call lifecycle, one owner.**
+
+   **Direct owner** `[OWN]`. In the [evidence program](callbacks.md#511-framing-and-registration),
+   `begin(call)`, `turn()` and `take()` are separate owner steps.
+   `begin(call)` queues without sending. `turn()` hands off the request
+   before reading. `take()` finishes the staged outcome.
+   `fetch` drives these steps and refuses a connection of the wrong
+   server kind before any send. The owner's steps provide the exclusion
+   of the call guard and send lock below. The caller runs `close`
+   between turns (point 5).
+
+   Each row gives the refusals for that action. FS means fileserver
+   only. The lasting veto covers failed closing (point 5) and exhausted
+   count or period ([callbacks.md](callbacks.md#511-framing-and-registration),
+   5.1.1, point 2). Check N7 on the inputs in force and, after open, the
+   connection's permit and endpoint generation. For an incoming reply
+   use its outgoing sponsor. For publication check both tickets. The program
+   starts with `anonymous = "allow"` and `fips = "auto"`, holds no token
+   and no authenticated intent, and does not read the host's FIPS switch.
+   A later change of policy applies as point 5 says.
+
+   | Action | Shutdown | Lasting veto | Closing | Service loss | N7 and current permit | Generation |
+   |---|---|---|---|---|---|---|
+   | Open | Yes | Yes | FS | FS | N7 now | — |
+   | Outgoing DATA hand-off | Yes | Yes | FS | FS | Yes | Yes |
+   | ACK for request-ack (reason 1) | Yes | Yes | FS | FS | Yes | Yes |
+   | Delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
+   | PING response ACK (reason 7) | Yes | Yes | FS | FS | Yes | Yes |
+   | Completion ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
+   | Incoming reply | Yes | Yes | Requires Open | Yes | Sponsor | Yes |
+   | Accept staged reply or ABORT | Yes | Yes | FS | FS | Yes | Yes |
+   | Publish listing | Yes | Yes | Requires Open | Yes | Both | Both |
+
+   - At `open`, take a fresh sample. On failure give both machines
+     ClockFault and refuse. Then check the first four refusals in the
+     row. Require the null class, then N7's current permit before the
+     machine's Open. After an accepted fileserver open, if admission
+     was closed, open it and register the service on that generation.
+     Always register that server's addresses there before returning.
+   - For outgoing DATA, ACKs and staged replies or ABORTs, apply the
+     row, then check cancel, a fresh sample, doubt and deadline.
+     Completion ACKs skip these latter checks. Any failed sample in
+     these checks gives both machines ClockFault before any later
+     action, including pre, post and blocked-send samples. Check the
+     planning ticket before hand-off and the fileserver fence on
+     success ([callbacks.md](callbacks.md#511-framing-and-registration),
+     5.1.1, point 2). For DATA apply the send bracket and margin below.
+     A missing or doubtful post sample, or one at or past the deadline,
+     fixes the handed send's verdict at `NoReply(Deadline)`. A clock
+     failure after an on-time hand-off gives `NoReply(ClockFailed)`.
+     Pass a rise in doubt seen at a good post sample to the Acceptor
+     before any later action.
+   - Before an incoming reply, take a fresh sample. On failure give
+     both machines ClockFault and suppress the attempt. On success,
+     pass any fired cancel and a stamped Tick to the outgoing machine
+     first. Pass any sponsor ends to the Acceptor, which applies doubt
+     and expiry. If the candidate still stands, apply the incoming
+     reply row and require the exact live sponsor. On refusal discard
+     the candidate without committing its identity, watermark, serial
+     cursor or quotas, and count `acceptor_reply_refused`. Otherwise
+     prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
+     point 11, make one attempt if prepared and report it with `sent`.
+   - At `take()`, drain allowed final ACKs before returning or retrying.
+     Apply [rx.md](rx.md#13-open-questions), Q1, row 2, before returning
+     a handed failure.
+
+   **Rpc owner.** The `rx` loop owns every call's
    state and alone changes it, one transition at a time [OWN: one owner
    is what makes every send and every settlement totally ordered against
    the caller's abandon, as C28, points 3 and 4, need]:
@@ -1313,6 +1393,33 @@ encoding is the simulator's specification's.
    one non-blocking send, or two after an error), never for I/O that can
    block or for a wait.
    No `Rpc` method takes a core `Lock` (C30, point 2).
+
+   In the [evidence program](callbacks.md#511-framing-and-registration),
+   the direct caller runs `close` on the owner and gets control back
+   once the refusals take effect `[OWN]`. Apply them even if clock
+   sampling fails. When admission must close, including on shutdown or
+   service loss, enter Closing from Open and advance the period in that
+   step. Apply point 4's table from entry. Finish in a separate bounded
+   step with no I/O wait. `begin`, `turn` and `take` run this finish
+   first when they are entered while Closing, and the listing program
+   runs it before it exits. Apply any intervening policy change, service
+   loss or shutdown. A policy change revokes at once. New permissions
+   take effect only after a clean Closed and only where no refusal is
+   latched.
+
+   The purge is verified when every fileserver connection and every
+   other no-longer-permitted connection has ended, all incoming slots,
+   calls and replies are cleared, and no send for anything ended
+   remains queued. Measure from entry to that purge. A failed
+   entry or finish sample, a rise in boot or awake doubt (5.3, point 2),
+   or a finish awake instant below the entry awake instant makes the
+   bound unmeasurable. A finish that fails, exceeds 50 ms awake or
+   cannot be measured ends all connections, latches the lasting veto
+   and still reaches Closed. Shutdown ends all connections for good.
+   Service loss ends fileserver connections for good. Closed retains
+   every latched refusal. When idle, poll through `Clock::wait` for at
+   most 1 ms, shortened to the next due time.
+   ADR 0015's gates hold as written.
 
 6. **Bulk data.** A call carries its whole request and reply in memory,
    within their caps. With 1 MiB chunks (C27, point 8, a proposal) this
@@ -2921,8 +3028,14 @@ real platforms.
   is written. C4 is Working, so this is an amendment by its own
   issue ([ADR README](../adr/README.md), "Amending a working decision"),
   with `xtask`'s crate table updated in the same change. Tracked in
-  issue #239. Blocks: creating `ironafs-sync` and the `rx` loop. It
+  issue #239. Blocks: creating `ironafs-sync` and the daemon's `rx` loop. It
   blocks nothing else on this page.
+
+  The [evidence program](callbacks.md#511-framing-and-registration) uses
+  the direct path of 5.2, point 3 `[OWN]`. It needs the test-only crate
+  table entry specified there. The existing composition crate holds
+  the owner under C4. It needs no C4 amendment, new shipped crate,
+  `ironafs-sync` or `RxRpc`. Q2's daemon work still waits.
 - **Q3. The clock of a request's deadline.** C39, point 3, says "counted
   from arrival"; C37, point 1, gives the boot clock to server-granted
   deadlines and the awake clock to round-trip and retransmission timers,
