@@ -622,8 +622,11 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
    - Sent for an object the caller holds a lookup grant on, through its
      directory (C22, point 6), or for a root the namespace names (#80).
      The server is the authority: the call is always allowed to be sent.
+     For the [evidence program](callbacks.md#511-framing-and-registration),
+     ask for the explicit read/write root `(volume id, 1, 1)`, using the
+     volume id from this request's own checked location entry `[OWN]`.
    - Mints: the grants of 5.7 for that file, in the caller's context and
-     generation.
+     generation, subject to 5.7, point 9.
    - Errors: 5.9, rows FS.
 5. **`fs.inline_bulk_status`, `fs.bulk_status`.**
    - Arguments: a list of 1 to `fs.bulk.fids_max` file ids, all in one
@@ -1192,6 +1195,17 @@ function, the rights report (point 4), which reads only `caller_access`.
    real cell in M2a a grant is minted for one request and used once.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
+
+   The [evidence program](callbacks.md#511-framing-and-registration)
+   mints no grant `[OWN]`. Evaluate `read_directory` with the status
+   record of 132 before sending the fetch, and again with 65537's own
+   status record before use. A denial by either refuses the listing.
+   In every other case the program takes `read_directory` as undecided,
+   even where the evaluation would grant it, because the masks come from
+   a hint. Its own fetch then decides (C22, point 2), and point 7
+   delivers the fresh directory data once, for that request alone. Return the names only after the publication checks in
+   callbacks.md, 5.1.1, point 2. Grant incarnation and expiry (#78 and
+   #66) are outside this path.
 
 ### 5.8 The fallback catalogue
 

@@ -538,10 +538,53 @@ is broken.
    5.6, points 1 to 10. TC1 and ADR
    0015 row 7 still cover any callback record the server itself holds.
 
+   **Evidence program** `[OWN]`. The direct listing program is only for
+   [ADR 0015](../adr/0015-callback-admission.md)'s evidence runs. Use
+   Linux IPv4 on an isolated lab network and throw away the host UUID
+   after the run. Keep nothing from the run for reuse. Callback trust
+   stays at none and the program sends no keepalive. ADR 0015's gates
+   hold as written.
+
+   - **Before dropping a read.** While admission is open or closing,
+     advance the run-wide fileserver suspect count once for every
+     possible initiator DATA before source validation, routing or a
+     drop. Use the type and direction octets even in malformed or
+     oversized input. Treat DATA with missing direction as suspect.
+     The sole exception is the exact 65538 question above in a
+     32-octet datagram on service 1, index 0, channel 0, sequence 1,
+     with a call number from 1 through 2³¹ − 1 and flags `0x05` or
+     `0x07`. Sample just after each datagram. On a good sample apply
+     this check first, then route the datagram. If the sample fails,
+     advance once while open or closing, give both Rx machines
+     ClockFault and discard the octets. If the count or period cannot
+     advance, fail the run closed.
+   - **Fileserver tickets.** At hand-off record the count, admission
+     period, connection and permit, deadline and its doubt latch.
+     Recheck on return. A call that carries a planning ticket checks it
+     before sending and again on success. A crossing at either check
+     gives `Stale` and the program exits with an error. For a call
+     without a planning ticket, discard a crossed success and retry
+     once within the same deadline and current permit. A second
+     crossing gives `Stale`. Close, cancel and time refusals precede
+     these crossing verdicts. Volume location keeps C33's rules.
+   - **Publication.** `publish(tickets, cancel, rights, listing)`
+     requires both fileserver tickets and runs after the calls end.
+     Run receive turns with the before-drop fence until one ends with
+     `WouldBlock` on every socket.
+     Start no call and send no incoming reply during this drain. Refuse
+     if the earliest ticket deadline comes first. Then take a fresh
+     sample. Failure gives both machines ClockFault and refuses the
+     listing. Check shutdown, N7 and the permits, cancel, every ticket
+     (including count, period, deadline and doubt), and the request's
+     [rights result](vl-fs-read.md#57-operation-grants), point 9.
+     Return the listing only if all checks pass. Read nothing between
+     those checks and the return. Print the accepted listing in the
+     same turn.
+
    **Core requirements for reachable reads.** Any reachable real-server
    read, mounted or CLI, requires ADR 0015's gates, including point 6's
-   break and reset rules. Until then only its evidence runs may use this
-   path. C16 fences reads in flight even with no cache:
+   break and reset rules. Until then only its evidence runs may use the
+   first-read path. C16 fences reads in flight even with no cache:
 
    - Record the fetch's fence at send (object and volume break counters,
      server suspect epoch, socket pause and clock resume generations).
