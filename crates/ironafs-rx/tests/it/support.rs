@@ -7,9 +7,14 @@ use ironafs_rx::ServiceId;
 use ironafs_time::{AwakeInstant, BootInstant, Doubt, Stamp, WallTime};
 
 pub(super) fn stamp(ms: u64) -> Stamp {
+    stamp_at(ms, ms)
+}
+
+/// The two clocks differ by the time asleep.
+pub(super) fn stamp_at(boot: u64, awake: u64) -> Stamp {
     Stamp {
-        boot: BootInstant::from_nanos(ms * 1_000_000),
-        awake: AwakeInstant::from_nanos(ms * 1_000_000),
+        boot: BootInstant::from_nanos(boot * 1_000_000),
+        awake: AwakeInstant::from_nanos(awake * 1_000_000),
         wall: WallTime::UNIX_EPOCH,
         doubt: Doubt { boot: 0, awake: 0 },
         episodes: 0,

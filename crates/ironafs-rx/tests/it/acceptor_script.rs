@@ -6,13 +6,14 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-use ironafs_rx::acceptor::{Acceptor, Procedure, Request, Sponsor};
+use ironafs_rx::acceptor::{Acceptor, Procedure, Ready, Request, Sponsor, SponsorKey};
 use ironafs_rx::machine::{CallId, Local};
 use ironafs_rx::packet::Frame;
 use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, Peer, ServiceId};
 use ironafs_time::Stamp;
 
 pub(super) use super::support::stamp as clock;
+use super::support::stamp_at;
 
 pub(super) const IDENTITY: [u8; 440] = [0xa6; 440];
 pub(super) const QUESTION: [u8; 4] = [0, 0, 0, 17];
@@ -57,13 +58,22 @@ impl Site {
     }
 
     pub(super) fn sponsor(self, accepted: Stamp) -> Sponsor {
-        Sponsor {
-            local: self.local,
-            peer: self.peer,
-            connection: self.connection,
-            call: self.call,
-            accepted: Some(accepted.awake),
-        }
+        sponsor_at(
+            SponsorKey {
+                local: self.local,
+                peer: self.peer,
+                connection: self.connection,
+                call: self.call,
+            },
+            accepted,
+        )
+    }
+}
+
+pub(super) fn sponsor_at(key: SponsorKey, accepted: Stamp) -> Sponsor {
+    Sponsor {
+        key,
+        accepted: Some(accepted.awake),
     }
 }
 
@@ -132,19 +142,35 @@ pub(super) fn read(rx: &mut Acceptor<'_>, site: Site, now: Stamp, bytes: &[u8]) 
 #[cfg(test)]
 #[track_caller]
 pub(super) fn send(rx: &mut Acceptor<'_>, now: Stamp, accepted: bool) -> Vec<u8> {
+    let sponsor = sponsor_at(rx.ready().unwrap().sponsor, clock(0));
+    send_for(rx, now, sponsor, accepted)
+}
+
+#[cfg(test)]
+#[track_caller]
+pub(super) fn send_for(
+    rx: &mut Acceptor<'_>,
+    now: Stamp,
+    sponsor: Sponsor,
+    accepted: bool,
+) -> Vec<u8> {
     let ready = rx.ready().unwrap();
     let mut out = [0; 468];
     let len = rx
-        .prepare(ready.id, now, Some(ready.sponsor), &mut out)
+        .prepare(ready.id, now, Some(sponsor), &mut out)
+        .unwrap()
         .unwrap();
     assert!(rx.sent(ready.id, accepted));
     out[..len].to_vec()
 }
 
+/// Epoch and connection word of a peer's call.
+type Wire = (u32, u32);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Offer {
     site: u16,
-    tuple: (u32, u32),
+    tuple: (Wire, u32),
     large: bool,
     deadline: u64,
 }
@@ -153,9 +179,10 @@ struct Offer {
 struct Ledger {
     queue: VecDeque<Offer>,
     awaiting_ack: BTreeMap<u16, Offer>,
-    marks: BTreeMap<u16, (u32, u32, u32)>,
+    marks: BTreeMap<u16, (Wire, u32, u32)>,
     attempts: Vec<(u64, Offer)>,
-    now: u64,
+    boot: u64,
+    awake: u64,
     resume: u64,
     lost_clock: bool,
     aborts: u64,
@@ -163,25 +190,69 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn elapsed(&mut self, delta: u64) {
-        self.now += delta;
+    fn elapsed(&mut self, awake: u64, asleep: u64) {
+        self.awake += awake;
+        self.boot += awake + asleep;
         if self.lost_clock {
-            self.resume = self.now + 1000;
+            self.resume = self.boot + 1000;
             self.lost_clock = false;
         }
-        self.queue.retain(|offer| self.now < offer.deadline);
+        self.queue.retain(|offer| self.awake < offer.deadline);
         self.awaiting_ack
-            .retain(|_, offer| self.now < offer.deadline);
-        if self.now >= self.resume {
-            self.attempts.retain(|(time, _)| self.now - time < 1000);
+            .retain(|_, offer| self.awake < offer.deadline);
+        if self.boot >= self.resume {
+            self.attempts.retain(|(time, _)| self.boot - time < 1000);
         }
     }
 
     fn doubt(&mut self, lost_clock: bool) {
         self.lost_clock = lost_clock;
-        self.resume = self.now + 1000;
+        self.resume = self.boot + 1000;
         self.queue.clear();
         self.awaiting_ack.clear();
+    }
+
+    /// Reads a datagram from the page's tables alone, never from the codec.
+    fn receive(&mut self, site: u16, bytes: &[u8]) {
+        let word = |at: usize| Some(u32::from_be_bytes(*bytes.get(at..)?.first_chunk()?));
+        let (Some(epoch), Some(connection), Some(number), Some(sequence)) =
+            (word(0), word(4), word(8), word(12))
+        else {
+            return;
+        };
+        let Some(&[kind, flags, _, index, _, _, high, low]) = bytes.get(20..28) else {
+            return;
+        };
+        if bytes.len() > 1444 || flags & 1 == 0 || number == 0 {
+            return;
+        }
+        let payload = bytes.get(28..).unwrap_or_default();
+        let offer = Offer {
+            site,
+            tuple: ((epoch, connection), number),
+            large: payload == LARGE,
+            deadline: self.awake + 60_000,
+        };
+        match kind {
+            1 if (flags == 5 || flags == 7)
+                && sequence == 1
+                && connection % 4 == 0
+                && number < 0x8000_0000
+                && [index, high, low] == [0, 0, 1]
+                && (payload == QUESTION || payload == LARGE) =>
+            {
+                self.offer(offer);
+            }
+            2 if flags & 8 == 0
+                && bytes.len() >= 65
+                && word(32) == Some(2)
+                && bytes.get(44..46) == Some(&[8, 0]) =>
+            {
+                self.ack(offer);
+            }
+            4 if payload.len() == 4 => self.abort(offer),
+            _ => {}
+        }
     }
 
     fn permits(&self, offer: Offer) -> bool {
@@ -190,7 +261,7 @@ impl Ledger {
             .attempts
             .iter()
             .filter(|(_, old)| old.site / 4 == address);
-        self.now >= self.resume
+        self.boot >= self.resume
             && self.attempts.len() < 32
             && same_address.clone().count() < 4
             && (!offer.large || !same_address.clone().any(|(_, old)| old.large))
@@ -228,7 +299,7 @@ impl Ledger {
             .filter(|&&(saved, ..)| saved == wire)
             .map_or(1, |&(_, _, serial)| serial + 1);
         self.marks.insert(offer.site, (wire, number, serial));
-        self.attempts.push((self.now, offer));
+        self.attempts.push((self.boot, offer));
         if accepted {
             self.awaiting_ack.insert(offer.site, offer);
         }
@@ -254,6 +325,11 @@ impl Ledger {
             self.queue.retain(|candidate| !matches(candidate));
             self.ack(offer);
         }
+    }
+
+    fn end_calls(&mut self, site: u16) {
+        self.queue.retain(|offer| offer.site != site);
+        self.awaiting_ack.remove(&site);
     }
 
     fn clear(&mut self, site: Option<u16>) {
@@ -287,7 +363,7 @@ fn arbitrate(rx: &mut Acceptor<'_>, ledger: &mut Ledger, now: Stamp, mode: u8) {
     };
     assert_eq!(ready.sponsor.connection, endpoint(offer.site).connection);
     let mut out = [0x5a; 468];
-    let sponsor = (mode != 2).then_some(ready.sponsor);
+    let sponsor = (mode != 2).then_some(sponsor_at(ready.sponsor, clock(0)));
     let accepted = mode == 0;
     let serial = if sponsor.is_none() {
         ledger.queue.pop_front();
@@ -298,16 +374,102 @@ fn arbitrate(rx: &mut Acceptor<'_>, ledger: &mut Ledger, now: Stamp, mode: u8) {
     };
     let length = rx.prepare(ready.id, now, sponsor, &mut out);
     if let Some(serial) = serial {
-        let (connection, number) = offer.tuple;
+        let ((epoch, connection), number) = offer.tuple;
         let body = if offer.large { &IDENTITY[..] } else { &[][..] };
-        let bytes = wire(connection, number, 1, 4, 1, serial, body);
-        assert_eq!(length, Some(bytes.len()));
+        let bytes = super::support::datagram(
+            [epoch, connection, number, 1, serial],
+            1,
+            4,
+            ServiceId(1),
+            body,
+        );
+        assert_eq!(length, Ok(Some(bytes.len())));
         assert_eq!(out.get(..bytes.len()), Some(bytes.as_slice()));
         assert!(rx.sent(ready.id, accepted));
     } else {
-        assert_eq!(length, None);
+        assert_eq!(length, Ok(None));
         assert_eq!(out, [0x5a; 468]);
     }
+}
+
+/// An ended candidate must stay ended.
+fn retry_ended(rx: &mut Acceptor<'_>, seen: Option<Ready>, now: Stamp) {
+    let Some(old) = seen.filter(|old| rx.ready().is_none_or(|ready| ready.id > old.id)) else {
+        return;
+    };
+    let mut out = [0x5a; 468];
+    let sponsor = Some(sponsor_at(old.sponsor, clock(0)));
+    assert_eq!(rx.prepare(old.id, now, sponsor, &mut out), Ok(None));
+    assert_eq!(out, [0x5a; 468]);
+}
+
+/// A genuine packet, or a copy with one octet or its length changed.
+fn varied(step: [u8; 4], wire_id: u32, number: u32) -> Vec<u8> {
+    let [event, place, call, delta] = step;
+    let mut bytes = match event >> 4 & 3 {
+        0 => ack(wire_id, number, 8, 0),
+        1 => wire(wire_id, number, 4, 1, 0, 0, &[0x27; 4]),
+        _ => question(wire_id, number, call & 0x80 != 0),
+    };
+    if place & 0x40 != 0 {
+        bytes.pop();
+    }
+    if place & 0x80 != 0
+        && let Some(octet) = bytes.get_mut(usize::from(delta >> 3) + usize::from(event >> 7) * 16)
+    {
+        *octet ^= 1 << (call & 7);
+    }
+    bytes
+}
+
+/// Sends a varied packet, or octets of the script itself, on the live endpoint
+/// or on another local generation.
+fn deliver(rx: &mut Acceptor<'_>, model: &mut Ledger, now: Stamp, input: &[u8], step: [u8; 4]) {
+    let [event, place, call, _] = step;
+    let key = u16::from(place & 0x1f);
+    let site = endpoint(key);
+    let changed = varied(
+        step,
+        u32::from((call >> 6) & 1) * 4,
+        u32::from(call & 0x3f) + 1,
+    );
+    let bytes = if event % 16 == 15 {
+        let rest = input.get(usize::from(call)..).unwrap_or_default();
+        rest.get(..1445).unwrap_or(rest)
+    } else {
+        &changed
+    };
+    let local = if place & 0x20 != 0 {
+        (site.local.0, EndpointGeneration(7))
+    } else {
+        model.receive(key, bytes);
+        site.local
+    };
+    if let Ok(frame) = Frame::decode_routed(bytes, site.peer) {
+        assert_eq!(
+            rx.read(local, frame, now, &[site.sponsor(clock(0))]),
+            Ok(())
+        );
+    }
+}
+
+fn agree(rx: &Acceptor<'_>, model: &Ledger) {
+    assert_eq!(
+        rx.ready().map(|ready| ready.sponsor.connection),
+        model
+            .queue
+            .front()
+            .map(|offer| endpoint(offer.site).connection),
+    );
+    let millis = |nanos: u64| nanos / 1_000_000;
+    let (wait, expiry) = rx.due();
+    assert_eq!(expiry.map(|at| millis(at.as_nanos())), model.expiry());
+    assert_eq!(
+        wait.map(|at| millis(at.as_nanos())),
+        (!model.lost_clock && model.boot < model.resume).then_some(model.resume)
+    );
+    assert_eq!(rx.matched_aborts(), model.aborts);
+    assert_eq!(rx.acceptor_reply_refused(), model.refused);
 }
 
 /// Checks the slot, quota and watermark oracle after each bounded script step.
@@ -315,34 +477,35 @@ pub(super) fn check_input(input: &[u8]) {
     let mut rx = machine();
     let mut model = Ledger::default();
     let mut doubt = 0;
+    let mut seen = None;
     let bounded = input.get(..2048).unwrap_or(input);
     for step @ [event, endpoint_key, call, delta] in bounded.as_chunks::<4>().0 {
-        let kind = event % 16;
-        model.elapsed(match delta % 8 {
-            0..=4 => 0,
-            5 => 999,
-            6 => 1000,
-            _ => 60_000,
-        });
-        let mut now = clock(model.now);
+        let (awake, asleep) = match delta % 8 {
+            0..=2 => (0, 0),
+            3 => (1, 999),
+            4 => (0, 60_000),
+            5 => (999, 0),
+            6 => (1000, 0),
+            _ => (60_000, 0),
+        };
+        model.elapsed(awake, asleep);
+        let mut now = stamp_at(model.boot, model.awake);
         now.doubt.boot = doubt;
         assert_eq!(rx.tick(Some(now)), Ok(()));
         let key = u16::from(endpoint_key & 0x1f);
         let site = endpoint(key);
         let wire_id = u32::from((call >> 6) & 1) * 4;
         let number = u32::from(call & 0x3f) + 1;
-        let offer = Offer {
-            site: key,
-            tuple: (wire_id, number),
-            large: call & 0x80 != 0,
-            deadline: model.now + 60_000,
-        };
-        match kind {
-            0..=3 => {
-                model.offer(offer);
-                read(&mut rx, site, now, &question(wire_id, number, offer.large));
+        match event % 16 {
+            0..=2 => {
+                let bytes = question(wire_id, number, call & 0x80 != 0);
+                model.receive(key, &bytes);
+                read(&mut rx, site, now, &bytes);
             }
-            4..=6 => arbitrate(&mut rx, &mut model, now, kind - 4),
+            mode @ 4..=6 => {
+                seen = rx.ready().or(seen);
+                arbitrate(&mut rx, &mut model, now, mode - 4);
+            }
             7 => {
                 if let Some(ready) = rx.ready() {
                     assert_eq!(rx.refuse(ready.id), Ok(()));
@@ -350,26 +513,29 @@ pub(super) fn check_input(input: &[u8]) {
                     model.refused += 1;
                 }
             }
-            8 => {
-                model.ack(offer);
-                read(&mut rx, site, now, &ack(wire_id, number, 8, 0));
-            }
-            9 => {
-                model.abort(offer);
-                read(
-                    &mut rx,
-                    site,
-                    now,
-                    &wire(wire_id, number, 4, 1, 0, 0, &[0x27; 4]),
+            10 => {
+                let eligible = call & 1 != 0;
+                if eligible {
+                    model.end_calls(key);
+                } else {
+                    model.clear(Some(key));
+                }
+                assert_eq!(
+                    rx.sponsor_ended(site.connection, site.call, eligible),
+                    Ok(())
                 );
             }
-            10 => {
-                model.clear(Some(key));
-                assert_eq!(rx.sponsor_ended(site.connection, site.call, false), Ok(()));
-            }
             11 => {
-                model.clear(None);
-                assert_eq!(rx.purge(None), Ok(()));
+                let other = (site.local.0, EndpointGeneration(7));
+                let (scope, all) = match call % 3 {
+                    0 => (None, true),
+                    1 => (Some(site.local), true),
+                    _ => (Some(other), false),
+                };
+                if all {
+                    model.clear(None);
+                }
+                assert_eq!(rx.purge(scope), Ok(()));
             }
             12 => {
                 model.doubt(true);
@@ -381,26 +547,12 @@ pub(super) fn check_input(input: &[u8]) {
                 model.doubt(false);
                 assert_eq!(rx.tick(Some(now)), Ok(()));
             }
-            _ => {
-                let bytes = if kind == 14 { input } else { step };
-                if let Ok(frame) = Frame::decode_routed(bytes, site.peer) {
-                    assert_eq!(
-                        rx.read((site.local.0, EndpointGeneration(7)), frame, now, &[]),
-                        Ok(())
-                    );
-                }
-            }
+            _ => deliver(&mut rx, &mut model, now, input, *step),
         }
-        assert_eq!(
-            rx.ready().map(|ready| ready.sponsor.connection),
-            model
-                .queue
-                .front()
-                .map(|offer| endpoint(offer.site).connection),
-        );
-        assert_eq!(rx.due().1.map(|t| t.as_nanos() / 1_000_000), model.expiry());
-        assert_eq!(rx.matched_aborts(), model.aborts);
-        assert_eq!(rx.acceptor_reply_refused(), model.refused);
+        if !model.lost_clock {
+            retry_ended(&mut rx, seen, now);
+        }
+        agree(&rx, &model);
     }
 }
 

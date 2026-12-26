@@ -3,14 +3,17 @@
 
 //! Whole synthetic first-read exchanges and their boundary conditions.
 
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+
 use ironafs_rx::acceptor::{Acceptor, BadService, Procedure, Request};
 use ironafs_rx::machine::{CallId, DrainRequired};
 use ironafs_rx::packet::{Body, DropReason, EncodeRefused, Frame, SendHeader, encode_reply};
-use ironafs_rx::{ConnId, EndpointGeneration, NullClass, ServiceId};
+use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, NullClass, Peer, ServiceId};
 
 use super::acceptor_script::{
-    IDENTITY, QUESTION, Site, ack, clock, machine, question, read, send, wire,
+    IDENTITY, QUESTION, Site, ack, clock, machine, question, read, send, send_for, sponsor_at, wire,
 };
+use super::support::stamp_at;
 
 #[test]
 fn ready_overlap_then_lost_ack_and_restart_commit_only_at_attempt() {
@@ -78,20 +81,20 @@ fn sponsor_is_exact_current_and_selected_by_acceptance_then_order() {
     )
     .unwrap();
     let id = rx.ready().unwrap().id;
-    assert_eq!(rx.ready().unwrap().sponsor, early);
+    assert_eq!(rx.ready().unwrap().sponsor, early.key);
     let mut out = [0x55; 468];
-    assert_eq!(rx.prepare(id, now, Some(late), &mut out), None);
+    assert_eq!(rx.prepare(id, now, Some(late), &mut out), Ok(None));
     assert_eq!(out, [0x55; 468]);
     assert_eq!(rx.acceptor_reply_refused(), 1);
     let first = other.sponsor(clock(1));
     rx.read(site.local, frame, now, &[first, early]).unwrap();
-    assert_eq!(rx.ready().unwrap().sponsor, first);
-    send(&mut rx, now, true);
+    assert_eq!(rx.ready().unwrap().sponsor, first.key);
+    send_for(&mut rx, now, first, true);
     let next = question(0, 2, false);
     let frame = Frame::decode_routed(&next, site.peer).unwrap();
     rx.read(site.local, frame, now, &[site.sponsor(clock(0)), first])
         .unwrap();
-    assert_eq!(rx.ready().unwrap().sponsor, first);
+    assert_eq!(rx.ready().unwrap().sponsor, first.key);
     rx.sponsor_ended(other.connection, other.call, true)
         .unwrap();
     assert_eq!(rx.ready(), None);
@@ -102,9 +105,12 @@ fn sponsor_is_exact_current_and_selected_by_acceptance_then_order() {
     .sponsor(clock(2));
     rx.read(site.local, frame, now, &[early, succeeding])
         .unwrap();
-    assert_eq!(rx.ready().unwrap().sponsor, succeeding);
-    assert_eq!(send(&mut rx, now, true), wire(0, 2, 1, 4, 1, 2, &[]));
-    rx.sponsor_ended(other.connection, succeeding.call, false)
+    assert_eq!(rx.ready().unwrap().sponsor, succeeding.key);
+    assert_eq!(
+        send_for(&mut rx, now, succeeding, true),
+        wire(0, 2, 1, 4, 1, 2, &[])
+    );
+    rx.sponsor_ended(other.connection, succeeding.key.call, false)
         .unwrap();
     read(&mut rx, site, now, &q);
     assert_eq!(send(&mut rx, now, true), wire(0, 1, 1, 4, 1, 1, &[]));
@@ -122,16 +128,31 @@ fn attempt_error_spends_and_commits_and_pending_result_blocks_mutation() {
     let second = rx.ready().unwrap();
     let mut out = [0; 468];
     assert_eq!(
-        rx.prepare(first.id, now, Some(first.sponsor), &mut out),
-        None
+        rx.prepare(
+            first.id,
+            now,
+            Some(sponsor_at(first.sponsor, now)),
+            &mut out
+        ),
+        Ok(None)
     );
     assert_eq!(
-        rx.prepare(second.id, now, Some(second.sponsor), &mut out),
-        Some(468)
+        rx.prepare(
+            second.id,
+            now,
+            Some(sponsor_at(second.sponsor, now)),
+            &mut out
+        ),
+        Ok(Some(468))
     );
     assert_eq!(
-        rx.prepare(second.id, now, Some(second.sponsor), &mut out),
-        None
+        rx.prepare(
+            second.id,
+            now,
+            Some(sponsor_at(second.sponsor, now)),
+            &mut out
+        ),
+        Err(DrainRequired)
     );
     assert!(!rx.sent(first.id, true));
     assert_eq!(rx.refuse(second.id), Err(DrainRequired));
@@ -447,8 +468,13 @@ fn global_rate_can_fill_between_start_and_prepare() {
     let candidate = rx.ready().unwrap();
     let mut bytes = [0; 468];
     assert_eq!(
-        rx.prepare(candidate.id, now, Some(candidate.sponsor), &mut bytes),
-        None
+        rx.prepare(
+            candidate.id,
+            now,
+            Some(sponsor_at(candidate.sponsor, now)),
+            &mut bytes
+        ),
+        Ok(None)
     );
     assert_eq!(rx.ready(), None);
     assert_eq!(rx.counts().dropped(DropReason::OverloadDropped), 1);
@@ -549,8 +575,13 @@ fn output_refusal_releases_new_slot_and_preserves_serial_and_spend() {
         let candidate = rx.ready().unwrap();
         let mut short = [0xa5; 27];
         assert_eq!(
-            rx.prepare(candidate.id, now, Some(candidate.sponsor), &mut short),
-            None
+            rx.prepare(
+                candidate.id,
+                now,
+                Some(sponsor_at(candidate.sponsor, now)),
+                &mut short
+            ),
+            Ok(None)
         );
         assert_eq!(short, [0xa5; 27]);
         assert_eq!(rx.ready(), None);
@@ -578,8 +609,13 @@ fn clock_fault_retires_ready_candidate_without_erasing_prior_watermark() {
     rx.tick(None).unwrap();
     let mut out = [0; 468];
     assert_eq!(
-        rx.prepare(queued.id, clock(10), Some(queued.sponsor), &mut out),
-        None
+        rx.prepare(
+            queued.id,
+            clock(10),
+            Some(sponsor_at(queued.sponsor, now)),
+            &mut out
+        ),
+        Ok(None)
     );
     assert_eq!(rx.due().0, Some(clock(1010).boot));
     read(&mut rx, site, clock(1010), &question(0, 1, true));
@@ -696,4 +732,151 @@ fn identity_quota_applies_even_when_two_replies_fit_the_byte_budget() {
     read(&mut rx, site, clock(1000), &second);
     assert!(rx.ready().is_some());
     assert_eq!(send(&mut rx, clock(1000), true).len(), 29);
+}
+
+#[test]
+fn a_clock_that_goes_back_ends_calls_and_waits_one_second() {
+    for back in [stamp_at(4999, 5000), stamp_at(5000, 4999)] {
+        let mut rx = machine();
+        let site = Site::new(1, 1);
+        let now = stamp_at(5000, 5000);
+        read(&mut rx, site, now, &question(0, 1, true));
+        send(&mut rx, now, true);
+        read(&mut rx, site, now, &question(0, 2, false));
+        assert!(rx.ready().is_some());
+        rx.tick(Some(back)).unwrap();
+        assert_eq!(rx.ready(), None);
+        let wait = back.boot.as_nanos() / 1_000_000 + 1000;
+        assert_eq!(rx.due(), (Some(clock(wait).boot), None));
+        read(
+            &mut rx,
+            site,
+            stamp_at(wait - 1, 5000),
+            &question(0, 2, true),
+        );
+        assert_eq!(rx.ready(), None);
+        let after = stamp_at(wait, 5000);
+        read(&mut rx, site, after, &question(0, 2, true));
+        assert_eq!(send(&mut rx, after, true).len(), 468);
+    }
+}
+
+#[test]
+fn quotas_and_waits_use_boot_time_and_expiry_uses_awake_time() {
+    let mut rx = machine();
+    let site = Site::new(1, 1);
+    read(&mut rx, site, stamp_at(0, 0), &question(0, 1, true));
+    send(&mut rx, stamp_at(0, 0), true);
+    let asleep = stamp_at(1000, 1);
+    read(&mut rx, site, asleep, &question(0, 2, true));
+    assert_eq!(send(&mut rx, asleep, true).len(), 468);
+    rx.tick(Some(stamp_at(90_000, 60_000))).unwrap();
+    assert_eq!(rx.due().1, Some(clock(60_001).awake));
+    rx.tick(Some(stamp_at(90_001, 60_001))).unwrap();
+    assert_eq!(rx.due().1, None);
+    rx.tick(None).unwrap();
+    rx.tick(Some(stamp_at(90_002, 60_002))).unwrap();
+    read(
+        &mut rx,
+        site,
+        stamp_at(91_002, 60_003),
+        &question(0, 3, false),
+    );
+    assert!(rx.ready().is_some());
+}
+
+#[test]
+fn ipv6_peers_are_answered_only_on_an_ipv6_socket() {
+    let peer = Peer(SocketAddr::V6(SocketAddrV6::new(
+        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+        7000,
+        0,
+        0,
+    )));
+    let now = clock(0);
+    let first = question(0, 1, false);
+    let mut rx = machine();
+    let site = Site {
+        peer,
+        ..Site::new(1, 1)
+    };
+    read(&mut rx, site, now, &first);
+    assert_eq!(rx.ready(), None);
+    let site = Site {
+        local: (AddrFamily::V6, EndpointGeneration(1)),
+        ..site
+    };
+    read(&mut rx, site, now, &first);
+    assert_eq!(send(&mut rx, now, true).len(), 28);
+    let mixed = Site {
+        local: site.local,
+        ..Site::new(1, 1)
+    };
+    read(&mut rx, mixed, now, &first);
+    assert_eq!(rx.ready(), None);
+}
+
+fn listed(word: u32, reply: &[u8], identity: bool) -> Procedure<'_> {
+    Procedure {
+        request: Request::Word { word, length: 4 },
+        reply,
+        identity,
+    }
+}
+
+#[test]
+fn service_needs_ascending_words_one_exception_and_bounded_storage() {
+    let accepts = |list: &[Procedure<'_>]| Acceptor::new(ServiceId(1), list).is_ok();
+    assert!(accepts(&[listed(1, &[], true), listed(2, &[], false)]));
+    assert!(!accepts(&[listed(2, &[], true), listed(1, &[], false)]));
+    assert!(!accepts(&[listed(1, &[], true), listed(1, &[], false)]));
+    assert!(!accepts(&[listed(1, &[], true), listed(2, &[], true)]));
+    let many: Vec<_> = (0..4000)
+        .map(|word| listed(word, &IDENTITY, false))
+        .collect();
+    assert!(accepts(&many[..1000]));
+    assert!(!accepts(&many));
+}
+
+#[test]
+fn more_sponsors_than_connections_are_refused() {
+    let mut rx = machine();
+    let site = Site::new(1, 1);
+    let now = clock(0);
+    let bytes = question(0, 1, false);
+    let frame = Frame::decode_routed(&bytes, site.peer).unwrap();
+    let sponsors = vec![site.sponsor(now); 4097];
+    rx.read(site.local, frame, now, &sponsors).unwrap();
+    assert_eq!(rx.ready(), None);
+    assert_eq!(rx.counts().dropped(DropReason::OverloadDropped), 1);
+    rx.read(site.local, frame, now, &sponsors[..4096]).unwrap();
+    assert!(rx.ready().is_some());
+}
+
+#[test]
+fn a_high_number_is_stale_only_as_a_start_or_on_a_known_identity() {
+    let site = Site::new(1, 1);
+    let mut rx = machine();
+    let now = clock(0);
+    let high = |connection, sequence| wire(connection, 0x8000_0000, 1, 5, sequence, 0, &QUESTION);
+    let counted = |rx: &Acceptor<'_>| {
+        (
+            rx.counts().dropped(DropReason::StaleCall),
+            rx.counts()
+                .source(site.peer.0.ip())
+                .map_or(0, |row| row.unmatched),
+        )
+    };
+    read(&mut rx, site, now, &high(0, 2));
+    assert_eq!(counted(&rx), (0, 1));
+    read(&mut rx, site, now, &high(0, 1));
+    assert_eq!(counted(&rx), (1, 1));
+    read(&mut rx, site, now, &question(0, 1, false));
+    read(&mut rx, site, now, &high(0, 2));
+    assert_eq!(counted(&rx), (2, 1));
+    send(&mut rx, now, false);
+    read(&mut rx, site, now, &high(0, 2));
+    assert_eq!(counted(&rx), (3, 1));
+    read(&mut rx, site, now, &high(4, 2));
+    assert_eq!(counted(&rx), (3, 2));
 }

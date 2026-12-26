@@ -28,10 +28,9 @@ const SLOT_LIMIT: usize = 16;
 const TOTAL_BYTES: usize = 8_388_608 - 524_288;
 const REPLY_TIME: Duration = Duration::from_secs(60);
 
-/// Current transport facts about an eligible live outgoing call.
-/// The owner supplies only permitted anonymous fileserver calls.
+/// The outgoing call and endpoint that a reply depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sponsor {
+pub struct SponsorKey {
     /// Outgoing connection.
     pub connection: ConnId,
     /// Live outgoing call.
@@ -40,13 +39,23 @@ pub struct Sponsor {
     pub local: Local,
     /// Exact remote endpoint.
     pub peer: Peer,
+}
+
+/// Current transport facts about an eligible live outgoing call.
+/// The owner supplies only permitted anonymous fileserver calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sponsor {
+    /// Which call it is.
+    pub key: SponsorKey,
     /// Time of actual, on-time socket acceptance of request DATA, if any.
     pub accepted: Option<AwakeInstant>,
 }
 
 impl Sponsor {
     fn eligible(self, local: Local, peer: Peer, now: Stamp) -> bool {
-        self.local == local && self.peer == peer && self.accepted.is_some_and(|at| at <= now.awake)
+        self.key.local == local
+            && self.key.peer == peer
+            && self.accepted.is_some_and(|at| at <= now.awake)
     }
 }
 
@@ -59,13 +68,14 @@ pub struct ReplyId(u64);
 pub struct Ready {
     /// Candidate handle.
     pub id: ReplyId,
-    /// Connection and call that must still sponsor the reply.
-    pub sponsor: Sponsor,
+    /// The call to look up again for [`Acceptor::prepare`].
+    pub sponsor: SponsorKey,
 }
 
 #[derive(Clone, Copy)]
 struct Live<'a> {
-    ready: Ready,
+    id: ReplyId,
+    sponsor: Sponsor,
     head: Header,
     answer: Procedure<'a>,
     expires: AwakeInstant,
@@ -81,7 +91,7 @@ impl Live<'_> {
 
     fn attempt(self, at: BootInstant) -> Option<Attempt> {
         Some(Attempt {
-            ip: self.ready.sponsor.peer.0.ip(),
+            ip: self.sponsor.key.peer.0.ip(),
             at,
             identity: self.answer.identity,
             len: HEADER_SIZE.checked_add(self.answer.reply.len())?,
@@ -98,6 +108,17 @@ struct Slot<'a> {
 }
 
 impl Slot<'_> {
+    fn knows(&self, head: Header) -> bool {
+        self.committed
+            .map(|saved| (saved.epoch, saved.connection))
+            .into_iter()
+            .chain(
+                self.live
+                    .map(|live| (live.head.epoch, live.head.connection)),
+            )
+            .any(|identity| identity == (head.epoch, head.connection))
+    }
+
     fn stale(&self, head: Header) -> bool {
         self.committed.is_some_and(|saved| {
             saved.epoch == head.epoch
@@ -193,7 +214,10 @@ impl<'a> Acceptor<'a> {
         }
         self.lives()
             .filter(|live| !live.accepted)
-            .map(|live| live.ready)
+            .map(|live| Ready {
+                id: live.id,
+                sponsor: live.sponsor.key,
+            })
             .min_by_key(|ready| ready.id)
     }
 
@@ -318,7 +342,8 @@ impl<'a> Acceptor<'a> {
         {
             return Err(DropReason::BadSequence);
         }
-        if head.call > NUMBER_MAX || existing.is_some_and(|slot| slot.stale(head)) {
+        let numbered = head.sequence == 1 || existing.is_some_and(|slot| slot.knows(head));
+        if (numbered && head.call > NUMBER_MAX) || existing.is_some_and(|slot| slot.stale(head)) {
             return Err(DropReason::StaleCall);
         }
         if head.sequence != 1 || head.connection & 3 != 0 || !matches!(head.flags, 0x05 | 0x07) {
@@ -342,7 +367,7 @@ impl<'a> Acceptor<'a> {
             .copied()
             .filter(|candidate| {
                 candidate.eligible(local, peer, now)
-                    && existing.is_none_or(|slot| slot.connection == candidate.connection)
+                    && existing.is_none_or(|slot| slot.connection == candidate.key.connection)
             })
             .min_by_key(|candidate| candidate.accepted)
             .ok_or(DropReason::Unmatched)?;
@@ -354,10 +379,8 @@ impl<'a> Acceptor<'a> {
             .checked_add(1)
             .ok_or(DropReason::OverloadDropped)?;
         let live = Live {
-            ready: Ready {
-                id: ReplyId(serial),
-                sponsor,
-            },
+            id: ReplyId(serial),
+            sponsor,
             head,
             answer,
             accepted: false,
@@ -387,7 +410,7 @@ impl<'a> Acceptor<'a> {
             self.slots.push(Slot {
                 local,
                 peer,
-                connection: sponsor.connection,
+                connection: sponsor.key.connection,
                 committed: None,
                 live: Some(live),
             });
@@ -439,10 +462,7 @@ impl<'a> Acceptor<'a> {
             if slot.connection != connection {
                 return true;
             }
-            if slot
-                .live
-                .is_some_and(|live| live.ready.sponsor.call == call)
-            {
+            if slot.live.is_some_and(|live| live.sponsor.key.call == call) {
                 slot.live = None;
             }
             connection_eligible && (slot.live.is_some() || slot.committed.is_some())
@@ -465,7 +485,7 @@ impl<'a> Acceptor<'a> {
     fn pending(&mut self, id: ReplyId) -> Option<&mut Slot<'a>> {
         self.slots.iter_mut().find(|slot| {
             slot.live
-                .is_some_and(|live| !live.accepted && live.ready.id == id)
+                .is_some_and(|live| !live.accepted && live.id == id)
         })
     }
 
@@ -487,22 +507,32 @@ impl<'a> Acceptor<'a> {
     /// Writes the one reply for an immediate socket attempt. Returns its length.
     /// Supply freshly checked sponsor facts for this arbitration. Report the
     /// outcome with [`Self::sent`] before handing back control to the machine.
-    #[must_use = "an encoded reply requires an immediate attempt and result"]
+    /// `None` means that there is nothing to send for this handle.
+    ///
+    /// # Errors
+    ///
+    /// An earlier prepared send must be resolved first.
     pub fn prepare(
         &mut self,
         id: ReplyId,
         now: Stamp,
         sponsor: Option<Sponsor>,
         out: &mut [u8],
+    ) -> Result<Option<usize>, DrainRequired> {
+        self.tick(Some(now))?;
+        Ok(self.encode(id, now, sponsor, out))
+    }
+
+    fn encode(
+        &mut self,
+        id: ReplyId,
+        now: Stamp,
+        sponsor: Option<Sponsor>,
+        out: &mut [u8],
     ) -> Option<usize> {
-        self.tick(Some(now)).ok()?;
         let live = self.pending(id)?.live?;
-        if sponsor != Some(live.ready.sponsor)
-            || !live
-                .ready
-                .sponsor
-                .eligible(live.ready.sponsor.local, live.ready.sponsor.peer, now)
-        {
+        let SponsorKey { local, peer, .. } = live.sponsor.key;
+        if sponsor != Some(live.sponsor) || !live.sponsor.eligible(local, peer, now) {
             self.refuse(id).ok()?;
             return None;
         }
@@ -516,7 +546,7 @@ impl<'a> Acceptor<'a> {
         let slot = self
             .slots
             .iter_mut()
-            .find(|slot| slot.live.is_some_and(|call| call.ready.id == id))?;
+            .find(|slot| slot.live.is_some_and(|call| call.id == id))?;
         let head = live.head;
         let previous = slot
             .committed
