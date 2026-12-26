@@ -215,11 +215,6 @@ impl Error for DropReason {}
 /// # Errors
 ///
 /// Drops mapped IPv6 sources first, then sources with port zero.
-/// Validates and normalizes a peer as the packet decoder does.
-///
-/// # Errors
-///
-/// Returns the packet drop reason for an unusable address.
 pub fn normalize_peer(peer: Peer) -> Result<Peer, DropReason> {
     if let core::net::SocketAddr::V6(addr) = peer.0
         && addr.ip().to_ipv4_mapped().is_some()
