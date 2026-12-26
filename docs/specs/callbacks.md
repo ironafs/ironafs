@@ -514,9 +514,9 @@ is broken.
 
    | Procedure | Whole request after the Rx header | Result after the Rx header |
    |---|---|---|
-   | 65538 | `00 01 00 02`, no argument octets `[SR4, CB1: OBSERVED]` | 440 octets `[OWN]` (5.5, points 3 and 4). Acceptance MISSING (TC3). |
+   | 65538 | `00 01 00 02`, no argument octets `[SR4, CB1: OBSERVED]` | 440 octets `[OWN]` (5.5, points 3 and 4), accepted at first contact `[CB2: OBSERVED]`. |
    | 213 | `00 00 00 d5` and 44 argument octets `[SR4, CB1: OBSERVED]`. Match length and leave arguments opaque `[OWN]` | Empty result, 28-octet Rx DATA `[SR4, CB1: OBSERVED]`. |
-   | 205 | `00 00 00 cd`, no argument octets in the unanswered prototype run `[SR4: OBSERVED]` | Discard silently `[OWN]`. Need and result MISSING (TC1). |
+   | 205 | `00 00 00 cd`, no argument octets in the unanswered prototype run `[SR4: OBSERVED]` | Discard silently `[OWN]`. It did not occur when 65538 and 213 were answered `[CB2: OBSERVED]`. Its result is MISSING (TC1). |
    | Any other number or length | Read only the number if present `[OWN]` | Discard silently `[OWN]`. Unsupported abort evidence is MISSING (Q3). |
 
    **What a fresh read means.** Take each fileserver status, name lookup
@@ -866,8 +866,8 @@ point 7). The service never sends a datagram itself.
    | 108 | 432–435 | `00 00 00 01` | capability word count |
    | 109 | 436–439 | `00 00 00 00` | capability word |
 
-   Acceptance of these values is MISSING (TC3). See 12.1, CB1 for the
-   stock observations and Q1 for WhoAreYou's reply layout.
+   Two servers of one release accepted these values on an IPv4 path
+   `[CB2: OBSERVED]`. See 12.1, CB1 for the stock observations and Q1 for WhoAreYou's reply layout.
 4. **TellMeAboutYourself's capability vector.** IronAFS sends one
    zero word, the same to every server `[OWN]` (point 3). It
    sets no bit `[ADR 0004 N21.1: Working]`. The leads describe a
@@ -877,8 +877,9 @@ point 7). The service never sends a datagram itself.
    (1) and byte-range locks (5) `[K1 cap/client.txt: UNVERIFIED]`, and
    this build implements none of them; extended callbacks and byte-range
    locks are extensions IronAFS takes only under N22 and N23. A zero word
-   means the same as an absent one `[K2 §3: UNVERIFIED]`. TC3
-   tests whether the server accepts the specified count and zero word.
+   means the same as an absent one `[K2 §3: UNVERIFIED]`. Servers of
+   one release accepted the specified count and zero word
+   `[CB2: OBSERVED]`.
 5. **ProbeUuid (pending):** what a client returns for its own UUID and for
    another is MISSING (Q2). Until the test cell settles it, every
    ProbeUuid call is refused with the unsupported-operation abort (5.7,
@@ -1524,7 +1525,7 @@ local user hold where this section differs.
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 2 | fuzz targets (10.4); reject corpus (10.3) |
-| C6, points 1 and 4; N31, points 1 and 2 | CB1 records 65538 word classes in two same-configuration samples. Field meanings are an UNVERIFIED reading. Acceptance of count 0 and the zero capability word is MISSING (TC3) | review of this specification; G4, TC3 and the capture-backed revision (Q1) |
+| C6, points 1 and 4; N31, points 1 and 2 | CB1 records 65538 word classes in two same-configuration samples. Field meanings are an UNVERIFIED reading. CB2 shows count 0 and the zero capability word accepted by one release | review of this specification; G4, TC3 and the capture-backed revision (Q1) |
 | C16, point 1: record first | 5.6, points 9 and 13 | C2 |
 | C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
@@ -1584,8 +1585,8 @@ from [xdr.md](xdr.md), 5.1 (a 32-bit integer is 4 bytes, most significant
 first), with the derivation beside each vector. G1 to G3 fix IronAFS's
 encoding of numbers (5.1.2). G4 fixes IronAFS's proposed 65538 answer
 (5.5, points 3 and 4). CB1 records word classes in two same-configuration
-samples. Field meanings are an UNVERIFIED reading. Acceptance of count 0
-and the zero capability word is MISSING (TC3).
+samples. Field meanings are an UNVERIFIED reading. CB2 shows the bytes
+accepted at first contact by one release.
 
 | Id | Value | Bytes | Proves |
 |---|---|---|---|
@@ -2031,6 +2032,7 @@ This specification's own choices:
 | D5 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | SR4 | OBSERVED | [rx.md](rx.md), 12.1, repeat of recording 001 | 5.1.1, 12.1, 13 |
 | CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
+| CB2 | OBSERVED | Program's comparison of the prototype's identity answers in the two answer runs of [rx.md](rx.md), 12.1, SR5, 2026-12-26 UTC (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -2083,7 +2085,19 @@ result as an address count followed by the UUID, three fixed tables of
 32 words (addresses, netmasks, MTUs), then a capability count and one
 capability word fits the two results. Those field meanings, the table
 shape at other counts and the meaning of bit 0 do not follow from the
-two samples alone. Acceptance of IronAFS's values is MISSING (TC3).
+two samples alone.
+
+**CB2. IronAFS's identity answer.** In the answer runs of rx.md 12.1,
+SR5, the project's unshipped prototype sent the 440 octets of 5.5,
+point 3 to both fileservers. A program compared the answers in the
+captures of both ends with that table: every fixed word agreed, words 2
+and 3 were below 65 536, words 4 to 11 below 256 with some above 127, and
+one disposable UUID served all answers. The second run changed only word 0
+to 1 and word 12 to the client's address. Both 213 results were empty.
+With either count, both servers acknowledged the answer, went on to 213
+and completed the opening call and all reads. 205 did not occur
+`[CB2: OBSERVED]`. This is one release, one IPv4 path, a first contact and no
+loss. It gives no meaning to any field.
 
 The capture-backed revision records the remaining layouts (#51).
 The test-cell revision records TC1 to TC5 (#47) with
@@ -2096,9 +2110,10 @@ release, date, scenario and evidence label EXECUTED.
 - **Q1. The capture-backed revision** (#51, stage B). 5.1.1, point 2
   gives the lengths, opcodes and empty 213 result. CB1 records 65538
   word classes in two same-configuration samples. Field meanings are
-  an UNVERIFIED reading. The reduced fixture and acceptance of 5.5's
-  count 0 and zero capability word are MISSING (TC3). No stock recording
-  shows 205. It stays silent on the first-read path pending TC1.
+  an UNVERIFIED reading. CB2 shows 5.5's count 0 and zero capability
+  word accepted at first contact. The reduced fixture is MISSING. No
+  stock recording and no answer run shows 205. It stays silent on the
+  first-read path; TC1's other cases remain.
   The wider revision still needs CallBack's lists, their lengths and
   whole-volume form; the promise words and their expiry, meaning and
   scope; and other allowlisted arguments and results. Pair the run
@@ -2128,10 +2143,11 @@ release, date, scenario and evidence label EXECUTED.
   release case) and in the M2 load tests; lower nothing below the
   measured peak.
 - **Q5. The first-read address count.** Recommend count 0 and all
-  address slots zero (5.5, point 3). No IronAFS result has been observed
-  with either count. TC3 compares it with count 1 and only the local
-  IPv4 address on which the query arrived. If only count 1 works, the
-  owner decides whether to disclose that one address. A translated path
+  address slots zero (5.5, point 3). Two servers accepted count 0, and
+  count 1 with only the local IPv4 address on which the query arrived
+  gave the same exchange (12.1, CB2), so count 0 stays. If another
+  supported release needs count 1, the owner decides whether to disclose
+  that one address. A translated path
   or a socket's wildcard bind gives no additional address to advertise.
 - **Q6. An incomplete break that expires.** Rx drops an incomplete
   request at its receive deadline without an event (row E1;
