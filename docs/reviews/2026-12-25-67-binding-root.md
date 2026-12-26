@@ -26,7 +26,8 @@ No Firm line of ADR 0004 changes: C18, point 1, and C19, point 1, are kept, sinc
 | 3 | `glm:glm-5.3` at max, uncalibrated likewise, the whole change with its security | the same | PASS 0/0/4 |
 | 4 | the first seat, on what changed since round 3, with its security | `8a2e4991e663cc9c5f9e72570f1c2e78199c7a42` | PASS 0/0/0 |
 | 4 | `glm:glm-5.3` at max, the same | the same | PASS 0/0/2 |
-| 5 | both seats, on what changed since round 4 | MISSING | MISSING |
+| 5 | the first seat, on what changed since round 4 and the text joined with the operations, with its security | `09380e4691c7324ee93bc3d2d8d07361e497e705` | PASS 0/0/0 |
+| 5 | `glm:glm-5.3` at max, the same | the same | PASS 0/0/0 |
 
 Round 1, by what was done:
 
