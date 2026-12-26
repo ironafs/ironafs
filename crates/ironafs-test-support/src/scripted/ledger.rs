@@ -17,11 +17,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ironafs_vfs::{
-    AccessMask, AccessMode, Attestation, BindingId, CallerCap, ContextId, Cookie,
-    CredentialGeneration, HandleCap, HandleId, Mint, NodeId, VfsError,
+    AccessMode, Attestation, BindingId, CallerCap, ContextId, Cookie, CredentialGeneration,
+    HandleCap, HandleId, Mint, NodeId, VfsError,
 };
 
 use crate::SplitMix64;
+
+use super::tree::DEFAULT_ACCESS_BITS;
 
 #[cfg(test)]
 mod tests;
@@ -295,7 +297,7 @@ impl Ledger {
             node,
             kind: HandleKind::Any,
             access: AccessMode::Read,
-            rights_at_open: AccessMask::READ | AccessMask::EXECUTE,
+            rights_at_open: DEFAULT_ACCESS_BITS,
         }))
     }
 

@@ -15,7 +15,7 @@ use ironafs_vfs::{
 
 /// The rights a caller gets when no explicit mask was scripted for
 /// `(node, context)`: read and execute, never write.
-const DEFAULT_ACCESS_BITS: u32 = AccessMask::READ | AccessMask::EXECUTE;
+pub(super) const DEFAULT_ACCESS_BITS: u32 = AccessMask::READ | AccessMask::EXECUTE;
 
 /// Kind-specific payload of one scripted node.
 #[derive(Clone, Debug)]
@@ -72,9 +72,9 @@ impl Tree {
         }
     }
 
-    fn next_dir_version(&mut self) -> u64 {
-        self.next_dir_version = self.next_dir_version.saturating_add(1);
-        self.next_dir_version
+    fn next_dir_version(counter: &mut u64) -> u64 {
+        *counter = counter.saturating_add(1);
+        *counter
     }
 
     pub(super) fn add_directory(&mut self, attributes: Attributes) -> Result<(), VfsError> {
@@ -82,7 +82,7 @@ impl Tree {
             return Err(VfsError::NotADirectory);
         }
         let id = attributes.node;
-        let version = self.next_dir_version();
+        let version = Self::next_dir_version(&mut self.next_dir_version);
         self.nodes.insert(
             id,
             Node {
@@ -208,8 +208,7 @@ impl Tree {
                 entries, version, ..
             } => {
                 entries.insert(name, child);
-                self.next_dir_version = self.next_dir_version.saturating_add(1);
-                *version = self.next_dir_version;
+                *version = Self::next_dir_version(&mut self.next_dir_version);
             }
             NodeData::File { .. } | NodeData::SymbolicLink { .. } | NodeData::Special => {
                 return Err(VfsError::NotADirectory);

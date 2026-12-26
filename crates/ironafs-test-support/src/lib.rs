@@ -70,6 +70,7 @@
 mod capture;
 mod clock;
 mod flag;
+mod locking;
 mod property;
 mod rng;
 mod scripted;

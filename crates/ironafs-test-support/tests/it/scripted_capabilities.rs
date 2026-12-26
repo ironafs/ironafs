@@ -12,16 +12,14 @@ use ironafs_vfs::{
     Reply, VfsError,
 };
 
-use crate::support::{ALICE, FILE};
-
-const ALICE_CONTEXT: ContextId = ContextId(1);
+use crate::support::{ALICE, ALICE_CTX, FILE};
 
 /// A core with two bindings and one scripted caller.
 fn core() -> (ScriptedCore, BindingId, BindingId) {
     let core = ScriptedCore::new(7);
     let first = core.attach();
     let second = core.attach();
-    core.script_context(ALICE, ALICE_CONTEXT);
+    core.script_context(ALICE, ALICE_CTX);
     (core, first, second)
 }
 
@@ -39,7 +37,7 @@ fn caller_acts_on_its_own_binding() {
     let (core, first, _) = core();
     let cap = caller(&core, first);
     assert_eq!(cap.binding(), first);
-    assert_eq!(core.check_caller(first, &cap), Ok(ALICE_CONTEXT));
+    assert_eq!(core.check_caller(first, &cap), Ok(ALICE_CTX));
 }
 
 #[test]
@@ -59,7 +57,7 @@ fn caller_from_a_foreign_mint_is_refused() {
     let real = caller(&core, first);
     // Every visible field but the nonce is the real one's: refused only if
     // the core looks the nonce up in its own table.
-    let forged = Mint::new().caller(first, ALICE_CONTEXT, real.generation(), real.nonce() ^ 1);
+    let forged = Mint::new().caller(first, ALICE_CTX, real.generation(), real.nonce() ^ 1);
     assert_eq!(core.check_caller(first, &forged), Err(VfsError::Stale));
     assert_eq!(core.layer_faults(first), 0);
 }
@@ -69,12 +67,12 @@ fn caller_acts_as_recorded_whatever_it_reports_of_itself() {
     let (core, first, _) = core();
     let real = caller(&core, first);
     let altered = Mint::new().caller(first, ContextId(2), CredentialGeneration(9), real.nonce());
-    assert_eq!(core.check_caller(first, &altered), Ok(ALICE_CONTEXT));
+    assert_eq!(core.check_caller(first, &altered), Ok(ALICE_CTX));
     // A handle opened with it carries the recorded authority too.
     let opened = core.open_handle(first, &altered, FILE).unwrap();
     core.retire_generation(ContextId(2));
     assert_eq!(core.check_handle(first, &opened), Ok(FILE));
-    core.retire_generation(ALICE_CONTEXT);
+    core.retire_generation(ALICE_CTX);
     assert_eq!(core.check_handle(first, &opened), Err(VfsError::Stale));
 }
 
@@ -82,7 +80,7 @@ fn caller_acts_as_recorded_whatever_it_reports_of_itself() {
 fn capability_naming_another_binding_than_its_record_is_refused() {
     let (core, first, second) = core();
     let real = caller(&core, first);
-    let moved = Mint::new().caller(second, ALICE_CONTEXT, real.generation(), real.nonce());
+    let moved = Mint::new().caller(second, ALICE_CTX, real.generation(), real.nonce());
     assert_eq!(core.check_caller(first, &moved), Err(VfsError::Stale));
     let real = handle(&core, first);
     let moved = Mint::new().handle(second, real.handle(), real.nonce());
@@ -95,11 +93,11 @@ fn capability_naming_another_binding_than_its_record_is_refused() {
 fn caller_of_a_retired_generation_is_stale() {
     let (core, first, _) = core();
     let old = caller(&core, first);
-    core.retire_generation(ALICE_CONTEXT);
+    core.retire_generation(ALICE_CTX);
     assert_eq!(core.check_caller(first, &old), Err(VfsError::Stale));
     let new = caller(&core, first);
     assert_eq!(new.generation(), CredentialGeneration(2));
-    assert_eq!(core.check_caller(first, &new), Ok(ALICE_CONTEXT));
+    assert_eq!(core.check_caller(first, &new), Ok(ALICE_CTX));
 }
 
 #[test]
@@ -118,7 +116,7 @@ fn unscripted_uid_on_a_shared_binding_gets_a_context_of_its_own() {
         .mint_caller(first, Attestation::FskitUid { uid: 0 })
         .unwrap();
     assert_eq!(root.context(), again.context());
-    assert_ne!(root.context(), ALICE_CONTEXT);
+    assert_ne!(root.context(), ALICE_CTX);
     assert_eq!(core.check_caller(first, &other), Ok(other.context()));
     assert_eq!(core.check_caller(first, &root), Ok(root.context()));
     assert_eq!(core.layer_faults(first), 0);
@@ -140,8 +138,8 @@ fn nonces_differ_between_capabilities() {
     let one = caller(&core, first);
     let two = caller(&core, first);
     assert_ne!(one.nonce(), two.nonce());
-    assert_eq!(core.check_caller(first, &one), Ok(ALICE_CONTEXT));
-    assert_eq!(core.check_caller(first, &two), Ok(ALICE_CONTEXT));
+    assert_eq!(core.check_caller(first, &one), Ok(ALICE_CTX));
+    assert_eq!(core.check_caller(first, &two), Ok(ALICE_CTX));
 }
 
 #[test]
@@ -195,7 +193,7 @@ fn revoked_handle_is_stale() {
 fn handle_of_a_retired_generation_is_stale() {
     let (core, first, _) = core();
     let cap = handle(&core, first);
-    core.retire_generation(ALICE_CONTEXT);
+    core.retire_generation(ALICE_CTX);
     assert_eq!(core.check_handle(first, &cap), Err(VfsError::Stale));
 }
 
@@ -267,7 +265,7 @@ fn release_of_a_dead_handle_is_not_a_fault() {
     let retired = handle(&core, first);
     core.revoke_handle(revoked.handle());
     let _ = core.release(first, revoked);
-    core.retire_generation(ALICE_CONTEXT);
+    core.retire_generation(ALICE_CTX);
     let _ = core.release(first, retired);
     assert_eq!(core.layer_faults(first), 0);
 }
