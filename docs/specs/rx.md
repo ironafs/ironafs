@@ -849,8 +849,9 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    sequence accepted and held `[X1 "Call Layer": UNVERIFIED]`; for an
    outgoing call 5.7, point 16, rule 1 gives it for each reason. First
    packet is `E` from section 6 after the contiguous run has been
-   drained. With no DATA held above `E`, `N = 0`. Otherwise, with `H`
-   the highest held sequence, `N = u64(H) − u64(E) + 1`, at most
+   drained. For Q1, row 6, `N = 0` even when DATA is held beyond `E`.
+   For other ACKs, `N = 0` when no DATA is held above `E`. Otherwise,
+   with `H` the highest held sequence, `N = u64(H) − u64(E) + 1`, at most
    `rx.recv_window`. This spans all held DATA, including any gaps. The
    entry at offset 0 is clear in a table generated from this receive
    state because `E` is the first missing sequence. The short
@@ -1205,11 +1206,12 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    leave receive payload, `E`, `L`, receive charges and proposed class
    updates alone. Apply the diagnostic, peer-heard and credit rules in
    5.4, point 15, 5.7, point 12 and 5.10, point 7. On an outgoing call
-   point 16, rule 2 says which ACK such a packet draws. On an incoming
-   call (Q28) the feedback draws at most one ACK, with reason duplicate
-   or exceeds window as applicable, subject to the send budget. Newly
-   kept DATA beyond a gap draws at most one ACK of reason out of
-   sequence. These specific feedback reasons take precedence over the
+   point 16, rule 2 governs immediate ACKs for these classifications and
+   for newly kept DATA beyond a gap. On an incoming call (Q28) the
+   feedback draws at most one ACK, with reason duplicate or exceeds
+   window as applicable, subject to the send budget. Newly kept DATA
+   beyond a gap on an incoming call draws at most one ACK of reason out
+   of sequence. These specific feedback reasons take precedence over the
    general ACK-request response in point 9 `[OWN]`. The peer meanings of
    those three reasons remain `[X1 "Packet Formats and Protocol
    Constants", "Call Layer": UNVERIFIED]`. What the captured code-2 and
@@ -1425,8 +1427,13 @@ wire fact, since it governs only what IronAFS sends.
        | 7 ping response | as for 2 | the ping's header serial |
        | 6 ping, 8 delay | as for 2 | 0 |
 
+       For Q1, row 6, reason 8 uses `E − 1` as the previous packet even
+       when DATA is held beyond `E`.
+
     2. **At once.** One received datagram draws at most one ACK, by the
-       first line that fits:
+       first line that fits. For Q1, row 6, use only the reasons it opens
+       and send no immediate ACK if DATA is still held beyond `E` after
+       processing the datagram.
 
        | Datagram | Reason |
        |---|---|
@@ -1446,11 +1453,16 @@ wire fact, since it governs only what IronAFS sends.
        timer step (5.12, point 3). Where both are due in one step, the
        PING goes first and disarms this one.
 
-       For Q1, row 6, disarm the delay timer when DATA is held beyond
-       `E` and keep it disarmed while that gap remains. When DATA closes
-       the last gap, apply rules 1 and 2 to the drained receive state.
-       If the closing DATA draws no immediate ACK, arm the delay timer
-       from its read time.
+       For Q1, row 6, newly kept DATA that leaves `E` unchanged neither
+       draws an immediate ACK nor arms the delay timer. It leaves any
+       delay timer already armed for earlier contiguous DATA in place.
+       When the delay timer fires, send reason 8 with first packet `E`,
+       previous packet `E − 1`, echo 0 and `N = 0`. When DATA advances
+       `E` while another gap remains, send no immediate ACK and arm the
+       delay timer from its read time unless already armed. When DATA
+       closes the last gap, apply rules 1 and 2 to the drained receive
+       state. If that draws no immediate ACK, arm the delay timer from
+       its read time unless already armed.
     4. **Reply bytes.** A packet that would bring the payload the call
        holds, in order and beyond a gap together, above
        `rx.call.reply_max` ends the call with `ReplyTooLarge`. The machine
@@ -2868,7 +2880,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   rest of the machine state, including diagnostics, queues, liveness,
   credit, timers, charges, completion and class state, with the
   pre-input snapshot. In the feedback rows, “no drop” means no ordinary
-  drop counter rises.
+  drop counter rises. Outgoing ACKs follow 5.7, point 16 and Q1, row 6.
 
   | Case | Expected counter and state effect |
   |---|---|
@@ -2877,9 +2889,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Live incoming `E = 5`, valid DATA at 4, and separately with 7 already held, another DATA at 7 | No drop. In each case, duplicate feedback. Preserve the original bytes and final marker. Refresh the call and credit the datagram once. No new charge or class-state commit. |
   | Repeat the duplicate with a 29-byte mismatching-header null DATA and no residual send budget. Use an empty hold window so that the feedback ACK would cost 65 bytes | No drop. Credit 29 bytes, refresh peer-heard time and count the mismatch diagnostic. The 58 additional permitted send bytes are insufficient, so skip the ACK. |
   | Repeat an old or held duplicate with a fixture open rejection, oversized plaintext or empty non-final plaintext. Also repeat the empty case with receive charges at cap | `class_reject`, `data_too_long` or `empty_data`, respectively. No duplicate feedback, credit, charge or overload. |
-  | Outgoing reply after the last request send, `E = 1`, DATA 2 then DATA 1, both non-final | No drop. DATA 2 is held, draws out-of-sequence feedback and commits implicit cumulative request acknowledgement. `E` stays 1. DATA 1 then advances `E` to 3 and releases both packets into the ordered receive stream. |
+  | Outgoing reply after the last request send, `E = 1`, DATA 2 then DATA 1, both non-final | No drop. Hold DATA 2 and classify it as out of sequence. Accepting it commits implicit cumulative request acknowledgement. `E` stays 1. DATA 1 then advances `E` to 3 and releases both packets into the ordered receive stream. |
   | Outgoing reply after the first but before the last request send, `E = 1`, valid DATA 33. Repeat with empty non-final plaintext | `early_reply`, then `empty_data` in the separate run. No feedback or implicit acknowledgement. |
-  | `E = 5`, empty hold window and no final marker, valid DATA 36, 37 or `2³² − 1`, each tested separately | No drop. Hold 36 and give out-of-sequence feedback. Sequences 37 and `2³² − 1` give exceeds-window feedback without changing the receive stream. An admitted incoming call earns credit once for each valid feedback input. |
+  | `E = 5`, empty hold window and no final marker, valid DATA 36, 37 or `2³² − 1`, each tested separately | No drop. Hold 36 and classify it as out of sequence. Sequences 37 and `2³² − 1` are classified as exceeds window without changing the receive stream. An admitted incoming call earns credit once for each valid feedback input. |
   | `E = 5`, `L = 7` held, valid DATA 8, valid final DATA 6, or valid final DATA 37 | `after_last` for 8 and 6. Sequence 37 gives exceeds-window feedback with no drop. `E`, `L` and held bytes stay as they were. |
   | `E = 5`, no final marker, sequence 8 already held. New final DATA 7 | `after_last` only. The candidate does not install a final marker or disturb sequence 8. |
   | At an incoming cap, `E = 5`, no final marker. Independently send valid DATA 4, 37 or 5 | No ordinary drop at receipt. DATA 4 and 37 take duplicate and exceeds-window feedback and earn credit. DATA 5 takes the A12 or A13 overload path, with no feedback or credit. If held, it counts `overload_dropped` only on confirmation. |
@@ -2896,6 +2908,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | `A = 3, S = 6` with DATA 6 queued. Receive an empty matching ACKALL, then independently test ACKALL with one payload byte | The empty ACKALL adds no drop and releases sequences 3–5, leaving DATA 6 unsent and unacknowledged. The nonempty ACKALL takes `ackall_length` only. |
 
 - **A32 What an outgoing call sends** (5.7, points 12 and 16). Await Q1.
+  The row marked Q1, row 6 uses the narrowed ACK rules. Cases requiring
+  feedback ACKs or locally initiated PINGs wait for their Q1 gates.
   Unless stated, use non-final reply DATA without request-ack, timely
   steps and no competing end. Check caller outcomes at the driver
   (5.12, point 4). Calls stay pending unless the row ends them. By default
@@ -2913,7 +2927,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | The same, with a ping answered on the connection 100 ms before | No answer to the ping. Reason 8 at 100 ms. |
   | DATA 1, 3, 4 and 6 kept, then DATA 2 with request-ack | For DATA 2 one ACK: reason 1, first 5, previous 2, `N = 2`, entries `00 01`. |
   | DATA 1 kept, then DATA 3, final, without request-ack, then DATA 2 with it. Repeat with the flag on 3 and not on 2 | DATA 3 draws reason 3 both times: first 2, previous 3, `N = 2`, entries `00 01`. DATA 2 completes the call with one ACK, first 4: reason 1 with its serial, then in the repeat reason 8 with previous 3 and serial 0. |
-  | Q1, row 6 only: DATA 1 at 0 ms, then DATA 3 at 50 ms with request-ack, then run the timers through 160 ms. DATA 2 arrives at 170 ms with request-ack. Repeat with request-ack clear on DATA 2 | No ACK while the gap is open, including at 100 ms and 150 ms. After DATA 2, reason 1 has first 4, previous 2, `N = 0` and DATA 2's serial. The repeat queues reason 8 at 270 ms with first 4, previous 3, `N = 0` and serial 0. |
+  | Q1, row 6 only: DATA 1 at 0 ms, then DATA 3 at 50 ms with request-ack, then run the timers through 160 ms. DATA 2 arrives at 170 ms with request-ack. Repeat with request-ack clear on DATA 2 | No ACK at 50 ms or 150 ms. At 100 ms, reason 8 has first 2, previous 1, `N = 0` and serial 0. After DATA 2, reason 1 has first 4, previous 2, `N = 0` and DATA 2's serial. The repeat queues reason 8 at 270 ms with first 4, previous 3, `N = 0` and serial 0. |
   | Duplicate DATA 4 then DATA 37 with `E = 5`, each requesting an ACK. Repeat with DATA 7 held | Reasons 2 then 4, each echoing its packet's serial. Previous 4 with nothing held, 7 in the repeat. |
   | An accepted ACK with request-ack and a reason other than ping | No ACK. |
   | A 65 536-byte reply in order at cap, no events taken. Repeat one byte over cap, then exceed the cap beyond a gap | `Completed` in the first run, window respected, every ACK advertises 32. Otherwise `ReplyTooLarge` at the excess packet, no ACK for it. |
@@ -3862,7 +3876,7 @@ Observations of stock-client sends come from the stock campaigns.
   | 3 | A request of one DATA packet with flags `0x05` (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10; SR2, including the request for the 47-packet reply | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. Send the packet once with request-ack clear. A lost request costs the call its timeout | Q19 and Q26 |
   | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 show a reply through sequence 47 with row 6's ACKs | Send only the ACKs in row 6 | — |
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
-  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | While any DATA is held beyond `E`, send no ACK and keep the delay timer disarmed. After the gap closes, use the drained state and the reason's fields above. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
+  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). Reason 1 answers request-ack with first packet `E` after draining, previous packet the triggering DATA's sequence, and its serial echoed. Reason 8 on delay or completion has first packet `E`, previous packet `E − 1`, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | While any DATA is held beyond `E`, send no immediate ACK. Let an armed delay timer fire reason 8 with first `E`, previous `E − 1`, echo 0 and `N = 0` to acknowledge the contiguous prefix. Arm it when `E` advances without closing the last gap, unless already armed. When the last gap closes, use the drained state and 5.7, point 16. Locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | Drop all other ABORTs and the other control types. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
   | 8 | A fileserver's own call during the read | waits | SA11, SC10 and SR4. The prototype read went ahead with the server's calls answered. With them unanswered on a fresh connection to the other fileserver, the opening call drew no reply DATA and ended in ABORT | The first fileserver read needs answers to the server's calls. Q28 holds the code that answers | A separate change settling Q28 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | open | `[OWN]` and decisions | — | Q6, for the driver |

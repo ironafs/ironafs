@@ -394,12 +394,11 @@ order is part of the contract. The same inputs give the same error in
 every implementation. No octet is read before the checks that guard it.
 
 1. **One whole object.** The caller passes the complete object of one
-   data version. It checks the single fetch's count against the length in
-   that fetch's status before calling this decoder. If they differ, the
-   fetch fails with `FetchLengthMismatch`. Any assembly must also cover
-   exactly its agreed length and contain just one data version. This
-   decoder's page-count check runs only after those fetch checks.
-   [Fetch consistency](vl-fs-read.md#54-decoding)
+   data version. Before calling this decoder it applies the ordered
+   fetch checks, including the single fetch's count against the length
+   in its own status and the length bounds in point 2. Any assembly must
+   also cover exactly its agreed length and contain just one data
+   version. [Fetch consistency](vl-fs-read.md#54-decoding)
 2. **Length.** The length is at least `dir.page_size`, a whole multiple of
    it, and at most `dir.object_max`. Otherwise `BadLength` `[OWN]`.
 3. **Page 0's header.** Its tag is `dir.tag`, or `BadTag` with page 0. Its
@@ -1006,7 +1005,7 @@ observations unless a question says otherwise.
   | 2 | Read the vnode and uniquifier as four-octet big-endian values at offsets 4 and 8. Read the start of the name at offset 12 (5.1, points 8 and 11; 5.4, points 8 and 9) | open | P2 to P4, P9, P10 | — | — |
   | 3 | Bucket check including the zero case of `baacy`, and high-octet names where the two readings agree (5.1, point 12; 5.4, point 11; section 6, point 5) | narrowed | P5, P10 | `WrongBucket` if the signed and unsigned readings differ or the entry is on a different chain. An ordinary non-ASCII UTF-8 name can give different readings. In that case the entire directory fails lookup and listing with `WrongBucket` (section 7, point 4) | An observed bucket that distinguishes the two readings (Q5) |
   | 4 | Check `.` and `..` at roots and below them (5.4, point 13). The namespace may mark the root requested as (volume id, 1, 1). A nested `..` may carry the parent pair | narrowed | P6, P8, P9 | A self-naming `..` is `SelfEntry` below the root. The decoder imposes no slot or presence rule and follows neither stored target | Namespace review (#80); other releases or different placements (Q6) |
-  | 5 | Read through 25 pages, including links to later pages and contiguous name records within one page through 255 name octets (5.1, points 1, 3, 7, 9 and 10; 5.4, points 2 to 9 as they apply to these pages and spans; section 6, points 1 to 4) | narrowed | P1, P2, P9 (including all page tags), P10 | A directory over 25 pages fails lookup and listing with `BadLength`. Search through the octet after the first 255 name octets within the page. A longer name or a span without a terminator within that range fails lookup and listing with `NameUnterminated`. Check page 0's count against the length, tag 1234 on every page, and record indexes. Ignore the count field on later pages | Objects above 25 pages, longer or page-edge spans, and unusual headers (Q2, Q4, Q7) |
+  | 5 | Read through 25 pages, including links to later pages and contiguous name records within one page through 255 name octets (5.1, points 1, 3, 7, 9 and 10; 5.4, points 2 to 9 as they apply to these pages and spans; section 6, points 1 to 4) | narrowed | P1, P2, P9 (including all page tags), P10 | The decoder rejects a length outside 5.4, point 2 with `BadLength`. Fetches apply the ordered checks in VL/FS 5.4, point 9 before decoding the directory. Search through the octet after the first 255 name octets within the page. A longer name or a span without a terminator within that range fails lookup and listing with `NameUnterminated`. Check page 0's count against the length, tag 1234 on every page, and record indexes. Ignore the count field on later pages | Objects above 25 pages, longer or page-edge spans, and unusual headers (Q2, Q4, Q7) |
   | 6 | The reader's own checks, results and errors (5.2; 5.4, points 1, 2, 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | open | `[OWN]` | — | — |
 
 - **Q2. Index byte order.** Both identifier words match the known
