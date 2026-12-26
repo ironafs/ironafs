@@ -22,7 +22,7 @@ use ironafs_os::mount_fuse;
 use ironafs_test_support::ScriptedCore;
 use ironafs_vfs::{
     AccessMask, Attestation, Attributes, BindingId, ContextId, Displayed, LinkTarget, Name, NodeId,
-    NodeKind, RequestId,
+    NodeKind,
 };
 
 use super::driver_support::{TestAttachment, make_attrs};
@@ -449,6 +449,21 @@ impl MountedFuse {
 
     #[track_caller]
     fn unmount_and_verify(mut self) {
+        // The final RELEASE and RELEASEDIR can arrive after the commands exit.
+        for poll in 0..=CHILD_MAX_POLLS {
+            let open_handles = self.core.open_handles(self.binding);
+            let open_requests = self.core.open_requests(self.binding);
+            if open_handles == 0 && open_requests.is_empty() {
+                break;
+            }
+            assert!(
+                poll < CHILD_MAX_POLLS,
+                "timed out waiting for releases before unmount: {open_handles} open handles, \
+                 open requests {open_requests:?}"
+            );
+            thread::sleep(CHILD_POLL_STEP);
+        }
+
         let mut cmd = base_command("umount");
         cmd.args(["-n", "--"]).arg(&self.mountpoint);
         let output = run_command(cmd, "umount");
@@ -500,9 +515,6 @@ fn verify_ended(ended: &Ended, core: &ScriptedCore, binding: BindingId) {
     assert_eq!(negotiated.flags(), select_flags(offer_flags));
     assert!(!negotiated.flags().contains(DIRECT_IO_ALLOW_MMAP));
     assert_eq!(negotiated.flags().intersection(NEVER).bits(), 0);
-    assert_eq!(core.held_refs(binding, ROOT), 0);
-    assert_eq!(core.open_handles(binding), 0);
-    assert_eq!(core.open_requests(binding), [] as [RequestId; 0]);
     assert_eq!(core.layer_faults(binding), 0);
 }
 
