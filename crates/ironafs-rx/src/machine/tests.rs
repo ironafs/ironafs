@@ -55,6 +55,25 @@ fn open_and_args() -> (Machine, Start<'static>) {
     )
 }
 
+/// Hands off the request and returns a one-octet DATA reply to it.
+fn hand_off(machine: &mut Machine) -> Vec<u8> {
+    let mut bytes = [0; PACKET_MAX];
+    let send = machine
+        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert!(machine.sent(
+        send.id,
+        SendResult::Request(RequestResult::Accepted(Bracket {
+            pre: Some(NOW),
+            post: Some(NOW)
+        })),
+        &mut |_| panic!("unexpected notice")
+    ));
+    let mut packet = bytes[..29].to_vec();
+    packet[21] = 0;
+    packet
+}
+
 #[test]
 fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
     let (mut machine, args) = open_and_args();
@@ -132,20 +151,8 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
             &mut |_| panic!("unexpected notice"),
         )
         .unwrap();
+    let mut packet = hand_off(&mut machine);
     let mut bytes = [0; PACKET_MAX];
-    let send = machine
-        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
-        .unwrap();
-    assert!(machine.sent(
-        send.id,
-        SendResult::Request(RequestResult::Accepted(Bracket {
-            pre: Some(NOW),
-            post: Some(NOW)
-        })),
-        &mut |_| panic!("unexpected notice")
-    ));
-    let mut packet = bytes[..29].to_vec();
-    packet[21] = 0;
     let open = machine.live.get(&4).unwrap().open;
     let mut capacities = Vec::new();
     for sequence in 1..=257_u32 {
@@ -173,4 +180,53 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
         );
     }
     assert_eq!(capacities, [1, 2, 4, 8, 16, 32, 64, 128, 256, cap]);
+}
+
+#[test]
+fn full_ack_queue_ends_the_call_instead_of_growing() {
+    let (mut machine, args) = open_and_args();
+    assert_eq!(
+        machine.start(
+            Some(NOW),
+            Start {
+                reply_cap: 2,
+                ..args
+            },
+            &mut |_| panic!("unexpected notice")
+        ),
+        Ok(())
+    );
+    let mut packet = hand_off(&mut machine);
+    packet[21] = 2; // Each packet asks for an ACK at once.
+    let open = machine.live.get(&4).unwrap().open;
+    let limit = READ_BATCH + IDENTITIES;
+    // One place is left, for the first packet's ACK.
+    machine.acks.extend((1..limit).map(|_| QueuedAck {
+        open,
+        call: CallId(2),
+        bytes: [0; PLAIN_ACK_SIZE],
+    }));
+    let mut notices = Vec::new();
+    for (sequence, ended, queued) in [(1, 0, limit), (2, 1, limit - 1)] {
+        packet[15] = sequence;
+        machine
+            .step(
+                Some(NOW),
+                Input::Read {
+                    local: open.local,
+                    peer: open.peer,
+                    bytes: &packet,
+                },
+                &mut |notice| notices.push(notice),
+            )
+            .unwrap();
+        assert_eq!((notices.len(), machine.acks.len()), (ended, queued));
+    }
+    assert_eq!(
+        notices,
+        [Notice::Call(
+            CALL,
+            Outcome::Failed(Failure::ProtocolViolation, true)
+        )]
+    );
 }
