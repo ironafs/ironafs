@@ -36,22 +36,27 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_only_the_reuse_report_self_test() {
-    let step = "      - name: Prove the reuse report catches planted cases and historical pairs\n";
+fn approved_base_removes_only_the_fuse_driver_mount_block() {
+    let next_step =
+        "      - name: Run the filesystem tests of linux-statvfs on filesystems made for them\n";
+    let executable_check = "          test -x \"$fuse_binary\"\n";
     for source in [
         include_str!("../../../../.github/workflows/ci.yml"),
         include_str!("../../../../.github/workflows/ci-main.yml"),
     ] {
+        let (before, rest) = source.split_once("\n\n          fuse_binary=").unwrap();
+        let (_, after) = rest.split_once(next_step).unwrap();
         let base = self_test::approved_base(source).unwrap();
-        assert_eq!(base.lines().count() + 2, source.lines().count());
-        assert!(!base.contains("xtask reuse-report --self-test"));
-        for kept in [
-            "        run: cargo --locked xtask check-retries\n",
-            "        run: cargo --locked xtask check-retries --self-test\n",
-        ] {
-            assert!(base.contains(kept), "{kept}");
-        }
-        let planted = source.replace(step, &format!("{step}        if: always()\n"));
+        assert!(
+            base == format!("{before}\n{next_step}{after}"),
+            "approved base must differ only by the FUSE driver mount-test block"
+        );
+
+        let planted = source.replacen(
+            executable_check,
+            &format!("{executable_check}          :\n"),
+            1,
+        );
         assert_ne!(planted, source);
         let found = self_test::approved_base(&planted);
         assert!(
