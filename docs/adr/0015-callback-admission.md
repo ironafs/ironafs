@@ -610,13 +610,23 @@ names callbacks.md, 7, point 5, which must follow it before any code opens
 admission.
 
 **Round 21, the check of round 20's repair,** on d1f9a284, the join with `main`
-at 0ad8afba. Both seats found the join right and round 20's case closed, and
-each found one defect in the new clause of row 2 (contract, round 20).
+at 0ad8afba. The second seat found the join right and round 20's case closed.
+Each seat found one defect in the new clause of row 2 (contract, round 20).
 `gemini:gemini-4-neon-high` FAIL 0/1/0: it left out C16's limit for a reply
 whose submission has started and for a binding in its own process, so no such
 binding could ever meet it. `codex:gpt-6.2-sol` FAIL 1/0/0, security FAIL: it
 left out a service that stops during a closing. Fixed: the clause covers a
 closing too, and takes row 5's words for replies.
+
+**Round 22, the check of round 21's repair and the whole change,** on 9c852ef2.
+`gemini:gemini-4-neon-high` PASS 0/0/0, security PASS. `codex:gpt-6.2-sol`
+PASS 0/0/1, security PASS: round 21's text credited both seats with what only
+one had confirmed; corrected above. Only this record changed after it.
+
+**After the acceptance.** Rounds 19 to 21 changed rows 1 and 2 and point 6
+after the owner had accepted this ADR. The decision is the same; each change
+makes a gate stricter or a term clearer. The pull request names them, and the
+owner approves them with the merge.
 
 **Convergence, after round 17.** Blockers and majors by seat:
 `gemini:gemini-4-neon-high` 6, 0, 1, 1, 0, 7, 4, 6, 4, 2 and 1 (rounds 1, 2, 4,
