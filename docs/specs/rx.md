@@ -578,8 +578,9 @@ Derived values:
   `rx.peer_linger` + `rx.identity_margin` = 1980 s (ADR 0006, item 8),
   on the boot clock (5.6, point 2).
 - An outgoing call holds at most `rx.call.reply_max` bytes of payload, in
-  order and beyond a gap together (5.7, point 16, rule 4). What an
-  incoming call holds is charged under 5.10, points 2 and 3.
+  order and beyond a gap together (5.7, point 16, rule 4). Incoming
+  charges follow 5.10, point 11 for first reads or points 2 and 3 for
+  the wider acceptor.
 - The incoming connections Rx can hold are at most (`rx.in.total_bytes`
   − `rx.in.held_bytes`) ÷ `rx.in.conn_charge` = 15 360.
 - The event queue holds at most `rx.event_queue_bytes` plus its reserved
@@ -699,7 +700,8 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
     separate ACK body serial can match a packet IronAFS sent (5.7,
     point 11, and 5.10, point 7).
 11. **Flags** not defined for the type, and the reserved bit 0x10, are
-    ignored `[OWN]`: X1 defines no rejection for them, and their values
+    ignored `[OWN]` outside the first-read DATA filter (5.7, point 14).
+    X1 defines no rejection for them, and their values
     change nothing IronAFS does. User status is ignored on receipt
     `[OWN]`: no IronAFS service defines it (section 13, Q8). Byte 22
     stays zero in the observed packets `[SA15: OBSERVED (12.1 SA15)]`.
@@ -739,8 +741,9 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
        and their contents are ignored. These bounds give the declared
        prefix one interpretation and limit decoding to the words and
        reports IronAFS uses `[OWN]`.
-    4. After all layout checks pass, pass the decoded ACK to 5.7,
-       point 6. Only the least significant bits of the `N` base octets
+    4. After the layout checks, first-read incoming calls use 5.7,
+       point 14. Other calls pass the decoded ACK to 5.7, point 6.
+       Only the least significant bits of the `N` base octets
        supply selective reports. On acceptance, pass the complete,
        present words to 5.7, point 7. Buffer space, maximum skew and
        previous packet have no acceptance check here. Work on the
@@ -1353,25 +1356,26 @@ wire fact, since it governs only what IronAFS sends.
 **Incoming calls (IronAFS is the acceptor).**
 
 14. **First anonymous read** (Q1, row 8; Q28). Apply the common header,
-    placement and null-class checks (5.4), then 5.10, point 11 and
-    [callbacks.md](callbacks.md), 5.1.1, point 2. Use this table before
-    the window, liveness and feedback rules for the wider acceptor.
-    The following are
-    `[OWN]` restrictions. Only a whole sequence-1 DATA request, channel
-    0, with the client-initiated and last-packet flags, can start. The
-    request-ack flag is tolerated (SR4). Discard any split request before
-    retaining bytes, including a first packet without the last flag.
+    placement and null-class checks (5.4), then use this table before
+    the wider window, liveness and feedback rules. A start must be whole
+    sequence-1 DATA on channel 0 with flags exactly `0x05` or `0x07`
+    (client-initiated and last-packet, optional request-ack) `[OWN]`.
+    Check the procedure and length ([callbacks.md](callbacks.md), 5.1.1,
+    point 2) and the sponsor connection's spent bit for 65538 (5.10,
+    point 11) before creating a slot, replacing a live call or raising
+    the watermark. A failed check changes only a count.
 
     | Event | Result |
     |---|---|
-    | Valid start while idle | Dispatch once. A reply is one DATA, sequence 1, flags `0x04`, on the request's incoming identity. Discard without a send if the service withholds an answer or a bound refuses it. Remember the highest admitted call number while the connection is retained. |
-    | Same or lower call number | Ignore. No dispatch, repeat send, ACK, credit or timer extension. |
-    | Higher valid start on the same live channel | Before socket acceptance of the reply, discard the new start. After acceptance, admit the new call and end the old one in the same step, even if the ACK was lost. Check the start and its charges against the state after replacement before ending the old call. |
-    | Matching plain ACK, reason 8, first 2, N = 0, after acceptance | End the call. Before acceptance the ACK has no effect. Other ACKs, ACKALL and PING do not complete the call or draw packets. |
-    | No ACK, refused send, or matching ABORT | With no ACK, end by `rx.in.reply_deadline` or earlier under 5.10, point 11. A refused or failed send or matching ABORT ends the call immediately, purging any queued reply. BUSY only counts (5.9, points 6 and 8). No retransmission, request ACK, PING, BUSY or ABORT is sent. |
+    | Same wire identity and call number at or below the watermark | Count and discard. |
+    | Valid start while idle, or after socket acceptance of the live reply | Admit and dispatch once, ending any old live call in the same step, even without its ACK. For a different wire identity replace the slot's identity and watermark. Remember the admitted number. Reply with one DATA, sequence 1, flags `0x04`, on the request's wire identity. |
+    | Start while a live reply still awaits socket acceptance | Count and discard. |
+    | Matching plain ACK, reason 8, first 2, N = 0, after acceptance | End the call. Require at least 65 datagram octets (37 body octets), within the datagram cap. Ignore trailer values and any extra octets. Other ACKs, ACKALL and PING neither end the call nor draw a reply. |
+    | No ACK, send refused or failed, or matching ABORT | With no ACK, end by `rx.in.reply_deadline` or earlier under 5.10, point 11. A send refusal, socket error or matching ABORT ends the call immediately and purges the queued reply. The call number stays used. BUSY only counts (5.9, points 6 and 8). Send no retransmission, request ACK, PING, BUSY or ABORT. |
 
-    SC10, SB7 and SR4 show the single DATA reply and the cumulative ACK.
-    The loss and overlap cases still need A33 and TC1.
+    SC10, SB7 and SR4 show the single DATA reply and cumulative ACK.
+    SC4 shows call 3 or 4 on the old wire identity after client restart,
+    then call 1 on a new identity. A33 and TC1 cover loss and overlap.
 
     **Wider acceptor (Q28).** An incoming call is opened as 5.10 says.
     Its request DATA is received by point 8, up to the service's request cap. Rx moves contiguous
@@ -1750,8 +1754,9 @@ Q28. The first anonymous read uses points 1 and 11.
    `bad_security_index`) and nothing is sent `[OWN]`. Admission and
    registration are ordered by ADR 0015. Q1, row 8 and Q28 say what may
    be built and where it may run.
-2. **Charges.** Each incoming connection is charged `rx.in.conn_charge`;
-   each incoming call `rx.in.call_charge` plus the payload bytes it
+2. **Charges.** For first reads use the flat slot charge in point 11.
+   The wider acceptor charges `rx.in.conn_charge` per connection and
+   `rx.in.call_charge` per call plus the payload bytes it
    holds: its request, in order or held in the window, until the call
    ends, and its reply from submission until the reply is acknowledged
    or the call ends (5.7, point 14); each held datagram (point 5) its
@@ -1768,8 +1773,9 @@ Q28. The first anonymous read uses points 1 and 11.
    no received datagram waits on it. `rx.in.peer_bytes` covers one call
    at both ceilings with its records (5.2), so a service registered at
    both ceilings can complete its largest call from one peer.
-3. **Admission.** Eligible sequence-1 DATA opens a connection and call,
-   or a call on an existing incoming connection, only after the
+3. **Admission.** For first reads use point 11 and 5.7, point 14.
+   In the wider acceptor eligible sequence-1 DATA opens a call and, if
+   needed, its connection only after the
    placement, registration and payload checks in 5.4, point 15. Apply
    5.7, point 14 to its channel. A validated higher start that meets
    that point's BUSY conditions follows its BUSY path. Where a higher
@@ -1915,22 +1921,27 @@ Q28. The first anonymous read uses points 1 and 11.
     verification or authority. It is a transport eligibility check only;
     no credential, grant or context reference enters the incoming slot.
 
-    - **Budget.** Charge only the accepted request for each answer:
-      at most `rx.unverified_factor` times its Rx datagram length. The
+    - **Send budget.** Each answer is at most `rx.unverified_factor`
+      times the accepted request's Rx datagram length. The
       sole exception is one 65538 reply of at most 468 octets per
       sponsoring outgoing connection for its lifetime, and one such
       reply per normalised peer address in any rolling boot-clock second.
       Count across ports, local endpoints, rebinds and admission periods
       within the run. All replies together are capped at four per such
-      second per address and 32 globally in any rolling second. Check and
-      spend all quotas immediately before the socket call with the
-      admission, generation and live-call checks held through that
-      call. Spend on attempt, even on error. A reply gets one
-      nonblocking attempt. Every socket error ends this incoming call
-      silently, without 5.12, point 4's retries. After a clock doubt,
-      withhold replies for one full second from the first reliable
-      boot stamp. That wait leaves the outgoing connection's spent
-      bit in force.
+      second per address and 32 globally. Immediately before the one
+      nonblocking send, sample the clock and check admission, generation,
+      sponsor and quotas. Hold the admission, generation and live-call checks
+      through the socket call. A quota refusal ends the call. Only a
+      socket attempt spends quotas and, for 65538, sets the spent bit,
+      even on error. A socket error ends the call without retry.
+    - **Clock doubt.** A failed `Clock::sample` or a rise in
+      `Stamp.doubt.boot` (seams 5.3, point 2) ends all live first-read
+      incoming calls and purges their queued replies without spending.
+      Start the wait at the first good `Stamp` after a failed sample, or
+      at the next good `Stamp` after a rise seen without a failed sample.
+      Refuse sends until one boot-clock second elapses at that same
+      doubt count, then remove all older rate entries. Further doubt
+      restarts the wait. An already-set spent bit stays set.
     - **Cost of a forged source.** Without a qualifying outgoing call
       to the forged endpoint there is no reply. With one, a 32-octet
       identity question can draw one packet up to 468 octets (14.625
@@ -1939,27 +1950,28 @@ Q28. The first anonymous read uses points 1 and 11.
       valid requests the address can draw at most four packets and
       552 octets in a second (468 + 3 × 28); across all addresses,
       at most 32 packets and 14,976 octets. These are Rx datagram
-      lengths including the 28-octet header. Neither a new
-      peer-chosen connection nor an ACK renews any allowance.
-    - **State.** Only an endpoint eligible above can occupy a slot.
-      Use the eligible outgoing connection with the earliest accepted
-      live call (machine input order breaks ties). Keep at most one
-      incoming wire connection, one channel watermark and one live
-      call per eligible endpoint. Keep the slot with that sponsor
-      while it remains eligible; if its sponsoring call ends, drop
-      the live call, and retain the watermark only while the same
-      connection has another eligible call. A start with a different
-      incoming wire identity cannot displace the slot. The records,
-      at most 48 request octets and one reply datagram of at most
-      468 octets per slot, fit the charges and caps of point 2 and
-      `rx.in.conns_per_peer_max`. Charge the queued header too. Release
-      request bytes after dispatch and reply bytes after the one send
-      attempt. One spent bit per outgoing connection, at
-      most `rx.identity_bound` slots, and one fixed rate table of at
-      most 64 address rows and 32 total attempt stamps suffice. Keep
-      rate rows until their last attempt has aged one second. Charge
-      the rate table and shared identity template inside
-      `rx.in.total_bytes`; test their byte ceilings with A22.
+      lengths including the 28-octet header. A forged start can also
+      block the slot until its reply is accepted or its call ends.
+      Wire identity changes and ACKs renew no allowance.
+    - **State.** Keep one slot per eligible endpoint, with one incoming
+      wire identity, one channel watermark and at most one live incoming
+      call. Its sponsor is one eligible outgoing call. For a new slot
+      take the call with the earliest socket-accepted request (machine
+      input order breaks ties). For the next start on an existing slot,
+      choose the sponsor on the same outgoing connection by that order.
+      Before any slot or watermark change, check the procedure, length
+      and that 65538's spent bit is clear (5.7, point 14). A different
+      wire identity can replace an idle slot or one with a socket-accepted
+      reply. The spent bit belongs to the outgoing connection and rate
+      quotas stay with the address and global table.
+    - **Storage.** Charge 1,540 octets (512 + 512 + 48 + 468) to the peer
+      address and total when the slot is made. Release the charge when the
+      slot is freed. At most `rx.in.conns_per_peer_max` slots per address
+      and `rx.identity_bound` total fit point 2's byte caps. One fixed
+      rate table has at most 64 address rows and 32 attempt stamps. In a
+      good clock era age attempts out at one boot-clock second and remove
+      empty rows. Charge the rate table and shared identity template
+      inside `rx.in.total_bytes` and test their ceilings with A22.
     - **At a limit.** Drop the candidate and keep only bounded drop
       counts (5.11). No callback work queue, held-overload datagrams,
       pause or receive assembly on this path. No sender creates an
@@ -1968,9 +1980,10 @@ Q28. The first anonymous read uses points 1 and 11.
       and run timers and outgoing sends every `rx.read_batch` (5.12,
       point 3). This bounds the work once a packet is read. Shared
       socket loss under load still needs the proof in ADR 0015, row 3.
-    - **Lifetime.** An expired, fenced or cancelled sponsoring call
-      stops its incoming call, including any queued send. Rebind
-      ends all slots on the old local generation. Closing under
+    - **Lifetime.** Any end of the sponsor, including completion, ends
+      the live incoming call and purges its queued reply. Keep the slot
+      and watermark only while that outgoing connection has an eligible
+      call. Rebind ends all slots on the old local generation. Closing under
       ADR 0015 ends all of this period's incoming state and sends
       by its end. A later packet with the old peer numbers has no
       standing from the earlier period. If it passes fresh eligibility,
@@ -2246,15 +2259,18 @@ call, so an event the queue does not hold never loses an outcome.
    specification](seams-and-scheduling.md), 5.3, point 1. The machine
    reports the next instant it waits for on each clock.
    - **Which clock.** A call's deadline is on the clock on which its
-     user set it, and R is on the boot clock (5.6, point 2). Every other
-     time on this page is on the awake clock, as the seams
+     user set it. R (5.6, point 2) and the first-read send budget and
+     clock-doubt wait (5.10, point 11) use the boot clock. Other times
+     on this page use the awake clock, as the seams
      specification, 5.4, point 3, has it for Rx's timers `[OWN]`.
    - **When a deadline has come.** When its instant is at or before the
      stamp's on its clock, or when the stamp's doubt count for that
      clock is above the one the deadline latched (seams specification,
      5.3, points 2 and 4). So a failed read between two inputs ends
      every call started before it, and a monotonic clock that went back
-     ends those whose deadline is on the boot clock.
+     ends those whose deadline is on the boot clock. For first-read
+     incoming calls apply 5.10, point 11's clock-doubt rule before
+     processing the input or attempting a send.
    - **No stamp** `[OWN]`, from C37, point 5. When sampling an input
      fails, the driver hands over an input that says so: alone, in place
      of a datagram or a timer step, or with a user's action. The machine
@@ -2264,9 +2280,7 @@ call, so an event the queue does not hold never loses an outcome.
      that this input asks for included. The rest of a user's action acts
      as always. No timer runs, and a time that would count from this
      input, such as R, counts from the next stamp. The datagram is lost,
-     as on the network. End first-read incoming calls and discard their
-     queued replies; 5.10, point 11 bars sends on clock doubt. Other
-     incoming calls wait for Q28.
+     as on the network. For incoming calls see 5.10, point 11 and Q28.
    - **The cause.** So `DeadlineExceeded` also covers a clock that
      failed or went back. Subject to point 4, the driver reports that
      cause, `ClockFailed`, to the caller (seams specification, 5.4,
@@ -2416,8 +2430,8 @@ this section differs.
 | Drawing RESPONSEs to a victim, or a RESPONSE after a fence | only to the connection's own peer, after an identity match, rate limited, and checked against the permit generation at send time (5.9, point 3; 5.12, point 4) |
 | Using the client as a reflector or amplifier | no reply to unmatched packets that open nothing (5.4, point 7; 5.9, point 4); at most twice the bytes received to an unverified peer (5.10, point 7), with the single first-read identity exception and absolute caps in 5.10, point 11; early silent drop for types 8 to 13 (5.4, point 4) |
 | Exhausting memory with new connections or calls | per-peer and total byte caps, a per-peer connection limit, all checked before state is made (5.10, points 2 and 3); the identity bound (5.6, point 1) |
-| Exhausting memory with large requests or replies | the per-call request and reply caps and the receive window (5.2; 5.7, points 5 and 8); on incoming calls, the service's caps under `rx.in.request_ceiling` and `rx.in.reply_ceiling`, every request and reply byte charged to the peer and the total (5.10, points 1 and 2), and a refused reply when its charge does not fit (5.7, point 14) |
-| Holding reply state by withholding ACKs | `rx.in.reply_deadline` or an earlier end of the first-read sponsor drops the call and its queued sends and releases its charge (5.7, point 14; 5.10, point 11; 5.12, point 4) |
+| Exhausting memory with large requests or replies | outgoing calls use caps and the receive window (5.2 and 5.7). Incoming calls use the service caps and either the flat slot charge (first read, 5.10, point 11) or request and reply byte charges (wider acceptor, 5.10, points 1 and 2) |
+| Holding reply state by withholding ACKs | `rx.in.reply_deadline` or an earlier end of the first-read sponsor drops the call and its queued sends. The flat charge ends with the slot (5.7, point 14; 5.10, point 11; 5.12, point 4) |
 | Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
 | Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). A start dropped under 5.7, point 14 and a request that ends incomplete (5.10, point 9) raise no event. How cached data is fenced after a loss is open: section 13, Q28 |
@@ -2794,7 +2808,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   without the check.
 - **A22 Charges fit.** The test asserts that the incoming connection and
   call records' sizes are within `rx.in.conn_charge` and
-  `rx.in.call_charge` on each target CI builds.
+  `rx.in.call_charge` on each target CI builds. The first-read slot fits
+  its 1,540-octet charge. Check the per-address and total byte ceilings
+  at the slot caps, including the rate table and identity template in the
+  total (5.10, point 11).
 - **A23 Unverified peer.** An incoming call whose reply is larger than
   twice the request: the machine sends a PING, at most
   `rx.verify_pings_max` times; no reply DATA beyond the budget leaves.
@@ -3055,9 +3072,13 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   |---|---|
   | Valid question before admission, before accepted outgoing DATA, and after an outgoing send error counted as handed. Repeat after actual acceptance, with wrong peer port, local generation, service or security index, then with all fields right | Only the last can draw a reply. No earlier input claims a slot or changes a send quota. |
   | Admit a 65538; repeat it before the send, after acceptance and after the ACK. In a separate run send a higher valid 213 before acceptance, then again after acceptance with the identity ACK omitted | One identity DATA only. The early higher start leaves the queued reply intact. The later higher start replaces the call and draws one header-only DATA. |
-  | Drop the reply or the ACK, or return would-block or an error. Also deliver an ACK before acceptance and a matching ABORT before the send | No retransmission. An early ACK has no effect. The ABORT purges a queued reply; a send failure ends the call; a missing ACK cannot hold it past the reply deadline or sponsor's end. |
-  | Change a valid start to nonfinal, channel 1, procedure 205, an unknown procedure, or a reset of an unaccepted length. Follow each with a valid higher supported start | No assembly, control packet or payload kept for the invalid input, and no obstruction to the valid start. |
-  | Spend a large reply; vary the incoming epoch and connection, then the outgoing connection, peer port, local generation and admission period within a second. Repeat on 33 eligible addresses, and with a clock doubt | No repeat of the large allowance on the original outgoing connection or address inside its window. At most four packets and 552 octets per address, 32 and 14,976 total. No send under doubt. Attempts that return errors count. |
+  | SC4 restart order: with the opening call live, send 65538 as call 3 (repeat with 4) on connection word X. Send 213 as call 1 on X + 4 with the same epoch before the first reply is accepted, then again after acceptance without its ACK. Repeat with the ACK | The early 213 leaves the queued reply intact. After acceptance, 213 replaces the slot's wire identity whether the ACK arrived or not. The watermark becomes 1 and the spent bit and rate entries survive replacement. |
+  | Drop the reply or ACK. Separately refuse the send quota or return would-block or another socket error, then replay the refused or failed call. Deliver a matching ABORT before a queued send in another run | No retransmission. A refusal or error ends the call with its number used. Only attempts spend, even on error. ABORT purges the reply. Without an ACK the reply deadline or sponsor's end retires the call. |
+  | Try an early matching ACK, then after acceptance try the matching plain ACK at 46, 64 and 65 octets. Repeat the accepted case with extra octets within the cap | Only the 65-octet and longer post-acceptance forms end the call. |
+  | Try nonfinal DATA, channel 1, flags `0x0d`, 205, an unknown procedure, a wrong-length 213 and a spent 65538. Use call `2³¹ − 1` on the current and on a different wire identity, both without a slot and with an accepted live reply. Follow each with a valid 213 at the same candidate number and, in a separate run, below it but above any watermark on its wire identity | Each invalid input changes only a count. The valid start takes effect. |
+  | In a multi-call fixture, complete the sponsor with a reply queued. Keep two eligible calls on its connection, one with a later start but earlier request acceptance | Drop the incoming call and queued reply. The watermark stays. The next valid start takes the eligible call with earlier request acceptance. |
+  | Spend a large reply. Vary incoming identity, then outgoing connection, peer port, local generation and admission period within a second. Repeat on 33 eligible addresses | No repeat of the large allowance on the original outgoing connection or address inside its window. At most four packets and 552 octets per address, 32 and 14,976 total. |
+  | With prior rate entries and unspent 65538 replies queued, fail the pre-send sample. Repeat with a boot doubt rise and an awake-deadline sponsor. After recovery try new starts just before and at one boot-clock second from the first later good stamp | No queued reply survives doubt and nothing is spent during the wait. At the boundary retire the older rate entries and resume sends with prior spent bits intact. |
   | At slot and byte caps, interleave excess unknown inputs and traffic from one known hostile source with an eligible other server and outgoing replies. Rebind or complete a closing with an answer queued, then replay its old numbers before and after a new accepted fileserver request | No excess state, receive pause or stale queued send. Timers and outgoing sends run between batches. Replay before fresh eligibility draws nothing. After it, any answer uses only the new state's checks and quotas. Test-cell delivery and timing under load are still ADR 0015, row 3. |
 
   **Load measurement for row 3.** In the isolated test venue, for
@@ -3976,7 +3997,7 @@ Observations of stock-client sends come from the stock campaigns.
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count`, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
   | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4; 5.7, points 9, 12 and 16). With in-order DATA, reason 1 answers request-ack with first packet one past that DATA, previous packet its sequence, and its serial echoed. Reason 8 on delay or completion has first packet one past the contiguous prefix, previous packet the last sequence received, and echo 0. Reason 7 answers a matched PING before any reply DATA, with first 1, previous 0 and the PING's serial echoed | narrowed | SR3, including reason 1 with first 2, previous 1 and no entries after DATA 1 | Locally initiated PINGs, ACKs reporting gaps, and duplicate, out-of-sequence and exceeds-window feedback stay out. Only in the failed phase did the prototype answer PINGs without ever receiving reply DATA. The prototype's feedback ACKs under loss were not seen | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call and hand on its code (5.4, point 13; 5.9, point 1) | narrowed | SR1; SR4 records type 4 on the live opening call with a four-octet body, `0xffffffff`. The fixture must show type, four-octet body and live-call match | Drop all other ABORTs and the other control types. Send none | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
-  | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 gives the one-packet exchange. SR4 identifies 65538 and 213 in the completed exchange. Callbacks CB1 records the stock 65538 layout and empty 213 result. It records no stock 205 | The named path is specified for isolated evidence under ADR 0015. The 65538 proposal still needs a reduced fixture and acceptance evidence. 205 stays silent. Reachable admission and the core requirements in callbacks.md 5.1.1, point 2 gate mounted use | Q28 for the outstanding transport paths; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
+  | 8 | Fileserver first contact with a client that retains nothing under a callback (5.7, point 14; 5.10, point 11; [callbacks.md](callbacks.md), 5.1.1, point 2) | waits | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205 | Isolated evidence only. The 65538 proposal needs a reduced fixture and acceptance evidence. 205 stays silent. Any reachable real-server read, mounted or CLI, requires ADR 0015's gates including point 6 and the callback fence requirements | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 6 use | open | `[OWN]` and decisions | — | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
@@ -4255,11 +4276,11 @@ Observations of stock-client sends come from the stock campaigns.
   205. The first-read path leaves it silent.
   - **First read.** Only the evidence runs ADR 0015 allows may use this
     path before its gates are met. [Callbacks](callbacks.md) 5.5
-    specifies the 65538 result from the stock shape. A33 and TC1,
+    specifies the proposed 65538 result from CB1's word classes. A33 and TC1,
     TC3 and TC5 cover the proposed answer's acceptance, the silent
     205 case, supported source endpoints, loss and reopening.
-    Callbacks 5.1.1, point 2 gives the core requirements for
-    mounted delivery, including C16's in-flight fence.
+    Callbacks 5.1.1, point 2 gives the core fence requirements for any
+    reachable real-server read.
   - **Still open.** The other server-role paths in 5.2, 5.4 to 5.12
     and section 6, and every path that retains or serves
     callback-dependent state, wait for the complete Q28. Settle

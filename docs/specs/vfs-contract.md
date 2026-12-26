@@ -919,8 +919,9 @@ this page does not claim that no old data is delivered after a break.
    2. take the lock set (point 1);
    3. **check:** run the fence check of the callback specification, 5.6,
       point 2, on each recorded tuple of the ticket, under the fence
-      table's lock (point 3): it compares the clocks first (C32, point 5),
-      then every value of the tuple (for a reply that is never cached,
+      table's lock (point 3), including the service cutoff for replies
+      relying on a cached fileserver serve. It compares the clocks first
+      (C32, point 5), then every tuple value (for a reply that is never cached,
       every value but the local volume epoch, its point 3), looked up
       with the request's current context and credential generation, so a
       credential change finds no record and fails it; then compare the
@@ -1740,7 +1741,9 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   break storm stays within the stream's bounds (5.10, point 9). The
   push must follow the record (C16, point 1) and must never let a reply
   produced before the change be written after the binding applied the
-  advance. **Recommendation:** settle it with S1 (the adapter endpoint),
+  advance. This design must also enforce the callback-service cutoff at
+  submission ([callbacks.md](callbacks.md), 7, point 5).
+  **Recommendation:** settle it with S1 (the adapter endpoint),
   before the first out-of-process binding is built. Blocks: every
   out-of-process binding; nothing in the daemon's process.
 - **Q10. A rename with flags on a read-only mount.** May a layer refuse it

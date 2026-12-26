@@ -5,9 +5,8 @@
 
 Class S. Author draft, 2026-12-25, updated against `df3de456`.
 Written by codex:gpt-6.2-sol (xhigh, fast mode, as assigned).
-Independent design, consistency and security reviews are pending.
-The changes concern the Rx and callback specifications and use the
-accepted ADR 0015, including its amended row 2.
+The Rx and callback specifications use ADR 0015, including its amended
+row 2. The review of `c0301b01` and its dispositions are below.
 
 ## Evidence and decisions
 
@@ -31,15 +30,11 @@ accepted ADR 0015, including its amended row 2.
   shows 205. The first-read path keeps it silent.
   [Stock observations](../specs/callbacks.md#121-observed-behaviour)
   · [VL identity](../specs/vl-fs-read.md#513-common-values)
-- **OWN.** Select one null-service packet per direction with immediate
-  silent discard for unsupported and split requests. After send
-  acceptance, a higher valid start can replace the live call without
-  the previous ACK. Before acceptance it cannot. A missing reply
-  costs an outgoing read its deadline if the server needs it; a
-  missing ACK holds no call past its sponsor or reply deadline.
-  The live exact-endpoint check, one large answer per outgoing
-  connection and per address per second, and the other rate and
-  memory bounds are design choices. They are exercised by A33.
+- **OWN.** Use one null-service packet per direction. A valid start
+  on a different wire identity can replace the slot when idle or after
+  socket acceptance of the live reply, including SC4's restart order.
+  A missing ACK holds no call past its sponsor or reply deadline. A33
+  specifies the exact-endpoint check and the rate and state limits.
   [Rx rules](../specs/rx.md#57-calls) · [Limits](../specs/rx.md#510-the-server-role-admission-caps-overload-and-pause)
 - **OWN.** Specify all 440 octets using the persistent host UUID
   (disposable in an isolated run), count 0, zero address, mask and
@@ -48,12 +43,10 @@ accepted ADR 0015, including its amended row 2.
   the rest of the answer and the exchange fixed. Keep count 0 if
   accepted. A need for count 1 returns to the owner.
   [Encoding](../specs/callbacks.md#55-encoding) · [TC3](../specs/callbacks.md#105-acceptance-cases)
-- **OWN.** Use the existing advance tick for over-limit unmatched
-  breaks. B4 advances all affected keys across both families before
-  silent discard without doing per-file work over budget. Propose a
-  one-second cutoff after loss of callback progress, with a known stop
-  effective at once. The cached serve and submission cutoffs work
-  independently of Rx's pause. [Ordering](../specs/callbacks.md#56-states-and-ordering)
+- **OWN.** B4 and O2 advance all keys on both families before discard
+  or confirmation. The fence check enforces the service cutoff at a
+  known stop or after one boot-clock second without progress.
+  [Ordering](../specs/callbacks.md#56-states-and-ordering)
   · [Failure](../specs/callbacks.md#7-errors-and-failure)
 - **MISSING.** The reduced fixture and peer acceptance of our values,
   a need for 205 and its result if needed, exact callback tuples on
@@ -67,7 +60,7 @@ accepted ADR 0015, including its amended row 2.
 | Rule | Consequence |
 |---|---|
 | C20; callbacks 5.6, points 1 and 4 to 5; C26, points 1 to 4 | No reusable anonymous file bytes, status, names, negative entries, listings, shared fetch or promise; neither cache serve branch runs. Do not retain expiry, trust or lowering state. |
-| C16, points 1 to 6; C17; C31; N22, point 7 | **Firm conflict.** C16 also fences a read in flight. An identity and reset acknowledgement path alone cannot meet the core requirements for a mounted read in [callbacks 5.1.1, point 2](../specs/callbacks.md#511-framing-and-registration). |
+| C16, points 1 to 6; C17; C31; N22, point 7 | **Firm.** Any reachable real-server read needs C16's in-flight fence and ADR 0015's gates. [Core requirements](../specs/callbacks.md#511-framing-and-registration) |
 | C22, points 5 to 7; VFS 5.4, point 6, 5.5, points 3 and 9, and 5.6, point 7 | Do not use a node, handle or cookie to recover a past grant or stale listing. Keep cookie position and version for its own enumeration, recheck rights, and fail a changed directory with `Stale`. Resume with fresh data still owes C22's handle snapshot contract. Failure after a page must reach the caller as a failure. |
 | L5, points 1 to 3; C15, points 2 to 8 | Zero positive and negative directory-entry and attribute lifetimes; direct file I/O; no keep-cache or directory cache flag. Do not offer a mapping without the per-binding fault/revocation proof. OS caching would defeat this scope even with a request-only core. |
 | C32, points 1 to 6; keepalive 5.6, points 1 to 10 | The first path does not schedule, send, raise, renew or report callback trust. Keepalive scheduling on the first promise-capable call (5.6, point 2), even without retaining a promise, is wider than this path. The context-free outgoing keepalive in point 4 also awaits row 6a's N7 correction. C32, point 4 speaks of servers holding the client's callbacks; a server may keep its own record anyway. Verify the server-side consequences under row 7 and settle any keepalive needed for them before release. |
@@ -89,7 +82,7 @@ exported answer or authority whose reuse depends on a promise or on
 hearing a break. That includes bounded revalidation when the client
 keeps entries and relies on invalidation, and any positive OS cache
 lifetime for this path. C20 separately bars anonymous reuse. C16 is
-already a prerequisite at the first mounted delivery.
+already a prerequisite for every reachable real-server read.
 
 ## ADR 0015 prerequisite rows
 
@@ -100,7 +93,7 @@ recorded and reviewed evidence to open a gate.
 |---|---|
 | 1 | Registers service and known addresses before first hand-off, scopes incoming state to an open period and carries no authority. Ending old sends and withholding core replies during a closing still need the all-orders proof. Point 6's effects on in-flight reads also remain. Closed. |
 | 1a | Exact live-call eligibility supplements the outgoing N7 check. The full permit and hand-off ordering for every outgoing connection remains due, including when admission is closed. Closed. |
-| 2 | Bounded closing and the independent serve and submission cutoff when the callback service stops or cannot go on still need D's proof. Callbacks 5.6, point 4 and 7, point 5 state the cutoff. Closed. |
+| 2 | Bounded closing and the independent serve and submission cutoff still need D's proof. Callbacks 5.6, point 2 and 7, point 5 specify the cutoff. Out-of-process bindings wait for VFS Q9. Closed. |
 | 3 | The design supplies stated packet and byte ceilings for every incoming source; none is promoted to verified. A33 gives bounded-work cases. Shared-socket ingress and timely other-server traffic under a stranger flood and one hostile known server still need the lab load proof. Closed to reachability. |
 | 4 | SR4 supplies one successful opening on one path. CB1 supplies the stock shape. TC1, TC3 and TC5 still owe acceptance of the selected answer at startup, rebind and reopening, across supported source paths, and disposition of delayed packets bearing an old connection's numbers. The owner must decide any needed identity reply to a source address that cannot be matched. Closed to reachability. |
 | 5 | The uncapped trust branch is absent, so the A14 continuity proof for that branch is inapplicable. It stays closed for any later trust without a cap. This says nothing about C16's first-read fence. |
@@ -110,13 +103,29 @@ recorded and reviewed evidence to open a gate.
 Admission is governed by [ADR 0015](../adr/0015-callback-admission.md).
 The evidence-only scope uses the ADR's simulator and isolated lab limits.
 
+## Whole-change review of `c0301b01`
+
+`gemini:gemini-4-neon-high` (high) read the whole change from `df3de456`
+to `c0301b01`, covering the Rx and callback specifications and this record.
+Verdict **FAIL** (2 blockers, 4 major, 3 minor). The controller confirmed
+all nine. The dispositions below apply to the author revision.
+
+| Finding | Severity | Kind | Origin | Disposition and acceptance case |
+|---|---|---|---|---|
+| 1. First wire identity pins the slot | Blocker | Correctness | Pre-existing | Fixed. A valid start can replace the identity once idle or after send acceptance. A33 specifies SC4's restart order and checks quota continuity. |
+| 2. Unmatched break paths bypass suspicion or answer as done | Blocker | Contract | Pre-existing. O2's failure summary and the B4 list omissions were introduced by fix round 1 (`c0301b01`). | Fixed. B4 covers over-cap M2 and over-rate post-layout X2. O2 advances before confirmation. R2, B5 and pre-layout X2 are silent discards. C3, C5, C6, C9, C15 and C21 specify the checks. |
+| 3. A rejected start can claim state or raise the watermark | Major | Correctness | Pre-existing | Fixed. Check procedure, length and spent bit before changing the slot. A33 checks that rejected starts leave state intact and send failures leave their numbers used. |
+| 4. Clock doubt and ageing leave gaps | Major | Missing mechanism | Pre-existing | Fixed. Sample failure and boot doubt end calls without spending. A33 covers the one-second recovery and retirement of older rate entries. |
+| 5. Service cutoff lacks a progress signal and submission check | Major | Missing mechanism | Introduced by fix round 1 (`c0301b01`) | Fixed. The callback loop publishes progress every 250 ms on the boot clock. C29 exercises the shared fence and idle control. Out-of-process submission remains gated on VFS Q9. |
+| 6. Sponsor turnover and accepted packet forms are ambiguous | Major | Contract | Pre-existing | Fixed. Every sponsor outcome ends its incoming call. A33 covers successor selection and ACK length boundaries. Rx 5.7 specifies the DATA flags. |
+| 7. The recorded word classes are described as an observed layout | Minor | Contract | Introduced by fix round 1 (`c0301b01`) | Fixed. The tables and summaries label the observations, field reading and proposed values. G4 fixes the candidate bytes and TC3 still owes acceptance. |
+| 8. The fence gate is framed as mounted-only and omits VFS Q12 | Minor | Consistency between parts | Pre-existing mounted-only wording. Q12 was omitted from the checklist introduced by fix round 1 (`c0301b01`). | Fixed. Both specs gate reachable real-server reads, including CLI reads. The checklist cites Q9, Q11 and Q12. |
+| 9. First-read byte charges vary per packet | Minor | Other | Pre-existing | Fixed. Charge and release 1,540 octets with the slot. A22 and A33 specify the ceiling and load checks. |
+
 ## Checks
 
-Author inspection of the requirements and test labels. G4 specifies
-the candidate result bytes. A33, C5 and C27 to C29 specify transport,
-over-limit ordering, cache boundary, in-flight fencing and service
-failure cases. TC1, TC3 and TC5 are measurements for later runs.
-Runtime evidence and independent review are pending.
-
 `git diff --check`, `reuse lint`, local link and anchor checks, and
-the changed test and source label checks passed.
+test and evidence label checks passed.
+
+The acceptance cases are specifications for later runs. TC1, TC3 and TC5,
+runtime evidence and independent verification of these fixes are pending.

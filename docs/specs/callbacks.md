@@ -510,16 +510,14 @@ is broken.
    **First anonymous read** ([rx.md](rx.md), Q1, row 8 and Q28).
    On this path register caps of 48 request and 440 reply payload
    octets. Use only the single-packet rules of rx.md 5.7, point 14 and
-   5.10, point 11, with the following procedure table. Only the evidence
-   runs ADR 0015 allows may exercise the path until the applicable
-   admission gates and the mounted-read requirements below are met.
+   5.10, point 11, with the following procedure table.
 
    | Procedure | Whole request after the Rx header | Result after the Rx header |
    |---|---|---|
-   | 65538 | `00 01 00 02`, no argument octets in SR4 and CB1 | The exact 440 octets in 5.5, points 3 and 4. CB1 gives the stock shape. TC3 must show acceptance of IronAFS's values. |
-   | 213 | `00 00 00 d5` and 44 argument octets in SR4. Match the length and leave the argument opaque (5.1.3, point 4) | Empty result, a 28-octet Rx DATA datagram (SR4). |
-   | 205 | `00 00 00 cd`, no argument octets in SR4's unanswered prototype run. Absent from the stock recordings (CB1) | Discard silently. TC1 must establish any need to answer it and the result to send. |
-   | Any other number or length | Read only the number if present | Discard silently in this evidence path. The unsupported abort (5.7) needs its own evidence (Q3); a break needs the rules below before this path can serve a mounted read. |
+   | 65538 | `00 01 00 02`, no argument octets `[SR4, CB1: OBSERVED]` | 440 octets `[OWN]` (5.5, points 3 and 4). Acceptance MISSING (TC3). |
+   | 213 | `00 00 00 d5` and 44 argument octets `[SR4, CB1: OBSERVED]`. Match length and leave arguments opaque `[OWN]` | Empty result, 28-octet Rx DATA `[SR4, CB1: OBSERVED]`. |
+   | 205 | `00 00 00 cd`, no argument octets in the unanswered prototype run `[SR4: OBSERVED]` | Discard silently `[OWN]`. Need and result MISSING (TC1). |
+   | Any other number or length | Read only the number if present `[OWN]` | Discard silently `[OWN]`. Unsupported abort evidence is MISSING (Q3). |
 
    **What a fresh read means.** Take each fileserver status, name lookup
    (including absence), listing and data from RPCs of that request;
@@ -540,9 +538,10 @@ is broken.
    5.6, points 1 to 10. TC1 and ADR
    0015 row 7 still cover any callback record the server itself holds.
 
-   **Core requirements before a mounted read ships.** C16 fences a
-   read in flight even with no cache and zero OS lifetimes. The core
-   must provide all three:
+   **Core requirements for reachable reads.** Any reachable real-server
+   read, mounted or CLI, requires ADR 0015's gates, including point 6's
+   break and reset rules. Until then only its evidence runs may use this
+   path. C16 fences reads in flight even with no cache:
 
    - Record the fetch's fence at send (object and volume break counters,
      server suspect epoch, socket pause and clock resume generations).
@@ -551,13 +550,13 @@ is broken.
      points 2 and 3; C16, points 2 and 4).
    - Record break, reset and overload effects before answering or
      dropping for a local limit. An unprotected extended break has
-     plain-break effects. Cover Rx loss paths before mounted delivery
+     plain-break effects. Cover Rx loss paths before reachable use
      (5.6, points 7 to 9 and 13; [rx.md](rx.md), Q28; N22, point 7).
    - Carry the fence and authority through completion. At submission
      recheck the fence, credential and rights generations, grant and
      live binding state, including pending invalidations and the
      out-of-process binding's epoch. Claim the reply once
-     ([vfs-contract.md](vfs-contract.md), 5.8 to 5.10; Q9 and Q11).
+     ([vfs-contract.md](vfs-contract.md), 5.8 to 5.10; Q9, Q11 and Q12).
 
    A service that only answers identity and acknowledges resets
    cannot supply this fence.
@@ -611,7 +610,7 @@ list (5.7, point 1), and no handler for it is written (C6, point 4).
 | `cb.probe` | Probe | 206 | IBM AFS 3.0 | probe: by its name, a check that the client answers; K2 names WhoAreYou as its successor for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with an empty result, to a known server only (5.5, point 2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.who_are_you` | WhoAreYou | 212 | IBM AFS 3.5 | identity and address discovery: a probe that also reports the client's interface addresses, for a client with several addresses `[K2 §5: UNVERIFIED]` | answered with the host UUID and an empty address list (5.5, point 3) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.tell_me` | TellMeAboutYourself | 65538 | (names an implementation's change history; not used) | identity, address and capability discovery: the same addresses as WhoAreYou, and a capability vector `[K2 §5: UNVERIFIED]` `[K1 cap/client.txt: UNVERIFIED]` | 440-octet first-read answer with the host UUID, zero listed addresses and zero capability bits (5.5, points 3 and 4; TC3) | listed | `[CB1: OBSERVED]` for number and stock shape |
-| `cb.ext_callback` | ExtendedCallBack | 65543 | a registration request (`matt (#124161)`) | callback delivery with extension data: a break of the files it names, with details of the change `[K3 §4.2.1: UNVERIFIED]` | a plain break only (N22, point 7): its extension part is never used. Until the layout is captured (Q1), its arguments are not read and it is acted on as a break naming no file IronAFS can read (5.6, point 9, rows X1 and X2) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
+| `cb.ext_callback` | ExtendedCallBack | 65543 | a registration request (`matt (#124161)`) | callback delivery with extension data: a break of the files it names, with details of the change `[K3 §4.2.1: UNVERIFIED]` | plain-break effects only (N22, point 7). The layout and source match select X1 or X2 (5.6, point 9) | listed | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 | `cb.probe_uuid` | ProbeUuid | 214 | IBM AFS 3.5 | a probe naming a UUID; its meaning is MISSING (section 13, Q2) | refused with −455 until the test cell settles it (5.5, point 5) | pending | `[K1 rx/RXAFSCB.txt: UNVERIFIED]` |
 
 `[OWN]` The registry's names are used only to identify the procedure;
@@ -632,9 +631,9 @@ Notes on the table:
    server. Its extension part is never used. Until its layout is captured
    (Q1), no part of its arguments is read, so it is acted on by the
    widest plain break its source allows: an advance of every key of the
-   servers the source could be (row X1), which covers every object it
-   could name. Once the layout exists, the revision reads only its list
-   of file ids and acts as row B1.
+   servers the source could be (row X1). For unmatched sources use row
+   X2. Once the layout exists, read only the file ids and apply the
+   plain-break rules.
 3. **InitCallBackState2** is kept although the registry marks it
    deprecated `[OWN]`: a reset that is refused is a reset the client never
    learns of, while answering one costs a suspect epoch at most (5.6,
@@ -733,7 +732,7 @@ exceeds it (xdr.md, 5.2, point 4).
 
 | Cap name | Field | Kind | Declared bound | Cap | Direction | Memory budget | Secret | Why |
 |---|---|---|---|---|---|---|---|---|
-| `cb.callback.request` | message | message | MISSING | 65 536 bytes | in | 65 536 bytes | | the most Rx delivers for this service (`cb.request_max`); a larger break is an overload, which moves the server's suspect epoch instead (5.6, point 9, row O1) |
+| `cb.callback.request` | message | message | MISSING | 65 536 bytes | in | 65 536 bytes | | the most Rx delivers for this service (`cb.request_max`); a larger break is an overload (5.6, point 9, rows O1 to O3) |
 | `cb.callback.request.fids` | file ids | array | MISSING | 32 760 bytes | in | — | | half of the message less the number and two count words (65 524 bytes), rounded down to a multiple of 4 |
 | `cb.callback.request.promises` | promise records | array | MISSING | 32 760 bytes | in | — | | as the file ids; decoded for bounds only (5.1.3, point 1) |
 | `cb.ext_callback.request` | message | message | MISSING | 65 536 bytes | in | 0 bytes | | as `cb.callback.request`; not decoded until its layout is captured (5.1.2, note 2) |
@@ -745,7 +744,7 @@ Other limits `[OWN]`:
 
 | Name | Value | Applies to | Why |
 |---|---|---|---|
-| `cb.request_max` | 65 536 bytes | the request cap the service registers with Rx | `rx.in.request_ceiling` ([rx.md](rx.md), 5.2): the largest break a server sends is MISSING (Q1), and a break above the cap costs the whole server's suspect epoch, so the cap is as high as Rx allows; Rx's per-peer and total caps bound the memory |
+| `cb.request_max` | 65 536 bytes | the request cap the service registers with Rx | `rx.in.request_ceiling` ([rx.md](rx.md), 5.2). Overload advances every affected key (rows O1 to O3). The largest break is MISSING (Q1) |
 | `cb.reply_max` | 1 024 bytes | the reply cap the service registers with Rx | the largest reply is `cb.identity.reply`; a small reply cap leaves Rx's per-peer budget to requests |
 | `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | a work unit is one file id applied in one cell: one indexed lookup of that file id in the node table, and one counter change per context that holds it, so its work is bounded by the cache's count of contexts (#91); the genuine rate of a server's breaks is MISSING (Q4) |
 | `cb.rate.key_burst` | 8 192 work units | the bucket size for one server key | holds one break at `cb.callback.request`'s largest from a source whose servers are in one cell (2 731 units if a file id is 12 bytes) with room for more; a largest break looked up in four or more cells (1 + 2 730 × 4 = 10 921 units; three cells is 8 191, within the burst), rare, passes the burst and goes to the over-limit path (row B3), which covers it with a server-wide advance and never discards it |
@@ -798,10 +797,9 @@ and nothing from the request is used beyond what the outcome names
    C31.3: Working]`. The source port is not compared `[OWN]`: a port
    carries no secret, a NAT may rewrite it, and C31, point 3, matches by
    address.
-4. **Message cap.** A request longer than its message's cap (5.2) is
-   malformed. A break-class one goes to row M1 or M2 (5.6, point 9); an
-   identity-class one is discarded and changes nothing but a counter
-   (row I4).
+4. **Message cap.** A break-class call over its message cap (5.2) goes
+   to M1 if matched, or to the advance tick as B4 under M2 if unmatched
+   (5.6, point 9). An over-cap identity call is counted and discarded (I4).
 5. **XDR decode**, with [xdr.md](xdr.md)'s strict rules and the caps of
    5.2, for CallBack only; the other allowlisted calls are not decoded
    past the number (5.1.3, points 4 and 5). No tolerance is declared for
@@ -852,23 +850,24 @@ point 7). The service never sends a datagram itself.
    Write exactly these 440 result octets, after the Rx header. Words and
    octets are numbered from zero. Let `u[0]` through `u[15]` be the
    UUID octets in UUID order, with the most significant octet of each
-   time field first. Each entry gives wire octets in order `[OWN]`.
+   time field first. The bytes to write are `[OWN]`. The proposed field
+   meanings are an UNVERIFIED reading of CB1's `[OBSERVED]` word classes.
 
-   | Words | Octets | Bytes to write |
-   |---|---|---|
-   | 0 | 0–3 | `00 00 00 00` (address count) |
-   | 1 | 4–7 | `u[0] u[1] u[2] u[3]` |
-   | 2 | 8–11 | `00 00 u[4] u[5]` |
-   | 3 | 12–15 | `00 00 u[6] u[7]` |
-   | 4–11 | 16–47 | `00 00 00 u[w+4]` for word `w` (clock sequence, then node octets) |
-   | 12–43 | 48–175 | 128 zero octets (address slots) |
-   | 44–75 | 176–303 | 128 zero octets (netmask slots) |
-   | 76–107 | 304–431 | 128 zero octets (MTU slots) |
-   | 108 | 432–435 | `00 00 00 01` (capability word count) |
-   | 109 | 436–439 | `00 00 00 00` (capability word) |
+   | Words | Octets | Bytes to write `[OWN]` | Reading (UNVERIFIED) |
+   |---|---|---|---|
+   | 0 | 0–3 | `00 00 00 00` | address count |
+   | 1 | 4–7 | `u[0] u[1] u[2] u[3]` | UUID word |
+   | 2 | 8–11 | `00 00 u[4] u[5]` | UUID word |
+   | 3 | 12–15 | `00 00 u[6] u[7]` | UUID word |
+   | 4–11 | 16–47 | `00 00 00 u[w+4]` for word `w` | clock sequence, then node octets |
+   | 12–43 | 48–175 | 128 zero octets | address slots |
+   | 44–75 | 176–303 | 128 zero octets | netmask slots |
+   | 76–107 | 304–431 | 128 zero octets | MTU slots |
+   | 108 | 432–435 | `00 00 00 01` | capability word count |
+   | 109 | 436–439 | `00 00 00 00` | capability word |
 
-   The table describes the first-read answer only. The stock shape
-   is in 12.1, CB1. WhoAreYou's reply layout still waits for Q1.
+   Acceptance of these values is MISSING (TC3). See 12.1, CB1 for the
+   stock observations and Q1 for WhoAreYou's reply layout.
 4. **TellMeAboutYourself's capability vector.** IronAFS sends one
    zero word, the same to every server `[OWN]` (point 3). It
    sets no bit `[ADR 0004 N21.1: Working]`. The leads describe a
@@ -950,14 +949,17 @@ point 7). The service never sends a datagram itself.
    the table: every check fails and no new tuple is recorded, so no call
    is sent under it (as section 6, point 3, for the suspect epoch).
    **The fence check** is one function used both where a reply is
-   installed and where an entry is served (points 3 and 4) `[OWN]`: it
+   installed, where an entry is served (points 3 and 4) and at in-process
+   submission ([vfs-contract.md](vfs-contract.md), 5.9, point 2) `[OWN]`. It
    first compares the C37 clocks, as C32, point 5, requires, and raises
    the resume generation if the comparison shows a suspend or a jump not
    seen before; then it loads the pause generation from the driver, a
    sequentially consistent load with no lock of the driver's, and reads
    the rest of the object's current fence tuple, and compares every
-   value with the recorded one. A recording (point 3) takes the same
-   steps in the same order before it reads the tuple it records.
+   value with the recorded one. For a cached fileserver serve or a
+   submission relying on one, it also fails at the service cutoff
+   (section 7, point 5). A recording (point 3) takes the same clock and
+   tuple reads in order before it records the tuple.
    **The fence table's lock** `[OWN, within ADR 0004 C39.4: Working]`.
    Every recording, raise and check is made under one lock of the fence
    table, and the clock comparison, the raise of the resume generation,
@@ -1045,11 +1047,8 @@ point 7). The service never sends a datagram itself.
      it. No entry keeps its tuple, so no serve compares it again, and
      no later reader can reach it under any epoch.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
-   ([rx.md](rx.md), 5.12, point 5). Every cached fileserver serve and
-   every submission that relied on one obeys the service failure
-   cutoff in section 7, point 5, independently of Rx's pause generation.
-   Before giving an answer from K, the cache also runs the fence check
-   (point 2) against the entry's recorded tuple. A difference makes the entry
+   Before giving an answer from K, the cache runs the fence check
+   (point 2) against the entry's recorded tuple. A failed check makes the entry
    suspect: it is not delivered until it is revalidated by a call that
    recorded the current tuple `[ADR 0004 C24.2: Firm]`. The comparison is
    made on every serve, never only on an event, so this tuple check
@@ -1094,18 +1093,13 @@ point 7). The service never sends a datagram itself.
    a pause). Work the service cannot do at once waits for the tick:
    - **Taking an `Overload` event** ([rx.md](rx.md), 5.10, point 4): the
      service takes it from Rx's event queue and sets `advance_pending` on
-     every key of every server its source could be; for an unknown
-     source, on every key of both families, since the event names no
-     family ([rx.md](rx.md), 5.11) `[ADR 0004 C31: Working, the rate-limit
-     row]`. For a source that matches no known server, on none (point 9,
-     row O2). It does not confirm the event yet.
-   - **A call that waits** (an over-limit call, point 8; a reset or an
-     empty break, rows R1 and B0; an extended callback, row X1; a
-     malformed break from a known server, row M1): the keys of the
-     servers its source could be get `advance_pending`, and the call
-     waits, holding only its record. For B4 set the same flag on every
-     key of both families as in O3, since the named files can be in
-     any cell and the work budget does not allow per-file processing.
+     every key of every server its source could be (O1). For an
+     unmatched address or unknown source set it on every key of both
+     families (O2, O3). Confirmation waits for the tick.
+   - **A call that waits** holds its record and sets `advance_pending`
+     on the keys of every server its source could be (R1, B0, B3, X1,
+     M1). For B4, including the over-limit cases in X2 and M2, set it
+     on every key of both families.
    - **The tick** runs at most once per `cb.advance_interval`; it runs at
      once when work arrives and no tick ran in the last interval, and
      otherwise at the end of the interval. In order:
@@ -1114,8 +1108,8 @@ point 7). The service never sends a datagram itself.
      2. only then is every `Overload` event taken since the last tick
         confirmed to Rx ([rx.md](rx.md), 5.10, point 5), so Rx may drop
         what it held;
-     3. only then is every waiting call answered (5.5), or, for B4 and
-        malformed calls, discarded (5.7, point 3).
+     3. only then answer the waiting calls (5.5) or discard them as
+        their rows require (5.7, point 3).
    So the tick covers every affected key before discarding or
    acknowledging the work `[ADR 0004 C31: Working, the rate-limit row]`.
    A peer ABORT while a call waits suppresses only the reply. Every
@@ -1148,14 +1142,19 @@ point 7). The service never sends a datagram itself.
    A break-class call from a source that matches no known server costs
    its units against that source's entry in the unmatched table (an
    aggregate entry once the table is full) and against the unmatched
-   total. A CallBack whose units are not available follows row B4
-   before silent discard.
+   total. An unmatched CallBack or post-layout ExtendedCallBack whose
+   units are unavailable follows B4 before silent discard (point 9).
 9. **C31's table, restated.** Each row says what is received, what it
    does, and what is sent. "Record first" means the change is made in
    the core before the reply is submitted and before any event is queued,
    and never waits on a layer `[ADR 0004 C16.1: Firm; C31.1: Working]`.
    No row raises trust, evicts anything, or retires a handle or a journal
    record `[ADR 0004 C24.3, C24.7: Firm]`.
+
+   After the message checks, handle R2, B5 and pre-layout X2 before
+   the rate check. Count and discard silently because there is no match.
+   No answer says done and no local limit causes the discard
+   `[ADR 0015 point 6: Firm]`.
 
    | Row | Received | Effect | Reply |
    |---|---|---|---|
@@ -1164,15 +1163,15 @@ point 7). The service never sends a datagram itself.
    | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named files only, in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
    | B3 | CallBack from a known server, over the rate limit | waits for the tick: every key of the servers the source could be advances, then the reply (point 7) | empty result, after the advance |
    | B4 | CallBack from a source that matches no known server, over its rate | counted and covered by the advance tick for every key of both families (point 7) before silent discard (5.7, point 3) `[ADR 0015 point 6: Firm]` | none |
-   | B5 | CallBack naming no file, from a source that matches no known server | counted; nothing else changes, as R2 | empty result |
+   | B5 | CallBack naming no file, from a source that matches no known server | count only | none |
    | X1 | ExtendedCallBack from a known server | a plain break (N22, point 7): until its layout is captured, as B0 (the widest plain break its source allows, 5.1.2, note 2); its extension part is never used. Over the rate limit, as B3 | empty result, after the advance (5.5, point 1) |
-   | X2 | ExtendedCallBack from a source that matches no known server | counted; nothing else changes until its layout is captured, since no file id can be read (C34, point 6's residual, section 8); then as B2 | empty result |
+   | X2 | ExtendedCallBack from a source that matches no known server | count only before its layout is known. Once known, treat as a plain break: over its rate as B4, otherwise as B2 or B5 | as the applicable row, none before the layout is known |
    | R1 | InitCallBackState, InitCallBackState2 or InitCallBackState3 from a known server | every key of each server the source could be, on both families, waits for the tick and advances there (point 6), before the reply `[ADR 0004 C31, row 3: Working]`. A reset goes to the tick even within the rate limit `[OWN]`, so forged resets move an epoch no more often than a flood does (point 7); the tick runs at once when none ran in the last interval, so a genuine reset waits for nothing | empty result, after the advance |
-   | R2 | a reset from a source that matches no known server | counted; nothing else changes, since no known server is a server that source could be (C31, row 3; C34, point 6's residual, section 8) | empty result |
+   | R2 | a reset from a source that matches no known server | count only | none |
    | M1 | a break-class call from a known server that is malformed (5.4, points 4 and 5) | as B3: its key waits for the tick and advances `[ADR 0004 C31.2: Working]` | none: discarded after the tick (5.7, point 3) |
-   | M2 | a malformed break-class call from a source that matches no known server | counted | none: discarded |
+   | M2 | an unmatched break-class call that fails a message check | over its message cap as B4, otherwise count only | none |
    | O1 | an `Overload` event naming a known server's address | the keys of the servers that source could be wait for the tick; the event is confirmed after they advance (point 7) | Rx's, as it holds and then drops |
-   | O2 | an `Overload` event naming an address that matches no known server | counted; confirmed at the next tick with no advance | as O1 |
+   | O2 | an `Overload` event naming an address that matches no known server | as O3 | as O1 |
    | O3 | an `Overload` event whose source is unknown | every key of both families waits for the tick; confirmed after they advance | as O1 |
    | P1 | a pause, then a resume, of one family's socket | none by the service: the driver's raise of the pause generation changes the fence tuple of every key of that family before the first unread datagram (point 4); the `Pause` and `Resume` events are counted and shown in diagnostics only | none |
    | I1 | an identity-class call from a known server, within its message cap | none: counted; never raises trust, and is never authority over any data `[ADR 0004 C24.7: Firm; C31, row 5: Working]` | 5.5, points 2 to 5 |
@@ -1196,11 +1195,11 @@ point 7). The service never sends a datagram itself.
       key of the server advances, at once. Which reply shows it is MISSING
       (Q1, TC2); until then no reply is read as one, which is safe only
       because no reply grants a promise yet (5.1.3, point 2);
-    - a break (rows B1 and B3) ends trust for no key: it suspends the
+    - a file break (rows B1 and B2) ends trust for no key: it suspends the
       files it names, and C32, point 3's "a break ... ends that" is that
       suspension, not a server-wide change `[OWN]`;
-    - a reset (rows R1 and B0), and an advance from rows B3, X1, M1, O1 and O3, do
-      not change `trust` either: every entry of the key is already
+    - a tick advance (R1, B0, B3, B4, X1, over-limit X2 or M2, M1,
+      O1 to O3) leaves `trust` unchanged: every entry of the key is
       suspect against the new tuple, which is stronger;
     - a call outcome that shows a loss of callback continuity `[ADR 0004
       C32.3: Working]`: in this version, every call to the server on K
@@ -1274,10 +1273,10 @@ point 7). The service never sends a datagram itself.
     eligible, so `hold` is 0 in production; a fixture connection makes it
     positive in tests (10.5, C13).
 13. **Order of the service's steps** for one call, from Rx's delivery:
-    5.4's checks; then the row's effect, recorded first; then, for rows
-    R1, B0, B3, X1, M1, O1 and O3, the wait for the tick and the advance;
-    then the reply, submitted to Rx. Rx may end the call at any point; the steps already done stand
-    (row A1).
+    run 5.4's checks, record the row's effect, then answer or discard.
+    R1, B0, B3, B4, X1, over-limit X2 or M2, M1 and O1 to O3 wait
+    for the tick and advance before answer, discard or confirmation.
+    A call end leaves recorded effects and pending advances in force (A1).
 14. **Queues.** The service sorts Rx's deliveries, by procedure number
     and source in O(1), into three FIFO queues of fixed-size call records:
     break-class calls; identity-class calls from known servers; and all
@@ -1322,14 +1321,10 @@ wider service uses the following rules.
    past the number and changes no state but counters (N21, point 2).
 2. **What Rx drops** before the service: 5.1.1, point 3. Those packets
    and calls get no reply at all (O15, point 3).
-3. **Discarded without a reply.** A call is discarded (it ends with
-   nothing sent and its record freed) when it is malformed (no procedure
-   number; rows M1 and M2), an identity-class call from a source that is
-   not a known server (row I2), an identity-class call over its message
-   cap (row I4), a break from a source that matches no known server over
-   its rate (row B4), or a refusal over `cb.refuse.rate` `[ADR 0004
-   O15.4: Working]`. M1 and B4 wait for the advance tick before discard
-   (5.6, point 7). A refusal given to Rx does not serve here: it sends
+3. **Discarded without a reply.** Discard a call with no procedure
+   number, in a discard row of 5.6, point 9, or over `cb.refuse.rate`
+   `[ADR 0004 O15.4: Working]`. A waiting call is discarded only after
+   the advance tick (5.6, point 7). A refusal given to Rx sends
    an ABORT whenever Rx's budget allows one, and Rx has no other action
    that ends a call at once (section 13, Q8). Until it has, the service
    submits no reply and Rx ends the call at `rx.in.reply_deadline`, its
@@ -1453,27 +1448,29 @@ Every value read from a request is untrusted (coding standards rule 2).
 2. **No panic** is reachable from any request, any sequence of requests,
    or any order of Rx's events (coding standards rule 1). A field that
    fails a check ends that call's processing at that check (5.4).
-3. **Fail towards suspicion.** U1, I2 and M2 change only counters.
-   Failures in M1, B3, B4, O1 and O3 and the end of a hold
-   make all covered entries suspect, whatever the source address. When
-   an advance is pending, the work waits for the tick before local
-   discard or acknowledgement (5.6, point 7; ADR 0015, point 6).
-   A break Rx drops before the service sees it still needs coverage,
-   including if it could be among the packets dropped in O2
+3. **Fail towards suspicion.** Advance rows cover their keys before
+   local discard, reply or confirmation (5.6, points 7 and 9; ADR 0015,
+   point 6). Rx losses without a service event still need coverage
    (5.1.1, point 2; [rx.md](rx.md), Q28).
 4. **State left behind.** A call's record is freed when its call ends;
    its key's pending advance is not, until the tick runs it (5.6, point
    7).
-5. **Callback service stops or cannot go on.** While admission is open,
-   even with no closing begun, stop serving all cached fileserver
-   entries and stop submission of every reply that relied on one. Apply
-   the cutoff at a known stop and no later than 1 s after loss of
-   progress `[OWN]` (one advance interval). Both checks must enforce the
-   cutoff independently of the callback thread, without waiting for an
-   advance tick or for Rx to pause. Confirm no pending overload and
-   send no pending callback answer as done without its required effects.
-   ADR 0015, row 2 stays closed until D proves this bound at serve and
-   submission and proves bounded closing under the ADR's closing rules.
+5. **Callback service stops or cannot go on** `[OWN]`. The callback
+   loop publishes a `Stamp` when ready and at the end of the first turn
+   at or after each 250 ms boot-clock deadline. Check ingress and run
+   any due advance before publishing. Wake at the deadline even when
+   idle. Under the fence table lock, the fence check and each renewal
+   test the last stamp against a fresh `Clock::sample`. Before readiness
+   the fence check fails. A failed sample, higher `Stamp.doubt.boot`,
+   age of at least 1 s
+   on the boot clock (including suspend), or known stop latches the
+   cutoff for this admission period. A known stop sets it under the same
+   lock immediately. This
+   blocks cached fileserver serves and submissions relying on them even
+   with admission open and Rx running. Pending answers and confirmations
+   still require their effects. Out-of-process bindings stay gated on
+   [vfs-contract.md](vfs-contract.md) Q9 for this cutoff. ADR 0015 row 2
+   stays closed until D proves the cutoff and bounded closing.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -1493,11 +1490,11 @@ local user hold where this section differs.
 |---|---|
 | Making stale data look fresh with a forged probe, reply or identity call | nothing the service receives raises trust (5.6, point 9, row I1, and point 11; C24, point 7) |
 | Destroying cached data or pending writes with forged breaks | a break only suspends, revokes grants and marks entries suspect; nothing is evicted, no handle or journal record is retired (5.6, point 9; C24, points 3 and 6) |
-| Hiding a genuine break by flooding | a known server's break is applied or covered by a server-wide advance before its reply. B4 covers an over-limit unmatched break across both families before discarding it (5.6, points 7 to 9). An overload moves the affected epochs before Rx drops (rows O1 and O3). A pause moves every key of the socket before the kernel can drop (row P1; 5.6, point 4). A start that Rx drops ([rx.md](rx.md), 5.7, point 14) and an incomplete request that ends (row E1) raise no event and wait for rx.md, Q28 |
+| Hiding a genuine break by flooding | B3 and B4 cover over-limit breaks before reply or discard. O1 to O3 advance affected epochs before Rx drops held datagrams. A pause fences its family before Rx stops reading (P1). Rx losses without an event wait for Q28 |
 | Forcing repeated revalidation by a sustained flood that names one known server | not stopped; bounded: that server's epoch moves at most once per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7), so a validation fails its fence only when a tick falls inside its round trip; C16, point 2's retries are bounded (10.5, C8). Other servers are unaffected |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
 | The same, from the attacker's own address | within the unmatched budget, a break covers the named objects or volumes (row B2). Over that budget, B4 can fence entries and in-flight reads across both families |
-| Forcing global revalidation through B4, Rx's unknown-source events and pauses | each key advances at most once per `cb.advance_interval`. Confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per interval (5.6, points 6 and 7) |
+| Forcing global revalidation through B4, O2, O3 and pauses | each key advances at most once per `cb.advance_interval`. Confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per interval (5.6, points 6 and 7) |
 | Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); a refusal is 32 bytes and rate-limited per source and in total (5.7, point 1); identity calls from sources that match no known server get nothing (row I2) |
 | Forcing revalidation with forged probes | the service moves no epoch for a probe (5.6, point 8). A probe flood that fills Rx's caps is an overload like any other, and moves the affected keys at most once per `cb.advance_interval`, only if a call recorded the current epoch (rows O1 to O3; 5.6, points 6 and 7): the same bound as section 8's other floods |
 | Spending the client's time and bandwidth on probes | not capped by the service: each answer is O(1), prebuilt and allocation-free, and the identity queue is served after breaks (5.6, point 14). To a peer Rx has not verified, replies are at most twice the bytes received ([rx.md](rx.md), 5.10, point 7); a peer that answers Rx's reachability test (a real host at that address, such as a hostile server) can draw replies at its own rate, bounded only by Rx's caps and the callback thread. Neither changes trust, epochs or data |
@@ -1510,7 +1507,7 @@ local user hold where this section differs.
 | Forged extended callbacks or extension calls | an extended callback is only a plain break, its extension part never used (row X1; N22, point 7), and from a known server's address costs at most a server-wide advance per tick, the same as a forged reset; other extension calls are refused before any argument is read; nothing advertised invites them (5.1.2, notes 2 and 4; N22) |
 | An ABORT on the client's reply undoing a break | effects are recorded before the reply and stand (row A1; ADR 0006 D1.8) |
 | A forged ABORT lowering trust through an outgoing call | only on an eligible connection, and only to bounded revalidation, never an epoch advance (5.6, point 11; ADR 0006 D1.5, D1.6) |
-| A reset or break from a NAT64 translator's unmatched address | not stopped: C34, point 6's stated residual. A break still suspends the files it names; a reset from such an address moves nothing (row R2). Trust still lapses without keepalive replies (C32, point 1) |
+| A reset or break from a NAT64 translator's unmatched address | a break suspends the files it names (B2) or goes to the tick when over a limit (B4). R2, B5 and pre-layout X2 are silent discards. Trust still lapses without keepalive replies (C32, point 1) |
 | A keepalive reply putting an entry back under trust after a failed call or an ABORT showed a possible loss | an entry is served under trust only if its recorded lowering count is K's current one, so it is revalidated first (5.6, points 5 and 11); no suspect epoch moves for an ABORT (ADR 0006 D1.5) |
 | A server that drops the client's callbacks without telling it | A14's residual (5.8); bounded meanwhile by the promise's cut expiry and 5.6, point 11 |
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); fuzz targets (10.4) |
@@ -1520,7 +1517,7 @@ local user hold where this section differs.
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 2 | fuzz targets (10.4); reject corpus (10.3) |
-| C6, points 1 and 4; N31, points 1 and 2 | CB1 gives the observed 65538 layout. Other missing layouts wait. Nothing coded from an UNVERIFIED wire fact | review of this specification; G4, TC3 and the capture-backed revision (Q1) |
+| C6, points 1 and 4; N31, points 1 and 2 | CB1 records 65538 word classes in two same-configuration samples. Field meanings are an UNVERIFIED reading. Acceptance of count 0 and the zero capability word is MISSING (TC3) | review of this specification; G4, TC3 and the capture-backed revision (Q1) |
 | C16, point 1: record first | 5.6, points 9 and 13 | C2 |
 | C16, point 2: fence on the object's, volume's and server's break counters | 5.6, points 2 and 3 | C2, C7, C13, C23 |
 | C16, point 3: the credential and rights generations are the ticket's, checked at submission | 5.6, point 2 ("What is not in the tuple") | the contract specification's (#67) |
@@ -1531,9 +1528,9 @@ local user hold where this section differs.
 | C26, points 2 and 3: expiry from send; no persistence | 5.1.4; 5.6, point 1 | C16 |
 | C30, point 1, and C34, point 2: both families, port 7001 | 5.1.1, point 2 | C1 |
 | C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C21 |
-| C31, rate-limit row, and point 2 | 5.6, points 7 and 8 (R1, B0, B3, X1, M1, O1, O3); not claimed across Rx yet (5.1.1, point 2) | C4, C5, C6, C15, C21 |
+| C31, rate-limit row, and point 2 | 5.6, points 7 to 9. Rx gaps wait for Q28 | C4, C5, C6, C15, C21 |
 | ADR 0015, point 6: suspicion before a break or reset is answered or dropped for a limit | 5.6, points 7 to 9; 7, point 3; Rx gaps wait for Q28 | C4, C5, C6, C15, C21 |
-| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 4; 7, point 5 | C29; gate proof by D |
+| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 2; 7, point 5 | C29; gate proof by D |
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
 | C31, point 4, and O15, point 2: closed allowlist | 5.1.2; 5.7, point 1 | C1, C19 |
@@ -1542,7 +1539,7 @@ local user hold where this section differs.
 | C32, point 3, and ADR 0006 D1.5 and D1.6: a known loss ends serving under trust until revalidation, with no epoch advanced for an ABORT | 5.6, points 3, 5 and 11 (the lowering count) | C26 |
 | ADR 0006 D2.5: the hold and its exit | 5.6, point 12 | C13 |
 | ADR 0006 D1.8 and D2.3: ABORT and BUSY on an incoming call | 5.6, point 9 (A1, A2) | C12 |
-| C34, point 6: unattributable sources | 5.6, point 9 (B2, R2, O2) | C3, C9 |
+| C34, point 6: unattributable sources | 5.6, point 9 (B2, R2, O2) | C3, C6, C9 |
 | C39, point 3: queues bounded in bytes | 5.2; 5.6, point 14 | C18, C24 |
 | C46, point 3: codes classified by procedure and server | 5.6, point 11 (loss signals per server); 5.7, point 1 (the service's one code) | C14 |
 | O15, points 1, 3, 4 and 5 | 5.1.1, point 3; 5.7 | C1, C10, C19, C20 |
@@ -1560,7 +1557,7 @@ scope (C23, point 3), in every context, whatever the data version:
 |---|---|---|
 | file break | the named objects | rows B1, B2 |
 | volume break | every object of the volume | 5.4, point 6 |
-| server advance | every object whose entry recorded an affected key | rows R1, B0, B3, B4, X1, M1, O1, O3; the hold's exit |
+| server advance | every object whose entry recorded an affected key | R1, B0, B3, B4, X1, over-limit X2 or M2, M1, O1 to O3 and the hold's exit |
 | fence change | every object of every server on one family | row P1 |
 
 ## 10. Tests
@@ -1578,8 +1575,10 @@ does nothing. Values are IronAFS's own `[OWN]`.
 In `crates/ironafs-proto/tests/it/callback_golden.rs`, derived by hand
 from [xdr.md](xdr.md), 5.1 (a 32-bit integer is 4 bytes, most significant
 first), with the derivation beside each vector. G1 to G3 fix IronAFS's
-encoding of numbers (5.1.2). G4 fixes its proposed answer from the
-observed layout (5.5, points 3 and 4):
+encoding of numbers (5.1.2). G4 fixes IronAFS's proposed 65538 answer
+(5.5, points 3 and 4). CB1 records word classes in two same-configuration
+samples. Field meanings are an UNVERIFIED reading. Acceptance of count 0
+and the zero capability word is MISSING (TC3).
 
 | Id | Value | Bytes | Proves |
 |---|---|---|---|
@@ -1627,9 +1626,9 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20:
    model cache with known servers on both families, arbitrary requests
    from known and unmatched sources, arbitrary `Overload`,
    `Pause` and `Resume` events, ABORTs on incoming calls and arbitrary
-   time steps. Asserts: no panic; no `Overload` event is confirmed and no
-   waiting call (rows R1, B0, B3, X1, M1) is answered before its keys
-   advanced; no row raises
+   time steps. Asserts: no panic; R1, B0, B3, B4, X1, over-limit X2 or
+   M2, M1 and O1 to O3 advance their keys before reply, discard or
+   confirmation; no row raises
    trust; a refused call changes no state but counters; the service's
    records never exceed one per live incoming call plus its fixed
    tables; no reply is submitted for a discarded call.
@@ -1659,17 +1658,17 @@ with a callback state record on the family named.
   its request, and a retry sent after the break is installed; the same
   with a break that names the fetched file's volume; nothing is evicted; a layer that never
   acknowledges its invalidation does not delay the reply.
-- **C3 Unmatched source** (rows B2, R2, O2). A CallBack naming a file
+- **C3 Unmatched source** (rows B2, R2, X2). A CallBack naming a file
   from an address matching no known server: the file is suspect in every
-  cell that holds that file id; a reset and an `Overload` naming that
-  address move no epoch.
+  cell that holds that file id. A reset and a pre-layout ExtendedCallBack
+  from that address are counted and discarded silently.
 - **C4 Resets** (row R1). Each of the three resets from a known server:
   every key of the server, on both families, advances once before the
   reply, at once when no tick ran in the last interval; its arguments,
   garbage or empty, are not read; another server's keys do not move. A
   stream of resets from one address within the rate limit moves the
   epoch at most once per `cb.advance_interval`.
-- **C5 Rate limit** (rows B3 and B4). A known server sends breaks above
+- **C5 Rate limit** (rows B3, B4 and X2). A known server sends breaks above
   `cb.rate.key_units`: the first within the bucket are applied per file;
   the excess wait; at the tick the key advances, then each waiting call
   gets its reply, in that order; no break is discarded; another server's
@@ -1677,16 +1676,16 @@ with a callback state record on the family named.
   an unmatched source's bucket, and separately the unmatched total.
   Hold a fetch and a validated entry on each family. Deliver a break
   from an unmatched source with a file id present in multiple cells.
+  Repeat with a post-layout ExtendedCallBack.
   It waits without a reply or discard until the tick. Require both
   families' covered entries to be suspect and the fetches fenced
   before silent discard. A matching ABORT during the wait leaves the
   advance pending.
-- **C6 Overload order** (rows O1, O3). Rx's held allowance and caps are
-  driven to an overload naming a known server, then to one with an
-  unknown source: the service takes each event, advances the keys at the
-  tick, and only then confirms; Rx drops nothing held before the
-  confirmation. With the service's handling delayed by an arbitrary
-  amount, still nothing is dropped before the advance.
+- **C6 Overload order** (rows O1 to O3). Drive Rx's caps to overload
+  from a known server, an unmatched address and an unknown source.
+  At the tick the service advances the matched server's keys for O1
+  and all keys on both families for O2 and O3, then confirms. Rx drops
+  nothing held before confirmation, even if service handling is delayed.
 - **C7 The pause fence** (row P1; ADR 0006 is not involved). Entries of
   two servers on the IPv4 socket and one on IPv6 are validated; Rx
   pauses the IPv4 socket; with no event handled, a serve of each IPv4
@@ -1701,9 +1700,10 @@ with a callback state record on the family named.
   C16, point 2's retry bound at 3, every read completes; a second
   server's reads are never fenced.
 - **C9 Flood from the attacker's own address.** The same flood from an
-  address that matches no known server: no epoch moves; known servers'
-  breaks keep their latency, within one `cb.advance_interval` of the run
-  without the flood.
+  address that matches no known server: B4 and O2 can advance every key
+  on both families at most once per tick. Known servers' breaks keep
+  their latency within one `cb.advance_interval` of the run without the
+  flood.
 - **C10 Diagnostic load** `[ADR 0004 O15.5]`. 10 000 diagnostic and
   unassigned calls per second from 1 000 sources, with a genuine
   CallBack from a known server every second: every break is applied
@@ -1763,7 +1763,10 @@ with a callback state record on the family named.
   they were while making entries suspect.
 - **C15 Malformed break** (rows M1, M2). A truncated CallBack from a
   known server: the key advances at the tick, then the call is discarded
-  with nothing sent; the same from an unmatched source: counted only.
+  silently. The same from an unmatched source is counted only. For an
+  unmatched break-class call over its message cap, require every key on
+  both families to advance before silent discard. Test a reset over
+  `cb.init_state.request` and the CallBack cap at the decoder seam.
 - **C16 Promise time.** Promises of lifetime 0, negative (if the field is
   signed, Q1), 3 600 s, 7 201 s and the field's maximum: none, none,
   3 600 s, 7 200 s and 7 200 s, counted from the send instant on the boot
@@ -1787,8 +1790,8 @@ with a callback state record on the family named.
 - **C21 Empty break** (rows B0, B5). A CallBack naming no file from a
   known server, within the rate limit: every key of the server advances
   before the reply, so an entry cached before it is revalidated before
-  its next serve under trust; the same from an unmatched source: counted
-  only.
+  its next serve under trust. From an unmatched source it is counted
+  and discarded silently.
 - **C22 Suspend and clock jump** (C32, point 5). Entries validated, then
   a simulated suspend (the boot clock moves while the awake clock does
   not) and, separately, a wall-clock jump, with no socket pause and no
@@ -1862,14 +1865,16 @@ with a callback state record on the family named.
   between core completion and binding submission. Require the recorded
   change, the rejection and bounded retry, and the binding check in
   their prescribed order. An acknowledgement-only service fails this
-  case even when C27 passes. This remains a mounted-read gate.
+  case even when C27 passes. The in-flight fence gates any reachable
+  real-server read. Exercise submission for mounted reads.
 - **C29 Callback service failure** (7, point 5; ADR 0015, row 2).
-  With admission open and no closing or Rx pause, stop the service,
-  then repeat with it unable to make progress. Keep Rx running and
-  exercise cached serves and replies held just before submission.
-  At a known stop, and by 1 s after loss of progress on both binding
-  kinds, require that neither succeeds. Plant waiting for an Rx pause
-  or omitting either cutoff check.
+  With admission open and Rx running, cached serves and in-process
+  submissions succeed while the service is idle. Hold replies just before
+  submission. Stop the service, stall its loop, fail a clock sample,
+  raise boot doubt and suspend for 1 s in separate runs. Require both
+  paths to fail at the cutoff, with no Rx pause or closing. Plant waiting
+  for Rx to pause or skipping either check. Repeat for out-of-process
+  submission once VFS Q9 is settled.
 
 **Test-cell cases**, in the revision that waits on #47 (section 13, Q2),
 in the test cell's harness, each recorded under the venue rules of
@@ -2059,11 +2064,11 @@ release, date, scenario and evidence label EXECUTED.
 ## 13. Open questions
 
 - **Q1. The capture-backed revision** (#51, stage B). 5.1.1, point 2
-  gives the lengths, opcodes and empty 213 result. CB1 gives the
-  observed 65538 result layout for one release and configuration.
-  5.5 specifies the first-read answer. The reduced fixture and TC3's
-  acceptance evidence are due. No stock recording shows 205. It
-  stays silent on the first-read path pending TC1.
+  gives the lengths, opcodes and empty 213 result. CB1 records 65538
+  word classes in two same-configuration samples. Field meanings are
+  an UNVERIFIED reading. The reduced fixture and acceptance of 5.5's
+  count 0 and zero capability word are MISSING (TC3). No stock recording
+  shows 205. It stays silent on the first-read path pending TC1.
   The wider revision still needs CallBack's lists, their lengths and
   whole-volume form; the promise words and their expiry, meaning and
   scope; and other allowlisted arguments and results. Pair the run
