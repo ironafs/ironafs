@@ -221,7 +221,9 @@ fn owner_clock_steps_reach_both_roles_at_the_sample() {
             }
             "closing entry" => owner.enter_closing(),
             "closing finish" => owner.finish_close(),
-            "retire" => owner.retire(fs),
+            "retire" => {
+                owner.retire(fs).unwrap();
+            }
             "dropped read" => {
                 let wire = owner.links[&fs].wire;
                 owner.io.1 = Some(Received {

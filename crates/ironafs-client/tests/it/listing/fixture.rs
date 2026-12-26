@@ -66,11 +66,16 @@ impl Frames {
     }
 
     pub(super) fn queue(&self, script: &Script, step: usize, call: u32) {
-        self.queue_from(script, step, call, endpoint(step).0);
+        self.queue_from(script, step, call, endpoint(step));
     }
 
-    pub(super) fn queue_from(&self, script: &Script, step: usize, call: u32, peer: Peer) {
-        let (_, service, connection) = endpoint(step);
+    pub(super) fn queue_from(
+        &self,
+        script: &Script,
+        step: usize,
+        call: u32,
+        (peer, service, connection): (Peer, u16, u32),
+    ) {
         let body = &self.replies[step];
         for (index, data) in body.chunks(1416).enumerate() {
             let sequence = u32::try_from(index + 1).unwrap();

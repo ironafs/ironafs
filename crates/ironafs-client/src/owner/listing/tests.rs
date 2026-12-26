@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Request-local grant mismatches at the shared owner publication fence.
+
+use std::{sync::Arc, time::Duration};
+
+use ironafs_proto::{ServerUuid, VolumeId};
+use ironafs_rx::{EndpointGeneration, machine::Input};
+use ironafs_test_support::Flag;
+
+use super::*;
+use crate::{
+    PublishError,
+    owner::tests::{Site as TestSite, Socket, open},
+};
+
+fn accepted_ticket(owner: &mut Owner<'_, Socket>, call: Call<'_>) -> Ticket {
+    owner.begin(call).unwrap();
+    owner.turn();
+    let mut reply = owner.io.0.last().unwrap().clone();
+    reply[21] = 4; // Server DATA, last packet.
+    let link = owner.active.as_ref().unwrap().link.wire;
+    let now = owner.clock.sample().unwrap();
+    owner.step(
+        Input::Read {
+            local: link.local,
+            peer: link.peer,
+            bytes: &reply,
+        },
+        Some(now),
+    );
+    owner.take().unwrap().unwrap().ticket.unwrap()
+}
+
+fn directory_status(fid: FileId, mask: u8) -> Status {
+    let mut bytes = [0; 120];
+    bytes[3] = 1; // Status format.
+    bytes[7] = 2; // Directory.
+    bytes[14] = 8; // One 2048-byte page.
+    bytes[19] = 22; // Data version.
+    bytes[31] = mask;
+    bytes[35] = mask;
+    FetchStatus::new(fid)
+        .unwrap()
+        .decode(&bytes)
+        .unwrap()
+        .status
+}
+
+#[track_caller]
+fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let length = Duration::from_secs(120);
+    let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
+    let mut call = site.read(fs, Server::File, length);
+    call.planning = Some(&plan);
+    let result = accepted_ticket(&mut owner, call);
+    let link = owner.links[&fs];
+    let location = Location {
+        root: FileId {
+            volume: VolumeId(900),
+            vnode: Vnode(1),
+            uniquifier: Uniquifier(1),
+        },
+        flags: 0x1000,
+        site: Site {
+            server: ServerUuid([1; 16]),
+            flags: 0x14,
+        },
+        address: Ipv4Addr::LOCALHOST,
+    };
+    let status = directory_status(location.root, 9);
+    let request = ListingRequest {
+        volume: b"root",
+        location: Ipv4Addr::LOCALHOST,
+        location_loopback_only: true,
+        file_addresses: &[location.address],
+        deadline: result.deadline,
+        cancel: Arc::new(Flag::default()),
+    };
+    let mut grant = ListingGrant {
+        context: link.context,
+        local: link.wire.local,
+        peer: link.wire.peer,
+        fid: location.root,
+        location,
+        version: DataVersion(22),
+        rights: status.grants(),
+        expiry: request.deadline,
+    };
+    let other_expiry = site
+        .read(fs, Server::File, Duration::from_secs(60))
+        .deadline;
+    change(&mut grant, other_expiry);
+    assert_eq!(
+        grant.publish(
+            &mut owner,
+            [&plan, &result],
+            &request,
+            &location,
+            status,
+            vec![b".".to_vec()]
+        ),
+        Err(ListingError::Publish(PublishError::Rights)),
+    );
+}
+
+#[test]
+fn root_refuses_grant_for_another_context() {
+    refuses_grant(|grant, _| grant.context.credential.0 += 1);
+}
+
+#[test]
+fn root_refuses_grant_for_another_context_generation() {
+    refuses_grant(|grant, _| grant.context.credential.1 += 1);
+}
+
+#[test]
+fn root_refuses_grant_for_another_endpoint_generation() {
+    refuses_grant(|grant, _| grant.local.1 = EndpointGeneration(8));
+}
+
+#[test]
+fn root_refuses_grant_from_another_peer() {
+    refuses_grant(|grant, _| grant.peer = Peer((Ipv4Addr::new(127, 0, 0, 2), 7000).into()));
+}
+
+#[test]
+fn root_refuses_grant_for_another_file_id() {
+    refuses_grant(|grant, _| grant.fid.uniquifier = Uniquifier(2));
+}
+
+#[test]
+fn root_refuses_grant_for_another_entry_shape() {
+    refuses_grant(|grant, _| grant.location.flags = 0x3000);
+}
+
+#[test]
+fn root_refuses_grant_for_another_site_identity() {
+    refuses_grant(|grant, _| grant.location.site.server = ServerUuid([2; 16]));
+}
+
+#[test]
+fn root_refuses_grant_for_other_site_flags() {
+    refuses_grant(|grant, _| grant.location.site.flags = 0x12);
+}
+
+#[test]
+fn root_refuses_grant_for_another_location_address() {
+    refuses_grant(|grant, _| grant.location.address = Ipv4Addr::new(127, 0, 0, 2));
+}
+
+#[test]
+fn root_refuses_grant_for_another_location_volume() {
+    refuses_grant(|grant, _| grant.location.root.volume = VolumeId(901));
+}
+
+#[test]
+fn root_refuses_grant_for_another_data_version() {
+    refuses_grant(|grant, _| grant.version = DataVersion(21));
+}
+
+#[test]
+fn root_refuses_grant_without_listing_rights() {
+    refuses_grant(|grant, _| grant.rights = directory_status(grant.fid, 1).grants());
+}
+
+#[test]
+fn root_refuses_grant_with_a_different_expiry() {
+    refuses_grant(|grant, other_expiry| grant.expiry = other_expiry);
+}

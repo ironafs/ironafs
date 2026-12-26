@@ -3,17 +3,19 @@
 
 //! Whole root listings and refusals through the scripted datagram owner.
 
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration};
 
 use ironafs_client::{Close, ListingError, ListingRequest, Owner, PublishError, Server};
 use ironafs_proto::{
     Error, ErrorKind, Procedure,
     directory::{DirError, DirErrorKind, DirLocation},
 };
-use ironafs_rx::{ConnId, NoReplyCause, NotSentCause, RpcError};
+use ironafs_rx::{ConnId, NoReplyCause, NotSentCause, Peer, RpcError};
 use ironafs_test_support::Flag;
 
-use super::script::{Draw, LOCAL, Script, Time, answer, call, callback, cell, owner, packet};
+use super::script::{
+    Draw, LOCAL, Script, Time, answer, call, callback, cell, open, owner, packet, policy, reply,
+};
 
 mod fixture;
 
@@ -254,6 +256,48 @@ fn root_refuses_unusable_address_before_file_service() {
 }
 
 #[test]
+fn root_uses_loopback_only_with_a_loopback_location_set() {
+    let loopback = Ipv4Addr::LOCALHOST;
+    for (location, loopback_only) in [(loopback, true), (loopback, false), (VL, true)] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner(&time, &draw, &cell, script.clone());
+        let mut frames = Frames::new(0);
+        patch(&mut frames.replies[1], 56, u32::from(loopback));
+        let mut request = inputs(&time, &frames, Arc::new(Flag::default()));
+        request.location = location;
+        request.location_loopback_only = loopback_only;
+        let file_addresses = [loopback];
+        request.file_addresses = &file_addresses;
+        for (step, number) in CALLS.into_iter().enumerate() {
+            let (port, address) = if step < 2 {
+                (7003, location)
+            } else {
+                (7000, loopback)
+            };
+            let destination = Peer((address, port).into());
+            let (_, service, connection) = endpoint(step);
+            if step == 0 || step == 2 {
+                script.allow_peer(destination);
+            }
+            frames.queue_from(&script, step, number, (destination, service, connection));
+        }
+        let allowed = location == loopback && loopback_only;
+        let expected = if allowed {
+            Ok(names())
+        } else {
+            Err(protocol(1, ErrorKind::Offline, "unusable site address"))
+        };
+        assert_eq!(
+            owner.list_root(&request),
+            expected,
+            "{location}, {loopback_only}"
+        );
+        assert_eq!(draw.calls(), if allowed { 2 } else { 1 });
+        assert_closed(&mut owner, &time, allowed);
+    }
+}
+
+#[test]
 fn root_checks_status_before_sending_the_fetch() {
     use ErrorKind::{BadLength, FetchObjectMismatch, ReplyInvalid, UnknownFileType};
     for (offset, value, procedure, kind, field) in [
@@ -288,6 +332,15 @@ fn root_checks_status_before_sending_the_fetch() {
     frames.replies[2].push(0);
     refuses(&frames, 2, protocol(2, ReplyInvalid, "reply"));
     let mut frames = Frames::new(0);
+    patch(&mut frames.replies[2], 28, 1);
+    patch(&mut frames.replies[2], 32, 1);
+    refuses(&frames, 2, ListingError::Denied(Procedure::FetchStatus));
+}
+
+#[test]
+fn root_reports_denial_before_an_invalid_plan_length() {
+    let mut frames = Frames::new(0);
+    patch(&mut frames.replies[2], 12, 26 * 2048);
     patch(&mut frames.replies[2], 28, 1);
     patch(&mut frames.replies[2], 32, 1);
     refuses(&frames, 2, ListingError::Denied(Procedure::FetchStatus));
@@ -481,6 +534,129 @@ fn root_refuses_without_current_policy() {
 }
 
 #[test]
+fn root_finishes_clean_closing_before_opening_location() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    open(&mut owner, Server::File);
+    owner.close(Close::Policy(None));
+    owner.close(Close::Policy(Some(policy(&cell, false, false))));
+    time.advance(Duration::from_millis(50));
+    let frames = Frames::new(0);
+    for (step, number) in CALLS.into_iter().enumerate() {
+        let (peer, service, connection) = endpoint(step);
+        frames.queue_from(&script, step, number, (peer, service, connection + 4));
+    }
+    assert_eq!(
+        owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
+        Ok(names())
+    );
+    assert_eq!(draw.calls(), 3);
+}
+
+#[test]
+fn root_finishes_overdue_closing_without_opening_location() {
+    for finish_fails in [false, true] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner(&time, &draw, &cell, script.clone());
+        open(&mut owner, Server::File);
+        owner.close(Close::ServiceLost);
+        time.advance(Duration::from_millis(51));
+        let frames = Frames::new(0);
+        let request = inputs(&time, &frames, Arc::new(Flag::default()));
+        if finish_fails {
+            time.samples([None]);
+        }
+        assert_eq!(
+            owner.list_root(&request),
+            Err(ListingError::NotSent(
+                Procedure::GetEntryByName,
+                NotSentCause::Closed
+            )),
+            "finish sample fails: {finish_fails}",
+        );
+        assert_eq!(draw.calls(), 1);
+        assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+    }
+}
+
+#[test]
+fn root_refuses_before_opening_location_when_a_call_is_active() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    owner.begin(call(fs, time.deadline(), None)).unwrap();
+    let frames = Frames::new(0);
+    assert_eq!(
+        owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
+        Err(ListingError::NotSent(
+            Procedure::GetEntryByName,
+            NotSentCause::Admission
+        ))
+    );
+    assert_eq!(draw.calls(), 1);
+    assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+    script.read(reply(1, b"active"));
+    owner.turn();
+    assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"active");
+}
+
+#[test]
+fn root_finishes_closing_before_refusing_an_active_call() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner(&time, &draw, &cell, script);
+    let fs = open(&mut owner, Server::File);
+    owner.begin(call(fs, time.deadline(), None)).unwrap();
+    owner.close(Close::Policy(None));
+    owner.close(Close::Policy(Some(policy(&cell, false, false))));
+    let frames = Frames::new(0);
+    assert_eq!(
+        owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
+        Err(ListingError::NotSent(
+            Procedure::GetEntryByName,
+            NotSentCause::Admission
+        )),
+    );
+    assert_eq!(draw.calls(), 1);
+    // The still-staged active call does not stop the recovered VL permit.
+    open(&mut owner, Server::Location);
+}
+
+#[test]
+fn root_classifies_and_redacts_location_aborts() {
+    let code = 424_242_i32;
+    for (step, number) in CALLS.into_iter().enumerate().take(2) {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner(&time, &draw, &cell, script.clone());
+        let frames = Frames::new(0);
+        if step == 1 {
+            frames.queue(&script, 0, 1);
+        }
+        let (source, service, connection) = endpoint(step);
+        script.read_at(
+            source,
+            LOCAL,
+            false,
+            packet(
+                [42, connection, number, 0, 5],
+                4,
+                0,
+                service,
+                &code.to_be_bytes(),
+            ),
+        );
+        let error = owner
+            .list_root(&inputs(&time, &frames, Arc::new(Flag::default())))
+            .unwrap_err();
+        assert!(!format!("{error:?}").contains(&code.to_string()));
+        assert!(!error.to_string().contains(&code.to_string()));
+        assert_eq!(error, protocol(step, ErrorKind::Aborted, "outcome"));
+        let expected: Vec<_> = CALLS.into_iter().enumerate().take(step + 1).collect();
+        assert_requests(&script, &frames, &expected);
+        assert_closed(&mut owner, &time, false);
+    }
+}
+
+#[test]
 fn root_refuses_a_mismatched_fileserver_reply_and_redacts_the_abort() {
     for (step, number) in CALLS.into_iter().enumerate().skip(2) {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
@@ -490,7 +666,7 @@ fn root_refuses_a_mismatched_fileserver_reply_and_redacts_the_abort() {
             frames.queue(&script, step, number);
         }
         let (source, service, connection) = endpoint(step);
-        frames.queue_from(&script, step, number, endpoint(0).0);
+        frames.queue_from(&script, step, number, (endpoint(0).0, service, connection));
         script.read_at(
             source,
             LOCAL,

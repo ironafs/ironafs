@@ -8,11 +8,12 @@ use std::{sync::Arc, time::Duration};
 use ironafs_client::{CallError, Close, Context, Policy, PublishError, Server};
 use ironafs_config::Protocol;
 use ironafs_rx::{NoReplyCause, NotSentCause, NullClass, RpcError, ServiceId};
+use ironafs_test_support::Flag;
 use ironafs_time::Clock;
 
 use super::script::{
-    Cancel as TestCancel, Draw, Sample, Script, Time, abort, answer, call, callback, cell,
-    feedback, open, owner, peer, reply, request, ticket,
+    Draw, Sample, Script, Time, abort, answer, call, callback, cell, feedback, open, owner, peer,
+    reply, request, ticket,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +140,7 @@ fn action_at(action: Action, kind: Server, condition: Condition) -> (Verdict, us
     if kind == Server::Location {
         open(&mut site, Server::File);
     }
-    let cancel = Arc::new(TestCancel::default());
+    let cancel = Arc::new(Flag::default());
     let deadline = time.deadline();
     let mut read = call(connection, deadline, None);
     read.server = kind;
@@ -228,7 +229,7 @@ impl Condition {
         site: &mut ironafs_client::Owner<'a, Script>,
         time: &Time,
         cell: &'a ironafs_config::CellName,
-        cancel: &TestCancel,
+        cancel: &Flag,
         action: Action,
     ) {
         use Action::*;

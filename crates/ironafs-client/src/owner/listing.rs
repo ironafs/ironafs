@@ -3,22 +3,24 @@
 
 //! Anonymous root reads through the direct connection owner.
 
-use core::{fmt, net::Ipv4Addr, time::Duration};
+use core::{fmt, net::Ipv4Addr};
 
 use ironafs_proto::{
     DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, OperationGrants,
     Procedure, Uniquifier, Vnode,
     directory::Directory,
-    fs::{self, FetchPlan, FetchStatus},
-    vl::{self, GetAddrs, Lookup, LookupDiagnostics},
+    fs::{self, FetchPlan, FetchStatus, Status},
+    vl::{self, GetAddrs, Lookup, LookupDiagnostics, Site},
 };
 use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
-use ironafs_time::{Deadline, Stamp, WatchRef};
+use ironafs_time::{Deadline, WatchRef};
 
-use super::{Call, Connection, Owner, ResultReply, Server, Ticket, calls::check_time};
-use crate::{Context, Datagram, PublishError};
+use super::{Call, Connection, Owner, ResultReply, Server, Ticket};
+use crate::{Context, Datagram};
 
 mod error;
+#[cfg(test)]
+mod tests;
 
 pub use error::ListingError;
 
@@ -45,41 +47,59 @@ impl fmt::Debug for ListingRequest<'_> {
 }
 
 /// Location qualified for this request and used as its local incarnation.
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Location {
     root: FileId,
+    flags: u32,
+    site: Site,
     address: Ipv4Addr,
 }
 
 struct ListingGrant<'a> {
     context: Context<'a>,
     local: Local,
+    peer: Peer,
     fid: FileId,
-    location: &'a Location,
+    location: Location,
     version: DataVersion,
     rights: OperationGrants,
     expiry: Deadline,
 }
 
 impl ListingGrant<'_> {
-    /// The owner separately checks that the tickets still qualify the link.
-    fn permits(
+    /// Checks the private grant after the owner's ticket and deadline fences.
+    fn publish(
         &self,
-        link: Connection<'_>,
+        owner: &mut Owner<'_, impl Datagram>,
+        tickets: [&Ticket; 2],
+        request: &ListingRequest<'_>,
         location: &Location,
-        version: DataVersion,
-        now: Stamp,
-    ) -> bool {
-        self.context == link.context
-            && self.local == link.wire.local
-            && self.fid == location.root
-            && core::ptr::eq(self.location, location)
-            && self.version == version
-            && self.rights.decision(Operation::ReadDirectory) == Decision::Granted
-            && check_time(self.expiry, now, Duration::ZERO).is_ok()
+        status: Status,
+        names: Vec<Vec<u8>>,
+    ) -> Result<Vec<Vec<u8>>, ListingError> {
+        owner
+            .publish_with(
+                tickets,
+                request.cancel.as_ref(),
+                |_, context, local, link| {
+                    Some(self.context) == context
+                        && self.local == local
+                        && self.peer == link.wire.peer
+                        && self.fid == location.root
+                        && self.location == *location
+                        && status
+                            .extent()
+                            .is_some_and(|(_, version)| self.version == version)
+                        && self.rights.decision(Operation::ReadDirectory) == Decision::Granted
+                        && self.expiry == request.deadline
+                },
+                names,
+            )
+            .map_err(ListingError::Publish)
     }
 }
 
-impl<D: Datagram> Owner<'_, D> {
+impl<'a, D: Datagram> Owner<'a, D> {
     /// Lists one read/write volume root in record order using the owner's
     /// current anonymous policy. Each name contains its original octets.
     ///
@@ -131,6 +151,7 @@ impl<D: Datagram> Owner<'_, D> {
         address: Ipv4Addr,
         read: impl FnOnce(&mut Self, ConnId) -> Result<T, ListingError>,
     ) -> Result<T, ListingError> {
+        self.finish_close();
         if self.active.is_some() {
             return Err(ListingError::NotSent(procedure, NotSentCause::Admission));
         }
@@ -160,7 +181,7 @@ impl<D: Datagram> Owner<'_, D> {
         lookup: Lookup<'_>,
         connection: ConnId,
     ) -> Result<Location, ListingError> {
-        let entry = self.listing_call(
+        let (entry, _) = self.listing_call(
             request,
             connection,
             Procedure::GetEntryByName,
@@ -175,7 +196,7 @@ impl<D: Datagram> Owner<'_, D> {
             field: "site flags",
         })?;
         let addresses = GetAddrs::new(site.server);
-        let address_reply = self.listing_call(
+        let (address_reply, _) = self.listing_call(
             request,
             connection,
             Procedure::GetAddrs,
@@ -205,6 +226,8 @@ impl<D: Datagram> Owner<'_, D> {
                 vnode: Vnode(1),
                 uniquifier: Uniquifier(1),
             },
+            flags: entry.flags,
+            site,
             address,
         })
     }
@@ -216,7 +239,7 @@ impl<D: Datagram> Owner<'_, D> {
         connection: ConnId,
     ) -> Result<Vec<Vec<u8>>, ListingError> {
         let status_call = FetchStatus::new(location.root)?;
-        let status = self.listing_call(
+        let (status, _) = self.listing_call(
             request,
             connection,
             Procedure::FetchStatus,
@@ -239,12 +262,12 @@ impl<D: Datagram> Owner<'_, D> {
             }
             .into());
         }
-        let plan = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?;
         if status.status.grants().decision(Operation::ReadDirectory) == Decision::Denied {
             return Err(ListingError::Denied(Procedure::FetchStatus));
         }
+        let plan = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?;
 
-        let fetched = self.listing_call(
+        let (fetched, accepted_link) = self.listing_call(
             request,
             connection,
             Procedure::FetchData64,
@@ -262,6 +285,7 @@ impl<D: Datagram> Owner<'_, D> {
         let ticket = fetched
             .ticket
             .ok_or(ListingError::Stale(Procedure::FetchData64))?;
+        let via = fetched.reply.via;
         let fetched = plan.decode(&fetched.reply.bytes)?;
         let status = fetched.status_reply();
         let rights = status.status.grants();
@@ -270,29 +294,26 @@ impl<D: Datagram> Owner<'_, D> {
             Decision::Undecided => return Err(ListingError::Undecided),
             Decision::Granted => {}
         }
-        let link = self
-            .links
-            .get(&connection)
-            .copied()
-            .ok_or(ListingError::Publish(PublishError::Stale))?;
         let grant = ListingGrant {
-            context: link.context,
-            local: link.wire.local,
+            context: accepted_link.context,
+            local: (via.family, via.local_generation),
+            peer: accepted_link.wire.peer,
             fid: status.fid,
-            location,
+            location: *location,
             version: fetched.data_version(),
             rights,
-            expiry: request.deadline,
+            expiry: ticket.deadline,
         };
         let directory = Directory::decode(fetched.data(), location.root, true)?;
         let names = listing_names(&directory)?;
-        self.publish(
+        grant.publish(
+            self,
             [&planning, &ticket],
-            request.cancel.as_ref(),
-            |now| grant.permits(link, location, fetched.data_version(), now),
+            request,
+            location,
+            status.status,
             names,
         )
-        .map_err(ListingError::Publish)
     }
 
     fn listing_call(
@@ -303,8 +324,8 @@ impl<D: Datagram> Owner<'_, D> {
         bytes: &[u8],
         caps: (usize, usize),
         planning: Option<&Ticket>,
-    ) -> Result<ResultReply, ListingError> {
-        self.fetch(Call {
+    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+        self.fetch_with_link(Call {
             connection,
             server: procedure_server(procedure),
             bytes,
