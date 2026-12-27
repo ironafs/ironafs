@@ -205,7 +205,7 @@ pub struct Timestamp {
 }
 
 impl Timestamp {
-    /// Zero seconds: what an absent time's field holds.
+    /// Zero seconds and nanoseconds for STATX's absent birth time.
     const EPOCH: Self = Self {
         seconds: 0,
         nanos: 0,
@@ -223,6 +223,9 @@ impl Timestamp {
 }
 
 /// A node's attributes.
+///
+/// The maskless LOOKUP and GETATTR replies show the modification time
+/// for an absent access or change time (fuse-codec.md 5.5, point 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attr {
     /// The inode number shown.
@@ -231,12 +234,12 @@ pub struct Attr {
     pub size: u64,
     /// The size in 512-byte blocks.
     pub blocks: u64,
-    /// The last access.
-    pub atime: Timestamp,
+    /// The last access, if supplied.
+    pub atime: Option<Timestamp>,
     /// The last change of data.
     pub mtime: Timestamp,
-    /// The last change of status.
-    pub ctime: Timestamp,
+    /// The last change of status, if supplied.
+    pub ctime: Option<Timestamp>,
     /// The node's type.
     pub kind: Kind,
     /// The permission bits. Only the low nine and the sticky bit are
@@ -310,6 +313,8 @@ pub enum EncodeError {
     /// A listing that has not ended, with no entry that fits the size asked
     /// for.
     DirectoryTooSmall,
+    /// STATX has no specified field contents for an absent access or change time.
+    StatxMissingTime,
 }
 
 impl core::fmt::Display for EncodeError {
@@ -318,6 +323,7 @@ impl core::fmt::Display for EncodeError {
             Self::DataTooLong => "reply data over the read size",
             Self::LinkTarget => "link target empty, over 4,095 bytes or holding a nul",
             Self::DirectoryTooSmall => "the next directory entry does not fit the size asked for",
+            Self::StatxMissingTime => "statx reply missing access or change time",
         })
     }
 }
@@ -518,15 +524,17 @@ fn put_time(out: &mut Vec<u8>, time: Timestamp) {
 
 /// Appends `fuse_attr` (88 bytes).
 fn put_attr(out: &mut Vec<u8>, attr: &Attr) {
+    let atime = attr.atime.unwrap_or(attr.mtime);
+    let ctime = attr.ctime.unwrap_or(attr.mtime);
     put_u64(out, attr.ino);
     put_u64(out, attr.size);
     put_u64(out, attr.blocks);
-    put_time(out, attr.atime);
+    put_time(out, atime);
     put_time(out, attr.mtime);
-    put_time(out, attr.ctime);
-    put_u32(out, attr.atime.nanos);
+    put_time(out, ctime);
+    put_u32(out, atime.nanos);
     put_u32(out, attr.mtime.nanos);
-    put_u32(out, attr.ctime.nanos);
+    put_u32(out, ctime.nanos);
     put_u32(out, u32::from(attr.mode()));
     put_u32(out, attr.nlink);
     put_u32(out, attr.uid);
@@ -578,13 +586,28 @@ impl ReplyTo<shape::Statx> {
     /// STATX's reply (fuse-codec.md 5.1, point 5): the basic fields, and
     /// the birth time when there is one (ADR 0004, N47, point 6), with the
     /// timeout zero.
-    #[must_use]
-    pub fn statx(self, attr: &Attr, birth: Option<Timestamp>) -> Reply {
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::StatxMissingTime`] with the unused reply token if the
+    /// access or change time is absent. The contents of a field with a
+    /// clear mask bit are unspecified for these times (section 13, Q1).
+    pub fn statx(
+        self,
+        attr: &Attr,
+        birth: Option<Timestamp>,
+    ) -> Result<Reply, Refused<shape::Statx>> {
+        let (Some(atime), Some(ctime)) = (attr.atime, attr.ctime) else {
+            return Err(Refused {
+                error: EncodeError::StatxMissingTime,
+                reply: self,
+            });
+        };
         let mask = match birth {
             Some(_) => STATX_BASIC_STATS | STATX_BTIME,
             None => STATX_BASIC_STATS,
         };
-        encode(self.session, self.unique, 0, STATX_OUT_SIZE, |out| {
+        let reply = encode(self.session, self.unique, 0, STATX_OUT_SIZE, |out| {
             put_u64(out, 0); // attr_valid
             put_u32(out, 0); // attr_valid_nsec
             put_u32(out, 0); // flags
@@ -601,13 +624,14 @@ impl ReplyTo<shape::Statx> {
             put_u64(out, attr.size);
             put_u64(out, attr.blocks);
             put_u64(out, 0); // attributes_mask
-            put_sx_time(out, attr.atime);
+            put_sx_time(out, atime);
             put_sx_time(out, birth.unwrap_or(Timestamp::EPOCH));
-            put_sx_time(out, attr.ctime);
+            put_sx_time(out, ctime);
             put_sx_time(out, attr.mtime);
             out.extend_from_slice(&[0; 16]); // rdev and dev: never a device
             out.extend_from_slice(&[0; 112]); // spare
-        })
+        });
+        Ok(reply)
     }
 }
 

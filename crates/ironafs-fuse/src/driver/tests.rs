@@ -438,6 +438,30 @@ fn plan_answer_handles_lookup_success_and_refusals_with_undo() {
 }
 
 #[test]
+fn plan_answer_returns_eio_for_statx_with_missing_times() {
+    let root = NodeId(100);
+    let sample = make_attrs(NodeId(2), NodeKind::File, 0o644);
+    assert_eq!(sample.accessed, Some(sample.modified));
+    assert_eq!(sample.changed, Some(sample.modified));
+    let mut attrs = sample;
+    attrs.changed = None;
+
+    let AnswerPlan::Reply {
+        reply,
+        immediate_undo: Undo::None,
+        on_fail_undo: Undo::None,
+    } = plan_answer(
+        root,
+        Some(PendingReply::Statx(ReplyTo::<shape::Statx>::new(0, 7, 0))),
+        completion(Ok(VfsReply::Attributes(attrs))),
+    )
+    else {
+        panic!("expected an error reply without undo");
+    };
+    assert_eq!(reply_header(reply.as_bytes()), (16, -Errno::EIO.get(), 7));
+}
+
+#[test]
 fn plan_answer_handles_open_and_opendir() {
     let root = NodeId(100);
 

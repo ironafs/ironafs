@@ -35,9 +35,9 @@ fn sample_attr() -> Attr {
         ino: 0x0102,
         size: 5000,
         blocks: 10,
-        atime: Timestamp::new(1_700_000_000, 1).unwrap(),
+        atime: Some(Timestamp::new(1_700_000_000, 1).unwrap()),
         mtime: Timestamp::new(1_700_000_001, 2).unwrap(),
-        ctime: Timestamp::new(1_700_000_002, 999_999_999).unwrap(),
+        ctime: Some(Timestamp::new(1_700_000_002, 999_999_999).unwrap()),
         kind: Kind::File,
         permissions: 0o644,
         nlink: 1,
@@ -206,7 +206,10 @@ fn sample_statx_bytes(mask: u32, birth: &[u8]) -> Vec<u8> {
 fn statx_reply_layout_without_birth_time() {
     let expected = le(&[&head(304, 0, 7), &sample_statx_bytes(0x7ff, &[0; 16])]);
     assert_eq!(
-        to::<shape::Statx>().statx(&sample_attr(), None).as_bytes(),
+        to::<shape::Statx>()
+            .statx(&sample_attr(), None)
+            .unwrap()
+            .as_bytes(),
         expected
     );
 }
@@ -221,6 +224,7 @@ fn statx_reply_reports_a_birth_time_it_has() {
     assert_eq!(
         to::<shape::Statx>()
             .statx(&sample_attr(), Some(birth))
+            .unwrap()
             .as_bytes(),
         expected
     );
@@ -230,9 +234,25 @@ fn statx_reply_reports_a_birth_time_it_has() {
 fn statx_clears_set_id_bits() {
     let mut value = sample_attr();
     value.permissions = 0o7777;
-    let reply = to::<shape::Statx>().statx(&value, None);
+    let reply = to::<shape::Statx>().statx(&value, None).unwrap();
     let mode = u16::from_le_bytes(reply.as_bytes()[76..78].try_into().unwrap());
     assert_eq!(mode, 0o101_777);
+}
+
+#[test]
+fn statx_refuses_missing_access_or_change_time_and_returns_token() {
+    let sample = sample_attr();
+    for (atime, ctime) in [(None, sample.ctime), (sample.atime, None), (None, None)] {
+        let attr = Attr {
+            atime,
+            ctime,
+            ..sample
+        };
+        let refused = to::<shape::Statx>().statx(&attr, None).unwrap_err();
+        assert_eq!(refused.error, EncodeError::StatxMissingTime);
+        assert_eq!(refused.reply, to::<shape::Statx>());
+        assert_eq!(refused.reply.error(Errno::EIO).as_bytes(), head(16, -5, 7));
+    }
 }
 
 #[test]

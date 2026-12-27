@@ -106,7 +106,7 @@ fn plan_success(root: NodeId, token: PendingReply, vfs_reply: VfsReply) -> Answe
                 .ok_or(Errno::EIO)
                 .and_then(|ino| convert::attributes_to_statx(ino, &attributes));
             plain_reply(match converted {
-                Ok(statx) => reply.statx(&statx.attr, statx.birth),
+                Ok(statx) => encoded(reply.statx(&statx.attr, statx.birth)),
                 Err(errno) => reply.error(errno),
             })
         }
