@@ -58,17 +58,7 @@ fn main() -> ExitCode {
 mod linux {
     use std::{error::Error, fs::File, io, os::fd::AsFd};
 
-    use ironafs_rx_lab::{Counts, Link, OsTime, Plan, SystemClock, run};
-    use ironafs_time::{Rng, RngError};
-
-    /// Bytes drawn directly from the operating system for this run.
-    struct SystemRandom;
-
-    impl Rng for SystemRandom {
-        fn fill(&self, bytes: &mut [u8]) -> Result<(), RngError> {
-            ironafs_os::fill_random(bytes).map_err(|_| RngError::new())
-        }
-    }
+    use ironafs_rx_lab::{Counts, Link, OsTime, Plan, SystemClock, SystemRandom, run};
 
     pub(super) fn list(counts: &mut Counts) -> Result<(), Box<dyn Error>> {
         let plan = Plan::parse(std::env::args_os().skip(1))?;

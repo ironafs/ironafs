@@ -1063,7 +1063,7 @@ fn batch_forget_forwards_each_record_without_arrival_or_reply() {
 }
 
 #[test]
-fn wrong_kind_handle_operations_fail_before_arrival() {
+fn known_handles_reach_the_core_for_rights_checks() {
     let (device, mut core) = pair([
         default_init_frame(),
         open_frame(2, FILE, UID, 0),
@@ -1080,13 +1080,13 @@ fn wrong_kind_handle_operations_fail_before_arrival() {
             (80, 0, 1),
             (32, 0, 2),
             (32, 0, 3),
-            (16, -116, 4),
-            (16, -116, 5),
+            (17, 0, 4),
+            (48, 0, 5),
             (17, 0, 6),
             (48, 0, 7),
         ]
     );
-    assert_eq!(arrivals(&device), [2, 3, 6, 7]);
+    assert_eq!(arrivals(&device), [2, 3, 4, 5, 6, 7]);
 }
 
 #[test]

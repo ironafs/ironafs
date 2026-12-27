@@ -20,7 +20,11 @@ use ironafs_rx::{
     machine::Local,
     packet::{HEADER_SIZE, PAYLOAD_MAX},
 };
-use ironafs_rx_lab::{LINK_ENDPOINT, Plan, RunError, run};
+use ironafs_rx_lab::{
+    LINK_ENDPOINT, Plan, RunError,
+    model::{FILE as FILESERVER, LOCATION},
+    run,
+};
 use ironafs_test_support::{Property, SeededClock, SeededRng, Source};
 use ironafs_time::{AwakeInstant, BootInstant, Clock, ClockKind};
 
@@ -33,8 +37,6 @@ const TIME: Duration = Duration::from_secs(120);
 const MARGIN: Duration = Duration::from_millis(50);
 /// How long the program is held up at each read once nothing is on its way.
 const PAUSE: Duration = Duration::from_millis(500);
-const LOCATION: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
-const FILESERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 3);
 const STRANGER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 66);
 
 /// What happens to one read or, for the last three, to one send.

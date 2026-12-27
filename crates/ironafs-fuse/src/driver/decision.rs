@@ -24,7 +24,8 @@ pub(super) enum CallerOp {
     ReadLink { node: NodeId },
 }
 
-/// Which handle kind a handle operation accepts.
+/// Which handle kind the threaded binding accepts.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ExpectedHandle {
     Any,
@@ -32,6 +33,7 @@ pub(super) enum ExpectedHandle {
     Directory,
 }
 
+#[cfg(test)]
 impl ExpectedHandle {
     pub(super) const fn matches(self, kind: HandleKind) -> bool {
         match self {
@@ -147,6 +149,7 @@ fn decide_core_request(
             reply,
         } => Decision::Handle(HandleCall {
             fh,
+            #[cfg(test)]
             expected: ExpectedHandle::Any,
             op: HandleOp::GetInformation,
             reply: PendingReply::Attr(reply),
@@ -162,6 +165,7 @@ fn decide_core_request(
             ..
         } => Decision::Handle(HandleCall {
             fh,
+            #[cfg(test)]
             expected: ExpectedHandle::Any,
             op: HandleOp::GetInformation,
             reply: PendingReply::Statx(reply),
@@ -196,6 +200,7 @@ fn decide_core_request(
         Request::Read { read, reply } => match convert::read_range(&read) {
             Ok(range) => Decision::Handle(HandleCall {
                 fh: read.fh,
+                #[cfg(test)]
                 expected: ExpectedHandle::File,
                 op: HandleOp::Read(range),
                 reply: PendingReply::Data(reply),
@@ -205,6 +210,7 @@ fn decide_core_request(
         Request::Readdir { read, reply } => match readdir_request(&read, direct) {
             Ok((cookie, budget)) => Decision::Handle(HandleCall {
                 fh: read.fh,
+                #[cfg(test)]
                 expected: ExpectedHandle::Directory,
                 op: HandleOp::ReadDirectory { cookie, budget },
                 reply: PendingReply::Readdir(reply),
@@ -273,10 +279,11 @@ pub(super) fn batch_forget(
         }
     }
 }
-/// A handle operation with its handle number, kind check and reply token.
+/// A handle operation with its handle number and reply token.
 #[derive(Debug)]
 pub(super) struct HandleCall {
     pub(super) fh: u64,
+    #[cfg(test)]
     pub(super) expected: ExpectedHandle,
     pub(super) op: HandleOp,
     pub(super) reply: PendingReply,

@@ -22,6 +22,7 @@ publish = false
 [workspace.dependencies]
 ironafs-client = { path = "crates/ironafs-client", version = "=0.0.0" }
 ironafs-config = { path = "crates/ironafs-config", version = "=0.0.0" }
+ironafs-fuse = { path = "crates/ironafs-fuse", version = "=0.0.0" }
 ironafs-net = { path = "crates/ironafs-net", version = "=0.0.0" }
 ironafs-os = { path = "crates/ironafs-os", version = "=0.0.0" }
 ironafs-proto = { path = "crates/ironafs-proto", version = "=0.0.0" }

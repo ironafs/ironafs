@@ -16,17 +16,17 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
+    "a87110805a5764f35a74a26c1edc579bcf75ba8d",
+    "d04a1406c7a0cd93cb1804d0d31251e4ca19a339",
+];
+// The workflow snapshots without the lab mount-test step are approved
+// only in base, default and prior inventories.
+const PR_BASE_BLOBS: &[&str] = &[
     "7f54a478ea2dd224a29d35b5211180fb8ec29e98",
     "4b80f8e9e48974239dde054e1baebfa28ac7a3de",
 ];
-// A manifest can use approved snapshots of both workflows without the
-// FUSE driver mount-test block in the base, default and prior roles.
-const PR_BASE_BLOBS: &[&str] = &[
-    "da87b55c9e6bd24fff7c723ed5e4432e64e52fb4",
-    "b7520c2584a061a5c2a8d78918379ec4f7da9719",
-];
-const MAIN_BLOB: &str = "6f2dabc87e6189b08aa044420656fb3741afffda";
-const MAIN_BASE_BLOB: &str = "601420b62eaa0ebc270dcb4a232f10ec17ae1a31";
+const MAIN_BLOB: &str = "ba945cf64513dc73fd94b0f95bdba39a4312e6d9";
+const MAIN_BASE_BLOB: &str = "6f2dabc87e6189b08aa044420656fb3741afffda";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";
