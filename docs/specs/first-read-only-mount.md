@@ -166,10 +166,13 @@ purges, writes, other systems or layers in their own process.
    completion** of a request that was given a deadline, `Busy` and the other
    errors too, needs point 7.2. **Every answer that says something about an
    object or a name** needs all five, also "no such name", a wrong kind, a
-   link, a file that is too large and a right that is missing. (`Stale`,
-   `TimedOut`, `Offline`, `Busy` and `Protocol` say no such thing.) The driver
-   says what it holds: the core's answer, or an error in its place, which needs
-   only point 7.2.
+   link, an unknown kind, a file that is too large and a right that is missing.
+   (`Stale`, `TimedOut`, `Offline`, `Busy` and `Protocol` say no such thing.)
+   The driver says whether it holds the core's answer or an error in its
+   place. An error in its place needs only point 7.2.
+
+   An object answer from the read path without a held check fails with
+   `Protocol`. Refusals decided by admission before that path use point 7.2.
    1. **Drain** the sockets (5.10, point 5), sending nothing and starting no
       call.
    2. **Claim the deadline** with a fresh sample. A failed sample, a doubt
@@ -457,9 +460,12 @@ reads no packet and no request. **What remains:**
      (vl-fs-read.md, Q6). Every caller operation on a node that is one gives
      `NotSupported`, also if it was no link before. Its name still shows in
      listings.
-   - An object whose kind is no longer that of the open handle: `Stale`, also
-     if it is a link now.
-   - A kind that the decoder does not know: `NotSupported`.
+   - A known kind that differs from the open handle's kind: `Stale`, also if
+     it is a link now.
+   - A well-framed status with a qualified extent and an unknown kind gives
+     `NotSupported`. The connection stays open and the status ticket joins the
+     last check. For a child's status, that check also requires the parent's
+     lookup grant.
 6. **Sizes** `[OWN]`:
    - **no length** (the decoder's `extent()` is `None`, as for 2 GiB or more):
      `Protocol` for every operation that needs this status, a `lookup` with
@@ -472,8 +478,8 @@ reads no packet and no request. **What remains:**
 
    | What the data's reply shows, in this order | Answer | Connection (5.10) |
    |---|---|---|
-   | more bytes than the transport's cap or than planned, or a number that its own status and range do not give | `Protocol` | retired |
-   | another kind | `Stale` | retired |
+   | invalid framing, more bytes than the transport's cap or than planned, an unqualified extent, or a count that the reply's own extent and range do not give | `Protocol` | retired |
+   | another kind, including an unknown kind | `Stale` | retired |
    | another length, for a directory or a file of one piece; a length over 4,194,304 for any file | `Protocol` | retired |
    | another length, for a file of several pieces; another version, for any object | `Stale` | kept |
 

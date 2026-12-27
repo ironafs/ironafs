@@ -453,7 +453,22 @@ fn fetch_checks_reply_status_before_serving_any_data() {
             2048,
             ErrorKind::FetchObjectMismatch,
         ),
-        (ObjectKind::File, 40, 4, 40, 40, ErrorKind::UnknownFileType),
+        (
+            ObjectKind::File,
+            40,
+            4,
+            40,
+            40,
+            ErrorKind::FetchObjectMismatch,
+        ),
+        (
+            ObjectKind::File,
+            40,
+            4,
+            40,
+            39,
+            ErrorKind::FetchLengthMismatch,
+        ),
     ] {
         let bytes = reply(reported_kind, length, 2, count);
         assert_eq!(

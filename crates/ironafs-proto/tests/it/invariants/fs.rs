@@ -241,16 +241,16 @@ impl FetchCase {
             return Err(ReplyInvalid);
         }
         let tail = bytes.get(end..).unwrap();
-        let kind = status_kind(tail)?;
         let (length, _) = extent(tail).ok_or(ReplyInvalid)?;
         // Form the range the server actually had available starting at our offset.
         let available = length.saturating_sub(self.offset);
         if count != available.min(self.wanted()) {
             return Err(FetchLengthMismatch);
         }
-        if kind != self.kind {
+        if status_kind(tail) != Ok(self.kind) {
             return Err(FetchObjectMismatch);
         }
+        let kind = self.kind;
         if kind == ObjectKind::Link && length == 0 {
             return Err(ReplyInvalid);
         }

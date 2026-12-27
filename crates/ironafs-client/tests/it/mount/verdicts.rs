@@ -46,6 +46,9 @@ fn refusals_are_checked() {
     let mut owner = rig.owner();
     let mut mount = rig.mount(&mut owner);
     let file = rig.add_file(&mut mount);
+    let opened = rig.open_file(&mut mount, file);
+    let dir = rig.open_directory(&mut mount);
+    let unknown = status_body(&rig.frames, 9, 4, [8, 8]);
     for broken in [false, true] {
         for (kind, length, error) in [
             (2, 2048, VfsError::IsADirectory),
@@ -82,6 +85,43 @@ fn refusals_are_checked() {
             VfsError::NotFound,
         );
         check_refusal(&rig, &mut mount, broken);
+
+        rig.queue(&[&status, &data, &unknown]);
+        let (env, caller) = rig.caller(&mut mount);
+        refused(
+            mount.answer(
+                &env,
+                MountRequest::Lookup {
+                    caller: &caller,
+                    parent: ROOT,
+                    name: Name::new(b"small.txt").unwrap(),
+                },
+            ),
+            VfsError::NotSupported,
+        );
+        check_refusal(&rig, &mut mount, broken);
+
+        rig.queue(&[&unknown]);
+        refused(
+            rig.read(&mut mount, &opened, file, 0, 4),
+            VfsError::NotSupported,
+        );
+        check_refusal(&rig, &mut mount, broken);
+
+        rig.queue(&[&unknown]);
+        refused(
+            rig.page(&mut mount, &dir, ROOT, Cookie::START),
+            VfsError::NotSupported,
+        );
+        check_refusal(&rig, &mut mount, broken);
+
+        rig.queue(&[&status]);
+        assert!(matches!(
+            rig.information(&mut mount, &dir, ROOT).outcome,
+            Ok(Reply::Attributes(_))
+        ));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(rig.wire_draw.calls(), 2);
     }
 }
 
@@ -331,6 +371,8 @@ fn change_between_status_and_data() {
     for (plan_kind, plan_length, kind, length, count, version, error, retired) in [
         (1, 4, 2, 5, 5, 21, VfsError::Protocol, true),
         (1, 4, 2, 4, 4, 21, VfsError::Stale, true),
+        (1, 4, 9, 5, 4, 21, VfsError::Protocol, true),
+        (1, 4, 9, 4, 4, 21, VfsError::Stale, true),
         (1, 4, 1, 3, 3, 21, VfsError::Protocol, true),
         (1, 4, 1, 4, 4, 22, VfsError::Stale, false),
         (
@@ -372,17 +414,28 @@ fn change_between_status_and_data() {
         } else {
             data_body(&vec![0; count as usize], &fetched)
         };
-        rig.queue(&[&plan, &body]);
-        let answer = if plan_kind == 1 {
-            rig.read(&mut mount, &handle, node, 0, 4)
-        } else {
-            rig.page(&mut mount, &handle, node, Cookie::START)
-        };
-        refused(answer, error);
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        if retired {
-            rig.fs_connection.set(12);
-            rig.fs_call.set(0);
+        for broken in [false, true]
+            .into_iter()
+            .take(if kind == 9 { 2 } else { 1 })
+        {
+            rig.queue(&[&plan, &body]);
+            let answer = if plan_kind == 1 {
+                rig.read(&mut mount, &handle, node, 0, 4)
+            } else {
+                rig.page(&mut mount, &handle, node, Cookie::START)
+            };
+            refused(answer, error);
+            if broken {
+                rig.script.read(suspect());
+            }
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            if broken {
+                assert_eq!(rig.script.unread(), 1);
+            }
+            if retired {
+                rig.fs_connection.set(rig.fs_connection.get() + 4);
+                rig.fs_call.set(0);
+            }
         }
         rig.queue(&[&plan]);
         let Reply::Attributes(attrs) = rig.information(&mut mount, &handle, node).outcome.unwrap()
@@ -391,7 +444,16 @@ fn change_between_status_and_data() {
         };
         assert_eq!(attrs.size.bytes(), u64::from(plan_length));
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        assert_eq!(rig.wire_draw.calls(), if retired { 3 } else { 2 });
+        assert_eq!(
+            rig.wire_draw.calls(),
+            if kind == 9 {
+                4
+            } else if retired {
+                3
+            } else {
+                2
+            }
+        );
     }
 }
 
@@ -691,12 +753,14 @@ fn unqualified_status_precedes_kind_and_rights() {
     let opened = rig.open_file(&mut mount, file);
     let dir = rig.open_directory(&mut mount);
     let unqualified_link = status_body(&rig.frames, 3, 1 << 31, [0, 0]);
+    let unqualified_kind = status_body(&rig.frames, 9, 1 << 31, [0, 0]);
     let denied_with_no_length = status_body(&rig.frames, 2, 1 << 31, [0, 0]);
     let oversized_dir = status_body(&rig.frames, 2, 53_248, [0, 0]);
     let oversized_file = rig.file_status(4_194_305);
 
     for (status, error) in [
         (&unqualified_link, VfsError::Protocol),
+        (&unqualified_kind, VfsError::Protocol),
         (&oversized_file, VfsError::NotSupported),
         (&oversized_dir, VfsError::Protocol),
     ] {
