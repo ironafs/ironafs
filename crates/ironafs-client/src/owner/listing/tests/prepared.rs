@@ -338,14 +338,14 @@ fn held_check_reports_a_crossed_ticket_before_a_lost_right() {
 #[test]
 fn held_answer_and_live_call_stop_on_lasting_refusal() {
     use crate::{Close, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
-    use fixture::{VL, requests_on_wire, suspect};
+    use fixture::{VL, requests_on_wire, status_body, suspect};
     use ironafs_test_support::SeededRng;
     use ironafs_vfs::{
         Attestation, BindingId, ContextId, CredentialGeneration, Envelope, Extensions, Mint,
         RequestId, VfsError,
     };
 
-    for during_call in [false, true] {
+    for (during_call, unknown_kind) in [(false, false), (false, true), (true, false)] {
         let frames = Frames::new(0);
         let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
@@ -377,6 +377,9 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
         if during_call {
             crate::owner::exhaust_suspect_count(mount.test_owner());
             script.read(suspect());
+        } else if unknown_kind {
+            let status = status_body(&frames, 9, 2048, [8, 8]);
+            queue_body(&script, 2, endpoint(2), &status);
         } else {
             frames.queue(&script, 2, 2);
         }
@@ -399,10 +402,14 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
             assert_eq!(mount.check(HeldReply::Answer), Ok(()));
             mount.settle(SettledReply::Accepted { entries: 0 });
         } else {
-            assert!(matches!(
-                completion.outcome,
-                Ok(ironafs_vfs::Reply::Attributes(_))
-            ));
+            if unknown_kind {
+                assert_eq!(completion.outcome.unwrap_err(), VfsError::NotSupported);
+            } else {
+                assert!(matches!(
+                    completion.outcome,
+                    Ok(ironafs_vfs::Reply::Attributes(_))
+                ));
+            }
             mount.test_owner().close(Close::Policy(None));
             assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
             mount.settle(SettledReply::NotAccepted);

@@ -11,7 +11,9 @@
     )
 )]
 
-use ironafs_proto::fs::{FetchPlan, FetchReply, FetchStatus, FileAssembly, StatusReply};
+use ironafs_proto::fs::{
+    FetchPlan, FetchReply, FetchStatus, FileAssembly, StatusRecord, StatusReply,
+};
 use ironafs_proto::{
     DataVersion, Decision, ErrorKind, FileId, ObjectKind, Operation, ProtectionId, Uniquifier,
     Vnode, VolumeId,
@@ -138,9 +140,32 @@ pub(crate) fn check_status(bytes: &[u8]) -> Result<(), ErrorKind> {
         FID.uniquifier.0
     ]));
     let expected = status_kind(bytes);
-    let actual = request.decode(bytes).map_err(|error| error.kind);
-    assert_eq!(actual.map(|reply| reply.status.kind()), expected);
-    if let Ok(reply) = actual {
+    let actual = request.decode(bytes);
+    assert_eq!(
+        actual
+            .map(|reply| reply.status.kind())
+            .map_err(|error| error.kind),
+        expected
+    );
+    let decoded = request.decode_record(bytes);
+    assert_eq!(
+        decoded.err().map(|error| error.kind),
+        expected.err().filter(|kind| *kind != UnknownFileType)
+    );
+    if let Ok(record) = decoded {
+        assert_eq!(
+            record.extent(),
+            extent(bytes).map(|(len, version)| (u64::from(len), DataVersion(u64::from(version))))
+        );
+        assert_eq!(
+            match record {
+                StatusRecord::Known(reply) => Ok(reply),
+                StatusRecord::UnknownKind { refusal, .. } => Err(refusal),
+            },
+            actual
+        );
+    }
+    if let Ok(StatusRecord::Known(reply)) = decoded {
         for at in [0, 5, 10, 11, 12, 14] {
             let mut changed = bytes.to_vec();
             put_word(&mut changed, at, !word(bytes, at));

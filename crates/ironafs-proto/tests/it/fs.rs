@@ -3,13 +3,13 @@
 
 //! Fixed status replies, unpadded fetch replies, and file assembly.
 
-use ironafs_proto::fs::{self, FetchPlan, FetchStatus, FileAssembly, StatusReply};
+use ironafs_proto::fs::{self, FetchPlan, FetchStatus, FileAssembly, StatusRecord, StatusReply};
 use ironafs_proto::{
     DataVersion, Decision, ErrorKind, FileId, ObjectKind, Operation, ProtectionId, TimeOutOfRange,
     Uniquifier, Vnode, VolumeId,
 };
 
-use super::invariants::fs::{CHUNK, encode_fetch};
+use super::invariants::fs::{CHUNK, check_status, encode_fetch};
 use super::support::{capture, fixture, put_word};
 
 const STATUS: &str = "fs/fs-fetch-status-directory.reply.hex";
@@ -94,6 +94,9 @@ fn status_reads_only_qualified_fields_and_hands_on_records() {
     let wire = capture(STATUS);
     let request = FetchStatus::new(FID).unwrap();
     let response = request.decode(&wire).unwrap();
+    let record = request.decode_record(&wire).unwrap();
+    assert_eq!(record, StatusRecord::Known(response));
+    assert_eq!(record.extent(), Some((2048, DataVersion(21))));
     let value = response.status;
     assert_eq!(response.fid, FID);
     assert_eq!(value.kind(), ObjectKind::Directory);
@@ -150,12 +153,27 @@ fn status_rejects_bad_extent_or_kind_at_the_correct_boundary() {
             request.decode(&bytes).unwrap_err().kind,
             ErrorKind::ReplyInvalid
         );
+        assert_eq!(
+            request.decode_record(&bytes).unwrap_err().kind,
+            ErrorKind::ReplyInvalid,
+            "frame length {length}"
+        );
     }
     for kind in [0, 4, u32::MAX] {
-        assert_eq!(
-            request.decode(&status(kind, 40, 1)).unwrap_err().kind,
-            ErrorKind::UnknownFileType
-        );
+        let mut bytes = status(kind, 40, 1);
+        for (high_length, extent) in [(0, Some((40, DataVersion(1)))), (1, None)] {
+            put_word(&mut bytes, 16, high_length);
+            let refusal = request.decode(&bytes).unwrap_err();
+            assert_eq!(refusal.kind, ErrorKind::UnknownFileType);
+            let record = request.decode_record(&bytes).unwrap();
+            assert_eq!(record, StatusRecord::UnknownKind { extent, refusal });
+            assert_eq!(
+                record.extent(),
+                extent,
+                "kind {kind}, high length {high_length}"
+            );
+            assert_eq!(check_status(&bytes), Err(ErrorKind::UnknownFileType));
+        }
     }
     for (word, value) in [(3, 1 << 31), (16, 1), (17, 1), (18, 1), (19, 1), (20, 1)] {
         let mut wire = status(1, 40, 1);

@@ -49,25 +49,35 @@ fn refusals_are_checked() {
     let opened = rig.open_file(&mut mount, file);
     let dir = rig.open_directory(&mut mount);
     let unknown = status_body(&rig.frames, 9, 4, [8, 8]);
+    let open: fn(&CallerCap, NodeId) -> MountRequest<'_> = |caller, node| MountRequest::Open {
+        caller,
+        open: regular_open(node),
+    };
     for broken in [false, true] {
-        for (kind, length, error) in [
-            (2, 2048, VfsError::IsADirectory),
-            (3, 4, VfsError::NotSupported),
-            (1, 4_194_305, VfsError::NotSupported),
+        for (kind, length, error, operation) in [
+            (2, 2048, VfsError::IsADirectory, open),
+            (3, 4, VfsError::NotSupported, open),
+            (1, 4_194_305, VfsError::NotSupported, open),
+            (9, 4, VfsError::NotSupported, open),
+            (9, 4, VfsError::NotSupported, |caller, node| {
+                MountRequest::Access {
+                    caller,
+                    node,
+                    mask: AccessMask::from_bits(0).unwrap(),
+                }
+            }),
+            (9, 4, VfsError::NotSupported, |caller, node| {
+                MountRequest::GetAttributes { caller, node }
+            }),
+            (9, 4, VfsError::NotSupported, |caller, _| {
+                MountRequest::OpenDirectory { caller, node: ROOT }
+            }),
         ] {
             let status = status_body(&rig.frames, kind, length, [8, 8]);
             rig.queue(&[&status]);
             let (env, caller) = rig.caller(&mut mount);
-            refused(
-                mount.answer(
-                    &env,
-                    MountRequest::Open {
-                        caller: &caller,
-                        open: regular_open(file),
-                    },
-                ),
-                error,
-            );
+            let request = operation(&caller, file);
+            refused(mount.answer(&env, request), error);
             check_refusal(&rig, &mut mount, broken);
         }
         let (status, data) = rig.directory(21);
@@ -115,6 +125,13 @@ fn refusals_are_checked() {
         );
         check_refusal(&rig, &mut mount, broken);
 
+        rig.queue(&[&unknown]);
+        refused(
+            rig.information(&mut mount, &dir, ROOT),
+            VfsError::NotSupported,
+        );
+        check_refusal(&rig, &mut mount, broken);
+
         rig.queue(&[&status]);
         assert!(matches!(
             rig.information(&mut mount, &dir, ROOT).outcome,
@@ -122,7 +139,30 @@ fn refusals_are_checked() {
         ));
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(rig.wire_draw.calls(), 2);
+
+        check_start_refusal(&unknown, broken);
     }
+}
+
+#[track_caller]
+fn check_start_refusal(status: &[u8], broken: bool) {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    rig.queue(&[status]);
+    if broken {
+        rig.script.read(suspect());
+    }
+    let error = if broken {
+        VfsError::Stale
+    } else {
+        VfsError::NotSupported
+    };
+    assert_eq!(
+        rig.mount_with_draw(&mut owner, &rig.cap_draw).unwrap_err(),
+        error,
+        "startup, break={broken}"
+    );
+    assert_eq!(rig.calls(), [527, 533, 132]);
 }
 
 #[track_caller]
@@ -396,6 +436,7 @@ fn change_between_status_and_data() {
             true,
         ),
         (2, 4096, 2, 2048, 2048, 21, VfsError::Protocol, true),
+        (2, 2048, 9, 2048, 2048, 21, VfsError::Stale, true),
     ] {
         let rig = Rig::new();
         let mut owner = rig.owner();
@@ -410,7 +451,9 @@ fn change_between_status_and_data() {
         let mut fetched = status_body(&rig.frames, kind, length, [8, 8]);
         patch(&mut fetched, 16, version);
         let body = if plan_kind == 2 {
-            rig.directory(version).1
+            let (_, mut body) = rig.directory(version);
+            body[STATUS_START..].copy_from_slice(&fetched);
+            body
         } else {
             data_body(&vec![0; count as usize], &fetched)
         };
@@ -846,6 +889,22 @@ fn crossed_status_sends_no_data_and_crossed_parent_records_no_lookup() {
     let node = rig.add_file(&mut mount);
     let file = rig.open_file(&mut mount, node);
     let status = rig.file_status(4);
+    let unknown = status_body(&rig.frames, 9, 4, [8, 8]);
+    let before = rig.calls().len();
+    let draws = rig.wire_draw.calls();
+    rig.queue(&[]);
+    rig.script.read(suspect());
+    rig.fs(&unknown);
+    rig.fs(&status);
+    let completion = rig.information(&mut mount, &file, node);
+    assert_eq!(&rig.calls()[before..], &[527, 533, 132, 132]);
+    assert_eq!(rig.wire_draw.calls(), draws);
+    let Reply::Attributes(attrs) = completion.outcome.unwrap() else {
+        panic!("expected the retried status");
+    };
+    assert_eq!(attrs.size.bytes(), 4);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
     let before = rig.calls().len();
     rig.queue(&[]);
     for _ in 0..2 {
