@@ -537,7 +537,8 @@ is broken.
    file mappings out of this path unless its C15 gate establishes the required
    fault and revocation behavior. Keep callback trust at none and send no
    keepalive in this path. The K establishment, scheduling and trust rules
-   apply to the wider service.
+   apply to the wider service. The first such mount is
+   [first-read-only-mount.md](first-read-only-mount.md).
    See [keepalive-and-server-time.md](keepalive-and-server-time.md),
    5.6, points 1 to 10. TC1 and ADR
    0015 row 7 still cover any callback record the server itself holds.
