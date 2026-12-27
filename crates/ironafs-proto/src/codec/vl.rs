@@ -22,6 +22,11 @@ const ADDRS: Procedure = Procedure::GetAddrs;
 const SITE_MAX: usize = 13;
 const PER_LOOKUP_MAX: usize = 8;
 const ENTRY_SIZE: usize = 1_048;
+const ENTRY_NAME_WORDS: usize = 65;
+const UUID_WORDS: usize = 11;
+const ENTRY_SITE_WORDS: usize = SITE_MAX * UUID_WORDS;
+const ENTRY_UNINTERPRETED_SITE_WORDS: usize = 26;
+const MAX_SELECTED_VOLUME_ID: u32 = (1 << 31) - 1;
 const ENTRY_CAP: u32 = 4_096;
 const ENTRY_REQUEST_CAP: u32 = 128;
 const ADDRS_SIZE: usize = 60;
@@ -100,20 +105,21 @@ impl<'a> Lookup<'a> {
         ironafs_xdr::encode(&self).map_err(|_| ENTRY.error(ErrorKind::RequestInvalid, "name"))
     }
 
-    /// Decodes the completed reply, selecting only sites for this lookup's version.
+    /// Decodes the IDs and qualifies sites for this lookup's version.
     ///
     /// # Errors
     ///
-    /// Returns an error for bad framing, a mismatched name or no qualified site.
+    /// Returns an error for an invalid reply or a mismatched name. A decoded
+    /// reply with no qualified site carries an offline error in its entry.
     pub fn decode<'b>(
         self,
         bytes: &'b [u8],
         diagnostics: &mut LookupDiagnostics,
-    ) -> Result<VolumeEntry<'b>, Error> {
+    ) -> Result<LookupReply<'b>, Error> {
         let frame = fixed_reply::<ENTRY_SIZE, ENTRY_CAP>(bytes, ENTRY)?;
         let (words, _) = frame.as_chunks::<4>();
         let (name, rest) = words
-            .split_first_chunk::<65>()
+            .split_first_chunk::<ENTRY_NAME_WORDS>()
             .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "name"))?;
         check_name(name, self.base)?;
         let (count, rest) = rest
@@ -124,10 +130,10 @@ impl<'a> Lookup<'a> {
             .filter(|count| *count <= SITE_MAX)
             .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "site count"))?;
         let (identities, rest) = rest
-            .split_first_chunk::<143>()
+            .split_first_chunk::<ENTRY_SITE_WORDS>()
             .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "site identities"))?;
         let (flags, ids) = rest
-            .get(26..)
+            .get(ENTRY_UNINTERPRETED_SITE_WORDS..)
             .and_then(<[_]>::split_first_chunk::<SITE_MAX>)
             .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "site flags"))?;
         let [rw, ro, _, _, entry_flags, ..] = ids else {
@@ -136,13 +142,44 @@ impl<'a> Lookup<'a> {
         let flags = flags
             .get(..count)
             .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "site count"))?;
+        let read_write_id = VolumeId(u32::from_be_bytes(*rw));
+        let read_only_id = u32::from_be_bytes(*ro);
+        let volume = match self.version {
+            Version::ReadWrite => read_write_id,
+            Version::ReadOnly => VolumeId(read_only_id),
+        };
+        let entry_flags = u32::from_be_bytes(*entry_flags);
+        let entry = match self.qualify_sites(identities, flags, entry_flags, volume, diagnostics) {
+            Ok(sites) => Ok(VolumeEntry {
+                volume,
+                flags: entry_flags,
+                sites,
+                wire: frame,
+            }),
+            Err(error) if error.kind == ErrorKind::Offline => Err(error),
+            Err(error) => return Err(error),
+        };
+        Ok(LookupReply {
+            read_write_id,
+            read_only_id,
+            entry,
+        })
+    }
+
+    fn qualify_sites(
+        self,
+        identities: &[[u8; 4]; ENTRY_SITE_WORDS],
+        flags: &[[u8; 4]],
+        entry_flags: u32,
+        volume: VolumeId,
+        diagnostics: &mut LookupDiagnostics,
+    ) -> Result<[Option<Site>; 2], Error> {
         diagnostics.site_unknown_flags = flags
             .iter()
             .filter(|flag| !matches!(u32::from_be_bytes(**flag), 0x14 | 0x12 | 0x32))
             .count()
             .try_into()
             .map_err(|_| ENTRY.error(ErrorKind::ReplyInvalid, "site count"))?;
-        let entry_flags = u32::from_be_bytes(*entry_flags);
         let selected = match (entry_flags, flags, self.version) {
             (
                 0x1000,
@@ -161,21 +198,17 @@ impl<'a> Lookup<'a> {
             }
             _ => return Err(ENTRY.error(ErrorKind::Offline, "site flags")),
         };
-        let volume = u32::from_be_bytes(*match self.version {
-            Version::ReadWrite => rw,
-            Version::ReadOnly => ro,
-        });
-        match volume {
+        match volume.0 {
             0 => return Err(ENTRY.error(ErrorKind::Offline, "volume id")),
-            id if id >= 1 << 31 => {
+            id if id > MAX_SELECTED_VOLUME_ID => {
                 return Err(ENTRY.error(ErrorKind::ReplyInvalid, "volume id"));
             }
             _ => {}
         }
-        let (rows, _) = identities.as_chunks::<11>();
+        let (rows, _) = identities.as_chunks::<UUID_WORDS>();
         let mut sites = [None; 2];
         let mut selected_sites = sites.iter_mut();
-        for (index, row) in rows.iter().take(count).enumerate() {
+        for (index, row) in rows.iter().take(flags.len()).enumerate() {
             let server = uuid_from_reply(row, ENTRY)?;
             if selected.contains(&index) {
                 let slot = selected_sites
@@ -190,12 +223,7 @@ impl<'a> Lookup<'a> {
                 });
             }
         }
-        Ok(VolumeEntry {
-            volume: VolumeId(volume),
-            flags: entry_flags,
-            sites,
-            wire: frame,
-        })
+        Ok(sites)
     }
 }
 
@@ -223,7 +251,7 @@ impl Encode for Lookup<'_> {
     }
 }
 
-fn check_name(words: &[[u8; 4]; 65], expected: &[u8]) -> Result<(), Error> {
+fn check_name(words: &[[u8; 4]; ENTRY_NAME_WORDS], expected: &[u8]) -> Result<(), Error> {
     let invalid = ENTRY.error(ErrorKind::ReplyInvalid, "name words");
     let mut expected = expected.iter().copied();
     let mut matches = true;
@@ -242,6 +270,17 @@ fn check_name(words: &[[u8; 4]; 65], expected: &[u8]) -> Result<(), Error> {
         matches &= expected.next() == Some(octet);
     }
     Err(invalid)
+}
+
+/// A decoded location reply and its site qualification result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LookupReply<'a> {
+    /// The recorded read/write volume ID.
+    pub read_write_id: VolumeId,
+    /// The recorded read-only word, which may be zero and conveys no existence claim.
+    pub read_only_id: u32,
+    /// The qualified entry, or the offline reason if no site can be selected.
+    pub entry: Result<VolumeEntry<'a>, Error>,
 }
 
 /// A qualified site row holding the requested volume version.
@@ -396,7 +435,7 @@ impl GetAddrs {
         let frame = fixed_reply::<ADDRS_SIZE, ADDRS_CAP>(bytes, ADDRS)?;
         let (words, _) = frame.as_chunks::<4>();
         let (uuid, rest) = words
-            .split_first_chunk::<11>()
+            .split_first_chunk::<UUID_WORDS>()
             .ok_or_else(|| ADDRS.error(ErrorKind::ReplyInvalid, "identity"))?;
         let [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], address] = rest else {
             return Err(ADDRS.error(ErrorKind::ReplyInvalid, "address count"));
@@ -412,7 +451,10 @@ impl GetAddrs {
     }
 }
 
-fn uuid_from_reply(words: &[[u8; 4]; 11], procedure: Procedure) -> Result<ServerUuid, Error> {
+fn uuid_from_reply(
+    words: &[[u8; 4]; UUID_WORDS],
+    procedure: Procedure,
+) -> Result<ServerUuid, Error> {
     let invalid = procedure.error(ErrorKind::ReplyInvalid, "identity");
     let [low, mid, high, tail @ ..] = words;
     let [lo0, lo1, lo2, lo3] = *low;
