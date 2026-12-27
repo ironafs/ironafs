@@ -4,6 +4,7 @@
 //! The transport over real sockets of this host.
 
 use std::{
+    cell::Cell,
     io::ErrorKind,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -13,8 +14,8 @@ use std::{
 };
 
 use ironafs_client::{
-    Call, Context, Cutoff, Datagram, Io, Owner, Policy, Received, SendCutoff, SendLimit, Server,
-    time::deadline_after,
+    Call, CheckedSend, Context, Cutoff, Datagram, Io, Owner, Policy, Received, SendCutoff,
+    SendLimit, Server, time::deadline_after,
 };
 use ironafs_config::{CellName, Protocol};
 use ironafs_rx::{
@@ -102,13 +103,13 @@ impl Cutoff for Stop {
     }
 }
 
-fn lab_owner<'a>(
-    client: Link,
+fn lab_owner<'a, D: Datagram>(
+    client: D,
     clock: &'a SeededClock,
     random: &'a SeededRng,
     cell: &'a CellName,
     ports: (u16, u16),
-) -> Owner<'a, Link> {
+) -> Owner<'a, D> {
     const PROCEDURES: &[Procedure<'_>] = &[Procedure {
         request: Request::Exact(b"stop"),
         reply: b"done",
@@ -143,6 +144,46 @@ fn lab_owner<'a>(
     .with_send_limit(limit)
 }
 
+/// Gives each required datagram time to reach the real socket before the
+/// owner acts on it. Other reads retain the socket's nonblocking behaviour.
+struct AwaitInput<'a> {
+    link: Link,
+    required: &'a Cell<Option<usize>>,
+    attempted: &'a Cell<usize>,
+}
+
+impl Datagram for AwaitInput<'_> {
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        let Some(len) = self.required.get() else {
+            return self.link.receive(bytes);
+        };
+        let read = next(&mut self.link, bytes);
+        if read.len == len {
+            self.required.set(None);
+        }
+        Io::Accepted(read)
+    }
+
+    fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        self.link.send(local, peer, bytes)
+    }
+
+    fn send_checked(
+        &mut self,
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Io<()>> {
+        let result = self.link.send_checked(local, peer, bytes, endpoints, time);
+        if matches!(result, CheckedSend::Attempted { .. }) {
+            self.attempted.set(self.attempted.get() + 1);
+        }
+        result
+    }
+}
+
 /// Queues a valid idle callback first. On Linux the following burst also
 /// overflows the receive queue; the caller verifies the loss against sends.
 fn queue_idle(file: &mut Link, client: Peer, callback: &[u8]) -> u64 {
@@ -164,7 +205,7 @@ fn queue_idle(file: &mut Link, client: Peer, callback: &[u8]) -> u64 {
 
 /// A full drain batch may refuse admission. Retry only after it accounted
 /// for the whole batch so no queued input can reach the incoming role.
-fn begin_after_idle(owner: &mut Owner<'_, Link>, connection: ConnId, deadline: Deadline) {
+fn begin_after_idle(owner: &mut Owner<'_, impl Datagram>, connection: ConnId, deadline: Deadline) {
     for _ in 0..9 {
         let before = owner.suspect_count();
         let result = owner.begin(Call {
@@ -201,8 +242,14 @@ fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
     let random = SeededRng::new(7);
     let cell = CellName::new(b"test.example").unwrap();
     let arrival = clock.sample().unwrap();
+    let required = Cell::new(None);
+    let attempted = Cell::new(0);
     let mut owner = lab_owner(
-        client,
+        AwaitInput {
+            link: client,
+            required: &required,
+            attempted: &attempted,
+        },
         &clock,
         &random,
         &cell,
@@ -227,7 +274,9 @@ fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
     let sent = queue_idle(&mut file, client_address, &callback[..len]);
     let deadline =
         deadline_after(&clock, ClockKind::Boot, &arrival, Duration::from_secs(5)).unwrap();
+    required.set(Some(len));
     begin_after_idle(&mut owner, connection, deadline);
+    assert_eq!(required.get(), None);
     let counted = owner.suspect_count();
     if cfg!(target_os = "linux") {
         assert!(
@@ -242,21 +291,26 @@ fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
     let data = next(&mut file, &mut bytes);
     assert_eq!(data.peer, client_address);
     let mut reply = bytes[..data.len].to_vec();
-    assert_eq!(file.receive(&mut bytes).map_len(), Io::WouldBlock);
+    assert_eq!(attempted.get(), 1);
 
     assert_eq!(
         file.send(LOCAL, client_address, &callback[..len]),
         Io::Accepted(())
     );
+    required.set(Some(len));
     owner.turn();
+    assert_eq!(required.get(), None);
     owner.turn();
     let answer = next(&mut file, &mut bytes);
     assert_eq!(answer.peer, client_address);
     assert_eq!(&bytes[28..answer.len], b"done");
+    assert_eq!(attempted.get(), 2);
 
     reply[21] = 4;
     assert_eq!(file.send(LOCAL, client_address, &reply), Io::Accepted(()));
+    required.set(Some(reply.len()));
     owner.turn();
+    assert_eq!(required.get(), None);
     clock.advance(Duration::from_secs(1)).unwrap();
     let reason = catch_unwind(AssertUnwindSafe(|| {
         let _ = owner.take();
@@ -266,6 +320,7 @@ fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
         reason.downcast::<SendCutoff>().ok().map(|reason| *reason),
         Some(SendCutoff::Mark)
     );
+    assert_eq!(attempted.get(), 2);
     assert_eq!(file.receive(&mut bytes).map_len(), Io::WouldBlock);
 }
 

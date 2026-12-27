@@ -315,19 +315,25 @@ fn serving_case() {
 
 fn poll_awake(bound: Duration, ready: impl FnMut() -> bool) -> bool {
     let clock = SystemClock::new(OsTime);
-    poll_until(&clock, awake_until(&clock, bound), ready)
+    poll_until(
+        &clock,
+        awake_until(&clock, bound),
+        Duration::from_millis(5),
+        ready,
+    )
 }
 
 fn poll_until(
     clock: &SystemClock<OsTime>,
     until: AwakeInstant,
+    step: Duration,
     mut ready: impl FnMut() -> bool,
 ) -> bool {
     while clock.awake().unwrap() < until {
         if ready() {
             return true;
         }
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(step);
     }
     false
 }
@@ -373,14 +379,21 @@ fn parent_status(parent: Child) -> i32 {
 }
 
 #[track_caller]
-fn assert_no_device_in_parent(parent: &std::process::Child) {
+fn assert_no_device_in_parent(parent: &mut Child, bound: Duration) {
     let directory = format!("/proc/{}/fd", parent.id());
     assert!(
-        poll_awake(WITNESS_WAIT, || {
-            fs::read_dir(&directory)
+        poll_awake(bound, || {
+            assert!(
+                parent.try_wait().unwrap().is_none(),
+                "mount parent already exited"
+            );
+            let mut targets = fs::read_dir(&directory)
                 .unwrap()
-                .filter_map(|fd| fs::read_link(fd.unwrap().path()).ok())
-                .all(|path| path != Path::new("/dev/fuse"))
+                .map(|fd| fs::read_link(fd.unwrap().path()))
+                .peekable();
+            targets.peek().is_some()
+                && targets.all(|target| target.is_ok_and(|path| path != Path::new("/dev/fuse")))
+                && parent.try_wait().unwrap().is_none()
         }),
         "mount parent retained /dev/fuse"
     );
@@ -480,11 +493,11 @@ fn dead_child_leaves_no_mount() {
         for name in ["starting", "answering", "writing"] {
             let _ = fs::remove_file(fixture.signals.join(name));
         }
-        let parent = Fixture::parent(action);
+        let mut parent = Fixture::parent(action);
         fixture.wait_for("starting");
         let mut reader = fixture.stat();
         fixture.wait_for(witness);
-        assert_no_device_in_parent(&parent);
+        assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
         match action {
             "killed" => kill_serving_process(&fixture),
             "failed-start" => {

@@ -14,10 +14,12 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
+    time::Duration,
 };
 
 use ironafs_fuse::{Opcode, driver::Device, init::Negotiated};
 use ironafs_rx_lab::{
+    OsTime, Source as _,
     model::{ENDPOINTS, ModelLink, ModelPressure, Models},
     mount::linux::{ChildIds, ProcessLimit, serve_timed_models},
 };
@@ -57,7 +59,9 @@ pub(super) fn serve(
     let reading = Arc::new(AtomicBool::new(false));
     let pressure = match action {
         "silent" => Some(ModelPressure::SilentFile),
-        "drain" => Some(ModelPressure::FullDrain),
+        "drain" => Some(ModelPressure::FullDrain {
+            witness: Some(signals.join("held")),
+        }),
         _ => None,
     };
     if let Some(pressure) = pressure {
@@ -70,6 +74,7 @@ pub(super) fn serve(
             action,
             opcode: AtomicU32::new(0),
             reading,
+            limit,
         },
         ids,
         link,
@@ -91,6 +96,7 @@ struct FixtureDevice<'a> {
     action: &'a str,
     opcode: AtomicU32,
     reading: Arc<AtomicBool>,
+    limit: &'a ProcessLimit,
 }
 
 impl Device for FixtureDevice<'_> {
@@ -102,9 +108,14 @@ impl Device for FixtureDevice<'_> {
             .and_then(|bytes| bytes.try_into().ok())
             .map_or(0, u32::from_le_bytes);
         self.opcode.store(opcode, Ordering::Relaxed);
+        if read > 0 && self.action == "destroy" {
+            fs::write(self.signals.join("last-opcode"), opcode.to_string())?;
+        }
         if opcode == Opcode::Read as u32 && matches!(self.action, "silent" | "drain") {
             self.reading.store(true, Ordering::Relaxed);
-            fs::write(self.signals.join("held"), b"")?;
+            if self.action == "silent" {
+                fs::write(self.signals.join("held"), b"")?;
+            }
         }
         Ok(read)
     }
@@ -127,7 +138,10 @@ impl Device for FixtureDevice<'_> {
         if held {
             if self.action == "direct" {
                 fs::write(self.signals.join("held"), b"")?;
-                ProcessLimit::cutoff();
+                loop {
+                    self.limit.check();
+                    OsTime.sleep(Duration::from_millis(1));
+                }
             }
             hold(self.signals)?;
         }

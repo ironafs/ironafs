@@ -3,7 +3,11 @@
 
 //! The boot handoff, watcher decisions and parent verdict without a mount.
 
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use ironafs_test_support::SeededClock;
 use ironafs_time::{AwakeDeadline, AwakeInstant, ClockKind, WallTime};
@@ -132,17 +136,107 @@ fn mark_watcher_stops_on_a_failed_or_regressed_read() {
 #[test]
 fn pipe_retries_only_an_interrupted_read() {
     for result in [Ok(0), Ok(1), Err(io::ErrorKind::BrokenPipe)] {
-        let mut reads = [Err(io::ErrorKind::Interrupted), result].into_iter();
-        watch_parent(PipeScript(&mut reads));
+        let mut reads = [Err(io::ErrorKind::Interrupted), result]
+            .into_iter()
+            .map(|result| result.map_err(io::Error::from));
+        watch_parent(&mut PipeScript(&mut reads));
         assert!(reads.next().is_none());
     }
 }
 
-struct PipeScript<'a>(&'a mut dyn Iterator<Item = Result<usize, io::ErrorKind>>);
+struct PipeScript<'a>(&'a mut dyn Iterator<Item = io::Result<usize>>);
 
 impl Read for PipeScript<'_> {
     fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-        self.0.next().unwrap().map_err(Into::into)
+        self.0.next().unwrap()
+    }
+}
+
+#[test]
+fn pipe_does_not_drop_a_permanent_read_error() {
+    #[derive(Debug)]
+    struct ErrorOnDrop;
+
+    impl Drop for ErrorOnDrop {
+        fn drop(&mut self) {
+            panic!("pipe watcher dropped the read error before cutoff");
+        }
+    }
+
+    impl std::fmt::Display for ErrorOnDrop {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("scripted pipe error")
+        }
+    }
+
+    impl std::error::Error for ErrorOnDrop {}
+
+    let mut reads = [Err(io::Error::other(ErrorOnDrop))].into_iter();
+    watch_parent(&mut PipeScript(&mut reads));
+    assert!(reads.next().is_none());
+}
+
+#[test]
+fn dump_suppression_failure_refuses_to_start() {
+    let started = Cell::new(false);
+    let error = with_dumps_disabled(
+        || Err(io::ErrorKind::PermissionDenied.into()),
+        || {
+            started.set(true);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!started.get());
+}
+
+struct ReplyProbe<'a>(&'a AtomicUsize);
+
+impl Device for ReplyProbe<'_> {
+    fn receive(&self, _: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    fn send(&self, reply: &[u8]) -> io::Result<usize> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(reply.len())
+    }
+}
+
+#[test]
+fn serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault() {
+    for fault in ["mark", "regressed", "failed"] {
+        let writes = AtomicUsize::new(0);
+        let clock = clock(100);
+        let limit = ProcessLimit {
+            times: RunTimes::from_nanos(100, 101, 102),
+            #[cfg(target_os = "linux")]
+            handoff: clock.sample().unwrap(),
+            clock,
+            cutoff: || resume_unwind(Box::new("cut off")),
+        };
+        let device = TimedDevice {
+            device: ReplyProbe(&writes),
+            limit: &limit,
+        };
+        let clock = &limit.clock;
+        assert_eq!(device.send(b"first").unwrap(), 5);
+        match fault {
+            "mark" => clock.advance(Duration::from_nanos(1)).unwrap(),
+            "regressed" => clock
+                .regress(ClockKind::Boot, Duration::from_nanos(1))
+                .unwrap(),
+            _ => clock.set_failing(ClockKind::Boot, true),
+        }
+        let cutoff = catch_unwind(AssertUnwindSafe(|| device.send(b"owed")))
+            .expect_err("serving thread returned to the driver");
+        assert_eq!(cutoff.downcast_ref::<&str>(), Some(&"cut off"));
+        assert_eq!(
+            writes.load(Ordering::Relaxed),
+            1,
+            "owed reply escaped on {fault}"
+        );
     }
 }
 

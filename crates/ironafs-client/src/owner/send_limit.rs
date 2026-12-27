@@ -6,13 +6,18 @@
 use core::{
     fmt,
     net::{Ipv4Addr, SocketAddrV4},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::Duration,
 };
 
 use ironafs_rx::{NotSentCause, Peer};
-use ironafs_time::{BootInstant, ClockError, Stamp};
+use ironafs_time::{
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, DeadlineError, Stamp,
+    Waited, WallTime, Watch,
+};
 
 use super::{Owner, calls::rpc};
-use crate::{SendCutoff, SendRefusal, Server};
+use crate::{SendCutoff, SendRefusal, Server, time::deadline_after};
 
 /// The serving thread's process cutoff. Its implementation must end the
 /// process immediately without a lock, logging, cleanup or a device reply.
@@ -84,14 +89,19 @@ impl<'a> SendLimit<'a> {
 
     /// Checks a fresh sample against the handoff history and both boundaries.
     pub(super) fn check_time(&mut self, now: Result<Stamp, ClockError>) -> Result<(), SendCutoff> {
-        let now = now.map_err(|_| SendCutoff::Clock)?;
-        if now.boot < self.last || now.doubt.boot != self.doubt {
+        self.check_boot(now.ok().map(|now| (now.boot, now.doubt.boot)))
+    }
+
+    /// Applies the run limit to the boot fields of a single observation.
+    fn check_boot(&mut self, boot: Option<(BootInstant, u64)>) -> Result<(), SendCutoff> {
+        let (now, doubt) = boot.ok_or(SendCutoff::Clock)?;
+        if now < self.last || doubt != self.doubt {
             return Err(SendCutoff::Clock);
         }
-        self.last = now.boot;
-        if now.boot >= self.end {
+        self.last = now;
+        if now >= self.end {
             Err(SendCutoff::End)
-        } else if now.boot >= self.mark {
+        } else if now >= self.mark {
             Err(SendCutoff::Mark)
         } else {
             Ok(())
@@ -100,6 +110,48 @@ impl<'a> SendLimit<'a> {
 }
 
 impl<D> Owner<'_, D> {
+    /// Checks a sample before the limited owner can act on it.
+    pub(super) fn check_sample(&mut self, now: Result<Stamp, ClockError>) {
+        if let Some(limit) = &mut self.send_limit
+            && let Err(reason) = limit.check_time(now)
+        {
+            self.stop(reason);
+        }
+    }
+
+    /// Builds a deadline and checks the constructor's own sample under the limit.
+    pub(super) fn deadline_from_arrival(
+        &mut self,
+        kind: ClockKind,
+        arrival: Stamp,
+        duration: Duration,
+    ) -> Result<Deadline, DeadlineError> {
+        struct Start {
+            arrival: Stamp,
+        }
+        let start = Start { arrival };
+        let Some(limit) = &mut self.send_limit else {
+            return deadline_after(self.clock, kind, &start.arrival, duration);
+        };
+        let clock = DeadlineClock {
+            clock: self.clock,
+            boot: AtomicU64::new(0),
+            doubt: AtomicU64::new(0),
+            sampled: AtomicBool::new(false),
+        };
+        let deadline = deadline_after(&clock, kind, &start.arrival, duration);
+        let boot = clock.sampled.into_inner().then(|| {
+            (
+                BootInstant::from_nanos(clock.boot.into_inner()),
+                clock.doubt.into_inner(),
+            )
+        });
+        if let Err(reason) = limit.check_boot(boot) {
+            self.stop(reason);
+        }
+        deadline
+    }
+
     /// Checks the role's fixed endpoint, including its port, just before a
     /// lab send or before preparing a server answer.
     pub(super) fn check_lab_send(&mut self, kind: Server, peer: Peer) -> Result<(), SendRefusal> {
@@ -134,5 +186,43 @@ impl<D> Owner<'_, D> {
             |limit| limit.endpoint(kind).port(),
         );
         Peer((address, port).into())
+    }
+}
+
+/// Captures the boot fields of the constructor's one fresh sample.
+/// The atomics satisfy the clock seam's Sync bound without locking. This
+/// adapter is local to one call on the serving thread.
+struct DeadlineClock<'a> {
+    clock: &'a dyn Clock,
+    boot: AtomicU64,
+    doubt: AtomicU64,
+    sampled: AtomicBool,
+}
+
+impl Clock for DeadlineClock<'_> {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.clock.boot()
+    }
+
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.clock.awake()
+    }
+
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.clock.wall()
+    }
+
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        let sample = self.clock.sample();
+        if let Ok(now) = sample {
+            self.boot.store(now.boot.as_nanos(), Ordering::Relaxed);
+            self.doubt.store(now.doubt.boot, Ordering::Relaxed);
+            self.sampled.store(true, Ordering::Relaxed);
+        }
+        sample
+    }
+
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.clock.wait(signal, deadline, cancel)
     }
 }

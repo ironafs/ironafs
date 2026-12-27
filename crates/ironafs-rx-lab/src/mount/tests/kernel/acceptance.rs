@@ -119,7 +119,7 @@ fn model_child() {
 }
 
 fn boot(fixture: &Fixture, action: &str) -> Child {
-    let parent = Fixture::parent(action);
+    let mut parent = Fixture::parent(action);
     // A permitted operation on the mounted filesystem prompts deferred INIT.
     fixture.wait_until_mounted();
     let clock = SystemClock::new(OsTime);
@@ -127,10 +127,10 @@ fn boot(fixture: &Fixture, action: &str) -> Child {
     assert_success(&output_until(fixture.stat(), &clock, until));
     let signal = fixture.signals.join("mounted");
     assert!(
-        poll_until(&clock, until, || signal.exists()),
+        poll_until(&clock, until, Duration::from_millis(5), || signal.exists()),
         "missing INIT witness"
     );
-    assert_no_device_in_parent(&parent);
+    assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
     parent
 }
 

@@ -3,9 +3,16 @@
 
 //! Whole root listings and refusals through the scripted datagram owner.
 
-use std::{net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
-use ironafs_client::{Close, ListingError, ListingRequest, PublishError, Server};
+use ironafs_client::{
+    Close, Cutoff, ListingError, ListingRequest, PublishError, SendCutoff, SendLimit, Server,
+};
 
 use ironafs_proto::{
     Error, ErrorKind, Procedure,
@@ -13,6 +20,7 @@ use ironafs_proto::{
 };
 use ironafs_rx::{NoReplyCause, NotSentCause, Peer};
 use ironafs_test_support::Flag;
+use ironafs_time::{BootInstant, Clock};
 
 use super::script::{
     Draw, LOCAL, Script, Time, answer, call, callback, cell, open, owner, packet, policy, reply,
@@ -113,6 +121,64 @@ fn root_lists_each_read_write_site_shape_in_record_order() {
             "entry shape {shape}",
         );
         assert_requests(&script, &frames, &[(0, 1), (1, 2), (2, 1), (3, 2)]);
+    }
+}
+
+#[test]
+fn limited_root_listing_uses_the_named_ports_and_refuses_a_foreign_site_before_open() {
+    struct Stop;
+    impl Cutoff for Stop {
+        fn stop(&self, reason: SendCutoff) -> ! {
+            panic!("unexpected cutoff: {reason:?}")
+        }
+    }
+
+    let location = SocketAddrV4::new(VL, 7011);
+    let file = SocketAddrV4::new(FILE, 7010);
+    let foreign = Ipv4Addr::new(192, 0, 2, 18);
+    for address in [FILE, foreign] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let limit = SendLimit::new(
+            location,
+            file,
+            BootInstant::from_nanos(5_000_000_000),
+            BootInstant::from_nanos(10_000_000_000),
+            time.sample().unwrap(),
+            &Stop,
+        )
+        .unwrap();
+        let endpoints = [Peer(location.into()), Peer(file.into())];
+        for peer in endpoints {
+            script.allow_peer(peer);
+        }
+        script.would_block();
+        let mut frames = Frames::new(0);
+        patch(&mut frames.replies[1], 56, u32::from(address));
+        let steps = if address == FILE { 4 } else { 2 };
+        for (step, call) in CALLS.into_iter().enumerate().take(steps) {
+            let (_, service, connection) = endpoint(step);
+            let peer = endpoints[usize::from(step >= 2)];
+            frames.queue_from(&script, step, call, (peer, service, connection));
+        }
+        let mut owner = owner(&time, &draw, &cell, script.clone()).with_send_limit(limit);
+        let mut request = inputs(&time, &frames, Arc::new(Flag::default()));
+        request.file_addresses = std::slice::from_ref(&address);
+        let expected = if address == FILE {
+            Ok(names())
+        } else {
+            Err(ListingError::NotSent(
+                Procedure::FetchStatus,
+                NotSentCause::Admission,
+            ))
+        };
+        assert_eq!(owner.list_root(&request), expected);
+        assert_eq!(draw.calls(), if address == FILE { 2 } else { 1 });
+        let requests = requests_on_wire(&script);
+        assert_eq!(requests.len(), steps);
+        for (step, (bytes, peer)) in requests.iter().enumerate() {
+            assert_eq!(*peer, endpoints[usize::from(step >= 2)]);
+            assert_eq!(&bytes[28..], frames.requests[step]);
+        }
     }
 }
 

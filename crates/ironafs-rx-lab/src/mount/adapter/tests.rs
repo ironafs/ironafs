@@ -7,11 +7,17 @@ use std::{
     collections::VecDeque,
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
-use ironafs_fuse::driver::EndReason;
+use ironafs_client::{Io, Received};
+use ironafs_fuse::{Opcode, driver::EndReason};
+use ironafs_rx::{
+    Peer,
+    machine::Local,
+    packet::{HEADER_SIZE, Header},
+};
 use ironafs_test_support::{SeededClock, SeededRng, lock};
 use ironafs_time::{ClockKind, RngError};
 
@@ -146,6 +152,74 @@ fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ende
         Ok(result)
     })
     .unwrap()
+}
+
+/// Suppresses replies only after the driver receives the lookup frame.
+struct SilentPeers<'a> {
+    link: ModelLink,
+    started: &'a AtomicBool,
+    silent: &'a [Peer],
+    calls: &'a Mutex<Vec<Peer>>,
+}
+
+impl Datagram for SilentPeers<'_> {
+    fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        if self.started.load(Ordering::Relaxed) {
+            let header: &[u8; HEADER_SIZE] = bytes.first_chunk().unwrap();
+            if Header::decode(header).unwrap().starts_incoming() {
+                lock(self.calls).push(peer);
+            }
+            if self.silent.contains(&peer) {
+                return Io::Accepted(());
+            }
+        }
+        self.link.send(local, peer, bytes)
+    }
+
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        self.link.receive(bytes)
+    }
+}
+
+#[test]
+fn unlisted_lookup_needs_location_replies_to_reach_a_silent_fileserver() {
+    let [location, file] = ENDPOINTS;
+    for (silent, reaches_file) in [(&[location, file][..], false), (&[file][..], true)] {
+        let started = Arc::new(AtomicBool::new(false));
+        let on_lookup = started.clone();
+        let mut device = Script::new([
+            frame(Opcode::Getattr as u32, 2, 1, &[0; 16]),
+            frame(Opcode::Lookup as u32, 3, 1, b"one\0"),
+        ]);
+        device.on_receive = Some((
+            3,
+            Box::new(move || on_lookup.store(true, Ordering::Relaxed)),
+        ));
+        let calls = Mutex::new(Vec::new());
+        let link = SilentPeers {
+            link: ModelLink::new(Models::new().unwrap()),
+            started: &started,
+            silent,
+            calls: &calls,
+        };
+        let clock = SeededClock::from_seed(4);
+        let random = SeededRng::new(9);
+        let cell = CellName::new(b"model.invalid").unwrap();
+        with_owner(link, &cell, &clock, &random, |mut owner| {
+            let mut runner = start(&mut owner, model_config(UID), &random).unwrap();
+            run(&device, &mut runner).unwrap();
+            crate::mount::close_owner(&mut owner);
+            Ok(())
+        })
+        .unwrap();
+        let writes = lock(&device.writes);
+        let stat = writes.iter().find(|bytes| word64(bytes, 8) == 2).unwrap();
+        assert_eq!(&stat[4..8], &0_i32.to_le_bytes(), "root stat failed");
+        let calls = lock(&calls);
+        assert_eq!(calls.first(), Some(&location), "{silent:?}: {calls:?}");
+        assert_eq!(calls.contains(&file), reaches_file, "{silent:?}: {calls:?}");
+        assert_reply(&writes, 3, -110, &[]);
+    }
 }
 
 #[test]

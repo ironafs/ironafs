@@ -38,7 +38,7 @@ fn lab_parent(fixture: &Fixture, peers: &Peers) -> Child {
 
 fn start_short(fixture: &Fixture, peers: &Peers) -> Child {
     fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
-    let parent = test_command(SHORT_PARENT)
+    let mut parent = test_command(SHORT_PARENT)
         .env(ACTION, "socket-parent")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -48,7 +48,7 @@ fn start_short(fixture: &Fixture, peers: &Peers) -> Child {
     fixture.wait_until_mounted();
     let output = request_output(fixture.stat());
     assert!(output.status.success(), "{output:?}");
-    assert_no_device_in_parent(&parent);
+    assert_no_device_in_parent(&mut parent, Duration::from_secs(2));
     parent
 }
 
@@ -159,22 +159,21 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
             .unwrap();
         let mark = BootInstant::from_nanos(nanos);
         let pending = (action != "idle").then(|| {
-            let before = peers.silence();
+            let before = peers.silence_file();
             let request = launch(
                 UID,
                 GID,
                 "/usr/bin/cat",
                 &[fixture.mount.join("one").as_os_str()],
             );
-            peers.wait_for_file_call(before);
-            request
+            peers.wait_for_file_call(before, pid, request)
         });
         if action == "killed" {
             kill_serving_process(&fixture);
             let output = output_for(parent, WITNESS_WAIT);
             assert_eq!(output.status.code(), Some(2), "{output:?}");
         } else {
-            assert_cut_off(parent);
+            assert_cut_off(&output_for(parent, WITNESS_WAIT));
         }
         let exited = clock.awake().unwrap();
         assert!(process_ended(pid));
@@ -199,14 +198,14 @@ fn socket_parent_loss_inside_namespace() {
     let peers = Peers::start();
     let mut parent = start_short(&fixture, &peers);
     let pid = witnessed_pid(&fixture, "child-pid");
-    let before = peers.silence();
+    let before = peers.silence_file();
     let request = launch(
         UID,
         GID,
         "/usr/bin/cat",
         &[fixture.mount.join("one").as_os_str()],
     );
-    peers.wait_for_file_call(before);
+    let request = peers.wait_for_file_call(before, pid, request);
     let child_exit = assert_parent_loss(&mut parent, pid, "busy socket mount");
     assert_client_failed(&request_output(request));
     peers.assert_quiet(None, child_exit);

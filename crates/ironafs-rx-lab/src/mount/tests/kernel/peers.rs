@@ -19,7 +19,7 @@ use ironafs_rx::{
 use ironafs_test_support::lock;
 use ironafs_time::{BootInstant, Stamp};
 
-use super::*;
+use super::{cutoff::process_ended, *};
 use crate::{
     CALLBACK_PORT, IDENTITY_QUESTION,
     model::{ENDPOINTS, Models},
@@ -39,7 +39,7 @@ struct Packet {
 pub(super) struct Peers {
     sockets: [UdpSocket; 2],
     trace: Arc<Mutex<Vec<Packet>>>,
-    silent: Arc<AtomicBool>,
+    file_silent: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -52,17 +52,17 @@ impl Peers {
             socket
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let silent = Arc::new(AtomicBool::new(false));
+        let file_silent = Arc::new(AtomicBool::new(false));
         let trace = Arc::new(Mutex::new(Vec::new()));
         let thread = {
             let sockets = sockets.each_ref().map(|socket| socket.try_clone().unwrap());
-            let (stop, silent, trace) = (stop.clone(), silent.clone(), trace.clone());
-            thread::spawn(move || record(&sockets, &trace, &stop, &silent))
+            let (stop, file_silent, trace) = (stop.clone(), file_silent.clone(), trace.clone());
+            thread::spawn(move || record(&sockets, &trace, &stop, &file_silent))
         };
         Self {
             sockets,
             trace,
-            silent,
+            file_silent,
             stop,
             thread: Some(thread),
         }
@@ -74,22 +74,43 @@ impl Peers {
             .map(|socket| socket.local_addr().unwrap().to_string())
     }
 
-    pub(super) fn silence(&self) -> usize {
-        self.silent.store(true, Ordering::Release);
-        lock(&self.trace).len()
+    pub(super) fn silence_file(&self) -> usize {
+        let trace = lock(&self.trace);
+        self.file_silent.store(true, Ordering::Release);
+        trace.len()
     }
 
-    pub(super) fn wait_for_file_call(&self, after: usize) {
-        assert!(
-            poll_awake(WITNESS_WAIT, || {
-                let port = self.sockets[1].local_addr().unwrap().port();
-                lock(&self.trace)
-                    .iter()
-                    .skip(after)
-                    .any(|p| p.port == port && p.header.starts_incoming())
-            }),
-            "no file request reached the silent peer"
+    #[track_caller]
+    pub(super) fn wait_for_file_call(&self, after: usize, pid: u32, mut request: Child) -> Child {
+        let port = self.sockets[1].local_addr().unwrap().port();
+        if poll_awake(WITNESS_WAIT, || {
+            lock(&self.trace)
+                .iter()
+                .skip(after)
+                .any(|p| p.port == port && p.header.starts_incoming())
+        }) {
+            return request;
+        }
+        let serving = !process_ended(pid);
+        let status = request.try_wait();
+        eprintln!(
+            "no file request reached the silent peer, serving child {pid} running: {serving}, client status: {status:?}"
         );
+        {
+            let trace = lock(&self.trace);
+            eprintln!("{} packets recorded since silence", trace.len() - after);
+            for Packet { port, header, .. } in trace.iter().skip(after) {
+                eprintln!(
+                    "port {port}, type {}, flags {:#04x}, sequence {}, call {}",
+                    header.packet_type, header.flags, header.sequence, header.call
+                );
+            }
+        }
+        if matches!(status, Ok(None)) {
+            let _ = request.kill();
+        }
+        let output = request_output(request);
+        panic!("no file request reached the silent peer, client output: {output:?}");
     }
 
     pub(super) fn queue_idle(&self) {
@@ -162,12 +183,13 @@ fn record(
     sockets: &[UdpSocket; 2],
     trace: &Mutex<Vec<Packet>>,
     stop: &AtomicBool,
-    silent: &AtomicBool,
+    file_silent: &AtomicBool,
 ) {
     let mut models = Models::with_file_address(Ipv4Addr::LOCALHOST).unwrap();
     models.replace_file(4, SOCKET_BYTES.to_vec()).unwrap();
     let clock = SystemClock::new(OsTime);
     let mut bytes = [0; PACKET_MAX + 1];
+    let [_, file] = ENDPOINTS;
     while !stop.load(Ordering::Acquire) {
         let mut received = false;
         for (socket, endpoint) in sockets.iter().zip(ENDPOINTS) {
@@ -182,7 +204,8 @@ fn record(
             let port = socket.local_addr().unwrap().port();
             lock(trace).push(Packet { at, header, port });
             received = true;
-            if !silent.load(Ordering::Acquire)
+            // Every fresh lookup needs the location peer before it can call the file peer.
+            if (endpoint != file || !file_silent.load(Ordering::Acquire))
                 && let Some(replies) = models.exchange(endpoint, &bytes[..len])
             {
                 for reply in replies {

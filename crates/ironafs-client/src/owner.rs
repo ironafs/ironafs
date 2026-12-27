@@ -485,18 +485,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     .unwrap_or_default(),
             )
         });
-        let deadline = crate::time::deadline_after(
-            self.clock,
-            ironafs_time::ClockKind::Boot,
-            &ingress.arrival,
-            length,
-        )
-        .map_err(|_| {
-            if self.send_limit.is_some() {
-                self.stop(crate::SendCutoff::Clock);
-            }
-            NotSentCause::ClockFailed
-        })?;
+        let deadline = self
+            .deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)
+            .map_err(|_| {
+                if self.send_limit.is_some() {
+                    self.stop(crate::SendCutoff::Clock);
+                }
+                NotSentCause::ClockFailed
+            })?;
         Ok((ingress, deadline))
     }
 
@@ -510,11 +506,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Samples without applying the ordinary owner clock-fault machinery.
     fn sample_clock(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
         let now = self.clock.sample();
-        if let Some(limit) = &mut self.send_limit
-            && let Err(reason) = limit.check_time(now)
-        {
-            self.stop(reason);
-        }
+        self.check_sample(now);
         now
     }
 

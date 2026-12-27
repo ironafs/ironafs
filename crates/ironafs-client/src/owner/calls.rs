@@ -17,7 +17,7 @@ use ironafs_rx::{
 use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
 
 use super::{Connection, Owner};
-use crate::{Context, Datagram, Io, Server, time::deadline_after};
+use crate::{Context, Datagram, Io, Server};
 
 const DRAIN_LIMIT: usize = 1_024;
 
@@ -129,6 +129,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Refuses a closed connection, wrong server kind or exhausted admission.
     pub fn begin(&mut self, call: Call<'_>) -> Result<(), RpcError> {
         if self.send_limit.is_some() {
+            self.pending_read = None;
+            self.finish_close();
             self.drain(&[], call.cancel.as_ref(), Some(call.deadline))
                 .map_err(|error| match error {
                     PublishError::Refused(cause) => RpcError::NotSent(cause),
@@ -341,6 +343,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Returns admission, transport or fileserver fence failures.
     pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply, CallError> {
         if self.send_limit.is_some() {
+            self.pending_read = None;
+            self.finish_close();
             self.drain(&[], call.cancel.as_ref(), Some(call.deadline))
                 .map_err(|error| match error {
                     PublishError::Refused(cause) => rpc(cause, false),
@@ -369,10 +373,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
     }
 
-    fn poll(&mut self, cancel: &dyn Watch) -> Result<(), NotSentCause> {
-        struct Poll {
-            arrival: Stamp,
-        }
+    pub(super) fn poll(&mut self, cancel: &dyn Watch) -> Result<(), NotSentCause> {
         if cancel.is_set() {
             return Ok(());
         }
@@ -392,17 +393,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         for due in boot.into_iter().chain(awake) {
             delay = delay.min(due.unwrap_or(Duration::ZERO));
         }
-        let poll = Poll { arrival };
-        // A lab wait must expire at the boot mark even if the host suspends.
         let kind = if self.send_limit.is_some() {
             ClockKind::Boot
         } else {
             ClockKind::Awake
         };
-        let deadline = deadline_after(self.clock, kind, &poll.arrival, delay);
+        let deadline = self.deadline_from_arrival(kind, arrival, delay);
         if deadline
             .is_ok_and(|deadline| self.clock.wait(cancel, &deadline, cancel) != Waited::ClockFailed)
         {
+            if self.send_limit.is_some() {
+                self.sample()?;
+            }
             Ok(())
         } else {
             self.fault();

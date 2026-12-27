@@ -19,13 +19,16 @@ use std::{
     time::Duration,
 };
 
-use ironafs_client::{Cutoff, SendCutoff, SendLimit};
-use ironafs_fuse::{driver::Device, init::Negotiated};
-use ironafs_time::{AwakeDeadline, BootDeadline, Stamp};
+use ironafs_client::{Cutoff, SendLimit};
+use ironafs_fuse::driver::Device;
+use ironafs_time::{AwakeDeadline, BootDeadline};
 
 use crate::mount::{
     LabMount, RunMode, RunTimes, RunVerdict, adapter,
-    limit::{ChildEnd, STEP, clean_sample, detach_step, watch_mark, watch_parent},
+    limit::{
+        self, ChildEnd, STEP, SampleFault, TimedDevice, clean_sample, detach_step, watch_mark,
+        watch_parent, with_dumps_disabled,
+    },
 };
 use crate::{
     CALLBACK_PORT, Link, OsTime, Source as _, SystemClock, SystemRandom, model::ModelLink,
@@ -50,13 +53,27 @@ pub fn start_timed_child(
     mode: RunMode,
     times: RunTimes,
 ) -> io::Result<(File, ProcessLimit)> {
-    ironafs_os::disable_dumps().map_err(io::Error::other)?;
+    with_dumps_disabled(
+        || ironafs_os::disable_dumps().map_err(io::Error::other),
+        || start_watchers(ids, mode, times),
+    )
+}
+
+fn start_watchers(
+    ids: ChildIds,
+    mode: RunMode,
+    times: RunTimes,
+) -> io::Result<(File, ProcessLimit)> {
     let device = serving_device(ids)?;
     let watcher_clock = SystemClock::new(OsTime);
-    times.validate(&watcher_clock, mode)?;
+    times
+        .validate(&watcher_clock, mode)
+        .map_err(SampleFault::into_io)?;
     let serve_clock = SystemClock::new(OsTime);
-    let handoff = times.validate(&serve_clock, mode)?;
-    let parent_pipe = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let handoff = times
+        .validate(&serve_clock, mode)
+        .map_err(SampleFault::into_io)?;
+    let mut parent_pipe = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     if !parent_pipe.metadata()?.file_type().is_fifo() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -66,7 +83,7 @@ pub fn start_timed_child(
     thread::Builder::new()
         .name("mount-parent".into())
         .spawn(move || {
-            watch_parent(parent_pipe);
+            watch_parent(&mut parent_pipe);
             ProcessLimit::cutoff();
         })?;
     thread::Builder::new()
@@ -79,48 +96,19 @@ pub fn start_timed_child(
         times,
         clock: serve_clock,
         handoff,
+        cutoff: ProcessLimit::cutoff,
     };
     limit.check();
     Ok((device, limit))
 }
 
-/// The serving thread's independent check and the absolute times for the owner.
-#[derive(Debug)]
-pub struct ProcessLimit {
-    times: RunTimes,
-    clock: SystemClock<OsTime>,
-    handoff: Stamp,
-}
+/// The serving thread's process limit with its own system clock history.
+pub type ProcessLimit = limit::ProcessLimit<SystemClock<OsTime>>;
 
 impl ProcessLimit {
-    /// The limit to use for startup, requests, calls and waits.
-    #[must_use]
-    pub fn mark(&self) -> BootDeadline {
-        self.times.mark()
-    }
-
-    /// The outer limit used to classify post-send observations.
-    #[must_use]
-    pub fn end(&self) -> BootDeadline {
-        self.times.end()
-    }
-
-    /// Ends the process if the serving thread cannot prove it is before the mark.
-    pub fn check(&self) {
-        if !clean_sample(&self.clock).is_ok_and(|now| !self.mark().has_passed(now.boot)) {
-            Self::cutoff();
-        }
-    }
-
     /// Ends all serving threads and closes all process descriptors.
     pub fn cutoff() -> ! {
         std::process::abort()
-    }
-}
-
-impl Cutoff for ProcessLimit {
-    fn stop(&self, _reason: SendCutoff) -> ! {
-        Self::cutoff()
     }
 }
 
@@ -194,32 +182,6 @@ pub fn serve_timed_models(
     )
 }
 
-/// Checks the serving thread immediately before and after each device operation.
-struct TimedDevice<'a, D> {
-    device: D,
-    limit: &'a ProcessLimit,
-}
-
-impl<D: Device> Device for TimedDevice<'_, D> {
-    fn receive(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.limit.check();
-        let received = self.device.receive(buffer);
-        self.limit.check();
-        received
-    }
-
-    fn send(&self, reply: &[u8]) -> io::Result<usize> {
-        self.limit.check();
-        let sent = self.device.send(reply);
-        self.limit.check();
-        sent
-    }
-
-    fn protocol_settled(&self, negotiated: Negotiated) {
-        self.device.protocol_settled(negotiated);
-    }
-}
-
 /// Mounts, passes the absolute times and lifetime pipe, then supervises detach.
 ///
 /// # Errors
@@ -259,7 +221,11 @@ pub fn run_timed_parent(
             ChildEnd::Failure
         };
         let before_end = match detached {
-            Ok(timely) => timely,
+            Ok(false) => {
+                eprintln!("detach was not proved before the run end");
+                false
+            }
+            Ok(true) => true,
             Err(error) if matches!(child, ChildEnd::Aborted) => {
                 eprintln!("detach failed: {error}");
                 false

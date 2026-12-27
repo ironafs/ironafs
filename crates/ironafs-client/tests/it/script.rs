@@ -26,7 +26,8 @@ use ironafs_time::{
 };
 
 use super::client::{
-    Call, Context, Datagram, Io, Owner, Policy, Received, Server, Ticket, time::deadline_after,
+    Call, CheckedSend, Context, Datagram, Io, Owner, Policy, Received, SendCutoff, SendRefusal,
+    Server, Ticket, time::deadline_after,
 };
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
@@ -191,6 +192,27 @@ impl Datagram for Script {
             state.accepted += 1;
         }
         result
+    }
+
+    fn send_checked(
+        &mut self,
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Io<()>> {
+        if !endpoints.contains(&peer) {
+            return CheckedSend::Refused(SendRefusal::Destination);
+        }
+        if let Err(reason) = time() {
+            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
+        }
+        let result = self.send(local, peer, bytes);
+        CheckedSend::Attempted {
+            result,
+            cutoff: time().err(),
+        }
     }
 }
 

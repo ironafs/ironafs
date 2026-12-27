@@ -9,7 +9,9 @@ use std::{
     time::Duration,
 };
 
-use ironafs_time::{BootDeadline, BootInstant, Clock, Stamp};
+use ironafs_client::{Cutoff, SendCutoff};
+use ironafs_fuse::{driver::Device, init::Negotiated};
+use ironafs_time::{BootDeadline, BootInstant, Clock, ClockError, Stamp};
 
 #[cfg(test)]
 mod tests;
@@ -76,7 +78,7 @@ impl RunTimes {
     }
 
     pub(super) fn new(clock: &dyn Clock, mode: RunMode) -> io::Result<Self> {
-        let start = clean_sample(clock)?.boot;
+        let start = clean_sample(clock).map_err(SampleFault::into_io)?.boot;
         let (total, reserve) = mode.bounds();
         let overflow = || io::Error::other("mount times overflow");
         let sending = total.checked_sub(reserve).ok_or_else(overflow)?;
@@ -90,7 +92,7 @@ impl RunTimes {
         [self.start, self.mark, self.end].map(|instant| instant.as_nanos().to_string())
     }
 
-    pub(super) fn validate(self, clock: &dyn Clock, mode: RunMode) -> io::Result<Stamp> {
+    pub(super) fn validate(self, clock: &dyn Clock, mode: RunMode) -> Result<Stamp, SampleFault> {
         let sample = clean_sample(clock)?;
         let now = sample.boot;
         let (total, reserve) = mode.bounds();
@@ -108,10 +110,7 @@ impl RunTimes {
         {
             Ok(sample)
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid mount time handoff",
-            ))
+            Err(SampleFault::Handoff)
         }
     }
 
@@ -124,11 +123,30 @@ impl RunTimes {
     }
 }
 
-/// A fault on this clock history invalidates the rest of the run.
-pub(super) fn clean_sample(clock: &dyn Clock) -> io::Result<Stamp> {
-    let stamp = clock.sample().map_err(io::Error::other)?;
+/// A stack-only fault on this clock history invalidates the rest of the run.
+#[derive(Debug)]
+pub(super) enum SampleFault {
+    Read(ClockError),
+    Doubt,
+    Handoff,
+}
+
+impl SampleFault {
+    pub(super) fn into_io(self) -> io::Error {
+        match self {
+            Self::Read(error) => io::Error::other(error),
+            Self::Doubt => io::Error::other("doubtful mount boot time"),
+            Self::Handoff => {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid mount time handoff")
+            }
+        }
+    }
+}
+
+pub(super) fn clean_sample(clock: &dyn Clock) -> Result<Stamp, SampleFault> {
+    let stamp = clock.sample().map_err(SampleFault::Read)?;
     if stamp.doubt.boot != 0 {
-        return Err(io::Error::other("doubtful mount boot time"));
+        return Err(SampleFault::Doubt);
     }
     Ok(stamp)
 }
@@ -145,13 +163,107 @@ pub(super) fn watch_mark(clock: &dyn Clock, mark: BootDeadline, sleep: impl Fn(D
 }
 
 /// EOF, a byte, or a permanent read error all end the run.
-pub(super) fn watch_parent(mut pipe: impl Read) {
+pub(super) fn watch_parent(pipe: &mut impl Read) {
     let mut byte = [0];
     loop {
         match pipe.read(&mut byte) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            _ => return,
+            Err(error) => {
+                let interrupted = error.kind() == io::ErrorKind::Interrupted;
+                // The cutoff must not run a custom error's destructor.
+                std::mem::forget(error);
+                if !interrupted {
+                    return;
+                }
+            }
+            Ok(0 | 1..) => return,
         }
+    }
+}
+
+/// The child may start only once dump suppression succeeds.
+pub(super) fn with_dumps_disabled<T>(
+    disable_dumps: impl FnOnce() -> io::Result<()>,
+    start: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    disable_dumps()?;
+    start()
+}
+
+/// The serving thread's independent check and the absolute times for the owner.
+#[derive(Debug)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        unreachable_pub,
+        reason = "rule 15: tests on other hosts exercise the Linux limit"
+    )
+)]
+pub struct ProcessLimit<C> {
+    pub(super) times: RunTimes,
+    pub(super) clock: C,
+    #[cfg(target_os = "linux")]
+    pub(super) handoff: Stamp,
+    pub(super) cutoff: fn() -> !,
+}
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        unreachable_pub,
+        reason = "rule 15: tests on other hosts exercise the Linux limit"
+    )
+)]
+impl<C: Clock> ProcessLimit<C> {
+    /// The limit to use for startup, requests, calls and waits.
+    #[must_use]
+    pub fn mark(&self) -> BootDeadline {
+        self.times.mark()
+    }
+
+    /// The outer limit used to classify post-send observations.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn end(&self) -> BootDeadline {
+        self.times.end()
+    }
+
+    /// Ends the process if the serving thread cannot prove it is before the mark.
+    pub fn check(&self) {
+        if !clean_sample(&self.clock).is_ok_and(|now| !self.mark().has_passed(now.boot)) {
+            (self.cutoff)();
+        }
+    }
+}
+
+impl<C: Clock> Cutoff for ProcessLimit<C> {
+    fn stop(&self, _reason: SendCutoff) -> ! {
+        (self.cutoff)()
+    }
+}
+
+/// Checks the serving thread immediately before and after each device operation.
+pub(super) struct TimedDevice<'a, D, C> {
+    pub(super) device: D,
+    pub(super) limit: &'a ProcessLimit<C>,
+}
+
+impl<D: Device, C: Clock> Device for TimedDevice<'_, D, C> {
+    fn receive(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.limit.check();
+        let received = self.device.receive(buffer);
+        self.limit.check();
+        received
+    }
+
+    fn send(&self, reply: &[u8]) -> io::Result<usize> {
+        self.limit.check();
+        let sent = self.device.send(reply);
+        self.limit.check();
+        sent
+    }
+
+    fn protocol_settled(&self, negotiated: Negotiated) {
+        self.device.protocol_settled(negotiated);
     }
 }
 
