@@ -264,7 +264,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             (Lookup::REQUEST_CAP as usize, Lookup::REPLY_CAP as usize),
             None,
         )?;
-        let entry = lookup.decode(&entry.reply.bytes, &mut LookupDiagnostics::default())?;
+        let entry = lookup
+            .decode(&entry.reply.bytes, &mut LookupDiagnostics::default())?
+            .entry?;
         let site = entry.sites().next().ok_or(Error {
             procedure: Procedure::GetEntryByName,
             kind: ErrorKind::Offline,

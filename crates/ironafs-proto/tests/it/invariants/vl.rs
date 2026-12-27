@@ -237,8 +237,8 @@ fn check_resolution(entry: VolumeEntry<'_>, sites: &[Site]) {
 
 #[track_caller]
 fn check_entry_encoding(bytes: &[u8], name: &[u8], version: Version, entry: VolumeEntry<'_>) {
-    // Re-encode the interpreted projection. The uninterpreted fields may
-    // vary independently, including the unrequested volume id and unused rows.
+    // Re-encode the selected entry. The unselected ID and unused rows
+    // may vary independently of that selection.
     let name_wire = words(name.iter().copied().map(u32::from).chain([0]));
     assert_eq!(bytes.get(..name_wire.len()), Some(name_wire.as_slice()));
     let id = if version == Version::ReadWrite {
@@ -290,6 +290,8 @@ fn check_entry_encoding(bytes: &[u8], name: &[u8], version: Version, entry: Volu
     let actual = Lookup::new(name, name, version)
         .unwrap()
         .decode(&changed, &mut LookupDiagnostics::default())
+        .unwrap()
+        .entry
         .unwrap();
     assert_eq!((actual.volume, actual.flags), (entry.volume, entry.flags));
     assert!(actual.sites().eq(entry.sites()));
@@ -317,6 +319,17 @@ pub(crate) fn check_entry(bytes: &[u8], name: &[u8], version: Version) -> Result
     let actual = request
         .decode(bytes, &mut diagnostics)
         .map_err(|error| error.kind);
+    assert_eq!(
+        actual
+            .as_ref()
+            .map(|reply| (reply.read_write_id, reply.read_only_id))
+            .map_err(|error| *error),
+        match &expected {
+            Ok(_) | Err(Offline) => Ok((VolumeId(word(bytes, 248)), word(bytes, 249))),
+            Err(error) => Err(*error),
+        }
+    );
+    let actual = actual.and_then(|reply| reply.entry.map_err(|error| error.kind));
     assert_eq!(
         actual.map(|entry| (entry.volume, entry.flags, entry.sites().collect())),
         expected

@@ -78,6 +78,9 @@ fn lookup_qualifies_only_whole_flag_combinations() {
     use ErrorKind::{Offline, ReplyInvalid};
     use Version::{ReadOnly, ReadWrite};
 
+    let excess_rows = [
+        0x14, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12,
+    ];
     for (entry_flags, flags, rw, ro, unknown) in [
         (0x1000, &[0x14][..], &[0x14][..], &[][..], 0),
         (0x1000, &[0x14, 0x32], &[0x14], &[], 0),
@@ -87,39 +90,71 @@ fn lookup_qualifies_only_whole_flag_combinations() {
         (0x3000, &[0x14], &[], &[], 0),
         (0x3000, &[0x14, 0x32], &[], &[], 0),
         (0x7000, &[0x14, 0x12], &[], &[], 0),
+        (u32::MAX, &[0x14, 0x12], &[], &[], 0),
         (0x3000, &[0x12, 0x14], &[], &[], 0),
-        (0x3000, &[0x14, 0x12, 0x12, 0x12], &[], &[], 0),
         (0x3000, &[0x16, 0x12], &[], &[], 1),
         (0x3000, &[0x14, 0x16], &[], &[], 1),
         (0x3000, &[], &[], &[], 0),
         (0x3000, &[0x16; 13], &[], &[], 13),
-    ] {
+    ]
+    .into_iter()
+    .chain((4..=13).map(|count| (0x3000, &excess_rows[..count], &[][..], &[][..], 0)))
+    {
         let mut wire = capture(THREE);
         put_word(&mut wire, 65, u32::try_from(flags.len()).unwrap());
         put_word(&mut wire, 252, entry_flags);
         for (row, &flag) in flags.iter().enumerate() {
             put_word(&mut wire, 235 + row, flag);
         }
-        for (version, expected, id_word) in [(ReadWrite, rw, 248), (ReadOnly, ro, 249)] {
+        for (version, expected) in [(ReadWrite, rw), (ReadOnly, ro)] {
             let request = lookup(DEMO2, version);
-            for (id, error) in [(9, None), (0, Some(Offline)), (1 << 31, Some(ReplyInvalid))] {
-                put_word(&mut wire, id_word, id);
+            for (rw_id, ro_id) in [
+                (9, 11),
+                (0, 0),
+                (0, 11),
+                (9, 0),
+                (0x7fff_ffff, 0x7fff_ffff),
+                (0x8000_0000, 11),
+                (9, 0x8000_0000),
+                (u32::MAX, u32::MAX),
+            ] {
+                put_word(&mut wire, 248, rw_id);
+                put_word(&mut wire, 249, ro_id);
+                let id = if version == ReadWrite { rw_id } else { ro_id };
                 let mut diagnostics = LookupDiagnostics::default();
                 let result = request.decode(&wire, &mut diagnostics);
                 assert_eq!(diagnostics.site_unknown_flags, unknown, "{flags:x?}");
-                let expected_error = if expected.is_empty() {
-                    Some(Offline)
-                } else {
-                    error
-                };
-                if let Some(kind) = expected_error {
+                if !expected.is_empty() && id >= 0x8000_0000 {
                     assert_eq!(
-                        result.unwrap_err().kind,
-                        kind,
+                        result
+                            .map(|_| ())
+                            .map_err(|error| (error.kind, error.field)),
+                        Err((ReplyInvalid, "volume id")),
+                        "{entry_flags:x}, {flags:x?}, {version:?}, id {id}"
+                    );
+                    continue;
+                }
+                let reply = result.unwrap();
+                assert_eq!(
+                    (reply.read_write_id, reply.read_only_id),
+                    (VolumeId(rw_id), ro_id)
+                );
+                if expected.is_empty() || id == 0 {
+                    let field = if expected.is_empty() {
+                        "site flags"
+                    } else {
+                        "volume id"
+                    };
+                    assert_eq!(
+                        reply
+                            .entry
+                            .map(|_| ())
+                            .map_err(|error| (error.kind, error.field)),
+                        Err((Offline, field)),
                         "{entry_flags:x}, {flags:x?}, {version:?}, id {id}"
                     );
                 } else {
-                    let entry = result.unwrap();
+                    let entry = reply.entry.unwrap();
                     assert_eq!(entry.volume, VolumeId(id));
                     assert_eq!(entry.flags, entry_flags);
                     assert!(
@@ -139,7 +174,18 @@ fn lookup_checks_entry_extent_name_count_and_selected_id() {
     let mut diagnostics = LookupDiagnostics::default();
     let bytes = capture(TWO);
     let request = lookup(DEMO, Version::ReadWrite);
-    for len in [0, 1047, 1049, 4096, 4097] {
+    assert_eq!(bytes.len(), 1048);
+    for len in 0..1048 {
+        assert_eq!(
+            request
+                .decode(&bytes[..len], &mut diagnostics)
+                .unwrap_err()
+                .kind,
+            ErrorKind::ReplyInvalid,
+            "truncated at {len} bytes"
+        );
+    }
+    for len in [1049, 4096, 4097] {
         let mut resized = bytes.clone();
         resized.resize(len, 0);
         assert_eq!(
@@ -153,7 +199,6 @@ fn lookup_checks_entry_extent_name_count_and_selected_id() {
         (0, u32::from(b'x'), ErrorKind::VlEntryMismatch),
         (65, 14, ErrorKind::ReplyInvalid),
         (65, u32::MAX, ErrorKind::ReplyInvalid),
-        (248, 0, ErrorKind::Offline),
         (248, 1 << 31, ErrorKind::ReplyInvalid),
         (67, 65536, ErrorKind::ReplyInvalid),
         (69, 129, ErrorKind::ReplyInvalid),
@@ -183,20 +228,36 @@ fn lookup_checks_entry_extent_name_count_and_selected_id() {
         lookup(&name, Version::ReadWrite)
             .decode(&unterminated, &mut diagnostics)
             .unwrap()
+            .entry
+            .unwrap()
             .volume,
         VolumeId(0x2000_0000)
     );
-    let entry = request.decode(&bytes, &mut diagnostics).unwrap();
+    let reply = request.decode(&bytes, &mut diagnostics).unwrap();
+    assert_eq!(
+        (reply.read_write_id, reply.read_only_id),
+        (VolumeId(0x2000_0000), 0x2000_0001)
+    );
+    let entry = reply.entry.unwrap();
     for word in [9, 64, 88, 208, 209, 234, 237, 247, 249, 250, 251, 253, 261] {
         let mut changed = bytes.clone();
         put_word(&mut changed, word, u32::MAX);
-        let decoded = request.decode(&changed, &mut diagnostics).unwrap();
+        let decoded = request
+            .decode(&changed, &mut diagnostics)
+            .unwrap()
+            .entry
+            .unwrap();
         assert_eq!(decoded.volume, entry.volume);
         assert!(decoded.sites().eq(entry.sites()));
     }
     let suffixed = Lookup::new(b"vol.demo.readonly", DEMO, Version::ReadOnly).unwrap();
     assert_eq!(
-        suffixed.decode(&bytes, &mut diagnostics).unwrap().volume,
+        suffixed
+            .decode(&bytes, &mut diagnostics)
+            .unwrap()
+            .entry
+            .unwrap()
+            .volume,
         VolumeId(0x2000_0001)
     );
 }
@@ -229,7 +290,7 @@ fn lookup_checks_the_whole_name_and_all_active_identities() {
             put_word(&mut wire, 66 + 11 * row + 1, 65_536);
             let result = request.decode(&wire, &mut LookupDiagnostics::default());
             if valid {
-                assert_eq!(result.unwrap().sites().count(), selected);
+                assert_eq!(result.unwrap().entry.unwrap().sites().count(), selected);
             } else {
                 assert_eq!(
                     result.unwrap_err().kind,
@@ -362,7 +423,11 @@ fn resolution_excludes_failed_sites_and_calls_each_selected_identity_once() {
     let mut diagnostics = LookupDiagnostics::default();
     let bytes = capture(THREE);
     let request = lookup(DEMO2, Version::ReadOnly);
-    let entry = request.decode(&bytes, &mut diagnostics).unwrap();
+    let entry = request
+        .decode(&bytes, &mut diagnostics)
+        .unwrap()
+        .entry
+        .unwrap();
     let mut asked = Vec::new();
     let addr = Ipv4Addr::new(203, 0, 113, 5);
     let result = entry
@@ -386,7 +451,11 @@ fn resolution_excludes_failed_sites_and_calls_each_selected_identity_once() {
 
     let mut repeated = bytes;
     repeated.copy_within(77 * 4..88 * 4, 88 * 4);
-    let entry = request.decode(&repeated, &mut diagnostics).unwrap();
+    let entry = request
+        .decode(&repeated, &mut diagnostics)
+        .unwrap()
+        .entry
+        .unwrap();
     asked.clear();
     let valid = GetAddrs::new(FIRST).decode(&capture(ADDRS)).unwrap();
     let result = entry.resolve(false, &mut diagnostics, |request| {
@@ -408,6 +477,8 @@ fn resolution_preserves_site_order_and_checks_loopback_and_reply_identity() {
     let mut diagnostics = LookupDiagnostics::default();
     let entry = lookup(DEMO2, Version::ReadOnly)
         .decode(&bytes, &mut diagnostics)
+        .unwrap()
+        .entry
         .unwrap();
     let sites: Vec<_> = entry.sites().map(|site| site.server).collect();
     let loopback = Ipv4Addr::LOCALHOST;
