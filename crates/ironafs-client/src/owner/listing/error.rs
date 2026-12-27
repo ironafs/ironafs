@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Listing failures without peer reply or abort data.
+//! Anonymous volume read failures without peer reply or abort data.
 
 use core::fmt;
 
@@ -10,7 +10,7 @@ use ironafs_rx::{NoReplyCause, NotSentCause, RpcError};
 
 use crate::{CallError, PublishError, Server};
 
-/// The failed step of an anonymous listing and its reason.
+/// The failed step of an anonymous volume read and its reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListingError {
     /// A call was refused without sending.
@@ -23,20 +23,44 @@ pub enum ListingError {
     Protocol(Error),
     /// The sole read/write site is offline because its address was unusable.
     Address(Error),
-    /// The status cannot plan a whole directory fetch.
+    /// The status cannot plan a whole object fetch.
     Plan(Error),
-    /// A status denied the right to list the directory.
+    /// A status denied the directory operation.
     Denied(Procedure),
-    /// The data reply could supply no listing grant.
+    /// The data reply could supply no directory grant.
     Undecided,
     /// The directory decoder refused the object.
     Directory(DirError),
-    /// The operation could not allocate the names.
+    /// The operation could not allocate request-local storage.
     Allocation,
-    /// The completed listing failed its final fences.
+    /// The completed read failed its final fences.
     Publish(PublishError),
     /// Closing a connection encountered a failed clock sample.
     Close(Server, NotSentCause),
+    /// The name is absent from the freshly read directory.
+    NameAbsent,
+    /// The path requires a directory at this object.
+    DirectoryExpected,
+    /// The path requires a regular file at this object.
+    FileExpected,
+    /// The server reports a symbolic link or mount point.
+    LinkOrMount,
+    /// A path component has no octets.
+    EmptyComponent,
+    /// A path component is a single dot.
+    DotComponent,
+    /// A path component is a double dot.
+    DotDotComponent,
+    /// A path component contains a zero octet.
+    NulInComponent,
+    /// A path component contains a slash.
+    SlashInComponent,
+    /// The path has too many components.
+    PathTooDeep,
+    /// The request exhausted its fileserver call budget.
+    CallLimit,
+    /// The planning length exceeds the caller's file size limit.
+    FileTooLarge,
 }
 
 impl ListingError {
@@ -80,12 +104,24 @@ impl fmt::Display for ListingError {
             Self::Stale(procedure) => write!(f, "{}: fileserver result crossed", procedure.name()),
             Self::Protocol(error) => error.fmt(f),
             Self::Address(error) => write!(f, "volume offline: {error}"),
-            Self::Plan(error) => write!(f, "plan listing fetch: {error}"),
-            Self::Denied(procedure) => write!(f, "{}: listing denied", procedure.name()),
-            Self::Undecided => f.write_str("fs.fetch_data64: listing right undecided"),
+            Self::Plan(error) => write!(f, "cannot plan fetch ({error})"),
+            Self::Denied(procedure) => write!(f, "{} denied directory access", procedure.name()),
+            Self::Undecided => f.write_str("fs.fetch_data64 left directory access undecided"),
             Self::Directory(error) => error.fmt(f),
-            Self::Allocation => f.write_str("listing allocation failed"),
-            Self::Publish(error) => write!(f, "publish listing: {error}"),
+            Self::Allocation => f.write_str("could not allocate read storage"),
+            Self::Publish(error) => write!(f, "could not publish read result ({error})"),
+            Self::NameAbsent => f.write_str("name absent"),
+            Self::DirectoryExpected => f.write_str("directory required"),
+            Self::FileExpected => f.write_str("regular file required"),
+            Self::LinkOrMount => f.write_str("symbolic link or mount point refused"),
+            Self::EmptyComponent => f.write_str("empty path component"),
+            Self::DotComponent => f.write_str("dot path component"),
+            Self::DotDotComponent => f.write_str("double dot path component"),
+            Self::NulInComponent => f.write_str("zero octet in path component"),
+            Self::SlashInComponent => f.write_str("slash in path component"),
+            Self::PathTooDeep => f.write_str("too many path components"),
+            Self::CallLimit => f.write_str("too many fileserver calls"),
+            Self::FileTooLarge => f.write_str("file exceeds caller size limit"),
             Self::Close(server, cause) => {
                 let server = match server {
                     Server::Location => "volume location",

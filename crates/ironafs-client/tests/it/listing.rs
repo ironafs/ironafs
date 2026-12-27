@@ -18,6 +18,7 @@ use super::script::{
 };
 
 mod fixture;
+mod path;
 
 use fixture::{FILE, Frames, STATUS_START, VL, endpoint, patch};
 
@@ -48,6 +49,20 @@ fn driver() -> Script {
 
 #[track_caller]
 fn assert_requests(script: &Script, frames: &Frames, expected: &[(usize, u32)]) {
+    assert_request_bodies(
+        script,
+        expected
+            .iter()
+            .map(|&(step, call)| (step, call, frames.requests[step].as_slice())),
+    );
+}
+
+#[track_caller]
+fn assert_request_bodies<'a>(
+    script: &Script,
+    expected: impl IntoIterator<Item = (usize, u32, &'a [u8])>,
+) {
+    let expected: Vec<_> = expected.into_iter().collect();
     let actual: Vec<_> = script
         .writes()
         .into_iter()
@@ -55,19 +70,13 @@ fn assert_requests(script: &Script, frames: &Frames, expected: &[(usize, u32)]) 
         .filter(|(bytes, _)| bytes[20] == 1 && bytes[21] == 5)
         .collect();
     assert_eq!(actual.len(), expected.len());
-    for ((bytes, destination), &(step, call)) in actual.iter().zip(expected) {
+    for ((bytes, destination), (step, call, body)) in actual.iter().zip(expected) {
         let (address, service, connection) = endpoint(step);
         assert_eq!(*destination, address);
         let serial = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
         assert_eq!(
             bytes,
-            &packet(
-                [42, connection, call, 1, serial],
-                1,
-                5,
-                service,
-                &frames.requests[step]
-            ),
+            &packet([42, connection, call, 1, serial], 1, 5, service, body),
         );
     }
 }
