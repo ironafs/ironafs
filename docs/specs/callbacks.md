@@ -525,18 +525,18 @@ is broken.
    entry, data, listing, fetch or grant derived from it, including in
    the OS. Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
-   location keeps C33's own rules. **One exception:** a node or an open
-   handle may keep what
+   location keeps C33's own rules. **One exception:**
    [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
-   and 3, allows, to name its object, to compare and to refuse. For every
-   page of a listing, the empty last one too, fetch the listing and
-   authority afresh (C22, point 6). A page that continues a listing fails
-   with `Stale` if the directory changed; one from the start begins anew
+   and 3, lists what a node may keep to name its object and to check who looked
+   it up, and what an open handle may keep to name, compare, narrow and refuse.
+   For every page of a listing, the empty last one too, fetch the listing and
+   authority afresh (C22, point 6). A page that continues a listing fails with
+   `Stale` if the directory changed; one from the start begins anew
    ([vfs-contract.md](vfs-contract.md), 5.5, point 3). A binding likewise keeps
-   file mappings out of this path unless its C15 gate establishes the
-   required fault and revocation behavior. Keep callback trust at none
-   and send no keepalive in this path. The K establishment, scheduling
-   and trust rules apply to the wider service.
+   file mappings out of this path unless its C15 gate establishes the required
+   fault and revocation behavior. Keep callback trust at none and send no
+   keepalive in this path. The K establishment, scheduling and trust rules
+   apply to the wider service.
    See [keepalive-and-server-time.md](keepalive-and-server-time.md),
    5.6, points 1 to 10. TC1 and ADR
    0015 row 7 still cover any callback record the server itself holds.
@@ -1113,9 +1113,9 @@ point 7). The service never sends a datagram itself.
      is fenced on the other five values: the check names each value that
      changed, and a change of the local volume epoch alone does not fail
      it. No entry keeps its tuple, so no serve compares it again, and
-     no later reader can reach it under any epoch. What a node or
-     an open handle keeps (5.1.1, point 2; ADR 0016, point 3) is no such
-     answer: it is served to no one and grants nothing.
+     no later reader can reach it under any epoch. What a node
+     or an open handle keeps by the lists of ADR 0016, point 3 (5.1.1,
+     point 2) is no such answer: it is served to no one and grants nothing.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
    Before giving an answer from K, the cache runs the fence check
    (point 2) against the entry's recorded tuple. A failed check makes the entry

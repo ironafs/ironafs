@@ -3,11 +3,14 @@
 
 # 0016: Listings and file times of a mount that keeps nothing
 
-Status: accepted (2026-12-26), by the owner. Part of issue #90; it has no
-design issue of its own. Class S. Where nothing may be kept between requests,
-it partly supersedes C22, point 7 (Firm), and C20, point 1 (Working), of
-[ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and
-C46, point 4 (Working), read for two file times; neither is superseded.
+Status: accepted (2026-12-26). The owner decided the first paragraphs of points
+1 and 2 on that day. The rest, point 3 with it, was proposed by the
+maintainer's controller session and takes effect with the owner's approval of
+this record's merge. Part of issue #90; it has no design issue of its own.
+Class S. Where nothing may be kept between requests, it partly supersedes C22,
+point 7 (Firm), and C20, point 1 (Working), of
+[ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,
+point 4 (Working), read for two file times; neither is superseded.
 Numbers 0012 to 0014 are held by drafts that have not landed.
 
 ## Context
@@ -55,17 +58,24 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      to its context, generation, handle, directory incarnation and version, and
      one that is not good there is refused. The state kept for cookies is
      bounded.
+   - **A later page** belongs to the snapshot that issued its cookie, up to and
+     including the moment its answer is given. A newer snapshot never stands in
+     for that one, not even with the same version. A start that fails or is
+     cancelled leaves the enumeration before it as it was.
    - **The volume's incarnation.** C13, point 1, stands: the open binds the
-     handle to it, or fails. A known difference ends the handle, also when
-     other evidence is missing. Missing evidence is never taken for a match;
-     alone, it refuses the operation and leaves the handle.
+     handle to it, or fails. Every later operation of the handle that asks a
+     server (each page, the empty last one too, and each read of a file)
+     succeeds only once its own evidence matches what was bound at the open. A
+     known difference ends the handle, also when other evidence is missing.
+     Missing evidence is never taken for a match; alone, it refuses the
+     operation and leaves the handle.
    - **Rights.** Every page needs a current rights grant on the live directory
      (C22, point 6).
    - **Left to the specification of each such mount:** how cookies are told
-     apart, when a handle's state changes, and which location values are
-     compared and where they may come from (C24, points 3 and 4, bind here
-     too). No mount of this kind is built until its specification says all of
-     it.
+     apart, when a handle's state changes, how a page stays with its snapshot,
+     and which location values are compared and where they may come from (C24,
+     points 3 and 4, bind here too). No mount of this kind is built until its
+     specification says all of it.
    - Wherever the directory's contents may be kept, C22, point 7, stands as it
      is.
 2. **Times that the server does not supply.** Where the server supplies no
@@ -79,29 +89,47 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
    - A time that the server did send, that the reply at hand carries and that
      cannot be represented is still an error. A time the reply has no field
      for fails nothing.
-3. **What a node or an open handle may keep.** **Working,** as an exception to
-   C20, point 1. Revisit if: the specification of such a mount shows that it
-   needs something else, or can do with less. While it lives, a node or an open
-   handle, of a file or a directory, may keep:
-   - the identity of its object;
-   - the location evidence that binds it (C13, point 1);
-   - for a directory handle, also the snapshot and the state of its cookies.
-
-   This serves to name the object in a new call, to compare, and to refuse. It
-   is never served as an answer, never shared and never authority. No request
-   made under a credential uses it (C19, point 1), and kept location evidence
-   chooses no server: that stays with C33, point 7.
+3. **What a node and a handle may keep.** **Working,** as an exception to C20,
+   point 1. Revisit if: the specification of such a mount shows that it needs
+   something else, or can do with less.
+   - **A node** may keep its object's identity (C11, point 1) and what the check
+     of an earlier lookup needs: which credential context, at which generation,
+     looked it up on which binding (vfs-contract.md, 5.4, point 6, with its one
+     exception for a binding's root). It keeps no location evidence: C13, point
+     1, binds handles, not nodes.
+   - **An open handle,** of a file or a directory, may keep its object's
+     identity, the location evidence of its open and the rights at open; for a
+     directory, also the snapshot and the state of its cookies. All of it is
+     bound to the handle's context and generation (C13, point 1). Its open mode
+     and its binding are the client's own, and no data from a call.
+   - **The rights at open only narrow.** Current rights are fetched afresh for
+     each operation, and the operation gets no more than both allow (C13, point
+     2). Where opens cannot be told apart, any reduction revokes the handle
+     (C13, point 3). The kept rights never grant anything.
+   - **It ends with its generation.** What a context obtained is not used after
+     its generation retires, and no later generation inherits it, an anonymous
+     one included (C18, points 1 and 7). It goes with the node or the handle at
+     the latest.
+   - **What it is for:** to name the object in a new call, to compare, to narrow
+     and to refuse. It is never served as an answer and never crosses contexts
+     (C18, point 2); a handle passed on purpose keeps its opener's (C18, point
+     3). No request made under a credential uses it (C19, point 1). Kept
+     location evidence chooses no server: that stays with C33, point 7.
+   - **Left to the specification of each such mount:** how a lookup is recorded
+     and checked, and how the binding's reference is checked when an open claims
+     its reply. vfs-contract.md, section 13, Q11 and Q12, stay open here. No
+     node or handle of such a mount is built until that is said.
 
    Why: without it there can be no such mount. The operating system comes back
    with a node or a handle and no name, so the client has to know which object
-   that stands for.
+   that stands for, and what the open was allowed.
 
 ### What it supersedes
 
 | Line | Its words | Now |
 |---|---|---|
 | C22, point 7 (Firm) | "the cookie is checked against the handle's own snapshot, not against the directory's live version." | point 1, only where nothing may be kept between requests |
-| C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | the same, but for what points 1 and 3 let a node or an open handle keep |
+| C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | the same, but for the snapshot of point 1 and, with the merge of this record, for the closed lists of point 3 |
 
 Read, not superseded:
 
@@ -110,14 +138,15 @@ Read, not superseded:
 | L1, point 2 (Firm) | "a made-up attribute" | point 2 says what is none |
 | C46, point 4 (Working) | "a made-up attribute" | the same |
 
-No other firm line changes. C13, point 1, C19, C22, point 6, and the last
-sentence of C22, point 7, are applied.
+No other firm line changes. C13, points 1 to 3, C18, points 1 to 3 and 7, C19,
+C22, point 6, and the last sentence of C22, point 7, are applied.
 
 ## Consequences
 
-- **Every page costs the whole directory.** The first read path fetches a
-  directory in one piece, so a long listing fetches all of it for each page,
-  and once more for the empty page that ends it.
+- **Every page asked for costs the whole directory.** The first read path
+  fetches a directory in one piece, so a listing fetches all of it for each page
+  that the layer asks for. That includes an empty last page where the layer asks
+  for one, as Linux was observed to do (fuse-codec.md, 5.5, point 12).
 - **A long listing can fail.** If the directory is seen to have changed, the
   next page is answered with `ESTALE` on Linux. What `ls` then prints is not
   measured (fuse-codec.md, section 13, Q1, part 1). A directory that changes
@@ -158,12 +187,10 @@ sentence of C22, point 7, are applied.
 
 ## Review
 
-**Who decides.** The owner decided the first paragraphs of points 1 and 2 on
-2026-12-26, but for the words after "Firm". Point 3 is the maintainer's
-controller session's proposal, and the owner's to approve with the merge. The
-rest was written by `claude-code:claude-opus-5-6`.
+**Who decides.** As the status line says. All of the text but the owner's two
+paragraphs was written by `claude-code:claude-opus-5-6`.
 
-**Three texts were read** on 2026-12-26 by two families, `codex:gpt-6.2-sol`
+**Four texts were read** on 2026-12-26 by two families, `codex:gpt-6.2-sol`
 (xhigh, codex CLI) and `gemini:gemini-4-neon-high`. Neither disputes the
 owner's two rules. Counts are blockers/majors/minors; every verdict is FAIL.
 
@@ -171,37 +198,36 @@ owner's two rules. Counts are blockers/majors/minors; every verdict is FAIL.
 |---|---|---|---|
 | `67af3213` | 0/10/2 | 2/6/0 | what the rules left out: cookies, incarnation, count, rights; other pages that still said the old thing |
 | `b231675a` | 0/6/4 | 0/5/0 | the mechanism added for cookies and incarnation; places the sweep had missed |
-| `26a773de` | 0/6/0 | 0/3/0 | that mechanism only |
+| `26a773de` | 0/6/0 | 0/3/0 | that mechanism, and Q11 of volume-incarnation.md |
+| `ead9509b` | 0/4/3, security FAIL | 0/3/0, security FAIL | requirements lost when the mechanism left; point 3 too wide for nodes, and without the rights at open |
 
-**Why the mechanism left.** Each repair added rules on how cookies are marked,
-when a handle's state changes and which location values count, and each next
-reading found faults in those rules and none in the decisions. They depend on
-the submission fence, the order of entries and the source of the location
-entry, which a decision record does not specify. So this record now says what
-must hold, and the specification of each such mount says how. What the first
-two readings found in the rest (the times, the grant for every page, C20 and
-C46, STATX's mask, the citations) stays repaired; the third found no fault in
-it.
+**Why the mechanism left** after the third reading. Each repair added rules on
+how cookies are marked, when a handle's state changes and which location values
+count, and the next reading found faults in those rules and none in the
+decisions. They rest on parts that a decision record does not specify, so they
+went to each mount's specification. Of the nine findings of that reading, all
+confirmed, three were repaired as requirements and six went with the mechanism.
 
-**The nine last findings:**
+**The ten findings on `ead9509b`,** all confirmed and answered in this text:
 
-| Finding | From | Disposition |
+| Finding | From | Answer |
 |---|---|---|
-| A page from the start was compared with the old snapshot | codex | confirmed; fixed in point 1, vfs-contract.md, 5.5, and callbacks.md, 5.1.1 |
-| Evidence can be missing and show a difference at once | codex | confirmed; fixed in point 1: the known difference ends the handle |
-| volume-incarnation.md, Q11, said that it blocks nothing yet | gemini | confirmed; fixed there. The choice of error goes to the mount's specification |
-| A start displaced by another is retried instead of refused (two findings) | both | confirmed; rule removed, for the mount's specification |
-| The furthest position can fall, or stay behind (two findings) | both | confirmed; rule removed, for the mount's specification |
-| A furthest position does not prove that a cookie was issued | codex | confirmed; rule removed, for the mount's specification |
-| A location entry from another context could end a handle | codex | confirmed; list of values removed. Point 1 names C24 and leaves the source to the mount's specification |
+| Point 3 left out the rights at open | both (two findings) | point 3: kept, and only ever narrowing |
+| A node could keep location evidence, and nothing kept the check of its lookup | both (two findings) | point 3: nodes and handles apart; the notes at C20, in callbacks.md and in volume-incarnation.md follow |
+| What a node keeps could outlive its context's generation | gemini | point 3: it ends with the generation; C18 is among the lines applied |
+| No match of the incarnation was asked of each later operation | codex | point 1, "The volume's incarnation"; volume-incarnation.md, 5.4, point 1 |
+| Overlapping pages and starts had no rule | codex | point 1, "A later page" |
+| AC15 refused every file open on an unrecorded volume | codex (minor) | volume-incarnation.md, 10.5: only an open that must pin a record |
+| Point 3 read as approved already | codex (minor) | the status line, the table above, C20's note and the index |
+| The fetch for an empty last page was stated for every system | codex (minor) | "Consequences": per page asked for |
 
-This text has not been read by a reviewer yet.
+No reviewer has read this text yet.
 
 **The supersession sweep** (2026-12-26) covered the whole repository but for the
 review records and research notes. Searched: "C22" with points 6 and 7, "C20",
 "C46" with point 4, "L1, point 2", "made-up attribute", "snapshot", "cookie",
 "enumeration", "access time", "change time", "atime", "ctime", "Q5" and "ADR
-0016".
+0016"; and, for point 3, "node" beside "handle".
 
 | File | What was done |
 |---|---|

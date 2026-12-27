@@ -115,9 +115,9 @@ ADR 0004, C20, point 1 (**Working**):
 >    no cache entry, no shared fetch, no reuse.
 
 [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3,
-partly supersedes this line: where nothing may be kept between requests, a node
-or an open handle may still keep the location evidence that binds it (5.4,
-point 1).
+partly supersedes this line, as that record's status says: where nothing may be
+kept between requests, an open handle may still keep the location evidence of
+its open (5.4, point 1). A node keeps none.
 
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
@@ -534,11 +534,12 @@ in this order `[OWN]`:
    volume's incarnation at its open (C13, point 1), by the location evidence
    it keeps itself
    ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
-   and 3). A known difference ends that handle; missing evidence alone
-   refuses the operation and is never a match. Which values are compared, and
-   where they may come from, is for the mount's own specification. It makes no
-   record and no `epoch`, is no outcome of this section, and tells no other
-   context anything.
+   and 3). A node keeps none. Every later operation of the handle that asks
+   a server succeeds only once its own evidence matches what was bound. A known
+   difference ends that handle; missing evidence alone refuses the operation
+   and is never a match. Which values are compared, and where they may come
+   from, is for the mount's own specification. It makes no record and no
+   `epoch`, is no outcome of this section, and tells no other context anything.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -1169,12 +1170,13 @@ able to restore a volume from a dump it holds:
   evicts C's own least recently used unpinned floor record. Variant 1:
   C holds a handle on each of its floor volumes and observes one more.
   Result: "unrecorded": a read of a file there fetches and caches
-  nothing; an open of a file, and a directory listing that would make a
-  directory snapshot with contents kept, are each refused as busy. When C
-  closes one handle, its next observation gets a record. Variant 2: one other
-  context D has used none of its records for `inc.records.idle_reclaim_after`.
-  Result: C's next record reclaims
-  D's least recently used unpinned shared-part record; D's floor and
+  nothing; an open of a file that must pin a record, and a directory listing
+  that would make a directory snapshot with contents kept, are each refused as
+  busy. An open whose handle is no holder (5.2, point 5) is not refused for
+  this. When C closes one handle, its next observation gets a record. Variant
+  2: one other context D has used none of its records for
+  `inc.records.idle_reclaim_after`. Result: C's next record reclaims D's least
+  recently used unpinned shared-part record; D's floor and
   pinned records are untouched; D's next observation of that volume is
   "new". Variant 3: the shared part has room and C holds a full floor
   below `inc.records.per_context_max`. Result: C's next record is made

@@ -581,8 +581,9 @@ C13.2, C13.3: Firm].
      A page from cookie 0 begins a new snapshot, the directory's version and
      entry count. Every later page, the empty last one too, fails with
      `Stale` if either differs from it [ADR 0016, point 1: Firm]. The rest of
-     what that point asks (cookies, the volume's incarnation) is met as the
-     mount's own specification says, and no code is written before it does.
+     what that point asks (cookies, a page's tie to its snapshot, the volume's
+     incarnation) is met as the mount's own specification says, and no code is
+     written before it does.
 
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone

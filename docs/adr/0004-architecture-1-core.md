@@ -1167,9 +1167,10 @@ C19.
 
 1. Data from an unauthenticated call lives only in that request's buffers:
    no cache entry, no shared fetch, no reuse.
-   (Partly superseded by ADR 0016, points 1 and 3: a node or an open handle
-   may keep what names and binds it, and a directory handle the state of its
-   listing.)
+   (Partly superseded by ADR 0016, where nothing may be kept between
+   requests: by its point 1 for a listing's snapshot, and by its point 3, in
+   effect with the owner's approval of that record's merge, for what names a
+   node and what binds an open handle.)
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
