@@ -244,6 +244,10 @@ impl Time {
         self.clock.advance(d).unwrap();
     }
 
+    pub(super) fn suspend(&self, d: Duration) {
+        self.clock.suspend(d).unwrap();
+    }
+
     /// Sets the boot clock back after a sample of it, which leaves it in
     /// doubt.
     pub(super) fn regress(&self, d: Duration) {

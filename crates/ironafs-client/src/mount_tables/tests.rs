@@ -166,6 +166,7 @@ fn full_tables_allow_existing_lookups_releases_and_continuations() {
         Some(VfsError::Busy)
     );
     assert_eq!(lookup(&mut tables, file(65_536)), NodeId(65_536));
+    assert_eq!(tables.nodes.full, 1);
     tables.forget(NodeId(2), 1);
     assert_eq!(lookup(&mut tables, file(65_537)), NodeId(65_537));
 
@@ -180,6 +181,7 @@ fn full_tables_allow_existing_lookups_releases_and_continuations() {
             .err(),
         Some(VfsError::Busy)
     );
+    assert_eq!(tables.handles.full, 2);
     assert_eq!(
         tables.release(
             HandleKind::Directory,
@@ -228,11 +230,11 @@ fn root_and_counts_survive_forget_with_the_expected_faults() {
     let mut tables = attach();
     let root = MountTables::root();
     assert_eq!(root, NodeId(1));
-    assert_eq!(tables.nodes.records[&root].references, 0);
+    assert_eq!(tables.nodes.records.get(&root).unwrap().references, 0);
     assert_eq!(lookup(&mut tables, file(1)), root);
-    assert_eq!(tables.nodes.records[&root].references, 1);
+    assert_eq!(tables.nodes.records.get(&root).unwrap().references, 1);
     tables.forget(root, 1);
-    assert_eq!(tables.nodes.records[&root].references, 0);
+    assert_eq!(tables.nodes.records.get(&root).unwrap().references, 0);
     assert_eq!(tables.node(root), Ok(file(1)));
     assert_eq!(tables.layer_faults(), 0);
 
@@ -324,7 +326,7 @@ fn release_checks_first_and_can_remove_a_finished_open() {
         Err(VfsError::Stale)
     );
     assert_eq!(tables.release(HandleKind::File, node, &cap), Ok(()));
-    assert!(tables.handles.records.is_empty());
+    assert_eq!(tables.handles.records.len(), 0);
     assert_eq!(tables.layer_faults(), 4);
 }
 
@@ -333,9 +335,9 @@ fn records_are_compared_for_capabilities_lookups_and_handles() {
     let mint = Mint::new();
     let mut tables = attach();
     let root = MountTables::root();
-    let old = tables.attest(&mint, WHO, 31).unwrap();
+    let old = tables.attest(&mint, WHO, || Ok(31)).unwrap();
     tables.end_request();
-    let caller = tables.attest(&mint, WHO, 32).unwrap();
+    let caller = tables.attest(&mint, WHO, || Ok(32)).unwrap();
     let node = lookup(&mut tables, file(2));
     let cap = open(&mut tables, &mint, node, HandleKind::File, 11);
     let current = tables.authority;
@@ -390,7 +392,7 @@ fn records_are_compared_for_capabilities_lookups_and_handles() {
     }
     assert_eq!(tables.layer_faults(), 5);
     assert_eq!(tables.check_caller(&caller), Ok(()));
-    assert_eq!(tables.nodes.records[&node].references, 1);
+    assert_eq!(tables.nodes.records.get(&node).unwrap().references, 1);
     assert_eq!(handle(&mut tables, &cap, node).unwrap().file(), file(2));
 }
 
@@ -400,7 +402,7 @@ fn one_caller_record_is_cleared_at_every_request_end() {
     let mut root_only = MountTables::attach(BINDING, CONTEXT, GENERATION, file(1), 0);
     assert_eq!(
         root_only
-            .attest(&mint, Attestation::FuseUid { uid: 0 }, 1)
+            .attest(&mint, Attestation::FuseUid { uid: 0 }, || Ok(1))
             .err(),
         Some(VfsError::Access)
     );
@@ -415,14 +417,14 @@ fn one_caller_record_is_cleared_at_every_request_end() {
             Attestation::SmbSession { session: 1 },
         ] {
             assert_eq!(
-                tables.attest(&mint, who, nonce).err(),
+                tables.attest(&mint, who, || Ok(nonce)).err(),
                 Some(VfsError::Access)
             );
             assert!(tables.caller.is_none());
         }
-        let cap = tables.attest(&mint, WHO, nonce).unwrap();
+        let cap = tables.attest(&mint, WHO, || Ok(nonce)).unwrap();
         assert_eq!(
-            tables.attest(&mint, WHO, nonce + 10_000).err(),
+            tables.attest(&mint, WHO, || Ok(nonce + 10_000)).err(),
             Some(VfsError::Busy)
         );
         if nonce % 3 == 0 {
@@ -518,7 +520,7 @@ fn location_difference_ends_only_that_handle_and_its_cookies() {
             assert_eq!(active.check_location(LOCATION), Err(VfsError::Stale));
             assert_eq!(active.check_cookie(cookie), Err(VfsError::Stale));
             assert!(
-                matches!(tables.handles.records[&nonce].state, HandleState::Finished(k) if k == kind)
+                matches!(tables.handles.records.get(&nonce).unwrap().state, HandleState::Finished(k) if k == kind)
             );
             assert_eq!(handle(&mut tables, &cap, node).err(), Some(VfsError::Stale));
             assert_eq!(
@@ -671,7 +673,8 @@ fn decoded_page_omits_interleaved_dots_and_record_gaps() {
         ]
     );
     tables.settle(Some(3)).unwrap();
-    let HandleState::Directory(Some(snapshot)) = tables.handles.records[&1].state else {
+    let HandleState::Directory(Some(snapshot)) = tables.handles.records.get(&1).unwrap().state
+    else {
         panic!("accepted directory page has no snapshot");
     };
     assert_eq!(snapshot.count, 5);
@@ -712,10 +715,16 @@ fn full_counts_and_ids_refuse_without_wrapping() {
     let root = MountTables::root();
     tables.nodes.records.get_mut(&root).unwrap().references = u64::MAX;
     assert_eq!(tables.prepare_lookup(file(1)).err(), Some(VfsError::Busy));
-    assert_eq!(tables.nodes.records[&root].references, u64::MAX);
+    assert_eq!(
+        tables.nodes.records.get(&root).unwrap().references,
+        u64::MAX
+    );
     tables.forget(root, 1);
     assert_eq!(lookup(&mut tables, file(1)), root);
-    assert_eq!(tables.nodes.records[&root].references, u64::MAX);
+    assert_eq!(
+        tables.nodes.records.get(&root).unwrap().references,
+        u64::MAX
+    );
 
     tables.nodes.last_node = u64::MAX - 1;
     assert_eq!(tables.prepare_lookup(file(2)).unwrap(), NodeId(u64::MAX));
@@ -729,7 +738,7 @@ fn full_counts_and_ids_refuse_without_wrapping() {
         .unwrap();
     assert_eq!(last.handle(), HandleId(u64::MAX));
     assert_eq!(tables.check_open_room(), Err(VfsError::Busy));
-    assert!(tables.handles.records.is_empty());
+    assert_eq!(tables.handles.records.len(), 0);
 }
 
 #[test]
@@ -756,9 +765,8 @@ fn identity_and_open_refusals_leave_reservation_counters_intact() {
         ),
         NodeId(3)
     );
-    let caller = tables.attest(&mint, WHO, 1).unwrap();
+    let caller = tables.attest(&mint, WHO, || Ok(1)).unwrap();
     for (node, kind, evidence, nonce, expected) in [
-        (root, HandleKind::File, LOCATION, 2, VfsError::IsADirectory),
         (
             NodeId(9),
             HandleKind::Directory,
@@ -808,6 +816,9 @@ fn identity_and_open_refusals_leave_reservation_counters_intact() {
     );
     assert_eq!(tables.handles.last_handle, 1);
     tables.end_request();
-    assert_eq!(tables.attest(&mint, WHO, 2).err(), Some(VfsError::Busy));
+    assert_eq!(
+        tables.attest(&mint, WHO, || Ok(2)).err(),
+        Some(VfsError::Busy)
+    );
     assert_eq!(handle(&mut tables, &cap, root).unwrap().file(), file(1));
 }

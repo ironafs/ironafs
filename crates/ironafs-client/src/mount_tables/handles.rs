@@ -3,8 +3,6 @@
 
 //! Handle authority, location evidence and release.
 
-use std::collections::{BTreeMap, btree_map::Entry};
-
 use ironafs_proto::{DataVersion, FileId, ServerUuid, VolumeId, directory::Directory};
 use ironafs_vfs::{
     BindingId, Cookie, HandleCap, HandleId, Listing, ListingBudget, Mint, NodeId, VfsError,
@@ -13,14 +11,17 @@ use ironafs_vfs::{
 use super::{
     Authority, LocationEvidence, ReservedStep, check_slot, count_fault,
     listing::{Marks, PageUpdate, Snapshot},
+    sorted_map::SortedMap,
 };
 
 const MAX_HANDLES: usize = 1_024;
 
 /// An object kind that this mount can open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HandleKind {
+pub enum HandleKind {
+    /// A regular file.
     File,
+    /// A directory.
     Directory,
 }
 
@@ -39,6 +40,10 @@ struct LocationCopy {
 }
 
 impl LocationEvidence {
+    pub(crate) fn require_complete(self) -> Result<(), VfsError> {
+        self.complete().map(|_| ())
+    }
+
     fn complete(self) -> Result<LocationCopy, VfsError> {
         match (self.read_write_id, self.read_only_id, self.server) {
             (Some(read_write), Some(read_only), Some(server)) => Ok(LocationCopy {
@@ -61,7 +66,7 @@ impl LocationCopy {
         {
             return Err(VfsError::Stale);
         }
-        evidence.complete().map(|_| ())
+        evidence.require_complete()
     }
 }
 
@@ -99,26 +104,29 @@ impl HandleRecord {
 }
 
 pub(super) struct Handles {
-    pub(super) records: BTreeMap<u128, HandleRecord>,
+    pub(super) records: SortedMap<u128, HandleRecord>,
     pub(super) last_handle: u64,
+    pub(super) full: u64,
     pub(super) marks: Marks,
 }
 
 impl Handles {
     pub(super) const fn new() -> Self {
         Self {
-            records: BTreeMap::new(),
+            records: SortedMap::new(),
             last_handle: 0,
+            full: 0,
             marks: Marks::new(),
         }
     }
 
     pub(super) fn has_nonce(&self, nonce: u128) -> bool {
-        self.records.contains_key(&nonce)
+        self.records.get(&nonce).is_some()
     }
 
-    pub(super) fn check_room(&self) -> Result<HandleId, VfsError> {
+    pub(super) fn check_room(&mut self) -> Result<HandleId, VfsError> {
         if self.records.len() >= MAX_HANDLES {
+            self.full = self.full.saturating_add(1);
             return Err(VfsError::Busy);
         }
         self.last_handle
@@ -145,6 +153,7 @@ impl Handles {
         if self.has_nonce(nonce) {
             return Err(VfsError::Busy);
         }
+        self.records.reserve_one()?;
         let record = HandleRecord {
             id,
             authority,
@@ -203,13 +212,14 @@ impl Handles {
         cap: &HandleCap,
         faults: &mut u64,
     ) -> Result<(), VfsError> {
-        if let Entry::Occupied(entry) = self.records.entry(cap.nonce())
-            && entry.get().matches(binding, cap)
+        let nonce = cap.nonce();
+        if let Some(record) = self.records.get(&nonce)
+            && record.matches(binding, cap)
         {
-            if entry.get().state.kind() != kind || entry.get().node != node {
+            if record.state.kind() != kind || record.node != node {
                 return Err(VfsError::Stale);
             }
-            entry.remove();
+            self.records.remove(&nonce);
         } else {
             count_fault(faults);
         }
@@ -239,13 +249,6 @@ impl<'a> PresentedHandle<'a> {
     /// # Errors
     ///
     /// Returns `Stale` if the handle cannot serve the named node.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "rule 6: the runner validates handle operations after extensions"
-        )
-    )]
     pub(crate) fn for_node(self, node: NodeId) -> Result<HandleUse<'a>, VfsError> {
         if self.record.node != node
             || self.record.authority != self.authority
@@ -270,13 +273,6 @@ pub(crate) struct HandleUse<'a> {
     reserved: &'a mut Option<ReservedStep>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "rule 6: the runner checks rights and location and builds pages"
-    )
-)]
 impl HandleUse<'_> {
     /// The identity for this request's new calls.
     pub(crate) const fn file(&self) -> FileId {

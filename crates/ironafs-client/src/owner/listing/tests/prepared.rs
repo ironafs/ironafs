@@ -6,7 +6,7 @@
 use super::*;
 use crate as client;
 
-#[path = "../../../../tests/it/listing/fixture.rs"]
+#[path = "../../../../tests/it/vl_fs.rs"]
 #[expect(
     dead_code,
     reason = "rule 15: the shared listing fixture also serves integration tests"
@@ -103,8 +103,15 @@ fn with_prepared_directory(
             check
         }
         _ => {
+            // Only the root listing judges the right of a status that has
+            // no length. A read by file id refuses that status first.
+            let of_root = matches!(read, DirectoryRead::DeniedStatus);
             let (answer, check) = owner
-                .prepare_list_by_id(&request, root)
+                .with_volume(&request, None, |owner, volume| {
+                    volume.list(owner, root, of_root, |directory, status| {
+                        Ok((directory, status.status))
+                    })
+                })
                 .unwrap()
                 .into_unchecked_parts();
             match read {

@@ -102,13 +102,14 @@ impl Model {
             let id = NodeId(node.id);
             assert_eq!(tables.node(id), Ok(file(vnode)), "{}", trace());
             assert_eq!(
-                tables.nodes.records[&id].references,
+                tables.nodes.records.get(&id).unwrap().references,
                 node.refs,
                 "{}",
                 trace()
             );
             assert!(
-                tables.nodes.records[&id].lookup == (vnode != 1).then_some(tables.authority),
+                tables.nodes.records.get(&id).unwrap().lookup
+                    == (vnode != 1).then_some(tables.authority),
                 "{}",
                 trace()
             );
@@ -132,10 +133,10 @@ impl Model {
         );
         for (nonce, expected) in (0..).zip(&self.handles) {
             let Some(expected) = expected else {
-                assert!(!tables.handles.records.contains_key(&nonce), "{trace}");
+                assert!(tables.handles.records.get(&nonce).is_none(), "{trace}");
                 continue;
             };
-            let record = &tables.handles.records[&nonce];
+            let record = tables.handles.records.get(&nonce).unwrap();
             assert_eq!(record.id, HandleId(expected.id), "{trace}");
             assert_eq!(record.node, NodeId(expected.node), "{trace}");
             assert_eq!(record.file, file(expected.vnode), "{trace}");

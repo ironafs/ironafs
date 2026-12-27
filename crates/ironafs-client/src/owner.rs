@@ -448,6 +448,32 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.admission = Admission::Closed;
     }
 
+    /// A direct mount cannot continue across a policy or admission refusal.
+    pub(crate) fn mount_refused(&self) -> bool {
+        self.permit().is_none() || self.check(Server::File, None, false).is_err()
+    }
+
+    pub(crate) fn mount_ingress(
+        &mut self,
+        request: ironafs_vfs::RequestId,
+        cancel: ironafs_time::WatchRef,
+        length: Duration,
+    ) -> Result<(ironafs_vfs::Ingress, ironafs_time::Deadline), NotSentCause> {
+        let ingress = ironafs_vfs::Ingress {
+            request,
+            arrival: self.sample()?,
+            cancel,
+        };
+        let deadline = crate::time::deadline_after(
+            self.clock,
+            ironafs_time::ClockKind::Boot,
+            &ingress.arrival,
+            length,
+        )
+        .map_err(|_| NotSentCause::ClockFailed)?;
+        Ok((ingress, deadline))
+    }
+
     fn sample(&mut self) -> Result<Stamp, NotSentCause> {
         self.clock.sample().map_err(|_| {
             self.fault();
@@ -577,3 +603,5 @@ impl<D> fmt::Debug for Owner<'_, D> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::Site;

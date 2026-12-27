@@ -147,3 +147,32 @@ pub(super) fn patch(bytes: &mut [u8], at: usize, value: u32) {
 pub(super) fn suspect() -> Vec<u8> {
     packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes())
 }
+
+pub(super) fn requests_on_wire(script: &Script) -> Vec<(Vec<u8>, Peer)> {
+    script
+        .writes()
+        .into_iter()
+        .zip(script.destinations())
+        .filter(|(bytes, _)| bytes[20] == 1 && bytes[21] == 5)
+        .collect()
+}
+
+pub(super) fn wire_words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_be_bytes()).collect()
+}
+
+pub(super) fn status_body(frames: &Frames, kind: u32, length: u32, masks: [u32; 2]) -> Vec<u8> {
+    let mut reply = frames.replies[2].clone();
+    patch(&mut reply, 4, kind);
+    patch(&mut reply, 12, length);
+    patch(&mut reply, 28, masks[0]);
+    patch(&mut reply, 32, masks[1]);
+    reply
+}
+
+pub(super) fn data_body(payload: &[u8], status: &[u8]) -> Vec<u8> {
+    let mut reply = wire_words(&[0, u32::try_from(payload.len()).unwrap()]);
+    reply.extend(payload);
+    reply.extend(status);
+    reply
+}

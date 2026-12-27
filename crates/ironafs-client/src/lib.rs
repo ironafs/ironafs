@@ -4,12 +4,14 @@
 //! Client-side ordering of requests, transport admission and verdicts.
 
 mod datagram;
+mod mount;
 mod mount_tables;
 mod owner;
 mod policy;
 pub mod time;
 
 pub use datagram::{Datagram, Io, Received};
+pub use mount::{HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
 pub use owner::{
     Call, CallError, Close, ListingError, ListingRequest, Located, LocatedError, LocationEvidence,
     Owner, PublishError, ReadCheck, ResultReply, Ticket, UncheckedRead,
