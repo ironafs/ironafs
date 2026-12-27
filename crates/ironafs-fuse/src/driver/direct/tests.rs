@@ -18,9 +18,11 @@ use super::*;
 use crate::driver::driver_support::{
     access_frame, default_init_frame, destroy_frame, forget_frame, frame, getattr_frame,
     init_frame, interrupt_frame, lookup_frame, make_attrs, open_frame, opendir_frame,
-    parse_dirents, read_frame, readdir_frame, release_frame, releasedir_frame, reply_header,
-    statfs_frame, statx_frame,
+    parse_dirents, read_frame, readdir_frame, readlink_frame, release_frame, releasedir_frame,
+    reply_header, statfs_frame, statx_frame,
 };
+
+use crate::request::FrameError;
 
 const UID: u32 = 1_000;
 const FILE: u64 = 8;
@@ -34,6 +36,7 @@ enum Event {
     Arrive(u64),
     Attest(u32),
     Answer(u64),
+    ReadLink(NodeId),
     Handle(NodeId),
     Budget(u32),
     Check(Held),
@@ -90,6 +93,7 @@ impl Device for TestDevice {
 struct TestCore {
     mint: ScriptedCore,
     binding: BindingId,
+    root: NodeId,
     clock: SeededClock,
     events: Arc<Mutex<Vec<Event>>>,
     outcomes: BTreeMap<u64, Result<VfsReply, VfsError>>,
@@ -104,7 +108,7 @@ struct TestCore {
 
 impl DirectCore for TestCore {
     fn root(&self) -> NodeId {
-        NodeId(1)
+        self.root
     }
 
     fn arrive(&mut self, id: RequestId) -> Result<Ingress, VfsError> {
@@ -160,7 +164,10 @@ impl DirectCore for TestCore {
                     .open_handle(self.binding, caller, NodeId(DIR))
                     .unwrap(),
             )),
-            Direct::ReadLink { .. } => Err(VfsError::NotSupported),
+            Direct::ReadLink { node, .. } => {
+                lock(&self.events).push(Event::ReadLink(node));
+                Err(VfsError::NotSupported)
+            }
             Direct::GetInformation { node, .. } => {
                 lock(&self.events).push(Event::Handle(node));
                 Ok(VfsReply::Attributes(make_attrs(
@@ -246,6 +253,7 @@ fn pair(requests: impl IntoIterator<Item = Vec<u8>>) -> (TestDevice, TestCore) {
         TestCore {
             mint,
             binding,
+            root: NodeId(1),
             events,
             clock: SeededClock::from_seed(1),
             outcomes: BTreeMap::new(),
@@ -262,6 +270,17 @@ fn pair(requests: impl IntoIterator<Item = Vec<u8>>) -> (TestDevice, TestCore) {
 
 fn serve_pair(device: &TestDevice, core: &mut TestCore) -> Result<Ended, DriverError> {
     serve_direct(device, core, core.binding)
+}
+
+fn direct_state(core: &TestCore) -> DirectState {
+    DirectState {
+        binding: core.binding,
+        root: core.root(),
+        session: Session::new(),
+        handles: Handles::new(),
+        offered: None,
+        negotiated: None,
+    }
 }
 
 fn headers(device: &TestDevice) -> Vec<(u32, i32, u64)> {
@@ -407,14 +426,7 @@ fn unclear_write_ends_mount() {
 
     let (mut device, mut core) = pair([]);
     device.fault = Some((3, WriteFault::Short));
-    let mut state = DirectState {
-        binding: core.binding,
-        root: NodeId(1),
-        session: Session::new(),
-        handles: Handles::new(),
-        offered: None,
-        negotiated: None,
-    };
+    let mut state = direct_state(&core);
     state
         .serve_frame(&device, &mut core, &default_init_frame())
         .unwrap();
@@ -828,4 +840,341 @@ fn failed_ingress_and_attestation_end_without_answer() {
             "{events:?}"
         );
     }
+}
+
+#[track_caller]
+fn assert_answer_discarded(device: &TestDevice, id: u64) {
+    let events = lock(&device.events);
+    assert!(
+        events.windows(4).any(|part| part
+            == [
+                Event::Answer(id),
+                Event::Check(Held::Error),
+                Event::Write(id),
+                Event::Settle(Settled::NotAccepted),
+            ]),
+        "request {id}: {events:?}"
+    );
+}
+
+#[test]
+fn full_handle_map_refuses_open_until_release() {
+    const HANDLE_LIMIT: u64 = 1_024;
+    let opens = 2..=HANDLE_LIMIT + 1;
+    let refused = HANDLE_LIMIT + 2;
+    let release = refused + 1;
+    let reopened = release + 1;
+    let requests = [default_init_frame()]
+        .into_iter()
+        .chain(opens.clone().map(|id| open_frame(id, FILE, UID, 0)))
+        .chain([
+            open_frame(refused, FILE, UID, 0),
+            release_frame(release, FILE, 1),
+            open_frame(reopened, FILE, UID, 0),
+        ]);
+    let (device, mut core) = pair(requests);
+    assert_eq!(
+        serve_pair(&device, &mut core).unwrap().reason,
+        EndReason::Eof
+    );
+    let expected = [(80, 0, 1)]
+        .into_iter()
+        .chain(opens.map(|id| (32, 0, id)))
+        .chain([(16, -11, refused), (16, 0, release), (32, 0, reopened)])
+        .collect::<Vec<_>>();
+    assert_eq!(headers(&device), expected);
+    assert_answer_discarded(&device, refused);
+}
+
+#[test]
+fn exhausted_handle_numbers_refuse_open_after_release() {
+    let (device, mut core) = pair([]);
+    let mut state = direct_state(&core);
+    state.handles.next = Some(u64::MAX);
+    for request in [
+        default_init_frame(),
+        open_frame(2, FILE, UID, 0),
+        open_frame(3, FILE, UID, 0),
+        release_frame(4, FILE, u64::MAX),
+        open_frame(5, FILE, UID, 0),
+    ] {
+        assert_eq!(
+            state.serve_frame(&device, &mut core, &request).unwrap(),
+            None
+        );
+    }
+    assert_eq!(
+        headers(&device),
+        [
+            (80, 0, 1),
+            (32, 0, 2),
+            (16, -11, 3),
+            (16, 0, 4),
+            (16, -11, 5)
+        ]
+    );
+    assert_eq!(lock(&device.replies)[1][16..24], u64::MAX.to_le_bytes());
+    for id in [3, 5] {
+        assert_answer_discarded(&device, id);
+    }
+}
+
+#[test]
+fn handle_release_and_forget_translate_root_node_ids() {
+    let root = 19;
+    let (device, mut core) = pair([
+        default_init_frame(),
+        open_frame(2, FILE, UID, 0),
+        opendir_frame(3, DIR, UID, 0),
+        read_frame(4, 1, 0, 1, 0, 1),
+        getattr_frame(5, root, 0, Some(2)),
+        release_frame(6, 1, 1),
+        releasedir_frame(7, root, 2),
+        forget_frame(8, 1, 3),
+        forget_frame(9, root, 7),
+    ]);
+    core.root = NodeId(root);
+    serve_pair(&device, &mut core).unwrap();
+    let events = lock(&device.events);
+    let calls = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Handle(_) | Event::Release(_, _) | Event::Forget(_, _)
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            &Event::Handle(NodeId(root)),
+            &Event::Handle(NodeId(1)),
+            &Event::Release(HandleKind::File, NodeId(root)),
+            &Event::Release(HandleKind::Directory, NodeId(1)),
+            &Event::Forget(NodeId(root), 3),
+            &Event::Forget(NodeId(1), 7),
+        ]
+    );
+}
+
+#[test]
+fn zero_root_is_refused_before_receive() {
+    let (device, mut core) = pair([default_init_frame()]);
+    core.root = NodeId(0);
+    assert!(matches!(
+        serve_pair(&device, &mut core),
+        Err(DriverError::InvalidRoot)
+    ));
+    assert!(lock(&device.events).is_empty());
+}
+
+#[test]
+fn readlink_attests_and_forwards_node_before_refusal() {
+    use Event::*;
+    let (device, mut core) = pair([default_init_frame(), readlink_frame(2, FILE, UID)]);
+    serve_pair(&device, &mut core).unwrap();
+    assert_eq!(headers(&device), [(80, 0, 1), (16, -95, 2)]);
+    assert_eq!(
+        *lock(&device.events),
+        [
+            Receive,
+            Write(1),
+            Ready(46),
+            End,
+            Receive,
+            Arrive(2),
+            Attest(UID),
+            Answer(2),
+            ReadLink(NodeId(FILE)),
+            Check(Held::Answer),
+            Write(2),
+            Settle(Settled::Accepted { entries: 0 }),
+            End,
+            Receive,
+        ]
+    );
+}
+
+#[test]
+fn statfs_is_refused_without_core_work() {
+    use Event::*;
+    let (device, mut core) = pair([default_init_frame(), statfs_frame(2, 1)]);
+    serve_pair(&device, &mut core).unwrap();
+    assert_eq!(headers(&device), [(80, 0, 1), (16, -95, 2)]);
+    assert_eq!(
+        *lock(&device.events),
+        [
+            Receive,
+            Write(1),
+            Ready(46),
+            End,
+            Receive,
+            Write(2),
+            End,
+            Receive,
+        ]
+    );
+}
+
+#[test]
+fn batch_forget_forwards_each_record_without_arrival_or_reply() {
+    use Event::*;
+    let body = [
+        &2u32.to_le_bytes()[..],
+        &[0; 4],
+        &FILE.to_le_bytes(),
+        &3u64.to_le_bytes(),
+        &DIR.to_le_bytes(),
+        &7u64.to_le_bytes(),
+    ]
+    .concat();
+    let (device, mut core) = pair([default_init_frame(), frame(42, 2, 0, 0, &body)]);
+    serve_pair(&device, &mut core).unwrap();
+    assert_eq!(headers(&device), [(80, 0, 1)]);
+    assert_eq!(
+        *lock(&device.events),
+        [
+            Receive,
+            Write(1),
+            Ready(46),
+            End,
+            Receive,
+            Forget(NodeId(FILE), 3),
+            Forget(NodeId(DIR), 7),
+            End,
+            Receive,
+        ]
+    );
+}
+
+#[test]
+fn wrong_kind_handle_operations_fail_before_arrival() {
+    let (device, mut core) = pair([
+        default_init_frame(),
+        open_frame(2, FILE, UID, 0),
+        opendir_frame(3, DIR, UID, 0),
+        read_frame(4, DIR, 0, 2, 0, 1),
+        readdir_frame(5, FILE, 0, 1, 0, 280),
+        read_frame(6, FILE, 0, 1, 0, 1),
+        readdir_frame(7, DIR, 0, 2, 0, 280),
+    ]);
+    serve_pair(&device, &mut core).unwrap();
+    assert_eq!(
+        headers(&device),
+        [
+            (80, 0, 1),
+            (32, 0, 2),
+            (32, 0, 3),
+            (16, -116, 4),
+            (16, -116, 5),
+            (17, 0, 6),
+            (48, 0, 7),
+        ]
+    );
+    assert_eq!(arrivals(&device), [2, 3, 6, 7]);
+}
+
+#[test]
+fn failed_handle_arrival_skips_answer_and_next_read_works() {
+    use Event::*;
+    let (device, mut core) = pair([
+        default_init_frame(),
+        open_frame(2, FILE, UID, 0),
+        read_frame(3, FILE, 0, 1, 0, 1),
+        read_frame(4, FILE, 0, 1, 0, 1),
+    ]);
+    core.arrive_error = Some(3);
+    serve_pair(&device, &mut core).unwrap();
+    assert_eq!(
+        headers(&device),
+        [(80, 0, 1), (32, 0, 2), (16, -110, 3), (17, 0, 4)]
+    );
+    assert!(
+        lock(&device.events)
+            .windows(4)
+            .any(|part| part == [Arrive(3), Write(3), End, Receive])
+    );
+}
+
+#[test]
+fn unexpected_completion_is_checked_as_error_and_discarded() {
+    let (device, mut core) = pair([
+        default_init_frame(),
+        lookup_frame(2, 1, UID, b"file"),
+        access_frame(3, 1, UID, 0),
+    ]);
+    core.outcomes.insert(2, Ok(VfsReply::Done));
+    serve_pair(&device, &mut core).unwrap();
+    assert_eq!(headers(&device), [(80, 0, 1), (16, -5, 2), (16, 0, 3)]);
+    assert_answer_discarded(&device, 2);
+}
+
+#[test]
+fn frame_error_ends_without_reply_or_another_receive() {
+    for (frame, error) in [
+        (vec![0; 39], FrameError::Short { read: 39 }),
+        (
+            {
+                let mut bytes = statfs_frame(2, 1);
+                bytes.push(0);
+                bytes
+            },
+            FrameError::LengthMismatch {
+                declared: 40,
+                read: 41,
+            },
+        ),
+    ] {
+        let (device, mut core) = pair([default_init_frame(), frame, access_frame(3, 1, UID, 0)]);
+        assert!(
+            matches!(serve_pair(&device, &mut core), Err(DriverError::Frame(found)) if found == error)
+        );
+        assert_eq!(headers(&device), [(80, 0, 1)]);
+        assert_eq!(lock(&device.pending).len(), 1);
+    }
+}
+
+#[test]
+fn request_before_init_gets_eio_and_can_negotiate() {
+    use Event::*;
+    let (device, mut core) = pair([getattr_frame(2, FILE, UID, None), default_init_frame()]);
+    assert_eq!(
+        serve_pair(&device, &mut core).unwrap().reason,
+        EndReason::Eof
+    );
+    assert_eq!(headers(&device), [(16, -5, 2), (80, 0, 1)]);
+    assert_eq!(
+        *lock(&device.events),
+        [
+            Receive,
+            Write(2),
+            End,
+            Receive,
+            Write(1),
+            Ready(46),
+            End,
+            Receive,
+        ]
+    );
+}
+
+#[test]
+fn second_init_gets_eio_and_ends_serving() {
+    use Event::*;
+    let (device, mut core) = pair([
+        default_init_frame(),
+        init_frame(2, 46, 0, 0),
+        access_frame(3, 1, UID, 0),
+    ]);
+    assert!(matches!(
+        serve_pair(&device, &mut core),
+        Err(DriverError::MalformedInit(Malformed::InitAgain))
+    ));
+    assert_eq!(headers(&device), [(80, 0, 1), (16, -5, 2)]);
+    assert_eq!(
+        *lock(&device.events),
+        [Receive, Write(1), Ready(46), End, Receive, Write(2), End,]
+    );
+    assert_eq!(lock(&device.pending).len(), 1);
 }
