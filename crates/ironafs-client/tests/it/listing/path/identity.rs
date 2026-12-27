@@ -174,6 +174,28 @@ fn identity_lookup_distinguishes_child_absence_link_and_authority() {
 }
 
 #[test]
+fn identity_lookup_refuses_invalid_components_unsent() {
+    let tree = Tree::root();
+    for (name, expected) in [
+        (&b""[..], ListingError::EmptyComponent),
+        (b".", ListingError::DotComponent),
+        (b"..", ListingError::DotDotComponent),
+        (b"\0", ListingError::NulInComponent),
+        (b"a\0b", ListingError::NulInComponent),
+        (b"/", ListingError::SlashInComponent),
+        (b"a/b", ListingError::SlashInComponent),
+    ] {
+        run(&tree, 0, |owner, request| {
+            assert_eq!(
+                owner.lookup_by_id(request, fid(ROOT), name).unwrap_err(),
+                expected,
+                "{name:?}"
+            );
+        });
+    }
+}
+
+#[test]
 fn identity_operations_stop_before_resolving_a_different_volume() {
     let tree = Tree::new();
     let wrong = FileId {
@@ -192,6 +214,37 @@ fn identity_operations_stop_before_resolving_a_different_volume() {
             };
             assert_eq!(error, ListingError::VolumeMismatch);
         });
+    }
+}
+
+#[test]
+fn identity_operations_refuse_invalid_file_ids_unsent() {
+    let tree = Tree::new();
+    for (volume, kind) in [
+        (0, ErrorKind::RequestInvalid),
+        (1 << 31, ErrorKind::RangeNotSupported),
+        (u32::MAX, ErrorKind::RangeNotSupported),
+    ] {
+        let id = FileId {
+            volume: VolumeId(volume),
+            ..fid(ROOT)
+        };
+        let expected = ListingError::Protocol(Error {
+            procedure: Procedure::FetchStatus,
+            kind,
+            field: "fid.volume",
+        });
+        for operation in ["status", "list", "lookup", "read range"] {
+            run(&tree, 0, |owner, request| {
+                let error = match operation {
+                    "status" => owner.status_by_id(request, id).unwrap_err(),
+                    "list" => owner.list_by_id(request, id).unwrap_err(),
+                    "lookup" => owner.lookup_by_id(request, id, b"small.txt").unwrap_err(),
+                    _ => owner.read_range_by_id(request, id, 0, 1).unwrap_err(),
+                };
+                assert_eq!(error, expected, "{operation}, volume {volume}");
+            });
+        }
     }
 }
 
@@ -216,6 +269,87 @@ fn identity_volume_is_compared_before_the_verdict_on_sites() {
             owner.status_by_id(request, fid(ROOT)).unwrap_err()
         });
         assert_eq!(error, expected, "recorded id {recorded}");
+    }
+}
+
+#[test]
+fn identity_lookup_refuses_invalid_location_before_using_ids() {
+    use ErrorKind::{ReplyInvalid, VlEntryMismatch};
+
+    let excess_rows = [
+        0x14, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12, 0x12,
+    ];
+    for (entry_flags, flags) in [
+        (0x1000, &[0x14][..]),
+        (0, &[0x14][..]),
+        (0x1000, &[0x14, 0x12][..]),
+        (0x3000, &[0x14][..]),
+        (0x3000, &[0x14, 0x32][..]),
+        (0x7000, &[0x14, 0x12][..]),
+        (u32::MAX, &[0x14, 0x12][..]),
+        (0x3000, &[0x12, 0x14][..]),
+        (0x3000, &[0x16, 0x12][..]),
+        (0x3000, &[0x14, 0x16][..]),
+        (0x3000, &[][..]),
+        (0x3000, &[0x16; 13][..]),
+    ]
+    .into_iter()
+    .chain((4..=13).map(|count| (0x3000, &excess_rows[..count])))
+    {
+        let mut tree = Tree::new();
+        let wire = &mut tree.root.replies[0];
+        patch(wire, 4 * 65, u32::try_from(flags.len()).unwrap());
+        patch(wire, 4 * 248, VOLUME + 1);
+        patch(wire, 4 * 252, entry_flags);
+        for (row, &flag) in flags.iter().enumerate() {
+            patch(wire, 4 * (235 + row), flag);
+        }
+        let wire = wire.clone();
+        let mut invalid = Vec::new();
+        for (word, value, kind, field) in [
+            (0, 128, ReplyInvalid, "name words"),
+            (0, u32::from(b'x'), VlEntryMismatch, "name"),
+            (65, 14, ReplyInvalid, "site count"),
+            (248, 1 << 31, ReplyInvalid, "volume id"),
+        ] {
+            let mut frame = wire.clone();
+            patch(&mut frame, 4 * word, value);
+            invalid.push((frame, kind, field));
+        }
+        let mut unterminated = wire.clone();
+        for word in tree.root.name.len()..65 {
+            patch(&mut unterminated, 4 * word, u32::from(b'x'));
+        }
+        invalid.push((unterminated, ReplyInvalid, "name words"));
+        for row in 0..flags.len() {
+            for (word, value) in [(1, 65_536), (2, 65_536), (3, 128), (10, 0xffff_ff7f)] {
+                for recorded in [0, VOLUME + 1] {
+                    let mut frame = wire.clone();
+                    patch(&mut frame, 4 * 248, recorded);
+                    patch(&mut frame, 4 * (66 + 11 * row + word), value);
+                    invalid.push((frame, ReplyInvalid, "identity"));
+                }
+            }
+        }
+        for len in [1047, 1049] {
+            let mut frame = wire.clone();
+            frame.resize(len, 0);
+            invalid.push((frame, ReplyInvalid, "reply"));
+        }
+        for (frame, kind, field) in invalid {
+            tree.root.replies[0] = frame;
+            run(&tree, 1, |owner, request| {
+                assert_eq!(
+                    owner.status_by_id(request, fid(ROOT)).unwrap_err(),
+                    ListingError::Protocol(Error {
+                        procedure: Procedure::GetEntryByName,
+                        kind,
+                        field,
+                    }),
+                    "{entry_flags:x}, {flags:x?}"
+                );
+            });
+        }
     }
 }
 

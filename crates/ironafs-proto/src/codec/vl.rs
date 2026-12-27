@@ -109,8 +109,9 @@ impl<'a> Lookup<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid reply or a mismatched name. A decoded
-    /// reply with no qualified site carries an offline error in its entry.
+    /// Returns an error for an invalid reply or a mismatched name. A reply
+    /// that passes validation but has no qualified site carries an offline
+    /// error in its entry.
     pub fn decode<'b>(
         self,
         bytes: &'b [u8],
@@ -180,6 +181,9 @@ impl<'a> Lookup<'a> {
             .count()
             .try_into()
             .map_err(|_| ENTRY.error(ErrorKind::ReplyInvalid, "site count"))?;
+        if volume.0 > MAX_SELECTED_VOLUME_ID {
+            return Err(ENTRY.error(ErrorKind::ReplyInvalid, "volume id"));
+        }
         let selected = match (entry_flags, flags, self.version) {
             (
                 0x1000,
@@ -196,15 +200,8 @@ impl<'a> Lookup<'a> {
             (0x3000, [[0, 0, 0, 0x14], [0, 0, 0, 0x12], [0, 0, 0, 0x12]], Version::ReadOnly) => {
                 1..3
             }
-            _ => return Err(ENTRY.error(ErrorKind::Offline, "site flags")),
+            _ => 0..0,
         };
-        match volume.0 {
-            0 => return Err(ENTRY.error(ErrorKind::Offline, "volume id")),
-            id if id > MAX_SELECTED_VOLUME_ID => {
-                return Err(ENTRY.error(ErrorKind::ReplyInvalid, "volume id"));
-            }
-            _ => {}
-        }
         let (rows, _) = identities.as_chunks::<UUID_WORDS>();
         let mut sites = [None; 2];
         let mut selected_sites = sites.iter_mut();
@@ -222,6 +219,12 @@ impl<'a> Lookup<'a> {
                     flags: u32::from_be_bytes(*flag),
                 });
             }
+        }
+        if selected.is_empty() {
+            return Err(ENTRY.error(ErrorKind::Offline, "site flags"));
+        }
+        if volume.0 == 0 {
+            return Err(ENTRY.error(ErrorKind::Offline, "volume id"));
         }
         Ok(sites)
     }

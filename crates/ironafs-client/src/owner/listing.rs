@@ -217,7 +217,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Errors
     ///
-    /// Refuses a volume mismatch, failed or invalid replies or a failed fence.
+    /// Refuses an invalid file id, a volume mismatch, failed or invalid replies
+    /// or a failed fence.
     ///
     /// # Cancellation safety
     ///
@@ -227,6 +228,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         fid: FileId,
     ) -> Result<Located<(FileId, Status)>, ListingError> {
+        FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
             let (status, _) = read.status(owner, fid)?;
             read.publish_answer(
@@ -241,8 +243,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Errors
     ///
-    /// Refuses a volume mismatch, a changed or invalid directory, missing
-    /// listing authority, a failed call or a failed fence.
+    /// Refuses an invalid file id, a volume mismatch, a changed or invalid
+    /// directory, missing listing authority, a failed call or a failed fence.
     ///
     /// # Cancellation safety
     ///
@@ -252,6 +254,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         fid: FileId,
     ) -> Result<Located<(Directory, Status)>, ListingError> {
+        FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
             read.list(owner, fid, false, |directory, status| {
                 Ok((directory, status.status))
@@ -265,8 +268,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Errors
     ///
-    /// Refuses a volume mismatch, a link or mount point, a failed or invalid
-    /// reply, missing lookup authority or a failed fence.
+    /// Refuses an invalid name component or parent id, a volume mismatch, a
+    /// link or mount point, a failed or invalid reply, missing lookup
+    /// authority or a failed fence.
     ///
     /// # Cancellation safety
     ///
@@ -277,6 +281,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         parent: FileId,
         name: &[u8],
     ) -> Result<Located<Option<(FileId, Status)>>, ListingError> {
+        check_path(&[name])?;
+        FetchStatus::new(parent)?;
         self.with_volume(request, Some(parent.volume), |owner, read| {
             let (child, grant, directory_status) = read.lookup_entry(owner, parent, name)?;
             let (end, answer) = if let Some(child) = child {
@@ -302,8 +308,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Errors
     ///
-    /// Refuses an oversized range, a volume mismatch, an unsupported or
-    /// changed object, a failed call or a failed fence.
+    /// Refuses an oversized range, an invalid file id, a volume mismatch, an
+    /// unsupported or changed object, a failed call or a failed fence.
     ///
     /// # Cancellation safety
     ///
@@ -335,6 +341,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 field: "range length",
             }));
         }
+        FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
             read.file(owner, fid, FileRead::Range { offset, length })
         })

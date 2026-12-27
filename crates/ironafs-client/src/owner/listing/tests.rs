@@ -52,7 +52,7 @@ fn directory_status(fid: FileId, mask: u8) -> Status {
 }
 
 #[track_caller]
-fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
+fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
     let site = TestSite::new();
     let mut owner = site.owner();
     let fs = open(&mut owner, Server::File);
@@ -61,6 +61,14 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
     let mut call = site.read(fs, Server::File, length);
     call.planning = Some(&plan);
     let result = accepted_ticket(&mut owner, call);
+    let deadline = result.deadline;
+    let mut tickets = vec![plan, result];
+    if end == PublicationEnd::Status {
+        tickets.push(accepted_ticket(
+            &mut owner,
+            site.read(fs, Server::File, length),
+        ));
+    }
     let link = owner.links[&fs];
     let location = Location {
         root: FileId {
@@ -81,7 +89,7 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
         location: Ipv4Addr::LOCALHOST,
         location_loopback_only: true,
         file_addresses: &[location.address],
-        deadline: result.deadline,
+        deadline,
         cancel: Arc::new(Flag::default()),
     };
     let mut grant = ListingGrant {
@@ -106,7 +114,7 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
                 request: &request,
                 location,
                 connection: fs,
-                tickets: vec![plan, result],
+                tickets,
                 directory_versions: Vec::new(),
             },
             StatusReply {
@@ -115,7 +123,7 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
                 callback: [0; 12],
                 volume_sync: [0; 24],
             },
-            PublicationEnd::Data,
+            end,
             vec![b".".to_vec()]
         ),
         Err(ListingError::Publish(PublishError::Rights)),
@@ -124,67 +132,107 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
 
 #[test]
 fn root_refuses_grant_for_another_context() {
-    refuses_grant(|grant, _| grant.context.credential.0 += 1);
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.context.credential.0 += 1;
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_context_generation() {
-    refuses_grant(|grant, _| grant.context.credential.1 += 1);
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.context.credential.1 += 1;
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_endpoint_generation() {
-    refuses_grant(|grant, _| grant.local.1 = EndpointGeneration(8));
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.local.1 = EndpointGeneration(8);
+    });
 }
 
 #[test]
 fn root_refuses_grant_from_another_peer() {
-    refuses_grant(|grant, _| grant.peer = Peer((Ipv4Addr::new(127, 0, 0, 2), 7000).into()));
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.peer = Peer((Ipv4Addr::new(127, 0, 0, 2), 7000).into());
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_file_id() {
-    refuses_grant(|grant, _| grant.fid.uniquifier = Uniquifier(2));
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.fid.uniquifier = Uniquifier(2);
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_entry_shape() {
-    refuses_grant(|grant, _| grant.location.flags = 0x3000);
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.flags = 0x3000;
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_site_identity() {
-    refuses_grant(|grant, _| grant.location.site.server = ServerUuid([2; 16]));
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.site.server = ServerUuid([2; 16]);
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_other_site_flags() {
-    refuses_grant(|grant, _| grant.location.site.flags = 0x12);
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.site.flags = 0x12;
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_location_address() {
-    refuses_grant(|grant, _| grant.location.address = Ipv4Addr::new(127, 0, 0, 2));
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.address = Ipv4Addr::new(127, 0, 0, 2);
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_location_volume() {
-    refuses_grant(|grant, _| grant.location.root.volume = VolumeId(901));
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.root.volume = VolumeId(901);
+    });
 }
 
 #[test]
 fn root_refuses_grant_for_another_data_version() {
-    refuses_grant(|grant, _| grant.version = DataVersion(21));
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.version = DataVersion(21);
+    });
 }
 
 #[test]
 fn root_refuses_grant_without_listing_rights() {
-    refuses_grant(|grant, _| grant.rights = directory_status(grant.fid, 1).grants());
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.rights = directory_status(grant.fid, 1).grants();
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_an_ungranted_operation() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.operation = Operation::Search;
+    });
+}
+
+#[test]
+fn status_publication_refuses_grant_without_listing_rights() {
+    refuses_grant(PublicationEnd::Status, |grant, _| {
+        grant.rights = directory_status(grant.fid, 1).grants();
+    });
 }
 
 #[test]
 fn root_refuses_grant_with_a_different_expiry() {
-    refuses_grant(|grant, other_expiry| grant.expiry = other_expiry);
+    refuses_grant(PublicationEnd::Data, |grant, other_expiry| {
+        grant.expiry = other_expiry;
+    });
 }
 
 #[test]

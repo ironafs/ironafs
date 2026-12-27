@@ -108,6 +108,9 @@ fn lookup_qualifies_only_whole_flag_combinations() {
         }
         for (version, expected) in [(ReadWrite, rw), (ReadOnly, ro)] {
             let request = lookup(DEMO2, version);
+            put_word(&mut wire, 248, 9);
+            put_word(&mut wire, 249, 11);
+            check_invalid_entry(request, &wire, flags.len());
             for (rw_id, ro_id) in [
                 (9, 11),
                 (0, 0),
@@ -124,7 +127,7 @@ fn lookup_qualifies_only_whole_flag_combinations() {
                 let mut diagnostics = LookupDiagnostics::default();
                 let result = request.decode(&wire, &mut diagnostics);
                 assert_eq!(diagnostics.site_unknown_flags, unknown, "{flags:x?}");
-                if !expected.is_empty() && id >= 0x8000_0000 {
+                if id >= 0x8000_0000 {
                     assert_eq!(
                         result
                             .map(|_| ())
@@ -166,6 +169,51 @@ fn lookup_qualifies_only_whole_flag_combinations() {
                 }
             }
         }
+    }
+}
+
+#[track_caller]
+fn check_invalid_entry(request: Lookup<'_>, wire: &[u8], rows: usize) {
+    use ErrorKind::{ReplyInvalid, VlEntryMismatch};
+
+    let mut invalid = Vec::new();
+    for (word, value, kind, field) in [
+        (0, 128, ReplyInvalid, "name words"),
+        (0, u32::from(b'x'), VlEntryMismatch, "name"),
+        (65, 14, ReplyInvalid, "site count"),
+    ] {
+        let mut frame = wire.to_vec();
+        put_word(&mut frame, word, value);
+        invalid.push((frame, kind, field));
+    }
+    let mut unterminated = wire.to_vec();
+    for word in DEMO2.len()..65 {
+        put_word(&mut unterminated, word, u32::from(b'x'));
+    }
+    invalid.push((unterminated, ReplyInvalid, "name words"));
+    for row in 0..rows {
+        for (word, value) in [(1, 65_536), (2, 65_536), (3, 128), (10, 0xffff_ff7f)] {
+            for missing in [false, true] {
+                let mut frame = wire.to_vec();
+                put_word(&mut frame, 66 + 11 * row + word, value);
+                if missing {
+                    put_word(&mut frame, 248, 0);
+                    put_word(&mut frame, 249, 0);
+                }
+                invalid.push((frame, ReplyInvalid, "identity"));
+            }
+        }
+    }
+    for len in [1047, 1049] {
+        let mut frame = wire.to_vec();
+        frame.resize(len, 0);
+        invalid.push((frame, ReplyInvalid, "reply"));
+    }
+    for (frame, kind, field) in invalid {
+        let error = request
+            .decode(&frame, &mut LookupDiagnostics::default())
+            .unwrap_err();
+        assert_eq!((error.kind, error.field), (kind, field), "rows {rows}");
     }
 }
 
