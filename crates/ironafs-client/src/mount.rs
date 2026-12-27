@@ -22,7 +22,7 @@ mod tests;
 
 pub use crate::mount_tables::handles::HandleKind;
 
-use error::{lasting_refusal, listing_error, needs_read_check};
+use error::{lasting_refusal, listing_error};
 use operations::Operations;
 
 const REQUEST_TIME: Duration = Duration::from_secs(20);
@@ -276,11 +276,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 let mut operations = Operations::new(self.owner, &request, &self.mint, self.random);
                 let outcome = operations.answer(&mut self.tables, &envelope.extensions, operation);
                 self.stop |= operations.stop;
-                let check = operations
-                    .check
-                    .take()
-                    .filter(|_| needs_read_check(&outcome));
-                (outcome, check)
+                operations.check.hold(outcome, &mut self.tables)
             };
             active.check = check;
             active.stage = Stage::Answered;

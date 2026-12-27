@@ -9,8 +9,8 @@ use core::ops::Range;
 use crate::directory::layout::valid_object_length;
 
 use super::{
-    DataVersion, Error, ErrorKind, FileId, ObjectKind, Procedure, REQUEST_CAP, StatusReply,
-    TAIL_SIZE, check_fid, encode_words, fixed_reply, status_reply,
+    DataVersion, Error, ErrorKind, FileId, ObjectKind, Procedure, REQUEST_CAP, StatusRecord,
+    StatusReply, TAIL_SIZE, check_fid, encode_words, fixed_reply, status_reply,
 };
 
 const PROCEDURE: Procedure = Procedure::FetchData64;
@@ -177,9 +177,8 @@ impl FetchPlan {
             .split_at_checked(usize::try_from(count).map_err(|_| invalid)?)
             .ok_or(invalid)?;
         let tail = fixed_reply::<TAIL_SIZE, 128>(tail, PROCEDURE)?;
-        let reply = status_reply(tail, self.fid, PROCEDURE)?;
-        let (length, version) = reply
-            .status
+        let record = status_reply(tail, self.fid, PROCEDURE)?;
+        let (length, version) = record
             .extent()
             .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "status extent"))?;
         let offset = u64::from(self.offset);
@@ -192,9 +191,10 @@ impl FetchPlan {
         if count != remaining.min(u64::from(self.wanted)) {
             return Err(mismatch);
         }
-        if reply.status.kind() != self.kind {
-            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "kind"));
-        }
+        let reply = match record {
+            StatusRecord::Known(reply) if reply.status.kind() == self.kind => reply,
+            _ => return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "kind")),
+        };
         let whole = self.kind == ObjectKind::Directory
             || (self.kind == ObjectKind::File && self.length <= u64::from(CHUNK));
         if whole && (count != self.length || count != length) {

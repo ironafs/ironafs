@@ -24,7 +24,7 @@ use crate::{
 
 use super::{
     HandleKind, MountRequest,
-    error::{handle_error, lasting_refusal, listing_error},
+    error::{handle_error, lasting_refusal, listing_error, needs_read_check},
 };
 
 pub(super) struct Operations<'a, 'owner, D> {
@@ -32,8 +32,40 @@ pub(super) struct Operations<'a, 'owner, D> {
     request: &'a ListingRequest<'a>,
     mint: &'a ironafs_vfs::Mint,
     random: &'a dyn Rng,
-    pub(super) check: Option<ReadCheck>,
+    pub(super) check: AnswerCheck,
     pub(super) stop: bool,
+}
+
+/// The path that decided the answer and any authority it obtained.
+#[derive(Default)]
+pub(super) struct AnswerCheck {
+    from_read: bool,
+    read: Option<ReadCheck>,
+}
+
+impl AnswerCheck {
+    pub(super) const fn from_read() -> Self {
+        Self {
+            from_read: true,
+            read: None,
+        }
+    }
+
+    /// Refuse to publish an object answer without the authority to check it.
+    pub(super) fn hold(
+        self,
+        outcome: Result<Reply, VfsError>,
+        tables: &mut MountTables,
+    ) -> (Result<Reply, VfsError>, Option<ReadCheck>) {
+        if !needs_read_check(&outcome) || !self.from_read && outcome.is_err() {
+            return (outcome, None);
+        }
+        if self.read.is_some() {
+            return (outcome, self.read);
+        }
+        let _ = tables.settle(None);
+        (Err(VfsError::Protocol), None)
+    }
 }
 
 impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
@@ -48,7 +80,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             request,
             mint,
             random,
-            check: None,
+            check: AnswerCheck::default(),
             stop: false,
         }
     }
@@ -88,18 +120,23 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         match operation {
             MountRequest::Lookup { parent, name, .. } => {
                 let fid = tables.node(parent)?;
-                let read = self
-                    .owner
-                    .prepare_lookup(self.request, fid, name.as_bytes(), true);
-                let (child, status) = self.hold(read, false)?.value.ok_or(VfsError::NotFound)?;
+                let (child, status) = self
+                    .read(false, |owner, request| {
+                        owner.prepare_lookup(request, fid, name.as_bytes(), true)
+                    })?
+                    .value
+                    .ok_or(VfsError::NotFound)?;
                 let mut entry = attributes(parent, status)?;
                 entry.node = tables.prepare_lookup(child)?;
                 Ok(Reply::Entry(entry))
             }
             MountRequest::GetAttributes { node, .. } => {
                 let fid = tables.node(node)?;
-                let read = self.owner.prepare_status_by_id(self.request, fid);
-                let (_, status) = self.hold(read, false)?.value;
+                let (_, status) = self
+                    .read(false, |owner, request| {
+                        owner.prepare_mount_status(request, Some(fid), false, |_| Ok(()))
+                    })?
+                    .value;
                 Ok(Reply::Attributes(attributes(node, status)?))
             }
             MountRequest::Access { node, mask, .. } => {
@@ -110,8 +147,11 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 if mask.bits() != 0 {
                     return Err(VfsError::Access);
                 }
-                let read = self.owner.prepare_status_by_id(self.request, fid);
-                let (_, status) = self.hold(read, false)?.value;
+                let (_, status) = self
+                    .read(false, |owner, request| {
+                        owner.prepare_mount_status(request, Some(fid), false, |_| Ok(()))
+                    })?
+                    .value;
                 let (length, _) = extent(status)?;
                 node_kind(status)?;
                 FetchPlan::new(fid, status.kind(), length, 0)
@@ -129,14 +169,9 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 let fid = tables.node(node)?;
                 tables.check_open_room()?;
                 check_open(&open)?;
-                let read = self.owner.prepare_range_with_location(
-                    self.request,
-                    fid,
-                    (0, 0),
-                    true,
-                    require_location,
-                );
-                let result = self.hold(read, false)?;
+                let result = self.read(false, |owner, request| {
+                    owner.prepare_range_with_location(request, fid, (0, 0), true, require_location)
+                })?;
                 let entry = attributes(node, result.value.1)?;
                 let evidence = opened_location(&result);
                 let nonce = draw_nonce(self.random)?;
@@ -151,13 +186,9 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             MountRequest::OpenDirectory { node, .. } => {
                 let fid = tables.node(node)?;
                 tables.check_open_room()?;
-                let read = self.owner.prepare_mount_status(
-                    self.request,
-                    Some(fid),
-                    true,
-                    require_location,
-                );
-                let result = self.hold(read, false)?;
+                let result = self.read(false, |owner, request| {
+                    owner.prepare_mount_status(request, Some(fid), true, require_location)
+                })?;
                 let (_, status) = result.value;
                 if status.kind() != ObjectKind::Directory {
                     return Err(wrong_directory_kind(status.kind()));
@@ -191,12 +222,13 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         let fid = handle.file();
         match operation {
             MountRequest::GetInformation { .. } => {
-                let read =
-                    self.owner
-                        .prepare_mount_status(self.request, Some(fid), false, |evidence| {
+                let (_, status) = self
+                    .read(true, |owner, request| {
+                        owner.prepare_mount_status(request, Some(fid), false, |evidence| {
                             compare_location(&mut handle, evidence)
-                        });
-                let (_, status) = self.hold(read, true)?.value;
+                        })
+                    })?
+                    .value;
                 let kind = match handle.kind() {
                     HandleKind::File => ObjectKind::File,
                     HandleKind::Directory => ObjectKind::Directory,
@@ -208,24 +240,28 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             }
             MountRequest::Read { range, .. } => {
                 handle.check_right(KeptRight::Read)?;
-                let read = self.owner.prepare_range_with_location(
-                    self.request,
-                    fid,
-                    (range.offset(), u64::from(range.length())),
-                    true,
-                    |evidence| compare_location(&mut handle, evidence),
-                );
-                let (bytes, _) = self.hold(read, true)?.value;
+                let (bytes, _) = self
+                    .read(true, |owner, request| {
+                        owner.prepare_range_with_location(
+                            request,
+                            fid,
+                            (range.offset(), u64::from(range.length())),
+                            true,
+                            |evidence| compare_location(&mut handle, evidence),
+                        )
+                    })?
+                    .value;
                 Ok(Reply::Data(ReadData::new(bytes, Extensions::new())?))
             }
             MountRequest::ReadDirectory { cookie, budget, .. } => {
                 handle.check_cookie(*cookie)?;
-                let read =
-                    self.owner
-                        .prepare_list_with_location(self.request, fid, true, |evidence| {
+                let (directory, status) = self
+                    .read(true, |owner, request| {
+                        owner.prepare_list_with_location(request, fid, true, |evidence| {
                             compare_location(&mut handle, evidence)
-                        });
-                let (directory, status) = self.hold(read, true)?.value;
+                        })
+                    })?
+                    .value;
                 let (_, version) = extent(status)?;
                 Ok(Reply::Listing(
                     handle.prepare_page(*cookie, version, &directory, *budget)?,
@@ -241,14 +277,18 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
     }
 
     /// Preserve the authority even when building the VFS reply yields a refusal.
-    fn hold<T>(
+    fn read<T>(
         &mut self,
-        read: Result<UncheckedRead<T>, LocatedError>,
         through_handle: bool,
+        prepare: impl FnOnce(
+            &mut Owner<'owner, D>,
+            &ListingRequest<'_>,
+        ) -> Result<UncheckedRead<T>, LocatedError>,
     ) -> Result<Located<T>, VfsError> {
-        let verdict = read.and_then(|read| {
+        self.check = AnswerCheck::from_read();
+        let verdict = prepare(self.owner, self.request).and_then(|read| {
             let (result, check) = read.into_unchecked_parts();
-            self.check = Some(check);
+            self.check.read = Some(check);
             result
         });
         verdict.map_err(|failure| {

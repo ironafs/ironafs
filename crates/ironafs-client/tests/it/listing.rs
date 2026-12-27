@@ -317,12 +317,12 @@ fn root_reports_denial_before_an_invalid_plan_length() {
 
 #[test]
 fn root_checks_data_framing_kind_and_both_lengths() {
-    use ErrorKind::{FetchLengthMismatch, FetchObjectMismatch, ReplyInvalid, UnknownFileType};
+    use ErrorKind::{FetchLengthMismatch, FetchObjectMismatch, ReplyInvalid};
     for (offset, value, kind, field) in [
         (0, 1, ReplyInvalid, "count prefix"),
         (4, 2049, FetchLengthMismatch, "data cap"),
         (4, 2047, ReplyInvalid, "reply"),
-        (STATUS_START + 4, 0, UnknownFileType, "status.kind"),
+        (STATUS_START + 4, 0, FetchObjectMismatch, "kind"),
         (STATUS_START + 4, 1, FetchObjectMismatch, "kind"),
         (
             STATUS_START + 12,

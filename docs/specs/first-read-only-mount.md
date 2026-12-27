@@ -166,10 +166,13 @@ purges, writes, other systems or layers in their own process.
    completion** of a request that was given a deadline, `Busy` and the other
    errors too, needs point 7.2. **Every answer that says something about an
    object or a name** needs all five, also "no such name", a wrong kind, a
-   link, a file that is too large and a right that is missing. (`Stale`,
-   `TimedOut`, `Offline`, `Busy` and `Protocol` say no such thing.) The driver
-   says what it holds: the core's answer, or an error in its place, which needs
-   only point 7.2.
+   link, an unknown kind, a file that is too large and a right that is missing.
+   (`Stale`, `TimedOut`, `Offline`, `Busy` and `Protocol` say no such thing.)
+   The driver says whether it holds the core's answer or an error in its
+   place. An error in its place needs only point 7.2.
+
+   An object answer from the read path without a held check fails with
+   `Protocol`. Refusals decided by admission before that path use point 7.2.
    1. **Drain** the sockets (5.10, point 5), sending nothing and starting no
       call.
    2. **Claim the deadline** with a fresh sample. A failed sample, a doubt
@@ -461,9 +464,12 @@ reads no packet and no request. **What remains:**
      (vl-fs-read.md, Q6). Every caller operation on a node that is one gives
      `NotSupported`, also if it was no link before. Its name still shows in
      listings.
-   - An object whose kind is no longer that of the open handle: `Stale`, also
-     if it is a link now.
-   - A kind that the decoder does not know: `NotSupported`.
+   - A known kind that differs from the open handle's kind: `Stale`, also if
+     it is a link now.
+   - A well-framed status with a qualified extent and an unknown kind gives
+     `NotSupported`. The connection stays open and the status ticket joins the
+     last check. For a child's status, that check also requires the parent's
+     lookup grant.
 6. **Sizes** `[OWN]`:
    - **no length** (the decoder's `extent()` is `None`, as for 2 GiB or more):
      `Protocol` for every operation that needs this status, a `lookup` with
@@ -476,8 +482,8 @@ reads no packet and no request. **What remains:**
 
    | What the data's reply shows, in this order | Answer | Connection (5.10) |
    |---|---|---|
-   | more bytes than the transport's cap or than planned, or a number that its own status and range do not give | `Protocol` | retired |
-   | another kind | `Stale` | retired |
+   | invalid framing, more bytes than the transport's cap or than planned, an unqualified extent, or a count that the reply's own extent and range do not give | `Protocol` | retired |
+   | another kind, including an unknown kind | `Stale` | retired |
    | another length, for a directory or a file of one piece; a length over 2,147,221,504 for any file | `Protocol` | retired |
    | another length, for a file of several pieces; another version, for any object | `Stale` | kept |
 
@@ -714,13 +720,13 @@ is planted `[OWN]`.
 | F18 | a break waiting since before the request; between status and data; between the parent's contents and the child's status; in the socket at the last check | the count has risen before the first packet leaves, and the request succeeds; then `Stale` each, with no data call, no reference, no answer | `break_at_each_point` | skip either drain; send the data call without its planning ticket; compare the last ticket only |
 | F19 | in each drain: 1,023 receives, then "would block"; 1,024 datagrams, 1,024 errors, or a mixture; the deadline passes in the batch that reaches 1,024. A break behind 1,024 datagrams | goes on; `Stale` with no further receive, and no call if it was the first drain; `TimedOut`. The next request counts the break | `drains_are_bounded` | count datagrams only; read one more to look; look at the number first |
 | F20 | the file changes, its break lost: between two requests, two READs among them | the later one shows the new version whole | `next_request_next_version` | plan from the last request's status |
-| F21 | an absent name, a wrong kind, a link and a file over the bound, each with a break before the last check, and without | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
+| F21 | an absent name, a wrong kind, a link, an unknown kind and a file over the bound, each with a break before the last check, and without | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
 | F22 | listing denied, and undecided: at `open_directory`, and in the contents' status of a `lookup` of a present and an absent name, a page and the empty last page | `Access`, no handle, no name shown or denied | `names_need_grant` | let "undecided" pass |
 | F23 | each row of 5.8, point 7; a new version alone; another kind together with more bytes than planned, but within the cap | the error of that row, `Protocol` for the pair; no data; the next request uses the same connection or a new one, as the row says | `change_between_status_and_data` | compare lengths only, or versions only; look at the kind first; keep the connection after each |
 | F24 | the server refuses the data: for an open, a READ at the end and one of length 0 | the call's error; no handle, no empty answer | `read_right_is_asked` | open from the status; answer without a fetch |
 | F25 | each mask, alone and combined, on a file and a directory whose mode bits allow everything | as 5.8, point 4 | `access_answers` | answer from the mode bits |
 | F26 | a length of 2 GiB; a nonzero upper word; a file one byte over the bound; a directory over it | as 5.8, point 6 | `lengths_not_served` | use the low word as the length |
-| F27 | a known node is now a link; a handle's object is now of another kind, or a link | `NotSupported`; `Stale` for both | `kinds_change` | trust the kind of the lookup or the open; test for a link first |
+| F27 | a known node is now a link; a handle's object is now of another known kind, or a link | `NotSupported`; `Stale` for both | `kinds_change` | trust the kind of the lookup or the open; test for a link first |
 | F28 | a handle that lists is asked to read, and the server would allow it; attributes through a handle whose right the server took away, with the status given and then refused | `Access`, no call; served, then the call's error, the handle stays | `kept_right_narrows` | ask the server only; require the kept right for attributes, or answer them from the open |
 | F29 | each of the three location values differs, alone; seen by a read, a first page, a page from the start after a listing, the last page and attributes; then the old value is back | `Stale`, and `Stale` again for the handle and its cookies; another handle, not used meanwhile, the node and a new open work | `location_difference_ends_handle` | leave one value out; compare again after a difference; do not finish the handle when a start sees it |
 | F30 | an id differs in an entry without a usable site; the read/write id is 0 in a qualified layout and the server differs; the server differs and has no address | `Stale`, finished | `known_difference_decides` | look at missing evidence first |

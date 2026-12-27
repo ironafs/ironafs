@@ -813,9 +813,13 @@ rules below state when an unresolved value stops an operation.
    `rx.call.reply_max` ([rx.md](rx.md), 5.7, point 5).
 2. **XDR decode,** with the message's caps (5.2). A reply that fails is
    `ReplyInvalid` (section 7).
-3. **Closed enumerations.** `file_type` is closed: a value outside the
-   three known kinds rejects the record (`UnknownFileType`). In a bulk
-   reply it fails the whole reply (point 10). `[OWN]`: an object
+3. **Closed enumerations.** `file_type` is closed. A status consumer
+   that requires a known kind rejects other values (`UnknownFileType`).
+   A single status reply can preserve the unsupported kind as a refusal
+   after framing, so the mount can check its ticket before publishing it
+   (first-read-only-mount.md, 5.2, point 7). The data-fetch check for a
+   different kind is in point 9. In a bulk reply an unknown kind fails
+   the whole reply (point 10). `[OWN]`: an object
    IronAFS cannot classify cannot be served as any kind without making
    up an attribute (C46, point 4).
 4. **Identifiers.** A file id, volume id or vnode is decoded into its own
@@ -879,8 +883,8 @@ rules below state when an unresolved value stops an operation.
      The file may have changed since planning, and the reply's record
      says which version the bytes belong to;
    - the reply's `file_type` is the kind the fetch was planned for
-     (file, directory or symbolic link); otherwise `FetchObjectMismatch`,
-     and the reply is not used;
+     (file, directory or symbolic link); another kind, including an
+     unknown kind, gives `FetchObjectMismatch`, and the reply is not used;
    - every single fetch meant to read a whole directory or whole regular
      file starts at offset 0 and must return a count equal to both the
      checked planning length and the checked `length` in its own status.

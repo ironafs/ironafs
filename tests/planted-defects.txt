@@ -444,3 +444,52 @@ anchor: if records.is_empty() && rest == Listing::Continues {
 change: if !records.is_empty() && rest == Listing::Continues {
 package: ironafs-fuse
 test: reply::tests::no_entries_are_an_end_only_when_the_listing_ended
+
+guard: an unknown status from the mount keeps its ticket and connection
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: call.decode_record(bytes)
+change: call.decode(bytes).map(StatusRecord::Known)
+package: ironafs-client
+test: mount::verdicts::refusals_are_checked
+
+guard: an unknown child status requires the parent's lookup grant
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+change: StatusRecord::UnknownKind { refusal, .. } => return read.hold_answer(PublicationEnd::Status, None, Err(refusal.into())),
+package: ironafs-client
+test: owner::listing::tests::prepared::prepared_directory_answers_carry_and_check_their_authority
+
+guard: a mount status must have a qualified extent even with an unknown kind
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: require_extent(status)?;
+change: if matches!(status, StatusRecord::Known(_)) { require_extent(status)?; }
+package: ironafs-client
+test: mount::verdicts::unqualified_status_precedes_kind_and_rights
+
+guard: an unknown data kind differs from the planned kind
+file: crates/ironafs-proto/src/codec/fs/fetch.rs
+anchor: StatusRecord::Known(reply) if reply.status.kind() == self.kind => reply,
+change: StatusRecord::Known(reply) if reply.status.kind() == self.kind => reply, StatusRecord::UnknownKind { refusal, .. } => return Err(refusal),
+package: ironafs-proto
+test: fs::fetch_checks_reply_status_before_serving_any_data
+
+guard: the count in a fetch reply is checked before an unknown kind is refused
+file: crates/ironafs-proto/src/codec/fs/fetch.rs
+anchor: if count != remaining.min(u64::from(self.wanted)) {
+change: if matches!(record, StatusRecord::Known(_)) && count != remaining.min(u64::from(self.wanted)) {
+package: ironafs-proto
+test: fs::fetch_checks_reply_status_before_serving_any_data
+
+guard: a server answer that requires a missing read check fails closed
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: (Err(VfsError::Protocol), None)
+change: (outcome, None)
+package: ironafs-client
+test: mount::tests::object_answers_without_checks_fail_closed
+
+guard: replacing an unchecked object answer discards its reservation
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: let _ = tables.settle(None);
+change: let _ = tables;
+package: ironafs-client
+test: mount::tests::object_answers_without_checks_fail_closed
