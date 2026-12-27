@@ -74,29 +74,37 @@ impl Frames {
         script: &Script,
         step: usize,
         call: u32,
-        (peer, service, connection): (Peer, u16, u32),
+        destination: (Peer, u16, u32),
     ) {
-        let body = &self.replies[step];
-        for (index, data) in body.chunks(1416).enumerate() {
-            let sequence = u32::try_from(index + 1).unwrap();
-            let flags = if index + 1 == body.len().div_ceil(1416) {
-                4
-            } else {
-                0
-            };
-            script.read_at(
-                peer,
-                LOCAL,
-                false,
-                packet(
-                    [42, connection, call, sequence, 4 + sequence],
-                    1,
-                    flags,
-                    service,
-                    data,
-                ),
-            );
-        }
+        queue_body(script, call, destination, &self.replies[step]);
+    }
+}
+
+pub(super) fn queue_body(
+    script: &Script,
+    call: u32,
+    (peer, service, connection): (Peer, u16, u32),
+    body: &[u8],
+) {
+    for (index, data) in body.chunks(1416).enumerate() {
+        let sequence = u32::try_from(index + 1).unwrap();
+        let flags = if index + 1 == body.len().div_ceil(1416) {
+            4
+        } else {
+            0
+        };
+        script.read_at(
+            peer,
+            LOCAL,
+            false,
+            packet(
+                [42, connection, call, sequence, 4 + sequence],
+                1,
+                flags,
+                service,
+                data,
+            ),
+        );
     }
 }
 

@@ -340,6 +340,16 @@ pub(super) fn owner<'a>(
     cell: &'a CellName,
     script: Script,
 ) -> Owner<'a, Script> {
+    owner_with_budget(clock, draw, cell, script, 65_536)
+}
+
+pub(super) fn owner_with_budget<'a>(
+    clock: &'a Time,
+    draw: &'a Draw,
+    cell: &'a CellName,
+    script: Script,
+    budget: usize,
+) -> Owner<'a, Script> {
     Owner::new(
         script,
         clock,
@@ -347,7 +357,7 @@ pub(super) fn owner<'a>(
         LOCAL,
         Some(policy(cell, false, false)),
         (&PLAN, QUESTION),
-        (Duration::from_millis(50), 65_536),
+        (Duration::from_millis(50), budget),
     )
     .unwrap()
 }

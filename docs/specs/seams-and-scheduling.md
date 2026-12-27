@@ -1158,10 +1158,11 @@ encoding is the simulator's specification's.
    count or period ([callbacks.md](callbacks.md#511-framing-and-registration),
    5.1.1, point 2). Check N7 on the inputs in force and, after open, the
    connection's permit and endpoint generation. For an incoming reply
-   use its outgoing sponsor. For publication check both tickets. The program
-   starts with `anonymous = "allow"` and `fips = "auto"`, holds no token
-   and no authenticated intent, and does not read the host's FIPS switch.
-   A later change of policy applies as point 5 says.
+   use its outgoing sponsor. For publication check every ticket of the
+   request. The program starts with `anonymous = "allow"` and
+   `fips = "auto"`, holds no token and no authenticated intent, and does
+   not read the host's FIPS switch. A later change of policy applies as
+   point 5 says.
 
    | Action | Shutdown | Lasting veto | Closing | Service loss | N7 and current permit | Generation |
    |---|---|---|---|---|---|---|
@@ -1173,7 +1174,7 @@ encoding is the simulator's specification's.
    | Completion ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | Incoming reply | Yes | Yes | Requires Open | Yes | Sponsor | Yes |
    | Accept staged reply or ABORT | Yes | Yes | FS | FS | Yes | Yes |
-   | Publish listing | Yes | Yes | Requires Open | Yes | Both | Both |
+   | Publish read result | Yes | Yes | Requires Open | Yes | Every ticket | Every ticket |
 
    - At `open`, take a fresh sample. On failure give both machines
      ClockFault and refuse. Then check the first four refusals in the
