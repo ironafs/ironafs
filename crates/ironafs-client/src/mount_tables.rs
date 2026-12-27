@@ -1,351 +1,319 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Nodes and read handles held by one binding.
+//! The live state of one read-only mount in its serving process.
 
-use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    fmt,
-};
-
-use ironafs_proto::{FileId, ObjectKind, VolumeId};
+use ironafs_proto::FileId;
 use ironafs_vfs::{
-    AccessMode, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, HandleId, Mint,
-    NodeId, VfsError,
+    Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, Mint, NodeId,
+    VfsError,
 };
+
+pub(crate) mod handles;
+mod listing;
+mod nodes;
 
 #[cfg(test)]
 mod tests;
 
-const MAX_NODES: usize = 65_536;
-const MAX_HANDLES: usize = 1_024;
-const ROOT: NodeId = NodeId(1);
+use handles::{HandleKind, HandleUpdate, Handles, LocationEvidence, PresentedHandle};
+use listing::PageUpdate;
+use nodes::{LookupUpdate, Nodes};
 
-struct NodeRecord {
-    file: FileId,
-    references: u64,
+/// The one effect that can be published when the driver settles a reply.
+enum ReservedStep {
+    Lookup(LookupUpdate),
+    Open(HandleUpdate),
+    Page { nonce: u128, update: PageUpdate },
 }
 
-struct HandleRecord {
-    id: HandleId,
-    read: ReadHandle,
-}
-
-impl HandleRecord {
-    fn matches(&self, binding: BindingId, cap: &HandleCap) -> bool {
-        cap.binding() == binding && cap.handle() == self.id
+fn check_slot(reserved: Option<&ReservedStep>) -> Result<(), VfsError> {
+    if reserved.is_some() {
+        return Err(VfsError::Busy);
     }
+    Ok(())
 }
 
-/// The file and access retained by a live read handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReadHandle {
-    /// The file or directory the handle retains.
-    pub file: FileId,
-    /// The kind proved at open.
-    pub kind: ObjectKind,
-    /// The access granted at open.
-    pub access: AccessMode,
-}
-
-/// One unpublished lookup reference. Dropping this value keeps the reference.
-///
-/// ```compile_fail,E0382
-/// use ironafs_client::mount_tables::{LookupReference, MountTables};
-/// fn undo_twice(tables: &mut MountTables, token: LookupReference) {
-///     tables.undo_lookup(token);
-///     tables.undo_lookup(token);
-/// }
-/// ```
-#[derive(Debug)]
-#[must_use = "use the node id for the lookup reply or undo the reference"]
-pub struct LookupReference {
-    binding: BindingId,
-    node: NodeId,
-}
-
-impl LookupReference {
-    /// The node id for the lookup reply.
-    #[must_use]
-    pub const fn node(&self) -> NodeId {
-        self.node
-    }
-}
-
-/// Plain state for one binding, volume, and credential context at one generation.
-///
-/// The runner selects this table by the request's binding. It attests the caller
-/// before attach and decides when to commit a reference or handle.
-pub struct MountTables {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Authority {
     binding: BindingId,
     context: ContextId,
     generation: CredentialGeneration,
-    caller_nonce: u128,
-    volume: VolumeId,
-    nodes: BTreeMap<NodeId, NodeRecord>,
-    by_file: BTreeMap<(u32, u32, u32), NodeId>,
-    handles: BTreeMap<u128, HandleRecord>,
-    last_node: u64,
-    last_handle: u64,
+}
+
+impl Authority {
+    fn of_caller(cap: &CallerCap) -> Self {
+        Self {
+            binding: cap.binding(),
+            context: cap.context(),
+            generation: cap.generation(),
+        }
+    }
+}
+
+/// State for one binding, volume and anonymous credential generation.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "rule 6: the mount runner owns these tables")
+)]
+pub(crate) struct MountTables {
+    authority: Authority,
+    permitted_uid: u32,
+    caller: Option<CallerCap>,
+    reserved: Option<ReservedStep>,
+    nodes: Nodes,
+    handles: Handles,
     layer_faults: u64,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "rule 6: the mount runner drives the table entry points"
+    )
+)]
 impl MountTables {
-    /// Records the binding's directory root and mints its attested caller.
-    ///
-    /// The runner supplies a fresh binding id and nonce, and the identity of a
-    /// directory it verified as the volume root.
-    #[must_use]
-    pub fn attach(
-        mint: &Mint,
+    /// Attaches the mount after the serving process has verified its root.
+    pub(crate) fn attach(
         binding: BindingId,
         context: ContextId,
         generation: CredentialGeneration,
         root: FileId,
-        nonce: u128,
-    ) -> (Self, CallerCap) {
-        let tables = Self {
-            binding,
-            context,
-            generation,
-            caller_nonce: nonce,
-            volume: root.volume,
-            nodes: BTreeMap::from([(
-                ROOT,
-                NodeRecord {
-                    file: root,
-                    references: 0,
-                },
-            )]),
-            by_file: BTreeMap::from([(file_key(root), ROOT)]),
-            handles: BTreeMap::new(),
-            last_node: ROOT.0,
-            last_handle: 0,
+        permitted_uid: u32,
+    ) -> Self {
+        Self {
+            authority: Authority {
+                binding,
+                context,
+                generation,
+            },
+            permitted_uid,
+            caller: None,
+            reserved: None,
+            nodes: Nodes::new(root),
+            handles: Handles::new(),
             layer_faults: 0,
-        };
-        (tables, mint.caller(binding, context, generation, nonce))
+        }
     }
 
-    /// The node id the binding holds from attach through teardown.
-    #[must_use]
-    pub const fn root(&self) -> NodeId {
-        ROOT
+    /// The node held by the mount for its lifetime.
+    pub(crate) const fn root() -> NodeId {
+        nodes::ROOT
     }
 
-    /// The number of layer faults recorded against this binding.
-    #[must_use]
-    pub const fn layer_faults(&self) -> u64 {
+    /// Count of layer faults, clamped at the counter's maximum.
+    pub(crate) const fn layer_faults(&self) -> u64 {
         self.layer_faults
     }
 
-    /// Validates the caller against this binding's recorded context and generation.
+    /// Records the current request's caller.
     ///
     /// # Errors
     ///
-    /// Returns [`VfsError::Stale`] if the capability does not match the record.
-    pub fn check_caller(&mut self, cap: &CallerCap) -> Result<(), VfsError> {
-        if self.caller_nonce != cap.nonce() {
+    /// Refuses attestations other than the permitted nonzero uid with
+    /// `Access`, and an occupied slot or live nonce collision with `Busy`.
+    /// The runner supplies a fresh random nonce for each mint.
+    pub(crate) fn attest(
+        &mut self,
+        mint: &Mint,
+        who: Attestation,
+        nonce: u128,
+    ) -> Result<CallerCap, VfsError> {
+        let Attestation::FuseUid { uid } = who else {
+            return Err(VfsError::Access);
+        };
+        if uid == 0 || uid != self.permitted_uid {
+            return Err(VfsError::Access);
+        }
+        if self.caller.is_some()
+            || self.handles.has_nonce(nonce)
+            || matches!(&self.reserved, Some(ReservedStep::Open(open)) if open.nonce == nonce)
+        {
+            return Err(VfsError::Busy);
+        }
+        let authority = self.authority;
+        let cap = mint.caller(
+            authority.binding,
+            authority.context,
+            authority.generation,
+            nonce,
+        );
+        self.caller = Some(cap.clone());
+        Ok(cap)
+    }
+
+    /// Clears the caller and any unrecorded effect when the request ends.
+    pub(crate) fn end_request(&mut self) {
+        self.reserved = None;
+        self.caller = None;
+    }
+
+    /// Checks the presented capability before the runner checks extensions.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Stale` if the capability or recorded authority differs.
+    pub(crate) fn check_caller(&mut self, cap: &CallerCap) -> Result<(), VfsError> {
+        let record = self.caller.as_ref().ok_or(VfsError::Stale)?;
+        if record.nonce() != cap.nonce() {
             return Err(VfsError::Stale);
         }
-        if self.binding != cap.binding() {
-            self.layer_faults = self.layer_faults.saturating_add(1);
+        if record.binding() != cap.binding() || record.binding() != self.authority.binding {
+            count_fault(&mut self.layer_faults);
             return Err(VfsError::Stale);
         }
-        if self.context != cap.context() || self.generation != cap.generation() {
+        let authority = Authority::of_caller(record);
+        if authority != Authority::of_caller(cap) || authority != self.authority {
             return Err(VfsError::Stale);
         }
         Ok(())
     }
 
-    /// Resolves a node id to the file that the binding currently holds.
+    /// Resolves a node under the mount's current authority.
     ///
     /// # Errors
     ///
-    /// Returns [`VfsError::Stale`] for an id the binding does not hold.
-    pub fn node(&self, id: NodeId) -> Result<FileId, VfsError> {
-        self.nodes
-            .get(&id)
-            .map(|record| record.file)
-            .ok_or(VfsError::Stale)
+    /// Returns `Stale` for an absent node or an earlier lookup under other authority.
+    pub(crate) fn node(&self, node: NodeId) -> Result<FileId, VfsError> {
+        self.nodes.resolve(node, self.authority)
     }
 
-    /// Commits one reference after an authorised lookup.
+    /// Reserves a lookup reference and returns the node id for the reply.
     ///
     /// # Errors
     ///
-    /// Returns [`VfsError::CrossDevice`] for another volume or [`VfsError::Busy`]
-    /// if the reference count, node counter or node budget is exhausted.
-    pub fn commit_lookup(&mut self, file: FileId) -> Result<LookupReference, VfsError> {
-        if file.volume != self.volume {
-            return Err(VfsError::CrossDevice);
+    /// Returns `CrossDevice` for another volume, `Stale` for a conflicting
+    /// lookup authority, or `Busy` if an effect is waiting or no room, count
+    /// or new id is available.
+    pub(crate) fn prepare_lookup(&mut self, file: FileId) -> Result<NodeId, VfsError> {
+        check_slot(self.reserved.as_ref())?;
+        let update = self.nodes.prepare(file, self.authority)?;
+        let node = update.node;
+        self.reserved = Some(ReservedStep::Lookup(update));
+        Ok(node)
+    }
+
+    /// Publishes the waiting effect for an accepted reply, or drops it.
+    /// `Some(n)` reports the number of entries in an accepted reply.
+    /// `None` means the reply was not accepted.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Protocol` and discards the effect if the driver reports more
+    /// entries than offered. Only a page can offer entries.
+    pub(crate) fn settle(&mut self, delivered: Option<usize>) -> Result<(), VfsError> {
+        let offered = match &self.reserved {
+            Some(ReservedStep::Page { update, .. }) => update.offered,
+            _ => 0,
+        };
+        if delivered.is_some_and(|count| count > offered) {
+            self.reserved = None;
+            return Err(VfsError::Protocol);
         }
-        let key = file_key(file);
-        let node = if let Some((id, record)) = self
-            .by_file
-            .get(&key)
-            .and_then(|id| self.nodes.get_mut(id).map(|record| (*id, record)))
-        {
-            let references = record.references.checked_add(1).ok_or(VfsError::Busy)?;
-            record.references = references;
-            id
-        } else {
-            if self.nodes.len() >= MAX_NODES {
-                return Err(VfsError::Busy);
+        match (self.reserved.take(), delivered) {
+            (Some(ReservedStep::Lookup(update)), Some(_)) => {
+                self.nodes.record(&update, self.authority);
             }
-            let next = self.last_node.checked_add(1).ok_or(VfsError::Busy)?;
-            let id = NodeId(next);
-            self.nodes.insert(
-                id,
-                NodeRecord {
-                    file,
-                    references: 1,
-                },
-            );
-            self.by_file.insert(key, id);
-            self.last_node = next;
-            id
-        };
-        Ok(LookupReference {
-            binding: self.binding,
-            node,
-        })
+            (Some(ReservedStep::Open(update)), Some(_)) => self.handles.record(update),
+            (Some(ReservedStep::Page { nonce, update }), Some(count)) => {
+                self.handles.record_page(nonce, update, count);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
-    /// Drops up to `count` lookup references and counts an excess as a layer fault.
-    pub fn forget(&mut self, node: NodeId, count: u64) {
-        if self.subtract_references(node, count) {
-            self.layer_faults = self.layer_faults.saturating_add(1);
+    /// Drops the pending effect and the supplied references, and counts excess.
+    pub(crate) fn forget(&mut self, node: NodeId, count: u64) {
+        self.reserved = None;
+        if self.nodes.forget(node, count) {
+            count_fault(&mut self.layer_faults);
         }
     }
 
-    /// Takes back the reference for an unwritten reply.
-    ///
-    /// The runner gives up the token once it delivers the reply. Until then,
-    /// layer forgets account for references from earlier, delivered replies.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "rule 13: take back the reference by consuming its token"
-    )]
-    pub fn undo_lookup(&mut self, reference: LookupReference) {
-        if reference.binding == self.binding {
-            self.subtract_references(reference.node, 1);
-        }
-    }
-
-    /// Subtracts references and reports whether the count exceeded the balance.
-    fn subtract_references(&mut self, node: NodeId, count: u64) -> bool {
-        let Some(record) = self.nodes.get_mut(&node) else {
-            return count != 0;
-        };
-        let excess = count > record.references;
-        record.references = record.references.saturating_sub(count);
-        if record.references == 0 && node != ROOT {
-            let key = file_key(record.file);
-            self.nodes.remove(&node);
-            self.by_file.remove(&key);
-        }
-        excess
-    }
-
-    /// Records a read handle after the runner has verified the open's authority and kind.
+    /// Checks for handle room before the runner starts an open's calls.
     ///
     /// # Errors
     ///
-    /// Returns [`VfsError::Stale`] if the node is gone, [`VfsError::NotSupported`]
-    /// for a link, [`VfsError::IsADirectory`] for a file handle on the root,
-    /// [`VfsError::Conflict`] for a live nonce or [`VfsError::Busy`] if the
-    /// handle budget or id counter is exhausted.
-    pub fn commit_handle(
+    /// Returns `Busy` if the table is full or the id counter is exhausted.
+    pub(crate) fn check_open_room(&self) -> Result<(), VfsError> {
+        self.handles.check_room().map(|_| ())
+    }
+
+    /// Reserves an open for which the runner obtained the current grant.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Stale` for a missing or mismatched node or location,
+    /// `Offline` for incomplete location evidence, `IsADirectory` for a
+    /// file open of the root, or `Busy` if an effect is waiting or room, id
+    /// or nonce is unavailable.
+    pub(crate) fn prepare_handle(
         &mut self,
         mint: &Mint,
         node: NodeId,
-        kind: ObjectKind,
+        kind: HandleKind,
+        evidence: LocationEvidence,
         nonce: u128,
     ) -> Result<HandleCap, VfsError> {
+        check_slot(self.reserved.as_ref())?;
         let file = self.node(node)?;
-        if kind == ObjectKind::Link {
-            return Err(VfsError::NotSupported);
-        }
-        if node == ROOT && kind != ObjectKind::Directory {
+        if node == nodes::ROOT && kind == HandleKind::File {
             return Err(VfsError::IsADirectory);
         }
-        if self.handles.len() >= MAX_HANDLES {
+        if self.caller.as_ref().is_some_and(|cap| cap.nonce() == nonce) {
             return Err(VfsError::Busy);
         }
-        if nonce == self.caller_nonce || self.handles.contains_key(&nonce) {
-            return Err(VfsError::Conflict);
-        }
-        let next = self.last_handle.checked_add(1).ok_or(VfsError::Busy)?;
-        let id = HandleId(next);
-        self.handles.insert(
-            nonce,
-            HandleRecord {
-                id,
-                read: ReadHandle {
-                    file,
-                    kind,
-                    access: AccessMode::Read,
-                },
-            },
-        );
-        self.last_handle = next;
-        Ok(mint.handle(self.binding, id, nonce))
+        let (cap, update) =
+            self.handles
+                .prepare(mint, (node, file), kind, self.authority, evidence, nonce)?;
+        self.reserved = Some(ReservedStep::Open(update));
+        Ok(cap)
     }
 
-    /// Checks the handle capability and copies the authority held by its record.
+    /// Checks a handle capability before the runner checks extensions.
     ///
     /// # Errors
     ///
-    /// Returns [`VfsError::Stale`] for a capability that does not match a live record.
-    pub fn check_handle(&mut self, cap: &HandleCap) -> Result<ReadHandle, VfsError> {
-        let record = self.handles.get(&cap.nonce()).ok_or(VfsError::Stale)?;
-        if !record.matches(self.binding, cap) {
-            self.layer_faults = self.layer_faults.saturating_add(1);
-            return Err(VfsError::Stale);
-        }
-        Ok(record.read)
+    /// Returns `Stale` for an unmatched capability.
+    pub(crate) fn check_handle(
+        &mut self,
+        cap: &HandleCap,
+    ) -> Result<PresentedHandle<'_>, VfsError> {
+        self.handles.present(
+            cap,
+            self.authority,
+            &mut self.layer_faults,
+            &mut self.reserved,
+        )
     }
 
-    /// Consumes the capability and ends its handle. An unmatched release counts as a layer fault.
-    pub fn release(&mut self, cap: HandleCap) {
-        if !self.remove_handle(cap) {
-            self.layer_faults = self.layer_faults.saturating_add(1);
-        }
-    }
-
-    /// Consumes the capability for an unwritten reply and takes back its handle.
-    pub fn undo_handle(&mut self, cap: HandleCap) {
-        self.remove_handle(cap);
-    }
-
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "rule 13: consume the capability as the release contract requires"
-    )]
-    fn remove_handle(&mut self, cap: HandleCap) -> bool {
-        if let Entry::Occupied(entry) = self.handles.entry(cap.nonce())
-            && entry.get().matches(self.binding, &cap)
-        {
-            entry.remove();
-            return true;
-        }
-        false
-    }
-}
-
-impl fmt::Debug for MountTables {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("MountTables")
-            .field("binding", &self.binding)
-            .field("nodes", &self.nodes.len())
-            .field("handles", &self.handles.len())
-            .field("layer_faults", &self.layer_faults)
-            .finish_non_exhaustive()
+    /// Drops a matching open, even after it finished. A successful release
+    /// discards any pending reply effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Stale` if the matched capability names a different
+    /// kind or node. An unmatched capability counts a fault and succeeds.
+    pub(crate) fn release(
+        &mut self,
+        kind: HandleKind,
+        node: NodeId,
+        cap: &HandleCap,
+    ) -> Result<(), VfsError> {
+        self.handles.release(
+            self.authority.binding,
+            kind,
+            node,
+            cap,
+            &mut self.layer_faults,
+        )?;
+        self.reserved = None;
+        Ok(())
     }
 }
 
-/// Orders the full file identity for the reverse index.
-fn file_key(file: FileId) -> (u32, u32, u32) {
-    (file.volume.0, file.vnode.0, file.uniquifier.0)
+fn count_fault(faults: &mut u64) {
+    *faults = faults.saturating_add(1);
 }
