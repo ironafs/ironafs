@@ -22,7 +22,9 @@ mod transport;
 
 use calls::Active;
 pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
-pub use listing::{ListingError, ListingRequest, Located, LocatedError, LocationEvidence};
+pub use listing::{
+    ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck, UncheckedRead,
+};
 
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 
@@ -83,6 +85,7 @@ pub struct Owner<'a, D> {
     admission: Admission,
     closing_permit: Option<Context<'a>>,
     sequence: u64,
+    pending_read: Option<u64>,
     count: u64,
     period: u64,
     shutdown: bool,
@@ -132,6 +135,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             admission: Admission::Closed,
             closing_permit: None,
             sequence: 0,
+            pending_read: None,
             count: 0,
             period: 0,
             shutdown: false,

@@ -11,6 +11,6 @@ pub mod time;
 pub use datagram::{Datagram, Io, Received};
 pub use owner::{
     Call, CallError, Close, ListingError, ListingRequest, Located, LocatedError, LocationEvidence,
-    Owner, PublishError, ResultReply, Ticket,
+    Owner, PublishError, ReadCheck, ResultReply, Ticket, UncheckedRead,
 };
 pub use policy::{Context, Policy, Server};

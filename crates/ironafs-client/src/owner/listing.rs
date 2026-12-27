@@ -3,7 +3,8 @@
 
 //! Anonymous reads inside one read/write volume through the direct connection owner.
 
-use core::{fmt, net::Ipv4Addr};
+use core::{fmt, net::Ipv4Addr, time::Duration};
+use std::sync::Arc;
 
 use ironafs_proto::{
     DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, OperationGrants,
@@ -15,9 +16,9 @@ use ironafs_proto::{
 use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
 use ironafs_time::{Deadline, WatchRef};
 
-use super::calls::PublicationEnd;
-use super::{Call, Connection, OpenRefusal, Owner, ResultReply, Server, Ticket};
-use crate::{Context, Datagram};
+use super::calls::{PublicationEnd, check_time};
+use super::{Call, Connection, OpenRefusal, Owner, PublishError, ResultReply, Server, Ticket};
+use crate::Datagram;
 
 mod error;
 #[cfg(test)]
@@ -39,6 +40,7 @@ struct VolumeRead<'r> {
     connection: ConnId,
     tickets: Vec<Ticket>,
     directory_versions: Vec<(FileId, u64, DataVersion)>,
+    publication: Option<ReadPublication>,
 }
 
 #[derive(Clone, Copy)]
@@ -121,8 +123,63 @@ pub struct Located<T> {
     pub read_only_id: Option<VolumeId>,
     /// The identity of the called site as supplied by the location service.
     pub server: ServerUuid,
-    /// The result accepted for this request.
+    /// The result from this request.
     pub value: T,
+}
+
+/// A reply body or object-dependent refusal that still needs its final check.
+#[must_use]
+#[derive(Debug)]
+pub struct UncheckedRead<T> {
+    answer: Result<Located<T>, LocatedError>,
+    check: ReadCheck,
+}
+
+impl<T> UncheckedRead<T> {
+    /// Gives the caller the answer to encode and the check to hold beside it.
+    ///
+    /// Compare the location evidence with any required handle incarnation.
+    /// Pass the check to [`Owner::check_read`] before writing the encoded
+    /// answer, including an object-dependent refusal. If replaced with a
+    /// driver error, drop the check and use [`Owner::claim_deadline`].
+    pub fn into_unchecked_parts(self) -> (Result<Located<T>, LocatedError>, ReadCheck) {
+        (self.answer, self.check)
+    }
+}
+
+/// The owned authority for one unchecked answer.
+///
+/// The caller holds this with the encoded answer and consumes it using
+/// [`Owner::check_read`] immediately before submission on the same owner.
+///
+/// ```compile_fail
+/// use ironafs_client::{Datagram, Owner, ReadCheck};
+///
+/// fn reuse(owner: &mut Owner<'_, impl Datagram>, check: ReadCheck) {
+///     let _ = owner.check_read(check);
+///     let _ = owner.check_read(check);
+/// }
+/// ```
+#[must_use]
+pub struct ReadCheck {
+    owner: Arc<()>,
+    sequence: u64,
+    tickets: Vec<Ticket>,
+    cancel: WatchRef,
+    evidence: LocationEvidence,
+    location: Location,
+    publication: ReadPublication,
+}
+
+impl fmt::Debug for ReadCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadCheck").finish_non_exhaustive()
+    }
+}
+
+struct ReadPublication {
+    end: PublicationEnd,
+    authority: Option<(ListingGrant, (FileId, Status), Decision)>,
 }
 
 /// Location qualified for this request and used as its local incarnation.
@@ -134,50 +191,59 @@ struct Location {
     address: Ipv4Addr,
 }
 
-struct ListingGrant<'a> {
-    context: Context<'a>,
+struct ListingGrant {
+    permit: u64,
     local: Local,
     peer: Peer,
     fid: FileId,
     location: Location,
-    version: DataVersion,
+    version: Option<DataVersion>,
     rights: OperationGrants,
     operation: Operation,
     expiry: Deadline,
 }
 
-impl ListingGrant<'_> {
-    /// Checks the private grant after the owner's ticket and deadline fences.
-    fn publish<T>(
-        &self,
-        owner: &mut Owner<'_, impl Datagram>,
-        read: &VolumeRead<'_>,
+impl ListingGrant {
+    fn new(
+        link: Connection<'_>,
+        location: Location,
         status: StatusReply,
-        end: PublicationEnd,
-        value: T,
-    ) -> Result<T, ListingError> {
-        owner
-            .publish_with(
-                &read.tickets,
-                read.request.cancel.as_ref(),
-                end,
-                Some(read.location.root.volume),
-                |_, context, local, link| {
-                    Some(self.context) == context
-                        && self.local == local
-                        && self.peer == link.wire.peer
-                        && self.fid == status.fid
-                        && self.location == read.location
-                        && status
-                            .status
-                            .extent()
-                            .is_some_and(|(_, version)| self.version == version)
-                        && self.rights.decision(self.operation) == Decision::Granted
-                        && self.expiry == read.request.deadline
-                },
-                value,
-            )
-            .map_err(ListingError::Publish)
+        operation: Operation,
+        expiry: Deadline,
+    ) -> Self {
+        Self {
+            permit: link.wire.permit,
+            local: link.wire.local,
+            peer: link.wire.peer,
+            fid: status.fid,
+            location,
+            version: status.status.extent().map(|(_, version)| version),
+            rights: status.status.grants(),
+            operation,
+            expiry,
+        }
+    }
+
+    /// The live link's permit also binds its credential context and generation.
+    fn matches(
+        &self,
+        check: &ReadCheck,
+        (fid, status): (FileId, Status),
+        decision: Decision,
+        local: Local,
+        link: Connection<'_>,
+    ) -> bool {
+        self.permit == link.wire.permit
+            && self.local == local
+            && self.peer == link.wire.peer
+            && self.fid == fid
+            && self.location == check.location
+            && self.version == status.extent().map(|(_, version)| version)
+            && self.rights.decision(self.operation) == decision
+            && check
+                .tickets
+                .last()
+                .is_some_and(|ticket| self.expiry == ticket.deadline)
     }
 }
 
@@ -253,13 +319,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
         path: &[&[u8]],
         limit: u64,
     ) -> Result<Vec<u8>, ListingError> {
+        self.pending_read = None;
         check_path(path)?;
-        self.with_volume(request, None, |owner, read| {
+        let answer = self.with_volume(request, None, |owner, read| {
             let fid = read.resolve(owner, path)?;
             read.file(owner, fid, FileRead::Whole { limit })
-        })
-        .map(|located| located.value.0)
-        .map_err(|failure| failure.error.without_abort_evidence())
+        });
+        self.finish_read(answer)
+            .map(|located| located.value.0)
+            .map_err(|failure| failure.error.without_abort_evidence())
     }
 
     /// Gets the status of an object in this request's read/write volume.
@@ -277,12 +345,36 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         fid: FileId,
     ) -> Result<Located<(FileId, Status)>, LocatedError> {
+        let answer = self.prepare_status_by_id(request, fid);
+        self.finish_read(answer)
+    }
+
+    /// Prepares this request's object status.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_status_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<UncheckedRead<(FileId, Status)>, LocatedError> {
+        self.pending_read = None;
         FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
-            let (status, _) = read.status(owner, fid)?;
-            read.publish_answer(
-                owner,
+            let (status, _, _) = read.status(owner, fid)?;
+            read.hold_answer(
                 PublicationEnd::Status,
+                None,
                 Ok((status.fid, status.status)),
             )
         })
@@ -303,6 +395,30 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         fid: FileId,
     ) -> Result<Located<(Directory, Status)>, LocatedError> {
+        let answer = self.prepare_list_by_id(request, fid);
+        self.finish_read(answer)
+    }
+
+    /// Prepares a directory in record order and its data status.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_list_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<UncheckedRead<(Directory, Status)>, LocatedError> {
+        self.pending_read = None;
         FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
             read.list(owner, fid, false, |directory, status| {
@@ -330,12 +446,37 @@ impl<'a, D: Datagram> Owner<'a, D> {
         parent: FileId,
         name: &[u8],
     ) -> Result<Located<Option<(FileId, Status)>>, LocatedError> {
+        let answer = self.prepare_lookup_by_id(request, parent, name);
+        self.finish_read(answer)
+    }
+
+    /// Prepares a child lookup, including a checked directory's absence of the name.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_lookup_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        parent: FileId,
+        name: &[u8],
+    ) -> Result<UncheckedRead<Option<(FileId, Status)>>, LocatedError> {
+        self.pending_read = None;
         check_path(&[name])?;
         FetchStatus::new(parent)?;
         self.with_volume(request, Some(parent.volume), |owner, read| {
             let (child, grant, directory_status) = read.lookup_entry(owner, parent, name)?;
             let (end, answer) = if let Some(child) = child {
-                let (status, _) = read.status(owner, child)?;
+                let (status, _, _) = read.status(owner, child)?;
                 let answer = if status.status.kind() == ObjectKind::Link {
                     Err(ListingError::LinkOrMount)
                 } else {
@@ -345,7 +486,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
             } else {
                 (PublicationEnd::Data, Ok(None))
             };
-            grant.publish(owner, read, directory_status, end, answer)?
+            read.hold_answer(
+                end,
+                Some((
+                    grant,
+                    (directory_status.fid, directory_status.status),
+                    Decision::Granted,
+                )),
+                answer,
+            )
         })
     }
 
@@ -383,6 +532,32 @@ impl<'a, D: Datagram> Owner<'a, D> {
         offset: u64,
         length: u64,
     ) -> Result<Located<(Vec<u8>, Status)>, LocatedError> {
+        let answer = self.prepare_read_range_by_id(request, fid, offset, length);
+        self.finish_read(answer)
+    }
+
+    /// Prepares up to 1 MiB of a regular file with its planning status.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_read_range_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        offset: u64,
+        length: u64,
+    ) -> Result<UncheckedRead<(Vec<u8>, Status)>, LocatedError> {
+        self.pending_read = None;
         if length > MAX_READ_RANGE {
             return Err(ListingError::Plan(Error {
                 procedure: Procedure::FetchData64,
@@ -397,21 +572,87 @@ impl<'a, D: Datagram> Owner<'a, D> {
         })
     }
 
+    /// Applies the publication fence to a held answer.
+    ///
+    /// The caller must submit the answer immediately after success, within
+    /// the same serial step and without reading another request or packet.
+    /// This consumes the check, including on failure.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a check from a different owner or from a superseded request,
+    /// or one whose time, tickets, policy or authority no longer permit it.
+    /// The caller uses the error to replace the held answer.
+    pub fn check_read(&mut self, check: ReadCheck) -> Result<(), LocatedError> {
+        let failure = |error| LocatedError {
+            error: ListingError::Publish(error),
+            evidence: Some(check.evidence),
+        };
+        if !Arc::ptr_eq(&self.identity, &check.owner) || self.pending_read != Some(check.sequence) {
+            return Err(failure(PublishError::Stale));
+        }
+        self.pending_read = None;
+        let verdict = self
+            .publish_with(
+                &check.tickets,
+                check.cancel.as_ref(),
+                check.publication.end,
+                Some(check.location.root.volume),
+                |_, _, local, link| {
+                    check
+                        .publication
+                        .authority
+                        .as_ref()
+                        .is_none_or(|(grant, status, decision)| {
+                            grant.matches(&check, *status, *decision, local, link)
+                        })
+                },
+                (),
+            )
+            .map_err(failure);
+        drop(check);
+        verdict
+    }
+
+    /// Claims the request's deadline for a held error using a fresh sample.
+    ///
+    /// The caller supplies the original deadline and, on success, immediately
+    /// submits the error in the same serial step. This claim uses only time.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a failed or doubtful clock sample or a deadline that has passed.
+    pub fn claim_deadline(&mut self, deadline: Deadline) -> Result<(), PublishError> {
+        let now = self.sample().map_err(PublishError::Refused)?;
+        check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)
+    }
+
+    fn finish_read<T>(
+        &mut self,
+        read: Result<UncheckedRead<T>, LocatedError>,
+    ) -> Result<Located<T>, LocatedError> {
+        let (answer, check) = read?.into_unchecked_parts();
+        self.check_read(check)?;
+        answer
+    }
+
     fn list_path(
         &mut self,
         request: &ListingRequest<'_>,
         path: &[&[u8]],
         legacy_root: bool,
     ) -> Result<Vec<Vec<u8>>, ListingError> {
+        self.pending_read = None;
         check_path(path)?;
-        self.with_volume(request, None, |owner, read| {
+        let answer = self.with_volume(request, None, |owner, read| {
             let fid = read.resolve(owner, path)?;
             read.list(owner, fid, legacy_root, |directory, _| {
                 listing_names(&directory)
             })
-        })
-        .map(|located| located.value)
-        .map_err(|failure| failure.error.without_abort_evidence())
+        });
+        self.finish_read(answer)
+            .map(|located| located.value)
+            .map_err(|failure| failure.error.without_abort_evidence())
     }
 
     fn with_volume<T>(
@@ -419,7 +660,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         required_volume: Option<VolumeId>,
         read: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
-    ) -> Result<Located<T>, LocatedError> {
+    ) -> Result<UncheckedRead<T>, LocatedError> {
         let lookup = Lookup::new(request.volume, request.volume, vl::Version::ReadWrite)?;
         self.finish_close();
         if self.active.is_some() {
@@ -498,22 +739,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 .try_reserve_exact(MAX_LOCATION_TICKETS)
                 .map_err(|_| ListingError::Allocation)?;
             tickets.extend([entry_ticket, address_ticket]);
-            read(
-                self,
-                &mut VolumeRead {
-                    request,
-                    location,
-                    connection: file_connection,
-                    tickets,
-                    directory_versions: Vec::new(),
-                },
-            )
-            .map(|value| Located {
-                volume: entry.volume,
-                read_only_id: evidence.read_only_id,
-                server: site.server,
-                value,
-            })
+            let mut volume = VolumeRead {
+                request,
+                location,
+                connection: file_connection,
+                tickets,
+                directory_versions: Vec::new(),
+                publication: None,
+            };
+            let answer = read(self, &mut volume);
+            volume.into_unchecked(self, evidence, answer)
         })();
         result.map_err(|error| LocatedError {
             error,
@@ -664,6 +899,43 @@ impl<'a, D: Datagram> Owner<'a, D> {
 }
 
 impl VolumeRead<'_> {
+    fn into_unchecked<T>(
+        self,
+        owner: &mut Owner<'_, impl Datagram>,
+        evidence: LocationEvidence,
+        answer: Result<T, ListingError>,
+    ) -> Result<UncheckedRead<T>, ListingError> {
+        let Some(publication) = self.publication else {
+            return Err(answer
+                .err()
+                .unwrap_or(ListingError::Publish(PublishError::Stale)));
+        };
+        // An accepted call has advanced the owner's non-repeating sequence.
+        owner.pending_read = Some(owner.sequence);
+        Ok(UncheckedRead {
+            answer: answer
+                .map(|value| Located {
+                    volume: self.location.root.volume,
+                    read_only_id: evidence.read_only_id,
+                    server: self.location.site.server,
+                    value,
+                })
+                .map_err(|error| LocatedError {
+                    error,
+                    evidence: Some(evidence),
+                }),
+            check: ReadCheck {
+                owner: Arc::clone(&owner.identity),
+                sequence: owner.sequence,
+                tickets: self.tickets,
+                cancel: self.request.cancel.clone(),
+                evidence,
+                location: self.location,
+                publication,
+            },
+        })
+    }
+
     fn list<T>(
         &mut self,
         owner: &mut Owner<'_, impl Datagram>,
@@ -674,7 +946,11 @@ impl VolumeRead<'_> {
         let (directory, grant, status) =
             self.directory(owner, fid, Operation::ReadDirectory, legacy_root)?;
         let result = prepare(directory, status)?;
-        grant.publish(owner, self, status, PublicationEnd::Data, result)
+        self.hold_answer(
+            PublicationEnd::Data,
+            Some((grant, (status.fid, status.status), Decision::Granted)),
+            Ok(result),
+        )
     }
 
     fn file(
@@ -683,7 +959,7 @@ impl VolumeRead<'_> {
         fid: FileId,
         read: FileRead,
     ) -> Result<(Vec<u8>, Status), ListingError> {
-        let (status, planning) = self.status(owner, fid)?;
+        let (status, planning, _) = self.status(owner, fid)?;
         let answer = match status.status.kind() {
             ObjectKind::Link => Some(ListingError::LinkOrMount),
             ObjectKind::Directory => Some(ListingError::FileExpected),
@@ -696,7 +972,7 @@ impl VolumeRead<'_> {
             ObjectKind::File => None,
         };
         if let Some(answer) = answer {
-            return self.publish_answer(owner, PublicationEnd::Status, Err(answer));
+            return self.hold_answer(PublicationEnd::Status, None, Err(answer));
         }
         let size = match match read {
             FileRead::Whole { .. } => FileAssembly::buffer_len(status),
@@ -706,9 +982,9 @@ impl VolumeRead<'_> {
         } {
             Ok(size) => size,
             Err(error) if error.kind == ErrorKind::RangeNotSupported => {
-                return self.publish_answer(
-                    owner,
+                return self.hold_answer(
                     PublicationEnd::Status,
+                    None,
                     Err(ListingError::Plan(error)),
                 );
             }
@@ -747,26 +1023,19 @@ impl VolumeRead<'_> {
             self.record_data(result.ticket, fetched.fid)?;
         }
         assembly.finish()?;
-        self.publish_answer(owner, PublicationEnd::Data, Ok((bytes, status.status)))
+        self.hold_answer(PublicationEnd::Data, None, Ok((bytes, status.status)))
     }
 
-    /// Publishes read answers that do not carry a listing grant.
-    fn publish_answer<T>(
-        &self,
-        owner: &mut Owner<'_, impl Datagram>,
+    /// Marks the terminal answer. Status or data tickets supply authority
+    /// for answers that do not depend on a directory's access mask.
+    fn hold_answer<T>(
+        &mut self,
         end: PublicationEnd,
+        authority: Option<(ListingGrant, (FileId, Status), Decision)>,
         answer: Result<T, ListingError>,
     ) -> Result<T, ListingError> {
-        owner
-            .publish_with(
-                &self.tickets,
-                self.request.cancel.as_ref(),
-                end,
-                Some(self.location.root.volume),
-                |_, _, _, _| true,
-                answer,
-            )
-            .map_err(ListingError::Publish)?
+        self.publication = Some(ReadPublication { end, authority });
+        answer
     }
 
     fn resolve(
@@ -778,37 +1047,35 @@ impl VolumeRead<'_> {
         for component in path {
             let (entry, grant, status) = self.lookup_entry(owner, fid, component)?;
             let Some(child) = entry else {
-                return grant.publish(
-                    owner,
-                    self,
-                    status,
+                return self.hold_answer(
                     PublicationEnd::Data,
+                    Some((grant, (status.fid, status.status), Decision::Granted)),
                     Err(ListingError::NameAbsent),
-                )?;
+                );
             };
             fid = child;
         }
         Ok(fid)
     }
 
-    fn lookup_entry<'a>(
+    fn lookup_entry(
         &mut self,
-        owner: &mut Owner<'a, impl Datagram>,
+        owner: &mut Owner<'_, impl Datagram>,
         fid: FileId,
         name: &[u8],
-    ) -> Result<(Option<FileId>, ListingGrant<'a>, StatusReply), ListingError> {
+    ) -> Result<(Option<FileId>, ListingGrant, StatusReply), ListingError> {
         let (directory, grant, status) = self.directory(owner, fid, Operation::Lookup, false)?;
         Ok((directory.lookup(name)?.map(|entry| entry.id), grant, status))
     }
 
-    fn status(
+    fn status<'a>(
         &mut self,
-        owner: &mut Owner<'_, impl Datagram>,
+        owner: &mut Owner<'a, impl Datagram>,
         fid: FileId,
-    ) -> Result<(StatusReply, Ticket), ListingError> {
+    ) -> Result<(StatusReply, Ticket, Connection<'a>), ListingError> {
         self.reserve_ticket()?;
         let call = FetchStatus::new(fid)?;
-        let (result, _) = owner.listing_call(
+        let (result, link) = owner.listing_call(
             self.request,
             self.connection,
             Procedure::FetchStatus,
@@ -829,9 +1096,9 @@ impl VolumeRead<'_> {
         ticket.volume = Some(status.fid.volume);
         self.tickets.push(ticket.clone());
         if let Err(error) = self.check_directory_version(status) {
-            return self.publish_answer(owner, PublicationEnd::Status, Err(error));
+            return self.hold_answer(PublicationEnd::Status, None, Err(error));
         }
-        Ok((status, ticket))
+        Ok((status, ticket, link))
     }
 
     fn data<'a>(
@@ -879,14 +1146,14 @@ impl VolumeRead<'_> {
     }
 
     /// Checks the directory's own authority before exposing a name to lookup or listing.
-    fn directory<'a>(
+    fn directory(
         &mut self,
-        owner: &mut Owner<'a, impl Datagram>,
+        owner: &mut Owner<'_, impl Datagram>,
         fid: FileId,
         operation: Operation,
         legacy_root: bool,
-    ) -> Result<(Directory, ListingGrant<'a>, StatusReply), ListingError> {
-        let (status, planning) = self.status(owner, fid)?;
+    ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
+        let (status, planning, link) = self.status(owner, fid)?;
         let answer = match status.status.kind() {
             ObjectKind::Directory => (status.status.grants().decision(operation)
                 == Decision::Denied)
@@ -903,15 +1170,20 @@ impl VolumeRead<'_> {
             ObjectKind::File => Some(ListingError::DirectoryExpected),
         };
         if let Some(answer) = answer {
-            return self.publish_answer(owner, PublicationEnd::Status, Err(answer));
+            let authority = matches!(answer, ListingError::Denied(_)).then(|| {
+                let grant =
+                    ListingGrant::new(link, self.location, status, operation, planning.deadline);
+                (grant, (status.fid, status.status), Decision::Denied)
+            });
+            return self.hold_answer(PublicationEnd::Status, authority, Err(answer));
         }
 
         let plan = match FetchPlan::from_status(status, 0) {
             Ok(plan) => plan,
             Err(error) if error.kind == ErrorKind::BadLength => {
-                return self.publish_answer(
-                    owner,
+                return self.hold_answer(
                     PublicationEnd::Status,
+                    None,
                     Err(ListingError::Plan(error)),
                 );
             }
@@ -931,7 +1203,8 @@ impl VolumeRead<'_> {
         )?;
         let fetched_status = fetched.status_reply();
         let rights = fetched_status.status.grants();
-        let directory = match rights.decision(operation) {
+        let decision = rights.decision(operation);
+        let directory = match decision {
             Decision::Granted => owner.checked_reply(self.connection, decode_body(fetched)),
             Decision::Denied => Err(ListingError::Denied(Procedure::FetchData64)),
             Decision::Undecided => Err(ListingError::Undecided),
@@ -942,22 +1215,22 @@ impl VolumeRead<'_> {
             check_extent(status, fetched_status)?;
         }
         self.record_data(result.ticket.take(), fetched_status.fid)?;
+        let grant = ListingGrant::new(
+            link,
+            self.location,
+            fetched_status,
+            operation,
+            planning.deadline,
+        );
         let directory = match directory {
             Err(error @ (ListingError::Denied(_) | ListingError::Undecided)) => {
-                return self.publish_answer(owner, PublicationEnd::Data, Err(error));
+                return self.hold_answer(
+                    PublicationEnd::Data,
+                    Some((grant, (fetched_status.fid, fetched_status.status), decision)),
+                    Err(error),
+                );
             }
             result => result?,
-        };
-        let grant = ListingGrant {
-            context: link.context,
-            local: (result.reply.via.family, result.reply.via.local_generation),
-            peer: link.wire.peer,
-            fid: fetched_status.fid,
-            location: self.location,
-            version: fetched.data_version(),
-            rights,
-            operation,
-            expiry: planning.deadline,
         };
         if !legacy_root
             && let Some((length, version)) = fetched_status.status.extent()

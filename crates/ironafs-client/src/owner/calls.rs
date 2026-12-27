@@ -132,6 +132,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn begin_call(&mut self, call: Call<'_>) -> Result<Connection<'a>, RpcError> {
+        self.pending_read = None;
         self.finish_close();
         let link = self
             .links
