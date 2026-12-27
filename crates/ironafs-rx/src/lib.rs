@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod acceptor;
+pub mod datagram;
 pub mod machine;
 pub mod packet;
 mod rpc;

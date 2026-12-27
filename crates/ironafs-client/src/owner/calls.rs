@@ -128,6 +128,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Refuses a closed connection, wrong server kind or exhausted admission.
     pub fn begin(&mut self, call: Call<'_>) -> Result<(), RpcError> {
+        if self.send_limit.is_some() {
+            self.drain(&[], call.cancel.as_ref(), Some(call.deadline))
+                .map_err(|error| match error {
+                    PublishError::Refused(cause) => RpcError::NotSent(cause),
+                    _ => RpcError::NotSent(NotSentCause::Admission),
+                })?;
+        }
         self.begin_call(call).map(|_| ())
     }
 
@@ -192,7 +199,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return;
         }
         // The machine takes its own bounded copy at Start.
-        let now = self.clock.sample().ok();
+        let now = self.sample_clock().ok();
         let mut notice = None;
         let start = Start {
             handle: active.link.wire.handle,
@@ -333,6 +340,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Returns admission, transport or fileserver fence failures.
     pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply, CallError> {
+        if self.send_limit.is_some() {
+            self.drain(&[], call.cancel.as_ref(), Some(call.deadline))
+                .map_err(|error| match error {
+                    PublishError::Refused(cause) => rpc(cause, false),
+                    _ => CallError::Stale,
+                })?;
+        }
         self.fetch_with_link(call, |_| true).map(|(reply, _)| reply)
     }
 
