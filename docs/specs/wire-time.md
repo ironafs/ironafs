@@ -880,12 +880,11 @@ The values, comparison counts and provenance are in
   fileserver's current time supply no listing timestamp. The full
   VFS `Attributes` reply also requires access and change times
   ([VFS contract](vfs-contract.md#57-values), 5.7, point 1). L16
-  qualifies neither. The layer and contract review must settle how
-  those fields are supplied before a full POSIX attributes reply can
-  serve that listing (VFS contract 5.6, point 7). Track that decision
-  as a contract issue (S3 Q1, row 8). The agreed WT1
-  range fits the [FUSE encoder](fuse-codec.md#55-encoding), 5.5,
-  point 8. If later evidence qualifies negative times, the current
+  qualifies neither. **Settled for these two** by
+  [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2:
+  the core reports none, and a reply without room for that shows WT1.
+  The agreed WT1 range fits the
+  [FUSE encoder](fuse-codec.md#55-encoding), 5.5, point 8. If later evidence qualifies negative times, the current
   FUSE reply range still excludes them.
 - **Q6. The clocks' names.** 5.5, G5. Recommendation: S1, S3 and S4 name
   the boot or awake clock where they say "monotonic", as 5.5, G5,

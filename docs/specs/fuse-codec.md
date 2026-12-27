@@ -588,7 +588,11 @@ In this order; the first failure is the result.
    follows the same rules: its `mode` carries the same bits, `rdev` and
    `dev` are zero, `attributes` and `attributes_mask` are zero, and its
    mask is `STATX_BASIC_STATS`, with `STATX_BTIME` only when a birth time
-   is given (N47, point 6); a time it does not fill is zero.
+   is given (N47, point 6); a time it does not fill is zero. When the
+   contract can report no access or change time (vfs-contract.md 5.7,
+   point 1), the mask leaves out `STATX_ATIME` or `STATX_CTIME` for it,
+   and `fuse_attr`, which has no mask, carries the modification time
+   (ADR 0016, point 2).
 9. **Errors** are sent as the negative of an `Errno`; `Errno` is a closed
    set of values from E74, none of them `ENOSYS` (N43). A success reply
    has error zero.

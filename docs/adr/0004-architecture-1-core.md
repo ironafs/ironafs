@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, and by ADR 0015 (C40, points 1 and 7), 2026-12-25.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C22, point 7), 2026-12-26.
 
 ## Context
 
@@ -1248,6 +1248,8 @@ active context caches its own copy. That cost is accepted (Consequences).
    own snapshot, not against the directory's live version. A cookie
    handed to the operating system is an index into snapshot state the
    daemon holds, never the bound values themselves.
+   (Partly superseded by ADR 0016, only where nothing may be kept between
+   requests: there the snapshot is the directory's version and entry count.)
 8. **A shared fetch shares data, never authority,** and only inside one
    context and generation. Identical requests already authorised there may
    share one RPC. A reader in another context never joins a fetch.

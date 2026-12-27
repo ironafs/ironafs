@@ -569,8 +569,11 @@ C13.2, C13.3: Firm].
    holds an entry; it never takes an empty page that has not ended for the
    end of the directory [OWN]. A listing that fails after
    entries were returned in earlier replies fails its next call; a cookie
-   the core did not issue for this handle, or one from before the
-   directory changed, fails with `Stale` [OWN; ADR 0004 C46.4: Working].
+   the core did not issue for this handle fails with `Stale` [OWN; ADR 0004
+   C46.4: Working]. Where nothing may be kept between requests, so does one
+   from before the directory changed [ADR 0016, point 1: Firm]; wherever
+   the handle holds a snapshot, C22, point 7, checks the cookie against
+   that (issue #496).
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
    is over the budget. A layer carries the end state to its reply, and
@@ -724,8 +727,11 @@ C13.2, C13.3: Firm].
 1. **`Attributes`:** node, kind (file, directory, symbolic link, mount
    point not yet resolved, special), size, link count, mode (permission
    bits only, 5.2, point 7), the displayed owner and group (display only,
-   L30), access, modification and change times (C38's 64-bit wall time),
-   creation time with whether the server supplied it (N47, point 6), the
+   L30), the modification time (C38's 64-bit wall time), access and change
+   times, each only if the server supplied it (ADR 0016, point 2: `None` is
+   reported, and a layer's reply without room for that shows the
+   modification time; `ironafs-vfs` still requires both until the first code
+   that fills `Attributes` from a server), creation time with whether the server supplied it (N47, point 6), the
    data version, the status-change token (N47, point 1; "none" under
    `afs3`), the coherency promise's kind and scope (N47, point 2; no scope
    where the kind is "none" [OWN]), and

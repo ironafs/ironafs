@@ -528,7 +528,8 @@ is broken.
    location keeps C33's own rules. A cookie
    may locate a continuation of the same enumeration. Check its handle
    and version and fetch the listing and authority afresh (C22,
-   points 6 and 7; [vfs-contract.md](vfs-contract.md), 5.5, point 3).
+   point 6; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md),
+   point 1; [vfs-contract.md](vfs-contract.md), 5.5, point 3).
    A changed directory fails with `Stale`. A binding likewise keeps
    file mappings out of this path unless its C15 gate establishes the
    required fault and revocation behavior. Keep callback trust at none
