@@ -624,10 +624,10 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// Removes the cutoff cases and their executable from the baseline fixture.
+/// Removes the lab cutoff cases and executable steps from the baseline fixture.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     let without_build = replace(
-        "approved base without the cutoff executable build",
+        "approved base without the lab executable builds",
         source,
         r#"          mount_program=$(cargo build --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount --target "$TARGET" --locked --message-format json \
             | python3 -c 'import json, sys
@@ -636,23 +636,34 @@ pub(super) fn approved_base(source: &str) -> Result<String, Error> {
               if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount" and item.get("executable"):
                   print(item["executable"])')
           test -x "$mount_program"
+          socket_child=$(cargo build --offline -j 3 -p ironafs-rx-lab --example mount-socket-child --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "mount-socket-child" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$socket_child"
 "#,
         "",
     )?;
     let without_cases = replace(
-        "approved base without the cutoff cases",
+        "approved base without the lab cutoff cases",
         &without_build,
         r"            cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core
             cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies
             cutoff::destroy_reply_is_subject_to_the_mark
             cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive
+            lab::mount_lab_lists_stats_reads_and_discards_idle_calls
+            lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches
+            lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount
 ",
         "",
     )?;
     replace(
-        "approved base without the cutoff executable install",
+        "approved base without the lab executable installs",
         &without_cases,
         r#"            install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
+            install -m 0755 "$socket_child" "$fixture/mount-socket-child"
 "#,
         "",
     )

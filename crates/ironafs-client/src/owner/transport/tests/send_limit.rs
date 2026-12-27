@@ -317,6 +317,7 @@ fn lab_blocked_first_data_uses_a_fresh_checked_attempt() {
             site: &site,
             trips_at: 3,
             samples: 0.into(),
+            suspend_in_wait: Duration::ZERO,
         };
         let mut owner = owner(&site, MARK);
         begin(&mut owner, Server::File, FILE);
@@ -528,11 +529,39 @@ fn lab_mount_deadline_and_outgoing_poll_use_the_earlier_bound() {
     assert_eq!(owner.io.attempted.len(), 1);
 }
 
-/// Changes boot time on one sample, independently of the transport.
+#[test]
+fn lab_poll_wait_ends_at_the_boot_mark_across_suspend() {
+    let site = Site::new();
+    let mark = BootInstant::from_nanos(500_000);
+    let clock = OnSample {
+        site: &site,
+        trips_at: usize::MAX,
+        samples: 0.into(),
+        suspend_in_wait: Duration::from_nanos(mark.as_nanos()),
+    };
+    let mut owner = owner(&site, mark);
+    owner.clock = &clock;
+    let id = owner
+        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+        .unwrap();
+    let awake = clock.awake().unwrap();
+    stopped(
+        || {
+            let _ = owner.fetch(site.read(id, Server::File, Duration::from_secs(20)));
+        },
+        SendCutoff::Mark,
+    );
+    assert_eq!(clock.boot().unwrap(), mark);
+    assert_eq!(clock.awake().unwrap(), awake);
+    assert_eq!(owner.io.attempted.len(), 1);
+}
+
+/// Advances a sample or suspends at a wait, independently of the transport.
 struct OnSample<'a> {
     site: &'a Site,
     trips_at: usize,
     samples: std::sync::atomic::AtomicUsize,
+    suspend_in_wait: Duration,
 }
 
 impl Clock for OnSample<'_> {
@@ -556,6 +585,7 @@ impl Clock for OnSample<'_> {
     }
 
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.site.clock.suspend(self.suspend_in_wait).unwrap();
         self.site.clock.wait(signal, deadline, cancel)
     }
 }
@@ -567,6 +597,7 @@ fn lab_owner_clock_checks_first_data_and_both_sides_of_answer_preparation() {
         site: &site,
         trips_at: 3,
         samples: 0.into(),
+        suspend_in_wait: Duration::ZERO,
     };
     let mut owner = owner(&site, MARK);
     begin(&mut owner, Server::File, FILE);
@@ -586,6 +617,7 @@ fn lab_owner_clock_checks_first_data_and_both_sides_of_answer_preparation() {
             site: &site,
             trips_at: sample,
             samples: 0.into(),
+            suspend_in_wait: Duration::ZERO,
         };
         let mut owner = self::owner(&site, MARK);
         begin(&mut owner, Server::File, FILE);
@@ -656,6 +688,7 @@ fn lab_idle_input_is_accounted_even_if_its_sample_trips_cutoff() {
         site: &site,
         trips_at: 2,
         samples: 0.into(),
+        suspend_in_wait: Duration::ZERO,
     };
     let mut owner = owner(&site, MARK);
     let id = owner

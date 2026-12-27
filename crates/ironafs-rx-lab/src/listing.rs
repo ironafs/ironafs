@@ -84,11 +84,9 @@ impl Plan {
             next("LOCAL-ADDRESS")?
         };
         let local = address(local.as_ref(), "LOCAL-ADDRESS")?;
-        let cell = CellName::new(next("CELL")?.as_ref().as_encoded_bytes())
-            .map_err(|_| BadArgument("CELL"))?;
-        let volume = next("VOLUME")?;
-        let volume = volume.as_ref().as_encoded_bytes();
-        Lookup::new(volume, volume, Version::ReadWrite).map_err(|_| BadArgument("VOLUME"))?;
+        let cell = cell(next("CELL")?.as_ref())?;
+        let name = next("VOLUME")?;
+        let volume = volume(name.as_ref())?;
         let location = address(next("LOCATION-SERVER")?.as_ref(), "LOCATION-SERVER")?;
         let mut files = vec![address(next("FILESERVER")?.as_ref(), "FILESERVER")?];
         for text in args {
@@ -109,11 +107,23 @@ impl Plan {
 fn address(text: &OsStr, name: &'static str) -> Result<Ipv4Addr, BadArgument> {
     text.to_str()
         .and_then(|text| text.parse().ok())
-        // One address of this host or of a server, never all or a group.
-        .filter(|address: &Ipv4Addr| {
-            !address.is_unspecified() && !address.is_multicast() && !address.is_broadcast()
-        })
+        .filter(|address| individual_address(*address))
         .ok_or(BadArgument(name))
+}
+
+/// One address of this host or of a server, never all or a group.
+pub(crate) fn individual_address(address: Ipv4Addr) -> bool {
+    !address.is_unspecified() && !address.is_multicast() && !address.is_broadcast()
+}
+
+pub(crate) fn cell(text: &OsStr) -> Result<CellName, BadArgument> {
+    CellName::new(text.as_encoded_bytes()).map_err(|_| BadArgument("CELL"))
+}
+
+pub(crate) fn volume(text: &OsStr) -> Result<&[u8], BadArgument> {
+    let name = text.as_encoded_bytes();
+    Lookup::new(name, name, Version::ReadWrite).map_err(|_| BadArgument("VOLUME"))?;
+    Ok(name)
 }
 
 /// An argument that is missing or not of its form.

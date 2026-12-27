@@ -8,6 +8,7 @@ use std::{
     ffi::OsStr,
     fs::File,
     io,
+    net::Ipv4Addr,
     os::{
         fd::AsFd as _,
         unix::{fs::FileTypeExt as _, process::ExitStatusExt as _},
@@ -18,17 +19,20 @@ use std::{
     time::Duration,
 };
 
+use ironafs_client::{Cutoff, SendCutoff, SendLimit};
 use ironafs_fuse::{driver::Device, init::Negotiated};
-use ironafs_time::{AwakeDeadline, BootDeadline};
+use ironafs_time::{AwakeDeadline, BootDeadline, Stamp};
 
 use crate::mount::{
-    RunMode, RunTimes, RunVerdict,
+    LabMount, RunMode, RunTimes, RunVerdict, adapter,
     limit::{ChildEnd, STEP, clean_sample, detach_step, watch_mark, watch_parent},
 };
-use crate::{OsTime, Source as _, SystemClock, model::ModelLink};
+use crate::{
+    CALLBACK_PORT, Link, OsTime, Source as _, SystemClock, SystemRandom, model::ModelLink,
+};
 
 use super::{
-    ChildIds, Command, detach, detach_command, detach_with, run_models, serving_device,
+    ChildIds, Command, detach, detach_command, detach_with, run_models, run_mount, serving_device,
     user_command, with_mount,
 };
 
@@ -51,7 +55,7 @@ pub fn start_timed_child(
     let watcher_clock = SystemClock::new(OsTime);
     times.validate(&watcher_clock, mode)?;
     let serve_clock = SystemClock::new(OsTime);
-    times.validate(&serve_clock, mode)?;
+    let handoff = times.validate(&serve_clock, mode)?;
     let parent_pipe = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     if !parent_pipe.metadata()?.file_type().is_fifo() {
         return Err(io::Error::new(
@@ -74,6 +78,7 @@ pub fn start_timed_child(
     let limit = ProcessLimit {
         times,
         clock: serve_clock,
+        handoff,
     };
     limit.check();
     Ok((device, limit))
@@ -84,6 +89,7 @@ pub fn start_timed_child(
 pub struct ProcessLimit {
     times: RunTimes,
     clock: SystemClock<OsTime>,
+    handoff: Stamp,
 }
 
 impl ProcessLimit {
@@ -110,6 +116,61 @@ impl ProcessLimit {
     pub fn cutoff() -> ! {
         std::process::abort()
     }
+}
+
+impl Cutoff for ProcessLimit {
+    fn stop(&self, _reason: SendCutoff) -> ! {
+        Self::cutoff()
+    }
+}
+
+/// Serves a validated lab mount through one IPv4 socket under the process limit.
+///
+/// # Errors
+///
+/// Returns a bind or owner construction error before serving.
+pub fn serve_lab(
+    device: impl Device,
+    ids: ChildIds,
+    lab: &LabMount<'_>,
+    limit: &ProcessLimit,
+) -> io::Result<Infallible> {
+    limit.check();
+    let [location, file] = lab.endpoints();
+    let loopback = location.ip().is_loopback() && file.ip().is_loopback();
+    let local = if loopback {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let link = Link::bind(local, CALLBACK_PORT).map_err(io::Error::other)?;
+    let send_limit = match SendLimit::new(
+        location,
+        file,
+        limit.mark().instant(),
+        limit.end().instant(),
+        limit.handoff,
+        limit,
+    ) {
+        Ok(send_limit) => send_limit,
+        Err(reason) => limit.stop(reason),
+    };
+    let files = [*file.ip()];
+    let config = adapter::config(
+        ids.uid,
+        lab.volume(),
+        *location.ip(),
+        &files,
+        location.ip().is_loopback(),
+    );
+    adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
+        run_mount(
+            TimedDevice { device, limit },
+            &mut owner.with_send_limit(send_limit),
+            config,
+            || limit.check(),
+        )
+    })
 }
 
 /// Runs the models with the process cutoff at the device and owner boundaries.

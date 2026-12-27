@@ -13,15 +13,16 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
+use ironafs_client::{Datagram, MountConfig, Owner};
 use ironafs_fuse::driver::Device;
 
 use crate::{OsTime, SystemClock, SystemRandom, model::ModelLink};
 
-use super::{DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner, serve};
+use super::{DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner, number, serve};
 
 mod timed;
 
-pub use timed::{ProcessLimit, run_timed_parent, serve_timed_models, start_timed_child};
+pub use timed::{ProcessLimit, run_timed_parent, serve_lab, serve_timed_models, start_timed_child};
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,18 @@ pub struct ChildIds {
 }
 
 impl ChildIds {
+    /// Parses the numeric UID and GID arguments.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a word outside the unsigned numeric ID range.
+    pub fn parse(uid: &OsStr, gid: &OsStr) -> io::Result<Self> {
+        Ok(Self {
+            uid: number(uid)?,
+            gid: number(gid)?,
+        })
+    }
+
     fn check(self) -> io::Result<()> {
         if self.uid == 0 || self.gid == 0 {
             return Err(io::Error::new(
@@ -114,24 +127,33 @@ fn run_models(
     clock: &SystemClock<OsTime>,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
-    adapter::with_owner(link, clock, &SystemRandom, |owner| {
-        serve(
-            device,
-            HELPER_INTERVAL,
-            owner,
-            |owner, device| {
-                check();
-                let mut runner =
-                    adapter::start(owner, ids.uid, &SystemRandom).map_err(io::Error::other)?;
-                adapter::run(device, &mut runner).map_err(io::Error::other)
-            },
-            |owner| {
-                check();
-                close_owner(owner);
-                check();
-            },
-        )
+    adapter::with_model_owner(link, clock, &SystemRandom, |owner| {
+        run_mount(device, owner, adapter::model_config(ids.uid), check)
     })
+}
+
+fn run_mount(
+    device: impl Device,
+    owner: &mut Owner<'_, impl Datagram>,
+    config: MountConfig<'_>,
+    check: impl Fn(),
+) -> io::Result<Infallible> {
+    serve(
+        device,
+        HELPER_INTERVAL,
+        owner,
+        |owner, device| {
+            check();
+            let mut runner =
+                adapter::start(owner, config, &SystemRandom).map_err(io::Error::other)?;
+            adapter::run(device, &mut runner).map_err(io::Error::other)
+        },
+        |owner| {
+            check();
+            close_owner(owner);
+            check();
+        },
+    )
 }
 
 fn check_child_status(status: &str, ids: ChildIds) -> io::Result<()> {

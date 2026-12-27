@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The direct driver boundary of the model mount.
+//! The direct driver boundary of the read-only mount.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use ironafs_client::{
-    Context, HandleKind as RunnerHandleKind, HeldReply, MountConfig, MountRequest, MountRunner,
-    Owner, Policy, SettledReply,
+    Context, Datagram, HandleKind as RunnerHandleKind, HeldReply, MountConfig, MountRequest,
+    MountRunner, Owner, Policy, SettledReply,
 };
 use ironafs_config::{CellName, Protocol};
 use ironafs_fuse::driver::{
@@ -30,24 +30,37 @@ use crate::{
 mod tests;
 
 /// Builds an anonymous owner confined to the two in-process model endpoints.
-pub(super) fn with_owner<T>(
+pub(super) fn with_model_owner<T>(
     link: ModelLink,
     clock: &dyn Clock,
     random: &dyn Rng,
     run: impl FnOnce(&mut Owner<'_, ModelLink>) -> io::Result<T>,
 ) -> io::Result<T> {
+    let cell = CellName::new(b"model.invalid").map_err(io::Error::other)?;
+    with_owner(link, &cell, clock, random, |owner| {
+        run(&mut owner.with_allowed_endpoints(&ENDPOINTS))
+    })
+}
+
+/// Builds an owner for a single anonymous context and one run-specific identity.
+pub(super) fn with_owner<D: Datagram, T>(
+    link: D,
+    cell: &CellName,
+    clock: &dyn Clock,
+    random: &dyn Rng,
+    run: impl FnOnce(Owner<'_, D>) -> io::Result<T>,
+) -> io::Result<T> {
     let identity = Identity::draw(random).map_err(io::Error::other)?;
     let procedures = identity.procedures();
-    let cell = CellName::new(b"model.invalid").map_err(io::Error::other)?;
     let context = Context {
-        cell: &cell,
+        cell,
         protocol: Protocol::Afs3,
         configuration: 1,
         credential: (1, 1),
     };
     let policy = Policy::new(context, None, None, false, false);
     let budget = usize::try_from(REPLY_MAX + 64).map_err(io::Error::other)?;
-    let mut owner = Owner::new(
+    let owner = Owner::new(
         link,
         clock,
         random,
@@ -56,40 +69,55 @@ pub(super) fn with_owner<T>(
         (&procedures, &IDENTITY_QUESTION),
         (Duration::from_millis(50), budget),
     )
-    .map_err(io::Error::other)?
-    .with_allowed_endpoints(&ENDPOINTS);
-    run(&mut owner)
+    .map_err(io::Error::other)?;
+    run(owner)
 }
 
-/// Starts the runner before it can be exposed as a direct core.
-pub(super) fn start<'a, 'owner>(
-    owner: &'a mut Owner<'owner, ModelLink>,
+pub(super) fn model_config(uid: u32) -> MountConfig<'static> {
+    config(uid, VOLUME.as_bytes(), LOCATION, &[FILE], false)
+}
+
+pub(super) fn config<'a>(
     uid: u32,
-    random: &'a dyn Rng,
-) -> Result<Runner<'a, 'owner>, VfsError> {
-    let config = MountConfig {
-        volume: VOLUME.as_bytes(),
-        location: LOCATION,
-        location_loopback_only: false,
-        file_addresses: &[FILE],
+    volume: &'a [u8],
+    location: Ipv4Addr,
+    file_addresses: &'a [Ipv4Addr],
+    location_loopback_only: bool,
+) -> MountConfig<'a> {
+    MountConfig {
+        volume,
+        location,
+        location_loopback_only,
+        file_addresses,
         binding: BINDING,
         context: ContextId(1),
         generation: CredentialGeneration(1),
         permitted_uid: uid,
-    };
+    }
+}
+
+/// Starts the runner before it can be exposed as a direct core.
+pub(super) fn start<'a, 'owner, D: Datagram>(
+    owner: &'a mut Owner<'owner, D>,
+    config: MountConfig<'a>,
+    random: &'a dyn Rng,
+) -> Result<Runner<'a, 'owner, D>, VfsError> {
     MountRunner::start(owner, config, Mint::new(), random, Arc::new(Never)).map(Runner)
 }
 
 pub(super) const BINDING: BindingId = BindingId(1);
 
-pub(super) fn run(device: &dyn Device, runner: &mut Runner<'_, '_>) -> Result<Ended, DriverError> {
+pub(super) fn run(
+    device: &dyn Device,
+    runner: &mut Runner<'_, '_, impl Datagram>,
+) -> Result<Ended, DriverError> {
     serve_direct(device, runner, BINDING)
 }
 
 /// Exposes a successfully started runner as a direct core.
-pub(super) struct Runner<'a, 'owner>(MountRunner<'a, 'owner, ModelLink>);
+pub(super) struct Runner<'a, 'owner, D>(MountRunner<'a, 'owner, D>);
 
-impl DirectCore for Runner<'_, '_> {
+impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
     fn root(&self) -> NodeId {
         self.0.root()
     }

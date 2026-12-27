@@ -4,6 +4,7 @@
 //! Absolute mount times and decisions on observed process and detach results.
 
 use std::{
+    ffi::OsStr,
     io::{self, Read},
     time::Duration,
 };
@@ -60,6 +61,20 @@ impl RunTimes {
         }
     }
 
+    /// Parses the parent's three absolute nanosecond arguments.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a word that is not a boot instant in nanoseconds.
+    pub fn parse(start: &OsStr, mark: &OsStr, end: &OsStr) -> io::Result<Self> {
+        use super::number;
+        Ok(Self::from_nanos(
+            number(start)?,
+            number(mark)?,
+            number(end)?,
+        ))
+    }
+
     pub(super) fn new(clock: &dyn Clock, mode: RunMode) -> io::Result<Self> {
         let start = clean_sample(clock)?.boot;
         let (total, reserve) = mode.bounds();
@@ -75,8 +90,9 @@ impl RunTimes {
         [self.start, self.mark, self.end].map(|instant| instant.as_nanos().to_string())
     }
 
-    pub(super) fn validate(self, clock: &dyn Clock, mode: RunMode) -> io::Result<()> {
-        let now = clean_sample(clock)?.boot;
+    pub(super) fn validate(self, clock: &dyn Clock, mode: RunMode) -> io::Result<Stamp> {
+        let sample = clean_sample(clock)?;
+        let now = sample.boot;
         let (total, reserve) = mode.bounds();
         if self.start <= now
             && now < self.mark
@@ -90,7 +106,7 @@ impl RunTimes {
                 .checked_duration_since(self.mark)
                 .is_some_and(|elapsed| elapsed >= reserve)
         {
-            Ok(())
+            Ok(sample)
         } else {
             Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

@@ -11,6 +11,8 @@ use ironafs_fuse::driver::{Device, Ended};
 #[cfg(any(target_os = "linux", test))]
 mod adapter;
 mod helper;
+mod lab;
+pub use lab::LabMount;
 #[cfg(any(target_os = "linux", test))]
 mod limit;
 #[cfg(any(target_os = "linux", test))]
@@ -67,4 +69,11 @@ fn finish(result: io::Result<Ended>) -> ! {
 pub fn close_owner(owner: &mut Owner<'_, impl Datagram>) {
     owner.close(Close::Shutdown);
     owner.finish_close();
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn number<T: std::str::FromStr>(word: &std::ffi::OsStr) -> io::Result<T> {
+    word.to_str()
+        .and_then(|word| word.parse().ok())
+        .ok_or(io::ErrorKind::InvalidInput.into())
 }

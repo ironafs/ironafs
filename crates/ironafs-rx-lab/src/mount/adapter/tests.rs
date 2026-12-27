@@ -137,8 +137,11 @@ fn assert_attrs(writes: &[Vec<u8>], id: u64, lookup: bool, node: u64, length: u6
 
 fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ended, DriverError> {
     let link = ModelLink::new(Models::new().unwrap());
-    with_owner(link, clock, random, |owner| {
-        let result = run(device, &mut start(owner, UID, random).unwrap());
+    with_model_owner(link, clock, random, |owner| {
+        let result = run(
+            device,
+            &mut start(owner, model_config(UID), random).unwrap(),
+        );
         crate::mount::close_owner(owner);
         Ok(result)
     })
@@ -356,12 +359,12 @@ fn short_write_rejects_original_and_stops_the_runner() {
     let witness = Script::new([frame(3, 9, 1, &[0; 16])]);
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
-    with_owner(
+    with_model_owner(
         ModelLink::new(Models::new().unwrap()),
         &clock,
         &random,
         |owner| {
-            let mut runner = start(owner, UID, &random).unwrap();
+            let mut runner = start(owner, model_config(UID), &random).unwrap();
             assert!(matches!(
                 run(&script, &mut runner),
                 Err(DriverError::ShortSend {
@@ -390,9 +393,12 @@ fn silent_start_uses_the_runners_boot_budget() {
     let random = SeededRng::new(9);
     let mut models = Models::new().unwrap();
     models.set_silent(Some(ENDPOINTS[1]));
-    with_owner(ModelLink::new(models), &clock, &random, |owner| {
+    with_model_owner(ModelLink::new(models), &clock, &random, |owner| {
         let before = clock.boot().unwrap();
-        assert_eq!(start(owner, UID, &random).err(), Some(VfsError::TimedOut));
+        assert_eq!(
+            start(owner, model_config(UID), &random).err(),
+            Some(VfsError::TimedOut)
+        );
         assert_eq!(
             clock.boot().unwrap().checked_duration_since(before),
             Some(Duration::from_secs(20))
@@ -407,12 +413,12 @@ fn silent_start_uses_the_runners_boot_budget() {
 fn adapter_preserves_ingress_and_extensions() {
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
-    with_owner(
+    with_model_owner(
         ModelLink::new(Models::new().unwrap()),
         &clock,
         &random,
         |owner| {
-            let mut core = start(owner, UID, &random).unwrap();
+            let mut core = start(owner, model_config(UID), &random).unwrap();
             assert_eq!(core.root(), NodeId(1));
             let id = RequestId(0x1234_5678_9abc_def0);
             let ingress = core.arrive(id).unwrap();
@@ -457,7 +463,7 @@ fn model_owner_refuses_a_foreign_destination_before_transport() {
     let start = clock.sample().unwrap();
     let deadline =
         deadline_after(&clock, ClockKind::Boot, &start, Duration::from_secs(20)).unwrap();
-    with_owner(
+    with_model_owner(
         ModelLink::new(Models::new().unwrap()),
         &clock,
         &random,

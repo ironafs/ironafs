@@ -64,8 +64,10 @@ fn handoff_requires_order_and_a_clean_sample() {
     let now = 1_000;
     let clock = clock(now);
     let end = 30_000_002_000;
-    let good = RunTimes::from_nanos(now, now + 1, end);
-    assert!(good.validate(&clock, RunMode::Lab).is_ok());
+    let good = RunTimes::from_nanos(now - 1, now + 1, end);
+    let validated = good.validate(&clock, RunMode::Lab).unwrap();
+    assert_eq!(validated.boot, BootInstant::from_nanos(now));
+    assert_eq!(validated.doubt.boot, 0);
     for times in [
         RunTimes::from_nanos(now + 1, now + 2, end),
         RunTimes::from_nanos(now - 1, now, end),

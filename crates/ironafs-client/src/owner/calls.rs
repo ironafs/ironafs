@@ -393,7 +393,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
             delay = delay.min(due.unwrap_or(Duration::ZERO));
         }
         let poll = Poll { arrival };
-        let deadline = deadline_after(self.clock, ClockKind::Awake, &poll.arrival, delay);
+        // A lab wait must expire at the boot mark even if the host suspends.
+        let kind = if self.send_limit.is_some() {
+            ClockKind::Boot
+        } else {
+            ClockKind::Awake
+        };
+        let deadline = deadline_after(self.clock, kind, &poll.arrival, delay);
         if deadline
             .is_ok_and(|deadline| self.clock.wait(cancel, &deadline, cancel) != Waited::ClockFailed)
         {

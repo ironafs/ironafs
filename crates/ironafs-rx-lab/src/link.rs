@@ -9,6 +9,9 @@ use ironafs_client::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusa
 use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error};
 use ironafs_rx::{AddrFamily, EndpointGeneration, Peer, machine::Local};
 
+/// The callback port convention of callbacks.md, 5.1.1, point 2.
+pub const CALLBACK_PORT: u16 = 7001;
+
 /// The one local endpoint of a run. It is never opened again.
 pub const LINK_ENDPOINT: Local = (AddrFamily::V4, EndpointGeneration(1));
 

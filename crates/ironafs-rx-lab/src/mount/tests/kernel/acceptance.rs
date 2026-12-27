@@ -183,7 +183,12 @@ fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
-fn launch(uid: u32, gid: u32, program: impl AsRef<OsStr>, arguments: &[&OsStr]) -> Child {
+pub(super) fn launch(
+    uid: u32,
+    gid: u32,
+    program: impl AsRef<OsStr>,
+    arguments: &[&OsStr],
+) -> Child {
     user_command(uid, gid)
         .arg(program)
         .args(arguments)
@@ -195,12 +200,12 @@ fn launch(uid: u32, gid: u32, program: impl AsRef<OsStr>, arguments: &[&OsStr]) 
         .unwrap()
 }
 
-fn client(program: &str, arguments: &[&OsStr]) -> Output {
+pub(super) fn client(program: &str, arguments: &[&OsStr]) -> Output {
     request_output(launch(UID, GID, program, arguments))
 }
 
 #[track_caller]
-fn assert_success(output: &Output) {
+pub(super) fn assert_success(output: &Output) {
     assert!(
         output.status.success() && output.stderr.is_empty(),
         "{output:?}"
@@ -235,7 +240,7 @@ fn refused_client(trace: &Path, program: &str, arguments: &[&OsStr], expected: &
     panic!("{program} had no expected FUSE refusal {expected:?}: {output:?}");
 }
 
-fn names(fixture: &Fixture, path: &Path) -> Vec<String> {
+pub(super) fn names(fixture: &Fixture, path: &Path) -> Vec<String> {
     // A full listing can exceed the capacity of a subprocess stdout pipe.
     let listed = fixture.signals.join("listed");
     let out = request_output(

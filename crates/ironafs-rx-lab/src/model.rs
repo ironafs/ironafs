@@ -267,10 +267,14 @@ impl Models {
     ///
     /// Returns invalid data if a built-in fixture or directory is malformed.
     pub fn new() -> io::Result<Self> {
+        Self::with_file_address(FILE)
+    }
+
+    pub(crate) fn with_file_address(address: Ipv4Addr) -> io::Result<Self> {
         let Listing {
             requests: [lookup, address, ..],
             replies: [entry, addresses, status, ..],
-        } = Listing::new(FILE)?;
+        } = Listing::new(address)?;
         Ok(Self {
             location: [(lookup, entry), (address, addresses)],
             status,
@@ -346,7 +350,7 @@ impl Models {
         Ok(())
     }
 
-    fn exchange(&self, endpoint: Peer, bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    pub(crate) fn exchange(&self, endpoint: Peer, bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
         let frame = Frame::decode(bytes, endpoint).ok()?;
         let head = frame.header();
         if !head.starts_incoming() || head.security_index != 0 {

@@ -268,3 +268,66 @@ fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
     );
     assert_eq!(file.receive(&mut bytes).map_len(), Io::WouldBlock);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() {
+    use ironafs_client::{CheckedSend, SendRefusal};
+
+    let location = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let file = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut wrong_port = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let ports = (location.port().unwrap(), file.port().unwrap());
+    let endpoints = [at(&location), at(&file)];
+    let clock = SeededClock::starting_at(
+        BootInstant::from_nanos(0),
+        AwakeInstant::from_nanos(0),
+        WallTime::UNIX_EPOCH,
+    );
+    let random = SeededRng::new(7);
+    let cell = CellName::new(b"test.example").unwrap();
+    let deadline = deadline_after(
+        &clock,
+        ClockKind::Boot,
+        &clock.sample().unwrap(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let foreign = Ipv4Addr::new(127, 0, 0, 2);
+    let mut bytes = [0; PACKET_MAX + 1];
+    for (server, port) in [(Server::Location, ports.0), (Server::File, ports.1)] {
+        let mut wrong_address = Link::bind(foreign, port).unwrap();
+        for (peer, sink) in [
+            (Peer(SocketAddr::from((foreign, port))), &mut wrong_address),
+            (at(&wrong_port), &mut wrong_port),
+        ] {
+            let mut client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+            assert_eq!(
+                client.send_checked(LOCAL, peer, b"guard", endpoints, &mut || Ok(())),
+                CheckedSend::Refused(SendRefusal::Destination),
+            );
+            assert_eq!(sink.receive(&mut bytes).map_len(), Io::WouldBlock);
+
+            let mut owner = lab_owner(client, &clock, &random, &cell, ports);
+            let connection = owner.open(server, peer, ServiceId(1), &NullClass).unwrap();
+            owner
+                .begin(Call {
+                    connection,
+                    server,
+                    bytes: b"read",
+                    request_cap: 4,
+                    reply_cap: 4,
+                    deadline,
+                    cancel: Arc::new(Flag::default()),
+                    planning: None,
+                })
+                .unwrap();
+            owner.turn();
+            assert_eq!(
+                owner.take().unwrap().unwrap_err(),
+                ironafs_client::CallError::Rpc(RpcError::NotSent(NotSentCause::Admission))
+            );
+            assert_eq!(sink.receive(&mut bytes).map_len(), Io::WouldBlock);
+        }
+    }
+}

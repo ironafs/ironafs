@@ -27,6 +27,8 @@ use super::{
 
 mod acceptance;
 mod cutoff;
+mod lab;
+mod peers;
 
 const IDS: ChildIds = ChildIds { uid: UID, gid: GID };
 const DIR: &str = "IRONAFS_MOUNT_TEST_DIR";

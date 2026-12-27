@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt as _;
 
 use super::*;
 
-const PROGRAM: &str = "ironafs-rx-mount";
+pub(super) const PROGRAM: &str = "ironafs-rx-mount";
 const PARENT_DEATH: Duration = Duration::from_millis(100);
 
 fn timed_parent(fixture: &Fixture, action: &str) -> Child {
@@ -50,7 +50,7 @@ fn timed_reader(fixture: &Fixture, action: &str) -> Child {
 }
 
 #[track_caller]
-fn assert_cut_off(child: Child) {
+pub(super) fn assert_cut_off(child: Child) {
     let output = output_for(child, Duration::from_secs(10));
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);
@@ -206,7 +206,7 @@ fn destroy_reply_is_subject_to_the_mark() {
 }
 
 /// An orphan can be observed as a zombie before the namespace init reaps it.
-fn process_ended(pid: u32) -> bool {
+pub(super) fn process_ended(pid: u32) -> bool {
     match fs::read_to_string(format!("/proc/{pid}/status")) {
         Ok(status) => status.lines().any(|line| line.starts_with("State:\tZ")),
         Err(error) => {
@@ -216,7 +216,7 @@ fn process_ended(pid: u32) -> bool {
     }
 }
 
-fn witnessed_pid(fixture: &Fixture, name: &str) -> u32 {
+pub(super) fn witnessed_pid(fixture: &Fixture, name: &str) -> u32 {
     let path = fixture.signals.join(name);
     let mut pid = None;
     assert!(poll_awake(WITNESS_WAIT, || {
@@ -250,6 +250,24 @@ fn parent_loss_inside_namespace() {
         Some(reader)
     };
     let helper = (action == "helper").then(|| witnessed_pid(&fixture, "helper-pid"));
+    assert_parent_loss(&mut parent, pid, &action);
+    if let Some(pid) = helper {
+        assert!(!process_ended(pid));
+        let kill = Command::new("/usr/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .spawn()
+            .unwrap();
+        assert!(bounded_output(kill).status.success());
+        assert!(poll_awake(WITNESS_WAIT, || process_ended(pid)));
+    }
+    if let Some(reader) = pending {
+        assert_client_failed(&request_output(reader));
+    }
+    assert!(is_mounted(&fixture.mount).unwrap());
+}
+
+/// Times parent and child exit on one awake clock from before SIGKILL.
+pub(super) fn assert_parent_loss(parent: &mut Child, pid: u32, action: &str) -> AwakeInstant {
     let clock = SystemClock::new(OsTime);
     assert!(!process_ended(pid));
     // Measuring from before SIGKILL gives an upper bound from parent exit.
@@ -279,19 +297,7 @@ fn parent_loss_inside_namespace() {
     println!(
         "{action}: before kill {before:?}, parent observed {parent_exit:?}, child observed {child_exit:?}"
     );
-    if let Some(pid) = helper {
-        assert!(!process_ended(pid));
-        let kill = Command::new("/usr/bin/kill")
-            .args(["-KILL", &pid.to_string()])
-            .spawn()
-            .unwrap();
-        assert!(bounded_output(kill).status.success());
-        assert!(poll_awake(WITNESS_WAIT, || process_ended(pid)));
-    }
-    if let Some(reader) = pending {
-        assert_client_failed(&request_output(reader));
-    }
-    assert!(is_mounted(&fixture.mount).unwrap());
+    child_exit
 }
 
 #[test]
