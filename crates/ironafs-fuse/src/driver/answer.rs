@@ -5,35 +5,16 @@
 //! opened handles before sending, undoes undelivered grants and drains on
 //! teardown.
 
-use ironafs_vfs::{
-    Attributes, Completion, HandleCap, Listing, NodeId, Reply as VfsReply, RequestId, VfsError,
-};
+use ironafs_vfs::{Completion, HandleCap, NodeId, Reply as VfsReply, RequestId};
 
+pub(super) use super::encoding::Grant as Undo;
+use super::encoding::{Answer, OpenToken, encode_answer, granted_resource};
 use super::reader::{FinishOutcome, finish_reply, finish_reply_locked};
 use super::{
     Attachment, Device, EndReason, HandleEntry, HandleKind, HandleSlot, PendingReply, SendOutcome,
-    SharedState, convert, release_handle, send_reply, swap_node_id,
+    SharedState, release_handle, send_reply,
 };
-use crate::reply::{Refused, Reply, ReplyTo, shape};
-use crate::{Errno, errno};
-
-/// Resource granted by a completion that must be given back to the core
-/// unless the matching success reply is sent.
-#[derive(Debug)]
-pub(super) enum Undo {
-    None,
-    Forget(NodeId),
-    ReleaseFile(HandleCap),
-    ReleaseDirectory(HandleCap),
-}
-
-/// Reply token for a successful `OPEN` or `OPENDIR`, awaiting a handle
-/// number.
-#[derive(Debug)]
-pub(super) enum OpenToken {
-    File(ReplyTo<shape::Open>),
-    Directory(ReplyTo<shape::Opendir>),
-}
+use crate::reply::Reply;
 
 /// Pure result of combining one completion with its optional reply token.
 #[derive(Debug)]
@@ -53,24 +34,6 @@ pub(super) enum AnswerPlan {
     Open { token: OpenToken, handle: HandleCap },
 }
 
-/// Extracts any binding reference or handle capability granted by `reply`.
-fn granted_resource(outcome: Result<VfsReply, VfsError>) -> Undo {
-    match outcome {
-        Ok(VfsReply::Entry(attributes)) => Undo::Forget(attributes.node),
-        Ok(VfsReply::Opened { handle, .. }) => Undo::ReleaseFile(handle),
-        Ok(VfsReply::DirectoryOpened(handle)) => Undo::ReleaseDirectory(handle),
-        Ok(
-            VfsReply::Attributes(_)
-            | VfsReply::Done
-            | VfsReply::Data(_)
-            | VfsReply::Listing(_)
-            | VfsReply::LinkTarget(_)
-            | VfsReply::Statistics(_),
-        )
-        | Err(_) => Undo::None,
-    }
-}
-
 /// Purely turns one completion and its optional token into an
 /// [`AnswerPlan`], without locks, I/O or threads.
 pub(super) fn plan_answer(
@@ -81,98 +44,26 @@ pub(super) fn plan_answer(
     let Some(token) = token else {
         return AnswerPlan::Drop(granted_resource(completion.outcome));
     };
-    match completion.outcome {
-        Ok(vfs_reply) => plan_success(root, token, vfs_reply),
-        Err(error) => plain_reply(token.error(errno::for_error(error))),
-    }
-}
-
-fn plan_success(root: NodeId, token: PendingReply, vfs_reply: VfsReply) -> AnswerPlan {
-    match (token, vfs_reply) {
-        (PendingReply::Entry(reply), VfsReply::Entry(attributes)) => {
-            plan_entry(root, reply, &attributes)
+    let entry_node = match (&token, &completion.outcome) {
+        (PendingReply::Entry(_), Ok(VfsReply::Entry(attributes))) => Some(attributes.node),
+        _ => None,
+    };
+    let (reply, immediate_undo, on_fail_undo) = match encode_answer(root, token, completion) {
+        Answer::Encoded { reply, replaced } => {
+            let reference = entry_node.map_or(Undo::None, Undo::Forget);
+            if replaced {
+                (reply, reference, Undo::None)
+            } else {
+                (reply, Undo::None, reference)
+            }
         }
-        (PendingReply::Attr(reply), VfsReply::Attributes(attributes)) => {
-            let converted = swap_node_id(root, attributes.node.0)
-                .ok_or(Errno::EIO)
-                .and_then(|ino| convert::attributes_to_attr(ino, &attributes));
-            plain_reply(match converted {
-                Ok(attr) => reply.attr(&attr),
-                Err(errno) => reply.error(errno),
-            })
-        }
-        (PendingReply::Statx(reply), VfsReply::Attributes(attributes)) => {
-            let converted = swap_node_id(root, attributes.node.0)
-                .ok_or(Errno::EIO)
-                .and_then(|ino| convert::attributes_to_statx(ino, &attributes));
-            plain_reply(match converted {
-                Ok(statx) => reply.statx(&statx.attr, statx.birth),
-                Err(errno) => reply.error(errno),
-            })
-        }
-        (PendingReply::Open(reply), VfsReply::Opened { handle, .. }) => AnswerPlan::Open {
-            token: OpenToken::File(reply),
-            handle,
-        },
-        (PendingReply::Opendir(reply), VfsReply::DirectoryOpened(handle)) => AnswerPlan::Open {
-            token: OpenToken::Directory(reply),
-            handle,
-        },
-        (PendingReply::Data(reply), VfsReply::Data(data)) => {
-            plain_reply(encoded(reply.data(data.as_bytes())))
-        }
-        (PendingReply::Readdir(reply), VfsReply::Listing(listing)) => {
-            plain_reply(encode_listing(reply, &listing))
-        }
-        (PendingReply::Readlink(reply), VfsReply::LinkTarget(target)) => {
-            plain_reply(encoded(reply.readlink(target.as_bytes())))
-        }
-        (PendingReply::Empty(reply), VfsReply::Done) => plain_reply(reply.ok()),
-        (token, unexpected) => AnswerPlan::Reply {
-            reply: token.error(Errno::EIO),
-            immediate_undo: granted_resource(Ok(unexpected)),
-            on_fail_undo: Undo::None,
-        },
-    }
-}
-
-fn plan_entry(root: NodeId, reply: ReplyTo<shape::Entry>, attributes: &Attributes) -> AnswerPlan {
-    let converted = swap_node_id(root, attributes.node.0)
-        .ok_or(Errno::EIO)
-        .and_then(|ino| convert::attributes_to_entry(ino, attributes));
-    match converted {
-        Ok(entry) => AnswerPlan::Reply {
-            reply: reply.entry(entry.node, entry.generation, &entry.attr),
-            immediate_undo: Undo::None,
-            on_fail_undo: Undo::Forget(attributes.node),
-        },
-        Err(errno) => AnswerPlan::Reply {
-            reply: reply.error(errno),
-            immediate_undo: Undo::Forget(attributes.node),
-            on_fail_undo: Undo::None,
-        },
-    }
-}
-
-fn encode_listing(reply: ReplyTo<shape::Readdir>, listing: &Listing) -> Reply {
-    let (entries, listing_state) = convert::listing_entries(listing);
-    encoded(reply.directory(entries, listing_state))
-}
-
-fn encoded<S>(result: Result<Reply, Refused<S>>) -> Reply {
-    match result {
-        Ok(reply) => reply,
-        Err(refused) => refused
-            .reply
-            .error(convert::encode_error_to_errno(refused.error)),
-    }
-}
-
-fn plain_reply(reply: Reply) -> AnswerPlan {
+        Answer::Open { token, handle } => return AnswerPlan::Open { token, handle },
+        Answer::Unexpected { reply, grant } => (reply, grant, Undo::None),
+    };
     AnswerPlan::Reply {
         reply,
-        immediate_undo: Undo::None,
-        on_fail_undo: Undo::None,
+        immediate_undo,
+        on_fail_undo,
     }
 }
 
@@ -261,10 +152,7 @@ fn send_open_reply<D: Device + ?Sized, A: Attachment + ?Sized>(
                 return;
             }
         };
-        let (kind, reply) = match token {
-            OpenToken::File(reply) => (HandleKind::File, reply.open(fh)),
-            OpenToken::Directory(reply) => (HandleKind::Directory, reply.opendir(fh)),
-        };
+        let (kind, reply) = token.encode(fh);
         let Some(bytes) = finish_reply_locked(&mut guard, reply) else {
             drop(guard);
             attachment.detach();

@@ -444,7 +444,7 @@ impl RequestError {
     }
 }
 
-/// Why [`decode`] refused a request.
+/// Why [`Session::decode`](crate::session::Session::decode) refused a request.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DecodeError {
     /// The header cannot be trusted; no reply.
