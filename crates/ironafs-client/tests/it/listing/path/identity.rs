@@ -12,6 +12,8 @@ use ironafs_proto::{
 
 use super::*;
 
+mod held;
+
 const READ_VERSION: DataVersion = DataVersion(21);
 const FILE_LENGTH: u32 = 2 * CHUNK + 5;
 

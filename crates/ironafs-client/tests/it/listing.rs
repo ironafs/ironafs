@@ -6,6 +6,8 @@
 use std::{net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration};
 
 use ironafs_client::{Close, ListingError, ListingRequest, PublishError, Server};
+
+use super::client;
 use ironafs_proto::{
     Error, ErrorKind, Procedure,
     directory::{DirError, DirErrorKind, DirLocation},
@@ -14,14 +16,15 @@ use ironafs_rx::{NoReplyCause, NotSentCause, Peer};
 use ironafs_test_support::Flag;
 
 use super::script::{
-    Draw, LOCAL, Script, Time, answer, call, callback, cell, open, owner, packet, policy, reply,
+    self, Draw, LOCAL, Script, Time, answer, call, callback, cell, open, owner, packet, policy,
+    reply,
 };
 
 mod fixture;
 mod path;
 mod reuse;
 
-use fixture::{FILE, Frames, STATUS_START, VL, endpoint, patch};
+use fixture::{FILE, Frames, STATUS_START, VL, driver, endpoint, inputs, patch};
 
 const CALLS: [u32; 4] = [1, 2, 1, 2];
 const PROCEDURES: [Procedure; 4] = [
@@ -30,24 +33,6 @@ const PROCEDURES: [Procedure; 4] = [
     Procedure::FetchStatus,
     Procedure::FetchData64,
 ];
-
-fn inputs<'a>(time: &Time, frames: &'a Frames, cancel: Arc<Flag>) -> ListingRequest<'a> {
-    ListingRequest {
-        volume: frames.name,
-        location: VL,
-        location_loopback_only: false,
-        file_addresses: &[FILE],
-        deadline: time.deadline(),
-        cancel,
-    }
-}
-
-fn driver() -> Script {
-    let script = Script::default();
-    script.allow_peer(endpoint(0).0);
-    script.would_block();
-    script
-}
 
 #[track_caller]
 fn assert_requests(script: &Script, frames: &Frames, expected: &[(usize, u32)]) {

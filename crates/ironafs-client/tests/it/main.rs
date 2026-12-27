@@ -5,6 +5,8 @@
 
 //! Scripted exchanges through the connection owner's public API.
 
+use ironafs_client as client;
+
 mod exchange;
 mod fences;
 mod listing;

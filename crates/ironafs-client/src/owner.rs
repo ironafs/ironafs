@@ -22,7 +22,9 @@ mod transport;
 
 use calls::Active;
 pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
-pub use listing::{ListingError, ListingRequest, Located, LocatedError, LocationEvidence};
+pub use listing::{
+    ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck, UncheckedRead,
+};
 
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 
@@ -83,6 +85,7 @@ pub struct Owner<'a, D> {
     admission: Admission,
     closing_permit: Option<Context<'a>>,
     sequence: u64,
+    pending_read: Option<u64>,
     count: u64,
     period: u64,
     shutdown: bool,
@@ -132,6 +135,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             admission: Admission::Closed,
             closing_permit: None,
             sequence: 0,
+            pending_read: None,
             count: 0,
             period: 0,
             shutdown: false,
@@ -148,6 +152,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Set this when constructing the owner. An empty set refuses every call.
     #[must_use]
     pub fn with_allowed_endpoints(mut self, endpoints: &'a [Peer]) -> Self {
+        self.pending_read = None;
         self.allowed_endpoints = Some(endpoints);
         self
     }
@@ -176,6 +181,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
     ) -> Result<ConnId, RpcError> {
+        self.pending_read = None;
         self.open_link(kind, peer, service, class)
             .map_err(|refusal| match refusal {
                 OpenRefusal::Rpc(error) => error,
