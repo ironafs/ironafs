@@ -229,10 +229,11 @@ reads no packet and no request. **What remains:**
 
    The mount program does this in its own `Device`, around `receive`;
    `serve_direct` tells it when the protocol is settled.
-5. **The helper's clock** `[OWN]` stops while the host sleeps, so waking up
-   does not end the mount. The helper does not read `Clock`: it waits on a
+5. **The helper's clock** `[OWN]` stops while the host sleeps. The helper
+   does not read `Clock`: it waits on a
    channel with the standard library's timed wait, which has no failed reading
-   to report. If the channel is lost, the process ends.
+   to report. If the channel is lost, the process ends. The lab run's separate
+   limit counts sleep and applies even when the helper is disarmed (5.11).
 6. **What the decisions say to this.** L1, point 7, is kept: once received, a
    request waits for nothing that the deadline or the helper does not end,
    unless a kernel keeps a process from ending (Q1). C39, point 2 (Working), is
@@ -256,8 +257,8 @@ reads no packet and no request. **What remains:**
 2. **The child** serves `[OWN]`. First it looks at its own ids, groups and
    capabilities, and ends if any privilege is left. Then it makes the start's
    calls (5.6, point 1), with one deadline of 20 s for all, and only then
-   receives from the device. If the start fails, it ends. The helper and the
-   model servers are in this process.
+   receives from the device. If the start fails, it ends. The helper and, in
+   the model mode, the model servers are in this process.
 3. **The fixture** of a test bounds the whole case from outside `[OWN]`. A
    child that was not reaped, or a mount that was not detached, is a failed
    test. That everything ends is claimed only for a kernel where the tests
@@ -276,6 +277,9 @@ reads no packet and no request. **What remains:**
    that closing, so that no connection is left permitted
    `[ADR 0015, points 2 and 5: Firm]`. Then the process ends, which closes the
    device.
+
+   The lab mount also ends as 5.11, point 5 says. Those ends do not wait for
+   a device write or for the next request.
 
 ### 5.5 What the driver must offer
 
@@ -583,19 +587,33 @@ this page's `[OWN]` where no other tag stands.
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
    break counted in the first drain does no harm: no ticket exists yet.
-6. **Where packets may go** `[OWN]`: only to the endpoints of the model
-   servers, given at the start. The owner refuses any other destination before
-   the hand-off, whatever a location reply says, so that the call ends at once
-   as not sent. The transport refuses it again, as a last guard.
+6. **Where packets may go** `[OWN]`: only to the two model endpoints in the
+   model mode. In the lab, the one location server and the one fileserver named
+   at the start are the only destinations. Match both address and port, for
+   the server's kind. A location reply cannot add or change a destination.
+   The owner of the connections checks before every hand-off. The socket
+   layer makes the same check before every send. A refusal ends an unsent call
+   as `NotSent`. In the lab, a call that may have sent ends as `NoReply`. Send no
+   answer to a server at a refused destination.
+7. **What arrived in the idle interval** `[OWN]`. In the lab mount, count and
+   discard queued calls from the server before the next request can start a
+   call of its own. Apply the before-drop fence even to these packets. No
+   input left from the idle interval can answer a new call, draw a reply
+   under its sponsorship or validate a result. If the owner cannot establish
+   that the idle input is out of the way, the request fails closed. The bound
+   in point 5 still holds.
 
 ### 5.11 Where it may run
 
-1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. Rows 1, 1a and
-   2 are closed for any real server: the paragraph that eases them is for the
-   evidence program "and for no other build". Rows 3, 4 and 7 stay closed too.
-   Rows 5, 6a and 6b do not bind, since there is neither trust nor a keepalive.
-   So the servers are models in the child process, over a transport that no
-   other host reaches.
+1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. The lab mount
+   has its own paragraph for rows 1, 1a and 2. Record and review their full
+   evidence on the exact revision that runs. Show again on that revision
+   anything taken from the evidence program. Include the binding's start,
+   last check before every reply, idle interval and every way the mount ends.
+   Show that each test fails on a planted fault. Ask the owner to approve
+   each run. Rows 3 to 7 hold as written. The real-server mode and its
+   evidence are still needed (Q6). The model mode uses servers in the child
+   over a transport that no other host reaches.
 2. **Isolated tests only** `[OWN]`: on a machine with no ordinary user and no
    real data, with accounts and sessions that the fixture makes, and ends only
    after the mount is gone `[ADR 0004 C18.7: Firm]`. No measurement (Q1 to Q3)
@@ -614,6 +632,46 @@ this page's `[OWN]` where no other tag stands.
    FM21); that `ls -lu`, `ls -lc` and backups that look for a new change time
    are misled by this; that a directory that changes ends a listing with
    `ESTALE`; and what 5.3 says about waiting and interrupts.
+5. **The lab run ends on the boot clock** `[OWN]`. Set two times at the
+   start, before mounting or sending: the end, at most 120 s from the start,
+   and the **sending mark**, 10 s before the end. Time asleep counts. No
+   request, retry or idle interval moves either.
+
+   The owner and the socket layer compare the clock with the sending mark
+   before every send, including a retry, a call's last ACK and an answer to
+   the server (5.10, point 6). At or past the mark, or if the clock cannot
+   prove that time remains, they refuse the send, and the cutoff below
+   begins. The system may hold the process between the check and the send, or
+   the packet after it; the 10 s are for that, for closing and for
+   unmounting. No packet may leave at or after the end. A sample after each
+   send shows a late one, and that fails the run. The lab also cuts the
+   network at the end, whatever the program does. The check before each
+   device reply also uses the sending mark. The child must end even if it is
+   idle or blocked on the device.
+
+   A request whose time runs out fails with `TimedOut` while the binding can
+   still reply. At the cutoff, close the device on any request still pending.
+   The child discards any held success and takes no new request. A live call
+   with no possible hand-off ends as `NotSent(Deadline)`. A live call that
+   may have sent ends as `NoReply(Deadline)`. Close admission and the
+   connections, end incoming calls and discard all queued sends. Send no
+   packet to end a call. The serving process ends and the parent detaches
+   the mount as in 5.4. If the child is killed, the parent still detaches the
+   mount. If the parent is killed without warning, the child ends and sends
+   nothing more. The mount then goes when its private mount namespace goes.
+6. **Lab limits** `[ADR 0015, "Prerequisites": Working]`. Keep the isolation
+   of point 2. Run in the lab, cut off from all other hosts. Serve one
+   anonymous context and one volume, with synthetic data. Between requests
+   keep the connections and the node and handle tables. Keep no answer,
+   grant or trust. Use a host UUID for this run and throw it away after it.
+   No login, write or shipped build uses this path.
+7. **What to show** `[OWN]`. Use local sockets to test a wrong address, a
+   wrong port and the cutoff while busy and while idle. Look at packets at
+   the peer, including final ACKs and answers to server calls. Cover a full
+   receive queue, late packets and refused calls. On a kernel mount, show
+   that at the cutoff and after killing the child no sender or mount is left.
+   Kill the parent without warning as well. Show that the child stops sending
+   and ends, and that the mount goes with the test's mount namespace.
 
 ### 5.12 What is refused
 
@@ -868,9 +926,16 @@ None of its own. What one kernel did with these messages is in fuse-codec.md,
 - **Q5. A server with several addresses.** Is the chosen address the same each
   time? If not, each change costs one of the 4,096 identities. Seen on a model,
   or in a run that Q6 allows.
-- **Q6. The first real server.** Rows 1, 1a and 2 of ADR 0015 need their full
-  evidence, or the owner extends the evidence program's paragraph to this mount
-  program. Blocks: any run against a real server.
+- **Q6. The first real server.** DOCUMENTED: the lab limits and the evidence
+  required by ADR 0015, "Prerequisites", are in 5.10 and 5.11. EXECUTED:
+  the one-shot evidence program listed a directory and read two files on
+  2026-12-27 (#90). The mount's kernel tests in CI used model servers. What
+  a real server does with an idle connection or unanswered calls is unknown.
+  MISSING: the real-server mode, the reviewed evidence for rows 1, 1a and 2
+  on its exact revision, and the owner's approval for the particular run.
+  Blocks: any mount run against a real server. In an approved run, check
+  names, attributes and bytes twice with a pause. Record what arrived in
+  the pause and how the run ended (#591).
 - **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
 

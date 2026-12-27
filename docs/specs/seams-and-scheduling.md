@@ -1184,7 +1184,10 @@ encoding is the simulator's specification's.
      Always register that server's addresses there before returning.
    - For outgoing DATA, ACKs and staged replies or ABORTs, apply the
      row, then check cancel, a fresh sample, doubt and deadline.
-     Completion ACKs skip these latter checks. Any failed sample in
+     Completion ACKs skip the call's cancel and clock checks. In the
+     [lab mount](first-read-only-mount.md#511-where-it-may-run), the owner
+     and the socket layer still check the run's sending mark on every
+     attempt, including a completion ACK. Any failed sample in
      these checks gives both machines ClockFault before any later
      action, including pre, post and blocked-send samples. Check the
      planning ticket before hand-off and the fileserver fence on
@@ -1205,7 +1208,9 @@ encoding is the simulator's specification's.
      cursor or quotas, and count `acceptor_reply_refused`. Otherwise
      prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
      point 11, make one attempt if prepared and report it with `sent`.
+     In the lab mount that attempt is also refused from the run's sending mark on.
    - At `take()`, drain allowed final ACKs before returning or retrying.
+     In the lab mount discard any ACK that the sending mark refuses.
      Apply [rx.md](rx.md#13-open-questions), Q1, row 2, before returning
      a handed failure.
 
@@ -1255,8 +1260,10 @@ encoding is the simulator's specification's.
      key (C30, point 3), so a new one means a new connection and a
      `close` of the old. The lock is held only for those reads, one clock
      sample and one non-blocking send, or two after an error, never
-     across a wait, a yield or I/O that can block. The lock order is a
-     call's guard, then its connection's send lock; `close` takes only
+     across a wait, a yield or I/O that can block. A retry in the lab
+     mount requires the run's checks again at both layers, even in the
+     same hold. The lock order is a call's guard, then its connection's
+     send lock; `close` takes only
      the send lock and the caller's abandon only the guard, so neither
      can deadlock with the owner [OWN].
    - **One owner.** A single owner can order the permit check, hand-off,
@@ -1390,9 +1397,10 @@ encoding is the simulator's specification's.
    own `OneShot`, through `Clock::wait`. The hand-off to the `rx` loop is
    a `Queue::push`, which never blocks. `open` and `respond` never
    block. `close` waits at most for one hold of its connection's send
-   lock already in progress (point 4: its checks, one clock sample and
-   one non-blocking send, or two after an error), never for I/O that can
-   block or for a wait.
+   lock already in progress (point 4: its checks and one non-blocking
+   send, or two after an error), never for I/O that can block or for a
+   wait. In the lab mount those checks include the run's clock at each
+   attempt.
    No `Rpc` method takes a core `Lock` (C30, point 2).
 
    In the [evidence program](callbacks.md#511-framing-and-registration),
@@ -1420,7 +1428,9 @@ encoding is the simulator's specification's.
    Service loss ends fileserver connections for good. Closed retains
    every latched refusal. When idle, poll through `Clock::wait` for at
    most 1 ms, shortened to the next due time.
-   ADR 0015's gates hold as written.
+   ADR 0015's gates hold as written. For the lab mount, the same closing
+   clears the queued sends. Its boot-clock end applies even while its
+   binding waits for work (first-read-only-mount.md, 5.11, point 5).
 
 6. **Bulk data.** A call carries its whole request and reply in memory,
    within their caps. With 1 MiB chunks (C27, point 8, a proposal) this

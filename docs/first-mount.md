@@ -3,10 +3,16 @@
 
 # The first read-only mount
 
-This lab program uses model servers inside the serving process. It cannot
-reach a real AFS cell. The test fixture runs it in isolation, with test
-accounts, on a machine with no ordinary users or real data. The contents it
-shows are unauthenticated.
+The current mount uses model servers inside the serving process. It cannot
+reach a real AFS cell. The test fixture runs it in isolation, with test accounts, on a machine with no
+ordinary users or real data. The contents it shows are unauthenticated.
+
+A mount against real servers still needs the lab mode, reviewed evidence on
+the exact revision and the owner's approval for each run. The lab mount uses
+one anonymous context and one volume with synthetic data. It sends only to
+the location server and fileserver named at startup, by address and port.
+It ends after at most 120 seconds on the boot clock, including sleep and idle
+time. These are the limits of the lab exception. See [where the mount may run](specs/first-read-only-mount.md#511-where-it-may-run).
 
 The server does not supply access or change times. When a reply has either
 field, it holds the modification time instead. STATX marks both times as

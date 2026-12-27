@@ -608,8 +608,11 @@ is broken.
 
    **Core requirements for reachable reads.** Any reachable real-server
    read, mounted or CLI, requires ADR 0015's gates, including point 6's
-   break and reset rules. Until then only its evidence runs may use the
-   first-read path. C16 fences reads in flight even with no cache:
+   break and reset rules. In the isolated lab the evidence program and the
+   lab mount use the first-read path only as their paragraphs in ADR 0015,
+   "Prerequisites" allow. The mount uses its own binding and idle rules
+   ([first-read-only-mount.md](first-read-only-mount.md), 5.10 and 5.11).
+   C16 fences reads in flight even with no cache:
 
    - Record the fetch's fence at send (object and volume break counters,
      server suspect epoch, socket pause and clock resume generations).
@@ -1552,7 +1555,9 @@ Every value read from a request is untrusted (coding standards rule 2).
    ADR 0015 row 2 stays closed until D proves the cutoff and bounded
    closing. For the evidence program of 5.1.1, point 2 it is met only as ADR
    0015, "Prerequisites" says, on the closing of [seams](seams-and-scheduling.md#54-the-rpc-interface),
-   points 4 and 5.
+   points 4 and 5. The lab mount shows the cutoff and bounded closing on
+   its own revision, including at its binding and while idle, under its
+   paragraph in ADR 0015 and first-read-only-mount.md, 5.11.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -1612,7 +1617,7 @@ local user hold where this section differs.
 | C31, rows 1 to 3 | 5.6, point 9 (B0 to B2, B5, R1, R2, X1, X2) | C2, C3, C4, C19, C21 |
 | C31, rate-limit row, and point 2 | 5.6, points 7 to 9. Rx gaps wait for Q28 | C4, C5, C6, C15, C21 |
 | ADR 0015, point 6: suspicion before a break or reset is answered or dropped for a limit | 5.6, points 7 to 9; 7, point 3; Rx gaps wait for Q28 | C3, C4, C5, C6, C15, C19, C21 |
-| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 2; 7, point 5 | C29; gate proof by D, and for the evidence program as 7, point 5 says |
+| ADR 0015, row 2: bounded cutoff when the service stops or cannot go on | 5.6, point 2; 7, point 5 | C29; gate proof by D, and for the evidence program and lab mount as 7, point 5 says |
 | C31, point 1: counters before reply, never waiting on a layer | 5.6, point 13 | C2 |
 | C31, point 3: source matched by address | 5.4, point 3 | C3 |
 | C31, point 4, and O15, point 2: closed allowlist | 5.1.2; 5.7, point 1 | C1, C19 |

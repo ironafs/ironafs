@@ -1447,7 +1447,9 @@ wire fact, since it governs only what IronAFS sends.
 
 16. These rules are the whole of it for the ACKs and PINGs of a call
     IronAFS starts `[OWN]`. Point 12 says first which calls an instant
-    ends. Only the packets that Q1, row 6 opens may be coded.
+    ends. Only the packets that Q1, row 6 opens may be coded. For the lab
+    mount, every ACK, the last one included, is refused from the run's
+    sending mark on, at the hand-off and at the socket (first-read-only-mount.md, 5.11).
 
     1. **Fields.** Every ACK has the form of 5.5, point 4, built from the
        state after the prompting datagram was processed, and advertises
@@ -1950,6 +1952,10 @@ Q28. The first anonymous read uses points 1 and 11.
     inferred after an error does not suffice. This condition confers no
     verification or authority. It is a transport eligibility check only;
     no credential, grant or context reference enters the incoming slot.
+    The [lab mount](first-read-only-mount.md#510-connections-and-a-servers-own-calls)
+    also checks the fixed destinations and the run's sending mark before
+    answering.
+    A call left over from an idle interval draws no answer.
 
     - **Send budget.** Each answer is at most `rx.unverified_factor`
       times the accepted request's Rx datagram length. The
@@ -2225,9 +2231,11 @@ call, so an event the queue does not hold never loses an outcome.
    ([seams specification](seams-and-scheduling.md), 5.4, point 4). In one
    hold the driver compares the action's generation with the current one,
    discards the datagram if they differ, and otherwise makes the
-   non-blocking send. The user raises the generation in a hold of the
-   same lock. So once the raise returns, the socket accepts no packet of
-   the connection, a RESPONSE (5.9, point 3), a retransmission and a
+   non-blocking send. The lab mount also checks the run's sending mark
+   and the destination at the hand-off and at each socket attempt
+   (first-read-only-mount.md, 5.10 and 5.11). The user raises the generation
+   in a hold of the same lock. So once the raise returns, the socket accepts
+   no packet of the connection, a RESPONSE (5.9, point 3), a retransmission and a
    retry included. One accepted before may still reach the wire later
    `[OWN]`. When the user fences a connection, the machine also drops
    every queued send on it. The driver applies the [seams
@@ -2282,6 +2290,7 @@ call, so an event the queue does not hold never loses an outcome.
      Before retrying, run a stamped timer step, then rebuild and seal
      with a fresh serial and check the send again.
    - On any other error, send the same bytes once more in the same hold.
+     In the lab mount, check the run's sending mark again before the retry.
      If the second is not accepted either, "would block" included, count
      the packet as handed and lost to err on the safe side for the
      caller's outcome, and let Q6's measurement decide whether an error
@@ -4224,7 +4233,9 @@ fields and comparisons.
     arrived. Use in-process loopback for effects it can show and
     isolated host measurements for the rest. A scripted socket error
     checks owner behaviour only. The rest of Q6 still blocks the other
-    driver paths. ADR 0015's gates hold as written.
+    driver paths. Show these measurements again on the exact revision of
+    the lab mount before it uses this driver with real servers. ADR 0015's
+    gates hold as written.
 - **Q7. Strength and shape of the reachability test.** IronAFS starts
   serials at 1, so a forged connection can pass with a guessed echo
   (5.10, point 7). Compare the replies and echoes for the 46-byte plain
@@ -4450,8 +4461,11 @@ fields and comparisons.
   In SR5 both servers were answered and both completed every read. This
   motivates an acceptor. No stock recording in callbacks.md CB1 shows
   205. The first-read path leaves it silent.
-  - **First read.** Only the evidence runs ADR 0015 allows may use this
-    path before its gates are met. [Callbacks](callbacks.md) 5.5
+  - **First read.** The evidence program and the lab mount use this path
+    only as ADR 0015, "Prerequisites" allows. Each needs its own reviewed
+    evidence for rows 1, 1a and 2 before lab-network use. The mount also
+    needs approval for each run (first-read-only-mount.md, 5.11).
+    [Callbacks](callbacks.md) 5.5
     specifies the proposed 65538 result from CB1's word classes. A33 and TC1,
     TC3 and TC5 cover its acceptance, the silent 205 case, supported
     source endpoints, loss and reopening. SR5 shows acceptance at
