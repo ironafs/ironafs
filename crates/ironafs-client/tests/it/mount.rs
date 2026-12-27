@@ -661,6 +661,32 @@ fn extensions_are_walked() {
     assert_eq!(result.ignored_extensions.tags(), &[5]);
     refused(result, VfsError::Stale);
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    // A request through a handle has its extensions walked in the same way.
+    let handle = rig.open_directory(&mut mount);
+    for critical in [true, false] {
+        let mut env = rig.arrive(&mut mount);
+        env.extensions.push(98, critical, b"").unwrap();
+        let before = rig.calls().len();
+        if !critical {
+            rig.queue(&[&rig.frames.replies[2]]);
+        }
+        let result = mount.answer(
+            &env,
+            MountRequest::GetInformation {
+                handle: &handle,
+                node: ROOT,
+            },
+        );
+        if critical {
+            refused(result, VfsError::NotSupported);
+            assert_eq!(rig.calls().len(), before);
+        } else {
+            assert_eq!(result.ignored_extensions.tags(), &[98]);
+            assert!(matches!(result.outcome, Ok(Reply::Attributes(_))));
+        }
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
 }
 
 #[test]
