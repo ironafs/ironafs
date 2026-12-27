@@ -568,29 +568,29 @@ test: mount::limit::tests::mark_waits_in_short_steps_on_boot_time
 
 guard: parent pipe stops on EOF
 file: crates/ironafs-rx-lab/src/mount/limit.rs
-anchor: _ => return,
-change: Ok(0) => {}, _ => return,
+anchor: Ok(0 | 1..) => return,
+change: Ok(0) => {}, Ok(1..) => return,
 package: ironafs-rx-lab
 test: mount::limit::tests::pipe_retries_only_an_interrupted_read
 
 guard: parent pipe stops on an unexpected byte
 file: crates/ironafs-rx-lab/src/mount/limit.rs
-anchor: _ => return,
-change: Ok(1) => {}, _ => return,
+anchor: Ok(0 | 1..) => return,
+change: Ok(1) => {}, Ok(0 | 2..) => return,
 package: ironafs-rx-lab
 test: mount::limit::tests::pipe_retries_only_an_interrupted_read
 
 guard: parent pipe stops on a permanent read error
 file: crates/ironafs-rx-lab/src/mount/limit.rs
-anchor: _ => return,
-change: Err(_) => {}, _ => return,
+anchor: if !interrupted {
+change: if !interrupted && byte.is_empty() {
 package: ironafs-rx-lab
 test: mount::limit::tests::pipe_retries_only_an_interrupted_read
 
 guard: parent pipe retries an interruption
 file: crates/ironafs-rx-lab/src/mount/limit.rs
-anchor: Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-change: Err(error) if error.kind() != io::ErrorKind::Interrupted => {}
+anchor: let interrupted = error.kind() == io::ErrorKind::Interrupted;
+change: let interrupted = error.kind() != io::ErrorKind::Interrupted;
 package: ironafs-rx-lab
 test: mount::limit::tests::pipe_retries_only_an_interrupted_read
 
@@ -635,3 +635,24 @@ anchor: before_mark && before_end => Self::Good,
 change: before_mark && (before_end || matches!(child, ChildEnd::Success)) => Self::Good,
 package: ironafs-rx-lab
 test: mount::limit::tests::parent_verdict_requires_both_timely_observations_and_success
+
+guard: parent pipe does not drop a permanent error before cutoff
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: std::mem::forget(error);
+change: drop(error);
+package: ironafs-rx-lab
+test: mount::limit::tests::pipe_does_not_drop_a_permanent_read_error
+
+guard: child refuses failed dump suppression
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: disable_dumps()?;
+change: let _ = disable_dumps();
+package: ironafs-rx-lab
+test: mount::limit::tests::dump_suppression_failure_refuses_to_start
+
+guard: serving thread cuts off before writing at the mark or on a clock fault
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: if !clean_sample(&self.clock).is_ok_and(|now| !self.mark().has_passed(now.boot)) {
+change: if false && !clean_sample(&self.clock).is_ok_and(|now| !self.mark().has_passed(now.boot)) {
+package: ironafs-rx-lab
+test: mount::limit::tests::serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault

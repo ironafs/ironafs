@@ -645,6 +645,7 @@ pub(super) fn approved_base(source: &str) -> Result<String, Error> {
         r"            cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core
             cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies
             cutoff::destroy_reply_is_subject_to_the_mark
+            cutoff::outside_unmount_observes_the_last_request_and_run_verdict
             cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive
 ",
         "",

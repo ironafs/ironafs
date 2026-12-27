@@ -437,12 +437,15 @@ pub(crate) struct KernelActions {
 
 /// Input conditions that the kernel fixture can introduce during a model read.
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ModelPressure {
     /// The fileserver accepts a send and supplies no answer.
     SilentFile,
     /// Malformed datagrams continue to arrive during the drain.
-    FullDrain,
+    FullDrain {
+        /// A witness written on the first receive that supplies drain pressure.
+        witness: Option<std::path::PathBuf>,
+    },
 }
 
 /// Delivers datagrams only to the two in-process models, with a bounded queue.
@@ -495,9 +498,14 @@ impl ModelLink {
 impl Datagram for ModelLink {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
         #[cfg(target_os = "linux")]
-        if let Some((ModelPressure::FullDrain, reading)) = &self.pressure
+        if let Some((ModelPressure::FullDrain { witness }, reading)) = &mut self.pressure
             && reading.load(std::sync::atomic::Ordering::Relaxed)
         {
+            if let Some(path) = witness.take()
+                && let Err(error) = std::fs::write(path, b"")
+            {
+                return Io::Error(error.kind());
+            }
             // Keep the drain within its receive budget until the process mark.
             crate::Source::sleep(&crate::OsTime, std::time::Duration::from_millis(10));
             let [_, file] = ENDPOINTS;
