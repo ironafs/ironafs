@@ -111,7 +111,7 @@ fn attestation_refuses_every_waiting_effect_without_changing_it() {
         tables
             .attest(&mint, Attestation::FuseUid { uid: 0 }, 21)
             .err(),
-        Some(VfsError::Busy)
+        Some(VfsError::Access)
     );
     assert!(tables.caller.is_none());
     assert_eq!(tables.node(node), Err(VfsError::Stale));
