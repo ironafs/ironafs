@@ -6,9 +6,9 @@
 use ironafs_vfs::CallerCap;
 
 use super::{
-    Cookie, DataVersion, Directory, HandleKind, LOCATION, ListingBudget, Mint, MountTables, NodeId,
-    VfsError, WHO, attach, directory, empty_directory_page, file, handle, location_changes, lookup,
-    open, page, start_listing,
+    Attestation, Cookie, DataVersion, Directory, HandleKind, LOCATION, ListingBudget, Mint,
+    MountTables, NodeId, VfsError, WHO, attach, directory, empty_directory_page, file, handle,
+    location_changes, lookup, open, page, start_listing,
 };
 
 #[test]
@@ -100,17 +100,47 @@ fn end_request_abandons_the_open_and_caller_without_recycling_the_id() {
 }
 
 #[test]
-fn an_open_reservation_keeps_its_nonce_available_only_for_the_open() {
+fn attestation_refuses_every_waiting_effect_without_changing_it() {
     let mint = Mint::new();
     let mut tables = attach();
     let root = MountTables::root();
+
+    let node = tables.prepare_lookup(file(2)).unwrap();
+    assert_eq!(tables.attest(&mint, WHO, 20).err(), Some(VfsError::Busy));
+    assert_eq!(
+        tables
+            .attest(&mint, Attestation::FuseUid { uid: 0 }, 21)
+            .err(),
+        Some(VfsError::Busy)
+    );
+    assert!(tables.caller.is_none());
+    assert_eq!(tables.node(node), Err(VfsError::Stale));
+    tables.settle(Some(0)).unwrap();
+    assert_eq!(tables.node(node), Ok(file(2)));
+
     let cap = tables
         .prepare_handle(&mint, root, HandleKind::Directory, LOCATION, 1)
         .unwrap();
-    assert_eq!(tables.attest(&mint, WHO, 1).err(), Some(VfsError::Busy));
-    tables.settle(None).unwrap();
-    assert_eq!(tables.attest(&mint, WHO, 1).unwrap().nonce(), 1);
+    assert_eq!(tables.attest(&mint, WHO, 22).err(), Some(VfsError::Busy));
+    assert!(tables.caller.is_none());
     assert_eq!(handle(&mut tables, &cap, root).err(), Some(VfsError::Stale));
+    tables.settle(Some(0)).unwrap();
+
+    let content = directory();
+    let old = start_listing(&mut tables, &cap, &content);
+    let next = page(&mut tables, &cap, Cookie::START, 10, &content).unwrap();
+    let new = next.entries()[0].next;
+    assert_eq!(tables.attest(&mint, WHO, 23).err(), Some(VfsError::Busy));
+    assert!(tables.caller.is_none());
+    let active = handle(&mut tables, &cap, root).unwrap();
+    assert_eq!(active.check_cookie(old), Ok(()));
+    assert_eq!(active.check_cookie(new), Err(VfsError::Stale));
+    tables.settle(Some(1)).unwrap();
+    let active = handle(&mut tables, &cap, root).unwrap();
+    assert_eq!(active.check_cookie(old), Err(VfsError::Stale));
+    assert_eq!(active.check_cookie(new), Ok(()));
+    assert_eq!(tables.layer_faults(), 0);
+    assert_eq!(tables.attest(&mint, WHO, 24).unwrap().nonce(), 24);
 }
 
 #[test]

@@ -111,8 +111,9 @@ impl MountTables {
     ///
     /// # Errors
     ///
-    /// Refuses attestations other than the permitted nonzero uid with
-    /// `Access`, and an occupied slot or live nonce collision with `Busy`.
+    /// Returns `Busy` while an effect is waiting. Otherwise, refuses
+    /// attestations other than the permitted nonzero uid with `Access`
+    /// and an occupied caller slot or live nonce collision with `Busy`.
     /// The runner supplies a fresh random nonce for each mint.
     pub(crate) fn attest(
         &mut self,
@@ -120,16 +121,15 @@ impl MountTables {
         who: Attestation,
         nonce: u128,
     ) -> Result<CallerCap, VfsError> {
+        // End clears reservations. Attest also requires an empty slot.
+        check_slot(self.reserved.as_ref())?;
         let Attestation::FuseUid { uid } = who else {
             return Err(VfsError::Access);
         };
         if uid == 0 || uid != self.permitted_uid {
             return Err(VfsError::Access);
         }
-        if self.caller.is_some()
-            || self.handles.has_nonce(nonce)
-            || matches!(&self.reserved, Some(ReservedStep::Open(open)) if open.nonce == nonce)
-        {
+        if self.caller.is_some() || self.handles.has_nonce(nonce) {
             return Err(VfsError::Busy);
         }
         let authority = self.authority;

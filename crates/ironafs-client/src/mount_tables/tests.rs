@@ -277,9 +277,38 @@ fn release_checks_first_and_can_remove_a_finished_open() {
     let mut tables = attach();
     let node = lookup(&mut tables, file(2));
     let cap = open(&mut tables, &mint, node, HandleKind::File, 1);
-    let wrong = mint.handle(BINDING, cap.handle(), 10);
-    assert_eq!(tables.release(HandleKind::File, node, &wrong), Ok(()));
-    assert_eq!(tables.layer_faults(), 1);
+    let foreign = BindingId(80);
+    for (faults, wrong) in (1..).zip([
+        mint.handle(BINDING, cap.handle(), 10),
+        mint.handle(foreign, cap.handle(), cap.nonce()),
+        mint.handle(BINDING, HandleId(80), cap.nonce()),
+    ]) {
+        assert_eq!(tables.release(HandleKind::File, node, &wrong), Ok(()));
+        assert_eq!(tables.layer_faults(), faults);
+        assert_eq!(
+            handle(&mut tables, &cap, node)
+                .unwrap()
+                .check_right(KeptRight::Read),
+            Ok(())
+        );
+    }
+    let record = tables.handles.records.get_mut(&cap.nonce()).unwrap();
+    record.authority.binding = foreign;
+    assert_eq!(tables.release(HandleKind::File, node, &cap), Ok(()));
+    assert_eq!(tables.layer_faults(), 4);
+    tables
+        .handles
+        .records
+        .get_mut(&cap.nonce())
+        .unwrap()
+        .authority
+        .binding = BINDING;
+    assert_eq!(
+        handle(&mut tables, &cap, node)
+            .unwrap()
+            .check_right(KeptRight::Read),
+        Ok(())
+    );
     assert_eq!(
         tables.release(HandleKind::Directory, node, &cap),
         Err(VfsError::Stale)
@@ -296,7 +325,7 @@ fn release_checks_first_and_can_remove_a_finished_open() {
     );
     assert_eq!(tables.release(HandleKind::File, node, &cap), Ok(()));
     assert!(tables.handles.records.is_empty());
-    assert_eq!(tables.layer_faults(), 1);
+    assert_eq!(tables.layer_faults(), 4);
 }
 
 #[test]
@@ -368,6 +397,15 @@ fn records_are_compared_for_capabilities_lookups_and_handles() {
 #[test]
 fn one_caller_record_is_cleared_at_every_request_end() {
     let mint = Mint::new();
+    let mut root_only = MountTables::attach(BINDING, CONTEXT, GENERATION, file(1), 0);
+    assert_eq!(
+        root_only
+            .attest(&mint, Attestation::FuseUid { uid: 0 }, 1)
+            .err(),
+        Some(VfsError::Access)
+    );
+    assert!(root_only.caller.is_none());
+
     let mut tables = attach();
     for nonce in 1..=128 {
         for who in [
@@ -410,6 +448,23 @@ fn kept_right_narrows_data_access_but_does_not_gate_attributes() {
     let mut attrs = handle(&mut tables, &dir, root).unwrap();
     assert_eq!(attrs.file(), file(1));
     assert_eq!(attrs.check_location(LOCATION), Ok(()));
+
+    let node = lookup(&mut tables, file(2));
+    let cap = open(&mut tables, &mint, node, HandleKind::File, 2);
+    let mut read = handle(&mut tables, &cap, node).unwrap();
+    assert_eq!(read.file(), file(2));
+    assert_eq!(read.check_location(LOCATION), Ok(()));
+    assert_eq!(read.check_right(KeptRight::List), Err(VfsError::Access));
+    let content = directory();
+    let budget = ListingBudget::new(280).unwrap();
+    for cookie in [Cookie::START, Cookie(1)] {
+        let read = handle(&mut tables, &cap, node).unwrap();
+        assert_eq!(read.check_cookie(cookie), Err(VfsError::Access));
+        assert_eq!(
+            read.prepare_page(cookie, DataVersion(9), &content, budget),
+            Err(VfsError::Access)
+        );
+    }
 }
 
 fn location_changes() -> [LocationEvidence; 3] {

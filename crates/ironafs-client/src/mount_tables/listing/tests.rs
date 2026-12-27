@@ -105,6 +105,22 @@ fn listing_budget_counts_rounded_names_and_reports_an_empty_non_end() {
 }
 
 #[test]
+fn page_stops_at_the_first_entry_that_exceeds_the_budget() {
+    let decoded = [entry(b"a", 2), entry(b"large", 3), entry(b"c", 4)];
+    // Two one-byte names fit, but the five-byte name costs 32 bytes.
+    let budget = ListingBudget::new(56).unwrap();
+    let page = build_page(decoded.into_iter(), 0, 1, budget).unwrap();
+    assert_eq!(
+        page.entries()
+            .iter()
+            .map(|item| (item.name.as_bytes(), item.next))
+            .collect::<Vec<_>>(),
+        [(b"a".as_slice(), Cookie(65_537))],
+    );
+    assert!(!page.ended());
+}
+
+#[test]
 fn cookie_round_trip_at_the_maximum_mark_and_position() {
     let mark = (1 << 47) - 1;
     let cookie = encode_cookie(mark, 1_600).unwrap();
