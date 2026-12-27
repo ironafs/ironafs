@@ -24,6 +24,7 @@ Every seat read the repository, without tools that change it. `codex:gpt-6.2-sol
 | after repair 2, at `df030ad8` | FAIL 0/5/6; security FAIL | FAIL 0/1/0; security PASS |
 | after repair 3, at `15646408` | FAIL 0/1/2; security FAIL | PASS 0/0/0; security PASS |
 | after repair 4, at `c9699e6e` | FAIL 0/0/1; security PASS | PASS 0/0/0; security PASS |
+| the last correction, at `8eeb4067` | PASS 0/0/0; security PASS | not asked again: one row of the tests changed |
 
 These verdicts are uncalibrated on IronAFS, except that `gemini-4-neon-high` has passed a calibration for ordinary reviews of specifications (docs/workflow.md §2).
 
@@ -38,7 +39,7 @@ These verdicts are uncalibrated on IronAFS, except that `gemini-4-neon-high` has
 5. A destination outside the list of the test's servers is refused before anything is sent.
 6. A server's abort ends its call and never its connection. Gemini asked to end the connection after every abort, GPT to keep it. ADR 0006, decision 1, point 5 (Firm) settles it.
 
-**The last point** was minor: the test of a late abort did not say which error it expects. It is repaired, and no further reading was asked for it. No finding is open.
+**The last point** was minor: the test of a late abort did not say which error it expects. It is repaired, and GPT confirmed it. No finding is open.
 
 **More than two repairs.** The present design had four, and the small one after the last reading. The counts fell each time, the last three readings found no blocker, and the last repair was of a few sentences.
 
