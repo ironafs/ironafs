@@ -5,7 +5,7 @@
 
 Class S, documents only. Closes the decision of [#590](https://github.com/ironafs/ironafs/issues/590); the first part of [#591](https://github.com/ironafs/ironafs/issues/591).
 
-- Base: `main` at `467c475e078c84f8e0459db3ffb3e5008da4eb8d`
+- Base: `main` at `becc0430ca4bfcffbe46fed256d01bb24f9af5a5`
 - `claude-code:claude-opus-5-6` proposed the wording of [ADR 0015](../adr/0015-callback-admission.md), and the owner approved it word for word on 2026-12-27, in #590. `codex:gpt-6.2-sol` wrote the text around it and the limits on the pages; `claude-code:claude-opus-5-6` wrote the brief, decided the shape of the time limit, changed parts of it and wrote this record. So the seats are Gemini's and GLM's.
 
 ## What it decides
@@ -52,6 +52,8 @@ These verdicts are uncalibrated on IronAFS, except that `gemini-4-neon-high` and
 **Round 7.** No finding. The seat tried eight orders of events to get a packet out after the end, and named the rule that stops or names each. An earlier run on the same text gave a bare PASS without reasons or a security verdict; it is not counted. The seat left one note for the fixture: the margin must also hold the time that the cut needs to act.
 
 EXECUTED on macOS Arm64 at `bf330069a4fe536db0f7d4e66483f9384c3527db`: `cargo xtask check` ends with exit 0, with 3,530 tests passed and 2 skipped. No code changes.
+
+**A join after round 7.** Main received the change for files over 4 MiB ([2026-12-27-592-large-files.md](2026-12-27-592-large-files.md)). One conflict, in section 10 of the mount page, was resolved by keeping both paragraphs: the lab mode's cases, and the offsets not yet observed. Every other line of this change is the same as in round 7. EXECUTED on the joined tree, `9ab6eee35c3d39cc3bf27c5f70e7ebd171a9c705`: `cargo xtask check` ends with exit 0, with 3,531 tests passed and 2 skipped.
 
 ## Consistency pass
 
