@@ -50,7 +50,7 @@ fn refusals_are_checked() {
         for (kind, length, error) in [
             (2, 2048, VfsError::IsADirectory),
             (3, 4, VfsError::NotSupported),
-            (1, 4_194_305, VfsError::NotSupported),
+            (1, 2_147_221_505, VfsError::NotSupported),
         ] {
             let status = status_body(&rig.frames, kind, length, [8, 8]);
             rig.queue(&[&status]);
@@ -141,7 +141,7 @@ fn lengths_not_served() {
     let mut owner = rig.owner();
     let mut mount = rig.mount(&mut owner);
     let file = rig.add_file(&mut mount);
-    for (length, upper) in [(1 << 31, 0), (8, 1), (4_194_305, 0)] {
+    for (length, upper) in [(1 << 31, 0), (8, 1), (2_147_221_505, 0)] {
         let mut status = rig.file_status(length);
         patch(&mut status, 64, upper);
         rig.queue(&[&status]);
@@ -153,11 +153,11 @@ fn lengths_not_served() {
                 node: file,
             },
         );
-        if length == 4_194_305 {
+        if length == 2_147_221_505 {
             let Reply::Attributes(attrs) = answer.outcome.unwrap() else {
                 panic!("expected oversized file attributes");
             };
-            assert_eq!(attrs.size.bytes(), 4_194_305);
+            assert_eq!(attrs.size.bytes(), 2_147_221_505);
         } else {
             refused(answer, VfsError::Protocol);
         }
@@ -326,6 +326,63 @@ fn next_request_next_version() {
 }
 
 #[test]
+fn large_reads_clip_to_eof_and_only_fetch_intersecting_pieces() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let node = rig.add_file(&mut mount);
+    let full = vec![b'a'; 262_144];
+
+    for (length, final_len) in [(4_194_305, 1), (2_147_221_504, 262_144)] {
+        let status = rig.file_status(length);
+        let handle = rig.open_file_with_status(&mut mount, node, &status, &full);
+        let first = data_body(&full, &status);
+        let last = data_body(&vec![b'z'; final_len], &status);
+        let last_offset = u64::from(length) - final_len as u64;
+        let eof = u64::from(length);
+        for (offset, wanted, pieces, expected, offsets) in [
+            (
+                last_offset - 1,
+                2,
+                &[&first, &last][..],
+                &b"az"[..],
+                &[last_offset - 262_144, last_offset][..],
+            ),
+            (eof - 1, 6, &[&last][..], &b"z"[..], &[last_offset][..]),
+            (eof, 6, &[&first][..], &b""[..], &[0][..]),
+            (eof + 1, 6, &[&first][..], &b""[..], &[0][..]),
+        ] {
+            let before = rig.calls().len();
+            let bodies: Vec<_> = [status.as_slice()]
+                .into_iter()
+                .chain(pieces.iter().map(|piece| piece.as_slice()))
+                .collect();
+            rig.queue(&bodies);
+            let Reply::Data(data) = rig
+                .read(&mut mount, &handle, node, offset, wanted)
+                .outcome
+                .unwrap()
+            else {
+                panic!("expected range data at {offset} in a file of {length} bytes");
+            };
+            assert_eq!(
+                data.as_bytes(),
+                expected,
+                "offset {offset}, length {length}"
+            );
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            let requests = requests_on_wire(&rig.script);
+            let actual: Vec<_> = requests[before..]
+                .iter()
+                .filter(|(packet, _)| packet[28..32] == 65_537_u32.to_be_bytes())
+                .map(|(packet, _)| u64::from_be_bytes(packet[44..52].try_into().unwrap()))
+                .collect();
+            assert_eq!(actual, offsets);
+        }
+    }
+}
+
+#[test]
 fn change_between_status_and_data() {
     const PIECE: u32 = 262_144;
     for (plan_kind, plan_length, kind, length, count, version, error, retired) in [
@@ -347,7 +404,7 @@ fn change_between_status_and_data() {
             1,
             PIECE + 4,
             1,
-            4_194_305,
+            2_147_221_505,
             PIECE,
             21,
             VfsError::Protocol,
@@ -693,7 +750,7 @@ fn unqualified_status_precedes_kind_and_rights() {
     let unqualified_link = status_body(&rig.frames, 3, 1 << 31, [0, 0]);
     let denied_with_no_length = status_body(&rig.frames, 2, 1 << 31, [0, 0]);
     let oversized_dir = status_body(&rig.frames, 2, 53_248, [0, 0]);
-    let oversized_file = rig.file_status(4_194_305);
+    let oversized_file = rig.file_status(2_147_221_505);
 
     for (status, error) in [
         (&unqualified_link, VfsError::Protocol),
@@ -727,7 +784,7 @@ fn unqualified_status_precedes_kind_and_rights() {
     else {
         panic!("expected file attributes");
     };
-    assert_eq!(attrs.size.bytes(), 4_194_305);
+    assert_eq!(attrs.size.bytes(), 2_147_221_505);
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
 
     for status in [&denied_with_no_length, &oversized_dir] {

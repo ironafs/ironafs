@@ -556,6 +556,7 @@ jobs:
             replacement_mount_is_left_alone
             acceptance::listings_keep_kernel_order
             acceptance::file_sizes_match_digests
+            acceptance::middle_read_crosses_four_mib
             acceptance::oversized_file_fails_without_bytes
             acceptance::mutations_are_refused_without_model_calls
             acceptance::later_read_sees_changed_model_bytes

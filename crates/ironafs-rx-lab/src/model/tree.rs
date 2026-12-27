@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, io};
 
-use super::{FILE_LIMIT, Object, ObjectKind, PIECE};
+use super::{Contents, Object, ObjectKind, PIECE, RANGE_FILE_MAX};
 
 const ROOT: u32 = 1;
 pub(super) const SET_ID: u32 = 14;
@@ -25,6 +25,7 @@ pub(super) fn mount_tree() -> io::Result<BTreeMap<u32, Object>> {
         ("max", 10),
         ("oversized", 12),
         ("set-id", SET_ID),
+        ("large", 16),
     ];
     let names: Vec<_> = (0..768)
         .map(|index| format!("entry-{index:04}-abcdefghijklmnopqrstuvwxyz"))
@@ -37,7 +38,7 @@ pub(super) fn mount_tree() -> io::Result<BTreeMap<u32, Object>> {
                 kind: ObjectKind::Directory,
                 mode: 0o755,
                 version: 21,
-                data: directory(node, names)?,
+                data: Contents::Stored(directory(node, names)?),
             },
         );
     }
@@ -46,17 +47,15 @@ pub(super) fn mount_tree() -> io::Result<BTreeMap<u32, Object>> {
         (4, 1, 0o644),
         (6, PIECE, 0o644),
         (8, 3 * PIECE + 9, 0o644),
-        (10, FILE_LIMIT, 0o644),
-        (12, FILE_LIMIT + 1, 0o644),
+        (10, 4_194_304, 0o644),
+        (16, 8_388_617, 0o644),
+        (12, RANGE_FILE_MAX + 1, 0o644),
         (SET_ID, 19, 0o6755),
     ] {
         let data = if node == SET_ID {
-            b"#!/bin/sh\nid -u;id\n".to_vec()
+            Contents::Stored(b"#!/bin/sh\nid -u;id\n".to_vec())
         } else {
-            (0..length)
-                .zip((0_u8..=250).cycle())
-                .map(|(_, byte)| byte)
-                .collect()
+            Contents::Pattern(length)
         };
         tree.insert(
             node,

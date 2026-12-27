@@ -4,6 +4,7 @@
 //! Shared model location and file servers, with no host networking.
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
     io,
@@ -41,7 +42,8 @@ pub const ENDPOINTS: [Peer; 2] = [
 ];
 
 const PIECE: usize = 262_144;
-const FILE_LIMIT: usize = 4_194_304;
+const RANGE_FILE_MAX: usize = 2_147_221_504;
+const STORED_FILE_MAX: usize = 4_194_305;
 const QUEUE_LIMIT: usize = 512 * 1024;
 const STATUS_FIXTURE: &str =
     include_str!("../../ironafs-proto/tests/fixtures/fs/fs-fetch-status-directory.reply.hex");
@@ -194,28 +196,55 @@ pub fn packet(key: SendHeader, seq: u32, kind: u8, flags: u8, body: &[u8]) -> Ve
 }
 
 #[derive(Debug)]
+enum Contents {
+    Stored(Vec<u8>),
+    Pattern(usize),
+}
+
+impl Contents {
+    fn len(&self) -> usize {
+        match self {
+            Self::Stored(bytes) => bytes.len(),
+            Self::Pattern(length) => *length,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct Object {
     kind: ObjectKind,
     mode: u32,
     version: u32,
-    data: Vec<u8>,
+    data: Contents,
 }
 
 impl Object {
     /// Serves only the directory and regular-file requests of the lab profile.
-    fn fetch(&self, offset: usize, wanted: usize) -> Option<&[u8]> {
-        match self.kind {
-            ObjectKind::Directory if offset == 0 && wanted == 999_999_999 => Some(&self.data),
+    fn fetch(&self, offset: usize, wanted: usize) -> Option<Cow<'_, [u8]>> {
+        let length = self.data.len();
+        let count = match self.kind {
+            ObjectKind::Directory if offset == 0 && wanted == 999_999_999 => length,
             ObjectKind::File
                 if wanted == PIECE
-                    && self.data.len() <= FILE_LIMIT
+                    && length <= RANGE_FILE_MAX
                     && offset.is_multiple_of(PIECE)
-                    && (offset == 0 || offset < self.data.len()) =>
+                    && (offset == 0 || offset < length) =>
             {
-                let remaining = self.data.get(offset..)?;
-                remaining.get(..remaining.len().min(PIECE))
+                length.checked_sub(offset)?.min(PIECE)
             }
-            _ => None,
+            _ => return None,
+        };
+        let end = offset.checked_add(count)?;
+        match &self.data {
+            Contents::Stored(bytes) => Some(Cow::Borrowed(bytes.get(offset..end)?)),
+            // Each piece starts at its position in the file-wide cycle.
+            Contents::Pattern(_) => Some(Cow::Owned(
+                (0_u8..=250)
+                    .cycle()
+                    .skip(offset % 251)
+                    .take(count)
+                    .collect(),
+            )),
         }
     }
 }
@@ -264,7 +293,7 @@ impl Models {
     /// Refuses a missing or non-file vnode, an oversized model input, or an
     /// exhausted version counter.
     pub fn replace_file(&mut self, vnode: u32, data: Vec<u8>) -> io::Result<()> {
-        self.replace(vnode, ObjectKind::File, data, FILE_LIMIT + 1)
+        self.replace(vnode, ObjectKind::File, data, STORED_FILE_MAX)
     }
 
     /// Replaces a directory's entries, retaining its dot entries.
@@ -297,7 +326,7 @@ impl Models {
             .version
             .checked_add(1)
             .ok_or(io::ErrorKind::InvalidInput)?;
-        object.data = data;
+        object.data = Contents::Stored(data);
         Ok(())
     }
 
@@ -388,7 +417,7 @@ impl Models {
                 .copy_from_slice(&value.to_be_bytes());
         }
         Some(match data {
-            Some(data) => fetch_body(data, &status),
+            Some(data) => fetch_body(&data, &status),
             None => status,
         })
     }

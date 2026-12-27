@@ -272,7 +272,8 @@ fn listings_keep_kernel_order() {
             "pieces",
             "max",
             "oversized",
-            "set-id"
+            "set-id",
+            "large"
         ]
     );
     assert_eq!(
@@ -304,7 +305,7 @@ fn listings_keep_kernel_order() {
     assert!(pages.values().any(|count| *count > 1), "{pages:?}");
 }
 
-const DIGESTS: [(&str, u64, &str); 5] = [
+const DIGESTS: [(&str, u64, &str); 6] = [
     (
         "zero",
         0,
@@ -329,6 +330,11 @@ const DIGESTS: [(&str, u64, &str); 5] = [
         "max",
         4_194_304,
         "a117210941a0b00dcb2d8577e680d84b6fa0eaf760d2afc654c953b9859d54fa",
+    ),
+    (
+        "large",
+        8_388_617,
+        "ca9836149f9ac77e629d9dffc5e68fa72313b0da881937fe8dc49d6ad411defd",
     ),
 ];
 
@@ -367,6 +373,31 @@ fn file_sizes_match_digests() {
         );
     }
     shutdown(&fixture, parent, "model-sizes");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn middle_read_crosses_four_mib() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-middle");
+    let input = format!("if={}", fixture.mount.join("large").display());
+    let out = client(
+        "/usr/bin/dd",
+        &[
+            OsStr::new(&input),
+            OsStr::new("bs=32"),
+            OsStr::new("iflag=skip_bytes,fullblock"),
+            OsStr::new("skip=4194293"),
+            OsStr::new("count=1"),
+            OsStr::new("status=none"),
+        ],
+    );
+    assert_success(&out);
+    let expected: Vec<_> = (4_194_293..4_194_325)
+        .map(|offset| u8::try_from(offset % 251).unwrap())
+        .collect();
+    assert_eq!(out.stdout, expected);
+    shutdown(&fixture, parent, "model-middle");
 }
 
 #[test]

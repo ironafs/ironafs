@@ -18,7 +18,8 @@ const PREFIX_SIZE: usize = 8;
 const FIXED_SIZE: u64 = 128;
 const CHUNK: u32 = 262_144;
 const DIRECTORY_REQUEST: u32 = 999_999_999;
-const FILE_MAX: u64 = 4_194_304;
+const OFFSET_END_EXCLUSIVE: u64 = 1 << 31;
+const RANGE_FILE_MAX: u64 = OFFSET_END_EXCLUSIVE - CHUNK as u64;
 const LINK_MAX: u64 = 4_096;
 const CHUNK_MAX: u64 = 1_048_576;
 const REPLY_OVERHEAD: u64 = 2_048;
@@ -39,6 +40,7 @@ pub struct FetchPlan {
     wanted: u32,
     data_cap: u64,
     reply_cap: u64,
+    whole_file: bool,
 }
 
 impl FetchPlan {
@@ -57,9 +59,12 @@ impl FetchPlan {
         } else {
             CHUNK
         };
-        offset
+        let end = offset
             .checked_add(u64::from(wanted))
             .ok_or_else(|| PROCEDURE.error(ErrorKind::RequestInvalid, "offset + length"))?;
+        if kind == ObjectKind::File && end >= OFFSET_END_EXCLUSIVE {
+            return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "offset + length"));
+        }
         check_length(kind, length, ErrorKind::RangeNotSupported)?;
         let remaining = length
             .checked_sub(offset)
@@ -88,6 +93,7 @@ impl FetchPlan {
             wanted,
             data_cap,
             reply_cap,
+            whole_file: false,
         })
     }
 
@@ -195,6 +201,9 @@ impl FetchPlan {
             return Err(mismatch);
         }
         check_length(self.kind, length, ErrorKind::FetchLengthMismatch)?;
+        if self.whole_file && length > FileAssembly::WHOLE_FILE_MAX {
+            return Err(PROCEDURE.error(ErrorKind::FetchLengthMismatch, "object length"));
+        }
         if self.kind == ObjectKind::Link && (count != self.length || count != length) {
             return Err(mismatch);
         }
@@ -212,7 +221,7 @@ fn check_length(kind: ObjectKind, length: u64, file_error: ErrorKind) -> Result<
         ObjectKind::Directory if !valid_object_length(length) => ErrorKind::BadLength,
         ObjectKind::Link if length > LINK_MAX => ErrorKind::SymlinkTooLong,
         ObjectKind::Link if length == 0 => ErrorKind::ReplyInvalid,
-        ObjectKind::File if length > FILE_MAX => file_error,
+        ObjectKind::File if length > RANGE_FILE_MAX => file_error,
         _ => return Ok(()),
     };
     Err(PROCEDURE.error(error, "object length"))
@@ -267,6 +276,9 @@ struct Progress {
 }
 
 impl<'a> FileAssembly<'a> {
+    /// The maximum regular-file length for assembly into a whole-file buffer.
+    pub const WHOLE_FILE_MAX: u64 = 4_194_304;
+
     /// Returns the checked destination size before the caller allocates it.
     ///
     /// # Errors
@@ -274,7 +286,15 @@ impl<'a> FileAssembly<'a> {
     /// Returns an error if the planning status cannot describe a whole file
     /// within the fetch profile.
     pub fn buffer_len(reply: StatusReply) -> Result<usize, Error> {
-        Self::buffer_size(Self::file_length(reply)?)
+        Self::buffer_size(Self::whole_file_length(reply)?)
+    }
+
+    fn whole_file_length(reply: StatusReply) -> Result<u64, Error> {
+        let length = Self::file_length(reply)?;
+        if length > Self::WHOLE_FILE_MAX {
+            return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "object length"));
+        }
+        Ok(length)
     }
 
     fn file_length(reply: StatusReply) -> Result<u64, Error> {
@@ -294,7 +314,7 @@ impl<'a> FileAssembly<'a> {
     ///
     /// # Errors
     ///
-    /// Returns the same planning refusals as [`Self::buffer_len`].
+    /// Refuses invalid file status or a file outside the range fetch profile.
     pub fn range_buffer_len(reply: StatusReply, offset: u64, length: u64) -> Result<usize, Error> {
         let range = Self::clip(Self::file_length(reply)?, offset, length)?;
         Self::buffer_size(
@@ -312,7 +332,7 @@ impl<'a> FileAssembly<'a> {
     /// Returns an error for unusable planning status, a non-file kind or
     /// a destination with the wrong length.
     pub fn new(reply: StatusReply, buffer: &'a mut [u8]) -> Result<Self, Error> {
-        let length = Self::file_length(reply)?;
+        let length = Self::whole_file_length(reply)?;
         Self::with_range(reply.fid, length, 0..length, None, buffer)
     }
 
@@ -390,7 +410,11 @@ impl<'a> FileAssembly<'a> {
         let progress = self.progress.ok_or_else(Self::incomplete)?;
         progress
             .next
-            .map(|offset| FetchPlan::new(self.fid, ObjectKind::File, self.length, offset))
+            .map(|offset| {
+                let mut plan = FetchPlan::new(self.fid, ObjectKind::File, self.length, offset)?;
+                plan.whole_file = self.planning_version.is_none();
+                Ok(plan)
+            })
             .transpose()
     }
 

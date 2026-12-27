@@ -226,7 +226,17 @@ impl Rig {
 
     fn open_file(&self, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
         let status = self.file_status(4);
-        self.queue(&[&status, &data_body(b"data", &status)]);
+        self.open_file_with_status(mount, node, &status, b"data")
+    }
+
+    fn open_file_with_status(
+        &self,
+        mount: &mut Runner<'_, '_>,
+        node: NodeId,
+        status: &[u8],
+        first_piece: &[u8],
+    ) -> HandleCap {
+        self.queue(&[status, &data_body(first_piece, status)]);
         let (env, caller) = self.caller(mount);
         let completion = mount.answer(
             &env,
