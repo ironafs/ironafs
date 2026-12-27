@@ -3,10 +3,13 @@
 
 # The first read-only mount
 
-This lab program uses model servers inside the serving process. It cannot
-reach a real AFS cell. The test fixture runs it in isolation, with test
-accounts, on a machine with no ordinary users or real data. The contents it
-shows are unauthenticated.
+The current mount uses model servers inside the serving process. The test
+fixture runs it in isolation with test accounts, on a machine with no
+ordinary users or real data. The contents it shows are unauthenticated.
+
+A mount against real servers still needs the lab mode, reviewed evidence
+on the exact revision and the owner's approval for each run. See the
+[lab limits](specs/first-read-only-mount.md#511-where-it-may-run).
 
 The server does not supply access or change times. When a reply has either
 field, it holds the modification time instead. STATX marks both times as
@@ -22,3 +25,4 @@ deadlines, plus the work between calls. The helper ends the serving process
 if startup through INIT, one request, or shutdown takes 30 seconds of running
 time. Time spent asleep does not count against the helper. An interrupt is
 read and ignored after the request in progress has finished.
+The lab mode also has a separate process cutoff under the lab limits.

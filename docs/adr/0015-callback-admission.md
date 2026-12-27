@@ -4,8 +4,8 @@
 # 0015: When the client answers a fileserver's callbacks
 
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
-below; amended 2026-12-26 (#568), under "Prerequisites" only. Pull request #492;
-it has no design issue of its own. Class S. It partly
+below; amended 2026-12-26 (#568) and 2026-12-27 (#590), under "Prerequisites" only.
+The original decision was in pull request #492. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
 and 5; and O23, whose residuals it adds to.
@@ -131,8 +131,12 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 ### Prerequisites
 
 **Working.** Revisit if: the evidence program comes to keep anything or to reach
-a host outside the lab, or D and A supply the full evidence for rows 1, 1a and 2
-(with G for rxkad and the host's FIPS switch), or any row's supplier changes.
+a host outside the lab, or the lab mount comes to keep an answer, a grant or
+trust between requests, to serve another context, a login or a second volume,
+to show data that is not synthetic, to send to another server or port, to run
+longer than 120 seconds, or to reach a host outside the lab, or D and A supply
+the full evidence for rows 1, 1a and 2 (with G for rxkad and the host's FIPS
+switch), or any row's supplier changes.
 
 Each gate is **closed unless its full evidence is recorded and reviewed.**
 "Reachable" means that a host other than the project's simulator, lab or test
@@ -148,7 +152,7 @@ measurements that prove its rows, and every test there is shown to fail on a
 planted fault.
 
 For the evidence program of [callbacks.md](../specs/callbacks.md), 5.1.1, point
-2, and for no other build, rows 1, 1a and 2 are met when the full evidence for
+2, rows 1, 1a and 2 are met when the full evidence for
 their properties is recorded and reviewed on that program's own code. The
 evidence covers every input, event, failure and kind of server that the program
 can meet, and each of its tests is shown to fail on a planted fault. A supplier
@@ -157,6 +161,27 @@ entries, reusable grants, VFS bindings, a reload of the configuration, the wider
 callback service, rxkad and the host's FIPS switch. The program runs only in the
 lab, cut off from all other hosts, with a host UUID thrown away after the run.
 Rows 3 to 7 do not change.
+
+For the lab mount of [first-read-only-mount.md](../specs/first-read-only-mount.md),
+5.11, rows 1, 1a and 2 are met when the full evidence for their properties is
+recorded and reviewed on the exact revision that runs. What was shown for the
+evidence program counts only if it is shown again on that revision. The
+evidence covers every input, event, failure and kind of server that the lab
+mount can meet, and each of its tests is shown to fail on a planted fault. It
+also covers its one binding: the start, the last check before each reply, the
+time between two requests, when nothing answers the fileserver, and every way
+the mount can end. A supplier that covers only what the lab mount does not have
+does not hold it back: cached entries, reusable grants, a reload of the
+configuration, the wider callback service, rxkad and the host's FIPS switch.
+The lab mount serves one anonymous context and one volume, with synthetic data.
+Between requests it keeps its connections and its tables of nodes and handles,
+and no answer, grant or trust. It runs only in the lab, cut off from all other
+hosts, with a host UUID thrown away after the run. It sends only to the one
+location server and the one fileserver named at its start, by address and port.
+A run ends at most 120 seconds after its start, by the boot clock. Each run
+needs the owner's approval. Rows 3 to 7 do not change.
+
+No other build uses these two paragraphs.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
@@ -691,3 +716,39 @@ as written. callbacks.md, 7, point 5 and section 9 gave row 2 one way to be met,
 and now name the evidence program's. By actor: the rule binds whoever writes or
 reviews the program's code, the maintainer's session and contributors alike, and
 no bot acts on it.
+
+**Amendment of 2026-12-27 (#590), "Prerequisites".**
+`codex:gpt-6.2-sol` and `claude-code:claude-opus-5-6` wrote the text. On
+2026-12-27 the owner approved the exact wording in #590: delete "and for
+no other build," from the evidence-program paragraph, add the lab-mount
+paragraph and "No other build uses these two paragraphs.", and extend
+the "Revisit if" trigger. The owner approved no lab run.
+
+The one-shot program has reported real-server reads and the mount has
+run against models in CI. What real servers do with the mount's idle
+connections and unanswered calls remains unmeasured. The first pull
+request of #591 specifies the cutoff, send guards and binding evidence
+for the coming code. Those specification changes take effect with the
+owner's approval of that pull request's merge. The controller adds the
+review rounds and dispositions in
+`docs/reviews/2026-12-27-590-lab-mount-exception.md`.
+
+The repository sweep searched for "0015", "and for no other build",
+"evidence program", "direct owner", "row", "gate" and "1a" with the ADR,
+and for "last ACK", "completion ACK", "sending mark", "same hold",
+"handed and lost", "boot-clock" and "120 seconds". It checked the
+prerequisite, first-contact, send, closing and binding passages. It
+updated the mount specification and user page, rx.md, seams-and-scheduling.md,
+callbacks.md, vl-fs-read.md, directory-format.md and both indexes. It left
+the Firm rules in ADRs 0004, 0006 and 0015, ADR 0016's kept-field rules,
+config-schema.md's reload rules, vfs-contract.md's binding rules and
+the dated evidence and review records as written.
+
+The maintainer's session obtains the owner's decision on the amendment
+and separate approval for each run. It checks the requested revision
+against the reviewed evidence and records each run. Contributors and
+their agents specify, implement and test the limits, or review the
+exact revision's evidence and planted faults, as their roles require.
+The operator uses only the approved revision and follows the lab
+limits. Bots run local and CI checks. Approval for lab runs belongs to
+the owner.

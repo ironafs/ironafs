@@ -44,6 +44,7 @@ this mount only.
 | L7, point 1 | "A small privileged unit mounts the shared FUSE mount at `/afs`", "hands the device descriptor to `ironafsd`, and closes its own copy." The same shape, for another program and path | Working | 5.4 |
 | O24, point 1 | "No long-lived IronAFS service or adapter runs as root or SYSTEM. The exceptions are the minimal mount step and the installer." | Firm | 5.4 |
 | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 | among them point 2: "A connection that is no longer permitted ends, and nothing more is sent on it" | Firm | 5.4, 5.10 |
+| ADR 0015, "Prerequisites" | Lab mount evidence for rows 1, 1a and 2 on the exact revision and the owner's approval for each run | Working | 5.11 |
 
 **Not kept, and so a limit on use (5.11).** C15, point 2, and the last sentence
 of L4, point 2, both Firm, want a file's mapped pages dropped when authority
@@ -71,7 +72,7 @@ purges, writes, other systems or layers in their own process.
 1. **One thread serves the mount.** It receives a request, serves it to the
    end, writes the reply, and only then receives the next. A second thread can
    only end the process. A privileged parent mounts and unmounts, and serves
-   nothing `[OWN]`.
+   nothing `[OWN]`. The lab mount has separate cutoff watchers (5.11).
 2. **What a reply gives away is recorded after the kernel took it.** So nothing
    has to be taken back. If it is not certain that the kernel took a reply
    whole, the mount ends `[OWN]`.
@@ -125,9 +126,9 @@ purges, writes, other systems or layers in their own process.
 1. **Receive and decode.** The codec's checks come first (fuse-codec.md, 5.4).
    What the driver can answer without the core it answers now (5.12).
 2. **Sample the clock.** The deadline is this sample plus 20 s on the boot
-   clock (5.3). If the sample fails, the answer is `TimedOut`, and the mount
-   goes on: the next request takes its own sample. FORGET and the releases need
-   none `[ADR 0004 C37.5: Working]`.
+   clock (5.3), capped in the lab by 5.11. If the sample fails before cutoff,
+   the answer is `TimedOut` and the next request takes its own sample. FORGET
+   and the releases need none `[ADR 0004 C37.5: Working]`.
 3. **Who asks.** For a caller operation the driver hands the uid of the request
    header to the core as an attestation, and decides nothing. The core mints a
    capability for the permitted uid; for any other, uid 0 too, it mints none
@@ -184,7 +185,8 @@ purges, writes, other systems or layers in their own process.
    5. **Require the right** that 5.8 names, from this request's own replies.
 
    If one fails, its error takes the place of the held reply, for the same
-   request, and what was set aside is dropped. One reply is finished, once.
+   request, and what was set aside is dropped. One reply is finished, once,
+   subject to the lab process cutoff (5.11).
 8. **Write,** once and at once `[OWN]`. Only "the whole length" means that the
    reply was **accepted**. Every other result (`ENOENT`, `ENODEV`, a shorter
    length, any other error) leaves open what the kernel took: nothing is
@@ -213,8 +215,8 @@ reads no packet and no request. **What remains:**
 ### 5.3 Waiting
 
 1. **The deadline is 20 s** for each request, from the moment it was received
-   `[OWN]`. The contract's default is 60 s (its 5.8, point 3); here others wait
-   behind a request, so the value is low.
+   `[OWN]`, capped in the lab by 5.11. The contract's default is 60 s (its
+   5.8, point 3); here others wait behind a request, so the value is low.
 2. **The worst wait of a program** `[OWN]`. The deadline does not count the
    time a request lies in the kernel. With n requests before it, a request may
    take up to (n + 1) × 20 s and the work between calls; at (n + 1) × 30 s of
@@ -222,9 +224,9 @@ reads no packet and no request. **What remains:**
 3. **INTERRUPT is not seen while a request runs** `[OWN]`. It is read
    afterwards and ignored (fuse-codec.md, 5.6, point 2).
 4. **The helper** `[ADR 0004 L1.7: Firm; the bounds are OWN]` is the only other
-   thread. It ends the process if it stays armed for 30 s: one deadline, and
-   room for the work and the write. If it cannot be started, nothing is served.
-   It is armed:
+   thread in model mode. It ends the process if it stays armed for 30 s, one
+   deadline plus time for the work and the write. If it cannot be started,
+   nothing is served. It is armed:
    - once from its start until INIT has settled the protocol or failed;
    - from the return of each later receive until the next receive begins, so
      also for a request without a reply (FORGET, BATCH_FORGET, INTERRUPT);
@@ -232,10 +234,11 @@ reads no packet and no request. **What remains:**
 
    The mount program does this in its own `Device`, around `receive`;
    `serve_direct` tells it when the protocol is settled.
-5. **The helper's clock** `[OWN]` stops while the host sleeps, so waking up
-   does not end the mount. The helper does not read `Clock`: it waits on a
+5. **The helper's clock** `[OWN]` stops while the host sleeps. The helper
+   does not read `Clock`: it waits on a
    channel with the standard library's timed wait, which has no failed reading
-   to report. If the channel is lost, the process ends.
+   to report. If the channel is lost, the process ends. The lab watchers are
+   independent (5.11).
 6. **What the decisions say to this.** L1, point 7, is kept: once received, a
    request waits for nothing that the deadline or the helper does not end,
    unless a kernel keeps a process from ending (Q1). C39, point 2 (Working), is
@@ -251,21 +254,23 @@ reads no packet and no request. **What remains:**
    - it checks that its mount namespace is not the outer one, which the fixture
      names, and that every mount in it is private; otherwise it refuses;
    - it opens the device, mounts, and starts the child under an unprivileged
-     uid and gid, with the device as the child's standard input. Then it drops
-     its own copy of the descriptor;
+     uid and gid. It passes the device on standard input; in lab mode it
+     also follows 5.11. Then it drops its own copy of the descriptor;
    - it waits for the child. When that has ended, or could not be started, it
      detaches the mount: `umount`, and after a failure or 10 s `umount -l`,
      with the same bound. It reports success only if the mount is gone.
 2. **The child** serves `[OWN]`. First it looks at its own ids, groups and
-   capabilities, and ends if any privilege is left. Then it makes the start's
-   calls (5.6, point 1), with one deadline of 20 s for all, and only then
-   receives from the device. If the start fails, it ends. The helper and the
-   model servers are in this process.
+   capabilities, and ends if any privilege is left. In the lab it validates the
+   handoff and starts its watchers before serving (5.11). It makes the start's
+   calls (5.6, point 1), with one deadline of 20 s for all, capped in the lab
+   by 5.11, and only then receives from the device. If the start fails, it
+   ends. The helper and, in model mode, the model servers are in this process.
 3. **The fixture** of a test bounds the whole case from outside `[OWN]`. A
    child that was not reaped, or a mount that was not detached, is a failed
    test. That everything ends is claimed only for a kernel where the tests
    showed it.
-4. **What ends the loop.** If a reply is still owed, it is written first:
+4. **What ends the loop.** If a reply is still owed, it is written first,
+   subject to the lab process cutoff (5.11):
    - receive returns the end of the device, or any error but `EINTR`;
    - DESTROY, or an INIT that is refused. The reply that only names our major
      version refuses nothing: another INIT follows;
@@ -278,7 +283,7 @@ reads no packet and no request. **What remains:**
 5. **After the loop** `[OWN]` the serving thread closes the owner and finishes
    that closing, so that no connection is left permitted
    `[ADR 0015, points 2 and 5: Firm]`. Then the process ends, which closes the
-   device.
+   device. The lab process cutoff takes precedence (5.11).
 
 ### 5.5 What the driver must offer
 
@@ -319,6 +324,7 @@ reads no packet and no request. **What remains:**
    the node of the request header. `Settled` is "accepted, with n entries" (n
    counts for a page only, and is the number of records encoded) or "not
    accepted". What the driver answers without `answer` is not settled.
+   The lab cutoff is outside this entry point and trait (5.11).
 3. **The driver's own handle map** (handle number to kind and capability)
    follows 5.2: room before the write, the entry after it, and out again only
    when `release` said yes. A release of the other kind gets `ESTALE`, and
@@ -586,26 +592,34 @@ this page's `[OWN]` where no other tag stands.
    only refuse: the suspect count is raised before the record is looked at
    `[OWN]`.
 5. **The drain,** before a request's first call and at its last check `[OWN]`.
-   The owner reads its sockets until each would block, and counts each datagram
+   Subject to the lab cutoff (5.11), the owner reads its sockets until each
+   would block, and counts each datagram
    before it is judged `[ADR 0004 C16.1, C24.7: Firm]`. After each batch of at
    most 64 receives it looks, in this order, at the clock and the deadline
    (`TimedOut`), at the tickets taken so far (`Stale`), and at the number of
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
    break counted in the first drain does no harm: no ticket exists yet.
-6. **Where packets may go** `[OWN]`: only to the endpoints of the model
-   servers, given at the start. The owner refuses any other destination before
-   the hand-off, whatever a location reply says, so that the call ends at once
-   as not sent. The transport refuses it again, as a last guard.
+6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
+   destination other than the two model endpoints before hand-off, whatever
+   a location reply says. The model transport refuses it again as a last
+   guard. In the lab the checks are those of 5.11. A refusal ends an unsent
+   call as `NotSent` and a call that may have sent as `NoReply`.
+7. **What arrived in the idle interval** `[OWN]`. In the lab mount, count and
+   discard queued calls from the server before the next request can start a
+   call of its own. Apply the before-drop fence even to these packets. No
+   input left from the idle interval can answer a new call, draw a reply
+   under its sponsorship or validate a result. If the owner cannot establish
+   that the idle input is out of the way, the request fails closed. The bound
+   in point 5 still holds.
 
 ### 5.11 Where it may run
 
-1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. Rows 1, 1a and
-   2 are closed for any real server: the paragraph that eases them is for the
-   evidence program "and for no other build". Rows 3, 4 and 7 stay closed too.
-   Rows 5, 6a and 6b do not bind, since there is neither trust nor a keepalive.
-   So the servers are models in the child process, over a transport that no
-   other host reaches.
+1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. The lab mount
+   meets rows 1, 1a and 2 under its own paragraph, with reviewed evidence
+   on the exact revision and the owner's approval for each run (point 7,
+   Q6). Rows 3 to 7 hold as written. Model servers run in the child over a
+   transport that no other host reaches.
 2. **Isolated tests only** `[OWN]`: on a machine with no ordinary user and no
    real data, with accounts and sessions that the fixture makes, and ends only
    after the mount is gone `[ADR 0004 C18.7: Firm]`. No measurement (Q1 to Q3)
@@ -624,6 +638,124 @@ this page's `[OWN]` where no other tag stands.
    FM21); that `ls -lu`, `ls -lc` and backups that look for a new change time
    are misled by this; that a directory that changes ends a listing with
    `ESTALE`; and what 5.3 says about waiting and interrupts.
+5. **The lab cutoff** `[OWN]`.
+   - **Two absolute boot times.** Before mounting or sending, the parent takes
+     a valid boot sample for the start and sets the **end**, at most 120 s
+     after the start, and the **sending mark**, at least 30 s before the end,
+     so at most 90 s after the start. The 30 s include up to 20 s for detach
+     (5.4) and a margin. The parent passes the start and both absolute times to
+     the child as arguments on the same boot clock. The child refuses to start
+     unless its clock can prove `start ≤ now < mark < end` and both bounds
+     hold: at most 120 s from the start to the end, and at least 30 s from the
+     mark to the end. Kernel tests on models give the same check smaller bounds
+     of their own, and detach times that fit them; the lab mode has no way to
+     change the bounds. Each deadline and wait in the child, including startup,
+     requests, drains and calls, ends at the earlier of its own bound and the
+     mark.
+   - **End the child.** A watcher separate from the awake-clock helper is never
+     disarmed. It samples the boot clock with its own clock history and no
+     shared lock. Sleep for at most 10 ms awake or the time left to the mark,
+     whichever is shorter. The short step limits the wait on waking when sleep
+     crossed the mark. As soon as it observes the mark or failed, regressed or
+     doubtful time, it ends the process, with no lock, logging or wait in the
+     cutoff path. This covers an idle child, device I/O, a call or a drain,
+     unless a kernel keeps the process from ending (Q1). Such a process sends
+     nothing more. Process exit closes the sockets and the device, stops all
+     further sends and writes, and the kernel fails pending requests. A reply
+     still owed at the cutoff is left unwritten. Until then, ordinary request
+     timeouts still give `TimedOut` and the driver follows 5.2, 5.4 and 5.5.
+     The parent observes the child's exit and detaches as in 5.4 even if the
+     child was killed. Until the end, each wait of the detach is also capped at
+     the end, on the boot clock. If detach is not proved before the end, as
+     after a sleep of the machine, the run has failed, and the parent finishes
+     the detach with the bounds of 5.4 alone. After the end nothing else of the
+     run goes on, and this detach sends nothing. If either watcher cannot be
+     started, the child serves nothing.
+   - **Loss of the parent.** Use a pipe (`std::io::pipe`) with the write end
+     held only by the parent and closed on exec. The device stays the child's
+     standard input, as in the model mode, and the read end of the pipe is its
+     standard output, so that a stray write there goes nowhere. Diagnostics go
+     to standard error. A separate watcher waits for EOF and ends the child by
+     the same cutoff, even during device I/O. An unexpected byte or a read
+     failure other than interruption fails closed. After parent death, allow up
+     to 100 ms of awake time for child termination on the qualified test
+     kernel. A send may start before the child observes EOF. The mount goes
+     when its private namespace goes. Both watchers end the process with the
+     standard library's `abort`: it runs no cleanup, takes no lock of the
+     program and is safe Rust. The child calls `ironafs_os::disable_dumps`
+     first in its start and serves nothing if that fails, so that no core dump
+     is written or holds up the end. The serving thread calls the same cutoff
+     directly when a check asks for it; it does not return to the driver first,
+     and writes no owed reply. The tests of the cutoff and of the parent's
+     death run a child program of their own, not the test harness, whose use of
+     standard output would hide a mistake.
+   - **A run that was cut off has failed.** The end by `abort` carries no
+     reason, so the parent reports "cut off" and a failure for every one: the
+     mark, the clock, a late sample, the pipe or a fault. Only a run whose
+     child ended with success before the mark, and whose detach was proved
+     before the end, can be good. Every other run has failed, cut off or not.
+     That the parent found the mount gone (5.4) says nothing about the run.
+     Whether a packet left late or went elsewhere is judged by a recording made
+     outside the test machine, with the time of each packet, and not by what
+     the ended process knew.
+   - **Each send.** Before every attempt the owner checks server kind, address,
+     port and the mark. The socket layer then checks address and port against
+     the two named endpoints and checks the mark again. Only the owner checks
+     kind. A location reply cannot change either endpoint. This covers the
+     first send, every retry, the same-hold repeat, a repeat after an
+     interrupted system call, the final ACK and an answer to a server. For that
+     answer, the owner checks before preparing it and again before attempting
+     the send.
+   - **Refusals.** At either layer a destination or clock refusal is `refused,
+     not handed over`, distinct from `WouldBlock` and an OS send error. On
+     refusal, end as `NotSent` if there has been no possible hand-off, or as
+     `NoReply` if the call was handed over or may have been. There is no
+     repeat, including a crossed-read retry. Discard a refused final ACK. A
+     refused server answer commits no identity, watermark, serial cursor or
+     quota. A refusal for the mark, including doubt about time, fixes a live
+     call's cause at `Deadline` and starts process cutoff. An invalid clock
+     does the same. These verdicts govern owner accounting, without delaying
+     exit to deliver them. `WouldBlock` leaves the first DATA queued for a
+     fresh attempt and other sends follow rx.md, 5.12, point 4. An OS send
+     error may already have handed over the packet. Apply rx.md's error rules,
+     including the one permitted repeat for outgoing sends, under the checks
+     above.
+   - **After each socket attempt**, including an error or interruption, read
+     the boot clock again and compare with the end before continuing. A sample
+     at the mark or later, or a clock that fails or is in doubt, starts the
+     cutoff at once, and the child reports nothing. The owner and the socket
+     layer still tell a sample at or beyond the end from one between the mark
+     and the end, so that a test without a process can see the difference. No
+     attempt starts unless its clock check proves that the sending mark has not
+     come. The process or machine can be held between the check and the system
+     call, and the system can hold a packet after hand-off. For each run, the
+     lab must enforce the end by cutting the network outside the test machine
+     on its own clock. Arm the cut before the start. Its clock and the boot
+     clock count from different points: measure how they relate, and set the
+     cut on its own clock to a time after the mark and before the end. The time
+     left before the end is more than all errors together: of that measurement,
+     of the drift between the clocks during the run, and of the boot clock's
+     step after a sleep. It stays until the test machine is off or reset, so
+     that no held packet leaves later. Both clocks' readings are part of the
+     run's record.
+6. **Lab limits** `[ADR 0015, "Prerequisites": Working]`. Keep the isolation
+   of point 2. Run in the lab, cut off from all other hosts. Serve one
+   anonymous context and one volume, with synthetic data. Between requests
+   keep the connections and the node and handle tables. Keep no answer,
+   grant or trust. Use a host UUID for this run and throw it away after it.
+   No login, write or shipped build uses this path.
+7. **What to show** `[OWN]`. Show again on the running revision any evidence
+   taken from the evidence program. Cover each input, event, failure and
+   server kind the mount can meet, including its start, last check before a
+   reply, idle interval, silent fileserver and every way it ends. Section 7
+   gives the lab cases and planted faults. Use local sockets and observe the
+   peer as well as each socket attempt. On a kernel mount observe child exit,
+   failed pending requests and detach, including after killing either
+   process. For parent death, timestamp parent and child exits on the same
+   awake clock in a supervisor outside both processes, and record the last
+   attempt and the last packet at the peer. Check the 100 ms bound from
+   parent exit to child exit and verify namespace teardown. Show the external
+   cut separately, including while the test machine is suspended.
 
 ### 5.12 What is refused
 
@@ -659,16 +791,16 @@ For this mount alone; both stay open for every other `[OWN]`.
 
 ### 5.14 What the code lacks
 
-INSPECTED, 2026-12-26. Each comes before the first mount.
+INSPECTED, 2026-12-27. The program wires the runner and direct driver to
+the models. The following are needed for the lab mount.
 
 | In | Missing |
 |---|---|
-| `ironafs-proto` | the read/write site's identity from a qualified layout also when the read/write id is 0 |
-| `ironafs-client`, owner | location tickets (5.6); one drain with the bound and order of 5.10 in both places; the values of 5.6, point 4, handed out before any error about the site; the allowed endpoints, asked before each hand-off; what it has for its own listing (several tickets, an answer that rests on a status alone) open to the runner; the last check apart from the building of the answer; connections kept between requests |
-| `ironafs-client`, runner | all of it: tables, operations, pages |
-| `ironafs-fuse`, codec | a way to turn a `Reply` that `Session::finish` has not taken into an error `Reply` of the same session and request: today the encoders use up the `ReplyTo`, and `finish` retires the request. The number of records that `directory` encoded, which it does not return |
-| `ironafs-fuse`, driver | `serve_direct` and its trait; the word that the protocol is settled; the refusal of a small READDIR; the node of the request header and the kind of a release handed on |
-| `ironafs-rx-lab` | the mount program: parent, child, helper, model servers, a transport that knows its endpoints; the user documentation |
+| `ironafs-client` | endpoints by server kind, the lab deadline cap, idle input fence and refusal outcomes (5.10 and 5.11) |
+| `ironafs-rx`, acceptor | defer committing a prepared answer until the outcome distinguishes a socket-layer refusal from an OS attempt (5.11) |
+| Datagram seam and IPv4 socket | a local send refusal distinct from a system error, checks and sampling at each attempt, with interruption returned to the owner for rechecking (5.11) |
+| `ironafs-rx-lab` | real-server mode with fixed IPv4 endpoints and ports, absolute time and descriptor handoff, watchers and parent supervision (5.11) |
+| Lab fixture | the independently timed network cut and the evidence of 5.11 |
 
 `ironafs-os` can mount, but neither make a mount namespace nor unmount. The
 fixture therefore starts the parent in a new namespace, and the parent runs the
@@ -696,7 +828,7 @@ tests come with the code. Unmarked: the runner's and the owner's, in
 `ironafs-client`. D: the driver's, in `ironafs-fuse`. L: the mount program's,
 in `ironafs-rx-lab`, with a short interval given to the helper in place of 30
 s. K: on a kernel with the mount program. Each must fail when a fault beside it
-is planted `[OWN]`.
+is planted `[OWN]`. The lab cases follow F55.
 
 | Id | Order of events | Result | Test | Planted fault |
 |---|---|---|---|---|
@@ -755,6 +887,12 @@ is planted `[OWN]`.
 | F53 | with a request outstanding the child is killed, or is ended by the helper while its write is held back; the start fails while a program waits at the mount point | the parent has no descriptor of the device while the child runs; the waiting program gets an error, the mount is gone, the parent ends | K `dead_child_leaves_no_mount` | the parent keeps a copy of the descriptor; let the child unmount |
 | F54 | the parent is started as it should be; with a shared mount in its namespace, or in the outer namespace; and so that it starts the child with a privilege left | the child makes its first call under the uid and gid meant for it; nothing is mounted; the child ends before its first call, and the mount is gone | K `isolation_is_checked` | mount all the same; start the child as the parent's user; leave the child's check out |
 | F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
+| F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
+| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, final ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
+| F58 | full receive queue, late input and refused calls around the idle drain | account for the input before dropping it; no old input supplies an answer, a reply or a ticket for the next request | L idle input | let a new call sponsor or use the backlog |
+| F59 | mark during startup, idle receive, silent call, full drain or a held device reply, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | at cutoff no sender or device reply remains, no core dump is written, pending requests fail and the parent reports a failed run; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
+| F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |
+| F61 | delay the test host across the end or hold a datagram in egress | no packet crosses the external cut at or after the end | K external cut | drive the cut from the test host, or move it beyond the end |
 
 ## 8. Security
 
@@ -799,6 +937,7 @@ Section 1 names the section that keeps each; these are the tests.
 | L4.1, L4.3, L5.1 to L5.3 | tests that exist: in `ironafs-fuse` those of the INIT, OPEN and OPENDIR replies and `entry_and_attr_timeouts_are_zero`; in `ironafs-os` the mount options of `the_mount_serves_a_getattr_request` |
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48 |
+| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, on the exact run revision |
 
 ## 10. Tests
 
@@ -829,6 +968,12 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 | unmount during a slow read | the read fails, the mount is gone, both processes end |
 
 What the kernel asks for is recorded in each case, for Q2.
+
+For the lab mode use the kernel and socket cases of 5.11, point 7 and
+section 7. Record the running revision, planted faults, venue and timing.
+The separately approved real-server run checks the names, attributes and
+file digests twice with a pause, and records traffic during the pause and
+how the run ended (Q6).
 
 Offsets of 4,194,304 and more are NOT YET OBSERVED on a real server. Use
 them only with the lab models until the approved run specified in #592
@@ -886,14 +1031,26 @@ None of its own. What one kernel did with these messages is in fuse-codec.md,
 - **Q5. A server with several addresses.** Is the chosen address the same each
   time? If not, each change costs one of the 4,096 identities. Seen on a model,
   or in a run that Q6 allows.
-- **Q6. The first real server.** Rows 1, 1a and 2 of ADR 0015 need their full
-  evidence, or the owner extends the evidence program's paragraph to this mount
-  program. Blocks: any run against a real server.
+- **Q6. The first real server.** DOCUMENTED: the lab conditions are in 5.11.
+  #590 reports a one-shot listing and two file reads in the isolated lab on
+  2026-12-27. The [#90 run report](https://github.com/ironafs/ironafs/issues/90#issuecomment-8119244220)
+  is cited for the root listing in the [path-read evidence](../reviews/2026-12-27-90-path-read-evidence.md).
+  The [listing evidence](../reviews/2026-12-26-adr-0015-listing-evidence.md)
+  identifies `3f8992c4` for the listing build. The exact revision and run
+  record for the two file reads are MISSING here. The mount's kernel tests
+  passed with model servers on Ubuntu glibc CI at `60911ae1`
+  ([mount program record](../reviews/2026-12-27-90-mount-program.md)).
+  What a real server does with an idle connection
+  or unanswered calls is unknown. Blocks any mount run against a real
+  server: the real-server mode, reviewed evidence for rows 1, 1a and 2 on
+  its exact revision, and the owner's approval for the run (section 10, #591).
 - **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
 
 ## 14. Review
 
-Written by `claude-code:claude-opus-5-6`; read by `codex:gpt-6.2-sol` and
-`gemini:gemini-4-neon-high`. The rounds, the verdicts and what changed are in
+The original page was written by `claude-code:claude-opus-5-6` and read by
+`codex:gpt-6.2-sol` and `gemini:gemini-4-neon-high`. The rounds, the
+verdicts and what changed are in
 [the review record](../reviews/2026-12-27-90-first-mount-page.md).
+For the lab amendment, see ADR 0015's Review entry for 2026-12-27.

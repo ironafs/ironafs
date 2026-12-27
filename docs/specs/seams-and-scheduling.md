@@ -396,8 +396,9 @@ encoding is the simulator's specification's.
    then evaluates 5.3, point 4, once more, the deadline's latched doubt
    included; an overflow returns `ClockFailed`, never `DeadlinePassed`.
 
-   **Direct calls** `[OWN]`. For the [evidence program](callbacks.md#511-framing-and-registration)
-   one thread calls one owner in `ironafs-client` directly. The owner
+   **Direct calls** `[OWN]`. The [evidence program](callbacks.md#511-framing-and-registration)
+   and [lab mount](first-read-only-mount.md#511-where-it-may-run) each
+   call one owner in `ironafs-client` directly from one serving thread. The owner
    holds the N7 policy checks, permits, admission, suspect count,
    tickets and loop. It uses a datagram trait it defines and makes no
    socket or operating-system call. `ironafs-rx` holds the pure outgoing
@@ -406,7 +407,7 @@ encoding is the simulator's specification's.
    `ironafs-net` supplies the Linux IPv4 UDP sockets.
    The unpublished test-only `ironafs-rx-lab` joins them. It holds the
    `Clock` adapter over `ironafs-os`, the 65538 and 213 descriptors, the
-   UUID reply template and the listing program. Give it a `TestOnly`
+   UUID reply template, the listing program and the mount program. Give it a `TestOnly`
    row in xtask's crate table, like `ironafs-bans-canary`. No shipped
    crate may depend on it, directly or through other crates.
 
@@ -1144,14 +1145,17 @@ encoding is the simulator's specification's.
 
 4. **One call lifecycle, one owner.**
 
-   **Direct owner** `[OWN]`. In the [evidence program](callbacks.md#511-framing-and-registration),
+   **Direct owner** `[OWN]`. In the evidence program and lab mount,
    `begin(call)`, `turn()` and `take()` are separate owner steps.
    `begin(call)` queues without sending. `turn()` hands off the request
    before reading. `take()` finishes the staged outcome.
    `fetch` drives these steps and refuses a connection of the wrong
    server kind before any send. The owner's steps provide the exclusion
    of the call guard and send lock below. The caller runs `close`
-   between turns (point 5).
+   between turns (point 5). The lab mount applies its deadline cap and
+   checks every send attempt, including a same-hold retry, interrupted
+   send or final ACK ([first-read-only-mount.md](first-read-only-mount.md#511-where-it-may-run),
+   5.11).
 
    Each row gives the refusals for that action. FS means fileserver
    only. The lasting veto covers failed closing (point 5) and exhausted
@@ -1159,7 +1163,7 @@ encoding is the simulator's specification's.
    5.1.1, point 2). Check N7 on the inputs in force and, after open, the
    connection's permit and endpoint generation. For an incoming reply
    use its outgoing sponsor. For publication check every ticket of the
-   request. The program starts with `anonymous = "allow"` and
+   request. Both programs start with `anonymous = "allow"` and
    `fips = "auto"`, holds no token and no authenticated intent, and does
    not read the host's FIPS switch. A later change of policy applies as
    point 5 says.
@@ -1184,8 +1188,8 @@ encoding is the simulator's specification's.
      Always register that server's addresses there before returning.
    - For outgoing DATA, ACKs and staged replies or ABORTs, apply the
      row, then check cancel, a fresh sample, doubt and deadline.
-     Completion ACKs skip these latter checks. Any failed sample in
-     these checks gives both machines ClockFault before any later
+     Completion ACKs skip the call's cancel and clock checks. Any failed
+     sample in these checks gives both machines ClockFault before any later
      action, including pre, post and blocked-send samples. Check the
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
@@ -1205,7 +1209,9 @@ encoding is the simulator's specification's.
      cursor or quotas, and count `acceptor_reply_refused`. Otherwise
      prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
      point 11, make one attempt if prepared and report it with `sent`.
+     For the lab mount, apply 5.11's checks and refusal outcome.
    - At `take()`, drain allowed final ACKs before returning or retrying.
+     The lab mount follows 5.11 on refusal, including cutoff.
      Apply [rx.md](rx.md#13-open-questions), Q1, row 2, before returning
      a handed failure.
 
@@ -1256,7 +1262,7 @@ encoding is the simulator's specification's.
      `close` of the old. The lock is held only for those reads, one clock
      sample and one non-blocking send, or two after an error, never
      across a wait, a yield or I/O that can block. The lock order is a
-     call's guard, then its connection's send lock; `close` takes only
+     call's guard, then its connection's send lock. `close` takes only
      the send lock and the caller's abandon only the guard, so neither
      can deadlock with the owner [OWN].
    - **One owner.** A single owner can order the permit check, hand-off,
@@ -1395,18 +1401,18 @@ encoding is the simulator's specification's.
    block or for a wait.
    No `Rpc` method takes a core `Lock` (C30, point 2).
 
-   In the [evidence program](callbacks.md#511-framing-and-registration),
-   the direct caller runs `close` on the owner and gets control back
+   In the evidence program and lab mount, the direct caller runs
+   `close` on the owner and gets control back
    once the refusals take effect `[OWN]`. Apply them even if clock
    sampling fails. When admission must close, including on shutdown or
    service loss, enter Closing from Open and advance the period in that
    step. Apply point 4's table from entry. Finish in a separate bounded
    step with no I/O wait. `begin`, `turn` and `take` run this finish
-   first when they are entered while Closing, and the listing program
-   runs it before it exits. Apply any intervening policy change, service
-   loss or shutdown. A policy change revokes at once. New permissions
-   take effect only after a clean Closed and only where no refusal is
-   latched.
+   first when they are entered while Closing. The listing program and the
+   mount's ordinary shutdown run it before exit. Apply any intervening
+   policy change, service loss or shutdown. A policy change revokes at
+   once. New permissions take effect only after a clean Closed and only
+   where no refusal is latched.
 
    The purge is verified when every fileserver connection and every
    other no-longer-permitted connection has ended, all incoming slots,
@@ -1420,7 +1426,9 @@ encoding is the simulator's specification's.
    Service loss ends fileserver connections for good. Closed retains
    every latched refusal. When idle, poll through `Clock::wait` for at
    most 1 ms, shortened to the next due time.
-   ADR 0015's gates hold as written.
+   ADR 0015's gates hold as written. The lab mount's sending mark ends
+   the child even while its binding waits for work (first-read-only-mount.md,
+   5.11).
 
 6. **Bulk data.** A call carries its whole request and reply in memory,
    within their caps. With 1 MiB chunks (C27, point 8, a proposal) this
@@ -3032,11 +3040,9 @@ real platforms.
   issue #239. Blocks: creating `ironafs-sync` and the daemon's `rx` loop. It
   blocks nothing else on this page.
 
-  The [evidence program](callbacks.md#511-framing-and-registration) uses
-  the direct path of 5.2, point 3 `[OWN]`. It needs the test-only crate
-  table entry specified there. The existing composition crate holds
-  the owner under C4. It needs no C4 amendment, new shipped crate,
-  `ironafs-sync` or `RxRpc`. Q2's daemon work still waits.
+  The evidence program and lab mount use the direct path of 5.2, point 3
+  `[OWN]`, under their own ADR 0015 prerequisites. The test-only
+  composition crate holds the owner under C4. Q2's daemon work still waits.
 - **Q3. The clock of a request's deadline.** C39, point 3, says "counted
   from arrival"; C37, point 1, gives the boot clock to server-granted
   deadlines and the awake clock to round-trip and retransmission timers,
