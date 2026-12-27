@@ -8,27 +8,30 @@
 
 use core::num::NonZeroU32;
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ironafs_os::mount_fuse;
-use ironafs_test_support::ScriptedCore;
+use ironafs_test_support::{ScriptedCore, lock};
+use ironafs_time::WallTime;
 use ironafs_vfs::{
     AccessMask, Attestation, Attributes, BindingId, ContextId, Displayed, LinkTarget, Name, NodeId,
     NodeKind,
 };
 
-use super::driver_support::{ServeHandle, TestAttachment, make_attrs};
-use super::{Attachment as _, EndReason, Ended, RECEIVE_BUFFER_SIZE, UNIX_ENODEV};
-use crate::Errno;
+use super::driver_support::{ServeHandle, TestAttachment, make_attrs, reply_header};
+use super::{Attachment as _, Device, EndReason, Ended, RECEIVE_BUFFER_SIZE, UNIX_ENODEV};
 use crate::init::{DIRECT_IO_ALLOW_MMAP, MAJOR, MIN_MINOR, NEVER, select_flags};
+use crate::request::peek_header;
+use crate::wire::Reader;
+use crate::{Errno, Opcode};
 
 #[expect(
     clippy::disallowed_types,
@@ -376,6 +379,10 @@ struct MountedFuse {
 
 impl MountedFuse {
     fn start(special: bool) -> Self {
+        Self::start_with_device(special, |file| file)
+    }
+
+    fn start_with_device<D: Device + 'static>(special: bool, wrap: impl FnOnce(File) -> D) -> Self {
         let (mountpoint, uid, gid) = mount_environment();
         let (core, binding) = build_scripted_tree(special);
         let attachment = TestAttachment::new(Arc::clone(&core), binding, ROOT);
@@ -385,7 +392,7 @@ impl MountedFuse {
             .open("/dev/fuse")
             .unwrap();
         mount_fuse(&mountpoint, device.as_fd(), ROOT_MODE, uid, gid).unwrap();
-        let server = ServeHandle::spawn(Arc::new(device), Arc::clone(&attachment));
+        let server = ServeHandle::spawn(Arc::new(wrap(device)), Arc::clone(&attachment));
         Self {
             mountpoint,
             uid,
@@ -402,7 +409,7 @@ impl MountedFuse {
     }
 
     #[track_caller]
-    fn unmount_and_verify(mut self) {
+    fn unmount_and_verify(mut self) -> Ended {
         // The final RELEASE and RELEASEDIR can arrive after the commands exit.
         self.attachment.wait_idle();
 
@@ -415,6 +422,7 @@ impl MountedFuse {
         let server = self.server.take().unwrap();
         let ended = server.join().expect("serve must return Ok after unmount");
         verify_ended(&ended, &self.core, self.binding);
+        ended
     }
 }
 
@@ -827,4 +835,186 @@ fn show_a_listing() {
     check_stat_exact(&hello_path, &expected_stat_hello());
 
     mounted.unmount_and_verify();
+}
+
+const STATX_ATIME: u32 = 0x20;
+const STATX_CTIME: u32 = 0x80;
+// Frame offsets include the headers (fuse-codec.md 5.1, points 2 to 5).
+const STATX_REQUEST_FLAGS: usize = 56;
+const STATX_REPLY_MASK: usize = 48;
+const STATX_REPLY_ATIME: usize = 112;
+const STATX_REPLY_CTIME: usize = 144;
+const STATX_REPLY_SIZE: usize = 304;
+
+const STAT_TIMES_SCRIPT: &str = "\
+import os, sys
+st = os.stat(sys.argv[1])
+print(st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns, sep='|')
+";
+
+// Request every basic field and birth time. The last four columns give
+// access, modification, change and birth times with nanoseconds.
+const STATX_PROBE_FORMAT: &str = "%F|%a|%h|%u|%g|%i|%s|%b|%x|%y|%z|%w\n";
+
+#[derive(Default)]
+struct StatxTrace {
+    pending: BTreeSet<u64>,
+    events: Vec<String>,
+    saw_statx: bool,
+}
+
+/// Records metadata calls and alters only successful STATX replies for
+/// the probe inode, keyed by the request's unique number.
+struct StatxProbeDevice {
+    file: File,
+    trace: Arc<Mutex<StatxTrace>>,
+    clear: u32,
+    nonzero: bool,
+}
+
+impl Device for StatxProbeDevice {
+    fn receive(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        let len = self.file.receive(buffer)?;
+        if let Some(frame) = buffer.get(..len)
+            && let Some(header) = peek_header(frame)
+        {
+            let mut trace = lock(&self.trace);
+            let opcode = Opcode::from_u32(header.opcode);
+            let unique = header.unique;
+            let node = header.nodeid;
+            if opcode == Some(Opcode::Statx) {
+                if node == HELLO.0 {
+                    trace.pending.insert(unique);
+                    trace.saw_statx = true;
+                }
+                let mut body = Reader::new(frame.get(STATX_REQUEST_FLAGS..).unwrap_or_default());
+                let flags = body.u32();
+                let mask = body.u32();
+                trace.events.push(format!(
+                    "STATX unique={unique} node={node} flags={flags:#x?} mask={mask:#x?}"
+                ));
+            } else {
+                let number = header.opcode;
+                trace.events.push(format!(
+                    "{opcode:?} opcode={number} unique={unique} node={node}"
+                ));
+            }
+        }
+        Ok(len)
+    }
+
+    fn send(&self, reply: &[u8]) -> io::Result<usize> {
+        let (_, error, unique) = reply_header(reply);
+        if !lock(&self.trace).pending.remove(&unique) {
+            return self.file.send(reply);
+        }
+        if error != 0 || reply.len() != STATX_REPLY_SIZE {
+            lock(&self.trace).events.push(format!(
+                "STATX reply unique={unique} error={error} len={}",
+                reply.len()
+            ));
+            return self.file.send(reply);
+        }
+        let mut reply = reply.to_vec();
+        let mut mask = Reader::new(&reply[STATX_REPLY_MASK..]).u32().unwrap();
+        mask &= !self.clear;
+        reply[STATX_REPLY_MASK..][..4].copy_from_slice(&mask.to_le_bytes());
+
+        let times = [
+            (STATX_ATIME, STATX_REPLY_ATIME, (11i64, 111u32)),
+            (STATX_CTIME, STATX_REPLY_CTIME, (33, 333)),
+        ]
+        .map(|(bit, offset, sentinel)| {
+            let field = &mut reply[offset..];
+            if self.clear & bit != 0 {
+                let (seconds, nanos) = if self.nonzero { sentinel } else { (0, 0) };
+                field[..8].copy_from_slice(&seconds.to_le_bytes());
+                field[8..12].copy_from_slice(&nanos.to_le_bytes());
+            }
+            let mut reader = Reader::new(field);
+            (reader.u64().unwrap().cast_signed(), reader.u32().unwrap())
+        });
+        lock(&self.trace).events.push(format!(
+            "STATX reply unique={unique} mask={mask:#05x} [atime, ctime]={times:?}"
+        ));
+        self.file.send(&reply)
+    }
+}
+
+fn run_stat_probe(cmd: Command, trace: &Mutex<StatxTrace>) -> (Output, Vec<String>, bool) {
+    let output = run_command(cmd, "stat probe");
+    let mut trace = lock(trace);
+    (
+        output,
+        std::mem::take(&mut trace.events),
+        std::mem::take(&mut trace.saw_statx),
+    )
+}
+
+#[test]
+#[ignore = "needs /dev/fuse, CAP_SYS_ADMIN, GNU stat and Python in private mount and PID namespaces"]
+fn measure_statx_times_with_clear_mask_bits() {
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    for (case, clear, nonzero) in [
+        ("control", 0, false),
+        ("atime-zero", STATX_ATIME, false),
+        ("atime-sentinel", STATX_ATIME, true),
+        ("ctime-zero", STATX_CTIME, false),
+        ("ctime-sentinel", STATX_CTIME, true),
+        ("both-zero", STATX_ATIME | STATX_CTIME, false),
+        ("both-sentinel", STATX_ATIME | STATX_CTIME, true),
+    ] {
+        let trace = Arc::new(Mutex::new(StatxTrace::default()));
+        let mounted = MountedFuse::start_with_device(false, |file| StatxProbeDevice {
+            file,
+            trace: Arc::clone(&trace),
+            clear,
+            nonzero,
+        });
+        let mut attrs = tree_attrs(HELLO, NodeKind::File, 0o644);
+        attrs.accessed = WallTime::from_unix(1, 11);
+        attrs.modified = WallTime::from_unix(2, 22).unwrap();
+        attrs.changed = WallTime::from_unix(3, 33);
+        attrs.created = WallTime::from_unix(4, 44);
+        mounted
+            .core
+            .script_file(attrs, HELLO_BYTES.to_vec())
+            .unwrap();
+        let path = mounted.path().join("hello.txt");
+
+        let stat_command = || {
+            let mut cmd = base_command("python3");
+            cmd.args(["-c", STAT_TIMES_SCRIPT]).arg(&path);
+            cmd
+        };
+        let (before, before_events, _) = run_stat_probe(stat_command(), &trace);
+        let mut cmd = base_command("stat");
+        cmd.args(["--cached=never", "--printf", STATX_PROBE_FORMAT, "--"])
+            .arg(&path);
+        let (statx, statx_events, saw_statx) = run_stat_probe(cmd, &trace);
+        let (after, after_events, _) = run_stat_probe(stat_command(), &trace);
+        let minor = mounted.unmount_and_verify().negotiated.unwrap().minor();
+
+        println!(
+            "case={case} kernel={} fuse=7.{minor} stat_before={before:?} \
+             before_fuse={before_events:?} statx={statx:?} statx_fuse={statx_events:?} \
+             returned_statx_mask=unavailable_in_gnu_stat stat_after={after:?} after_fuse={after_events:?}",
+            release.trim(),
+        );
+        assert!(
+            saw_statx,
+            "{case}: forced statx sent no FUSE STATX for the probe inode"
+        );
+        if clear == 0 {
+            let expected = b"1000000011|2000000022|3000000033\n";
+            for output in [before, after] {
+                assert!(output.status.success() && output.stdout == expected);
+            }
+            assert!(statx.status.success());
+            assert!(statx.stdout.ends_with(
+                b"|1970-01-01 00:00:01.000000011 +0000|1970-01-01 00:00:02.000000022 +0000|\
+                  1970-01-01 00:00:03.000000033 +0000|1970-01-01 00:00:04.000000044 +0000\n"
+            ));
+        }
+    }
 }
