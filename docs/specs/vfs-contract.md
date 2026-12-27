@@ -1837,7 +1837,9 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   another order, or they hide a layer that expects a call of the core to
   complete before it returns (C39, point 2).
   The code leaves the tests when Q11 is settled and it was checked against
-  the answer.
+  the answer. **Excepted too:** the unpublished mount program of
+  [first-read-only-mount.md](first-read-only-mount.md), which answers this
+  question for one thread and one context only (its 5.13).
 - **Q12. `open` by node and `open_directory` on a shared binding.**
   How does the node table record which credential contexts looked a node
   up, at which generation and by which volume routing, so that 5.4,
@@ -1845,7 +1847,10 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   same node in every context. How does a binding get a root that differs
   by context, and which reference and lookup then hold for it?
   The node table (issue #91) must settle these questions before
-  `ironafs-client` can open a file or directory by node.
+  `ironafs-client` can open a file or directory by node. **Excepted:** the
+  mount of [first-read-only-mount.md](first-read-only-mount.md), which has one
+  context, generation and volume and says how its node table records a lookup
+  (its 5.7, points 2 and 3).
 
 ## 14. Review
 
