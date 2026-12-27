@@ -525,13 +525,17 @@ is broken.
    entry, data, listing, fetch or grant derived from it, including in
    the OS. Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
-   location keeps C33's own rules. A cookie
-   may locate a continuation of the same enumeration. Check its handle
-   and version and fetch the listing and authority afresh (C22,
-   point 6; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md),
-   point 1; [vfs-contract.md](vfs-contract.md), 5.5, point 3).
-   A changed directory fails with `Stale`. A binding likewise keeps
-   file mappings out of this path unless its C15 gate establishes the
+   location keeps C33's own rules. **One exception,** for the pages of
+   one directory listing
+   ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md),
+   point 1): the handle keeps the directory's version, its entry count,
+   the volume's incarnation evidence and what tells its own cookies
+   apart, and uses them for comparison alone. For every page, the empty
+   last one too, fetch the listing and authority afresh (C22, point 6),
+   and compare the cookie, incarnation, version and count
+   ([vfs-contract.md](vfs-contract.md), 5.5, point 3) before anything
+   of the page is delivered. Any difference fails with `Stale`. A binding
+   likewise keeps file mappings out of this path unless its C15 gate establishes the
    required fault and revocation behavior. Keep callback trust at none
    and send no keepalive in this path. The K establishment, scheduling
    and trust rules apply to the wider service.

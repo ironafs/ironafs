@@ -44,6 +44,7 @@ an ADR decides, and restates no decision as its own.
 | N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8; 13, Q10 |
 | N47 | 3, 5 | Firm | 5.10; 5.12 |
 | O45 | 3 | Working | 5.8 |
+| [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md) | 1, 2 | Firm | 5.5, point 3; 5.6, point 7; 5.7, point 1 |
 | ADR 0004 S1 | | (specification item) | 2 |
 
 The invariants this page must keep, word for word:
@@ -79,7 +80,8 @@ The invariants this page must keep, word for word:
 - **C46, point 4** (Working): "**A failure never looks like success:**
   never an empty or short listing, zero bytes or a made-up attribute."
 - **L1, point 2** (Firm): a layer never "turns an error into success, an
-  empty or short listing, zero bytes or a made-up attribute".
+  empty or short listing, zero bytes or a made-up attribute". ADR 0016,
+  point 2, says how this and C46, point 4, read for access and change times.
 - **L1, point 7** (Firm): a layer never "waits without a deadline".
 - **N41, point 4** (Firm): "**A request with an unknown critical extension
   is refused whole** (not supported), never applied in part."
@@ -570,10 +572,19 @@ C13.2, C13.3: Firm].
    end of the directory [OWN]. A listing that fails after
    entries were returned in earlier replies fails its next call; a cookie
    the core did not issue for this handle fails with `Stale` [OWN; ADR 0004
-   C46.4: Working]. Where nothing may be kept between requests, so does one
-   from before the directory changed [ADR 0016, point 1: Firm]; wherever
-   the handle holds a snapshot, C22, point 7, checks the cookie against
-   that (issue #496).
+   C46.4: Working]. What else a cookie is checked against depends on what
+   the handle keeps:
+   - **It keeps the directory's contents.** The cookie is checked against
+     those, and a change of the live directory alone does not make it stale
+     [ADR 0004 C22.7: Firm] (issue #496).
+   - **Nothing may be kept between requests.** The page is fetched afresh,
+     and the listing fails with `Stale` if the live directory's version,
+     entry count or volume incarnation differs from what the handle recorded
+     at the start of the listing. That holds for the empty last page too.
+     Asking again from cookie 0 starts over with what the directory is then,
+     unless the incarnation differed: then the handle is finished
+     [ADR 0016, point 1: Firm].
+
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
    is over the budget. A layer carries the end state to its reply, and
@@ -675,8 +686,10 @@ C13.2, C13.3: Firm].
    for FUSE, a FUSE_INTERRUPT "requires no response" `[E61: CONFIRMED]`].
 7. **No made-up values.** A completion's every field comes from the core's
    state; a field the core cannot fill fails the operation rather than
-   being filled with a default [ADR 0004 C46.4: Working]. The creation time
-   records whether the server supplied it (N47, point 6). A value from the
+   being filled with a default [ADR 0004 C46.4: Working]. For an access or
+   change time that the server does not supply, `None` is the core's answer
+   and not a field it could not fill [ADR 0016, point 2: Firm]. The creation
+   time records whether the server supplied it (N47, point 6). A value from the
    server that the contract cannot carry (a name that is not a `Name`, a
    link target over its cap, a time outside C38's range) fails the
    operation with `Protocol` (5.12, point 5).

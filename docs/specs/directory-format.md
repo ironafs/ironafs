@@ -122,7 +122,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
      one data version as its input (5.4, point 1);
    - caching the decoded result, directory snapshots, enumeration cookies
      and the rights needed to use them: ADR 0004, C22, points 6 and 7, and
-     the cache's specifications;
+     the cache's specifications; where nothing may be kept between requests,
+     [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1;
    - how a name is presented on each operating system, and whether it can
      be reversed: the name codec, specified with the contract (#67; ADR
      0004, L24, L25 and L29). The decoder hands the codec raw bytes;
@@ -521,7 +522,9 @@ whose output is checked by hand (10.1).
    listing shows is a name a lookup finds, and the reverse.
 2. **Enumeration order** is by the record index of each entry's first
    record, which is stable for a given object and needs no hash `[OWN]`.
-   Cookies and snapshots are the cache's (section 2).
+   Cookies and snapshots are specified elsewhere (section 2). The entry
+   count that ADR 0016, point 1, compares is the number of entries in the
+   decoded set, `.` and `..` included.
 3. **Lookup** takes a name as raw octets and checks it before any
    search, by the rules of 5.4, point 10, in this order: an empty name
    is `NameEmpty`, a name containing a zero octet is `NameHasZero`, and

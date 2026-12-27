@@ -20,8 +20,9 @@ the disagreements in 5.5 (G1 and so on) are this specification's own
 and stay stable once reviewed.
 
 **WT1 supplies the first anonymous long listing's modification time**
-from word 13 of the file-service status record. The full POSIX
-attributes reply waits for the access- and change-time decision in Q5.
+from word 13 of the file-service status record. The access and change
+times have no source and are reported as none (Q5;
+[ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2).
 L16 supports conversion within the range common to the two signedness
 readings (5.1 and 5.3). Other rows still need the evidence named in Q1
 before their conversions can be used. ADR 0004 C6, point 3 requires
@@ -93,6 +94,8 @@ refusal:
 >
 > 4. **A failure never looks like success:** never an empty or short
 >    listing, zero bytes or a made-up attribute.
+
+ADR 0016, point 2, says how point 4 reads for access and change times.
 
 ADR 0004, O40, point 2 (**Working**), as amended on 2026-11-21
 ([ADR 0004](../adr/0004-architecture.md), "Review"):
@@ -511,8 +514,9 @@ Also checked, and found consistent:
 - S1, S2 and S3 each name "#82" as the owner of the conversion and
   hand it raw words; none converts a time itself.
 - C46, point 1 names `OutOfRange`, and point 4 forbids a made-up
-  attribute. VFS 5.12, point 5 applies `OutOfRange` to a caller-supplied
-  value the protocol cannot carry (`EINVAL` on POSIX). If the converter
+  attribute; a time that no reply field supplies is reported as none and is
+  not one (ADR 0016, point 2). VFS 5.12, point 5 applies `OutOfRange`
+  to a caller-supplied value the protocol cannot carry (`EINVAL` on POSIX). If the converter
   refuses a server time the operation needs, the operation returns
   `Protocol` (`EIO` on POSIX), with the conversion reason and row id in
   the side channel (section 7).
@@ -604,7 +608,7 @@ their content (ADR 0004, N5, point 2).
 | A huge or far-future expiry that makes the client trust cached data for a long time | the span is cut to `cb.promise.lifetime_max` (S1, 5.1.4), so no expiry buys more than the cap. Not fully stopped if the expiry is a timestamp: read against a client clock that lags the server's, a promise can outlast the server's grant by the lag, within the cap; while S2's gate is closed no skew sample exists to correct it (section 13, Q3) |
 | A negative, zero or wrapped expiry | no promise is granted; the file is revalidated (5.4, point 2) |
 | A value that wraps or sign-extends in conversion to look like a different time | explicit widening by the row's signedness, checked conversions, no `as` casts, no era guessing (5.3, points 3, 4 and 6) |
-| A lying modification time | it is an attribute only: never compared for cache validity, never incarnation evidence, never a deadline, and it moves no trust (5.1.2). Not stopped: a server, or someone on the path of the null class, can set the word's high bit. An operation that needs the modification time then fails with `Protocol`; listing names alone and reading data alone still work (5.3, point 7; 5.4, point 1). A full POSIX attributes reply waits on Q5 |
+| A lying modification time | it is an attribute only: never compared for cache validity, never incarnation evidence, never a deadline, and it moves no trust (5.1.2). Not stopped: a server, or someone on the path of the null class, can set the word's high bit. An operation that needs the modification time then fails with `Protocol`; listing names alone and reading data alone still work (5.3, point 7; 5.4, point 1). Where a reply has to show this time in place of a missing access or change time (Q5), the lie shows there too |
 | A lying server time | diagnostics only, and not read until S2's gate passes (WT5; S2, 5.7, point 1) |
 | A server time used to set or slew the client's clock | the client never sets the system clock `[ADR 0004 C37.6: Working]` |
 | A peer's Rx epoch read as its start time, to forge a restart | no specification reads an epoch as a time (5.2.1) |
@@ -625,7 +629,7 @@ their content (ADR 0004, N5, point 2).
 | C38, point 3: no accidental sign extension, no wrap; out of range refused | 5.3, points 3, 4, 6 and 8; section 7 | 10.2, P1 to P3; 10.3 |
 | C38, point 4: 64-bit arithmetic after conversion | section 6 | 10.2, P4 |
 | C38, point 5: tests at 2038, 2106, before 1970 and zero; simulator in 2039 and 2107 | section 10 | 10.1 to 10.5 |
-| C46, points 1 and 4: `OutOfRange` for a caller value; `Protocol` for an unusable server attribute; no made-up attribute | 5.1.2; 5.5 and section 7; VFS 5.12, point 5 | 10.5, T6 covers the server refusal |
+| C46, points 1 and 4: `OutOfRange` for a caller value; `Protocol` for an unusable server attribute; no made-up attribute (for absent access and change times, as ADR 0016, point 2, reads it) | 5.1.2; 5.5 and section 7; VFS 5.12, point 5 | 10.5, T6 covers the server refusal |
 | O40, point 2: converted at receipt | 5.3, point 9 | 10.5, T6 |
 | O40, point 2, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field, otherwise "not measured" with no value | 5.1.1 and 5.1.2, WT5; S2, 5.7, point 1 | S2's KA16 (not measured) and KA19 (a qualified field read and warned on) |
 | N31, points 1 and 2 | every MISSING cell; section 12 | review; the capture-backed revision (Q1) |
@@ -721,7 +725,7 @@ and asserts that every time either converts or is refused, never wraps.
   WT1 word. The decode succeeds and the data version and promise
   fields stand. An attribute request that needs the time gets `Protocol`
   (`EIO` on POSIX), with WT1 and the conversion error in the side channel.
-  Exercise the refusal independently of Q5's POSIX attributes hold. A file
+  Exercise the refusal with access and change times absent (Q5) too. A file
   read that does not need the time succeeds.
 - **T7 Every deadline failure grants nothing** (section 6, point 7).
   In the simulator, a status reply with a promise, handled with in turn:
@@ -877,15 +881,16 @@ The values, comparison counts and provenance are in
   match. Only matters once S2's gate opens.
 - **Q5. Which times a layer shows.** The first anonymous `ls -l`
   uses WT1 for modification time. WT2, callback expiry and the
-  fileserver's current time supply no listing timestamp. The full
-  VFS `Attributes` reply also requires access and change times
-  ([VFS contract](vfs-contract.md#57-values), 5.7, point 1). L16
-  qualifies neither. **Settled for these two** by
+  fileserver's current time supply no listing timestamp. L16 qualifies
+  no access or change time. **Settled for these two** by
   [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2:
   the core reports none, and a reply without room for that shows WT1.
+  The code does not do this yet: the `Attributes` of `ironafs-vfs` still
+  requires both ([VFS contract](vfs-contract.md#57-values), 5.7, point 1).
   The agreed WT1 range fits the
-  [FUSE encoder](fuse-codec.md#55-encoding), 5.5, point 8. If later evidence qualifies negative times, the current
-  FUSE reply range still excludes them.
+  [FUSE encoder](fuse-codec.md#55-encoding), 5.5, point 8. If later
+  evidence qualifies negative times, the current FUSE reply range still
+  excludes them.
 - **Q6. The clocks' names.** 5.5, G5. Recommendation: S1, S3 and S4 name
   the boot or awake clock where they say "monotonic", as 5.5, G5,
   proposes, in their next revisions.

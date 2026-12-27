@@ -3,7 +3,7 @@
 
 # 0004, part 2: OS layers and Windows
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0016 (L1, point 2), 2026-12-26.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. L1, point 2, is read as ADR 0016, point 2, says (2026-12-26); it is not superseded.
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -240,8 +240,8 @@ every OS a layer never:
 
 1. decides access, or caches an access decision;
 2. turns an error into success, an empty or short listing, zero bytes or a
-   made-up attribute (ADR 0016, point 2, for access and change times that the
-   server does not supply);
+   made-up attribute (ADR 0016, point 2, says how this reads for access and
+   change times that the server does not supply);
 3. acts on a request that has no caller, except through a handle or binding
    the core authorised for that node (C13);
 4. holds a lock of its own while it calls the kernel to invalidate;

@@ -477,7 +477,9 @@ Eviction and the full table `[OWN]`:
    1, "A reply that is never cached"). A request that would make a holder
    on an unrecorded volume (an open, a directory snapshot, a journal
    record) is refused with the retryable busy error, as a pin over budget
-   is (C11, point 10), because a holder needs a record to pin. **Bound:**
+   is (C11, point 10), because a holder needs a record to pin. A directory
+   handle of a mount that keeps nothing between requests is no holder: it
+   carries its own evidence (5.4, point 1) and pins no record. **Bound:**
    the state ends as soon as the context releases one holder, or another
    context's shared-part records go idle for
    `inc.records.idle_reclaim_after`; a context with a floor that holds
@@ -521,7 +523,15 @@ in this order `[OWN]`:
    cached data, because its data is never cached (C20, point 1); its
    values are compared with nothing and kept nowhere, and its replies are
    fenced on the fence tuple's other five values (5.6, point 1, "A reply
-   that is never cached").
+   that is never cached"). **One exception:** a directory handle where
+   nothing may be kept between requests
+   ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1)
+   keeps the values that 5.1.1 marks "compared", from the location entry
+   and site its first page used, and each later page compares its own with
+   them by equality, in point 3's decoded form. A difference, or a value
+   that one side has and the other lacks, ends that handle with `Stale`.
+   It makes no record and no `epoch`, is no outcome of this section, and
+   tells no other handle or context anything.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -651,7 +661,9 @@ Not applicable: nothing is encoded or sent.
      epoch alone does not fail it (the callback specification, 5.6,
      point 3, "A reply that is never cached"). That holds whether or not
      the context holds a copy: an evicted record's last copy may remain
-     ("Write", above).
+     ("Write", above). The comparison an uncached directory handle makes
+     for itself (5.4, point 1) is apart from this fence and comes before
+     a page is delivered.
 2. **Triggers of ambiguity,** each the observing context's own
    observation. Each is C25, point 3's ambiguity for that context
    `[ADR 0004 C25.3: Working]` unless it says `[OWN]`:
