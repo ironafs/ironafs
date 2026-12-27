@@ -523,7 +523,7 @@ fn isolation_is_checked() {
     let parent = Fixture::parent("idle");
     fixture.wait_for("starting");
     assert_client_failed(&request_output(fixture.stat()));
-    fixture.outside_unmount();
+    fixture.unmount(&[]);
     assert_eq!(parent_status(parent), 0);
 }
 
@@ -565,7 +565,7 @@ fn mount_ends_before_accounts() {
             kill_serving_process(&fixture);
             assert_eq!(parent_status(parent), 137);
         } else {
-            fixture.outside_unmount();
+            fixture.unmount(&[]);
             assert_eq!(parent_status(parent), 0);
         }
         assert!(!is_mounted(&fixture.mount).unwrap());
@@ -582,7 +582,7 @@ fn mount_warning_is_required() {
     let parent = Fixture::parent("idle");
     fixture.wait_for("starting");
     assert_client_failed(&request_output(fixture.stat()));
-    fixture.outside_unmount();
+    fixture.unmount(&[]);
     let output = output_for(parent, PARENT_WAIT);
     assert!(output.status.success(), "{output:?}");
     let warning = "warning: the contents shown by this lab mount are not authenticated";
