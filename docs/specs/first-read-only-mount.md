@@ -629,98 +629,102 @@ this page's `[OWN]` where no other tag stands.
    are misled by this; that a directory that changes ends a listing with
    `ESTALE`; and what 5.3 says about waiting and interrupts.
 5. **The lab cutoff** `[OWN]`.
-   - **Two absolute boot times.** Before mounting or sending, the parent
-     takes a valid boot sample for the start and sets the **end**, at most
-     120 s after the start, and the **sending mark**, at least 30 s before the
-     end, so at most 90 s after the start. The 30 s include up to 20 s for
-     detach (5.4) and a margin. The parent passes the start and both absolute
-     times to the child as arguments on the same boot clock. The child
-     refuses to start unless its clock can prove `start ≤ now < mark < end`
-     and both bounds hold: at most 120 s from the start to the end, and at
-     least 30 s from the mark to the end. Kernel tests on models
-     give the same check smaller bounds of their own, and detach times that
-     fit them; the lab mode has no way to change the bounds. Each deadline
-     and wait in the child, including startup, requests,
-     drains and calls, ends at the earlier of its own bound and the mark.
-   - **End the child.** A watcher separate from the awake-clock helper is
-     never disarmed. It samples the boot clock with its own clock history
-     and no shared lock. Sleep for at most 10 ms awake or the time left to
-     the mark, whichever is shorter. The short step limits the wait on
-     waking when sleep crossed the mark. As soon as it observes the mark
-     or failed, regressed or doubtful time, it ends the process, with
-     no lock, logging or wait in the cutoff path. This covers an idle child,
-     device I/O, a call or a drain. Process exit closes the sockets and the
-     device, stops all further sends and writes, and the kernel fails pending
-     requests. A reply still owed at the cutoff is left unwritten. Until then,
-     ordinary request timeouts still give `TimedOut` and the driver follows
-     5.2, 5.4 and 5.5. The parent observes the child's exit and detaches as
-     in 5.4 even if the child was killed. Until the end, each wait of
-     the detach is also capped at the end, on the boot clock. If detach is not
-     proved before the end, as after a sleep of the machine, the run has
-     failed, and the parent finishes the detach with the bounds of 5.4 alone.
-     If either watcher cannot be started, the child serves nothing.
-   - **Loss of the parent.** Use a standard-library pipe with the write end
-     held only by the parent and closed on exec. The device stays the
-     child's standard input, as in the model mode, and the read end of the
-     pipe is its standard output, so that a stray write there fails.
-     Diagnostics go to standard error. A separate watcher waits
-     for EOF and ends the child by the same cutoff, even during device I/O.
-     An unexpected byte or a read failure other than interruption fails
-     closed. After parent death, allow up to 100 ms of awake time for child
-     termination on the qualified test kernel. A send may start before the
-     child observes EOF. The mount goes when its private namespace goes.
-     Both watchers end the process with the standard library's `abort`: it
-     runs no cleanup, takes no lock of the program and is safe Rust. The
-     child calls `ironafs_os::disable_dumps` first in its start and serves
-     nothing if that fails, so that no core dump is written or holds up the
-     end. The serving thread calls the same cutoff directly when a check
-     asks for it; it does not return to the driver first, and writes no owed
-     reply. The tests of the cutoff and of the parent's death run a child
-     program of their own, not the test harness, whose use of standard output
-     would hide a mistake.
+   - **Two absolute boot times.** Before mounting or sending, the parent takes
+     a valid boot sample for the start and sets the **end**, at most 120 s
+     after the start, and the **sending mark**, at least 30 s before the end,
+     so at most 90 s after the start. The 30 s include up to 20 s for detach
+     (5.4) and a margin. The parent passes the start and both absolute times to
+     the child as arguments on the same boot clock. The child refuses to start
+     unless its clock can prove `start ≤ now < mark < end` and both bounds
+     hold: at most 120 s from the start to the end, and at least 30 s from the
+     mark to the end. Kernel tests on models give the same check smaller bounds
+     of their own, and detach times that fit them; the lab mode has no way to
+     change the bounds. Each deadline and wait in the child, including startup,
+     requests, drains and calls, ends at the earlier of its own bound and the
+     mark.
+   - **End the child.** A watcher separate from the awake-clock helper is never
+     disarmed. It samples the boot clock with its own clock history and no
+     shared lock. Sleep for at most 10 ms awake or the time left to the mark,
+     whichever is shorter. The short step limits the wait on waking when sleep
+     crossed the mark. As soon as it observes the mark or failed, regressed or
+     doubtful time, it ends the process, with no lock, logging or wait in the
+     cutoff path. This covers an idle child, device I/O, a call or a drain,
+     unless a kernel keeps the process from ending (Q1). Such a process sends
+     nothing more. Process exit closes the sockets and the device, stops all
+     further sends and writes, and the kernel fails pending requests. A reply
+     still owed at the cutoff is left unwritten. Until then, ordinary request
+     timeouts still give `TimedOut` and the driver follows 5.2, 5.4 and 5.5.
+     The parent observes the child's exit and detaches as in 5.4 even if the
+     child was killed. Until the end, each wait of the detach is also capped at
+     the end, on the boot clock. If detach is not proved before the end, as
+     after a sleep of the machine, the run has failed, and the parent finishes
+     the detach with the bounds of 5.4 alone. After the end nothing else of the
+     run goes on, and this detach sends nothing. If either watcher cannot be
+     started, the child serves nothing.
+   - **Loss of the parent.** Use a pipe (`std::io::pipe`) with the write end
+     held only by the parent and closed on exec. The device stays the child's
+     standard input, as in the model mode, and the read end of the pipe is its
+     standard output, so that a stray write there goes nowhere. Diagnostics go
+     to standard error. A separate watcher waits for EOF and ends the child by
+     the same cutoff, even during device I/O. An unexpected byte or a read
+     failure other than interruption fails closed. After parent death, allow up
+     to 100 ms of awake time for child termination on the qualified test
+     kernel. A send may start before the child observes EOF. The mount goes
+     when its private namespace goes. Both watchers end the process with the
+     standard library's `abort`: it runs no cleanup, takes no lock of the
+     program and is safe Rust. The child calls `ironafs_os::disable_dumps`
+     first in its start and serves nothing if that fails, so that no core dump
+     is written or holds up the end. The serving thread calls the same cutoff
+     directly when a check asks for it; it does not return to the driver first,
+     and writes no owed reply. The tests of the cutoff and of the parent's
+     death run a child program of their own, not the test harness, whose use of
+     standard output would hide a mistake.
    - **A run that was cut off has failed.** The end by `abort` carries no
-     reason, so the parent reports "cut off" and a failure for every one:
-     the mark, the clock, a late sample, the pipe or a fault. Only a run
-     that was unmounted before the mark, whose child ended with success, can
-     be good. Whether a packet left late or went elsewhere is judged by a
-     recording made outside the test machine, with the time of each packet,
-     and not by what the ended process knew.
-   - **Each send.** Before every attempt the owner checks server kind,
-     address, port and the mark. The socket layer then checks address and
-     port against the two named endpoints and checks the mark again.
-     Only the owner checks kind. A location reply cannot change either
-     endpoint. This covers the first send, every retry, the same-hold
-     repeat, a repeat after an interrupted system call, the final ACK and
-     an answer to a server. For that answer, the owner checks before
-     preparing it and again before attempting the send.
-   - **Refusals.** At either layer a destination or clock refusal is
-     `refused, not handed over`, distinct from `WouldBlock` and an OS send
-     error. On refusal, end as `NotSent` if there has been no possible
-     hand-off, or as `NoReply` if the call was handed over or may have been.
-     There is no repeat, including a crossed-read retry. Discard a refused
-     final ACK. A refused server answer commits no identity, watermark,
-     serial cursor or quota. A refusal for the mark, including doubt about
-     time, fixes a live call's cause at `Deadline` and starts process cutoff.
-     An invalid clock does the same.
-     These verdicts govern owner accounting, without delaying exit to
-     deliver them. `WouldBlock` leaves the first DATA queued for a fresh
-     attempt and other sends follow rx.md, 5.12, point 4. An OS send error
-     may already have handed over the packet. Apply rx.md's error rules,
-     including the one permitted repeat for outgoing sends, under the
-     checks above.
-   - **After each socket attempt**, including an error or interruption,
-     read the boot clock again and compare with the end before continuing.
-     A sample at the mark or later, or a clock that
-     fails or is in doubt, starts the cutoff at once, and the child reports
-     nothing. The owner and the socket layer still tell a sample at or beyond
-     the end from one between the mark and the end, so that a test without a
-     process can see the difference. No attempt starts unless its
-     clock check proves that the sending mark has not come. The process
-     or machine can be held between the check and the system call, and
-     the system can hold a packet after hand-off. For each run, the lab must
-     enforce the end by cutting the network outside the test machine on
-     its own clock. Arm the cut before the start and verify its timing
-     against the run's end.
+     reason, so the parent reports "cut off" and a failure for every one: the
+     mark, the clock, a late sample, the pipe or a fault. Only a run whose
+     child ended with success before the mark, and whose detach was proved
+     before the end, can be good. Every other run has failed, cut off or not.
+     That the parent found the mount gone (5.4) says nothing about the run.
+     Whether a packet left late or went elsewhere is judged by a recording made
+     outside the test machine, with the time of each packet, and not by what
+     the ended process knew.
+   - **Each send.** Before every attempt the owner checks server kind, address,
+     port and the mark. The socket layer then checks address and port against
+     the two named endpoints and checks the mark again. Only the owner checks
+     kind. A location reply cannot change either endpoint. This covers the
+     first send, every retry, the same-hold repeat, a repeat after an
+     interrupted system call, the final ACK and an answer to a server. For that
+     answer, the owner checks before preparing it and again before attempting
+     the send.
+   - **Refusals.** At either layer a destination or clock refusal is `refused,
+     not handed over`, distinct from `WouldBlock` and an OS send error. On
+     refusal, end as `NotSent` if there has been no possible hand-off, or as
+     `NoReply` if the call was handed over or may have been. There is no
+     repeat, including a crossed-read retry. Discard a refused final ACK. A
+     refused server answer commits no identity, watermark, serial cursor or
+     quota. A refusal for the mark, including doubt about time, fixes a live
+     call's cause at `Deadline` and starts process cutoff. An invalid clock
+     does the same. These verdicts govern owner accounting, without delaying
+     exit to deliver them. `WouldBlock` leaves the first DATA queued for a
+     fresh attempt and other sends follow rx.md, 5.12, point 4. An OS send
+     error may already have handed over the packet. Apply rx.md's error rules,
+     including the one permitted repeat for outgoing sends, under the checks
+     above.
+   - **After each socket attempt**, including an error or interruption, read
+     the boot clock again and compare with the end before continuing. A sample
+     at the mark or later, or a clock that fails or is in doubt, starts the
+     cutoff at once, and the child reports nothing. The owner and the socket
+     layer still tell a sample at or beyond the end from one between the mark
+     and the end, so that a test without a process can see the difference. No
+     attempt starts unless its clock check proves that the sending mark has not
+     come. The process or machine can be held between the check and the system
+     call, and the system can hold a packet after hand-off. For each run, the
+     lab must enforce the end by cutting the network outside the test machine
+     on its own clock. Arm the cut before the start. Measure the offset between
+     its clock and the boot clock, and let it fire before the end by more than
+     that offset and its error. It stays until the test machine is off or
+     reset, so that no held packet leaves later. Both clocks' readings are part
+     of the run's record.
 6. **Lab limits** `[ADR 0015, "Prerequisites": Working]`. Keep the isolation
    of point 2. Run in the lab, cut off from all other hosts. Serve one
    anonymous context and one volume, with synthetic data. Between requests
