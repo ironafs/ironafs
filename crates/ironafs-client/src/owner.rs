@@ -16,10 +16,12 @@ use ironafs_time::{Clock, Rng, Stamp};
 use crate::{Context, Datagram, Policy, Server};
 
 mod calls;
+mod listing;
 mod transport;
 
 use calls::Active;
 pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
+pub use listing::{ListingError, ListingRequest};
 
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 
@@ -258,7 +260,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub fn close(&mut self, close: Close<'a>) {
         match close {
             Close::Connection(id) => {
-                self.retire(id);
+                let _ = self.retire(id);
                 return;
             }
             Close::Policy(policy) => self.policy = policy,
@@ -312,19 +314,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 .values()
                 .find(|link| self.check(link.kind, Some(link.wire), false).is_err());
             let Some(link) = refused else { break };
-            self.retire(link.wire.handle);
+            let _ = self.retire(link.wire.handle);
         }
     }
 
-    fn retire(&mut self, id: ConnId) {
+    fn retire(&mut self, id: ConnId) -> Result<(), NotSentCause> {
         if self.links.remove(&id).is_some() {
             let now = self.clock.sample().ok();
             self.refuse_ready(id, now);
             self.step(Input::Close(id), now);
             if now.is_none() {
                 self.fault();
+                return Err(NotSentCause::ClockFailed);
             }
         }
+        Ok(())
     }
 
     /// Refuses the ready reply of an ended connection, unless its own time is

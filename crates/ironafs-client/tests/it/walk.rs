@@ -19,7 +19,7 @@ use ironafs_rx::{ConnId, NoReplyCause, NotSentCause, NullClass, RpcError, Servic
 use ironafs_test_support::{Flag, SeededRng};
 use ironafs_time::{Clock, Rng, Watch};
 
-use super::script::{BODY, Cancel, Draw, Script, Time, call, callback, cell, owner, packet, peer};
+use super::script::{BODY, Draw, Script, Time, call, callback, cell, owner, packet, peer};
 
 const SEEDS: u64 = 2_000;
 const STEPS: usize = 240;
@@ -57,7 +57,7 @@ struct Proof {
 
 struct Read {
     link: usize,
-    cancel: Arc<Cancel>,
+    cancel: Arc<Flag>,
     cancelled: bool,
     /// The end of the call itself, and with that of its plan.
     end: Duration,
@@ -267,7 +267,7 @@ impl Walk<'_> {
             .clone()
             .filter(|plan| plan.link == index && self.pick(4) != 0);
         let deadline = self.time.deadline_in(length);
-        let cancel = Arc::new(Cancel::default());
+        let cancel = Arc::new(Flag::default());
         let mut read = call(
             self.links[index].id,
             deadline,
@@ -646,7 +646,8 @@ impl Walk<'_> {
             }
             47 => {
                 if let Some(read) = &self.read {
-                    self.script.cancel_on_read(read.cancel.clone());
+                    let cancel = read.cancel.clone();
+                    self.script.during_next_read(move || cancel.fire());
                 }
             }
             48..=50 => {

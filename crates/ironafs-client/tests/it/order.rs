@@ -9,8 +9,9 @@ use std::{sync::Arc, time::Duration};
 
 use ironafs_client::{CallError, Close, Server};
 use ironafs_rx::{NoReplyCause, NotSentCause, NullClass, RpcError, ServiceId};
+use ironafs_test_support::Flag;
 
-use super::script::{Cancel, Draw, Script, Time, call, cell, open, owner, packet, peer};
+use super::script::{Draw, Script, Time, call, cell, open, owner, packet, peer};
 
 /// How far a call is when its causes arrive.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,7 +158,7 @@ fn check(
     let sibling = sibling.unwrap_or_else(|| open(&mut site, Server::File));
 
     let end = Duration::from_secs(if trouble == Trouble::Deadline { 1 } else { 120 });
-    let cancel = Arc::new(Cancel::default());
+    let cancel = Arc::new(Flag::default());
     let mut read = call(own, time.deadline_in(end), None);
     read.server = kind;
     read.cancel = cancel.clone();

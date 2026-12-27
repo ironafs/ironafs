@@ -7,13 +7,13 @@ use core::{fmt, time::Duration};
 
 use ironafs_rx::{
     ConnId, NoReplyCause, NotSentCause, Reply, RpcError,
-    machine::{CallId, Failure, Input, Outcome, Start, deadline_failure, remaining},
+    machine::{CallId, Failure, Input, Local, Outcome, Start, deadline_failure, remaining},
     packet::{NUMBER_MAX, PAYLOAD_MAX},
 };
 use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
 
 use super::{Connection, Owner};
-use crate::{Datagram, Io, Server, time::deadline_after};
+use crate::{Context, Datagram, Io, Server, time::deadline_after};
 
 /// An encoded read and its request-local bounds.
 pub struct Call<'a> {
@@ -44,7 +44,7 @@ pub struct Ticket {
     planned_from: Option<CallId>,
     count: u64,
     period: u64,
-    deadline: Deadline,
+    pub(super) deadline: Deadline,
 }
 
 impl Ticket {
@@ -106,6 +106,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Refuses a closed connection, wrong server kind or exhausted admission.
     pub fn begin(&mut self, call: Call<'_>) -> Result<(), RpcError> {
+        self.begin_call(call).map(|_| ())
+    }
+
+    fn begin_call(&mut self, call: Call<'_>) -> Result<Connection<'a>, RpcError> {
         self.finish_close();
         let link = self
             .links
@@ -155,7 +159,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             refusal: None,
         };
         self.start(active);
-        Ok(())
+        Ok(link)
     }
 
     fn start(&mut self, mut active: Active<'a>) {
@@ -235,7 +239,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 )))
             )
         {
-            self.retire(call.link.wire.handle);
+            let _ = self.retire(call.link.wire.handle);
         }
         Some(verdict)
     }
@@ -295,11 +299,19 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Returns admission, transport or fileserver fence failures.
     pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply, CallError> {
-        self.begin(call).map_err(CallError::Rpc)?;
+        self.fetch_with_link(call).map(|(reply, _)| reply)
+    }
+
+    /// Returns the admitted link only with the call's accepted reply.
+    pub(super) fn fetch_with_link(
+        &mut self,
+        call: Call<'_>,
+    ) -> Result<(ResultReply, Connection<'a>), CallError> {
+        let link = self.begin_call(call).map_err(CallError::Rpc)?;
         loop {
             let idle = self.turn();
             if let Some(result) = self.take() {
-                return result;
+                return result.map(|reply| (reply, link));
             }
             if idle && let Some(call) = &self.active {
                 let cancel = call.cancel.clone();
@@ -373,19 +385,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &self,
         ticket: &Ticket,
         requires_open: bool,
-    ) -> Result<(), NotSentCause> {
+    ) -> Result<Option<Connection<'a>>, NotSentCause> {
         self.check(Server::File, None, requires_open)?;
         if self.permit().is_none() {
             return Err(NotSentCause::Closed);
         }
         if !std::sync::Arc::ptr_eq(&self.identity, &ticket.owner) {
-            return Ok(());
+            return Ok(None);
         }
         let link = self
             .links
             .get(&ticket.connection)
+            .copied()
             .ok_or(NotSentCause::Closed)?;
-        self.check(Server::File, Some(link.wire), false)
+        self.check(Server::File, Some(link.wire), false)?;
+        Ok(Some(link))
     }
 
     /// Drains available reads and delivers a value under two current fileserver
@@ -399,6 +413,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         tickets: [&Ticket; 2],
         cancel: &dyn Watch,
         rights: impl FnOnce(Stamp) -> bool,
+        value: T,
+    ) -> Result<T, PublishError> {
+        self.publish_with(tickets, cancel, |now, _, _, _| rights(now), value)
+    }
+
+    /// Gives the operation the live permit, generation and result link after
+    /// the shared drain and final ticket checks.
+    pub(super) fn publish_with<T>(
+        &mut self,
+        tickets: [&Ticket; 2],
+        cancel: &dyn Watch,
+        rights: impl FnOnce(Stamp, Option<Context<'a>>, Local, Connection<'a>) -> bool,
         value: T,
     ) -> Result<T, PublishError> {
         self.finish_close();
@@ -416,8 +442,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 return Err(PublishError::Refused(cause));
             }
         }
-        let now = self.publication(tickets, cancel)?;
-        if !rights(now) {
+        let (now, link) = self.publication(tickets, cancel)?;
+        if !rights(now, self.permit(), self.local, link) {
             return Err(PublishError::Rights);
         }
         Ok(value)
@@ -427,23 +453,25 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &self,
         tickets: [&Ticket; 2],
         cancel: &dyn Watch,
-    ) -> Result<(), PublishError> {
-        for ticket in tickets {
-            self.check_ticket_link(ticket, true)
-                .map_err(PublishError::Refused)?;
-        }
+    ) -> Result<Option<Connection<'a>>, PublishError> {
+        let [plan, result] = tickets;
+        self.check_ticket_link(plan, true)
+            .map_err(PublishError::Refused)?;
+        let link = self
+            .check_ticket_link(result, true)
+            .map_err(PublishError::Refused)?;
         if cancel.is_set() {
             return Err(PublishError::Refused(NotSentCause::Cancelled));
         }
-        Ok(())
+        Ok(link)
     }
 
     fn publication(
         &mut self,
         tickets: [&Ticket; 2],
         cancel: &dyn Watch,
-    ) -> Result<Stamp, PublishError> {
-        self.publication_fence(tickets, cancel)?;
+    ) -> Result<(Stamp, Connection<'a>), PublishError> {
+        let link = self.publication_fence(tickets, cancel)?;
         let now = self.observe().map_err(PublishError::Refused)?;
         check_times(tickets.map(Ticket::time), now).map_err(PublishError::Refused)?;
         let [plan, result] = tickets;
@@ -456,7 +484,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         for ticket in tickets {
             self.fence_ticket(ticket)?;
         }
-        Ok(now)
+        Ok((now, link.ok_or(PublishError::Stale)?))
     }
 }
 

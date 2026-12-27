@@ -3,29 +3,15 @@
 
 //! Shared fixture loading and wire-word replacement.
 
-use std::fs;
 use std::path::Path;
+
+pub(super) use ironafs_test_support::wire::fixture;
+use ironafs_test_support::wire::read_fixture;
 
 #[track_caller]
 pub(super) fn capture(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name);
-    let text = fs::read_to_string(path).unwrap_or_else(|error| panic!("{name}: {error}"));
-    fixture(&text)
-}
-
-#[track_caller]
-pub(super) fn fixture(text: &str) -> Vec<u8> {
-    text.lines()
-        .filter(|line| !line.starts_with('#'))
-        .flat_map(|line| {
-            assert!(line.len().is_multiple_of(2));
-            (0..line.len())
-                .step_by(2)
-                .map(|at| u8::from_str_radix(line.get(at..at + 2).unwrap(), 16).unwrap())
-        })
-        .collect()
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    read_fixture(&directory, name)
 }
 
 pub(super) use super::invariants::wire::put_word;

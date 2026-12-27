@@ -358,7 +358,7 @@ fn each_ack_form_obeys_its_send_fence() {
             let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
             let mut owner = owner(&time, &draw, &cell, script.clone());
             let fs = open(&mut owner, Server::File);
-            let cancel = std::sync::Arc::new(super::script::Cancel::default());
+            let cancel = std::sync::Arc::new(Flag::default());
             let mut read = call(fs, time.deadline(), None);
             read.cancel = cancel.clone();
             owner.begin(read).unwrap();
@@ -619,7 +619,7 @@ fn handed_failure_retires_the_connection() {
         let mut owner = owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut owner, Server::File);
         let deadline = time.deadline();
-        let cancel = std::sync::Arc::new(super::script::Cancel::default());
+        let cancel = std::sync::Arc::new(Flag::default());
         let mut read = call(fs, deadline, None);
         read.reply_cap = 4;
         read.cancel = cancel.clone();

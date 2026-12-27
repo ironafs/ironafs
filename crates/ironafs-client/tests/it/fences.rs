@@ -14,8 +14,8 @@ use ironafs_test_support::Flag;
 use ironafs_time::{AwakeInstant, Clock, ClockKind};
 
 use super::script::{
-    Cancel, Draw, LOCAL, Sample, Script, Time, abort, call, callback, cell, open, owner, packet,
-    peer, reply, request, ticket,
+    Draw, LOCAL, Sample, Script, Time, abort, call, callback, cell, open, owner, packet, peer,
+    reply, request, ticket,
 };
 
 #[test]
@@ -198,7 +198,7 @@ fn publication_checks_both_ticket_times_and_fences_before_stale() {
             time.deadline_in(Duration::from_millis(100)),
             Some(&plan),
         );
-        let cancel = Cancel::default();
+        let cancel = Flag::default();
         let mut pair = [&plan, &plan];
         let expected = match case {
             "shutdown" => {
@@ -286,7 +286,7 @@ fn foreign_tickets_are_stale_after_local_refusal_cancel_and_time_checks() {
         if case != "location collision" {
             site.close(Close::Connection(fs));
         }
-        let cancel = Cancel::default();
+        let cancel = Flag::default();
         match case {
             "closed" => site.close(Close::Shutdown),
             "cancel" => cancel.fire(),
@@ -330,7 +330,7 @@ fn publication_checks_second_ticket_time_before_first_ticket_stale() {
             time.deadline_in(Duration::from_millis(100)),
             Some(&plan),
         );
-        let cancel = Cancel::default();
+        let cancel = Flag::default();
 
         // Make only the first ticket's owner wrong while keeping
         // the pair structurally valid and the second ticket local.
@@ -463,9 +463,10 @@ fn publication_drain_checks_cancel_between_reads() {
     let writes = script.writes();
     // Cancel outranks the failed sample that follows it, after a datagram and
     // after a receive error.
-    for (unread, samples) in [(2, 1), (1, 1)] {
-        let cancel = std::sync::Arc::new(Cancel::default());
-        script.cancel_on_read(cancel.clone());
+    for (read, unread, samples) in [(3, 2, 1), (4, 1, 1)] {
+        let cancel = std::sync::Arc::new(Flag::default());
+        let flag = cancel.clone();
+        script.before_read(read, move || flag.fire());
         let good = usize::from(unread == 2) + samples;
         time.samples(vec![Some(Duration::ZERO); good].into_iter().chain([None]));
         assert_eq!(
@@ -534,7 +535,7 @@ fn take_rechecks_refusals_after_a_stale_handoff_was_staged() {
             None,
         );
         let target = open(&mut site, Server::File);
-        let cancel = std::sync::Arc::new(Cancel::default());
+        let cancel = std::sync::Arc::new(Flag::default());
         let mut read = call(target, time.deadline(), Some(&plan));
         read.cancel = cancel.clone();
         site.begin(read).unwrap();
@@ -565,7 +566,7 @@ fn a_closing_outranks_a_call_that_ran_out_at_the_same_sample() {
             open(&mut site, Server::File);
             let fs = open(&mut site, Server::File);
             let end = Duration::from_secs(if cause == "deadline" { 1 } else { 120 });
-            let cancel = std::sync::Arc::new(Cancel::default());
+            let cancel = std::sync::Arc::new(Flag::default());
             let mut read = call(fs, time.deadline_in(end), None);
             read.cancel = cancel.clone();
             site.begin(read).unwrap();
@@ -635,7 +636,7 @@ fn a_fired_cancel_outranks_the_clock_the_deadline_and_silence() {
         let vl = open(&mut site, Server::Location);
         let fs = open(&mut site, Server::File);
         let end = Duration::from_secs(if case == "silence" { 120 } else { 1 });
-        let cancel = std::sync::Arc::new(Cancel::default());
+        let cancel = std::sync::Arc::new(Flag::default());
         let mut read = call(vl, time.deadline_in(end), None);
         read.server = Server::Location;
         read.cancel = cancel.clone();
@@ -675,12 +676,12 @@ fn a_cancel_during_a_read_outranks_the_datagram_it_returns() {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut site, Server::File);
-        let cancel = std::sync::Arc::new(Cancel::default());
+        let cancel = std::sync::Arc::new(Flag::default());
         let mut read = call(fs, time.deadline(), None);
         read.cancel = cancel.clone();
         site.begin(read).unwrap();
         script.read(bytes);
-        script.cancel_on_read(cancel);
+        script.during_next_read(move || cancel.fire());
         site.turn();
         assert_eq!(
             site.take().unwrap().unwrap_err(),
@@ -705,7 +706,7 @@ fn a_cancel_during_a_read_ends_the_incoming_call_before_its_datagram_is_judged()
             let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
             let mut site = owner(&time, &draw, &cell, script.clone());
             let fs = open(&mut site, Server::File);
-            let cancel = std::sync::Arc::new(Cancel::default());
+            let cancel = std::sync::Arc::new(Flag::default());
             let mut read = call(fs, time.deadline(), None);
             read.cancel = cancel.clone();
             site.begin(read).unwrap();
@@ -715,7 +716,7 @@ fn a_cancel_during_a_read_ends_the_incoming_call_before_its_datagram_is_judged()
             assert_eq!(script.writes().len(), 2, "{case}: request and answer");
             script.read(bytes.clone());
             if cancelled {
-                script.cancel_on_read(cancel);
+                script.during_next_read(move || cancel.fire());
             }
             site.turn();
             // With its sponsor gone, the answered call is no longer known.
@@ -735,13 +736,13 @@ fn a_cancel_during_a_failed_read_ends_the_turn() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let mut site = owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut site, Server::File);
-    let cancel = std::sync::Arc::new(Cancel::default());
+    let cancel = std::sync::Arc::new(Flag::default());
     let mut read = call(fs, time.deadline(), None);
     read.cancel = cancel.clone();
     site.begin(read).unwrap();
     script.receive_error(ErrorKind::ConnectionRefused);
     script.read(reply(1, b"done"));
-    script.cancel_on_read(cancel);
+    script.during_next_read(move || cancel.fire());
     assert!(!site.turn());
     assert_eq!(script.unread(), 1);
     site.turn();
@@ -763,7 +764,7 @@ fn a_cancel_during_a_send_outranks_all_but_a_late_hand_off() {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut site, Server::File);
-        let cancel = std::sync::Arc::new(Cancel::default());
+        let cancel = std::sync::Arc::new(Flag::default());
         let mut read = call(fs, time.deadline(), None);
         read.cancel = cancel.clone();
         site.begin(read).unwrap();
@@ -781,7 +782,7 @@ fn a_cancel_during_a_send_outranks_all_but_a_late_hand_off() {
                 _ => Sample::Exact(now),
             },
         ]);
-        script.cancel_on_send(cancel);
+        script.during_next_send(move || cancel.fire());
         script.read(reply(1, b"done"));
         site.turn();
         assert_eq!(
@@ -801,14 +802,17 @@ fn publication_reports_a_cancel_before_the_failed_sample_of_the_same_read() {
         let fs = open(&mut site, Server::File);
         let plan = ticket(&mut site, &script, fs, 1, time.deadline(), None);
         let result = ticket(&mut site, &script, fs, 2, time.deadline(), Some(&plan));
-        let cancel = std::sync::Arc::new(Cancel::default());
+        let cancel = std::sync::Arc::new(Flag::default());
         if error {
             script.receive_error(ErrorKind::ConnectionRefused);
         } else {
             script.read(callback(1));
         }
         if cancelled {
-            script.cancel_on_read(cancel.clone());
+            {
+                let cancel = cancel.clone();
+                script.during_next_read(move || cancel.fire());
+            }
         }
         // The first sample checks the tickets, the second one follows the read.
         time.samples([Some(Duration::ZERO), None]);
