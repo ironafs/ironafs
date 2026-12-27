@@ -18,6 +18,8 @@ use crate::{
     owner::tests::{Site as TestSite, Socket, open},
 };
 
+mod prepared;
+
 fn accepted_ticket(owner: &mut Owner<'_, Socket>, call: Call<'_>) -> Ticket {
     owner.begin(call).unwrap();
     owner.turn();

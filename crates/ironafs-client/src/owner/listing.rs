@@ -151,6 +151,8 @@ impl<T> UncheckedRead<T> {
 ///
 /// The caller holds this with the encoded answer and consumes it using
 /// [`Owner::check_read`] immediately before submission on the same owner.
+/// Starting another operation or claiming the deadline for a replacement
+/// error invalidates the check. Closing leaves it subject to the live fence.
 ///
 /// ```compile_fail
 /// use ironafs_client::{Datagram, Owner, ReadCheck};
@@ -623,6 +625,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Refuses a failed or doubtful clock sample or a deadline that has passed.
     pub fn claim_deadline(&mut self, deadline: Deadline) -> Result<(), PublishError> {
+        self.pending_read = None;
         let now = self.sample().map_err(PublishError::Refused)?;
         check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)
     }

@@ -3,7 +3,12 @@
 
 //! Publication after encoding a held by-ID answer.
 
-use ironafs_client::{Close, LocatedError, LocationEvidence, ReadCheck, UncheckedRead};
+use ironafs_client::{
+    CallError, Close, LocatedError, LocationEvidence, ReadCheck, Server, UncheckedRead,
+};
+use ironafs_rx::{ConnId, RpcError};
+
+use crate::script::{call, open};
 
 use super::*;
 
@@ -246,46 +251,199 @@ fn held_check_does_not_cross_owners_or_requests() {
 
 #[test]
 fn held_check_refuses_after_a_request_that_failed_validation() {
-    let tree = Read::Status.tree();
-    run(&tree, 3, |owner, request| {
-        let (_, check) = Read::Status.prepare(owner, request);
-        assert_eq!(
-            owner
-                .prepare_lookup_by_id(request, fid(ROOT), b"")
-                .unwrap_err(),
-            LocatedError {
-                error: ListingError::EmptyComponent,
-                evidence: None
-            },
-        );
-        assert_eq!(owner.check_read(check), refused(PublishError::Stale));
+    type InvalidRead = fn(&mut Owner<'_, Script>, &ListingRequest<'_>) -> LocatedError;
+    const INVALID_ID: FileId = FileId {
+        volume: VolumeId(0),
+        vnode: Vnode(1),
+        uniquifier: Uniquifier(1),
+    };
+    let invalid_fid = ListingError::Protocol(Error {
+        procedure: Procedure::FetchStatus,
+        kind: ErrorKind::RequestInvalid,
+        field: "fid.volume",
     });
+    let cases: [(&str, InvalidRead, ListingError); 7] = [
+        (
+            "status",
+            |owner, req| owner.prepare_status_by_id(req, INVALID_ID).unwrap_err(),
+            invalid_fid,
+        ),
+        (
+            "list",
+            |owner, req| owner.prepare_list_by_id(req, INVALID_ID).unwrap_err(),
+            invalid_fid,
+        ),
+        (
+            "lookup",
+            |owner, req| owner.prepare_lookup_by_id(req, fid(ROOT), b"").unwrap_err(),
+            ListingError::EmptyComponent,
+        ),
+        (
+            "range",
+            |owner, req| {
+                owner
+                    .prepare_read_range_by_id(req, fid(ROOT), 0, 1_048_577)
+                    .unwrap_err()
+            },
+            ListingError::Plan(Error {
+                procedure: Procedure::FetchData64,
+                kind: ErrorKind::RangeNotSupported,
+                field: "range length",
+            }),
+        ),
+        (
+            "read file",
+            |owner, req| owner.read_file(req, &[b""], 40).unwrap_err().into(),
+            ListingError::EmptyComponent,
+        ),
+        (
+            "list directory",
+            |owner, req| owner.list_directory(req, &[b""]).unwrap_err().into(),
+            ListingError::EmptyComponent,
+        ),
+        (
+            "list root",
+            |owner, req| {
+                let invalid = ListingRequest {
+                    volume: b"",
+                    cancel: req.cancel.clone(),
+                    ..*req
+                };
+                owner.list_root(&invalid).unwrap_err().into()
+            },
+            ListingError::Protocol(Error {
+                procedure: Procedure::GetEntryByName,
+                kind: ErrorKind::NameInvalid,
+                field: "name",
+            }),
+        ),
+    ];
+    let tree = Read::Status.tree();
+    for (label, read, error) in cases {
+        run(&tree, 3, |owner, request| {
+            let (_, check) = Read::Status.prepare(owner, request);
+            assert_eq!(
+                read(owner, request),
+                LocatedError {
+                    error,
+                    evidence: None
+                },
+                "{label}"
+            );
+            assert_eq!(
+                owner.check_read(check),
+                refused(PublishError::Stale),
+                "{label}"
+            );
+        });
+    }
 }
 
 #[test]
-fn replacement_error_claim_uses_only_the_original_deadline() {
+fn held_check_refuses_after_another_owner_operation() {
+    type Action = fn(&mut Owner<'_, Script>, &ListingRequest<'_>, &Time);
+    let cases: [(&str, Action); 7] = [
+        ("begin", |owner, request, _| {
+            assert_eq!(
+                owner.begin(call(ConnId(u64::MAX), request.deadline, None)),
+                Err(RpcError::NotSent(NotSentCause::Closed)),
+            );
+        }),
+        ("fetch", |owner, request, _| {
+            assert!(matches!(
+                owner.fetch(call(ConnId(u64::MAX), request.deadline, None)),
+                Err(CallError::Rpc(RpcError::NotSent(NotSentCause::Closed))),
+            ));
+        }),
+        ("take", |owner, _, _| assert!(owner.take().is_none())),
+        ("turn", |owner, _, _| assert!(owner.turn())),
+        ("open", |owner, _, _| {
+            open(owner, Server::File);
+        }),
+        ("claim error", |owner, request, _| {
+            assert_eq!(owner.claim_deadline(request.deadline), Ok(()));
+        }),
+        ("claim expired error", |owner, request, time| {
+            time.advance(Duration::from_secs(120));
+            assert_eq!(
+                owner.claim_deadline(request.deadline),
+                Err(PublishError::Refused(NotSentCause::Deadline)),
+            );
+        }),
+    ];
+    let tree = Read::Status.tree();
+    for (label, action) in cases {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        tree.queue(&script, 0);
+        let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+        let (_, check) = Read::Status.prepare(&mut owner, &request);
+        action(&mut owner, &request, &time);
+        assert_eq!(
+            owner.check_read(check),
+            refused(PublishError::Stale),
+            "{label}"
+        );
+        tree.assert_sent(&script, 3);
+    }
+}
+
+#[test]
+fn configuring_endpoints_invalidates_a_held_check() {
     let tree = Read::Status.tree();
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
     let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
     tree.queue(&script, 0);
     let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
     let (_, check) = Read::Status.prepare(&mut owner, &request);
-    drop(check);
-    script.read(suspect());
-    assert_eq!(owner.claim_deadline(request.deadline), Ok(()));
-    assert_eq!(owner.suspect_count(), 0);
-    assert_eq!(script.unread(), 1);
-    time.samples([None]);
-    assert_eq!(
-        owner.claim_deadline(request.deadline),
-        Err(PublishError::Refused(NotSentCause::ClockFailed))
-    );
-    time.advance(Duration::from_secs(120));
-    assert_eq!(
-        owner.claim_deadline(request.deadline),
-        Err(PublishError::Refused(NotSentCause::Deadline))
-    );
-    assert_eq!(script.unread(), 1);
+    let mut owner = owner.with_allowed_endpoints(&[]);
+    assert_eq!(owner.check_read(check), refused(PublishError::Stale));
+    tree.assert_sent(&script, 3);
+}
+
+#[test]
+fn replacement_error_claim_uses_only_the_original_deadline() {
+    type TimeChange = fn(&Time);
+    let cases: [(&str, TimeChange, NotSentCause); 3] = [
+        (
+            "failed sample",
+            |time| time.samples([None]),
+            NotSentCause::ClockFailed,
+        ),
+        (
+            "doubt before expiry",
+            |time| {
+                time.advance(Duration::from_millis(2));
+                time.regress(Duration::from_millis(1));
+            },
+            NotSentCause::ClockFailed,
+        ),
+        (
+            "expiry",
+            |time| time.advance(Duration::from_secs(120)),
+            NotSentCause::Deadline,
+        ),
+    ];
+    let tree = Read::Status.tree();
+    for (label, change, cause) in cases {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        tree.queue(&script, 0);
+        let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+        let (_, check) = Read::Status.prepare(&mut owner, &request);
+        drop(check);
+        script.read(suspect());
+        assert_eq!(owner.claim_deadline(request.deadline), Ok(()));
+        change(&time);
+        assert_eq!(
+            owner.claim_deadline(request.deadline),
+            Err(PublishError::Refused(cause)),
+            "{label}"
+        );
+        assert_eq!(owner.suspect_count(), 0, "{label}");
+        assert_eq!(script.unread(), 1, "{label}");
+        tree.assert_sent(&script, 3);
+    }
 }
 
 #[test]
@@ -314,7 +472,11 @@ fn held_break_refusal_keeps_connections_for_the_next_request() {
 #[test]
 fn held_check_reports_withdrawn_policy_before_cancel_or_deadline() {
     let tree = Read::Status.tree();
-    for (expired, cancelled) in [(false, false), (true, false), (true, true)] {
+    for (expired, cancelled, finish) in [
+        (false, false, false),
+        (true, false, true),
+        (true, true, false),
+    ] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
         tree.queue(&script, 0);
@@ -322,6 +484,9 @@ fn held_check_reports_withdrawn_policy_before_cancel_or_deadline() {
         let request = inputs(&time, &tree.root, Arc::clone(&cancel));
         let (_, check) = Read::Status.prepare(&mut owner, &request);
         owner.close(Close::Policy(None));
+        if finish {
+            owner.finish_close();
+        }
         if expired {
             time.advance(Duration::from_secs(120));
         }

@@ -25,6 +25,7 @@ impl<D: Datagram> Owner<'_, D> {
     /// Runs due work, sends and a bounded receive turn.
     /// Returns true when idle polling can make progress.
     pub fn turn(&mut self) -> bool {
+        self.pending_read = None;
         self.finish_close();
         let Ok(now) = self.sample() else { return false };
         self.tick(now);

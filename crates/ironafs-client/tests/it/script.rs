@@ -13,9 +13,6 @@ use std::{
     time::Duration,
 };
 
-use ironafs_client::{
-    Call, Datagram, Io, Owner, Policy, Received, Server, Ticket, time::deadline_after,
-};
 use ironafs_config::{CellName, Protocol};
 use ironafs_rx::{
     AddrFamily, ConnId, EndpointGeneration, Peer, ServiceId,
@@ -26,6 +23,10 @@ use ironafs_test_support::{Flag, SeededClock};
 use ironafs_time::{
     AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Rng, RngError, Stamp,
     Waited, WallTime, Watch,
+};
+
+use super::client::{
+    Call, Context, Datagram, Io, Owner, Policy, Received, Server, Ticket, time::deadline_after,
 };
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
@@ -332,7 +333,7 @@ pub(super) fn cell() -> CellName {
 
 pub(super) fn policy(cell: &CellName, token: bool, intent: bool) -> Policy<'_> {
     Policy::new(
-        ironafs_client::Context {
+        Context {
             cell,
             protocol: Protocol::Afs3,
             configuration: 1,

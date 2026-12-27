@@ -152,6 +152,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Set this when constructing the owner. An empty set refuses every call.
     #[must_use]
     pub fn with_allowed_endpoints(mut self, endpoints: &'a [Peer]) -> Self {
+        self.pending_read = None;
         self.allowed_endpoints = Some(endpoints);
         self
     }
@@ -180,6 +181,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
     ) -> Result<ConnId, RpcError> {
+        self.pending_read = None;
         self.open_link(kind, peer, service, class)
             .map_err(|refusal| match refusal {
                 OpenRefusal::Rpc(error) => error,

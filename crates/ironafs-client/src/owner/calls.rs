@@ -225,6 +225,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Finishes a staged verdict or queues the one eligible crossed-read retry.
     #[must_use]
     pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
+        self.pending_read = None;
         self.take_with(|_| true)
     }
 
@@ -448,6 +449,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         rights: impl FnOnce(Stamp) -> bool,
         value: T,
     ) -> Result<T, PublishError> {
+        self.pending_read = None;
         let [plan, result] = tickets;
         self.publish_with(
             &[plan.clone(), result.clone()],

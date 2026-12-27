@@ -3,14 +3,15 @@
 
 //! Reduced VL and FS vectors with independent listing request and reply bodies.
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, sync::Arc};
 
 use ironafs_proto::ServerUuid;
 use ironafs_rx::Peer;
-use ironafs_test_support::wire::read_fixture;
+use ironafs_test_support::{Flag, wire::read_fixture};
 
-pub(super) use crate::script::FILE;
-use crate::script::{LOCAL, Script, packet, peer};
+use super::client::ListingRequest;
+pub(super) use super::script::FILE;
+use super::script::{LOCAL, Script, Time, packet, peer};
 
 pub(super) const VL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
 pub(super) const SERVER: ServerUuid = ServerUuid([
@@ -83,6 +84,24 @@ impl Frames {
     ) {
         queue_body(script, call, destination, &self.replies[step]);
     }
+}
+
+pub(super) fn inputs<'a>(time: &Time, frames: &'a Frames, cancel: Arc<Flag>) -> ListingRequest<'a> {
+    ListingRequest {
+        volume: frames.name,
+        location: VL,
+        location_loopback_only: false,
+        file_addresses: &[FILE],
+        deadline: time.deadline(),
+        cancel,
+    }
+}
+
+pub(super) fn driver() -> Script {
+    let script = Script::default();
+    script.allow_peer(endpoint(0).0);
+    script.would_block();
+    script
 }
 
 pub(super) fn queue_body(
