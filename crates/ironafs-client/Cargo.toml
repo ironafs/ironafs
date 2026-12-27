@@ -16,6 +16,7 @@ ironafs-config.workspace = true
 ironafs-proto.workspace = true
 ironafs-rx.workspace = true
 ironafs-time.workspace = true
+ironafs-vfs.workspace = true
 
 [dev-dependencies]
 ironafs-test-support.workspace = true

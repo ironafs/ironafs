@@ -4,6 +4,7 @@
 //! Client-side ordering of requests, transport admission and verdicts.
 
 mod datagram;
+pub mod mount_tables;
 mod owner;
 mod policy;
 pub mod time;
