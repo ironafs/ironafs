@@ -631,12 +631,13 @@ this page's `[OWN]` where no other tag stands.
 5. **The lab cutoff** `[OWN]`.
    - **Two absolute boot times.** Before mounting or sending, the parent
      takes a valid boot sample for the start and sets the **end**, at most
-     120 s after the start, and the **sending mark**, at most 90 s after the
-     start and at least 30 s before the end. The 30 s include up to 20 s for
+     120 s after the start, and the **sending mark**, at least 30 s before the
+     end, so at most 90 s after the start. The 30 s include up to 20 s for
      detach (5.4) and a margin. The parent passes the start and both absolute
      times to the child as arguments on the same boot clock. The child
      refuses to start unless its clock can prove `start ≤ now < mark < end`
-     and the three bounds hold: 90 s, 30 s and 120 s. Kernel tests on models
+     and both bounds hold: at most 120 s from the start to the end, and at
+     least 30 s from the mark to the end. Kernel tests on models
      give the same check smaller bounds of their own, and detach times that
      fit them; the lab mode has no way to change the bounds. Each deadline
      and wait in the child, including startup, requests,
@@ -653,10 +654,10 @@ this page's `[OWN]` where no other tag stands.
      requests. A reply still owed at the cutoff is left unwritten. Until then,
      ordinary request timeouts still give `TimedOut` and the driver follows
      5.2, 5.4 and 5.5. The parent observes the child's exit and detaches as
-     in 5.4 even if the child was killed. Each wait of the detach also ends
-     at the end, on the boot clock. If detach is not proved before the end,
-     as after a sleep of the machine, the run has failed; the parent still
-     finishes the detach.
+     in 5.4 even if the child was killed. Until the end, each wait of
+     the detach is also capped at the end, on the boot clock. If detach is not
+     proved before the end, as after a sleep of the machine, the run has
+     failed, and the parent finishes the detach with the bounds of 5.4 alone.
      If either watcher cannot be started, the child serves nothing.
    - **Loss of the parent.** Use a standard-library pipe with the write end
      held only by the parent and closed on exec. The device stays the
@@ -700,7 +701,7 @@ this page's `[OWN]` where no other tag stands.
      final ACK. A refused server answer commits no identity, watermark,
      serial cursor or quota. A refusal for the mark, including doubt about
      time, fixes a live call's cause at `Deadline` and starts process cutoff.
-     An invalid clock also fails the run.
+     An invalid clock does the same.
      These verdicts govern owner accounting, without delaying exit to
      deliver them. `WouldBlock` leaves the first DATA queued for a fresh
      attempt and other sends follow rx.md, 5.12, point 4. An OS send error
@@ -709,9 +710,11 @@ this page's `[OWN]` where no other tag stands.
      checks above.
    - **After each socket attempt**, including an error or interruption,
      read the boot clock again and compare with the end before continuing.
-     At or beyond the end, or if the clock fails or is in doubt, fail the
-     run, start cutoff and report the failure. A good sample at the
-     mark or later still starts cutoff. No attempt starts unless its
+     A sample at the mark or later, or a clock that
+     fails or is in doubt, starts the cutoff at once, and the child reports
+     nothing. The owner and the socket layer still tell a sample at or beyond
+     the end from one between the mark and the end, so that a test without a
+     process can see the difference. No attempt starts unless its
      clock check proves that the sending mark has not come. The process
      or machine can be held between the check and the system call, and
      the system can hold a packet after hand-off. For each run, the lab must
@@ -867,7 +870,7 @@ is planted `[OWN]`. The lab cases follow F55.
 | F53 | with a request outstanding the child is killed, or is ended by the helper while its write is held back; the start fails while a program waits at the mount point | the parent has no descriptor of the device while the child runs; the waiting program gets an error, the mount is gone, the parent ends | K `dead_child_leaves_no_mount` | the parent keeps a copy of the descriptor; let the child unmount |
 | F54 | the parent is started as it should be; with a shared mount in its namespace, or in the outer namespace; and so that it starts the child with a privilege left | the child makes its first call under the uid and gid meant for it; nothing is mounted; the child ends before its first call, and the mount is gone | K `isolation_is_checked` | mount all the same; start the child as the parent's user; leave the child's check out |
 | F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
-| F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the three bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop one bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
+| F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
 | F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, final ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
 | F58 | full receive queue, late input and refused calls around the idle drain | account for the input before dropping it; no old input supplies an answer, a reply or a ticket for the next request | L idle input | let a new call sponsor or use the backlog |
 | F59 | mark during startup, idle receive, silent call, full drain or a held device reply, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | at cutoff no sender or device reply remains, no core dump is written, pending requests fail and the parent reports a failed run; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
