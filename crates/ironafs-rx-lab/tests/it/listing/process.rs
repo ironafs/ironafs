@@ -52,7 +52,7 @@ fn program() -> Command {
 #[track_caller]
 fn serve(socket: &UdpSocket, local: SocketAddr, model: &mut Model, through: usize) {
     let mut bytes = [0; 2048];
-    while model.calls < through {
+    while model.calls < through || model.awaiting_ack() {
         let (len, source) = socket.recv_from(&mut bytes).unwrap();
         assert_eq!(source, local);
         for reply in model.receive(socket.local_addr().unwrap().port(), &bytes[..len]) {
@@ -65,6 +65,13 @@ fn serve(socket: &UdpSocket, local: SocketAddr, model: &mut Model, through: usiz
 #[ignore = "requires an isolated Linux network namespace with loopback up and UDP ports 7000, 7001 and 7003 available"]
 fn process_lists_on_one_socket_and_reports_success_failures_and_closed_stdout() {
     for (outcome, closed, stdout, stderr, status) in [
+        (
+            Reply::FirstContact,
+            false,
+            NAMES,
+            b"suspect=1 hints=0 refused=0\n".as_slice(),
+            0,
+        ),
         (
             Reply::Directory,
             false,

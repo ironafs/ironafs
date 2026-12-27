@@ -290,15 +290,37 @@ fn exhausting_the_suspect_count_drops_the_read_and_latches_the_fence() {
     let fs = open(&mut owner, Server::File);
     let wire = owner.links[&fs].wire;
     owner.count = u64::MAX;
+    let mut bytes = [0; PACKET_MAX];
+    let len = ironafs_rx::packet::encode_request(
+        ironafs_rx::packet::SendHeader {
+            epoch: 7,
+            connection: 8,
+            call: 1,
+            serial: 1,
+            service: ServiceId(2),
+        },
+        b"read",
+        &mut bytes,
+    )
+    .unwrap();
+    owner.io.2 = bytes[..len].to_vec();
     owner.io.1 = Some(Received {
-        len: 20,
-        cut: true,
+        len,
+        cut: false,
         local: wire.local,
         peer: wire.peer,
     });
     assert!(!owner.turn());
     assert_eq!(owner.suspect_count(), u64::MAX);
-    assert_eq!(owner.outgoing_counts().dropped(DropReason::TooLong), 1);
+    assert_eq!(owner.incoming_counts().dropped(DropReason::NoService), 0);
+    assert_eq!(
+        owner
+            .incoming_counts()
+            .source(wire.peer.0.ip())
+            .unwrap()
+            .unmatched,
+        1
+    );
     assert!(matches!(owner.admission, Admission::Closing(_)));
     assert!(!owner.machine.is_open(fs));
     assert!(owner.veto);
@@ -449,4 +471,42 @@ fn a_failed_finish_sample_faults_the_acceptor() {
         owner.acceptor.due().0,
         now.boot.checked_add(Duration::from_secs(1))
     );
+}
+
+#[test]
+fn the_earliest_due_time_in_either_role_is_used() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(120)))
+        .unwrap();
+    owner.turn();
+    site.advance(Duration::from_secs(1));
+    let now = owner.clock.sample().unwrap();
+    let sponsor = owner.sponsor(now).unwrap();
+    queue_candidate(&mut owner, now, sponsor);
+    assert!(owner.machine.due().1 < owner.acceptor.due().1);
+    assert_eq!(owner.due().1, owner.machine.due().1);
+
+    owner.acceptor.tick(None).unwrap();
+    owner.acceptor.tick(Some(now)).unwrap();
+    assert!(owner.acceptor.due().0 < owner.machine.due().0);
+    assert_eq!(owner.due().0, owner.acceptor.due().0);
+}
+
+#[test]
+fn a_sponsor_is_ineligible_as_soon_as_its_cancel_fires() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let cancel = std::sync::Arc::new(ironafs_test_support::Flag::default());
+    let mut read = site.read(fs, Server::File, Duration::from_secs(120));
+    read.cancel = cancel.clone();
+    owner.begin(read).unwrap();
+    owner.turn();
+    let now = owner.clock.sample().unwrap();
+    assert!(owner.sponsor(now).is_some());
+    cancel.fire();
+    assert!(owner.sponsor(now).is_none());
 }

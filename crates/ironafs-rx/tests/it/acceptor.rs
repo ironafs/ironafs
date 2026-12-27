@@ -408,7 +408,12 @@ fn expiry_and_boot_doubt_have_exact_boundaries() {
     rx.tick(Some(clock(60_000))).unwrap();
     assert_eq!(rx.ready(), None);
     assert_eq!(rx.counts().dropped(DropReason::ReplyExpired), 1);
-    read(&mut rx, site, clock(60_000), &question);
+    let reopened = Site {
+        connection: ConnId(site.connection.0 + 1),
+        ..site
+    };
+    read(&mut rx, reopened, clock(60_000), &question);
+    assert_eq!(rx.ready().unwrap().sponsor, reopened.sponsor(clock(0)).key);
     rx.tick(None).unwrap();
     assert_eq!(rx.ready(), None);
     read(&mut rx, site, clock(60_100), &question);
