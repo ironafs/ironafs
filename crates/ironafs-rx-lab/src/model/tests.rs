@@ -58,9 +58,10 @@ fn model_tree_shapes_and_changes_decode() {
         vnode: Vnode(vnode),
         uniquifier: Uniquifier(1),
     };
-    for (node, count) in [(1, 11), (3, 2), (5, 770)] {
+    for (node, count) in [(1, 12), (3, 2), (5, 770)] {
         let object = &models.tree[&node];
-        let decoded = Directory::decode(&object.data, fid(node), node == 1).unwrap();
+        let bytes = object.fetch(0, 999_999_999).unwrap();
+        let decoded = Directory::decode(&bytes, fid(node), node == 1).unwrap();
         assert_eq!(decoded.entries().count(), count);
     }
     for (node, len) in [
@@ -69,7 +70,8 @@ fn model_tree_shapes_and_changes_decode() {
         (6, 262_144),
         (8, 786_441),
         (10, 4_194_304),
-        (12, 4_194_305),
+        (12, 2_147_221_505),
+        (16, 8_388_617),
     ] {
         let request = fs::FetchStatus::new(fid(node)).unwrap();
         let status = models.file_reply(&request.encode().unwrap()).unwrap();
@@ -83,13 +85,32 @@ fn model_tree_shapes_and_changes_decode() {
     let reply = plan.decode(&reply).unwrap();
     assert_eq!(reply.data(), [49, 50, 51, 52, 53, 54, 55, 56, 57]);
 
+    assert!(matches!(
+        models.tree[&16].data,
+        Contents::Pattern(8_388_617)
+    ));
+    for (offset, count) in [(4_194_304, 262_144), (8_388_608, 9)] {
+        let plan = fs::FetchPlan::new(fid(16), ObjectKind::File, 8_388_617, offset).unwrap();
+        let offset = usize::try_from(offset).unwrap();
+        let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
+        let bytes = plan.decode(&reply).unwrap().data();
+        assert_eq!(bytes.len(), count);
+        assert!(
+            bytes
+                .iter()
+                .copied()
+                .eq((offset..offset + count).map(|position| u8::try_from(position % 251).unwrap()))
+        );
+    }
+
     models.replace_file(4, b"changed".to_vec()).unwrap();
     let plan = fs::FetchPlan::new(fid(4), ObjectKind::File, 7, 0).unwrap();
     let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
     assert_eq!(plan.decode(&reply).unwrap().data(), b"changed");
     models.replace_directory(3, &[("added", 4)]).unwrap();
     let object = &models.tree[&3];
-    let decoded = Directory::decode(&object.data, fid(3), false).unwrap();
+    let bytes = object.fetch(0, 999_999_999).unwrap();
+    let decoded = Directory::decode(&bytes, fid(3), false).unwrap();
     assert_eq!(decoded.lookup(b"added").unwrap().unwrap().name, b"added");
 }
 

@@ -339,6 +339,7 @@ fn path_refusals_send_only_the_calls_needed_to_decide() {
     // A limit above the caller-independent profile bound still cannot
     // make a 4 MiB + 1 file allocatable or send a data call.
     patch(&mut tree.fs[2].reply, 12, 4_194_305);
+    assert_eq!(tree.file_read(ROOT_PATH, 4_194_304, 5), Err(FileTooLarge));
     assert_eq!(
         tree.file_read(ROOT_PATH, u64::MAX, 5),
         Err(Plan(Error {

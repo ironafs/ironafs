@@ -176,10 +176,17 @@ pub(crate) fn check_status(bytes: &[u8]) -> Result<(), ErrorKind> {
             );
         }
         check_status_fields(reply, bytes, expected.unwrap());
-        let expected_len = extent(bytes).ok_or(ReplyInvalid).and_then(|(length, _)| {
+        let expected_file = extent(bytes).ok_or(ReplyInvalid).and_then(|(length, _)| {
             let kind = expected.unwrap();
             valid_length(kind, length)?;
             if kind == ObjectKind::File {
+                Ok(length)
+            } else {
+                Err(RangeNotSupported)
+            }
+        });
+        let expected_len = expected_file.and_then(|length| {
+            if length <= 4_194_304 {
                 Ok(usize::try_from(length).unwrap())
             } else {
                 Err(RangeNotSupported)
@@ -189,8 +196,8 @@ pub(crate) fn check_status(bytes: &[u8]) -> Result<(), ErrorKind> {
             FileAssembly::buffer_len(reply).map_err(|err| err.kind),
             expected_len
         );
-        let offset = expected_len.map_or(0, |len| u64::try_from(len.saturating_sub(1)).unwrap());
-        let expected_range = expected_len.map(|len| usize::from(len != 0));
+        let offset = expected_file.map_or(0, |len| u64::from(len.saturating_sub(1)));
+        let expected_range = expected_file.map(|len| usize::from(len != 0));
         assert_eq!(
             FileAssembly::range_buffer_len(reply, offset, u64::MAX).map_err(|err| err.kind),
             expected_range
@@ -214,7 +221,7 @@ fn valid_length(kind: ObjectKind, length: u32) -> Result<(), ErrorKind> {
         }
         ObjectKind::Link if length == 0 => Err(ReplyInvalid),
         ObjectKind::Link if length > 4096 => Err(SymlinkTooLong),
-        ObjectKind::File if length > 4_194_304 => Err(RangeNotSupported),
+        ObjectKind::File if length > 2_147_221_504 => Err(RangeNotSupported),
         _ => Ok(()),
     }
 }
@@ -431,7 +438,9 @@ pub(crate) fn check(bytes: &[u8]) {
         (ObjectKind::File, count, 0),
         (ObjectKind::Link, count.clamp(1, 4096), 0),
         (ObjectKind::Directory, 2048, 0),
-        (ObjectKind::File, 4_194_304, CHUNK),
+        (ObjectKind::File, 4_194_305, 4_194_304),
+        (ObjectKind::File, 2_147_221_504, 2_146_959_360),
+        (ObjectKind::File, 2_147_221_505, 0),
     ] {
         let _ = check_fetch(
             bytes,
