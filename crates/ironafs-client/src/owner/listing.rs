@@ -665,14 +665,6 @@ impl VolumeRead<'_> {
             .ok_or(ListingError::Stale(Procedure::FetchStatus))?;
         self.tickets.push(ticket.clone());
         let status = call.decode(&result.reply.bytes)?;
-        if status.fid != fid {
-            return Err(Error {
-                procedure: Procedure::FetchStatus,
-                kind: ErrorKind::FetchObjectMismatch,
-                field: "file id",
-            }
-            .into());
-        }
         if let Err(error) = self.check_directory_version(status) {
             return self.publish_answer(owner, PublicationEnd::Status, Err(error));
         }
