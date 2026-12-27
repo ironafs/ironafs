@@ -493,3 +493,145 @@ anchor: let _ = tables.settle(None);
 change: let _ = tables;
 package: ironafs-client
 test: mount::tests::object_answers_without_checks_fail_closed
+
+# The lab mount's boot times and process decisions.
+
+guard: handoff maximum total duration
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: .is_some_and(|elapsed| elapsed <= total)
+change: .is_some_and(|elapsed| elapsed <= total || elapsed > total)
+package: ironafs-rx-lab
+test: mount::limit::tests::handoff_refuses_each_bound_independently
+
+guard: handoff minimum detach reserve
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: .is_some_and(|elapsed| elapsed >= reserve)
+change: .is_some_and(|elapsed| elapsed >= reserve || elapsed < reserve)
+package: ironafs-rx-lab
+test: mount::limit::tests::handoff_refuses_each_bound_independently
+
+guard: handoff start cannot be in the future
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: self.start <= now
+change: self.start <= now.max(self.start)
+package: ironafs-rx-lab
+test: mount::limit::tests::handoff_requires_order_and_a_clean_sample
+
+guard: handoff mark must still be ahead
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: && now < self.mark
+change: && now <= self.mark
+package: ironafs-rx-lab
+test: mount::limit::tests::handoff_requires_order_and_a_clean_sample
+
+guard: boot doubt fails closed
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: if stamp.doubt.boot != 0 {
+change: if stamp.doubt.boot == u64::MAX {
+package: ironafs-rx-lab
+test: mount::limit::tests::mark_watcher_stops_on_a_failed_or_regressed_read
+
+guard: failed boot sample stops the watcher
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: while let Ok(now) = clean_sample(clock) {
+change: while let Ok(now) = clean_sample(clock).inspect_err(|_| sleep(STEP)) {
+package: ironafs-rx-lab
+test: mount::limit::tests::mark_watcher_stops_on_a_failed_or_regressed_read
+
+guard: watcher polls on boot time
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: let left = mark.remaining(now.boot);
+change: let left = mark.remaining(BootInstant::from_nanos(now.awake.as_nanos()));
+package: ironafs-rx-lab
+test: mount::limit::tests::mark_watcher_stops_after_a_suspend_crosses_the_mark
+
+guard: mark includes equality
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: if left.is_zero() {
+change: if left.is_zero() && now.boot.as_nanos() == u64::MAX {
+package: ironafs-rx-lab
+test: mount::limit::tests::mark_waits_in_short_steps_on_boot_time
+
+guard: mark polling awake step at most ten milliseconds
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: sleep(left.min(STEP));
+change: sleep(left);
+package: ironafs-rx-lab
+test: mount::limit::tests::mark_waits_in_short_steps_on_boot_time
+
+guard: mark polling stops its sleep at the mark
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: sleep(left.min(STEP));
+change: sleep(left.max(STEP).min(STEP));
+package: ironafs-rx-lab
+test: mount::limit::tests::mark_waits_in_short_steps_on_boot_time
+
+guard: parent pipe stops on EOF
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: _ => return,
+change: Ok(0) => {}, _ => return,
+package: ironafs-rx-lab
+test: mount::limit::tests::pipe_retries_only_an_interrupted_read
+
+guard: parent pipe stops on an unexpected byte
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: _ => return,
+change: Ok(1) => {}, _ => return,
+package: ironafs-rx-lab
+test: mount::limit::tests::pipe_retries_only_an_interrupted_read
+
+guard: parent pipe stops on a permanent read error
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: _ => return,
+change: Err(_) => {}, _ => return,
+package: ironafs-rx-lab
+test: mount::limit::tests::pipe_retries_only_an_interrupted_read
+
+guard: parent pipe retries an interruption
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+change: Err(error) if error.kind() != io::ErrorKind::Interrupted => {}
+package: ironafs-rx-lab
+test: mount::limit::tests::pipe_retries_only_an_interrupted_read
+
+guard: detach poll ends at the boot limit
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: STEP.min(end.remaining(now.boot))
+change: STEP.min(end.remaining(now.boot).max(STEP))
+package: ironafs-rx-lab
+test: mount::limit::tests::detach_poll_uses_the_earliest_bound
+
+guard: detach poll keeps its ordinary awake bound
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: .min(attempt.remaining(now.awake))
+change: .min(attempt.remaining(now.awake).max(STEP))
+package: ironafs-rx-lab
+test: mount::limit::tests::detach_poll_uses_the_earliest_bound
+
+guard: abort is a failed run with a cutoff verdict
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: ChildEnd::Aborted => Self::CutOff,
+change: ChildEnd::Aborted => Self::Good,
+package: ironafs-rx-lab
+test: mount::limit::tests::parent_verdict_requires_both_timely_observations_and_success
+
+guard: successful detach does not excuse unsuccessful child exit
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: ChildEnd::Success if before_mark && before_end => Self::Good,
+change: ChildEnd::Success | ChildEnd::Failure if before_mark && before_end => Self::Good,
+package: ironafs-rx-lab
+test: mount::limit::tests::parent_verdict_requires_both_timely_observations_and_success
+
+guard: successful child exit must be observed before the mark
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: before_mark && before_end => Self::Good,
+change: (before_mark || matches!(child, ChildEnd::Success)) && before_end => Self::Good,
+package: ironafs-rx-lab
+test: mount::limit::tests::parent_verdict_requires_both_timely_observations_and_success
+
+guard: detach must be proved before the end
+file: crates/ironafs-rx-lab/src/mount/limit.rs
+anchor: before_mark && before_end => Self::Good,
+change: before_mark && (before_end || matches!(child, ChildEnd::Success)) => Self::Good,
+package: ironafs-rx-lab
+test: mount::limit::tests::parent_verdict_requires_both_timely_observations_and_success

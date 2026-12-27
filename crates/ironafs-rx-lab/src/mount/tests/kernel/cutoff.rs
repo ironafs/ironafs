@@ -1,0 +1,327 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Boot-limit and parent-loss tests using the standalone model mount program.
+
+use std::os::unix::fs::MetadataExt as _;
+
+use super::*;
+
+const PROGRAM: &str = "ironafs-rx-mount";
+const PARENT_DEATH: Duration = Duration::from_millis(100);
+
+fn timed_parent(fixture: &Fixture, action: &str) -> Child {
+    Command::new(fixture.mount.parent().unwrap().join(PROGRAM))
+        .arg("mount-cutoff-models")
+        .arg(&fixture.mount)
+        .arg(&fixture.outside)
+        .args([UID.to_string(), GID.to_string()])
+        .arg(&fixture.signals)
+        .arg(action)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn user_request(program: &str, arguments: &[&OsStr]) -> Child {
+    user_command(UID, GID)
+        .arg(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn timed_reader(fixture: &Fixture, action: &str) -> Child {
+    match action {
+        "release" | "silent" | "drain" => {
+            user_request("/usr/bin/cat", &[fixture.mount.join("one").as_os_str()])
+        }
+        "refusal" => user_request(
+            "/usr/bin/stat",
+            &[OsStr::new("-f"), fixture.mount.as_os_str()],
+        ),
+        _ => fixture.stat(),
+    }
+}
+
+#[track_caller]
+fn assert_cut_off(child: Child) {
+    let output = output_for(child, Duration::from_secs(10));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostic.contains("mount failed: cut off\n"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("detach failed"), "{diagnostic}");
+}
+
+fn remove_witnesses(fixture: &Fixture) {
+    for name in ["child-pid", "mounted", "held"] {
+        match fs::remove_file(fixture.signals.join(name)) {
+            Ok(()) => {}
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn refuses_invalid_handoffs_before_start_and_aborts_without_a_core() {
+    let fixture = Fixture::new();
+    let program = fixture.mount.parent().unwrap().join(PROGRAM);
+    let clock = SystemClock::new(OsTime);
+    for (start, mark, end, valid) in [
+        (20, 23, 25, false), // Child boot time is earlier than start.
+        (-2, -1, 3, false),  // Mark already passed.
+        (0, 4, 3, false),    // Mark follows end.
+        (0, 5, 9, false),    // Total duration alone is too large.
+        (0, 5, 6, false),    // Reserve alone is too small.
+        (0, 4, 7, true),
+    ] {
+        let now = i128::from(clock.boot().unwrap().as_nanos());
+        let (reader, writer) = io::pipe().unwrap();
+        let child = user_command(UID, GID)
+            .arg(&program)
+            .arg("serve-cutoff-models")
+            .args([UID.to_string(), GID.to_string()])
+            .arg(&fixture.signals)
+            .arg("startup")
+            .args([start, mark, end].map(|offset| (now + offset * 1_000_000_000).to_string()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(reader))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if valid {
+            fixture.wait_for("held");
+            let pid = witnessed_pid(&fixture, "child-pid");
+            // A non-dumpable process's proc files are owned by root even
+            // when the core-file limit in the surrounding fixture is zero.
+            let status = fs::metadata(format!("/proc/{pid}/status")).unwrap();
+            assert_eq!(status.uid(), 0, "serving child is dumpable");
+        }
+        let output = output_for(child, Duration::from_secs(6));
+        drop(writer);
+        if valid {
+            assert_eq!(output.status.signal(), Some(6), "{output:?}");
+            assert!(!output.status.core_dumped());
+        } else {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("invalid mount time handoff"),
+                "{output:?}"
+            );
+            assert!(!fixture.signals.join("child-pid").exists());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::new(OsTime);
+    for action in [
+        "startup",
+        "silent-start",
+        "silent",
+        "drain",
+        "clean",
+        "idle",
+        "init",
+        "reply",
+        "refusal",
+        "release",
+        "direct",
+        "killed",
+    ] {
+        remove_witnesses(&fixture);
+        let end = clock
+            .boot()
+            .unwrap()
+            .checked_add(Duration::from_secs(8))
+            .unwrap();
+        let parent = timed_parent(&fixture, action);
+        fixture.wait_until_mounted();
+        fixture.wait_for("child-pid");
+        assert_no_device_in_parent(&parent);
+        let reader = timed_reader(&fixture, action);
+        if matches!(action, "idle" | "clean") {
+            let output = request_output(reader);
+            assert!(output.status.success(), "{action}: {output:?}");
+            fixture.wait_for("mounted");
+            if action == "clean" {
+                fixture.unmount(&[]);
+                let output = output_for(parent, WITNESS_WAIT);
+                assert!(output.status.success(), "{output:?}");
+            } else {
+                assert_cut_off(parent);
+            }
+        } else {
+            if action != "silent-start" {
+                fixture.wait_for("held");
+            }
+            if action == "killed" {
+                kill_serving_process(&fixture);
+                let output = output_for(parent, WITNESS_WAIT);
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(!String::from_utf8_lossy(&output.stderr).contains("cut off"));
+            } else {
+                assert_cut_off(parent);
+            }
+            let output = request_output(reader);
+            if action != "release" {
+                assert_client_failed(&output);
+            }
+        }
+        assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
+        assert!(clock.boot().unwrap() < end, "{action}: detach was late");
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn destroy_reply_is_subject_to_the_mark() {
+    let fixture = Fixture::new();
+    let parent = timed_parent(&fixture, "destroy");
+    fixture.wait_until_mounted();
+    let read = request_output(fixture.stat());
+    assert!(read.status.success(), "{read:?}");
+    fixture.wait_for("mounted");
+    let unmount = Command::new("/usr/bin/umount")
+        .args(["--internal-only", "--no-canonicalize", "--"])
+        .arg(&fixture.mount)
+        .spawn()
+        .unwrap();
+    fixture.wait_for("held");
+    assert_cut_off(parent);
+    let _ = output_for(unmount, WITNESS_WAIT);
+    assert!(!is_mounted(&fixture.mount).unwrap());
+}
+
+/// An orphan can be observed as a zombie before the namespace init reaps it.
+fn process_ended(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/status")) {
+        Ok(status) => status.lines().any(|line| line.starts_with("State:\tZ")),
+        Err(error) => {
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            true
+        }
+    }
+}
+
+fn witnessed_pid(fixture: &Fixture, name: &str) -> u32 {
+    let path = fixture.signals.join(name);
+    let mut pid = None;
+    assert!(poll_awake(WITNESS_WAIT, || {
+        pid = fs::read_to_string(&path)
+            .ok()
+            .and_then(|value| value.parse().ok());
+        pid.is_some()
+    }));
+    pid.unwrap()
+}
+
+#[test]
+fn parent_loss_inside_namespace() {
+    let Ok(action) = env::var(ACTION) else { return };
+    if !matches!(action.as_str(), "idle" | "reply" | "startup" | "helper") {
+        return;
+    }
+    // The outer case provides the directory; this case is its only mount-namespace owner.
+    let fixture = Fixture::new();
+    let mut parent = timed_parent(&fixture, &action);
+    fixture.wait_until_mounted();
+    let pid = witnessed_pid(&fixture, "child-pid");
+    let reader = fixture.stat();
+    let pending = if matches!(action.as_str(), "idle" | "helper") {
+        let output = request_output(reader);
+        assert!(output.status.success(), "{output:?}");
+        fixture.wait_for("mounted");
+        None
+    } else {
+        fixture.wait_for("held");
+        Some(reader)
+    };
+    let helper = (action == "helper").then(|| witnessed_pid(&fixture, "helper-pid"));
+    let clock = SystemClock::new(OsTime);
+    assert!(!process_ended(pid));
+    // Measuring from before SIGKILL gives an upper bound from parent exit.
+    let before = clock.awake().unwrap();
+    parent.kill().unwrap();
+    let until = before.checked_add(PARENT_DEATH).unwrap();
+    let mut parent_exit = None;
+    let mut child_exit = None;
+    assert!(
+        poll_until(&clock, until, || {
+            if parent_exit.is_none()
+                && let Some(status) = parent.try_wait().unwrap()
+            {
+                assert_eq!(status.signal(), Some(9));
+                parent_exit = Some(clock.awake().unwrap());
+            }
+            if child_exit.is_none() && process_ended(pid) {
+                child_exit = Some(clock.awake().unwrap());
+            }
+            parent_exit.is_some() && child_exit.is_some()
+        }),
+        "{action}: parent or child exceeded the parent-loss bound"
+    );
+    let parent_exit = parent_exit.unwrap();
+    let child_exit = child_exit.unwrap();
+    assert!(parent_exit <= until && child_exit <= until);
+    println!(
+        "{action}: before kill {before:?}, parent observed {parent_exit:?}, child observed {child_exit:?}"
+    );
+    if let Some(pid) = helper {
+        assert!(!process_ended(pid));
+        let kill = Command::new("/usr/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .spawn()
+            .unwrap();
+        assert!(bounded_output(kill).status.success());
+        assert!(poll_awake(WITNESS_WAIT, || process_ended(pid)));
+    }
+    if let Some(reader) = pending {
+        assert_client_failed(&request_output(reader));
+    }
+    assert!(is_mounted(&fixture.mount).unwrap());
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn parent_death_ends_idle_busy_and_blocked_child_with_helper_alive() {
+    let fixture = Fixture::paths();
+    let root = fixture.mount.parent().unwrap();
+    let here = fs::read_link("/proc/self/ns/mnt").unwrap();
+    for action in ["idle", "reply", "startup", "helper"] {
+        let directory = root.join(action);
+        fs::create_dir(&directory).unwrap();
+        fs::copy(root.join(PROGRAM), directory.join(PROGRAM)).unwrap();
+        let child = Command::new("/usr/bin/unshare")
+            .args(["--mount", "--propagation", "private", "--"])
+            .arg(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mount::tests::kernel::cutoff::parent_loss_inside_namespace",
+                "--nocapture",
+            ])
+            .env(DIR, &directory)
+            .env(OUTSIDE, &here)
+            .env(ACTION, action)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = output_for(child, MOUNT_WAIT);
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(output.status.success(), "{action}: {output:?}");
+        assert!(!is_mounted(&directory.join("mount")).unwrap());
+    }
+}

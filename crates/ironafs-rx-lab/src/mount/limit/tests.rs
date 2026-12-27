@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The boot handoff, watcher decisions and parent verdict without a mount.
+
+use std::cell::RefCell;
+
+use ironafs_test_support::SeededClock;
+use ironafs_time::{AwakeDeadline, AwakeInstant, ClockKind, WallTime};
+
+use super::*;
+
+fn clock(boot: u64) -> SeededClock {
+    SeededClock::starting_at(
+        BootInstant::from_nanos(boot),
+        AwakeInstant::from_nanos(0),
+        WallTime::UNIX_EPOCH,
+    )
+}
+
+#[test]
+fn parent_sets_absolute_times_and_refuses_overflow() {
+    let start = 1_000_000_000;
+    let times = RunTimes::new(&clock(start), RunMode::Lab).unwrap();
+    assert!(
+        times
+            .mark()
+            .has_passed(BootInstant::from_nanos(91_000_000_000))
+    );
+    assert!(
+        times
+            .end()
+            .has_passed(BootInstant::from_nanos(121_000_000_000))
+    );
+    assert_eq!(
+        times,
+        RunTimes::from_nanos(start, 91_000_000_000, 121_000_000_000)
+    );
+    assert!(RunTimes::new(&clock(u64::MAX), RunMode::Lab).is_err());
+}
+
+#[test]
+fn handoff_refuses_each_bound_independently() {
+    let clock = clock(0);
+    let seconds = |start: u64, mark: u64, end: u64| {
+        RunTimes::from_nanos(
+            start * 1_000_000_000,
+            mark * 1_000_000_000,
+            end * 1_000_000_000,
+        )
+    };
+    assert!(seconds(0, 90, 120).validate(&clock, RunMode::Lab).is_ok());
+    assert!(seconds(0, 90, 121).validate(&clock, RunMode::Lab).is_err());
+    assert!(seconds(0, 91, 120).validate(&clock, RunMode::Lab).is_err());
+    assert!(seconds(0, 6, 8).validate(&clock, RunMode::Models).is_ok());
+    assert!(seconds(0, 6, 9).validate(&clock, RunMode::Models).is_err());
+    assert!(seconds(0, 7, 8).validate(&clock, RunMode::Models).is_err());
+    assert_eq!(RunMode::Lab.detach_wait(), Duration::from_secs(10));
+    assert!(RunMode::Models.detach_wait() * 2 < Duration::from_secs(2));
+}
+
+#[test]
+fn handoff_requires_order_and_a_clean_sample() {
+    let now = 1_000;
+    let clock = clock(now);
+    let end = 30_000_002_000;
+    let good = RunTimes::from_nanos(now, now + 1, end);
+    assert!(good.validate(&clock, RunMode::Lab).is_ok());
+    for times in [
+        RunTimes::from_nanos(now + 1, now + 2, end),
+        RunTimes::from_nanos(now - 1, now, end),
+        RunTimes::from_nanos(now - 1, end + 1, end),
+    ] {
+        assert!(times.validate(&clock, RunMode::Lab).is_err(), "{times:?}");
+    }
+    clock.set_failing(ClockKind::Boot, true);
+    assert!(good.validate(&clock, RunMode::Lab).is_err());
+    clock.set_failing(ClockKind::Boot, false);
+    assert!(good.validate(&clock, RunMode::Lab).is_err());
+}
+
+#[test]
+fn mark_waits_in_short_steps_on_boot_time() {
+    let clock = clock(0);
+    let steps = RefCell::new(Vec::new());
+    let mark = BootDeadline::at(BootInstant::from_nanos(25_000_000));
+    watch_mark(&clock, mark, |step| {
+        steps.borrow_mut().push(step);
+        clock.advance(step).unwrap();
+        assert!(steps.borrow().len() <= 3);
+    });
+    assert_eq!(steps.into_inner(), [10, 10, 5].map(Duration::from_millis));
+}
+
+#[test]
+fn mark_watcher_stops_after_a_suspend_crosses_the_mark() {
+    let clock = clock(0);
+    let steps = RefCell::new(Vec::new());
+    let mark = BootDeadline::at(BootInstant::from_nanos(100_000_000));
+    watch_mark(&clock, mark, |step| {
+        assert!(steps.borrow().is_empty());
+        steps.borrow_mut().push(step);
+        clock.suspend(Duration::from_secs(2)).unwrap();
+    });
+    assert_eq!(steps.into_inner(), [STEP]);
+    assert_eq!(clock.awake().unwrap().as_nanos(), 0);
+}
+
+#[test]
+fn mark_watcher_stops_on_a_failed_or_regressed_read() {
+    for fail in [false, true] {
+        let clock = clock(100);
+        let mark = BootDeadline::at(BootInstant::from_nanos(1_000));
+        let steps = RefCell::new(Vec::new());
+        watch_mark(&clock, mark, |step| {
+            assert!(steps.borrow().is_empty());
+            steps.borrow_mut().push(step);
+            if fail {
+                clock.set_failing(ClockKind::Boot, true);
+            } else {
+                clock
+                    .regress(ClockKind::Boot, Duration::from_nanos(1))
+                    .unwrap();
+            }
+        });
+        assert_eq!(steps.into_inner(), [Duration::from_nanos(900)]);
+    }
+}
+
+#[test]
+fn pipe_retries_only_an_interrupted_read() {
+    for result in [Ok(0), Ok(1), Err(io::ErrorKind::BrokenPipe)] {
+        let mut reads = [Err(io::ErrorKind::Interrupted), result].into_iter();
+        watch_parent(PipeScript(&mut reads));
+        assert!(reads.next().is_none());
+    }
+}
+
+struct PipeScript<'a>(&'a mut dyn Iterator<Item = Result<usize, io::ErrorKind>>);
+
+impl Read for PipeScript<'_> {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        self.0.next().unwrap().map_err(Into::into)
+    }
+}
+
+#[test]
+fn parent_verdict_requires_both_timely_observations_and_success() {
+    for (child, before_mark, before_end, want) in [
+        (ChildEnd::Success, true, true, RunVerdict::Good),
+        (ChildEnd::Failure, true, true, RunVerdict::Failed),
+        (ChildEnd::Success, false, true, RunVerdict::Failed),
+        (ChildEnd::Success, true, false, RunVerdict::Failed),
+        (ChildEnd::Aborted, true, true, RunVerdict::CutOff),
+        (ChildEnd::Aborted, false, false, RunVerdict::CutOff),
+    ] {
+        assert_eq!(
+            RunVerdict::from_observations(child, before_mark, before_end),
+            want
+        );
+    }
+}
+
+#[test]
+fn detach_poll_uses_the_earliest_bound() {
+    let clock = clock(0);
+    let boot = BootDeadline::at(BootInstant::from_nanos(25_000_000));
+    let awake = AwakeDeadline::at(AwakeInstant::from_nanos(15_000_000));
+    let step = || detach_step(clock.sample().unwrap(), boot, awake);
+    assert_eq!(step(), Duration::from_millis(10));
+    clock.suspend(Duration::from_millis(22)).unwrap();
+    assert_eq!(step(), Duration::from_millis(3));
+    clock.advance(Duration::from_millis(3)).unwrap();
+    assert_eq!(step(), Duration::ZERO);
+
+    let clock = self::clock(0);
+    clock.advance(Duration::from_millis(14)).unwrap();
+    assert_eq!(
+        detach_step(clock.sample().unwrap(), boot, awake),
+        Duration::from_millis(1)
+    );
+}

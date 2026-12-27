@@ -556,6 +556,13 @@ jobs:
               if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
                   print(item["executable"])')
           test -x "$binary"
+          mount_program=$(cargo build --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$mount_program"
           outside=$(readlink /proc/self/ns/mnt)
           cases=(
             helper_ends_self_open
@@ -567,6 +574,10 @@ jobs:
             child_spawn_failure_detaches_mount
             already_mounted_target_is_refused
             replacement_mount_is_left_alone
+            cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core
+            cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies
+            cutoff::destroy_reply_is_subject_to_the_mark
+            cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive
             acceptance::listings_keep_kernel_order
             acceptance::file_sizes_match_digests
             acceptance::middle_read_crosses_four_mib
@@ -599,6 +610,7 @@ jobs:
             fixture=$(mktemp -d /tmp/ironafs-mount.XXXXXXXXXX)
             chmod 0755 "$fixture"
             install -m 0755 "$binary" "$fixture/lab-tests"
+            install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
             output=$(sudo -n timeout --signal=KILL 600s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
               setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill \
               --no-new-privs --inh-caps=-all --ambient-caps=-all -- \

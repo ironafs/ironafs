@@ -11,6 +11,10 @@ use ironafs_fuse::driver::{Device, Ended};
 #[cfg(any(target_os = "linux", test))]
 mod adapter;
 mod helper;
+#[cfg(any(target_os = "linux", test))]
+mod limit;
+#[cfg(any(target_os = "linux", test))]
+pub use limit::{RunMode, RunTimes, RunVerdict};
 #[cfg(target_os = "linux")]
 pub mod linux;
 
@@ -19,6 +23,10 @@ mod tests;
 
 /// The maximum running time for an armed helper.
 pub const HELPER_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The ordinary bound for each detach attempt.
+#[cfg(any(target_os = "linux", test))]
+const DETACH_WAIT: Duration = Duration::from_secs(10);
 
 /// Runs startup, serving and shutdown on one thread inside the serving process.
 ///
