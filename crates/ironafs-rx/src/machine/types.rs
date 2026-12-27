@@ -169,6 +169,8 @@ pub struct Send {
     pub kind: SendKind,
     /// Length of the datagram in the provided buffer.
     pub len: usize,
+    /// Whether this is reason 8 reporting completion.
+    pub completion: bool,
 }
 
 impl Send {
@@ -182,7 +184,13 @@ impl Send {
             permit: open.permit,
             kind,
             len,
+            completion: false,
         }
+    }
+
+    pub(super) fn with_completion(mut self, completion: bool) -> Self {
+        self.completion = completion;
+        self
     }
 }
 
@@ -205,11 +213,20 @@ pub struct Bracket {
 }
 
 impl Bracket {
-    pub(super) fn failure(self, deadline: Deadline) -> Option<Failure> {
+    /// Whether either clock used to measure hand-off moved backwards.
+    #[must_use]
+    pub fn regressed(self, deadline: Deadline) -> bool {
+        self.pre.zip(self.post).is_some_and(|(pre, post)| {
+            pre.awake > post.awake || (deadline.boot_at().is_some() && pre.boot > post.boot)
+        })
+    }
+
+    /// Tests the bracket with the same clocks as the outgoing machine.
+    #[must_use]
+    pub fn failure(self, deadline: Deadline) -> Option<Failure> {
         let clock_failed = match (self.pre, self.post) {
-            (Some(pre), Some(post)) => {
-                pre.awake > post.awake
-                    || (deadline.boot_at().is_some() && pre.boot > post.boot)
+            (Some(_), Some(_)) => {
+                self.regressed(deadline)
                     || [self.pre, self.post].into_iter().any(|stamp| {
                         matches!(
                             deadline_failure(deadline, stamp),

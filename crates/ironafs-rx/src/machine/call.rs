@@ -21,7 +21,9 @@ fn copy_payload(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
     Ok(payload)
 }
 
-pub(super) fn remaining(deadline: Deadline, now: Stamp) -> Duration {
+/// Time left on the chosen deadline clock.
+#[must_use]
+pub fn remaining(deadline: Deadline, now: Stamp) -> Duration {
     if let Some(at) = deadline.boot_at() {
         at.remaining(now.boot)
     } else {
@@ -31,7 +33,9 @@ pub(super) fn remaining(deadline: Deadline, now: Stamp) -> Duration {
     }
 }
 
-pub(super) fn deadline_failure(deadline: Deadline, stamp: Option<Stamp>) -> Option<Failure> {
+/// Checks failed sampling, doubt and expiry in that order.
+#[must_use]
+pub fn deadline_failure(deadline: Deadline, stamp: Option<Stamp>) -> Option<Failure> {
     let clock_failed = stamp.is_none_or(|now| {
         let doubt = if deadline.boot_at().is_some() {
             now.doubt.boot

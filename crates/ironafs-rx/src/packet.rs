@@ -56,6 +56,65 @@ pub struct Header {
 }
 
 impl Header {
+    /// Reads fixed header fields before applying any placement rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooShort` if the fixed header cannot be read.
+    pub fn decode(head: &[u8; HEADER_SIZE]) -> Result<Self, DropReason> {
+        let (
+            [
+                epoch,
+                connection,
+                call,
+                sequence,
+                serial,
+                [kind, flags, status, index],
+                [s0, s1, id0, id1],
+            ],
+            [],
+        ) = head.as_chunks::<4>()
+        else {
+            return Err(DropReason::TooShort);
+        };
+        Ok(Self {
+            epoch: u32::from_be_bytes(*epoch),
+            connection: u32::from_be_bytes(*connection),
+            call: u32::from_be_bytes(*call),
+            sequence: u32::from_be_bytes(*sequence),
+            serial: u32::from_be_bytes(*serial),
+            packet_type: *kind,
+            flags: *flags,
+            user_status: *status,
+            security_index: *index,
+            security_specific: u16::from_be_bytes([*s0, *s1]),
+            service: ServiceId(u16::from_be_bytes([*id0, *id1])),
+        })
+    }
+
+    /// Tests the available type and direction prefix before any validation.
+    #[must_use]
+    pub fn possible_initiator_data(bytes: &[u8]) -> bool {
+        bytes.get(20) == Some(&DATA) && bytes.get(21).is_none_or(|flags| flags & INITIATOR != 0)
+    }
+
+    /// Whether a receive prefix includes the packet type octet.
+    #[must_use]
+    pub fn has_type(bytes: &[u8]) -> bool {
+        bytes.get(20).is_some()
+    }
+
+    /// Whether this header can start a single-packet incoming call.
+    #[must_use]
+    pub const fn starts_incoming(self) -> bool {
+        self.packet_type == DATA
+            && self.sequence == 1
+            && self.connection.trailing_zeros() >= 2
+            && self.call != 0
+            && self.call <= NUMBER_MAX
+            && matches!(self.flags, 0x05 | 0x07)
+    }
+
     /// Whether the packet came from the connection initiator.
     #[must_use]
     pub const fn from_initiator(self) -> bool {
@@ -167,7 +226,7 @@ impl Error for DropReason {}
 /// # Errors
 ///
 /// Drops mapped IPv6 sources first, then sources with port zero.
-pub(crate) fn normalize_peer(peer: Peer) -> Result<Peer, DropReason> {
+pub fn normalize_peer(peer: Peer) -> Result<Peer, DropReason> {
     if let core::net::SocketAddr::V6(addr) = peer.0
         && addr.ip().to_ipv4_mapped().is_some()
     {
@@ -217,34 +276,7 @@ impl<'a> Frame<'a> {
         let (head, body) = datagram
             .split_first_chunk::<HEADER_SIZE>()
             .ok_or(DropReason::TooShort)?;
-        let (
-            [
-                epoch,
-                connection,
-                call,
-                sequence,
-                serial,
-                [kind, flags, status, index],
-                [s0, s1, id0, id1],
-            ],
-            [],
-        ) = head.as_chunks::<4>()
-        else {
-            return Err(DropReason::TooShort);
-        };
-        let header = Header {
-            epoch: u32::from_be_bytes(*epoch),
-            connection: u32::from_be_bytes(*connection),
-            call: u32::from_be_bytes(*call),
-            sequence: u32::from_be_bytes(*sequence),
-            serial: u32::from_be_bytes(*serial),
-            packet_type: *kind,
-            flags: *flags,
-            user_status: *status,
-            security_index: *index,
-            security_specific: u16::from_be_bytes([*s0, *s1]),
-            service: ServiceId(u16::from_be_bytes([*id0, *id1])),
-        };
+        let header = Header::decode(head)?;
         let peer = normalize_peer(source)?;
         match header.packet_type {
             DATA | ACK if header.call == 0 => return Err(DropReason::BadContext),
@@ -481,7 +513,8 @@ pub fn encode_reply(
     encode_data(header, payload, LAST, out)
 }
 
-pub(crate) const NUMBER_MAX: u32 = 0x7fff_ffff;
+/// Highest usable call number.
+pub const NUMBER_MAX: u32 = 0x7fff_ffff;
 
 pub(crate) fn next_serial(previous: u32) -> u32 {
     previous.checked_add(1).unwrap_or(1)

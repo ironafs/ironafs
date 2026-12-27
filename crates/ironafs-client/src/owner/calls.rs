@@ -1,0 +1,572 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Admission, call verdicts and request-local use of fileserver replies.
+
+use core::{fmt, time::Duration};
+
+use ironafs_rx::{
+    ConnId, NoReplyCause, NotSentCause, Reply, RpcError,
+    machine::{CallId, Failure, Input, Outcome, Start, deadline_failure, remaining},
+    packet::{NUMBER_MAX, PAYLOAD_MAX},
+};
+use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
+
+use super::{Connection, Owner};
+use crate::{Datagram, Io, Server, time::deadline_after};
+
+/// An encoded read and its request-local bounds.
+pub struct Call<'a> {
+    /// Connection to use.
+    pub connection: ConnId,
+    /// Required kind of its server.
+    pub server: Server,
+    /// Encoded request including the opcode.
+    pub bytes: &'a [u8],
+    /// Request payload cap.
+    pub request_cap: usize,
+    /// Reply payload cap.
+    pub reply_cap: usize,
+    /// Original request deadline.
+    pub deadline: Deadline,
+    /// Caller cancellation, observed directly by the owner.
+    pub cancel: WatchRef,
+    /// Earlier result on which this read's plan depends.
+    pub planning: Option<&'a Ticket>,
+}
+
+/// A fenced proof of when a fileserver result was fetched.
+#[derive(Clone)]
+pub struct Ticket {
+    owner: std::sync::Arc<()>,
+    pub(super) connection: ConnId,
+    call: CallId,
+    planned_from: Option<CallId>,
+    count: u64,
+    period: u64,
+    deadline: Deadline,
+}
+
+impl Ticket {
+    /// The ticket's deadline and margin, for [`check_times`].
+    pub(super) const fn time(&self) -> (Deadline, Duration) {
+        (self.deadline, Duration::ZERO)
+    }
+}
+
+/// A reply with a ticket if it came from a fileserver.
+pub struct ResultReply {
+    /// Complete RPC payload and transport evidence.
+    pub reply: Reply,
+    /// Fileserver fence under which the result was accepted.
+    pub ticket: Option<Ticket>,
+}
+
+/// Why an encoded read did not produce a usable reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallError {
+    /// The transport verdict.
+    Rpc(RpcError),
+    /// A suspect read crossed the fileserver result or its plan.
+    Stale,
+}
+
+/// Why a request could not deliver its checked value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishError {
+    /// A fence, cancellation, clock fault or deadline intervened.
+    Refused(NotSentCause),
+    /// The tickets do not prove current results for this request.
+    Stale,
+    /// The operation could not show its current private grant.
+    Rights,
+}
+
+pub(super) struct Active<'a> {
+    pub(super) link: Connection<'a>,
+    pub(super) id: CallId,
+    bytes: Vec<u8>,
+    request_cap: usize,
+    reply_cap: usize,
+    pub(super) deadline: Deadline,
+    pub(super) cancel: WatchRef,
+    pub(super) planning: Option<Ticket>,
+    pub(super) ticket: Option<Ticket>,
+    pub(super) accepted: Option<ironafs_time::AwakeInstant>,
+    pub(super) handed: bool,
+    pub(super) retried: bool,
+    pub(super) outcome: Option<Outcome>,
+    pub(super) refusal: Option<CallError>,
+}
+
+impl<'a, D: Datagram> Owner<'a, D> {
+    /// Queues one read without sending a datagram.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a closed connection, wrong server kind or exhausted admission.
+    pub fn begin(&mut self, call: Call<'_>) -> Result<(), RpcError> {
+        self.finish_close();
+        let link = self
+            .links
+            .get(&call.connection)
+            .copied()
+            .ok_or(RpcError::NotSent(NotSentCause::Closed))?;
+        self.check(link.kind, Some(link.wire), false)
+            .map_err(RpcError::NotSent)?;
+        if link.kind != call.server || (call.server == Server::Location && call.planning.is_some())
+        {
+            return Err(RpcError::NotSent(NotSentCause::ProtocolViolation));
+        }
+        let refused = RpcError::NotSent(NotSentCause::Admission);
+        if self.active.is_some()
+            || call.bytes.is_empty()
+            || call.request_cap > PAYLOAD_MAX
+            || call.bytes.len() > call.request_cap
+            || call.reply_cap > NUMBER_MAX as usize
+            || call
+                .bytes
+                .len()
+                .checked_add(call.reply_cap)
+                .is_none_or(|charge| charge > self.budget)
+        {
+            return Err(refused);
+        }
+        let id = CallId(self.next_id()?);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(call.bytes.len())
+            .map_err(|_| refused)?;
+        bytes.extend_from_slice(call.bytes);
+        let active = Active {
+            link,
+            id,
+            bytes,
+            request_cap: call.request_cap,
+            reply_cap: call.reply_cap,
+            deadline: call.deadline,
+            cancel: call.cancel,
+            planning: call.planning.cloned(),
+            ticket: None,
+            accepted: None,
+            handed: false,
+            retried: false,
+            outcome: None,
+            refusal: None,
+        };
+        self.start(active);
+        Ok(())
+    }
+
+    fn start(&mut self, mut active: Active<'a>) {
+        if active.cancel.is_set() {
+            active.outcome = Some(Outcome::Failed(Failure::Cancelled, false));
+            self.active = Some(active);
+            return;
+        }
+        // The machine takes its own bounded copy at Start.
+        let now = self.clock.sample().ok();
+        let mut notice = None;
+        let start = Start {
+            handle: active.link.wire.handle,
+            call: active.id,
+            request: &active.bytes,
+            request_cap: active.request_cap,
+            reply_cap: active.reply_cap,
+            deadline: active.deadline,
+            timeout: None,
+            keepalive: false,
+        };
+        let _ = self.machine.step(now, Input::Start(start), &mut |event| {
+            if let ironafs_rx::machine::Notice::Call(id, result) = event {
+                notice = Some((id, result));
+            }
+        });
+        let handle = active.link.wire.handle;
+        self.active = Some(active);
+        self.stage(notice, now);
+        if now.is_some() {
+            let _ = self.acceptor.tick(now);
+        } else {
+            self.fault();
+        }
+        if !self.machine.is_open(handle) {
+            self.links.remove(&handle);
+        }
+    }
+
+    /// Finishes a staged verdict or queues the one eligible crossed-read retry.
+    #[must_use]
+    pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
+        self.finish_close();
+        self.active.as_ref()?.outcome.as_ref()?;
+        self.drain_sends();
+        let mut call = self.active.take()?;
+        let outcome = call.outcome.take()?;
+        let verdict = self.verdict(&call, outcome);
+        if matches!(verdict, Err(CallError::Stale))
+            && call.planning.is_none()
+            && !call.retried
+            && call.ticket.is_some()
+        {
+            match self.next_id() {
+                Ok(id) => {
+                    call.id = CallId(id);
+                    call.retried = true;
+                    call.handed = false;
+                    call.accepted = None;
+                    call.ticket = None;
+                    self.start(call);
+                    return None;
+                }
+                Err(_) => return Some(Err(CallError::Stale)),
+            }
+        }
+        if call.handed
+            && matches!(
+                verdict,
+                Err(CallError::Rpc(RpcError::NoReply(
+                    NoReplyCause::Deadline
+                        | NoReplyCause::Cancelled
+                        | NoReplyCause::ClockFailed
+                        | NoReplyCause::PeerLost
+                        | NoReplyCause::ReplyTooLarge
+                        | NoReplyCause::ProtocolViolation
+                )))
+            )
+        {
+            self.retire(call.link.wire.handle);
+        }
+        Some(verdict)
+    }
+
+    fn verdict(&mut self, call: &Active<'_>, outcome: Outcome) -> Result<ResultReply, CallError> {
+        let handed = call.handed || call.retried;
+        let stale = matches!(call.refusal, Some(CallError::Stale));
+        if let Outcome::Failed(failure, sent) = outcome
+            && !stale
+        {
+            return Err(call
+                .refusal
+                .clone()
+                .unwrap_or_else(|| CallError::Rpc(failed(failure, sent || handed))));
+        }
+        self.check(call.link.kind, Some(call.link.wire), false)
+            .map_err(|cause| rpc(cause, handed))?;
+        let checks_tickets = stale || matches!(outcome, Outcome::Completed(_));
+        if checks_tickets && let Some(plan) = &call.planning {
+            self.check_ticket_link(plan, false)
+                .map_err(|cause| rpc(cause, handed))?;
+        }
+        if call.cancel.is_set() {
+            return Err(rpc(NotSentCause::Cancelled, handed));
+        }
+        if let Some(error) = &call.refusal
+            && !stale
+        {
+            return Err(error.clone());
+        }
+        let now = self.observe().map_err(|cause| rpc(cause, handed))?;
+        let tickets = call.ticket.iter().chain(&call.planning);
+        let times = tickets.filter(|_| checks_tickets).map(Ticket::time);
+        check_times(times.chain([(call.deadline, Duration::ZERO)]), now)
+            .map_err(|cause| rpc(cause, handed))?;
+        if stale {
+            return Err(CallError::Stale);
+        }
+        match outcome {
+            Outcome::Completed(reply) => {
+                for ticket in call.ticket.iter().chain(&call.planning) {
+                    self.fence_ticket(ticket).map_err(|_| CallError::Stale)?;
+                }
+                Ok(ResultReply {
+                    reply,
+                    ticket: call.ticket.clone(),
+                })
+            }
+            Outcome::Aborted(code, via) => Err(CallError::Rpc(RpcError::Aborted { code, via })),
+            Outcome::Failed(_, _) => Err(rpc(NotSentCause::ProtocolViolation, handed)),
+        }
+    }
+
+    /// Drives a read to its single verdict, polling only through the clock seam.
+    ///
+    /// # Errors
+    ///
+    /// Returns admission, transport or fileserver fence failures.
+    pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply, CallError> {
+        self.begin(call).map_err(CallError::Rpc)?;
+        loop {
+            let idle = self.turn();
+            if let Some(result) = self.take() {
+                return result;
+            }
+            if idle && let Some(call) = &self.active {
+                let cancel = call.cancel.clone();
+                let _ = self.poll(cancel.as_ref(), &[]);
+            }
+        }
+    }
+
+    fn poll(&mut self, cancel: &dyn Watch, tickets: &[&Ticket]) -> Result<(), NotSentCause> {
+        struct Poll {
+            arrival: Stamp,
+        }
+        if cancel.is_set() {
+            return Ok(());
+        }
+        let arrival = self.observe()?;
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|call| call.outcome.is_some())
+        {
+            return Ok(());
+        }
+        let poll = Poll { arrival };
+        let (boot, awake) = self.due();
+        // A time already due leaves nothing to wait for.
+        let boot = boot.map(|at| at.checked_duration_since(arrival.boot));
+        let awake = awake.map(|at| at.checked_duration_since(arrival.awake));
+        let mut delay = Duration::from_millis(1);
+        for due in boot.into_iter().chain(awake) {
+            delay = delay.min(due.unwrap_or(Duration::ZERO));
+        }
+        check_times(tickets.iter().map(|ticket| ticket.time()), arrival)?;
+        for ticket in tickets {
+            delay = delay.min(remaining(ticket.deadline, arrival));
+        }
+        let deadline = deadline_after(self.clock, ClockKind::Awake, &poll.arrival, delay);
+        if deadline
+            .is_ok_and(|deadline| self.clock.wait(cancel, &deadline, cancel) != Waited::ClockFailed)
+        {
+            Ok(())
+        } else {
+            self.fault();
+            Err(NotSentCause::ClockFailed)
+        }
+    }
+
+    pub(super) fn make_ticket(&self, call: &Active<'_>) -> Ticket {
+        Ticket {
+            owner: self.identity.clone(),
+            connection: call.link.wire.handle,
+            call: call.id,
+            planned_from: call.planning.as_ref().map(|ticket| ticket.call),
+            count: self.count,
+            period: self.period,
+            deadline: call.deadline,
+        }
+    }
+
+    pub(super) fn fence_ticket(&self, ticket: &Ticket) -> Result<(), PublishError> {
+        if !std::sync::Arc::ptr_eq(&self.identity, &ticket.owner)
+            || self.count != ticket.count
+            || self.period != ticket.period
+        {
+            return Err(PublishError::Stale);
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_ticket_link(
+        &self,
+        ticket: &Ticket,
+        requires_open: bool,
+    ) -> Result<(), NotSentCause> {
+        self.check(Server::File, None, requires_open)?;
+        if self.permit().is_none() {
+            return Err(NotSentCause::Closed);
+        }
+        if !std::sync::Arc::ptr_eq(&self.identity, &ticket.owner) {
+            return Ok(());
+        }
+        let link = self
+            .links
+            .get(&ticket.connection)
+            .ok_or(NotSentCause::Closed)?;
+        self.check(Server::File, Some(link.wire), false)
+    }
+
+    /// Drains available reads and delivers a value under two current fileserver
+    /// tickets. The operation checks its own current grant in `rights`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a crossed ticket, unusable time, a fence or missing authority.
+    pub fn publish<T>(
+        &mut self,
+        tickets: [&Ticket; 2],
+        cancel: &dyn Watch,
+        rights: impl FnOnce(Stamp) -> bool,
+        value: T,
+    ) -> Result<T, PublishError> {
+        self.finish_close();
+        loop {
+            self.publication(tickets, cancel)?;
+            let drained = match self.receive(true) {
+                Ok(Io::WouldBlock) => break,
+                Ok(Io::Error(_)) => self.poll(cancel, &tickets),
+                Ok(Io::Accepted(())) => Ok(()),
+                Err(cause) => Err(cause),
+            };
+            if let Err(cause) = drained {
+                // A fence or a cancel of the same read outranks its clock.
+                self.publication_fence(tickets, cancel)?;
+                return Err(PublishError::Refused(cause));
+            }
+        }
+        let now = self.publication(tickets, cancel)?;
+        if !rights(now) {
+            return Err(PublishError::Rights);
+        }
+        Ok(value)
+    }
+
+    fn publication_fence(
+        &self,
+        tickets: [&Ticket; 2],
+        cancel: &dyn Watch,
+    ) -> Result<(), PublishError> {
+        for ticket in tickets {
+            self.check_ticket_link(ticket, true)
+                .map_err(PublishError::Refused)?;
+        }
+        if cancel.is_set() {
+            return Err(PublishError::Refused(NotSentCause::Cancelled));
+        }
+        Ok(())
+    }
+
+    fn publication(
+        &mut self,
+        tickets: [&Ticket; 2],
+        cancel: &dyn Watch,
+    ) -> Result<Stamp, PublishError> {
+        self.publication_fence(tickets, cancel)?;
+        let now = self.observe().map_err(PublishError::Refused)?;
+        check_times(tickets.map(Ticket::time), now).map_err(PublishError::Refused)?;
+        let [plan, result] = tickets;
+        if self.active.is_some()
+            || plan.connection != result.connection
+            || result.planned_from != Some(plan.call)
+        {
+            return Err(PublishError::Stale);
+        }
+        for ticket in tickets {
+            self.fence_ticket(ticket)?;
+        }
+        Ok(now)
+    }
+}
+
+pub(super) fn check_time(
+    deadline: Deadline,
+    now: Stamp,
+    margin: Duration,
+) -> Result<(), NotSentCause> {
+    match deadline_failure(deadline, Some(now)) {
+        Some(Failure::DeadlineExceeded { clock_failed: true }) => Err(NotSentCause::ClockFailed),
+        Some(_) => Err(NotSentCause::Deadline),
+        None if remaining(deadline, now) < margin => Err(NotSentCause::Deadline),
+        None => Ok(()),
+    }
+}
+
+/// Checks several deadlines at one sample. A clock in doubt outranks any
+/// deadline that has passed.
+pub(super) fn check_times(
+    times: impl IntoIterator<Item = (Deadline, Duration)>,
+    now: Stamp,
+) -> Result<(), NotSentCause> {
+    let mut passed = Ok(());
+    for (deadline, margin) in times {
+        match check_time(deadline, now, margin) {
+            Err(NotSentCause::Deadline) => passed = Err(NotSentCause::Deadline),
+            other => other?,
+        }
+    }
+    passed
+}
+
+pub(super) fn rpc(cause: NotSentCause, handed: bool) -> CallError {
+    let error = if handed {
+        RpcError::NoReply(match cause {
+            NotSentCause::Closed => NoReplyCause::Closed,
+            NotSentCause::Deadline => NoReplyCause::Deadline,
+            NotSentCause::ClockFailed => NoReplyCause::ClockFailed,
+            NotSentCause::Cancelled => NoReplyCause::Cancelled,
+            NotSentCause::Security(reason) => NoReplyCause::Security(reason),
+            NotSentCause::Admission | NotSentCause::ProtocolViolation => {
+                NoReplyCause::ProtocolViolation
+            }
+        })
+    } else {
+        RpcError::NotSent(cause)
+    };
+    CallError::Rpc(error)
+}
+
+fn failed(failure: Failure, sent: bool) -> RpcError {
+    match failure {
+        Failure::Timeout => return RpcError::NoReply(NoReplyCause::PeerLost),
+        Failure::ReplyTooLarge => return RpcError::NoReply(NoReplyCause::ReplyTooLarge),
+        _ => {}
+    }
+    let cause = match failure {
+        Failure::Fenced => NotSentCause::Closed,
+        Failure::Cancelled => NotSentCause::Cancelled,
+        Failure::DeadlineExceeded { clock_failed: true } => NotSentCause::ClockFailed,
+        Failure::DeadlineExceeded {
+            clock_failed: false,
+        }
+        | Failure::DeadlineInvalid => NotSentCause::Deadline,
+        Failure::StartRefused => NotSentCause::Admission,
+        _ => NotSentCause::ProtocolViolation,
+    };
+    match rpc(cause, sent) {
+        CallError::Rpc(error) => error,
+        CallError::Stale => RpcError::NotSent(NotSentCause::ProtocolViolation),
+    }
+}
+
+impl fmt::Debug for Call<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Call").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ticket").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for ResultReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResultReply").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rpc(error) => error.fmt(f),
+            Self::Stale => f.write_str("fileserver result crossed"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
+
+impl fmt::Display for PublishError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(cause) => RpcError::NotSent(*cause).fmt(f),
+            Self::Stale => f.write_str("fileserver tickets crossed"),
+            Self::Rights => f.write_str("listing grant unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for PublishError {}
