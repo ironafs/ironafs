@@ -18,6 +18,8 @@ use crate::{
     owner::tests::{Site as TestSite, Socket, open},
 };
 
+mod prepared;
+
 fn accepted_ticket(owner: &mut Owner<'_, Socket>, call: Call<'_>) -> Ticket {
     owner.begin(call).unwrap();
     owner.turn();
@@ -51,8 +53,10 @@ fn directory_status(fid: FileId, mask: u8) -> Status {
         .status
 }
 
-#[track_caller]
-fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
+fn with_grant_check(
+    end: PublicationEnd,
+    assert: impl FnOnce(&mut Owner<'_, Socket>, ReadCheck, Deadline),
+) {
     let site = TestSite::new();
     let mut owner = site.owner();
     let length = Duration::from_secs(120);
@@ -95,64 +99,89 @@ fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant<'_>,
         address: Ipv4Addr::LOCALHOST,
     };
     let status = directory_status(location.root, 9);
-    let request = ListingRequest {
-        volume: b"root",
-        location: Ipv4Addr::LOCALHOST,
-        location_loopback_only: true,
-        file_addresses: &[location.address],
-        deadline,
-        cancel: Arc::new(Flag::default()),
-    };
-    let mut grant = ListingGrant {
-        context: link.context,
-        local: link.wire.local,
-        peer: link.wire.peer,
-        fid: location.root,
+    let grant = ListingGrant::new(
+        link,
         location,
-        version: DataVersion(22),
-        rights: status.grants(),
-        operation: Operation::ReadDirectory,
-        expiry: request.deadline,
-    };
+        StatusReply {
+            fid: location.root,
+            status,
+            callback: [0; 12],
+            volume_sync: [0; 24],
+        },
+        Operation::ReadDirectory,
+        deadline,
+    );
     let other_expiry = site
         .read(fs, Server::File, Duration::from_secs(60))
         .deadline;
-    change(&mut grant, other_expiry);
-    assert_eq!(
-        grant.publish(
-            &mut owner,
-            &VolumeRead {
-                request: &request,
-                location,
-                connection: fs,
-                tickets,
-                directory_versions: Vec::new(),
-            },
-            StatusReply {
-                fid: location.root,
-                status,
-                callback: [0; 12],
-                volume_sync: [0; 24],
-            },
+    owner.pending_read = Some(owner.sequence);
+    let check = ReadCheck {
+        owner: Arc::clone(&owner.identity),
+        sequence: owner.sequence,
+        cancel: Arc::new(Flag::default()),
+        tickets,
+        evidence: LocationEvidence {
+            read_write_id: Some(volume),
+            read_only_id: None,
+            server: Some(location.site.server),
+        },
+        location,
+        publication: ReadPublication {
             end,
-            vec![b".".to_vec()]
-        ),
-        Err(ListingError::Publish(PublishError::Rights)),
-    );
+            authority: Some((grant, (location.root, status), Decision::Granted)),
+        },
+    };
+    assert(&mut owner, check, other_expiry);
 }
 
-#[test]
-fn root_refuses_grant_for_another_context() {
-    refuses_grant(PublicationEnd::Data, |grant, _| {
-        grant.context.credential.0 += 1;
+#[track_caller]
+fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant, Deadline)) {
+    with_grant_check(end, |owner, mut check, other_expiry| {
+        change(
+            &mut check.publication.authority.as_mut().unwrap().0,
+            other_expiry,
+        );
+        let evidence = Some(check.evidence);
+        assert_eq!(
+            owner.check_read(check),
+            Err(LocatedError {
+                error: ListingError::Publish(PublishError::Rights),
+                evidence,
+            }),
+        );
     });
 }
 
 #[test]
-fn root_refuses_grant_for_another_context_generation() {
+fn root_refuses_grant_for_another_permit() {
     refuses_grant(PublicationEnd::Data, |grant, _| {
-        grant.context.credential.1 += 1;
+        grant.permit += 1;
     });
+}
+
+#[test]
+fn held_read_checks_the_current_permit_of_each_server() {
+    for server in [Server::Location, Server::File] {
+        with_grant_check(PublicationEnd::Data, |owner, check, _| {
+            // A different effective context on exactly one of the links.
+            // Public policy replacement retires these links before returning.
+            let link = owner
+                .links
+                .values_mut()
+                .find(|link| link.kind == server)
+                .unwrap();
+            link.context.credential.1 += 1;
+            let evidence = Some(check.evidence);
+            assert_eq!(
+                owner.check_read(check),
+                Err(LocatedError {
+                    error: ListingError::Publish(PublishError::Refused(NotSentCause::Closed)),
+                    evidence,
+                }),
+                "{server:?}",
+            );
+        });
+    }
 }
 
 #[test]
@@ -214,7 +243,7 @@ fn root_refuses_grant_for_another_location_volume() {
 #[test]
 fn root_refuses_grant_for_another_data_version() {
     refuses_grant(PublicationEnd::Data, |grant, _| {
-        grant.version = DataVersion(21);
+        grant.version = Some(DataVersion(21));
     });
 }
 
@@ -284,6 +313,7 @@ fn full_ticket_store_refuses_another_call() {
         connection: fs,
         tickets: vec![ticket; 83],
         directory_versions: Vec::new(),
+        publication: None,
     };
     assert_eq!(read.reserve_ticket(), Err(ListingError::CallLimit));
 }
