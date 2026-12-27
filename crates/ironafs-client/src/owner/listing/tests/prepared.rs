@@ -217,3 +217,20 @@ fn held_check_refuses_after_a_low_level_publication() {
         );
     });
 }
+
+#[test]
+fn held_check_reports_a_crossed_ticket_before_a_lost_right() {
+    with_prepared_directory(DirectoryRead::List, |owner, mut check| {
+        // The status call that planned the data is left without its result.
+        check.tickets.pop().unwrap();
+        check.publication.authority.as_mut().unwrap().2 = Decision::Denied;
+        let evidence = Some(check.evidence);
+        assert_eq!(
+            owner.check_read(check),
+            Err(LocatedError {
+                error: ListingError::Publish(PublishError::Stale),
+                evidence,
+            }),
+        );
+    });
+}
