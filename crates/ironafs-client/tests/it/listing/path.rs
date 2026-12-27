@@ -13,6 +13,8 @@ use ironafs_proto::{Error, ErrorKind, directory::DirErrorKind};
 use ironafs_test_support::Flag;
 use std::{sync::Arc, time::Duration};
 
+mod identity;
+
 const ROOT: [u32; 2] = [1, 1];
 const CHILD: [u32; 2] = [4, 3];
 const GRANDCHILD: [u32; 2] = [6, 4];
@@ -95,20 +97,24 @@ impl Tree {
         let mut content = Vec::new();
         for (index, &count) in counts.iter().enumerate() {
             let offset = u32::try_from(index).unwrap() * CHUNK;
-            let payload = (offset..offset + count)
-                .map(|position| (position % 251) as u8)
-                .collect::<Vec<_>>();
-            let mut reply = wire_words(&[0, count]);
-            reply.extend(&payload);
-            reply.extend(&status);
-            content.extend(payload);
-            self.fs.push(Exchange {
-                request: wire_words(&[65537, VOLUME, id[0], id[1], 0, offset, 0, CHUNK]),
-                reply,
-            });
+            content.extend(self.piece(id, offset, count, &status));
         }
         assert_eq!(content.len(), length as usize);
         content
+    }
+
+    fn piece(&mut self, id: [u32; 2], offset: u32, count: u32, status: &[u8]) -> Vec<u8> {
+        let payload = (offset..offset + count)
+            .map(|position| (position % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut reply = wire_words(&[0, count]);
+        reply.extend(&payload);
+        reply.extend(status);
+        self.fs.push(Exchange {
+            request: wire_words(&[65537, VOLUME, id[0], id[1], 0, offset, 0, CHUNK]),
+            reply,
+        });
+        payload
     }
 
     fn queue_location(&self, script: &Script, connection_offset: u32) {
@@ -240,7 +246,7 @@ fn nested_listing_checks_ancestor_tickets_and_the_publication_drain() {
             tree.queue_location(&script, 0);
             tree.queue_fs(&script, 0, 1, 0);
             tree.queue_fs(&script, 1, 2, 0);
-            script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+            script.read(suspect());
             tree.queue_fs(&script, 2, 3, 0);
             tree.queue_fs(&script, 2, 4, 0);
             tree.queue_fs(&script, 3, 5, 0);
@@ -467,7 +473,7 @@ fn assert_path_answer_publication(
         let after_reply = script.unread() + 1;
         match refusal {
             Some(PublishError::Stale) => {
-                script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+                script.read(suspect());
             }
             Some(PublishError::Refused(NotSentCause::Cancelled)) => {
                 script.before_read(after_reply, move || cancel.fire());
@@ -531,7 +537,7 @@ fn path_refusals_check_earlier_tickets_after_a_status_retry() {
         tree.queue_location(&script, 0);
         tree.queue_fs(&script, 0, 1, 0);
         tree.queue_fs(&script, 1, 2, 0);
-        script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+        script.read(suspect());
         tree.queue_fs(&script, 2, 3, 0);
         tree.queue_fs(&script, 2, 4, 0);
         let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
@@ -691,18 +697,34 @@ fn repeated_requests_fetch_names_absences_status_and_data_again() {
     assert_eq!(draw.calls(), 6);
 }
 
+const REPLY_FAULTS: [(u8, NoReplyCause, NotSentCause); 4] = [
+    (0, NoReplyCause::ClockFailed, NotSentCause::ClockFailed),
+    (1, NoReplyCause::Deadline, NotSentCause::Deadline),
+    (2, NoReplyCause::Cancelled, NotSentCause::Cancelled),
+    (3, NoReplyCause::ClockFailed, NotSentCause::ClockFailed),
+];
+
+fn fault_on_read(script: &Script, number: usize, effect: u8, at: Rc<Time>, cancel: Arc<Flag>) {
+    script.before_read(number, move || match effect {
+        0 => at.samples([None]),
+        1 => at.advance(Duration::from_secs(120)),
+        2 => cancel.fire(),
+        3 => at.regress(Duration::from_millis(1)),
+        _ => panic!("unexpected test case"),
+    });
+}
+
+fn suspect() -> Vec<u8> {
+    packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes())
+}
+
 #[test]
 fn path_fences_cancel_time_doubt_and_clock_at_each_reply_and_publication() {
     // Two one-packet VL replies, then three directories (one status and
     // two data packets each), then one file status and one file data reply.
     let reply_steps = [0, 1, 2, 3, 3, 4, 5, 5, 6, 7, 7, 8, 9, 10];
     for (position, step) in reply_steps.into_iter().enumerate() {
-        for (effect, cause, refusal) in [
-            (0, NoReplyCause::ClockFailed, NotSentCause::ClockFailed),
-            (1, NoReplyCause::Deadline, NotSentCause::Deadline),
-            (2, NoReplyCause::Cancelled, NotSentCause::Cancelled),
-            (3, NoReplyCause::ClockFailed, NotSentCause::ClockFailed),
-        ] {
+        for (effect, cause, refusal) in REPLY_FAULTS {
             let (time, draw, cell, script) = (Rc::new(Time::new()), Draw::new(), cell(), driver());
             let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
             let cancel = Arc::new(Flag::default());
@@ -711,14 +733,7 @@ fn path_fences_cancel_time_doubt_and_clock_at_each_reply_and_publication() {
             tree.queue(&script, 0);
             let request = inputs(&time, &tree.root, cancel.clone());
             time.advance(Duration::from_millis(10));
-            let at = time.clone();
-            script.before_read(position + 1, move || match effect {
-                0 => at.samples([None]),
-                1 => at.advance(Duration::from_secs(120)),
-                2 => cancel.fire(),
-                3 => at.regress(Duration::from_millis(1)),
-                _ => panic!("unexpected test case"),
-            });
+            fault_on_read(&script, position + 1, effect, time.clone(), cancel);
             let expected = if step == 10 {
                 ListingError::Publish(PublishError::Refused(refusal))
             } else {
@@ -750,7 +765,6 @@ fn path_crossings_at_each_reply_follow_planning_and_fence_all_earlier_tickets() 
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
         let mut tree = Tree::nested();
         let content = tree.file(NESTED_FILE, 40, &[40], [9, 9]);
-        let suspect = || packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes());
         let mut sent = Vec::new();
         for (index, call) in [1, 2].into_iter().enumerate() {
             if step == index {
@@ -830,7 +844,7 @@ fn repeated_directory_status_must_agree_before_kind_rights_or_data() {
             let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
             tree.queue(&script, 0);
             let refusal = if crossed_at_publication {
-                script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+                script.read(suspect());
                 ListingError::Publish(PublishError::Stale)
             } else {
                 expected

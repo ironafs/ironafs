@@ -7,9 +7,9 @@ use core::{fmt, net::Ipv4Addr};
 
 use ironafs_proto::{
     DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, OperationGrants,
-    Procedure, Uniquifier, Vnode,
+    Procedure, ServerUuid, Uniquifier, Vnode, VolumeId,
     directory::Directory,
-    fs::{self, FetchPlan, FetchStatus, FileAssembly, StatusReply},
+    fs::{self, FetchPlan, FetchStatus, FileAssembly, Status, StatusReply},
     vl::{self, GetAddrs, Lookup, LookupDiagnostics, Site},
 };
 use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
@@ -26,6 +26,7 @@ mod tests;
 pub use error::ListingError;
 
 const MAX_PATH_COMPONENTS: usize = 32;
+const MAX_READ_RANGE: u64 = 1_048_576;
 // Each ancestor uses status and data. The final status can plan sixteen
 // chunks (VL/FS Q1, row 7). Each status can also retry once inside the owner.
 const MAX_FILESERVER_TICKETS: usize = 2 * MAX_PATH_COMPONENTS + 1 + 16;
@@ -36,6 +37,12 @@ struct VolumeRead<'r> {
     connection: ConnId,
     tickets: Vec<Ticket>,
     directory_versions: Vec<(FileId, u64, DataVersion)>,
+}
+
+#[derive(Clone, Copy)]
+enum FileRead {
+    Whole { limit: u64 },
+    Range { offset: u64, length: u64 },
 }
 
 /// Inputs shared by the anonymous reads of one explicit read/write volume.
@@ -60,6 +67,17 @@ impl fmt::Debug for ListingRequest<'_> {
     }
 }
 
+/// A fresh result and the location that selected the fileserver called.
+#[derive(Debug)]
+pub struct Located<T> {
+    /// The read/write volume identifier from this request's location entry.
+    pub volume: VolumeId,
+    /// The identity of the called site as supplied by the location service.
+    pub server: ServerUuid,
+    /// The result accepted for this request.
+    pub value: T,
+}
+
 /// Location qualified for this request and used as its local incarnation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Location {
@@ -77,39 +95,39 @@ struct ListingGrant<'a> {
     location: Location,
     version: DataVersion,
     rights: OperationGrants,
+    operation: Operation,
     expiry: Deadline,
 }
 
 impl ListingGrant<'_> {
     /// Checks the private grant after the owner's ticket and deadline fences.
-    fn publish(
+    fn publish<T>(
         &self,
         owner: &mut Owner<'_, impl Datagram>,
         read: &VolumeRead<'_>,
-        fid: FileId,
         status: StatusReply,
-        names: Vec<Vec<u8>>,
-    ) -> Result<Vec<Vec<u8>>, ListingError> {
+        end: PublicationEnd,
+        value: T,
+    ) -> Result<T, ListingError> {
         owner
             .publish_with(
                 &read.tickets,
                 read.request.cancel.as_ref(),
-                PublicationEnd::Data,
+                end,
                 |_, context, local, link| {
                     Some(self.context) == context
                         && self.local == local
                         && self.peer == link.wire.peer
-                        && self.fid == fid
-                        && status.fid == fid
+                        && self.fid == status.fid
                         && self.location == read.location
                         && status
                             .status
                             .extent()
                             .is_some_and(|(_, version)| self.version == version)
-                        && self.rights.decision(Operation::ReadDirectory) == Decision::Granted
+                        && self.rights.decision(self.operation) == Decision::Granted
                         && self.expiry == read.request.deadline
                 },
-                names,
+                value,
             )
             .map_err(ListingError::Publish)
     }
@@ -149,7 +167,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &mut self,
         request: &ListingRequest<'_>,
     ) -> Result<Vec<Vec<u8>>, ListingError> {
-        self.with_volume(request, &[], |owner, read| read.list(owner, &[], true))
+        self.list_path(request, &[], true)
     }
 
     /// Lists a directory by raw path components from the read/write root.
@@ -167,7 +185,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         path: &[&[u8]],
     ) -> Result<Vec<Vec<u8>>, ListingError> {
-        self.with_volume(request, path, |owner, read| read.list(owner, path, false))
+        self.list_path(request, path, false)
     }
 
     /// Reads one whole regular file by raw path components, up to `limit` bytes.
@@ -186,21 +204,170 @@ impl<'a, D: Datagram> Owner<'a, D> {
         path: &[&[u8]],
         limit: u64,
     ) -> Result<Vec<u8>, ListingError> {
-        self.with_volume(request, path, |owner, read| read.file(owner, path, limit))
+        check_path(path)?;
+        self.with_volume(request, None, |owner, read| {
+            let fid = read.resolve(owner, path)?;
+            read.file(owner, fid, FileRead::Whole { limit })
+        })
+        .map(|located| located.value.0)
+        .map_err(ListingError::without_abort_evidence)
+    }
+
+    /// Gets the status of an object in this request's read/write volume.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a volume mismatch, failed or invalid replies or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    pub fn status_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<Located<(FileId, Status)>, ListingError> {
+        self.with_volume(request, Some(fid.volume), |owner, read| {
+            let (status, _) = read.status(owner, fid)?;
+            read.publish_answer(
+                owner,
+                PublicationEnd::Status,
+                Ok((status.fid, status.status)),
+            )
+        })
+    }
+
+    /// Lists a directory in record order with the status from its data reply.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a volume mismatch, a changed or invalid directory, missing
+    /// listing authority, a failed call or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    pub fn list_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<Located<(Directory, Status)>, ListingError> {
+        self.with_volume(request, Some(fid.volume), |owner, read| {
+            read.list(owner, fid, false, |directory, status| {
+                Ok((directory, status.status))
+            })
+        })
+    }
+
+    /// Looks up one raw name in a directory, returning the child's status and id.
+    ///
+    /// The checked directory's absence of the name returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a volume mismatch, a link or mount point, a failed or invalid
+    /// reply, missing lookup authority or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    pub fn lookup_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        parent: FileId,
+        name: &[u8],
+    ) -> Result<Located<Option<(FileId, Status)>>, ListingError> {
+        self.with_volume(request, Some(parent.volume), |owner, read| {
+            let (child, grant, directory_status) = read.lookup_entry(owner, parent, name)?;
+            let (end, answer) = if let Some(child) = child {
+                let (status, _) = read.status(owner, child)?;
+                let answer = if status.status.kind() == ObjectKind::Link {
+                    Err(ListingError::LinkOrMount)
+                } else {
+                    Ok(Some((status.fid, status.status)))
+                };
+                (PublicationEnd::Status, answer)
+            } else {
+                (PublicationEnd::Data, Ok(None))
+            };
+            grant.publish(owner, read, directory_status, end, answer)?
+        })
+    }
+
+    /// Reads at most 1 MiB of one regular file with its planning status.
+    ///
+    /// The bytes are clipped at EOF. An empty result still needs a data reply.
+    /// The later-first-chunk case is limited to lab test servers under
+    /// the file-service read specification, Q3.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an oversized range, a volume mismatch, an unsupported or
+    /// changed object, a failed call or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    ///
+    /// ```
+    /// use ironafs_client::{Datagram, ListingError, ListingRequest, Located, Owner};
+    /// use ironafs_proto::{FileId, fs::Status};
+    ///
+    /// fn header(
+    ///     owner: &mut Owner<'_, impl Datagram>,
+    ///     request: &ListingRequest<'_>,
+    ///     file: FileId,
+    /// ) -> Result<Located<(Vec<u8>, Status)>, ListingError> {
+    ///     owner.read_range_by_id(request, file, 0, 512)
+    /// }
+    /// ```
+    pub fn read_range_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        offset: u64,
+        length: u64,
+    ) -> Result<Located<(Vec<u8>, Status)>, ListingError> {
+        if length > MAX_READ_RANGE {
+            return Err(ListingError::Plan(Error {
+                procedure: Procedure::FetchData64,
+                kind: ErrorKind::RangeNotSupported,
+                field: "range length",
+            }));
+        }
+        self.with_volume(request, Some(fid.volume), |owner, read| {
+            read.file(owner, fid, FileRead::Range { offset, length })
+        })
+    }
+
+    fn list_path(
+        &mut self,
+        request: &ListingRequest<'_>,
+        path: &[&[u8]],
+        legacy_root: bool,
+    ) -> Result<Vec<Vec<u8>>, ListingError> {
+        check_path(path)?;
+        self.with_volume(request, None, |owner, read| {
+            let fid = read.resolve(owner, path)?;
+            read.list(owner, fid, legacy_root, |directory, _| {
+                listing_names(&directory)
+            })
+        })
+        .map(|located| located.value)
+        .map_err(ListingError::without_abort_evidence)
     }
 
     fn with_volume<T>(
         &mut self,
         request: &ListingRequest<'_>,
-        path: &[&[u8]],
+        required_volume: Option<VolumeId>,
         read: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
-    ) -> Result<T, ListingError> {
-        check_path(path)?;
+    ) -> Result<Located<T>, ListingError> {
         let lookup = Lookup::new(request.volume, request.volume, vl::Version::ReadWrite)?;
         let location = self.with_listing_connection(
             Procedure::GetEntryByName,
             request.location,
-            |owner, connection| owner.locate_root(request, lookup, connection),
+            |owner, connection| owner.locate_root(request, lookup, connection, required_volume),
         )?;
         self.with_listing_connection(
             Procedure::FetchStatus,
@@ -218,6 +385,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 )
             },
         )
+        .map(|value| Located {
+            volume: location.root.volume,
+            server: location.site.server,
+            value,
+        })
     }
 
     fn with_listing_connection<T>(
@@ -255,6 +427,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         lookup: Lookup<'_>,
         connection: ConnId,
+        required_volume: Option<VolumeId>,
     ) -> Result<Location, ListingError> {
         let (entry, _) = self.listing_call(
             request,
@@ -264,9 +437,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
             (Lookup::REQUEST_CAP as usize, Lookup::REPLY_CAP as usize),
             None,
         )?;
-        let entry = lookup
-            .decode(&entry.reply.bytes, &mut LookupDiagnostics::default())?
-            .entry?;
+        let located = lookup.decode(&entry.reply.bytes, &mut LookupDiagnostics::default())?;
+        // The ids stand even when no site can be used. A zero names no volume.
+        if required_volume
+            .is_some_and(|volume| located.read_write_id.0 != 0 && volume != located.read_write_id)
+        {
+            return Err(ListingError::VolumeMismatch);
+        }
+        let entry = located.entry?;
         let site = entry.sites().next().ok_or(Error {
             procedure: Procedure::GetEntryByName,
             kind: ErrorKind::Offline,
@@ -333,35 +511,32 @@ impl<'a, D: Datagram> Owner<'a, D> {
 }
 
 impl VolumeRead<'_> {
-    fn list(
+    fn list<T>(
         &mut self,
         owner: &mut Owner<'_, impl Datagram>,
-        path: &[&[u8]],
+        fid: FileId,
         legacy_root: bool,
-    ) -> Result<Vec<Vec<u8>>, ListingError> {
-        let fid = self.resolve(owner, path)?;
+        prepare: impl FnOnce(Directory, StatusReply) -> Result<T, ListingError>,
+    ) -> Result<T, ListingError> {
         let (directory, grant, status) =
             self.directory(owner, fid, Operation::ReadDirectory, legacy_root)?;
-        let names = listing_names(&directory)?;
-        grant.publish(owner, self, fid, status, names)
+        let result = prepare(directory, status)?;
+        grant.publish(owner, self, status, PublicationEnd::Data, result)
     }
 
     fn file(
         &mut self,
         owner: &mut Owner<'_, impl Datagram>,
-        path: &[&[u8]],
-        limit: u64,
-    ) -> Result<Vec<u8>, ListingError> {
-        let fid = self.resolve(owner, path)?;
+        fid: FileId,
+        read: FileRead,
+    ) -> Result<(Vec<u8>, Status), ListingError> {
         let (status, planning) = self.status(owner, fid)?;
         let answer = match status.status.kind() {
             ObjectKind::Link => Some(ListingError::LinkOrMount),
             ObjectKind::Directory => Some(ListingError::FileExpected),
             ObjectKind::File
-                if status
-                    .status
-                    .extent()
-                    .is_some_and(|(length, _)| length > limit) =>
+                if matches!(read, FileRead::Whole { limit }
+                    if status.status.extent().is_some_and(|(length, _)| length > limit)) =>
             {
                 Some(ListingError::FileTooLarge)
             }
@@ -370,7 +545,12 @@ impl VolumeRead<'_> {
         if let Some(answer) = answer {
             return self.publish_answer(owner, PublicationEnd::Status, Err(answer));
         }
-        let size = match FileAssembly::buffer_len(status) {
+        let size = match match read {
+            FileRead::Whole { .. } => FileAssembly::buffer_len(status),
+            FileRead::Range { offset, length } => {
+                FileAssembly::range_buffer_len(status, offset, length)
+            }
+        } {
             Ok(size) => size,
             Err(error) if error.kind == ErrorKind::RangeNotSupported => {
                 return self.publish_answer(
@@ -386,16 +566,23 @@ impl VolumeRead<'_> {
             .try_reserve_exact(size)
             .map_err(|_| ListingError::Allocation)?;
         bytes.resize(size, 0);
-        let mut assembly = FileAssembly::new(status, &mut bytes)?;
+        let mut assembly = match read {
+            FileRead::Whole { .. } => FileAssembly::new(status, &mut bytes),
+            FileRead::Range { offset, length } => {
+                FileAssembly::new_range(status, offset, length, &mut bytes)
+            }
+        }?;
         // In this profile the status mask never decides Read. Only
         // the caller's own successful fetches can supply these bytes.
         while let Some(plan) = assembly.next_fetch()? {
             let (result, _) = self.data(owner, plan, &planning)?;
             let fetched = assembly.push(&result.bytes)?;
-            check_extent(status, fetched)?;
+            if matches!(read, FileRead::Whole { .. }) {
+                check_extent(status, fetched)?;
+            }
         }
         assembly.finish()?;
-        self.publish_answer(owner, PublicationEnd::Data, Ok(bytes))
+        self.publish_answer(owner, PublicationEnd::Data, Ok((bytes, status.status)))
     }
 
     /// Publishes read answers that do not carry a listing grant.
@@ -423,17 +610,29 @@ impl VolumeRead<'_> {
     ) -> Result<FileId, ListingError> {
         let mut fid = self.location.root;
         for component in path {
-            let (directory, _, _) = self.directory(owner, fid, Operation::Lookup, false)?;
-            let Some(entry) = directory.lookup(component)? else {
-                return self.publish_answer(
+            let (entry, grant, status) = self.lookup_entry(owner, fid, component)?;
+            let Some(child) = entry else {
+                return grant.publish(
                     owner,
+                    self,
+                    status,
                     PublicationEnd::Data,
                     Err(ListingError::NameAbsent),
-                );
+                )?;
             };
-            fid = entry.id;
+            fid = child;
         }
         Ok(fid)
+    }
+
+    fn lookup_entry<'a>(
+        &mut self,
+        owner: &mut Owner<'a, impl Datagram>,
+        fid: FileId,
+        name: &[u8],
+    ) -> Result<(Option<FileId>, ListingGrant<'a>, StatusReply), ListingError> {
+        let (directory, grant, status) = self.directory(owner, fid, Operation::Lookup, false)?;
+        Ok((directory.lookup(name)?.map(|entry| entry.id), grant, status))
     }
 
     fn status(
@@ -459,6 +658,14 @@ impl VolumeRead<'_> {
             .ok_or(ListingError::Stale(Procedure::FetchStatus))?;
         self.tickets.push(ticket.clone());
         let status = call.decode(&result.reply.bytes)?;
+        if status.fid != fid {
+            return Err(Error {
+                procedure: Procedure::FetchStatus,
+                kind: ErrorKind::FetchObjectMismatch,
+                field: "file id",
+            }
+            .into());
+        }
         if let Err(error) = self.check_directory_version(status) {
             return self.publish_answer(owner, PublicationEnd::Status, Err(error));
         }
@@ -568,6 +775,7 @@ impl VolumeRead<'_> {
             location: self.location,
             version: fetched.data_version(),
             rights,
+            operation,
             expiry: planning.deadline,
         };
         let directory = Directory::decode(fetched.data(), fid, fid == self.location.root)?;

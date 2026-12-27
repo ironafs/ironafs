@@ -92,6 +92,7 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
         location,
         version: DataVersion(22),
         rights: status.grants(),
+        operation: Operation::ReadDirectory,
         expiry: request.deadline,
     };
     let other_expiry = site
@@ -108,13 +109,13 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
                 tickets: vec![plan, result],
                 directory_versions: Vec::new(),
             },
-            location.root,
             StatusReply {
                 fid: location.root,
                 status,
                 callback: [0; 12],
                 volume_sync: [0; 24],
             },
+            PublicationEnd::Data,
             vec![b".".to_vec()]
         ),
         Err(ListingError::Publish(PublishError::Rights)),

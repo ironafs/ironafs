@@ -1,0 +1,548 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! File identity requests and range replies through the direct owner.
+
+use ironafs_client::{ListingRequest, Located, Owner};
+use ironafs_proto::{
+    Aborted, DataVersion, Decision, FileId, ObjectKind, Operation, ServerUuid, Uniquifier, Vnode,
+    VolumeId,
+};
+
+use super::*;
+
+const SERVER: ServerUuid = ServerUuid([
+    1, 35, 69, 103, 137, 171, 28, 222, 129, 240, 2, 0, 198, 0, 127, 1,
+]);
+const READ_VERSION: DataVersion = DataVersion(21);
+const FILE_LENGTH: u32 = 2 * CHUNK + 5;
+
+fn fid([vnode, unique]: [u32; 2]) -> FileId {
+    FileId {
+        volume: VolumeId(VOLUME),
+        vnode: Vnode(vnode),
+        uniquifier: Uniquifier(unique),
+    }
+}
+
+#[track_caller]
+fn run<T>(
+    tree: &Tree,
+    sent: usize,
+    read: impl FnOnce(&mut Owner<'_, Script>, &ListingRequest<'_>) -> T,
+) -> T {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+    tree.queue(&script, 0);
+    let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+    let result = read(&mut owner, &request);
+    tree.assert_sent(&script, sent);
+    assert_closed(&mut owner, &time, sent > 2);
+    result
+}
+
+#[track_caller]
+fn located<T>(result: Located<T>) -> T {
+    assert_eq!(result.volume, VolumeId(VOLUME));
+    assert_eq!(result.server, SERVER);
+    result.value
+}
+
+fn ranged(length: u32, pieces: &[(u32, u32)]) -> Tree {
+    let mut tree = Tree::new();
+    tree.status(ROOT_FILE, 1, length, [9, 9]);
+    let status = tree.fs[0].reply.clone();
+    for &(offset, count) in pieces {
+        tree.piece(ROOT_FILE, offset, count, &status);
+    }
+    tree
+}
+
+#[test]
+fn identity_status_matches_the_requested_object_and_fresh_site() {
+    let mut tree = Tree::new();
+    tree.status(NESTED_FILE, 1, 49, [0, 0]);
+    let (id, status) = located(run(&tree, 3, |owner, request| {
+        owner.status_by_id(request, fid(NESTED_FILE)).unwrap()
+    }));
+    assert_eq!(id, fid(NESTED_FILE));
+    assert_eq!(status.kind(), ObjectKind::File);
+    assert_eq!(status.extent(), Some((49, READ_VERSION)));
+}
+
+#[test]
+fn identity_directory_returns_entries_and_the_data_status() {
+    let mut tree = Tree::new();
+    tree.directory(CHILD, ROOT);
+    patch(&mut tree.fs[0].reply, 28, 1);
+    let (directory, status) = located(run(&tree, 4, |owner, request| {
+        owner.list_by_id(request, fid(CHILD)).unwrap()
+    }));
+    assert_eq!(status.extent(), Some((2048, READ_VERSION)));
+    assert_eq!(status.kind(), ObjectKind::Directory);
+    assert_eq!(
+        status.grants().decision(Operation::ReadDirectory),
+        Decision::Granted
+    );
+    assert_eq!(
+        directory
+            .entries()
+            .map(|entry| entry.name.to_vec())
+            .collect::<Vec<_>>(),
+        names()
+    );
+    assert_eq!(
+        directory.lookup(b"small.txt").unwrap().unwrap().id,
+        fid(NESTED_FILE)
+    );
+}
+
+#[test]
+fn identity_directory_extent_change_refuses_listing_and_lookup() {
+    let mut tree = Tree::root();
+    patch(&mut tree.fs[1].reply, STATUS_START + 16, 22);
+    let expected = ListingError::Protocol(Error {
+        procedure: Procedure::FetchData64,
+        kind: ErrorKind::FetchObjectMismatch,
+        field: "planning extent",
+    });
+    run(&tree, 4, |owner, request| {
+        assert_eq!(owner.list_by_id(request, fid(ROOT)).unwrap_err(), expected);
+    });
+    run(&tree, 4, |owner, request| {
+        assert_eq!(
+            owner
+                .lookup_by_id(request, fid(ROOT), b"small.txt")
+                .unwrap_err(),
+            expected
+        );
+    });
+}
+
+#[test]
+fn identity_lookup_distinguishes_child_absence_link_and_authority() {
+    let mut tree = Tree::new();
+    tree.directory(CHILD, ROOT);
+    tree.status(NESTED_FILE, 1, 40, [0, 0]);
+    let (child, status) = located(run(&tree, 5, |owner, request| {
+        owner
+            .lookup_by_id(request, fid(CHILD), b"small.txt")
+            .unwrap()
+    }))
+    .unwrap();
+    assert_eq!(
+        (child, status.extent()),
+        (fid(NESTED_FILE), Some((40, READ_VERSION)))
+    );
+    assert_eq!(
+        located(run(&tree, 4, |owner, request| {
+            owner.lookup_by_id(request, fid(CHILD), b"missing").unwrap()
+        })),
+        None
+    );
+    patch(&mut tree.fs[2].reply, 4, 3);
+    assert_eq!(
+        run(&tree, 5, |owner, request| {
+            owner
+                .lookup_by_id(request, fid(CHILD), b"small.txt")
+                .unwrap_err()
+        }),
+        ListingError::LinkOrMount
+    );
+
+    for (masks, sent, error) in [
+        ([1, 1], 3, ListingError::Denied(Procedure::FetchStatus)),
+        ([9, 1], 4, ListingError::Undecided),
+    ] {
+        let mut tree = Tree::new();
+        tree.directory(CHILD, ROOT);
+        let start = if sent == 3 { 0 } else { STATUS_START };
+        patch(&mut tree.fs[sent - 3].reply, start + 28, masks[0]);
+        patch(&mut tree.fs[sent - 3].reply, start + 32, masks[1]);
+        run(&tree, sent, |owner, request| {
+            assert_eq!(
+                owner
+                    .lookup_by_id(request, fid(CHILD), b"missing")
+                    .unwrap_err(),
+                error
+            );
+        });
+        run(&tree, sent, |owner, request| {
+            assert_eq!(owner.list_by_id(request, fid(CHILD)).unwrap_err(), error);
+        });
+    }
+}
+
+#[test]
+fn identity_operations_stop_before_resolving_a_different_volume() {
+    let tree = Tree::new();
+    let wrong = FileId {
+        volume: VolumeId(VOLUME + 1),
+        ..fid(ROOT)
+    };
+    for operation in 0..4 {
+        run(&tree, 1, |owner, request| {
+            let error = match operation {
+                0 => owner.status_by_id(request, wrong).unwrap_err(),
+                1 => owner.list_by_id(request, wrong).unwrap_err(),
+                2 => owner
+                    .lookup_by_id(request, wrong, b"small.txt")
+                    .unwrap_err(),
+                _ => owner.read_range_by_id(request, wrong, 0, 1).unwrap_err(),
+            };
+            assert_eq!(error, ListingError::VolumeMismatch);
+        });
+    }
+}
+
+#[test]
+fn identity_volume_is_compared_before_the_verdict_on_sites() {
+    const READ_WRITE_ID: usize = 4 * 248;
+    const ENTRY_FLAGS: usize = 4 * 252;
+    let offline = ListingError::Protocol(Error {
+        procedure: Procedure::GetEntryByName,
+        kind: ErrorKind::Offline,
+        field: "site flags",
+    });
+    for (recorded, expected) in [
+        (VOLUME, offline),
+        (VOLUME + 1, ListingError::VolumeMismatch),
+        (0, offline),
+    ] {
+        let mut tree = Tree::new();
+        patch(&mut tree.root.replies[0], READ_WRITE_ID, recorded);
+        patch(&mut tree.root.replies[0], ENTRY_FLAGS, 0);
+        let error = run(&tree, 1, |owner, request| {
+            owner.status_by_id(request, fid(ROOT)).unwrap_err()
+        });
+        assert_eq!(error, expected, "recorded id {recorded}");
+    }
+}
+
+#[test]
+fn identity_requests_resolve_and_close_each_time() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+    let mut tree = Tree::new();
+    tree.status(NESTED_FILE, 1, 49, [0, 0]);
+    let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+    tree.queue(&script, 0);
+    assert_eq!(
+        located(owner.status_by_id(&request, fid(NESTED_FILE)).unwrap())
+            .1
+            .extent(),
+        Some((49, READ_VERSION))
+    );
+    assert_closed(&mut owner, &time, true);
+    let mut changed = Tree::new();
+    changed.status(NESTED_FILE, 1, 50, [0, 0]);
+    changed.queue(&script, 8);
+    assert_eq!(
+        located(owner.status_by_id(&request, fid(NESTED_FILE)).unwrap())
+            .1
+            .extent(),
+        Some((50, READ_VERSION))
+    );
+    assert_eq!(draw.calls(), 4);
+}
+
+type RangeCase<'a> = (u32, u64, u64, u32, &'a [(u32, u32)]);
+
+#[test]
+fn identity_range_fetches_only_intersecting_pieces_and_clips_at_eof() {
+    let first = (0, CHUNK);
+    let second = (CHUNK, CHUNK);
+    let third = (2 * CHUNK, 5);
+    let cases: &[RangeCase<'_>] = &[
+        (FILE_LENGTH, 10, 11, 11, &[first]),
+        (FILE_LENGTH, u64::from(CHUNK) + 1, 2, 2, &[second]),
+        (FILE_LENGTH, u64::from(CHUNK) - 1, 2, 2, &[first, second]),
+        (
+            FILE_LENGTH,
+            u64::from(CHUNK) - 1,
+            u64::from(CHUNK) + 2,
+            CHUNK + 2,
+            &[first, second, third],
+        ),
+        (FILE_LENGTH, u64::from(CHUNK) - 3, 3, 3, &[first]),
+        (FILE_LENGTH, u64::from(CHUNK), 3, 3, &[second]),
+        (FILE_LENGTH, u64::from(FILE_LENGTH) - 3, 2, 2, &[third]),
+        (FILE_LENGTH, u64::from(FILE_LENGTH) - 3, 3, 3, &[third]),
+        (FILE_LENGTH, u64::from(FILE_LENGTH) - 3, 9, 3, &[third]),
+        (FILE_LENGTH, u64::from(FILE_LENGTH), 2, 0, &[first]),
+        (FILE_LENGTH, u64::MAX, 2, 0, &[first]),
+        (FILE_LENGTH, u64::from(CHUNK), 0, 0, &[first]),
+        (0, 0, 9, 0, &[(0, 0)]),
+    ];
+    for &(length, offset, requested, returned, pieces) in cases {
+        let tree = ranged(length, pieces);
+        let (bytes, status) = located(run(&tree, 3 + pieces.len(), |owner, request| {
+            owner
+                .read_range_by_id(request, fid(ROOT_FILE), offset, requested)
+                .unwrap()
+        }));
+        let expected: Vec<_> = (0..returned)
+            .map(|index| ((offset + u64::from(index)) % 251) as u8)
+            .collect();
+        assert_eq!(
+            bytes, expected,
+            "range {offset}+{requested} at length {length}"
+        );
+        assert_eq!(status.extent(), Some((u64::from(length), READ_VERSION)));
+    }
+}
+
+#[test]
+fn identity_range_checks_both_size_caps_before_data() {
+    for (file, length, sent, field) in [
+        (40, 1_048_577, 0, "range length"),
+        (4_194_305, 1, 3, "object length"),
+    ] {
+        let tree = ranged(file, &[]);
+        assert_eq!(
+            run(&tree, sent, |owner, request| {
+                owner
+                    .read_range_by_id(request, fid(ROOT_FILE), 0, length)
+                    .unwrap_err()
+            }),
+            ListingError::Plan(Error {
+                procedure: Procedure::FetchData64,
+                kind: ErrorKind::RangeNotSupported,
+                field
+            })
+        );
+    }
+    let tree = ranged(40, &[(0, 40)]);
+    assert_eq!(
+        located(run(&tree, 4, |owner, request| {
+            owner
+                .read_range_by_id(request, fid(ROOT_FILE), 0, 1_048_576)
+                .unwrap()
+        }))
+        .0
+        .len(),
+        40
+    );
+}
+
+#[test]
+fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
+    for index in [1, 2] {
+        for (word, value) in [(12, FILE_LENGTH + 1), (12, FILE_LENGTH - 1), (16, 22)] {
+            let mut tree = ranged(FILE_LENGTH, &[(0, CHUNK), (CHUNK, CHUNK)]);
+            patch(&mut tree.fs[index].reply, 8 + CHUNK as usize + word, value);
+            assert_eq!(
+                run(&tree, index + 3, |owner, request| {
+                    owner
+                        .read_range_by_id(request, fid(ROOT_FILE), u64::from(CHUNK) - 1, 2)
+                        .unwrap_err()
+                }),
+                ListingError::Protocol(Error {
+                    procedure: Procedure::FetchData64,
+                    kind: ErrorKind::FetchObjectMismatch,
+                    field: "planning extent",
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn identity_empty_range_still_reports_the_raw_data_refusal() {
+    let tree = ranged(40, &[(0, 40)]);
+    for (offset, length) in [(0, 0), (40, 1), (0, 1)] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        tree.queue_location(&script, 0);
+        tree.queue_fs(&script, 0, 1, 0);
+        let (source, service, connection) = endpoint(2);
+        script.read_at(
+            source,
+            crate::script::LOCAL,
+            false,
+            packet(
+                [42, connection, 2, 0, 7],
+                4,
+                0,
+                service,
+                &13_u32.to_be_bytes(),
+            ),
+        );
+        let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+        let error = owner
+            .read_range_by_id(&request, fid(ROOT_FILE), offset, length)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ListingError::Aborted(Aborted::matched(Procedure::FetchData64, 13))
+        );
+        tree.assert_sent(&script, 4);
+        assert_closed(&mut owner, &time, true);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Read {
+    Status,
+    Directory,
+    Child,
+    Absent,
+    Range,
+}
+
+impl Read {
+    fn tree(self) -> Tree {
+        match self {
+            Self::Status => {
+                let mut tree = Tree::new();
+                tree.status(ROOT_FILE, 1, 40, [9, 9]);
+                tree
+            }
+            Self::Directory | Self::Absent => Tree::root(),
+            Self::Child => {
+                let mut tree = Tree::root();
+                tree.status(ROOT_FILE, 1, 40, [9, 9]);
+                tree
+            }
+            Self::Range => ranged(FILE_LENGTH, &[(0, CHUNK), (CHUNK, CHUNK), (2 * CHUNK, 5)]),
+        }
+    }
+
+    fn request(
+        self,
+        owner: &mut Owner<'_, Script>,
+        request: &ListingRequest<'_>,
+    ) -> Result<(), ListingError> {
+        match self {
+            Self::Status => owner.status_by_id(request, fid(ROOT_FILE)).map(|_| ()),
+            Self::Directory => owner.list_by_id(request, fid(ROOT)).map(|_| ()),
+            Self::Child => owner
+                .lookup_by_id(request, fid(ROOT), b"small.txt")
+                .map(|_| ()),
+            Self::Absent => owner
+                .lookup_by_id(request, fid(ROOT), b"missing")
+                .map(|_| ()),
+            Self::Range => owner
+                .read_range_by_id(
+                    request,
+                    fid(ROOT_FILE),
+                    u64::from(CHUNK) - 1,
+                    u64::from(CHUNK) + 2,
+                )
+                .map(|_| ()),
+        }
+    }
+}
+
+const READS: [Read; 5] = [
+    Read::Status,
+    Read::Directory,
+    Read::Child,
+    Read::Absent,
+    Read::Range,
+];
+
+#[test]
+fn identity_read_fences_cancel_deadline_doubt_and_clock_at_each_reply() {
+    for read in READS {
+        let tree = read.tree();
+        let replies = tree.fs.iter().map(|exchange| {
+            let procedure = if exchange.request[..4] == 132_u32.to_be_bytes() {
+                Procedure::FetchStatus
+            } else {
+                Procedure::FetchData64
+            };
+            (Some(procedure), exchange.reply.len().div_ceil(1416))
+        });
+        let steps = [
+            (Some(Procedure::GetEntryByName), 1),
+            (Some(Procedure::GetAddrs), 1),
+        ]
+        .into_iter()
+        .chain(replies)
+        .chain([(None, 1)]);
+        let mut packet_number = 0;
+        for (step, (procedure, packets)) in steps.enumerate() {
+            packet_number += packets;
+            for (effect, cause, refusal) in REPLY_FAULTS {
+                let (time, draw, cell, script) =
+                    (Rc::new(Time::new()), Draw::new(), cell(), driver());
+                let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+                let cancel = Arc::new(Flag::default());
+                tree.queue(&script, 0);
+                let request = inputs(&time, &tree.root, cancel.clone());
+                time.advance(Duration::from_millis(10));
+                fault_on_read(&script, packet_number, effect, time.clone(), cancel);
+                let expected = if let Some(procedure) = procedure {
+                    ListingError::NoReply(procedure, cause)
+                } else {
+                    ListingError::Publish(PublishError::Refused(refusal))
+                };
+                assert_eq!(
+                    read.request(&mut owner, &request),
+                    Err(expected),
+                    "{read:?}, reply {step}, effect {effect}"
+                );
+                tree.assert_sent(&script, (step + 1).min(2 + tree.fs.len()));
+                assert_closed(&mut owner, &time, step >= 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn identity_read_crossings_at_each_reply_keep_all_tickets_at_publication() {
+    for read in READS {
+        let tree = read.tree();
+        let publication = 2 + tree.fs.len();
+        for step in 0..=publication {
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+            let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+            for (index, call) in [1, 2].into_iter().enumerate() {
+                if step == index {
+                    script.read(suspect());
+                }
+                tree.root.queue(&script, index, call);
+            }
+            let mut sent = Vec::new();
+            let mut number = 1;
+            let mut expected = Ok(());
+            let mut requests = publication;
+            for (index, exchange) in tree.fs.iter().enumerate() {
+                let crossed = step == index + 2;
+                if crossed {
+                    script.read(suspect());
+                }
+                tree.queue_fs(&script, index, number, 0);
+                sent.push((index, number));
+                number += 1;
+                if crossed {
+                    if exchange.request[..4] == 132_u32.to_be_bytes() {
+                        tree.queue_fs(&script, index, number, 0);
+                        sent.push((index, number));
+                        number += 1;
+                        requests += 1;
+                        if index > 0 {
+                            expected = Err(ListingError::Publish(PublishError::Stale));
+                        }
+                    } else {
+                        expected = Err(ListingError::Stale(Procedure::FetchData64));
+                        requests = step + 1;
+                    }
+                }
+            }
+            if step == publication {
+                script.read(suspect());
+                expected = Err(ListingError::Publish(PublishError::Stale));
+            }
+            let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+            assert_eq!(
+                read.request(&mut owner, &request),
+                expected,
+                "{read:?}, reply {step}"
+            );
+            tree.assert_calls(&script, sent, requests);
+            assert_closed(&mut owner, &time, true);
+        }
+    }
+}
