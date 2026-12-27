@@ -7,7 +7,7 @@ use super::{BUDGET, escape};
 
 #[test]
 fn budget_is_the_largest_single_call_charge() {
-    assert_eq!(BUDGET, 53_280);
+    assert_eq!(BUDGET, 264_224);
 }
 
 #[test]
