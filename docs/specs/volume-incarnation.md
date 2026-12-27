@@ -540,6 +540,8 @@ in this order `[OWN]`:
    and is never a match. Which values are compared, and where they may come
    from, is for the mount's own specification. It makes no record and no
    `epoch`, is no outcome of this section, and tells no other context anything.
+   The first such mount says it in
+   [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not

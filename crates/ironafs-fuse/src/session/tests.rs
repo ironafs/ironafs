@@ -511,3 +511,29 @@ fn a_refused_listing_can_be_answered_with_the_recorded_einval() {
         ]
     );
 }
+
+#[test]
+fn an_init_replacement_keeps_its_session_and_request() {
+    let bytes = init(9, 39);
+    let mut owner = Session::new();
+    let mut other = Session::new();
+    let (_, Request::Init { reply }) = owner.decode(&bytes).unwrap() else {
+        panic!("expected INIT");
+    };
+    other.decode(&bytes).unwrap();
+    let replacement = reply.answer(&config()).0.into_error(Errno::EPROTO);
+    let unfinished = other.finish(replacement).unwrap_err();
+    assert_eq!(unfinished.error, FinishError::OtherSession);
+    assert_eq!(owner.pending(), 1);
+    assert_eq!(other.pending(), 1);
+    assert_eq!(
+        owner.finish(unfinished.reply).unwrap(),
+        [16, 0, 0, 0, 185, 255, 255, 255, 9, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(owner.pending(), 0);
+    assert_eq!(owner.minor(), None);
+    assert!(matches!(
+        owner.decode(&bytes),
+        Ok((_, Request::Init { .. }))
+    ));
+}

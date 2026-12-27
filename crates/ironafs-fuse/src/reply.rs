@@ -166,6 +166,15 @@ const DIRENT_ALIGN: usize = 8;
 /// Linux's `NAME_MAX`, reported as `namelen`; [`ironafs_vfs::MAX_NAME_BYTES`].
 const NAME_MAX: u32 = 255;
 
+/// The largest record needs this much room in a READDIR reply.
+#[cfg(any(test, feature = "direct-mount"))]
+pub(crate) const MAX_DIRENT_SIZE: u32 = 280;
+#[cfg(any(test, feature = "direct-mount"))]
+const _: () = assert!(
+    MAX_DIRENT_SIZE as usize
+        == (DIRENT_HEAD_SIZE + NAME_MAX as usize).next_multiple_of(DIRENT_ALIGN)
+);
+
 const _: () = assert!(NAME_MAX as usize == ironafs_vfs::MAX_NAME_BYTES);
 
 /// The type of a node. AFS has no other kinds, and L3, point 2, forbids
@@ -341,6 +350,7 @@ pub struct Reply {
     /// For a successful INIT reply, what it settled.
     negotiated: Option<Negotiated>,
     bytes: Vec<u8>,
+    directory_entries: usize,
 }
 
 /// Shows the reply's id and length, never its bytes: they reach the
@@ -358,6 +368,19 @@ impl fmt::Debug for Reply {
 }
 
 impl Reply {
+    /// Replaces this unfinished reply with an error for the same request.
+    /// Finishing the replacement cannot settle INIT or deliver directory records.
+    #[must_use]
+    pub fn into_error(self, errno: Errno) -> Self {
+        encode_error(self.session, self.unique, errno)
+    }
+
+    /// The number of directory records encoded, zero for other replies.
+    #[must_use]
+    pub const fn directory_entries(&self) -> usize {
+        self.directory_entries
+    }
+
     pub(crate) const fn session(&self) -> u64 {
         self.session
     }
@@ -454,10 +477,7 @@ impl<S> ReplyTo<S> {
     /// An error reply: the header alone, with the negative error number.
     #[must_use]
     pub fn error(self, errno: Errno) -> Reply {
-        // An `Errno` is positive and small, so its negation cannot
-        // overflow; the fallback is never taken.
-        let negative = errno.get().checked_neg().unwrap_or(-Errno::EIO.get());
-        encode(self.session, self.unique, negative, 0, |_| {})
+        encode_error(self.session, self.unique, errno)
     }
 }
 
@@ -491,6 +511,12 @@ pub struct Refused<S> {
     pub reply: ReplyTo<S>,
 }
 
+fn encode_error(session: u64, unique: u64, errno: Errno) -> Reply {
+    // An Errno is positive and small, so the fallback is unreachable.
+    let negative = errno.get().checked_neg().unwrap_or(-Errno::EIO.get());
+    encode(session, unique, negative, 0, |_| {})
+}
+
 /// A reply with this error and the payload `write` appends. `len` is
 /// filled in after the payload. Every payload is a fixed size or at most
 /// [`MAX_DATA`](crate::MAX_DATA), so the length fits a `u32`; were it not to, the reply
@@ -516,6 +542,7 @@ fn encode(
         unique,
         negotiated: None,
         bytes: out,
+        directory_entries: 0,
     }
 }
 
@@ -710,11 +737,14 @@ impl ReplyTo<shape::Readdir> {
     ) -> Result<Reply, Refused<shape::Readdir>> {
         let mut records = Vec::new();
         let mut rest = listing;
+        let mut count = 0;
         for entry in entries {
             if !put_dirent(&mut records, &entry, self.limit) {
                 rest = Listing::Continues;
                 break;
             }
+            // Each counted entry occupies at least a record header in the bounded buffer.
+            count += 1;
         }
         if records.is_empty() && rest == Listing::Continues {
             return Err(Refused {
@@ -722,9 +752,11 @@ impl ReplyTo<shape::Readdir> {
                 reply: self,
             });
         }
-        Ok(encode(self.session, self.unique, 0, records.len(), |out| {
+        let mut reply = encode(self.session, self.unique, 0, records.len(), |out| {
             out.extend_from_slice(&records);
-        }))
+        });
+        reply.directory_entries = count;
+        Ok(reply)
     }
 }
 

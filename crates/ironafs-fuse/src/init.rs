@@ -9,7 +9,7 @@
 //! names the flags no reply may carry (ADR 0004, L2, point 6; L4, points 1
 //! to 3), and a compile-time check refuses a build in which the two share
 //! a bit. A [`Negotiated`] value, the only input of the INIT reply's
-//! encoder, is built only by [`negotiate`], which calls `select_flags`, so
+//! encoder, is built only by `negotiate`, which calls `select_flags`, so
 //! no other path reaches the reply (L2, point 3).
 
 use crate::MAX_DATA;
@@ -113,8 +113,8 @@ pub const fn select_flags(offer: InitFlags) -> InitFlags {
     offer.intersection(ALLOWED)
 }
 
-/// The kernel's INIT request, as [`crate::request::decode`] checked it.
-/// Only the decoder makes one, so [`negotiate`] sees only offers whose
+/// The kernel's INIT request, as [`Session::decode`](crate::session::Session::decode) checked it.
+/// Only the decoder makes one, so `negotiate` sees only offers whose
 /// body and flags were validated (fuse-codec.md 5.3, point 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InitRequest(Offer);
@@ -261,7 +261,7 @@ pub struct InitConfig {
 /// The `/dev/fuse` driver's INIT configuration: no read-ahead under direct
 /// I/O, writes capped at [`MAX_DATA`], 1 ns timestamp granularity,
 /// `max_background = 64` and `congestion_threshold = 48`.
-#[cfg(test)]
+#[cfg(any(test, feature = "direct-mount"))]
 pub(crate) const DRIVER_INIT_CONFIG: InitConfig = InitConfig {
     max_readahead: 0,
     max_write: MAX_DATA,
@@ -299,7 +299,7 @@ impl InitConfig {
     }
 }
 
-/// What INIT settled. Only [`negotiate`] builds one.
+/// What INIT settled. Only `negotiate` builds one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Negotiated {
     minor: u32,

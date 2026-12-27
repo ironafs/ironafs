@@ -1,55 +1,54 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `/dev/fuse` driver: serves read-only FUSE requests over a [`Device`]
-//! against a core behind [`Attachment`], with zero entry and attribute
-//! timeouts and direct I/O on every open (ADR 0004, L2 to L5).
+//! Read-only FUSE request serving over a [`Device`].
 //!
-//! Compiled for tests alone so that no shipped build holds it: the
-//! contract's fence step (`docs/specs/vfs-contract.md` section 13, Q11) is
-//! not yet settled, and the scripted core ends each request in one step so
-//! it does not exercise the races around submission fencing, invalidation
-//! and teardown. This driver handles no invalidation events (`Attachment`
-//! carries none) and answers `STATFS` as not supported
-//! (`docs/specs/vfs-contract.md` 5.9 and 5.10).
-//!
-//! Two threads share one mutex-guarded state: the caller's thread reads and
-//! decodes requests in order, and one scoped answerer thread waits in
-//! [`Attachment::next_completion`] and sends replies. The lock is never
-//! held across a call of [`Core`], [`Attachment`] or [`Device`]. If the
-//! answerer meets a fatal error while the reader is waiting in
-//! [`Device::receive`], the reader returns that error once `receive` wakes;
-//! the host must unmount or abort the device when
-//! [`Attachment::next_completion`] ends without its own detach.
+//! [`serve_direct`] receives, answers and submits each request on the caller's
+//! thread. The test-only threaded entry point exercises asynchronous completions
+//! against a scripted core, including completions arriving in a different order.
 
+#[cfg(test)]
 mod answer;
 pub mod convert;
+mod decision;
+mod direct;
+mod encoding;
+#[cfg(test)]
 mod reader;
+
+pub use direct::{Direct, DirectCore, Held, Settled, serve_direct};
 
 #[cfg(test)]
 mod channel_tests;
 #[cfg(test)]
 mod driver_support;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod mount_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
+#[cfg(test)]
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use ironafs_vfs::NodeId;
+#[cfg(test)]
 use ironafs_vfs::{
-    BindingId, CallerCap, Completion, Core, HandleCap, Ingress, NodeId, RequestId, VfsError,
+    BindingId, CallerCap, Completion, Core, HandleCap, Ingress, RequestId, VfsError,
 };
 
 use crate::init::{InitRefused, InitRequest, Negotiated};
 use crate::reply::{Reply, ReplyTo, shape};
-use crate::request::FrameError;
-use crate::session::{FinishError, Session};
+use crate::request::{FrameError, Malformed};
+use crate::session::FinishError;
+#[cfg(test)]
+use crate::session::Session;
 use crate::{Errno, MAX_DATA};
 
 /// Size of the `/dev/fuse` receive buffer: [`MAX_DATA`] plus 4,096 bytes
@@ -68,6 +67,7 @@ pub(super) const DRIVER_ID_FLOOR: u64 = 1 << 63;
 const UNIX_ENODEV: i32 = 19;
 
 /// The binding and core services the `/dev/fuse` driver calls.
+#[cfg(test)]
 pub trait Attachment: Send + Sync {
     /// The core serving this binding's operations.
     fn core(&self) -> &dyn Core;
@@ -123,10 +123,12 @@ pub trait Device: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when writing the device fails. `ENOENT` means
-    /// the kernel no longer waits for the request; `ENODEV` ends the
-    /// connection cleanly; any other error or short write is fatal.
+    /// Returns an I/O error when writing to the device fails.
+    /// [`serve_direct`] requires the entire reply to be written in one call.
     fn send(&self, reply: &[u8]) -> io::Result<usize>;
+
+    /// Observes successful direct negotiation after the device takes its reply.
+    fn protocol_settled(&self, _negotiated: Negotiated) {}
 }
 
 impl Device for File {
@@ -151,6 +153,8 @@ pub enum EndReason {
     Eof,
     /// [`Device::receive`] or [`Device::send`] reported `ENODEV`.
     DeviceGone,
+    /// The direct core ended the loop after the current request.
+    CoreStopped,
 }
 
 /// Result of a `/dev/fuse` connection that ended cleanly.
@@ -167,13 +171,13 @@ pub struct Ended {
 /// Fatal error that ended a `/dev/fuse` connection.
 #[derive(Debug)]
 pub enum DriverError {
-    /// [`Attachment::root`] returned `NodeId(0)`, which FUSE reserves.
+    /// The core returned a root node id of zero, which FUSE reserves.
     InvalidRoot,
     /// Reading a request frame from the device failed.
     Receive(io::Error),
     /// Writing a reply frame to the device failed.
     Send(io::Error),
-    /// [`Device::send`] wrote fewer bytes than the whole encoded reply.
+    /// [`Device::send`] returned a count different from the encoded length.
     ShortSend {
         /// The encoded reply length.
         expected: usize,
@@ -195,8 +199,10 @@ pub enum DriverError {
         /// Why negotiation refused it.
         refused: InitRefused,
     },
-    /// [`Session::finish`] refused a reply built by the driver.
+    /// [`Session::finish`](crate::session::Session::finish) refused a reply built by the driver.
     Finish(FinishError),
+    /// The decoder refused an INIT request.
+    MalformedInit(Malformed),
     /// The driver exhausted its internal handle or undo-request id range.
     IdExhausted,
 }
@@ -222,6 +228,9 @@ impl fmt::Display for DriverError {
                 )
             }
             Self::InitRefused { refused, .. } => write!(formatter, "fuse init refused: {refused}"),
+            Self::MalformedInit(malformed) => {
+                write!(formatter, "malformed fuse init: {malformed:?}")
+            }
             Self::Finish(error) => write!(formatter, "fuse reply finish failed: {error}"),
             Self::IdExhausted => formatter.write_str("fuse driver internal id range exhausted"),
         }
@@ -239,6 +248,7 @@ impl Error for DriverError {
             | Self::ShortSend { .. }
             | Self::Overloaded
             | Self::RequestIdOutOfRange(_)
+            | Self::MalformedInit(_)
             | Self::IdExhausted => None,
         }
     }
@@ -257,6 +267,7 @@ impl Error for DriverError {
 /// Returns [`DriverError`] if the root id is `0`, `INIT` is refused, a
 /// frame or session error occurs, a request id enters the reserved upper
 /// half, or device I/O fails fatally.
+#[cfg(test)]
 pub fn serve<D: Device + ?Sized, A: Attachment + ?Sized>(
     device: &D,
     attachment: &A,
@@ -305,6 +316,7 @@ pub(super) const fn swap_node_id(root: NodeId, id: u64) -> Option<u64> {
     if swapped == 0 { None } else { Some(swapped) }
 }
 
+#[cfg(test)]
 pub(super) fn is_enoent(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(Errno::ENOENT.get())
 }
@@ -314,17 +326,21 @@ pub(super) fn is_enodev(error: &io::Error) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HandleKind {
+pub enum HandleKind {
+    /// A handle granted by OPEN.
     File,
+    /// A handle granted by OPENDIR.
     Directory,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) enum HandleSlot {
     Idle(HandleCap),
     InUse { undo: bool },
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) struct HandleEntry {
     pub(super) kind: HandleKind,
@@ -360,6 +376,7 @@ impl PendingReply {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) enum EndState {
     Running,
@@ -367,6 +384,7 @@ pub(super) enum EndState {
     Failed(DriverError),
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) struct DriverState {
     pub(super) session: Session,
@@ -379,6 +397,7 @@ pub(super) struct DriverState {
     pub(super) end: EndState,
 }
 
+#[cfg(test)]
 impl DriverState {
     fn new() -> Self {
         Self {
@@ -398,9 +417,7 @@ impl DriverState {
     }
 
     pub(super) fn alloc_fh(&mut self) -> Result<u64, DriverError> {
-        let fh = self.next_fh.ok_or(DriverError::IdExhausted)?;
-        self.next_fh = fh.checked_add(1);
-        Ok(fh)
+        allocate_handle_number(&mut self.next_fh).ok_or(DriverError::IdExhausted)
     }
 
     pub(super) fn alloc_undo_id(&mut self) -> Result<RequestId, DriverError> {
@@ -429,9 +446,11 @@ impl DriverState {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) struct SharedState(Mutex<DriverState>);
 
+#[cfg(test)]
 impl SharedState {
     fn new() -> Self {
         Self(Mutex::new(DriverState::new()))
@@ -446,6 +465,7 @@ impl SharedState {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) enum SendOutcome {
     Sent,
@@ -454,19 +474,17 @@ pub(super) enum SendOutcome {
     Fatal(DriverError),
 }
 
+#[cfg(test)]
 pub(super) fn send_reply<D: Device + ?Sized>(device: &D, bytes: &[u8]) -> SendOutcome {
-    match device.send(bytes) {
-        Ok(written) if written == bytes.len() => SendOutcome::Sent,
-        Ok(written) => SendOutcome::Fatal(DriverError::ShortSend {
-            expected: bytes.len(),
-            written,
-        }),
-        Err(error) if is_enoent(&error) => SendOutcome::Gone,
-        Err(error) if is_enodev(&error) => SendOutcome::DeviceGone,
-        Err(error) => SendOutcome::Fatal(DriverError::Send(error)),
+    match write_reply(device, bytes) {
+        Ok(()) => SendOutcome::Sent,
+        Err(DriverError::Send(error)) if is_enoent(&error) => SendOutcome::Gone,
+        Err(DriverError::Send(error)) if is_enodev(&error) => SendOutcome::DeviceGone,
+        Err(error) => SendOutcome::Fatal(error),
     }
 }
 
+#[cfg(test)]
 pub(super) fn release_handle<A: Attachment + ?Sized>(
     attachment: &A,
     kind: HandleKind,
@@ -479,5 +497,48 @@ pub(super) fn release_handle<A: Attachment + ?Sized>(
         HandleKind::Directory => attachment
             .core()
             .release_directory(binding, request, handle),
+    }
+}
+
+/// Issues a handle number once, even if the reply carrying it is refused.
+fn allocate_handle_number(next: &mut Option<u64>) -> Option<u64> {
+    let fh = (*next)?;
+    *next = fh.checked_add(1);
+    Some(fh)
+}
+
+enum Received<'a> {
+    Frame(&'a [u8]),
+    Interrupted,
+    End(EndReason),
+}
+
+fn receive_frame<'a>(
+    device: &(impl Device + ?Sized),
+    buffer: &'a mut [u8],
+) -> Result<Received<'a>, DriverError> {
+    match device.receive(buffer) {
+        Ok(0) => Ok(Received::End(EndReason::Eof)),
+        Ok(len) => buffer.get(..len).map(Received::Frame).ok_or_else(|| {
+            DriverError::Receive(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "device receive returned more bytes than the buffer",
+            ))
+        }),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(Received::Interrupted),
+        Err(error) if is_enodev(&error) => Ok(Received::End(EndReason::DeviceGone)),
+        Err(error) => Err(DriverError::Receive(error)),
+    }
+}
+
+/// Performs one write and preserves its error for the serving loop to interpret.
+fn write_reply(device: &(impl Device + ?Sized), bytes: &[u8]) -> Result<(), DriverError> {
+    match device.send(bytes) {
+        Ok(written) if written == bytes.len() => Ok(()),
+        Ok(written) => Err(DriverError::ShortSend {
+            expected: bytes.len(),
+            written,
+        }),
+        Err(error) => Err(DriverError::Send(error)),
     }
 }
