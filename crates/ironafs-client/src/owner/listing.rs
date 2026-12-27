@@ -10,7 +10,7 @@ use ironafs_proto::{
     DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, OperationGrants,
     Procedure, ServerUuid, Uniquifier, Vnode, VolumeId,
     directory::Directory,
-    fs::{self, FetchPlan, FetchStatus, FileAssembly, Status, StatusReply},
+    fs::{self, FetchPlan, FetchStatus, FileAssembly, Status, StatusRecord, StatusReply},
     vl::{self, GetAddrs, Lookup, LookupDiagnostics, Site},
 };
 use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
@@ -551,11 +551,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
             |owner, read| {
                 let (child, grant, directory_status) = read.lookup_entry(owner, parent, name)?;
                 let (end, answer) = if let Some(child) = child {
-                    let (status, _, _) = read.status(owner, child)?;
-                    let answer = if status.status.kind() == ObjectKind::Link {
-                        Err(ListingError::LinkOrMount)
-                    } else {
-                        Ok(Some((status.fid, status.status)))
+                    let (record, _, _) = read.status_record(owner, child)?;
+                    let answer = match record {
+                        StatusRecord::Known(status) if status.status.kind() == ObjectKind::Link => {
+                            Err(ListingError::LinkOrMount)
+                        }
+                        StatusRecord::Known(status) => Ok(Some((status.fid, status.status))),
+                        StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
                     };
                     (PublicationEnd::Status, answer)
                 } else {
@@ -1183,8 +1185,30 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'a, impl Datagram>,
         fid: FileId,
     ) -> Result<(StatusReply, Ticket, Connection<'a>), ListingError> {
+        let (record, ticket, link) = self.status_record(owner, fid)?;
+        match record {
+            StatusRecord::Known(status) => Ok((status, ticket, link)),
+            StatusRecord::UnknownKind { refusal, .. } => {
+                self.hold_answer(PublicationEnd::Status, None, Err(refusal.into()))
+            }
+        }
+    }
+
+    fn status_record<'a>(
+        &mut self,
+        owner: &mut Owner<'a, impl Datagram>,
+        fid: FileId,
+    ) -> Result<(StatusRecord, Ticket, Connection<'a>), ListingError> {
         self.reserve_ticket()?;
         let call = FetchStatus::new(fid)?;
+        let mount = self.mount;
+        let decode = |bytes: &[u8]| {
+            if mount {
+                call.decode_record(bytes)
+            } else {
+                call.decode(bytes).map(StatusRecord::Known)
+            }
+        };
         let (result, link) = owner.listing_call(
             self.request,
             self.connection,
@@ -1194,21 +1218,21 @@ impl VolumeRead<'_> {
                 FetchStatus::REQUEST_CAP as usize,
                 FetchStatus::REPLY_CAP as usize,
             ),
-            (None, |bytes: &[u8]| call.decode(bytes).is_ok()),
+            (None, |bytes: &[u8]| decode(bytes).is_ok()),
         )?;
         let mut ticket = result
             .ticket
             .ok_or(ListingError::Stale(Procedure::FetchStatus))?;
         let status = owner.checked_reply(
             self.connection,
-            call.decode(&result.reply.bytes).map_err(ListingError::from),
+            decode(&result.reply.bytes).map_err(ListingError::from),
         )?;
         if self.mount {
             require_extent(status)?;
         }
-        ticket.volume = Some(status.fid.volume);
+        ticket.volume = Some(fid.volume);
         self.tickets.push(ticket.clone());
-        if let Err(error) = self.check_directory_version(status) {
+        if let Err(error) = self.check_directory_version(fid, status) {
             return self.hold_answer(PublicationEnd::Status, None, Err(error));
         }
         Ok((status, ticket, link))
@@ -1376,13 +1400,18 @@ impl VolumeRead<'_> {
     }
 
     /// A later status must agree with the checked directory from the first visit.
-    fn check_directory_version(&self, reply: StatusReply) -> Result<(), ListingError> {
+    fn check_directory_version(
+        &self,
+        file: FileId,
+        record: StatusRecord,
+    ) -> Result<(), ListingError> {
         if let Some(&(_, earlier_length, earlier_version)) = self
             .directory_versions
             .iter()
-            .find(|&&(fid, _, _)| fid == reply.fid)
-            && (reply.status.kind() != ObjectKind::Directory
-                || reply.status.extent() != Some((earlier_length, earlier_version)))
+            .find(|&&(fid, _, _)| fid == file)
+            && !matches!(record, StatusRecord::Known(reply)
+                if reply.status.kind() == ObjectKind::Directory
+                    && reply.status.extent() == Some((earlier_length, earlier_version)))
         {
             return Err(Error {
                 procedure: Procedure::FetchStatus,
@@ -1399,16 +1428,12 @@ fn decode_entry<'a>(lookup: Lookup<'_>, bytes: &'a [u8]) -> Result<vl::LookupRep
     lookup.decode(bytes, &mut LookupDiagnostics::default())
 }
 
-fn require_extent(status: StatusReply) -> Result<(), ListingError> {
-    status
-        .status
-        .extent()
-        .map(|_| ())
-        .ok_or(ListingError::Plan(Error {
-            procedure: Procedure::FetchStatus,
-            kind: ErrorKind::ReplyInvalid,
-            field: "status extent",
-        }))
+fn require_extent(status: StatusRecord) -> Result<(), ListingError> {
+    status.extent().map(|_| ()).ok_or(ListingError::Plan(Error {
+        procedure: Procedure::FetchStatus,
+        kind: ErrorKind::ReplyInvalid,
+        field: "status extent",
+    }))
 }
 
 fn check_extent(planned: StatusReply, fetched: StatusReply) -> Result<(), ListingError> {
