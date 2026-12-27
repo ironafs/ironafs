@@ -720,11 +720,14 @@ this page's `[OWN]` where no other tag stands.
      come. The process or machine can be held between the check and the system
      call, and the system can hold a packet after hand-off. For each run, the
      lab must enforce the end by cutting the network outside the test machine
-     on its own clock. Arm the cut before the start. Measure the offset between
-     its clock and the boot clock, and let it fire before the end by more than
-     that offset and its error. It stays until the test machine is off or
-     reset, so that no held packet leaves later. Both clocks' readings are part
-     of the run's record.
+     on its own clock. Arm the cut before the start. Its clock and the boot
+     clock count from different points: measure how they relate, and set the
+     cut on its own clock to a time after the mark and before the end. The time
+     left before the end is more than all errors together: of that measurement,
+     of the drift between the clocks during the run, and of the boot clock's
+     step after a sleep. It stays until the test machine is off or reset, so
+     that no held packet leaves later. Both clocks' readings are part of the
+     run's record.
 6. **Lab limits** `[ADR 0015, "Prerequisites": Working]`. Keep the isolation
    of point 2. Run in the lab, cut off from all other hosts. Serve one
    anonymous context and one volume, with synthetic data. Between requests
