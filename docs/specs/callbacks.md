@@ -525,21 +525,17 @@ is broken.
    entry, data, listing, fetch or grant derived from it, including in
    the OS. Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
-   location keeps C33's own rules. **One exception,** for the later
-   operations of one directory handle
-   ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md),
-   point 1). It keeps, to compare them, the location values it was
-   opened under and the directory's version and entry count; and, to find
-   where a cookie continues, one mark and the furthest position given
-   out. For every page, the empty last one too, fetch the listing and
-   authority afresh (C22, point 6), and check the cookie, location
-   values, version and count ([vfs-contract.md](vfs-contract.md), 5.5,
-   point 3) before anything of the page is delivered. A difference fails
-   with `Stale`; location values that cannot be had fail the operation
-   too ([volume-incarnation.md](volume-incarnation.md), 5.4, point 1). A
-   binding likewise keeps file mappings out of this path unless its C15 gate
-   establishes the required fault and revocation behavior. Keep callback trust
-   at none and send no keepalive in this path. The K establishment, scheduling
+   location keeps C33's own rules. **One exception:** a node or an open
+   handle may keep what
+   [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
+   and 3, allows, to name its object, to compare and to refuse. For every
+   page of a listing, the empty last one too, fetch the listing and
+   authority afresh (C22, point 6). A page that continues a listing fails
+   with `Stale` if the directory changed; one from the start begins anew
+   ([vfs-contract.md](vfs-contract.md), 5.5, point 3). A binding likewise keeps
+   file mappings out of this path unless its C15 gate establishes the
+   required fault and revocation behavior. Keep callback trust at none
+   and send no keepalive in this path. The K establishment, scheduling
    and trust rules apply to the wider service.
    See [keepalive-and-server-time.md](keepalive-and-server-time.md),
    5.6, points 1 to 10. TC1 and ADR
@@ -1108,9 +1104,9 @@ point 7). The service never sends a datagram itself.
      is fenced on the other five values: the check names each value that
      changed, and a change of the local volume epoch alone does not fail
      it. No entry keeps its tuple, so no serve compares it again, and
-     no later reader can reach it under any epoch. What a directory handle
-     keeps for its later operations (5.1.1, point 2; ADR 0016, point 1) is
-     no such answer: it is served to no one and grants nothing.
+     no later reader can reach it under any epoch. What a node or
+     an open handle keeps (5.1.1, point 2; ADR 0016, point 3) is no such
+     answer: it is served to no one and grants nothing.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
    Before giving an answer from K, the cache runs the fence check
    (point 2) against the entry's recorded tuple. A failed check makes the entry
@@ -2095,7 +2091,7 @@ This specification's own choices:
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6, 8 and 9; decision 2, points 3 and 5; tests 3 and 10 | 1, 5.6, 8, 9, 10 |
 | D3 | DECISION | [rx.md](rx.md): 5.2, 5.4, 5.6, 5.7, 5.9 to 5.12 and section 7; [xdr.md](xdr.md): 5.1, 5.2 and 5.4 | 2, 5, 6, 10 |
 | D4 | DECISION | the VL and FS read specification (#65): its 5.1.3, points 1, 3 and 6 (the file id, the promise words handed here, the UUID's encoding) | 5.1.3, 5.5 |
-| D6 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1 | 5.1.1, 5.6 |
+| D6 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3 | 5.1.1, 5.6 |
 | D5 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | SR4 | OBSERVED | [rx.md](rx.md), 12.1, repeat of recording 001 | 5.1.1, 12.1, 13 |
 | CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |

@@ -1167,9 +1167,9 @@ C19.
 
 1. Data from an unauthenticated call lives only in that request's buffers:
    no cache entry, no shared fetch, no reuse.
-   (Partly superseded by ADR 0016, point 1: a directory handle keeps a few
-   values for its own later operations, to compare them, and one mark and one
-   position, to find where a cookie continues.)
+   (Partly superseded by ADR 0016, points 1 and 3: a node or an open handle
+   may keep what names and binds it, and a directory handle the state of its
+   listing.)
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
@@ -1253,7 +1253,7 @@ active context caches its own copy. That cost is accepted (Consequences).
    daemon holds, never the bound values themselves.
    (Partly superseded by ADR 0016, point 1, only where nothing may be kept
    between requests: there the snapshot is the directory's version and entry
-   count, and each page is compared with the live directory.)
+   count, and each page after the first is compared with it.)
 8. **A shared fetch shares data, never authority,** and only inside one
    context and generation. Identical requests already authorised there may
    share one RPC. A reader in another context never joins a fetch.

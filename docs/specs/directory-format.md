@@ -123,7 +123,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    - caching the decoded result, directory snapshots, enumeration cookies
      and the rights needed to use them: ADR 0004, C22, points 6 and 7, and
      the cache's specifications; where nothing may be kept between requests,
-     [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1;
+     [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1,
+     and the mount's own specification;
    - how a name is presented on each operating system, and whether it can
      be reversed: the name codec, specified with the contract (#67; ADR
      0004, L24, L25 and L29). The decoder hands the codec raw bytes;

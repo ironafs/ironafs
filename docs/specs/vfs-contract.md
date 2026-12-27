@@ -577,17 +577,12 @@ C13.2, C13.3: Firm].
    - **It keeps the directory's contents.** The cookie is checked against
      those, and a change of the live directory alone does not make it stale
      [ADR 0004 C22.7: Firm] (issue #496).
-   - **Nothing may be kept between requests.** The page is fetched afresh,
-     and the listing fails with `Stale` if the live directory's version or
-     entry count differs from the handle's snapshot. That holds for the
-     empty last page too. A page from cookie 0 brings a new snapshot, which
-     takes effect with the claim of its reply (5.9, point 2). The volume's
-     incarnation is bound at the open and compared on every later operation
-     of the handle that asks a server, a page from cookie 0 and
-     `get_information` included. A difference gives `Stale` and finishes the
-     handle. Values that cannot be had fail the operation and are never a
-     match (volume-incarnation.md, 5.4, point 1). The state for cookies does
-     not grow with the pages read [ADR 0016, point 1: Firm].
+   - **Nothing may be kept between requests.** Each page is fetched afresh.
+     A page from cookie 0 begins a new snapshot, the directory's version and
+     entry count. Every later page, the empty last one too, fails with
+     `Stale` if either differs from it [ADR 0016, point 1: Firm]. The rest of
+     what that point asks (cookies, the volume's incarnation) is met as the
+     mount's own specification says, and no code is written before it does.
 
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
@@ -950,16 +945,11 @@ this page does not claim that no old data is delivered after a break.
       credential change finds no record and fails it; then compare the
       ticket's credential and rights generations with the current ones;
       check that the handle or caller
-      is still live, that a listing page, where nothing may be kept between
-      requests, finds the handle's snapshot and mark as they were when the
-      page was made (5.5, point 3; if not, the page fails with `Stale`),
-      that no node of the lock set has a gate in this binding for the state the
-      reply needs (point 5), and that the binding has no overflow pending;
+      is still live, that no node of the lock set has a gate in this
+      binding for the state the reply needs (point 5), and that the
+      binding has no overflow pending;
    4. **claim:** attempt the claim of 5.8, point 4, with the reply if the
-      check passed, or attempt nothing if it failed. If it is won with the
-      reply of a listing page where nothing may be kept, the first one
-      included, the handle's snapshot, mark and furthest position take their
-      new values here, and in no other case (ADR 0016, point 1);
+      check passed, or attempt nothing if it failed;
    5. release the lock set;
    6. if the claim was won with the reply, write the reply to the kernel,
       with no core lock held; if it was won with the deadline's error,
@@ -1463,7 +1453,7 @@ lookup (5.4, point 6).
 | C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::drain_timeout_is_purge_failure`, `binding::ack_only_after_purge` |
 | C39, point 2 | 5.8, point 8 | `ironafs-client`: `ingress::executor_full_is_busy_and_counted` |
 | C39, point 4 | 5.8, point 6; 5.9, points 1 and 2 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::lock_set_in_key_order` (lock-order check in the simulator) |
-| ADR 0016, points 1 and 2 | 5.5, point 3; 5.6, point 7; 5.7, point 1; 5.9, point 2 | none yet: they come with the code that serves such a listing and such attributes |
+| ADR 0016, points 1 and 2 | 5.5, point 3; 5.6, point 7; 5.7, point 1 | none yet: they come with the code that serves such a listing and such attributes |
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
 | L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
@@ -1669,7 +1659,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
-| ADR 0016 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 2 | 5.5, 5.6, 5.7, 5.9 |
+| ADR 0016 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 2 | 5.5, 5.6, 5.7 |
 | ADR 0004 | DECISION | [ADR 0004](../adr/0004-architecture.md), parts 1 to 4, accepted 2026-11-20: the decisions of section 1, and S1, S2 | throughout |
 | Seams | DECISION | [The seams specification](seams-and-scheduling.md), draft (2026-11-21): 4, 5.3, 5.4 point 2, 5.6 points 6 and 7, 5.7 point 4, 5.8, section 13 Q3 | 5.8, 5.9, 5.12 point 7 |
 | Callbacks | DECISION | The callback service specification, draft, issue #66 (pull request #119): section 4's terms "Fence tuple", "Fence table" and "Ticket"; 5.6, points 1 to 3 and row P1 of point 9 | 4, 5.9 points 2, 3 and 7, 13 Q9 |

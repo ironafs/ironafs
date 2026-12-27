@@ -22,7 +22,7 @@ decides anything that is hard to change later.
 | [0010](0010-linux-role-id-and-capability-validators.md) | Fuzz the Linux role ID and capability read-back validators | accepted 2026-12-14 by the owner (#403) |
 | [0011](0011-linux-abi-headers-before-implementation.md) | Mirror approved Linux ABI headers before implementation | accepted 2026-12-14 by the owner (#401); partly supersedes [0005](0005-ironafs-os.md), points 2 and 6.7 |
 | [0015](0015-callback-admission.md) | When the client answers a fileserver's callbacks | accepted 2026-12-25 by the owner (#492); amended 2026-12-26 (#568); partly supersedes [0004](0004-architecture.md) (C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23, what remains), for incoming connections only |
-| [0016](0016-uncached-mount-listings-and-times.md) | Listings and file times of a mount that keeps nothing | accepted 2026-12-26 by the owner (#90); partly supersedes [0004](0004-architecture.md) (C20, point 1, and C22, point 7, for a directory listing where nothing may be kept between requests); reads L1, point 2, and C46, point 4, for access and change times |
+| [0016](0016-uncached-mount-listings-and-times.md) | Listings and file times of a mount that keeps nothing | accepted 2026-12-26 by the owner (#90); partly supersedes [0004](0004-architecture.md) (C20, point 1, and C22, point 7, where nothing may be kept between requests); reads L1, point 2, and C46, point 4, for access and change times |
 
 ## How an ADR is made
 
