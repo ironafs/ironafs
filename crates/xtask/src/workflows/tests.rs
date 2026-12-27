@@ -36,25 +36,27 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_only_the_fuse_driver_mount_block() {
+fn approved_base_removes_only_the_lab_mount_step() {
     let next_step =
         "      - name: Run the filesystem tests of linux-statvfs on filesystems made for them\n";
-    let executable_check = "          test -x \"$fuse_binary\"\n";
+    let lab_step = "      - name: Run the kernel tests of the first read-only mount\n";
+    let inventory_check =
+        "          listed=$(timeout --signal=KILL 10s \"$binary\" --list --ignored)\n";
     for source in [
         include_str!("../../../../.github/workflows/ci.yml"),
         include_str!("../../../../.github/workflows/ci-main.yml"),
     ] {
-        let (before, rest) = source.split_once("\n\n          fuse_binary=").unwrap();
+        let (before, rest) = source.split_once(lab_step).unwrap();
         let (_, after) = rest.split_once(next_step).unwrap();
         let base = self_test::approved_base(source).unwrap();
         assert!(
-            base == format!("{before}\n{next_step}{after}"),
-            "approved base must differ only by the FUSE driver mount-test block"
+            base == format!("{before}{next_step}{after}"),
+            "approved base must differ only by the lab mount-test step"
         );
 
         let planted = source.replacen(
-            executable_check,
-            &format!("{executable_check}          :\n"),
+            inventory_check,
+            &format!("{inventory_check}          :\n"),
             1,
         );
         assert_ne!(planted, source);

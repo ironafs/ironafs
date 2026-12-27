@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# For the evidence runs of ADR 0015 in a closed lab, and for nothing else:
-# no shipped crate may depend on it (`cargo xtask check-deps`).
+# For isolated lab programs. No shipped crate may depend on this crate
+# (`cargo xtask check-deps`).
 [package]
 name = "ironafs-rx-lab"
-description = "Joins the IronAFS connection owner to real sockets for lab evidence runs"
+description = "Isolated IronAFS read experiments and model servers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,10 +16,12 @@ publish.workspace = true
 [dependencies]
 ironafs-client.workspace = true
 ironafs-config.workspace = true
+ironafs-fuse = { workspace = true, features = ["direct-mount"] }
 ironafs-net.workspace = true
 ironafs-proto.workspace = true
 ironafs-rx.workspace = true
 ironafs-time.workspace = true
+ironafs-vfs.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ironafs-os.workspace = true

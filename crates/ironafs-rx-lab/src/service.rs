@@ -7,6 +7,7 @@
 use core::fmt;
 
 use ironafs_rx::acceptor::{Procedure, Request};
+use ironafs_time::{Rng, RngError};
 
 /// The whole request of procedure 65538.
 pub const IDENTITY_QUESTION: [u8; 4] = [0x00, 0x01, 0x00, 0x02];
@@ -21,6 +22,20 @@ const CAPABILITY_COUNT: usize = 108 * 4 + 3;
 pub struct Identity([u8; ANSWER]);
 
 impl Identity {
+    /// Draws a fresh version-four host UUID for one run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the random source's failure.
+    pub fn draw(random: &dyn Rng) -> Result<Self, RngError> {
+        let mut uuid = [0; 16];
+        random.fill(&mut uuid)?;
+        let [_, _, _, _, _, _, version, _, variant, ..] = &mut uuid;
+        *version = *version & 0x0f | 0x40;
+        *variant = *variant & 0x3f | 0x80;
+        Ok(Self::new(uuid))
+    }
+
     /// Lays out the answer: no address, one empty capability word, and the
     /// UUID with each of its last eight octets in a word of its own.
     #[must_use]
@@ -59,6 +74,18 @@ impl Identity {
                 identity: true,
             },
         ]
+    }
+}
+
+/// Bytes drawn from the Linux system through the random seam.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct SystemRandom;
+
+#[cfg(target_os = "linux")]
+impl Rng for SystemRandom {
+    fn fill(&self, bytes: &mut [u8]) -> Result<(), RngError> {
+        ironafs_os::fill_random(bytes).map_err(|_| RngError::new())
     }
 }
 

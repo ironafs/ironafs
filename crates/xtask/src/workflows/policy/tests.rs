@@ -12,12 +12,25 @@ const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../../.github/workflows/ci-main.yml");
 
 #[test]
-fn reviewed_blob_refuses_base_only_pr_blobs_for_candidate_and_merge() {
+fn reviewed_blob_accepts_base_only_pr_blobs_only_in_baseline_roles() {
     for &oid in PR_BASE_BLOBS {
         assert!(!PR_BLOBS.contains(&oid));
-        assert!(reviewed_blob(Classification::Pr, Role::Prior, oid));
-        assert!(!reviewed_blob(Classification::Pr, Role::Candidate, oid));
-        assert!(!reviewed_blob(Classification::Pr, Role::Merge, oid));
+        for (role, reviewed) in [
+            (Role::Prior, true),
+            (Role::Base, true),
+            (Role::Default, true),
+            (Role::Candidate, false),
+            (Role::Merge, false),
+            (Role::Other, false),
+        ] {
+            assert_eq!(
+                reviewed_blob(Classification::Pr, role, oid),
+                reviewed,
+                "{}",
+                role.name()
+            );
+            assert!(!reviewed_blob(Classification::Main, role, oid));
+        }
     }
 }
 
@@ -51,7 +64,7 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 }
 
 #[test]
-fn classify_refuses_a_changed_fuse_driver_mount_block() {
+fn classify_refuses_changed_mount_test_steps() {
     use crate::workflows::{Workflow, self_test::inventory};
 
     let inventory = inventory(Role::Candidate, &[]).unwrap();
@@ -63,18 +76,25 @@ fn classify_refuses_a_changed_fuse_driver_mount_block() {
         let file = Workflow::new(name.into(), source.into()).unwrap();
         assert_eq!(super::classify(&file, &inventory, None, sources), Ok(class));
 
-        let changed = source.replacen(
-            "run_fuse_mount_test show_a_listing",
-            "run_fuse_mount_test show_a_listing_changed",
-            1,
-        );
-        assert_ne!(changed, source);
-        let file = Workflow::new(name.into(), changed).unwrap();
-        assert_eq!(
-            super::classify(&file, &inventory, None, sources),
-            Err("unreviewed workflow definition: shell, action, data flow or syntax differs from the approved blob".into()),
-            "{name}"
-        );
+        for (approved, refused) in [
+            (
+                "run_fuse_mount_test show_a_listing",
+                "run_fuse_mount_test show_a_listing_changed",
+            ),
+            (
+                r#""$fixture/lab-tests" --ignored --exact"#,
+                r#""$fixture/lab-tests" --exact"#,
+            ),
+        ] {
+            let changed = source.replacen(approved, refused, 1);
+            assert_ne!(changed, source);
+            let file = Workflow::new(name.into(), changed).unwrap();
+            assert_eq!(
+                super::classify(&file, &inventory, None, sources),
+                Err("unreviewed workflow definition: shell, action, data flow or syntax differs from the approved blob".into()),
+                "{name}: {refused}"
+            );
+        }
     }
 }
 
