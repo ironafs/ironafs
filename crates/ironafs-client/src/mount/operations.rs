@@ -18,7 +18,7 @@ use crate::{
     ReadCheck, UncheckedRead,
     mount_tables::{
         MountTables,
-        handles::{self, HandleUse, KeptRight},
+        handles::{HandleUse, KeptRight},
     },
 };
 
@@ -293,35 +293,23 @@ pub(super) fn draw_nonce(random: &dyn Rng) -> Result<u128, VfsError> {
     Ok(u128::from_be_bytes(bytes))
 }
 
-fn table_evidence(evidence: LocationEvidence) -> handles::LocationEvidence {
-    handles::LocationEvidence {
-        read_write: evidence.read_write_id,
-        read_only: evidence.read_only_id,
-        server: evidence.server,
-    }
-}
-
-fn opened_location<T>(opened: &Located<T>) -> handles::LocationEvidence {
-    handles::LocationEvidence {
-        read_write: Some(opened.volume),
-        read_only: opened.read_only_id,
+fn opened_location<T>(opened: &Located<T>) -> LocationEvidence {
+    LocationEvidence {
+        read_write_id: Some(opened.volume),
+        read_only_id: opened.read_only_id,
         server: Some(opened.server),
     }
 }
 
 fn require_location(evidence: LocationEvidence) -> Result<(), ListingError> {
-    table_evidence(evidence)
-        .require_complete()
-        .map_err(location_error)
+    evidence.require_complete().map_err(location_error)
 }
 
 fn compare_location(
     handle: &mut HandleUse<'_>,
     evidence: LocationEvidence,
 ) -> Result<(), ListingError> {
-    handle
-        .check_location(table_evidence(evidence))
-        .map_err(location_error)
+    handle.check_location(evidence).map_err(location_error)
 }
 
 fn location_error(error: VfsError) -> ListingError {
