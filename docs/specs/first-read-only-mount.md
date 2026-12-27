@@ -27,7 +27,7 @@ this mount only.
 | C16, point 3 | "The last check is at **submission**: the binding checks the reply's context, generation, grant and node state in the same step that writes it to the kernel or to the SMB connection." | Firm | 5.2 |
 | C18, points 1 and 7 | "Every private cache entry carries the id and credential generation of the credential context (C40) that fetched it, and is read only under them."; "access stops at once, late fetches are fenced off" | Firm | 5.7, 5.11 |
 | C19, point 1 | "Bytes, status, lookups, routing and grants obtained without authentication (Rx's null class) are never used to answer a request made under a credential" | Firm | 5.1 |
-| C20, point 1 | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." As [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 3, narrows it, in effect only with the owner's merge of that record (Q7) | Working | 5.1, 5.7 |
+| C20, point 1 | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." As [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 3, narrows it | Working | 5.1, 5.7 |
 | C22, points 2 and 6 | "Where it cannot be made reliably, the reader's own data fetch decides."; "each need the reader's own current grant on every directory consulted." | Firm | 5.8 |
 | C22, point 7 | "the cookie is checked against the handle's own snapshot, not against the directory's live version." As ADR 0016, point 1, supersedes it in part | Firm | 5.9 |
 | C24, points 3 and 7 | "Weak evidence never evicts another context's data or the pool's, never retires their handles"; "Nothing the callback service receives, probe or break, raises it; such input may only lower trust." | Firm | 5.6, 5.10 |
@@ -613,7 +613,7 @@ this page's `[OWN]` where no other tag stands.
    qualify".
 3. **Sessions and accounts** `[ADR 0004 C18.7: Firm]`. The mount program does
    not notice that either ends. Under point 2 the test ends the mount first.
-   Any wider use needs this solved (Q8).
+   Any wider use needs this solved (Q7).
 4. **Where the code lives** `[OWN]`. The runner is in `ironafs-client`; the
    mount program is in the unpublished `ironafs-rx-lab`, on which no shipped
    crate may depend; `serve_direct` is compiled outside tests for that program
@@ -848,7 +848,7 @@ in each case, for Q2.
 |---|---|---|---|
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md), the lines of section 1, and C37 | all |
 | D2 | DECISION | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 and "Prerequisites" | 5.4, 5.10, 5.11 |
-| D3 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 to 3; point 3 in effect only with the owner's merge | 5.6 to 5.9, 5.11 |
+| D3 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 to 3 | 5.6 to 5.9, 5.11 |
 | D4 | DECISION | [callbacks.md](callbacks.md), 5.1.1, and [rx.md](rx.md), 5.2, 5.7, point 14, and 5.10, point 11 | 5.2, 5.3, 5.10 |
 | D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.7, 5.9, 7 and Q1 | 5.6, 5.8 |
 | D6 | DECISION | [volume-incarnation.md](volume-incarnation.md), 5.1.1 and 5.4 | 5.6 |
@@ -887,9 +887,7 @@ None of its own. What one kernel did with these messages is in fuse-codec.md,
 - **Q6. The first real server.** Rows 1, 1a and 2 of ADR 0015 need their full
   evidence, or the owner extends the evidence program's paragraph to this mount
   program. Blocks: any run against a real server.
-- **Q7. What nodes and handles may keep.** ADR 0016, point 3, is in effect only
-  with the owner's merge of it. Until then no code for nodes or handles merges.
-- **Q8. The end of a session or account.** How does the mount program learn of
+- **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
 
 ## 14. Review
