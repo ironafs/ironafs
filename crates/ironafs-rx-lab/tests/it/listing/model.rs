@@ -166,6 +166,8 @@ impl Model {
             {
                 return Vec::new();
             }
+            // The ping came before the first question, so its answer goes first.
+            self.assert_acks_sent();
             self.answers += 1;
             let mut packets = match self.answers {
                 1 => {
@@ -231,7 +233,17 @@ impl Model {
             (Reply::Abort, 3) => vec![packet(key, 0, 4, 0, &106_u32.to_be_bytes())],
             _ if step == 2 && self.answers < 2 => {
                 self.status = Some(key);
-                vec![question_packet(1, "65538 question")]
+                let question = question_packet(1, "65538 question");
+                if self.outcome != Reply::FirstContact {
+                    return vec![question];
+                }
+                let serial = key.serial + 1;
+                self.acks.push_back((
+                    recorded_ack(SendHeader { serial, ..key }, "ACK reason 7 first 1"),
+                    Vec::new(),
+                ));
+                let ping = recorded_ack(SendHeader { serial: 1, ..key }, "ACK reason 6 first 1");
+                vec![ping, question]
             }
             (Reply::FirstContact, _) => self.recorded_reply(key, step),
             _ => reply(key, &self.replies[step]),
@@ -269,25 +281,12 @@ impl Model {
             _ => 3,
         };
         let mut data = reply(SendHeader { serial, ..request }, &self.replies[step]);
+        // The third call has sent its answer to the ping already.
         let mut ack = SendHeader {
-            serial: request.serial + 1,
+            serial: request.serial + 1 + u32::from(self.calls == 3),
             ..request
         };
-        let completion = if self.calls == 3 {
-            let ping = recorded_ack(
-                SendHeader {
-                    serial: 1,
-                    ..request
-                },
-                "ACK reason 6 first 1",
-            );
-            self.acks.push_back((
-                recorded_ack(ack, "ACK reason 7 first 1"),
-                std::mem::replace(&mut data, vec![ping]),
-            ));
-            ack.serial += 1;
-            "ACK reason 8 first 2"
-        } else if step == 3 {
+        let completion = if step == 3 {
             assert_eq!(data.len(), 2);
             data[0][21] |= 2;
             let last = data.pop().unwrap();
