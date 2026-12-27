@@ -562,8 +562,11 @@ this page's `[OWN]` where no other tag stands.
    after a reply that decoded, whatever was refused then (an entry without a
    usable site, a changed version, a break in between), and after every abort,
    whatever its code: that ends its call and nothing else (ADR 0006, decision
-   1, point 5: Firm). If a server has given the connection up, requests go on
-   failing until one gets no answer.
+   1, point 5: Firm). What came from the server decides, not the error that
+   the request ends with: an abort that is in before the deadline keeps the
+   connection, also if the call is settled after it with `TimedOut`. If a
+   server has given the connection up, requests go on failing until one gets no
+   answer.
 3. **Between requests nothing answers a server** `[OWN]`. Its calls are
    answered only while a call of ours can sponsor them (rx.md, 5.10, point 11).
    No reader here is harmed, as nothing is kept; another client's write may
@@ -688,7 +691,7 @@ is planted `[OWN]`.
 | Id | Order of events | Result | Test | Planted fault |
 |---|---|---|---|---|
 | F1 | the clock fails at the arrival; then FORGET and a release | `TimedOut`, no call; both still work | `no_arrival_no_call` | use the last good sample |
-| F2 | after the last good sample of the drain the clock fails, is in doubt, or the deadline passes; the same before a `Busy` is given, and before an error held in place of an answer; a break waits behind such an error | `TimedOut`, nothing recorded; the error with the break passes | `last_check_samples_again` | reuse the drain's sample; let an error go out without a sample; ask an error for its tickets |
+| F2 | after the last good sample of the drain the clock fails, is in doubt, or the deadline passes; the same before a `Busy` is given, and before an error held in place of an answer; a break is counted before such an error is checked | `TimedOut`, nothing recorded; the error with the break passes | `last_check_samples_again` | reuse the drain's sample; let an error go out without a sample; ask an error for its tickets |
 | F3 | a server never answers; the host sleeps during a call | `TimedOut` after 20 s, the sleep counted; the connection retired; the next request works | `deadline_ends_a_call` | keep the connection; use the awake clock |
 | F4 | INTERRUPT for a request that was answered, then a new request | ignored; the new one is served | D `late_interrupt_ignored` | keep it and apply it to the next request |
 | F5 | each write result but the whole length, for a `lookup`, an open, a page, an error in place of a held reply, a driver's own answer and INIT | no further receive, the handle map unchanged; the core hears "not accepted" where it had answered | D `unclear_write_ends_mount` | go on after `ENOENT`; leave out INIT or the errors |
@@ -723,7 +726,7 @@ is planted `[OWN]`.
 | F34 | a call to a foreign peer is put directly before the owner's hand-off, past the check of the location's address | at once "not sent"; the transport was not asked; the next request works | `foreign_destination_not_sent` | leave it to the transport |
 | F35 | the transport is given a foreign destination directly | nothing leaves | L `transport_guards_destination` | send it |
 | F36 | the policy stops permitting the file server during a call, or the location server before the last check; the suspect count is used up | `Stale`, the connection ends, nothing more is sent, the mount ends | `policy_or_veto_ends_mount` | ask the policy for the file server only; go on with the next request; start the count again at 0 |
-| F37 | a call ends in each way of 5.10, point 2, aborts with the codes −1 and −5 among them | the next request uses the same connection, or a new one, as it says | `connection_after_each_end` | retire after a crossed result or an abort; keep after a malformed reply |
+| F37 | a call ends in each way of 5.10, point 2, but for the policy (F36); aborts with the codes −1 and −5 among them, and an abort that is in before the deadline and settled after it | the next request uses the same connection, or a new one, as it says | `connection_after_each_end` | retire after a crossed result or an abort; retire by the error of the request; keep after a malformed reply |
 | F38 | 5,000 good requests; then, with the bound set low, requests that each lose their connection | two identities used; then one more each, and at the bound `Busy` and its counter | `connections_are_kept` | open for each request; leave out the bound |
 | F39 | a server's call comes again in a later request, and late after the connection was replaced | the count is raised each time; `Stale` or one more empty answer, never the crossed result | `server_repeat_only_refuses` | look at the call number before counting |
 | F40 | between two pages the version changes; only the count differs; either before the empty last page | `Stale` each | `later_page_is_compared` | compare one of the two; end by the saved count |
@@ -875,7 +878,7 @@ None of its own. What one kernel did with these messages is in fuse-codec.md,
 
 Written by `claude-code:claude-opus-5-6`. No review of the present text yet.
 The readings so far, by `codex:gpt-6.2-sol` and `gemini:gemini-4-neon-high`
-(blockers, majors, minors), all failed:
+(blockers, majors, minors), all failed but the last by gemini:
 
 | Text | codex | gemini |
 |---|---|---|
@@ -883,7 +886,8 @@ The readings so far, by `codex:gpt-6.2-sol` and `gemini:gemini-4-neon-high`
 | the present design, first text | 3/10/2 | 0/9/2 |
 | second text | 2/8/4 | 0/3/1 |
 | third text | 0/5/6 | 0/1/0 |
+| fourth text | 0/1/2 | 0/0/0 |
 
-Security failed in all but the last two by gemini. After each reading of the
+Security failed in all but the last three by gemini. After each reading of the
 present design all findings were repaired in one batch. The review record will
 be linked here.
