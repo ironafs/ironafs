@@ -3,7 +3,7 @@
 
 //! The two model servers shared by the datagram and process tests.
 
-use std::{net::Ipv4Addr, path::Path};
+use std::{collections::VecDeque, net::Ipv4Addr, path::Path};
 
 use ironafs_proto::{fs, vl};
 use ironafs_rx::{
@@ -12,17 +12,19 @@ use ironafs_rx::{
         HEADER_SIZE, Header, PACKET_MAX, PAYLOAD_MAX, SendHeader, encode_reply, encode_request,
     },
 };
-use ironafs_test_support::wire::read_fixture;
+use ironafs_test_support::wire::{fixture, read_fixture};
 
 use crate::service::{OWN, payload};
 
 pub(super) const VOLUME: &str = "vol.only1";
 pub(super) const NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nbig.bin\n";
 const FILE_ID: [u8; 12] = [0x20, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0, 1];
+const SR3: &str = include_str!("../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reply {
     Directory,
+    FirstContact,
     Missing,
     Denied,
     Abort,
@@ -37,6 +39,7 @@ pub(super) struct Model {
     pub(super) answers: usize,
     pub(super) uuid: Option<[u8; 16]>,
     status: Option<SendHeader>,
+    acks: VecDeque<(Vec<u8>, Vec<Vec<u8>>)>,
 }
 
 impl Model {
@@ -80,6 +83,7 @@ impl Model {
             answers: 0,
             uuid: None,
             status: None,
+            acks: VecDeque::new(),
         }
     }
 
@@ -111,6 +115,7 @@ impl Model {
     pub(super) fn receive(&mut self, port: u16, bytes: &[u8]) -> Vec<Vec<u8>> {
         let header = Header::decode(bytes.first_chunk().unwrap()).unwrap();
         if header.packet_type == 1 && header.flags == 5 {
+            self.assert_acks_sent();
             let step = match self.calls {
                 0..=2 => self.calls,
                 3 => 2, // The reset invalidated the first status ticket.
@@ -123,6 +128,10 @@ impl Model {
         let packets = self.serve(port, bytes);
         assert_eq!(self.answers - answers, usize::from(answer));
         packets
+    }
+
+    pub(super) fn assert_acks_sent(&self) {
+        assert!(self.acks.is_empty(), "missing client ACK");
     }
 
     /// Whether a datagram asks for the root's status.
@@ -158,21 +167,41 @@ impl Model {
                 return Vec::new();
             }
             self.answers += 1;
-            return match self.answers {
+            let mut packets = match self.answers {
                 1 => {
                     self.uuid = Some(identity_uuid(body));
                     vec![question_packet(2, "213 question")]
                 }
                 2 => {
                     assert_eq!(body, payload(OWN, "213 answer"));
-                    reply(self.status.take().unwrap(), &self.replies[2])
+                    let status = self.status.take().unwrap();
+                    if self.outcome == Reply::FirstContact {
+                        self.recorded_reply(status, 2)
+                    } else {
+                        reply(status, &self.replies[2])
+                    }
                 }
                 _ => panic!("unexpected callback answer"),
             };
+            if self.outcome == Reply::FirstContact {
+                // The callback connection sends question 1, ACK 1, question 2, ACK 2.
+                let serial = 2 * question.call;
+                if self.answers == 1 {
+                    packets[0][16..20].copy_from_slice(&(serial + 1).to_be_bytes());
+                }
+                packets.insert(
+                    0,
+                    recorded_ack(SendHeader { serial, ..question }, "ACK reason 8 first 2"),
+                );
+            }
+            return packets;
         }
         assert_eq!(header.service, ServiceId(service));
         if header.packet_type == 2 {
             assert_eq!(header.flags, 0x21);
+            if self.outcome == Reply::FirstContact {
+                return self.receive_ack(header, body);
+            }
             return Vec::new();
         }
         assert_eq!((header.packet_type, header.sequence), (1, 1));
@@ -189,7 +218,11 @@ impl Model {
             epoch: header.epoch,
             connection: header.connection,
             call: header.call,
-            serial: 20,
+            serial: if self.outcome == Reply::FirstContact {
+                header.serial
+            } else {
+                20
+            },
             service: header.service,
         };
         match (self.outcome, self.calls) {
@@ -200,9 +233,98 @@ impl Model {
                 self.status = Some(key);
                 vec![question_packet(1, "65538 question")]
             }
+            (Reply::FirstContact, _) => self.recorded_reply(key, step),
             _ => reply(key, &self.replies[step]),
         }
     }
+
+    fn receive_ack(&mut self, header: Header, body: &[u8]) -> Vec<Vec<u8>> {
+        let (expected, packets) = self.acks.pop_front().expect("unexpected client ACK");
+        assert_eq!(
+            header,
+            Header::decode(expected.first_chunk().unwrap()).unwrap()
+        );
+        let expected_body = &expected[HEADER_SIZE..];
+        assert_eq!(body.len(), expected_body.len());
+        for (field, bytes) in [
+            ("buffer space", 0..2),
+            ("max skew", 2..4),
+            ("first packet", 4..8),
+            ("previous packet", 8..12),
+            ("echoed serial", 12..16),
+            ("reason", 16..17),
+            ("entry count", 17..18),
+            ("padding", 18..21),
+            ("trailer words", 21..37),
+        ] {
+            assert_eq!(body[bytes.clone()], expected_body[bytes], "ACK {field}");
+        }
+        packets
+    }
+
+    fn recorded_reply(&mut self, request: SendHeader, step: usize) -> Vec<Vec<u8>> {
+        let serial = match self.calls {
+            1 => 1,
+            2 | 3 => 2,
+            _ => 3,
+        };
+        let mut data = reply(SendHeader { serial, ..request }, &self.replies[step]);
+        let mut ack = SendHeader {
+            serial: request.serial + 1,
+            ..request
+        };
+        let completion = if self.calls == 3 {
+            let ping = recorded_ack(
+                SendHeader {
+                    serial: 1,
+                    ..request
+                },
+                "ACK reason 6 first 1",
+            );
+            self.acks.push_back((
+                recorded_ack(ack, "ACK reason 7 first 1"),
+                std::mem::replace(&mut data, vec![ping]),
+            ));
+            ack.serial += 1;
+            "ACK reason 8 first 2"
+        } else if step == 3 {
+            assert_eq!(data.len(), 2);
+            data[0][21] |= 2;
+            let last = data.pop().unwrap();
+            self.acks
+                .push_back((recorded_ack(ack, "ACK reason 1 first 2"), vec![last]));
+            ack.serial += 1;
+            "ACK reason 8 first 3"
+        } else {
+            "ACK reason 8 first 2"
+        };
+        self.acks
+            .push_back((recorded_ack(ack, completion), Vec::new()));
+        data
+    }
+}
+
+/// Rebinds the recorded ACK to the model call, preserving its flags and body.
+fn recorded_ack(key: SendHeader, fields: &str) -> Vec<u8> {
+    let hex = SR3
+        .lines()
+        .find_map(|line| {
+            let (_, columns) = line.split_once(" | ")?;
+            let (note, hex) = columns.split_once(" | ")?;
+            note.starts_with(fields).then_some(hex)
+        })
+        .unwrap();
+    let bytes = fixture(hex);
+    let header = Header::decode(bytes.first_chunk().unwrap()).unwrap();
+    let mut rebound = packet(
+        key,
+        header.sequence,
+        header.packet_type,
+        header.flags,
+        &bytes[HEADER_SIZE..],
+    );
+    rebound[22..26].copy_from_slice(&bytes[22..26]);
+    rebound
 }
 
 /// Compares all fixed octets with CB2 and returns the 16 changing octets.

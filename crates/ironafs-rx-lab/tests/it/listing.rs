@@ -215,6 +215,27 @@ fn run_lists_names_in_order_and_draws_a_new_identity_each_time() {
 }
 
 #[test]
+fn run_lists_names_after_acknowledging_first_contact_and_split_reply() {
+    let plan = Plan::parse(ARGS).unwrap();
+    let mut model = Model::new(plan.files[0], Reply::FirstContact);
+    let mut out = Vec::new();
+    let (counts, result) = attempt(
+        &plan,
+        &mut model,
+        &SeededClock::from_seed(18),
+        &SeededRng::new(67),
+        &mut out,
+        None,
+    );
+    result.unwrap();
+    assert_eq!(out, NAMES);
+    assert_eq!((model.calls, model.answers), (5, 2));
+    model.assert_acks_sent();
+    // Only 213 is suspect. The exact 65538 question is exempt, and ACKs are control packets.
+    assert_eq!(counts.suspect, 1);
+}
+
+#[test]
 fn run_can_fetch_the_largest_directory() {
     let plan = Plan::parse(ARGS).unwrap();
     let mut model = Model::new(plan.files[0], Reply::Directory);
