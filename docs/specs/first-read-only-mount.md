@@ -137,8 +137,8 @@ purges, writes, other systems or layers in their own process.
    descriptor given to another process goes on working
    `[ADR 0004 C13.4: Firm]`.
 4. **Look up, before any call** `[OWN]`. The first that applies answers:
-   1. a capability, of a caller or a handle, that the core has no record of:
-      `Stale` `[ADR 0004 C8.2: Firm]`;
+   1. a capability, of a caller or a handle, that the core has no record of,
+      its binding and random value included: `Stale` `[ADR 0004 C8.2: Firm]`;
    2. an unknown critical extension: `NotSupported`. The completion names the
       unknown non-critical ones, whether the request succeeds or fails
       `[ADR 0004 N41.4, N41.9: Firm]`. FUSE sends no extensions; the core walks
@@ -167,7 +167,9 @@ purges, writes, other systems or layers in their own process.
    errors too, needs point 7.2. **Every answer that says something about an
    object or a name** needs all five, also "no such name", a wrong kind, a
    link, a file that is too large and a right that is missing. (`Stale`,
-   `TimedOut`, `Offline`, `Busy` and `Protocol` say no such thing.)
+   `TimedOut`, `Offline`, `Busy` and `Protocol` say no such thing.) The driver
+   says what it holds: the core's answer, or an error in its place, which needs
+   only point 7.2.
    1. **Drain** the sockets (5.10, point 5), sending nothing and starting no
       call.
    2. **Claim the deadline** with a fresh sample. A failed sample, a doubt
@@ -295,8 +297,9 @@ reads no packet and no request. **What remains:**
        /// 5.2, points 4 to 6, up to the encoding.
        fn answer(&mut self, envelope: Envelope, request: Direct<'_>) -> Completion;
        /// 5.2, point 7: once for every request that `arrive` took, when its
-       /// reply or error is encoded. An error replaces what is held.
-       fn check(&mut self) -> Result<(), VfsError>;
+       /// reply is encoded. `Held` is `Answer`, the one of `answer`, or
+       /// `Error`, one in its place. A failure here replaces what is held.
+       fn check(&mut self, held: Held) -> Result<(), VfsError>;
        /// Once after each `answer`: what became of it.
        fn settle(&mut self, reply: Settled);
        fn forget(&mut self, node: NodeId, count: u64);
@@ -547,16 +550,20 @@ this page's `[OWN]` where no other tag stands.
 
 1. **Two connections are kept** between requests `[OWN]`, one to the location
    service, one to the file server: with new ones for each request the 4,096
-   identities would soon be gone. The policy is asked at every opening, before
-   every call and at the last check. A request that needs a new connection when
-   none is left gets `Busy`, with a counter of its own.
+   identities would soon be gone. A used identity stays reserved until the
+   mount ends (rx.md, 5.6, point 2); a long-lived mount would need their
+   release first. The policy is asked at every opening, before every call and
+   at the last check. A request that needs a new connection when none is left
+   gets `Busy`, with a counter of its own.
 2. **When one is retired** `[OWN]`: after a reply that did not decode or did
-   not fit its request, after a call that got no reply, and, for the file
+   not fit its request; after a call that was handed off and got neither a
+   reply nor an abort; when its permit or the policy ends it; and, for the file
    server, when a request's entry names another server or address. It is kept
    after a reply that decoded, whatever was refused then (an entry without a
-   usable site, a changed version, a break in between), and after an abort, but
-   for the codes −1 and −5, by which the server gives up the connection itself
-   (vl-fs-read.md, 5.9, rows R1 and R3).
+   usable site, a changed version, a break in between), and after every abort,
+   whatever its code: that ends its call and nothing else (ADR 0006, decision
+   1, point 5: Firm). If a server has given the connection up, requests go on
+   failing until one gets no answer.
 3. **Between requests nothing answers a server** `[OWN]`. Its calls are
    answered only while a call of ours can sponsor them (rx.md, 5.10, point 11).
    No reader here is harmed, as nothing is kept; another client's write may
@@ -586,12 +593,12 @@ this page's `[OWN]` where no other tag stands.
    Rows 5, 6a and 6b do not bind, since there is neither trust nor a keepalive.
    So the servers are models in the child process, over a transport that no
    other host reaches.
-2. **The kernel** `[OWN]`. Until it is measured on a kernel what that kernel
-   keeps of names, attributes, pages and mappings (Q2, Q3), the mount runs
-   there only in isolated tests: on a machine with no ordinary user and no real
-   data, with accounts and sessions that the test makes, and ends only after
-   the mount `[ADR 0004 C18.7: Firm]`. No instruction to a person stands in for
-   this. By C15, point 5 (Firm), such a kernel "does not qualify".
+2. **Isolated tests only** `[OWN]`: on a machine with no ordinary user and no
+   real data, with accounts and sessions that the fixture makes, and ends only
+   after the mount is gone `[ADR 0004 C18.7: Firm]`. No measurement (Q1 to Q3)
+   and no instruction to a person lifts this; only another change with its own
+   review can. By C15, point 5 (Firm), a kernel whose mappings are not settled
+   "does not qualify".
 3. **Where the code lives** `[OWN]`. The runner is in `ironafs-client`; the
    mount program is in the unpublished `ironafs-rx-lab`, on which no shipped
    crate may depend; `serve_direct` is compiled outside tests for that program
@@ -612,7 +619,7 @@ something do arrive.
 
 | Request | Answer | By |
 |---|---|---|
-| an opcode that the codec does not decode, by the opcode alone, its body unread | as fuse-codec.md, 5.4, point 12, says: `EROFS` for a change, `EINVAL` for RENAME2, else `EOPNOTSUPP` | driver |
+| an opcode that the codec does not decode, by the opcode alone, its body unread | that of the table in fuse-codec.md, 5.4, point 12 | driver |
 | file system statistics | `EOPNOTSUPP` | driver |
 | an OPEN or OPENDIR that decoded, by its flags in this order: access mode for writing; an access mode that does not exist; truncate, append or an unnamed file; create and exclusive together | `EROFS`; `EINVAL`; `EROFS`; `EEXIST` | driver |
 | a READDIR below 280 bytes | `EINVAL` | driver |
@@ -681,12 +688,12 @@ is planted `[OWN]`.
 | Id | Order of events | Result | Test | Planted fault |
 |---|---|---|---|---|
 | F1 | the clock fails at the arrival; then FORGET and a release | `TimedOut`, no call; both still work | `no_arrival_no_call` | use the last good sample |
-| F2 | after the drain began the clock fails, is in doubt, or the deadline passes; the same before a `Busy` is given | `TimedOut`, nothing recorded | `last_check_samples_again` | reuse the drain's sample; let `Busy` go out without a sample |
+| F2 | after the last good sample of the drain the clock fails, is in doubt, or the deadline passes; the same before a `Busy` is given, and before an error held in place of an answer; a break waits behind such an error | `TimedOut`, nothing recorded; the error with the break passes | `last_check_samples_again` | reuse the drain's sample; let an error go out without a sample; ask an error for its tickets |
 | F3 | a server never answers; the host sleeps during a call | `TimedOut` after 20 s, the sleep counted; the connection retired; the next request works | `deadline_ends_a_call` | keep the connection; use the awake clock |
 | F4 | INTERRUPT for a request that was answered, then a new request | ignored; the new one is served | D `late_interrupt_ignored` | keep it and apply it to the next request |
 | F5 | each write result but the whole length, for a `lookup`, an open, a page, an error in place of a held reply, a driver's own answer and INIT | no further receive, the handle map unchanged; the core hears "not accepted" where it had answered | D `unclear_write_ends_mount` | go on after `ENOENT`; leave out INIT or the errors |
 | F6 | "not accepted" for a `lookup` with and without an older reference, for an open, and for a page from the start; then an earlier cookie | the count as before, no handle, the earlier listing goes on | `refused_reply_records_nothing` | record when the answer is made |
-| F7 | the codec refuses a value; the last check refuses an encoded reply; the deadline passes during the encoding. Then the next request | one error with the first request's id is sent and nothing else, "not accepted" settled; the next is served | D `held_reply_is_replaced` | check before the encoding; finish the reply before the check; settle the accepted error as "accepted" |
+| F7 | the codec refuses a value, alone, and with a waiting break or a passed deadline; the last check refuses an encoded reply; the deadline passes during the encoding. Then the next request | one error with the first request's id is sent and nothing else: the codec's, also with the break, else that of the check; "not accepted" settled; the next is served | D `held_reply_is_replaced` | check before the encoding; finish the reply before the check; call every held reply an answer; settle the accepted error as "accepted" |
 | F8 | a full node table: `lookup` of a new file, then of a known one; a full handle table: an open; no mark left: a start | `Busy`, success, `Busy` with no call, `Busy`; FORGET, releases and a listing under way go on | `full_tables` | reserve after the write; begin the marks again at 1 |
 | F9 | FORGET to zero while a handle is open, then `lookup` of the same file | the handle's reads and attributes work, with the old id; the lookup gives a new id; the old one is `Stale` | `node_lifetimes` | look the node up at each read; hand out the freed id |
 | F10 | an entry with the root's `FileId`: `lookup`, FORGET of one, use of the root; then FORGET of more than is held, for a node and the root | node 1, the count back at 0, no fault; then the entry goes, the root stays, a fault for each | `root_and_counts` | start the root's count at 1; subtract with wrapping |
@@ -694,15 +701,15 @@ is planted `[OWN]`.
 | F12 | the same requests and a release, at the driver | the core receives the header's node | D `header_node_is_handed_on` | pass the node that was opened |
 | F13 | a release with a wrong random value, of the other kind, or naming another node; then a read through the handle | as 5.7, point 6; the handle lives and reads | `release_checks_first` | remove by handle id alone |
 | F14 | RELEASEDIR for a file handle; a release that the core refuses; then a READ | `ESTALE` each; the READ is served | D `refused_release_keeps_the_handle` | take the entry out of the map before the core's yes |
-| F15 | on each operation: a caller capability of the request before; one never minted; a live record of a caller, a handle and a node that matches in all but its context, its generation or its binding | `Stale`, no call; the root works | `records_are_compared` | check at release only; leave one of the three out |
+| F15 | on each operation: a caller capability of the request before; one never minted; one of a caller and of a handle that is right but for its binding, the live records unchanged; a live record of a caller, a handle and a node that matches in all but its context, its generation or its binding | `Stale`, no call; the root works | `records_are_compared` | check at release only; do not look at the binding presented; leave one of the three out |
 | F16 | many requests that succeed, are refused, come from another uid or uid 0, or fail between `attest` and `answer` | `Access` for the other uids, nothing minted, no call; never more than one caller record, none after the end | `one_caller_record` | mint for every uid; empty the slot after a success only |
 | F17 | an unknown critical extension; an unknown other one, on a success and on a failure (the core called directly) | `NotSupported`; its tag is named both times | `extensions_are_walked` | skip the walk; name tags on success only |
-| F18 | a break waiting since before the request; between status and data; between the parent's contents and the child's status; in the socket at the last check | the first is counted and the request succeeds; then `Stale` each, with no data call, no reference, no answer | `break_at_each_point` | skip either drain; send the data call without its planning ticket; compare the last ticket only |
+| F18 | a break waiting since before the request; between status and data; between the parent's contents and the child's status; in the socket at the last check | the count has risen before the first packet leaves, and the request succeeds; then `Stale` each, with no data call, no reference, no answer | `break_at_each_point` | skip either drain; send the data call without its planning ticket; compare the last ticket only |
 | F19 | in each drain: 1,023 receives, then "would block"; 1,024 datagrams, 1,024 errors, or a mixture; the deadline passes in the batch that reaches 1,024. A break behind 1,024 datagrams | goes on; `Stale` with no further receive, and no call if it was the first drain; `TimedOut`. The next request counts the break | `drains_are_bounded` | count datagrams only; read one more to look; look at the number first |
 | F20 | the file changes, its break lost: between two requests, two READs among them | the later one shows the new version whole | `next_request_next_version` | plan from the last request's status |
 | F21 | an absent name, a wrong kind, a link and a file over the bound, each with a break before the last check, and without | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
 | F22 | listing denied, and undecided: at `open_directory`, and in the contents' status of a `lookup` of a present and an absent name, a page and the empty last page | `Access`, no handle, no name shown or denied | `names_need_grant` | let "undecided" pass |
-| F23 | each row of 5.8, point 7; another kind together with too many bytes | the error of that row, `Protocol` for the pair; no data; the next request uses the same connection or a new one, as the row says | `change_between_status_and_data` | compare lengths only; look at the kind first; keep the connection after each |
+| F23 | each row of 5.8, point 7; a new version alone; another kind together with more bytes than planned, but within the cap | the error of that row, `Protocol` for the pair; no data; the next request uses the same connection or a new one, as the row says | `change_between_status_and_data` | compare lengths only, or versions only; look at the kind first; keep the connection after each |
 | F24 | the server refuses the data: for an open, a READ at the end and one of length 0 | the call's error; no handle, no empty answer | `read_right_is_asked` | open from the status; answer without a fetch |
 | F25 | each mask, alone and combined, on a file and a directory whose mode bits allow everything | as 5.8, point 4 | `access_answers` | answer from the mode bits |
 | F26 | a length of 2 GiB; a nonzero upper word; a file one byte over the bound; a directory over it | as 5.8, point 6 | `lengths_not_served` | use the low word as the length |
@@ -713,10 +720,10 @@ is planted `[OWN]`.
 | F31 | each kind of missing evidence, for a read, a page, attributes and an open; among them a read/write id of 2³¹ together with unknown site flags, a malformed identity, and another server under flag 0x14 in a layout that is not qualified | the error of 5.6, point 6, no file server call; an open handle works later | `missing_evidence_ends_nothing` | take a missing value for equal; compare the ids of a refused reply; take the identity from any row with flag 0x14 |
 | F32 | the volume moves between `lookup` and open; the server's address changes, its identity does not; for a node, the name stands for another volume id, then for the old one again | both work, on a new connection; `Stale` with no file server call, then it works | `moves_between_uses` | take the copy from the start's entry; compare the address too; call with the entry's id |
 | F33 | the address call's ticket was planned from another request's entry (the last check called directly); the location call's deadline is in doubt | `Stale`; `TimedOut` | `location_tickets_are_checked` | check file server tickets only |
-| F34 | a valid location reply names an address that is no model's | nothing is handed to the transport, the request fails without waiting, the next one works | `foreign_destination_not_sent` | leave it to the transport |
+| F34 | a call to a foreign peer is put directly before the owner's hand-off, past the check of the location's address | at once "not sent"; the transport was not asked; the next request works | `foreign_destination_not_sent` | leave it to the transport |
 | F35 | the transport is given a foreign destination directly | nothing leaves | L `transport_guards_destination` | send it |
 | F36 | the policy stops permitting the file server during a call, or the location server before the last check; the suspect count is used up | `Stale`, the connection ends, nothing more is sent, the mount ends | `policy_or_veto_ends_mount` | ask the policy for the file server only; go on with the next request; start the count again at 0 |
-| F37 | a call ends in each way of 5.10, point 2 | the next request uses the same connection, or a new one, as it says | `connection_after_each_end` | retire after a crossed result; keep after a malformed reply |
+| F37 | a call ends in each way of 5.10, point 2, aborts with the codes −1 and −5 among them | the next request uses the same connection, or a new one, as it says | `connection_after_each_end` | retire after a crossed result or an abort; keep after a malformed reply |
 | F38 | 5,000 good requests; then, with the bound set low, requests that each lose their connection | two identities used; then one more each, and at the bound `Busy` and its counter | `connections_are_kept` | open for each request; leave out the bound |
 | F39 | a server's call comes again in a later request, and late after the connection was replaced | the count is raised each time; `Stale` or one more empty answer, never the crossed result | `server_repeat_only_refuses` | look at the call number before counting |
 | F40 | between two pages the version changes; only the count differs; either before the empty last page | `Stale` each | `later_page_is_compared` | compare one of the two; end by the saved count |
@@ -724,8 +731,8 @@ is planted `[OWN]`.
 | F42 | four of ten entries are reported; cookies 4, 5 and 10 under the same mark; then a long page, a short one from an early cookie, and the long page's last cookie; then more entries are reported than the page had | 4 goes on with the fifth entry; 5 and 10 are `Stale`; the last is good; nothing recorded, the loop ends | `only_delivered_cookies` | record the core's page length; store each page's last position; cut the number to the page |
 | F43 | READDIR with a size of 279, and of 280 with a name of 255 bytes; a size that holds four of ten entries | `EINVAL` with no call; one entry; four records in the bytes sent, and 4 settled | D `page_is_cut_and_counted` | raise the size for the core only; report the entries given to the encoder |
 | F44 | `.` and `..` in the middle of the records, and gaps between them; a name that the contract cannot carry (the page builder called directly) | the others have positions without a gap, the count includes the two; `Protocol`, no page | `page_is_built_right` | number the two as well; skip the bad entry |
-| F45 | on the same handle a page from the start: after the directory changed; accepted but empty, then any cookie | the new contents; `Stale` | `start_begins_anew` | compare at a start too; keep the old furthest position |
-| F46 | each opcode that is not decoded; each refused open flag, alone and mixed; an OPEN whose body is too short; `O_RDONLY` with `O_CREAT` on a file that exists | as 5.12, the codec's error, an ordinary open | D `mutations_refused` | one error for all; look at truncation before the access mode; refuse every `O_CREAT` |
+| F45 | on the same handle a page from the start: after the directory changed; accepted but empty, then position 1 under the new mark | the new contents; `Stale`, no call | `start_begins_anew` | compare at a start too; keep the old furthest position |
+| F46 | each opcode of the codec's table, SETXATTR and FALLOCATE among them; each refused open flag, alone and mixed; an OPEN whose body is too short; `O_RDONLY` with `O_CREAT` on a file that exists | the table's answer; as 5.12; the codec's error; an ordinary open | D `mutations_refused` | one error for all; look at truncation before the access mode; refuse every `O_CREAT` |
 | F47 | the device ends; DESTROY; an INIT that is refused; one with a newer major version; `end` says so after a reply and after a FORGET | no further receive, and DESTROY and INIT have their reply; only the newer version is followed by another INIT | D `loop_ends` | ask `end` after replies only; go on after a refused INIT |
 | F48 | the loop ends in each way of 5.4, point 4 | the owner is closed, and nothing is sent afterwards | L `owner_closed_after_loop` | return without closing it |
 | F49 | a device write that does not return; a closing that hangs; no INIT comes; a request that takes nearly the whole interval, then a closing that takes half of one | the helper ends the process; the same; the same; the closing is finished | L `helper_ends_what_hangs` | arm it only until the encoding; disarm it at the first receive; not anew when the loop ends |
@@ -733,7 +740,8 @@ is planted `[OWN]`.
 | F51 | the serving thread opens a path under its own mount | the helper ends the process | K `helper_ends_self_open` | arm it only around the write |
 | F52 | an unmount from outside while the loop waits in receive, and while a request runs | both processes end by themselves, the mount is gone | K `outside_unmount` | receive again after the end |
 | F53 | with a request outstanding the child is killed, or is ended by the helper while its write is held back; the start fails while a program waits at the mount point | the parent has no descriptor of the device while the child runs; the waiting program gets an error, the mount is gone, the parent ends | K `dead_child_leaves_no_mount` | the parent keeps a copy of the descriptor; let the child unmount |
-| F54 | the parent is started with a shared mount in its namespace, or in the outer namespace; the child is started with a privilege left | nothing is mounted; the child ends before its first call | K `isolation_is_checked` | mount all the same; start the child as the parent's user |
+| F54 | the parent is started as it should be; with a shared mount in its namespace, or in the outer namespace; and so that it starts the child with a privilege left | the child makes its first call under the uid and gid meant for it; nothing is mounted; the child ends before its first call, and the mount is gone | K `isolation_is_checked` | mount all the same; start the child as the parent's user; leave the child's check out |
+| F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
 
 ## 8. Security
 
@@ -764,7 +772,7 @@ Section 1 names the section that keeps each; these are the tests.
 | C13.4 | K `passed_descriptor_reads` |
 | C16.1, C16.2 | F18, F19, F21, F39 |
 | C16.3 | F2, F5 to F8, F18 |
-| C18.1, C18.7 | F15; the second by 5.11, point 2, alone |
+| C18.1, C18.7 | F15, F55 |
 | C19.1, C20.1 as ADR 0016, point 3, narrows it | F20; `nothing_is_reused`: each answer comes from its own request's calls |
 | C22.2, C22.6 | F22, F24 |
 | C22.7 as ADR 0016 has it | F6, F29, F40 to F45 |
@@ -775,13 +783,13 @@ Section 1 names the section that keeps each; these are the tests.
 | N41.4, N41.9 | F17 |
 | L1.7 | F3, F19, F49 to F53 |
 | L3.1 to L3.3 | K `set_uid_root_gains_nothing` |
-| L4.1, L4.3, L5.1 to L5.3 | the codec's own tests of the INIT and OPEN replies |
+| L4.1, L4.3, L5.1 to L5.3 | tests that exist: in `ironafs-fuse` those of the INIT, OPEN and OPENDIR replies and `entry_and_attr_timeouts_are_zero`; in `ironafs-os` the mount options of `the_mount_serves_a_getattr_request` |
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48 |
 
 ## 10. Tests
 
-None exists yet: each name in sections 7 and 9 is one to write.
+But for those that section 9 calls existing, each name is one to write.
 
 ### 10.1 to 10.4 Vectors, round trips, rejects, fuzzing
 
@@ -810,8 +818,7 @@ What the kernel asks for is recorded in each case, for Q2.
 ## 11. Revisit if
 
 - What ADR 0004 names as the cause to revisit C20, C39 or L5 comes about.
-- The abort codes are established: 5.6, points 3 and 6; 5.8, point 9; 5.10,
-  point 2.
+- The abort codes are established: 5.6, points 3 and 6; 5.8, point 9.
 - A second thread that serves, a second context or volume, or a cache is
   wanted. The argument of 5.2 then no longer holds, and C39, point 2, binds.
 - ADR 0016 changes: 5.6, 5.7, 5.8, point 8, and 5.9 rest on it.
@@ -823,12 +830,13 @@ What the kernel asks for is recorded in each case, for Q2.
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md), the lines of section 1, and C37 | all |
 | D2 | DECISION | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 and "Prerequisites" | 5.4, 5.10, 5.11 |
 | D3 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 to 3 | 5.6 to 5.9, 5.11 |
-| D4 | DECISION | [callbacks.md](callbacks.md), 5.1.1, and [rx.md](rx.md), 5.2, 5.7, point 14, and 5.10, point 11 | 5.2, 5.3, 5.10 |
+| D4 | DECISION | [callbacks.md](callbacks.md), 5.1.1, and [rx.md](rx.md), 5.2, 5.6, point 2, 5.7, point 14, and 5.10, point 11 | 5.2, 5.3, 5.10 |
 | D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.7, 5.9, 7 and Q1 | 5.6, 5.8 |
 | D6 | DECISION | [volume-incarnation.md](volume-incarnation.md), 5.1.1 and 5.4 | 5.6 |
 | D7 | DECISION | [directory-format.md](directory-format.md), 5.2 and 5.6 | 5.9 |
 | D8 | DECISION | [fuse-codec.md](fuse-codec.md), 5.4 to 5.7 and 12.1 | 5.2, 5.3, 5.5, 5.8, 5.9, 5.11, 5.12 |
 | D9 | DECISION | [vfs-contract.md](vfs-contract.md), 5.1 to 5.8 and 5.12 | all |
+| D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | O1 | OWN | this project's owner, decoders, codec and driver, read on 2026-12-26 | 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.14 |
 
@@ -874,7 +882,8 @@ The readings so far, by `codex:gpt-6.2-sol` and `gemini:gemini-4-neon-high`
 | an earlier design with two serving threads, since replaced | 4/11/3 | 0/9/4 |
 | the present design, first text | 3/10/2 | 0/9/2 |
 | second text | 2/8/4 | 0/3/1 |
+| third text | 0/5/6 | 0/1/0 |
 
-Security failed in all but the last by gemini. After each reading of the
+Security failed in all but the last two by gemini. After each reading of the
 present design all findings were repaired in one batch. The review record will
 be linked here.
