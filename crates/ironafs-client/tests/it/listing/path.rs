@@ -309,6 +309,75 @@ fn path_refusals_send_only_the_calls_needed_to_decide() {
 }
 
 #[test]
+fn path_answers_require_publication_after_the_last_reply() {
+    use ListingError::{DirectoryExpected, FileExpected, FileTooLarge, LinkOrMount, NameAbsent};
+
+    let root = Tree::root();
+    let mut root_status = Tree::new();
+    root_status.status(ROOT, 2, DIRECTORY_LENGTH, [9, 9]);
+    let mut file = Tree::root();
+    file.status(ROOT_FILE, 1, 40, [9, 9]);
+    let mut link = Tree::root();
+    link.status(ROOT_FILE, 3, 5, [9, 9]);
+    let through_file = &[b"small.txt".as_slice(), b"other"];
+
+    for (tree, path, limit, answer) in [
+        (&root, &[b"absent".as_slice()][..], None, NameAbsent),
+        (&root_status, &[][..], Some(40), FileExpected),
+        (&file, ROOT_PATH, None, DirectoryExpected),
+        (&file, through_file, Some(40), DirectoryExpected),
+        (&file, ROOT_PATH, Some(39), FileTooLarge),
+        (&link, ROOT_PATH, None, LinkOrMount),
+        (&link, ROOT_PATH, Some(40), LinkOrMount),
+    ] {
+        for refusal in [
+            Some(PublishError::Stale),
+            Some(PublishError::Refused(NotSentCause::Cancelled)),
+            Some(PublishError::Refused(NotSentCause::Deadline)),
+            Some(PublishError::Refused(NotSentCause::ClockFailed)),
+            None,
+        ] {
+            let (time, draw, cell, script) = (Rc::new(Time::new()), Draw::new(), cell(), driver());
+            let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+            let cancel = Arc::new(Flag::default());
+            let request = inputs(&time, &tree.root, cancel.clone());
+            tree.queue(&script, 0);
+            let after_reply = script.unread() + 1;
+            match refusal {
+                Some(PublishError::Stale) => {
+                    script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+                }
+                Some(PublishError::Refused(NotSentCause::Cancelled)) => {
+                    script.before_read(after_reply, move || cancel.fire());
+                }
+                Some(PublishError::Refused(NotSentCause::Deadline)) => {
+                    let at = time.clone();
+                    script.before_read(after_reply, move || at.advance(Duration::from_secs(120)));
+                }
+                Some(PublishError::Refused(NotSentCause::ClockFailed)) => {
+                    let at = time.clone();
+                    script.before_read(after_reply, move || at.samples([None]));
+                }
+                None => {}
+                _ => panic!("unexpected test case"),
+            }
+            let result = match limit {
+                Some(limit) => owner.read_file(&request, path, limit).map(drop),
+                None => owner.list_directory(&request, path).map(drop),
+            };
+            assert_eq!(
+                result,
+                Err(refusal.map_or(answer, ListingError::Publish)),
+                "{answer:?}, {refusal:?}, path {path:?}, limit {limit:?}",
+            );
+            tree.assert_sent(&script, 2 + tree.fs.len());
+            assert_eq!(script.unread(), 0);
+            assert_closed(&mut owner, &time, true);
+        }
+    }
+}
+
+#[test]
 fn lookup_requires_each_directories_own_grant() {
     for (index, first, second, expected) in [
         (2, 1, 1, ListingError::Denied(Procedure::FetchStatus)),

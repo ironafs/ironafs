@@ -85,6 +85,13 @@ pub enum PublishError {
     Rights,
 }
 
+/// The last result needed to decide the answer being published.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PublicationEnd {
+    Data,
+    Status,
+}
+
 pub(super) struct Active<'a> {
     pub(super) link: Connection<'a>,
     pub(super) id: CallId,
@@ -422,6 +429,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.publish_with(
             &[plan.clone(), result.clone()],
             cancel,
+            PublicationEnd::Data,
             |now, _, _, _| rights(now),
             value,
         )
@@ -433,12 +441,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &mut self,
         tickets: &[Ticket],
         cancel: &dyn Watch,
+        end: PublicationEnd,
         rights: impl FnOnce(Stamp, Option<Context<'a>>, Local, Connection<'a>) -> bool,
         value: T,
     ) -> Result<T, PublishError> {
         self.finish_close();
         loop {
-            self.publication(tickets, cancel)?;
+            self.publication(tickets, cancel, end)?;
             let drained = match self.receive(true) {
                 Ok(Io::WouldBlock) => break,
                 Ok(Io::Error(_)) => self.poll(cancel, tickets),
@@ -451,7 +460,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 return Err(PublishError::Refused(cause));
             }
         }
-        let (now, link) = self.publication(tickets, cancel)?;
+        let (now, link) = self.publication(tickets, cancel, end)?;
         if !rights(now, self.permit(), self.local, link) {
             return Err(PublishError::Rights);
         }
@@ -479,6 +488,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &mut self,
         tickets: &[Ticket],
         cancel: &dyn Watch,
+        end: PublicationEnd,
     ) -> Result<(Stamp, Connection<'a>), PublishError> {
         let link = self.publication_fence(tickets, cancel)?;
         let now = self.observe().map_err(PublishError::Refused)?;
@@ -490,8 +500,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(PublishError::Stale);
         }
 
-        // Status tickets start groups. Each group has one or more data
-        // tickets planned by that status, on the same connection.
+        // Status tickets start groups. Data tickets must use that group's
+        // status and connection. Only an answer decided by status ends
+        // with a status that has no data tickets.
         let mut plan: Option<&Ticket> = None;
         let mut needs_result = false;
         for ticket in tickets {
@@ -511,7 +522,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 needs_result = true;
             }
         }
-        if needs_result {
+        if needs_result != (end == PublicationEnd::Status) {
             return Err(PublishError::Stale);
         }
         Ok((now, link.ok_or(PublishError::Stale)?))

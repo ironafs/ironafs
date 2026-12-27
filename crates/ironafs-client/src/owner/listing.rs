@@ -15,6 +15,7 @@ use ironafs_proto::{
 use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
 use ironafs_time::{Deadline, WatchRef};
 
+use super::calls::PublicationEnd;
 use super::{Call, Connection, Owner, ResultReply, Server, Ticket};
 use crate::{Context, Datagram};
 
@@ -93,6 +94,7 @@ impl ListingGrant<'_> {
             .publish_with(
                 &read.tickets,
                 read.request.cancel.as_ref(),
+                PublicationEnd::Data,
                 |_, context, local, link| {
                     Some(self.context) == context
                         && self.local == local
@@ -350,17 +352,21 @@ impl VolumeRead<'_> {
     ) -> Result<Vec<u8>, ListingError> {
         let fid = self.resolve(owner, path)?;
         let (status, planning) = self.status(owner, fid)?;
-        match status.status.kind() {
-            ObjectKind::Link => return Err(ListingError::LinkOrMount),
-            ObjectKind::Directory => return Err(ListingError::FileExpected),
-            ObjectKind::File => {}
-        }
-        if status
-            .status
-            .extent()
-            .is_some_and(|(length, _)| length > limit)
-        {
-            return Err(ListingError::FileTooLarge);
+        let answer = match status.status.kind() {
+            ObjectKind::Link => Some(ListingError::LinkOrMount),
+            ObjectKind::Directory => Some(ListingError::FileExpected),
+            ObjectKind::File
+                if status
+                    .status
+                    .extent()
+                    .is_some_and(|(length, _)| length > limit) =>
+            {
+                Some(ListingError::FileTooLarge)
+            }
+            ObjectKind::File => None,
+        };
+        if let Some(answer) = answer {
+            return self.publish_answer(owner, PublicationEnd::Status, Err(answer));
         }
         let size = FileAssembly::buffer_len(status).map_err(ListingError::Plan)?;
         let mut bytes = Vec::new();
@@ -377,14 +383,25 @@ impl VolumeRead<'_> {
             check_extent(status, fetched)?;
         }
         assembly.finish()?;
+        self.publish_answer(owner, PublicationEnd::Data, Ok(bytes))
+    }
+
+    /// Publishes lookup and status answers and the reader's own file data.
+    fn publish_answer<T>(
+        &self,
+        owner: &mut Owner<'_, impl Datagram>,
+        end: PublicationEnd,
+        answer: Result<T, ListingError>,
+    ) -> Result<T, ListingError> {
         owner
             .publish_with(
                 &self.tickets,
                 self.request.cancel.as_ref(),
+                end,
                 |_, _, _, _| true,
-                bytes,
+                answer,
             )
-            .map_err(ListingError::Publish)
+            .map_err(ListingError::Publish)?
     }
 
     fn resolve(
@@ -395,10 +412,14 @@ impl VolumeRead<'_> {
         let mut fid = self.location.root;
         for component in path {
             let (directory, _, _) = self.directory(owner, fid, Operation::Lookup, false)?;
-            fid = directory
-                .lookup(component)?
-                .ok_or(ListingError::NameAbsent)?
-                .id;
+            let Some(entry) = directory.lookup(component)? else {
+                return self.publish_answer(
+                    owner,
+                    PublicationEnd::Data,
+                    Err(ListingError::NameAbsent),
+                );
+            };
+            fid = entry.id;
         }
         Ok(fid)
     }
@@ -476,8 +497,8 @@ impl VolumeRead<'_> {
         legacy_root: bool,
     ) -> Result<(Directory, ListingGrant<'a>, StatusReply), ListingError> {
         let (status, planning) = self.status(owner, fid)?;
-        match status.status.kind() {
-            ObjectKind::Directory => {}
+        let answer = match status.status.kind() {
+            ObjectKind::Directory => None,
             _ if legacy_root => {
                 return Err(Error {
                     procedure: Procedure::FetchStatus,
@@ -486,8 +507,11 @@ impl VolumeRead<'_> {
                 }
                 .into());
             }
-            ObjectKind::Link => return Err(ListingError::LinkOrMount),
-            ObjectKind::File => return Err(ListingError::DirectoryExpected),
+            ObjectKind::Link => Some(ListingError::LinkOrMount),
+            ObjectKind::File => Some(ListingError::DirectoryExpected),
+        };
+        if let Some(answer) = answer {
+            return self.publish_answer(owner, PublicationEnd::Status, Err(answer));
         }
         if status.status.grants().decision(operation) == Decision::Denied {
             return Err(ListingError::Denied(Procedure::FetchStatus));

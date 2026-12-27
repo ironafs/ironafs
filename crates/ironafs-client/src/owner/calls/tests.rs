@@ -8,7 +8,7 @@ use core::time::Duration;
 use ironafs_rx::machine::CallId;
 use ironafs_test_support::Flag;
 
-use super::{PublishError, Ticket};
+use super::{PublicationEnd, PublishError, Ticket};
 use crate::{
     Server,
     owner::tests::{Site, open},
@@ -41,18 +41,42 @@ fn publication_checks_every_ticket_including_the_middle() {
         deadline,
     });
     let cancel = Flag::default();
-    assert_eq!(
-        owner.publish_with(&tickets, &cancel, |_, _, _, _| true, 5),
-        Ok(5)
-    );
-
-    for index in 0..tickets.len() {
-        let mut changed = tickets.clone();
-        changed[index].count += 1;
+    for (proofs, end, wrong_end) in [
+        (&tickets[..], PublicationEnd::Data, PublicationEnd::Status),
+        (&tickets[..3], PublicationEnd::Status, PublicationEnd::Data),
+    ] {
         assert_eq!(
-            owner.publish_with(&changed, &cancel, |_, _, _, _| true, 5),
-            Err(PublishError::Stale),
-            "ticket {index}",
+            owner.publish_with(proofs, &cancel, end, |_, _, _, _| true, 5),
+            Ok(5)
         );
+        assert_eq!(
+            owner.publish_with(proofs, &cancel, wrong_end, |_, _, _, _| true, 5),
+            Err(PublishError::Stale),
+            "wrong end for {} tickets",
+            proofs.len(),
+        );
+        for index in 0..proofs.len() {
+            let mut changed = proofs.to_vec();
+            changed[index].count += 1;
+            assert_eq!(
+                owner.publish_with(&changed, &cancel, end, |_, _, _, _| true, 5),
+                Err(PublishError::Stale),
+                "ticket {index} of {}",
+                proofs.len(),
+            );
+        }
     }
+
+    // An unfinished interior group is stale even if the answer uses status.
+    let unfinished = [tickets[0].clone(), tickets[2].clone()];
+    assert_eq!(
+        owner.publish_with(
+            &unfinished,
+            &cancel,
+            PublicationEnd::Status,
+            |_, _, _, _| true,
+            5
+        ),
+        Err(PublishError::Stale),
+    );
 }

@@ -547,10 +547,11 @@ is broken.
    hold as written.
 
    Fetch the directory containing each component afresh and look up the
-   component under that directory's own `lookup` grant. Follow neither links nor mount
-   points. For a file, the reader's own fresh fetches decide under
-   [vl-fs-read.md](vl-fs-read.md), 5.7, point 7. Refuse a path read
-   when an object's checked length or version changes during the request.
+   component under that directory's own `lookup` grant. Follow neither
+   links nor mount points. For a file, the reader's own fresh fetches
+   decide under [vl-fs-read.md](vl-fs-read.md), 5.7, point 7. Refuse a
+   path read when an object's checked length or version changes during
+   the request.
 
    Build the 120 s boot-clock deadline with
    `ironafs_client::time::deadline_after`. When printing names, write
@@ -586,8 +587,8 @@ is broken.
    - **Publication.** `publish(tickets, cancel, rights, value) -> Result<T, PublishError>`
      requires every fileserver ticket of the request after the calls end.
      Run receive turns with the before-drop fence until one ends with
-     `WouldBlock` on every socket. Start no call and send no incoming reply during
-     the drain. Apply the publication row in
+     `WouldBlock` on every socket. Start no call and send no incoming
+     reply during the drain. Apply the publication row in
      [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4,
      and check cancel and all tickets (count, period, deadline and
      doubt) throughout. Stop and refuse on any refusal or failed
