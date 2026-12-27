@@ -21,8 +21,9 @@ and stay stable once reviewed.
 
 **WT1 supplies the first anonymous long listing's modification time**
 from word 13 of the file-service status record. The access and change
-times have no source and are reported as none (Q5;
-[ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2).
+times have no source. They are to be reported as none
+([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2),
+which the code cannot do yet (Q5).
 L16 supports conversion within the range common to the two signedness
 readings (5.1 and 5.3). Other rows still need the evidence named in Q1
 before their conversions can be used. ADR 0004 C6, point 3 requires
@@ -789,6 +790,7 @@ This specification's own choices:
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O12, O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
 | D2 | DECISION | ADR 0006 (Rx unprotected packets), decision 2, point 1, as S4, 5.6, point 1, applies it | 5.2 |
 | D3 | DECISION | The amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence") | 1, 5.1.2, 5.5, 9, 11 |
+| D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2 | 1, 5.5, 8, 9, 10.5, 13 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, and 5.3, with its reason in place | 5, 6, 7 |
 

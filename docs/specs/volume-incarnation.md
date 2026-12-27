@@ -114,6 +114,11 @@ ADR 0004, C20, point 1 (**Working**):
 > 1. Data from an unauthenticated call lives only in that request's buffers:
 >    no cache entry, no shared fetch, no reuse.
 
+[ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1
+(**Firm**), partly supersedes this line for a directory handle where nothing
+may be kept between requests. Of what it lets such a handle keep, this page
+specifies the location values (5.4, point 1).
+
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
 
@@ -299,7 +304,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
   counter alone is **narrow**.
 - **Holder:** a handle, a directory snapshot or a journal record that the
   context holds for the volume; a record with a holder is **pinned**
-  (5.2).
+  (5.2). A directory handle where nothing may be kept between requests, and
+  the snapshot of ADR 0016, point 1, that it carries, are not holders.
 - **Verify by refetch:** fetching a chunk's byte range again in the
   reader's own context and comparing the bytes with the cached chunk
   (5.6, point 6).
@@ -526,12 +532,29 @@ in this order `[OWN]`:
    that is never cached"). **One exception:** a directory handle where
    nothing may be kept between requests
    ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1)
-   keeps the values that 5.1.1 marks "compared", from the location entry
-   and site its first page used, and each later page compares its own with
-   them by equality, in point 3's decoded form. A difference, or a value
-   that one side has and the other lacks, ends that handle with `Stale`.
-   It makes no record and no `epoch`, is no outcome of this section, and
-   tells no other handle or context anything.
+   is bound at its open to these values of the location entry and of the
+   site the open called. Every later operation of the handle that asks a
+   server, `get_information` and each page included, compares its own with
+   them by equality `[OWN]`:
+   - the volume id called and the version it is for (read/write or
+     read-only);
+   - the entry's read/write id and read-only id, as words, also where the
+     version does not exist;
+   - the site's server identity, as point 3 compares it;
+   - the site's `site.flags`, as the whole word.
+
+   Those are the values that vl-fs-read.md, 5.1.3, point 5, ties to words
+   of the reply. **Missing evidence is no match,** on either side. Without
+   all of them the open fails, so every handle has them. A later operation
+   that cannot get them all, or cannot say which site its call went to
+   (section 13, Q11), fails with the lookup's error, or `Offline` if there
+   is none, and serves nothing; the handle stays. **Not compared:** the
+   partition, the backup id and the release clone id, whose words are not
+   established (vl-fs-read.md, section 13, Q8). A change that shows only
+   there is not seen (ADR 0016, "Consequences"); a value joins the list
+   when it has its evidence. A difference ends that handle with `Stale`.
+   All this makes no record and no `epoch`, is no outcome of this
+   section, and tells no other handle or context anything.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -1022,6 +1045,7 @@ the user's own key (N5, point 2).
 | C24, points 2 to 6 | 5.6, points 4 to 6 and 12 | AC7, AC8, AC10 |
 | C16, point 1 | 5.6, point 3, steps 1 to 3, before step 4 | AC9 |
 | C20, point 1 | 5.4, point 1 | AC13 |
+| ADR 0016, point 1: a directory handle that keeps no contents is bound to the volume's incarnation at its open | 5.4, point 1 | AC13 |
 | N38, point 8 | 5.6, points 1 and 3; 5.8, point 2; A1 | AC1, AC3; the counter's own tests (S5) |
 | O13, point 1 | 5.6, point 11 | AC14 |
 | ADR 0006, decision 1, point 5 | 5.6, point 7 | AC10 |
@@ -1152,7 +1176,13 @@ able to restore a volume from a dump it holds:
   each value the procedure, the security profile, the instant and the
   suspect epoch of the reply that set it.
 - **AC13. Unauthenticated reads.** An anonymous context reads F twice.
-  Result: no record is made; both reads fetch.
+  Result: no record is made; both reads fetch. It opens a directory and
+  reads a page; the location entry then names another server. Result: the
+  next page gets `Stale`, and so do `get_information` and a page from the
+  start on that handle. The same with the change before the first page.
+  If instead the location lookup fails once, that page gets its error and the
+  next one is served. In each case a new open works; no record is made and no
+  other handle is touched (5.4, point 1).
 - **AC14. Showing the evidence.** `afs cache show` for F as A shows A's
   record (5.6, point 11); as user B, it shows only B's.
 - **AC15. Table full of other contexts.** Floors are free. The shared part is at
@@ -1164,10 +1194,10 @@ able to restore a volume from a dump it holds:
   C holds a handle on each of its floor volumes and observes one more.
   Result: "unrecorded": a read of a file there fetches and caches
   nothing; an open of a file, and a directory listing that would make a
-  directory snapshot, are each refused as busy. When C closes one
-  handle, its next observation gets a record. Variant 2: one other
-  context D has used none of its records for
-  `inc.records.idle_reclaim_after`. Result: C's next record reclaims
+  directory snapshot with contents kept, are each refused as busy. When C
+  closes one handle, its next observation gets a record. Variant 2: one other
+  context D has used none of its records for `inc.records.idle_reclaim_after`.
+  Result: C's next record reclaims
   D's least recently used unpinned shared-part record; D's floor and
   pinned records are untouched; D's next observation of that volume is
   "new". Variant 3: the shared part has room and C holds a full floor
@@ -1252,6 +1282,7 @@ This specification's own choices are reopened if:
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[ADR-008]` and `[DES-057]`, re-read on 2026-11-21 (section 12.2) | 12.2 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C40 ([part 1](../adr/0004-architecture-1-core.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 8, 9 |
+| D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1 | 1, 4, 5.2, 5.4, 5.6, 9, 10.5 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md): 5.1.3, 5.1.4, 5.2, 5.4, 5.9 and section 7; the callback specification (#66): 5.2 and 5.6, points 1 to 7 and 11 | 2, 4, 5, 8 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1, 2 and 15 | 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |

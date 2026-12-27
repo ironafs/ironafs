@@ -1168,7 +1168,8 @@ C19.
 1. Data from an unauthenticated call lives only in that request's buffers:
    no cache entry, no shared fetch, no reuse.
    (Partly superseded by ADR 0016, point 1: a directory handle keeps a few
-   values between the pages of its own listing, only to compare them.)
+   values for its own later operations, to compare them, and one mark and one
+   position, to find where a cookie continues.)
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on

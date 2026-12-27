@@ -1406,6 +1406,7 @@ ADR 0006). They can try:
 | C6, points 1 and 4 | every point labelled. Section 13, Q1 lists the layouts that the observations in 12.1 open | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
 | C22, point 2 | 5.7, point 7 | G6 (10.5) |
+| ADR 0016, point 1: no page of names without a grant | 5.7, point 7 | G6 (10.5) |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
 | C46, point 3 | 5.9 | E1, E2 (10.5) |
 | C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10 (10.3); E3 (10.5) |
@@ -1543,9 +1544,12 @@ decoder and site selection, and the others in the simulator (#96).
   grants `l` and `r`, and a file in it whose own record lacks `r`: the
   file gets no `read`. (C22, point 3.)
 - **G6 the fetch decides.** With the needed mask or mode rule undecided,
-  a read, a link read and a listing each send a fresh fetch, deliver
-  what the server returned to that caller once, and cache nothing; an
-  `X_OK` answer is "not permitted". In the first anonymous read, also
+  a read, a link read and a listing each send a fresh fetch and cache
+  nothing. The read and the link read deliver what the server returned to
+  that caller, once. The listing is delivered only if the fetch's own status
+  grants `read_directory`; if that leaves it undecided too, the page is
+  refused with `Access`, and so is the empty last page (5.7, point 7; ADR
+  0016, point 1). An `X_OK` answer is "not permitted". In the first anonymous read, also
   exercise `read_link` with equal masks containing only `l`, and a file
   read with planning length zero. Each sends the reader's own data fetch
   and returns any refusal from it. The empty-file request has w7 of
@@ -1652,6 +1656,7 @@ This specification's own choices are reopened if:
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
 | D3 | DECISION | [rx.md](rx.md) and [xdr.md](xdr.md) | 4, 5, 7 |
+| D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 2 | 1, 5.7, 9, 10.5, 13 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 8, 15 and 20 | 5.4, 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 

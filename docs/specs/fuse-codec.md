@@ -424,9 +424,10 @@ In this order; the first failure is the result.
     `FUSE_NO_EXPORT_SUPPORT` (7.40, 5.5, point 1). So the codec decodes
     STATX and encodes its reply: the basic fields, but for an access or
     change time that the layer does not have (5.5, point 8), and the birth
-    time only when the layer has one; statx's own rules let a reply clear
-    the bit of a field it does not fill `[E74 stat.h, the comment above
-    struct statx: CONFIRMED]`. No registered source says how the kernel
+    time only when the layer has one. The mask has a bit for each of these
+    fields `[E74 stat.h: CONFIRMED]`, and the codec sets those of the fields
+    it fills [OWN; what a kernel does with a clear bit is not measured:
+    section 13, Q1]. No registered source says how the kernel
     treats any other error to STATX, so the layer answers STATX and never
     refuses it as not decoded. Before the Linux layer ships, each other
     opcode a kernel may send at the negotiated minor is likewise decoded
@@ -593,20 +594,20 @@ In this order; the first failure is the result.
    above `i64::MAX`]. STATFS's `namelen` is 255 (5.2). STATX's reply
    follows the same rules: its `mode` carries the same bits, `rdev` and
    `dev` are zero, `attributes` and `attributes_mask` are zero, and its
-   mask is `STATX_BASIC_STATS`, with `STATX_BTIME` only when a birth time
+   mask is `STATX_BASIC_STATS`, less the bit of an access or change time
+   that is absent (below), with `STATX_BTIME` only when a birth time
    is given (N47, point 6); a birth time it does not fill is zero.
    **An absent access or change time** (vfs-contract.md 5.7, point 1;
    ADR 0016, point 2). Each is judged by itself. In STATX's reply the
-   mask lacks `STATX_ATIME` or `STATX_CTIME` for the one that is absent,
-   and the field itself holds the modification time, not zero: a field
-   whose bit is clear still has a value, "so that stat() and co. can be
-   emulated" `[E74 stat.h, the comment above struct statx: CONFIRMED]`,
-   and zero would read there as 1 January 1970 [OWN: which of the two a
-   kernel shows to stat(2) is not measured]. `fuse_attr` has no mask, so
+   mask lacks `STATX_ATIME` or `STATX_CTIME` for the one that is absent.
+   What the field itself then holds is open: no registered source says
+   whether a kernel reads it, so that is measured or decided before the
+   code writes one (section 13, Q1). `fuse_attr` has no mask, so
    there the modification time stands in for it. **Not in the code yet:**
    `ironafs-vfs` and `ironafs-fuse` still require both times, and the mask
-   always holds all the basic bits. That changes with the first code that fills attributes from a server, which
-   brings the vectors for one and for both times absent.
+   always holds all the basic bits. That changes with the first code that fills
+   attributes from a server, which brings the vectors for one and for both
+   times absent.
 9. **Errors** are sent as the negative of an `Errno`; `Errno` is a closed
    set of values from E74, none of them `ENOSYS` (N43). A success reply
    has error zero.
@@ -1022,6 +1023,7 @@ None in the codec; the mount's are M2a-30's.
 | E71 | DOCUMENTATION | Linux `include/uapi/linux/fuse.h` at v3.15 (protocol 7.23); register row E71 | 5.1 |
 | E72 | DOCUMENTATION | Linux `Documentation/filesystems/fuse/fuse.rst` and `fuse-io.rst` at v7.3; register row E72 | 5.4, 5.5, 5.6 |
 | E73 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, 2026-02-08; register row E73 | 5.1, 5.3, 5.4, 5.6 |
+| ADR 0016 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2 | 1, 5.4, 5.5, 9 |
 | E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h`, `stat.h`, `asm-generic/errno-base.h`, `asm-generic/errno.h` and `asm-generic/Kbuild` at v7.3, and the listing of the x86 and arm64 uapi `asm` directories there; register row E74 | 5.1, 5.2, 5.7 |
 | ADR 0004 | DECISION | L1 to L6, C46, N42, N43, N46, N47, O50, constraint 4; the claim record's DES-022, DES-026 and DES-033 | 1, 5, 8, 9, 13 |
 | vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.12, 13 | 1, 5.2, 5.4, 5.5, 5.6, 5.7, 13 |
@@ -1099,7 +1101,11 @@ matter. Section 13, Q11, lists the kernels still to be measured.
   negotiated minor must be decoded and answered, or refused per operation,
   before the Linux layer ships (5.4, point 10). READDIR is
   done, and so is STATX but for absent access and change times (5.5,
-  point 8). On a read-only mount 5.4, point 12, refuses the rest, parts 3 to 5 for now only.
+  point 8). For those it is open what the field of a clear bit holds, and
+  whether a kernel shows it to stat(2): answer STATX with the bit clear and
+  a telling value, and read the times with stat(2) and with statx(2). On a
+  read-only mount 5.4, point 12, refuses the rest, parts 3 to 5 for now
+  only.
   What each remaining part needs, in the order the mount needs it:
   1. **READDIR's reply.** Observed (12.1, FM1 to FM7) and specified in 5.5,
      point 12, and encoded. Open, and not blocking it:
