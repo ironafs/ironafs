@@ -538,12 +538,20 @@ is broken.
    5.6, points 1 to 10. TC1 and ADR
    0015 row 7 still cover any callback record the server itself holds.
 
-   **Evidence program** `[OWN]`. The direct listing program is only for
-   [ADR 0015](../adr/0015-callback-admission.md)'s evidence runs. Use
-   Linux IPv4 on an isolated lab network and throw away the host UUID
+   **Evidence program** `[OWN]`. The direct program lists a directory or
+   reads a whole regular file by path in one read/write volume. It is
+   only for [ADR 0015](../adr/0015-callback-admission.md)'s evidence runs.
+   Use Linux IPv4 on an isolated lab network and throw away the host UUID
    after the run. Keep nothing from the run for reuse. Callback trust
    stays at none and the program sends no keepalive. ADR 0015's gates
    hold as written.
+
+   Fetch the directory containing each component afresh and look up the
+   component under that directory's own `lookup` grant. Follow neither
+   links nor mount points. For a file, the reader's own fresh fetches
+   decide under [vl-fs-read.md](vl-fs-read.md), 5.7, point 7. Refuse a
+   path read when an object's checked length or version changes during
+   the request.
 
    Build the 120 s boot-clock deadline with
    `ironafs_client::time::deadline_after`. When printing names, write
@@ -567,7 +575,7 @@ is broken.
      and fail the run closed.
    - **Fileserver tickets.** At hand-off record the count, admission
      period, connection and permit, deadline and its doubt latch.
-     Recheck on return. The 65537 call carries, as its planning ticket,
+     Recheck on return. Each 65537 call carries, as its planning ticket,
      the ticket of the 132 call whose status gave its length, and is
      never sent without one. A call that carries a planning ticket checks it
      before sending and again on success. A crossing at either check
@@ -576,21 +584,22 @@ is broken.
      once within the same deadline and current permit. A second
      crossing gives `Stale`. Close, cancel and time refusals precede
      these crossing verdicts. Volume location keeps C33's rules.
-   - **Publication.** `publish(tickets, cancel, rights, listing) -> Result<Listing, PublishError>`
-     requires both fileserver tickets after the calls end. Run receive
-     turns with the before-drop fence until one ends with `WouldBlock`
-     on every socket. Start no call and send no incoming reply during
-     the drain. Apply the publication row in
+   - **Publication.** `publish(tickets, cancel, rights, value) -> Result<T, PublishError>`
+     requires every fileserver ticket of the request after the calls end.
+     Run receive turns with the before-drop fence until one ends with
+     `WouldBlock` on every socket. Start no call and send no incoming
+     reply during the drain. Apply the publication row in
      [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4,
-     and check cancel and both tickets (count, period, deadline and
+     and check cancel and all tickets (count, period, deadline and
      doubt) throughout. Stop and refuse on any refusal or failed
      sample. After the drain take a fresh sample. Failure gives both
-     machines ClockFault and refuses the listing. Repeat the row,
+     machines ClockFault and refuses the result. Repeat the row,
      cancel and ticket checks and require the request's
-     [rights result](vl-fs-read.md#57-operation-grants), point 9, to
-     pass. Check the reader's own current listing grant immediately
-     before returning the listing. Read nothing between the final
-     checks and return. Print the accepted listing in the same turn.
+     [rights result](vl-fs-read.md#57-operation-grants), points 7 and 9, to
+     pass. Check the reader's own current grant immediately before
+     returning names. Return whole file data only to the reader whose
+     fetches supplied it. Read nothing between the final checks and
+     return. Deliver the accepted result in the same turn.
 
    **Core requirements for reachable reads.** Any reachable real-server
    read, mounted or CLI, requires ADR 0015's gates, including point 6's
