@@ -886,6 +886,20 @@ fn full_handle_map_refuses_open_until_release() {
     assert_answer_discarded(&device, refused);
 }
 
+/// A number set aside for an open that was not accepted is used up.
+#[test]
+fn handle_number_of_a_refused_open_is_not_given_again() {
+    let (device, mut core) = pair([
+        default_init_frame(),
+        open_frame(2, FILE, UID, 0),
+        open_frame(3, FILE, UID, 0),
+    ]);
+    core.checks.insert(2, VfsError::TimedOut);
+    serve_pair(&device, &mut core).unwrap();
+    assert_eq!(headers(&device), [(80, 0, 1), (16, -110, 2), (32, 0, 3)]);
+    assert_eq!(lock(&device.replies)[2][16..24], 2_u64.to_le_bytes());
+}
+
 #[test]
 fn exhausted_handle_numbers_refuse_open_after_release() {
     let (device, mut core) = pair([]);
