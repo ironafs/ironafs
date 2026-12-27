@@ -6,7 +6,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{self, Write as _},
+    io,
     path::Path,
 };
 
@@ -29,14 +29,9 @@ pub(super) fn run() -> io::Result<RunVerdict> {
         [mode, target, outside, uid, gid, words @ ..] if mode == "mount-lab" => {
             let ids = ChildIds::parse(uid, gid)?;
             let lab = LabMount::parse(words).map_err(invalid_argument)?;
-            let [location, file] = lab.endpoints();
-            writeln!(
-                io::stderr().lock(),
-                "using real servers: location {location}, file {file}",
-            )?;
             let mut child = vec![OsStr::new("serve-lab"), uid, gid];
             child.extend(words.iter().map(OsString::as_os_str));
-            timed_parent(target, outside, ids, &child, RunMode::Lab)
+            timed_parent(target, outside, ids, &child, RunMode::Lab, Some(&lab))
         }
         [mode, uid, gid, words @ .., start, mark, end] if mode == "serve-lab" => {
             let ids = ChildIds::parse(uid, gid)?;
@@ -76,6 +71,7 @@ pub(super) fn run() -> io::Result<RunVerdict> {
                 ChildIds::parse(uid, gid)?,
                 &child,
                 RunMode::Models,
+                None,
             )
         }
         [mode, uid, gid, options @ .., start, mark, end] if mode == "serve-cutoff-models" => {
@@ -108,6 +104,7 @@ fn timed_parent(
     ids: ChildIds,
     child: &[&OsStr],
     mode: RunMode,
+    lab: Option<&LabMount<'_>>,
 ) -> io::Result<RunVerdict> {
     let verdict = run_timed_parent(
         Path::new(target),
@@ -116,6 +113,7 @@ fn timed_parent(
         &env::current_exe()?,
         child,
         mode,
+        lab,
     )?;
     if verdict == RunVerdict::Failed {
         eprintln!("mount failed: child exit or detach did not satisfy the run limit");

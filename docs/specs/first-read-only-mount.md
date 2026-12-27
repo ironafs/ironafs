@@ -472,9 +472,13 @@ reads no packet and no request. **What remains:**
      identifies a mount point. Other text identifies neither kind. Both
      no-execute cases give `NotSupported` on this mount, without fetching or
      showing the text. The name still shows in listings. `[OWN]`, with
-     `[OBSERVED: #80, 2026-12-27]` from one standard client version. Its
-     behaviour for no execute bits with other text, or execute bits with
-     mount-point text, is MISSING.
+     `[B8, 12.1: OBSERVED]` from one standard client version. Only modes
+     `0644` and `0755` occurred. The client's behaviour for modes with only
+     one or two execute bits, no execute bits with other text, or execute
+     bits with mount-point text is MISSING.
+   - `open` or `open_directory` of a symbolic link, `lookup` with a symbolic
+     link as the parent, and `read_link` of a file or directory give
+     `NotSupported` from status alone.
    - Mount-point text is `#` or `%`, an optional cell followed by `:`, a
      volume name, and a final `.` (vl-fs-read.md, L11). The cell follows
      config-syntax.md, 5.7. The volume name has 1 to 64 bytes (vl-fs-read.md,
@@ -497,8 +501,13 @@ reads no packet and no request. **What remains:**
    - **no length** (the decoder's `extent()` is `None`, as for 2 GiB or more):
      `Protocol` for every operation that needs this status, a `lookup` with
      such a parent or child too;
-   - **over the bound,** with a length: attributes are served. Else a file
-     gives `NotSupported` and a directory `Protocol`, a `lookup` in it too.
+   - **over the bound,** with a length: attributes are served. For operations
+     that check the data bound, a file gives `NotSupported` and a directory
+     `Protocol`, a `lookup` in it too.
+   - **symbolic links:** `lookup` of the link as a child and `get_attributes`
+     report its qualified length, including zero or a length over 4,095.
+     Empty-mask `access` and `read_link` require 1 to 4,095 bytes in the
+     status. An out-of-bounds length gives `Protocol` before any data fetch.
 7. **A change between the status and the data** `[OWN]` gives what the fetch
    code gives, which cannot tell a changed length from a malformed reply. The
    first check that fails decides; no bytes and no names go out:
@@ -919,6 +928,15 @@ is planted `[OWN]`. The lab cases follow F55.
 5. **The kernel's requests** are untrusted: node ids, handle numbers, cookies,
    offsets and counts are looked up or checked, never used as an index. The
    process that reads them has no privilege (5.4).
+6. **Symbolic links** from a hostile fileserver, another cell user or someone
+   on the network path may be absolute, lead outside the mount through `..`,
+   or point somewhere different on the next request. Linux follows the target
+   with the requesting program's rights and limits the number of hops. The
+   mount's read-only, `nosuid` and `nodev` options protect the mount itself.
+   Each request has its own deadline (5.3), and the lab cutoff bounds the run
+   (5.11, point 5). A program can still reach or modify files outside the
+   mount if its rights allow it. The lab uses isolated accounts and synthetic
+   data (5.11, points 2 and 6).
 
 ## 9. How the invariants are kept
 
@@ -971,7 +989,7 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 | `cat` of a file one byte over 2,147,221,504 | an error, no bytes |
 | a missing name; `touch`, `rm`, `mv` and a write | "No such file or directory"; the errors of 5.12, and no call that could change anything |
 | `cat` of the same file before and after a change at the server | the old bytes, then the new |
-| symbolic links | Linux follows a relative link, reports `ENOENT` on opening a dangling link and `ELOOP` on following a loop. `ls -l` shows the dangling link. `readlink` returns the exact octets, including when they have mount-point syntax. A mount point's name lists, while `ls -ld` and `readlink` refuse it |
+| symbolic links | Linux follows a relative link, reports `ENOENT` on opening a dangling link and `ELOOP` on following a loop. `ls -l` shows the dangling link. `readlink` returns the exact octets, including when they have mount-point syntax. A mount point and an entry with no execute bits and other text both list by name, while `ls -ld` and `readlink` refuse them |
 | `set_uid_root_gains_nothing`: a file whose status says owner 0 and mode 4755 is started by the permitted user; the same with set-gid | the mode shown has no set-id bit, and a process so started has the user and group ids it had before. If the program does not start at all, the test fails |
 | `passed_descriptor_reads`: the permitted user hands an open file to a process of another test account | that process reads through it, and is refused when it opens the file itself |
 | two programs read while the server is silent, and one is interrupted | each ends within the time of 5.3, point 2 |
@@ -1007,19 +1025,22 @@ and reads the largest offset in this profile.
 | D2 | DECISION | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 and "Prerequisites" | 5.4, 5.10, 5.11 |
 | D3 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 to 3 | 5.6 to 5.9, 5.11 |
 | D4 | DECISION | [callbacks.md](callbacks.md), 5.1.1, and [rx.md](rx.md), 5.2, 5.6, point 2, 5.7, point 14, and 5.10, point 11 | 5.2, 5.3, 5.10 |
-| D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.7, 5.9, 7 and Q1 | 5.6, 5.8 |
+| D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.5, 5.7, 5.9, 7 and Q1 | 5.6, 5.8 |
 | D6 | DECISION | [volume-incarnation.md](volume-incarnation.md), 5.1.1 and 5.4 | 5.6 |
 | D7 | DECISION | [directory-format.md](directory-format.md), 5.2 and 5.6 | 5.9 |
 | D8 | DECISION | [fuse-codec.md](fuse-codec.md), 5.4 to 5.7 and 12.1 | 5.2, 5.3, 5.5, 5.8, 5.9, 5.11, 5.12 |
 | D9 | DECISION | [vfs-contract.md](vfs-contract.md), 5.1 to 5.8 and 5.12 | all |
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
+| D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
+| B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | O1 | OWN | this project's owner, decoders, codec and driver, read on 2026-12-26 | 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.14 |
 
 ### 12.1 Observed behaviour
 
-None of its own. What one kernel did with these messages is in fuse-codec.md,
-12.1.
+The #80 link and mount-point comparison is recorded in
+[VL/FS observation B8](vl-fs-read.md#b8-executed). What one kernel did with
+the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
 
 ## 13. Open questions
 

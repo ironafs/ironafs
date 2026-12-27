@@ -20,6 +20,7 @@ use crate::{
         MountTables,
         handles::{HandleUse, KeptRight},
     },
+    owner::check_mount_link_length,
 };
 
 use super::{
@@ -153,9 +154,12 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     })?
                     .value;
                 let (length, _) = extent(status)?;
-                node_kind(status)?;
-                FetchPlan::new(fid, status.kind(), length, 0)
-                    .map_err(|error| listing_error(ListingError::Plan(error)))?;
+                let plan = if node_kind(status)? == NodeKind::SymbolicLink {
+                    check_mount_link_length(length)
+                } else {
+                    FetchPlan::new(fid, status.kind(), length, 0).map(|_| ())
+                };
+                plan.map_err(|error| listing_error(ListingError::Plan(error)))?;
                 Ok(Reply::Done)
             }
             MountRequest::Open { open, .. } => {

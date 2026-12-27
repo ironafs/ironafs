@@ -167,6 +167,7 @@ fn begin(owner: &mut Owner<'_, Script<'_>>, kind: Server, endpoint: SocketAddrV4
 fn lab_owner_refuses_wrong_role_address_and_port_before_the_transport() {
     for (kind, peer) in [
         (Server::File, LOCATION),
+        (Server::Location, FILE),
         (
             Server::File,
             SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), FILE.port()),
@@ -177,12 +178,12 @@ fn lab_owner_refuses_wrong_role_address_and_port_before_the_transport() {
         let mut owner = owner(&site, MARK);
         begin(&mut owner, kind, peer);
         owner.turn();
+        assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0], "{kind:?} to {peer}");
         assert_eq!(
             owner.take().unwrap().unwrap_err(),
             rpc(NotSentCause::Admission, false)
         );
         assert_eq!(owner.io.refused, 0);
-        assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
         assert_eq!(owner.hints, 0);
     }
 }
@@ -206,6 +207,43 @@ fn lab_socket_clock_refusal_stops_without_a_possible_handoff_or_hint() {
         owner.active.as_ref().unwrap().refusal,
         Some(rpc(NotSentCause::Deadline, false))
     );
+}
+
+#[test]
+fn silent_mount_start_caps_its_call_at_the_sending_mark() {
+    use ironafs_time::BootDeadline;
+    use ironafs_vfs::{BindingId, ContextId, CredentialGeneration, Mint};
+
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    owner.budget = usize::try_from(ironafs_proto::fs::REPLY_MAX + 64).unwrap();
+    owner.io.before_socket = Change::Advance(MARK.as_nanos());
+    stopped(
+        || {
+            let _ = crate::MountRunner::start(
+                &mut owner,
+                crate::MountConfig {
+                    volume: b"test",
+                    location: *LOCATION.ip(),
+                    location_loopback_only: true,
+                    file_addresses: &[*FILE.ip()],
+                    binding: BindingId(1),
+                    context: ContextId(1),
+                    generation: CredentialGeneration(1),
+                    permitted_uid: 1000,
+                },
+                Mint::new(),
+                &ironafs_test_support::SeededRng::new(9),
+                std::sync::Arc::new(ironafs_test_support::Flag::default()),
+            );
+        },
+        SendCutoff::Mark,
+    );
+    assert_eq!(
+        owner.active.as_ref().unwrap().deadline.boot_at(),
+        Some(BootDeadline::at(MARK)),
+    );
+    assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
 }
 
 #[test]

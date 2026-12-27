@@ -23,6 +23,7 @@ mod transport;
 
 use calls::Active;
 pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
+pub(crate) use listing::check_mount_link_length;
 pub use listing::{
     ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck, UncheckedRead,
 };

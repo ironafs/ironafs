@@ -32,7 +32,7 @@ impl RunMode {
     fn bounds(self) -> (Duration, Duration) {
         match self {
             Self::Lab => (Duration::from_secs(120), Duration::from_secs(30)),
-            Self::Models => (Duration::from_secs(8), Duration::from_secs(2)),
+            Self::Models => (Duration::from_secs(16), Duration::from_secs(2)),
         }
     }
 

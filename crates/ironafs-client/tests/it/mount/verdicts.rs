@@ -166,7 +166,7 @@ fn check_start_refusal(status: &[u8], broken: bool) {
 }
 
 #[track_caller]
-fn check_refusal(rig: &Rig, mount: &mut Runner<'_, '_>, broken: bool) {
+pub(super) fn check_refusal(rig: &Rig, mount: &mut Runner<'_, '_>, broken: bool) {
     if broken {
         rig.script.read(suspect());
         assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
@@ -329,6 +329,21 @@ fn kinds_change() {
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
     }
     assert_eq!(mount.release(HandleKind::File, node, &file), Ok(()));
+    let directory = rig.open_directory(&mut mount);
+    for status in [&link, &no_execute] {
+        rig.queue(&[status]);
+        let before = rig.calls().len();
+        refused(
+            rig.page(&mut mount, &directory, ROOT, Cookie::START),
+            VfsError::Stale,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
+    }
+    assert_eq!(
+        mount.release(HandleKind::Directory, ROOT, &directory),
+        Ok(())
+    );
     let root_open = rig.open_file(&mut mount, ROOT);
     assert_eq!(mount.release(HandleKind::File, ROOT, &root_open), Ok(()));
 }

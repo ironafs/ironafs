@@ -656,3 +656,59 @@ anchor: if !clean_sample(&self.clock).is_ok_and(|now| !self.mark().has_passed(no
 change: if false && !clean_sample(&self.clock).is_ok_and(|now| !self.mark().has_passed(now.boot)) {
 package: ironafs-rx-lab
 test: mount::limit::tests::serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault
+
+guard: location calls cannot use the configured file endpoint
+file: crates/ironafs-client/src/owner/send_limit.rs
+anchor: if peer != Peer(limit.endpoint(kind).into()) {
+change: if peer != Peer(limit.endpoint(kind).into()) && !(kind == Server::Location && peer == Peer(limit.endpoint(Server::File).into())) {
+package: ironafs-client
+test: owner::transport::tests::send_limit::lab_owner_refuses_wrong_role_address_and_port_before_the_transport
+
+guard: lab startup gives its first call a deadline capped at the mark
+file: crates/ironafs-client/src/owner.rs
+anchor: length.min(
+change: length.max(
+package: ironafs-client
+test: owner::transport::tests::send_limit::silent_mount_start_caps_its_call_at_the_sending_mark
+
+guard: lab mount roles require distinct endpoints
+file: crates/ironafs-rx-lab/src/mount/lab.rs
+anchor: if lab.location == lab.file {
+change: if false && lab.location == lab.file {
+package: ironafs-rx-lab
+test: mount::lab::tests::refuses_each_invalid_endpoint_in_either_role
+
+guard: lab notice follows the namespace check
+file: crates/ironafs-rx-lab/src/bin/ironafs-rx-mount/linux.rs
+anchor: timed_parent(target, outside, ids, &child, RunMode::Lab, Some(&lab))
+change: { let [location, file] = lab.endpoints(); eprintln!("using real servers: location {location}, file {file}"); timed_parent(target, outside, ids, &child, RunMode::Lab, None) }
+package: ironafs-rx-lab
+test: lab::mount_lab_refuses_outer_namespace_before_announcing_servers
+
+guard: detach kills the command when its awake attempt expires
+file: crates/ironafs-rx-lab/src/mount/linux/timed.rs
+anchor: if step.is_zero() {
+change: if false && step.is_zero() {
+package: ironafs-rx-lab
+test: mount::linux::timed::tests::detach_attempt_kills_and_reaps_at_attempt_or_run_deadline
+
+guard: detach polling stops at the run end even while the awake attempt still has time
+file: crates/ironafs-rx-lab/src/mount/linux/timed.rs
+anchor: let within_end = poll_detach(clock, end, attempt, &mut child, sleep);
+change: let within_end = poll_detach(clock, BootDeadline::at(ironafs_time::BootInstant::from_nanos(u64::MAX)), attempt, &mut child, sleep);
+package: ironafs-rx-lab
+test: mount::linux::timed::tests::detach_attempt_kills_and_reaps_at_attempt_or_run_deadline
+
+guard: detach kills an interrupted command before waiting for it
+file: crates/ironafs-rx-lab/src/mount/linux/timed.rs
+anchor: if !within_end {
+change: if !within_end { let _ = child.wait(); } if false && !within_end {
+package: ironafs-rx-lab
+test: mount::linux::timed::tests::detach_attempt_kills_and_reaps_at_attempt_or_run_deadline
+
+guard: detach reaps an interrupted command before returning
+file: crates/ironafs-rx-lab/src/mount/linux/timed.rs
+anchor: let _ = child.wait();
+change: let _ = child.id();
+package: ironafs-rx-lab
+test: mount::linux::timed::tests::detach_attempt_kills_and_reaps_at_attempt_or_run_deadline

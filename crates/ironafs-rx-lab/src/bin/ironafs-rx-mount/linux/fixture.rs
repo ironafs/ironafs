@@ -38,6 +38,10 @@ pub(super) fn serve(
     action: &OsStr,
 ) -> io::Result<Infallible> {
     let action = action.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::write(
+        signals.join("mark"),
+        limit.mark().instant().as_nanos().to_string(),
+    )?;
     fs::write(signals.join("child-pid"), std::process::id().to_string())?;
     if action == "startup" {
         hold(signals)?;

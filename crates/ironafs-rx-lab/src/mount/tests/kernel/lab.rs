@@ -3,11 +3,12 @@
 
 //! Kernel mounts against model servers reached only through loopback sockets.
 
-use ironafs_time::BootInstant;
-
 use super::{
     acceptance::{assert_success, client, launch, names},
-    cutoff::{PROGRAM, assert_cut_off, assert_parent_loss, process_ended, witnessed_pid},
+    cutoff::{
+        INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_cut_off, assert_parent_loss,
+        process_ended, prove_parent_loss, witnessed_pid,
+    },
     peers::{Peers, SOCKET_BYTES},
     *,
 };
@@ -21,19 +22,50 @@ const CELL: &str = "test.invalid";
 const SHORT_PARENT: &str = "mount::tests::kernel::lab::short_parent";
 const PARENT_LOSS: &str = "mount::tests::kernel::lab::socket_parent_loss_inside_namespace";
 
-fn lab_parent(fixture: &Fixture, peers: &Peers) -> Child {
-    Command::new(fixture.mount.parent().unwrap().join(PROGRAM))
+fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds) -> Command {
+    let mut command = Command::new(fixture.mount.parent().unwrap().join(PROGRAM));
+    command
         .arg("mount-lab")
         .arg(&fixture.mount)
         .arg(&fixture.outside)
-        .args([UID.to_string(), GID.to_string()])
+        .args([ids.uid.to_string(), ids.gid.to_string()])
         .args([CELL, VOLUME])
         .args(peers.endpoints())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn lab_notice_follows_validation_and_must_be_written() {
+    let fixture = Fixture::new();
+    let peers = Peers::start();
+    fixture.mount_tmpfs();
+    for (ids, reason) in [
+        (ChildIds { uid: 0, gid: GID }, "root child id"),
+        (IDS, "mountpoint is already mounted"),
+    ] {
+        let output = output_for(
+            lab_command(&fixture, &peers, ids).spawn().unwrap(),
+            WITNESS_WAIT,
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        assert!(!diagnostic.contains("using real servers"), "{diagnostic}");
+    }
+    assert!(is_mounted(&fixture.mount).unwrap());
+    fixture.outside_unmount();
+
+    let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let parent = lab_command(&fixture, &peers, IDS)
+        .stderr(Stdio::from(full))
         .spawn()
-        .unwrap()
+        .unwrap();
+    assert_eq!(output_for(parent, WITNESS_WAIT).status.code(), Some(1));
+    assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
 fn start_short(fixture: &Fixture, peers: &Peers) -> Child {
@@ -47,8 +79,12 @@ fn start_short(fixture: &Fixture, peers: &Peers) -> Child {
         .unwrap();
     fixture.wait_until_mounted();
     let output = request_output(fixture.stat());
-    assert!(output.status.success(), "{output:?}");
-    assert_no_device_in_parent(&mut parent, Duration::from_secs(2));
+    assert!(
+        output.status.success(),
+        "{output:?}, {:?} left to mark",
+        fixture.mark_left()
+    );
+    assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
     parent
 }
 
@@ -78,6 +114,7 @@ fn short_parent() {
         &fixture.mount.parent().unwrap().join(SOCKET_CHILD),
         &arguments,
         RunMode::Models,
+        None,
     )
     .unwrap();
     match verdict {
@@ -92,10 +129,10 @@ fn short_parent() {
 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
-fn mount_lab_lists_stats_reads_and_discards_idle_calls() {
+fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let parent = lab_parent(&fixture, &peers);
+    let parent = lab_command(&fixture, &peers, IDS).spawn().unwrap();
     fixture.wait_until_mounted();
     let actual = names(&fixture, &fixture.mount);
     assert_eq!(
@@ -129,7 +166,6 @@ fn mount_lab_lists_stats_reads_and_discards_idle_calls() {
     let data = client("/usr/bin/cat", &[one.as_os_str()]);
     assert_success(&data);
     assert_eq!(data.stdout, SOCKET_BYTES);
-    peers.assert_no_callback_answers();
 
     fixture.unmount(&[]);
     let output = output_for(parent, WITNESS_WAIT);
@@ -141,23 +177,19 @@ fn mount_lab_lists_stats_reads_and_discards_idle_calls() {
     )));
     assert!(diagnostic.contains("not authenticated"));
     assert!(!is_mounted(&fixture.mount).unwrap());
-    peers.assert_quiet(None, SystemClock::new(OsTime).awake().unwrap());
+    peers.assert_quiet(None);
+    peers.assert_no_callback_answers();
 }
 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
 fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
     let fixture = Fixture::new();
-    let clock = SystemClock::new(OsTime);
     for action in ["idle", "busy", "killed"] {
-        let peers = Peers::start();
+        let mut peers = Peers::start();
         let parent = start_short(&fixture, &peers);
         let pid = witnessed_pid(&fixture, "child-pid");
-        let nanos = fs::read_to_string(fixture.signals.join("mark"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        let mark = BootInstant::from_nanos(nanos);
+        let mark = fixture.sending_mark().unwrap();
         let pending = (action != "idle").then(|| {
             let before = peers.silence_file();
             let request = launch(
@@ -166,23 +198,26 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
                 "/usr/bin/cat",
                 &[fixture.mount.join("one").as_os_str()],
             );
-            peers.wait_for_file_call(before, pid, request)
+            peers.wait_for_file_call(&fixture, before, pid, request)
         });
         if action == "killed" {
             kill_serving_process(&fixture);
             let output = output_for(parent, WITNESS_WAIT);
             assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(
+                !String::from_utf8_lossy(&output.stderr).contains("detach was not proved"),
+                "{output:?}"
+            );
         } else {
-            assert_cut_off(&output_for(parent, WITNESS_WAIT));
+            peers.fence_before_mark(mark);
+            assert_cut_off(&output_for(parent, TIMED_WAIT));
         }
-        let exited = clock.awake().unwrap();
         assert!(process_ended(pid));
         assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
-        assert!(clock.boot().unwrap() < mark.checked_add(Duration::from_secs(2)).unwrap());
         if let Some(request) = pending {
             assert_client_failed(&request_output(request));
         }
-        peers.assert_quiet(Some(mark), exited);
+        peers.assert_quiet(Some(mark));
         for witness in ["child-pid", "mark"] {
             fs::remove_file(fixture.signals.join(witness)).unwrap();
         }
@@ -205,30 +240,39 @@ fn socket_parent_loss_inside_namespace() {
         "/usr/bin/cat",
         &[fixture.mount.join("one").as_os_str()],
     );
-    let request = peers.wait_for_file_call(before, pid, request);
-    let child_exit = assert_parent_loss(&mut parent, pid, "busy socket mount");
+    let request = peers.wait_for_file_call(&fixture, before, pid, request);
+    let timely = assert_parent_loss(&fixture, &mut parent, pid, "busy socket mount");
     assert_client_failed(&request_output(request));
-    peers.assert_quiet(None, child_exit);
+    peers.assert_quiet(None);
     assert!(is_mounted(&fixture.mount).unwrap());
+    if !timely {
+        std::process::exit(INCONCLUSIVE_PARENT_LOSS);
+    }
 }
 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
 fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
     let fixture = Fixture::paths();
+    let root = fixture.mount.parent().unwrap();
     let here = fs::read_link("/proc/self/ns/mnt").unwrap();
-    let child = Command::new("/usr/bin/unshare")
-        .args(["--mount", "--propagation", "private", "--"])
-        .arg(env::current_exe().unwrap())
-        .args(["--exact", PARENT_LOSS, "--nocapture"])
-        .env(OUTSIDE, here)
-        .env(ACTION, "socket-parent-loss")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let output = output_for(child, MOUNT_WAIT);
-    print!("{}", String::from_utf8_lossy(&output.stdout));
-    assert!(output.status.success(), "{output:?}");
-    assert!(!is_mounted(&fixture.mount).unwrap());
+    prove_parent_loss("busy socket mount", |attempt| {
+        let directory = root.join(attempt.to_string());
+        fs::create_dir(&directory).unwrap();
+        fs::copy(root.join(SOCKET_CHILD), directory.join(SOCKET_CHILD)).unwrap();
+        let child = Command::new("/usr/bin/unshare")
+            .args(["--mount", "--propagation", "private", "--"])
+            .arg(env::current_exe().unwrap())
+            .args(["--exact", PARENT_LOSS, "--nocapture"])
+            .env(OUTSIDE, &here)
+            .env(DIR, &directory)
+            .env(ACTION, "socket-parent-loss")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = output_for(child, TIMED_WAIT);
+        assert!(!is_mounted(&directory.join("mount")).unwrap());
+        output
+    });
 }

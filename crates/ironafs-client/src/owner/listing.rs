@@ -1174,25 +1174,19 @@ impl VolumeRead<'_> {
         if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
             return self.hold_answer(PublicationEnd::Status, None, Err(ListingError::LinkOrMount));
         }
-        if status
-            .status
-            .extent()
-            .is_some_and(|(length, _)| length > MAX_LINK_TARGET_BYTES as u64)
-        {
-            return Err(ListingError::Plan(invalid_link_target()));
-        }
-        let plan = FetchPlan::from_status(status, 0)?;
+        let (length, _) = status.status.extent().ok_or_else(invalid_link_target)?;
+        check_mount_link_length(length).map_err(ListingError::Plan)?;
+        let plan = FetchPlan::for_symbolic_link(status)?;
         // The narrowed profile leaves ReadLink undecided. The caller's own
         // successful fetch supplies the bytes under the server's lookup check.
         let (result, _) = self.data(owner, plan, &planning, |reply| {
-            check_link_kind(reply.status_reply()).is_ok() && LinkTarget::check(reply.data()).is_ok()
+            LinkTarget::check(reply.data()).is_ok()
         })?;
         let (fetched_status, target) = owner.checked_reply(
             self.connection,
             plan.decode(&result.reply.bytes)
                 .and_then(|reply| {
                     let status = reply.status_reply();
-                    check_link_kind(status)?;
                     let target =
                         LinkTarget::new(reply.data()).map_err(|_| invalid_link_target())?;
                     Ok((status, target))
@@ -1514,14 +1508,10 @@ fn check_extent(planned: StatusReply, fetched: StatusReply) -> Result<(), Listin
     .into())
 }
 
-/// Requires the data reply's own status to identify a symbolic link.
-fn check_link_kind(reply: StatusReply) -> Result<(), Error> {
-    if reply.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
-        return Err(Error {
-            procedure: Procedure::FetchData64,
-            kind: ErrorKind::FetchObjectMismatch,
-            field: "link kind",
-        });
+/// Checks a symbolic link's advertised length against the mount's target bound.
+pub(crate) fn check_mount_link_length(length: u64) -> Result<(), Error> {
+    if !(1..=MAX_LINK_TARGET_BYTES as u64).contains(&length) {
+        return Err(invalid_link_target());
     }
     Ok(())
 }

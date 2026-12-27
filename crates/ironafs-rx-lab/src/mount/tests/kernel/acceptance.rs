@@ -546,25 +546,24 @@ fn readlink_returns_exact_model_octets() {
 fn mount_point_is_refused_without_showing_a_link() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-links");
-    assert!(
-        names(&fixture, &fixture.mount)
-            .iter()
-            .any(|name| name == "mount")
-    );
-    let mount_point = fixture.mount.join("mount");
+    let listed = names(&fixture, &fixture.mount);
     let trace = fixture.signals.join("model-links-fuse.log");
-    refused_client(
-        &trace,
-        "/usr/bin/ls",
-        &[OsStr::new("-ld"), mount_point.as_os_str()],
-        &[(1, -95)],
-    );
-    refused_client(
-        &trace,
-        "/usr/bin/readlink",
-        &[mount_point.as_os_str()],
-        &[(1, -95)],
-    );
+    for name in ["mount", "no-execute"] {
+        assert!(listed.iter().any(|entry| entry == name));
+        let path = fixture.mount.join(name);
+        refused_client(
+            &trace,
+            "/usr/bin/ls",
+            &[OsStr::new("-ld"), path.as_os_str()],
+            &[(1, -95)],
+        );
+        refused_client(
+            &trace,
+            "/usr/bin/readlink",
+            &[path.as_os_str()],
+            &[(1, -95)],
+        );
+    }
     shutdown(&fixture, parent, "model-links");
 }
 

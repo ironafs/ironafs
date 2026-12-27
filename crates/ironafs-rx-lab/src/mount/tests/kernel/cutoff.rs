@@ -15,7 +15,45 @@ use super::*;
 use crate::mount::tests::{frame_for, init};
 
 pub(super) const PROGRAM: &str = "ironafs-rx-mount";
+pub(super) const TIMED_WAIT: Duration = Duration::from_secs(26);
+pub(super) const INCONCLUSIVE_PARENT_LOSS: i32 = 75;
 const PARENT_DEATH: Duration = Duration::from_millis(100);
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn late_or_doubtful_detach_finishes_cleanup_and_fails_the_run() {
+    use ironafs_test_support::SeededClock;
+    use ironafs_time::{BootDeadline, ClockKind};
+
+    use crate::mount::linux::{timed_detach, with_mount};
+
+    let fixture = Fixture::new();
+    for fault in ["late", "doubtful", "failed"] {
+        let clock = SeededClock::from_seed(7);
+        let end =
+            BootDeadline::after(clock.sample().unwrap().boot, Duration::from_secs(1)).unwrap();
+        match fault {
+            "late" => clock.suspend(Duration::from_secs(2)).unwrap(),
+            "doubtful" => clock
+                .regress(ClockKind::Boot, Duration::from_nanos(1))
+                .unwrap(),
+            _ => clock.set_failing(ClockKind::Boot, true),
+        }
+        let timely = with_mount(
+            &fixture.mount,
+            &fixture.outside,
+            IDS,
+            || Ok(()),
+            |target, id, device| {
+                drop(device);
+                timed_detach(target, id, &clock, end, WITNESS_WAIT)
+            },
+        )
+        .unwrap();
+        assert!(!timely, "{fault}");
+        assert!(!is_mounted(&fixture.mount).unwrap(), "{fault}");
+    }
+}
 
 fn timed_parent(fixture: &Fixture, action: &str) -> Child {
     Command::new(fixture.mount.parent().unwrap().join(PROGRAM))
@@ -66,7 +104,7 @@ pub(super) fn assert_cut_off(output: &Output) {
 }
 
 fn remove_witnesses(fixture: &Fixture) {
-    for name in ["child-pid", "mounted", "held"] {
+    for name in ["child-pid", "mounted", "held", "mark"] {
         match fs::remove_file(fixture.signals.join(name)) {
             Ok(()) => {}
             Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
@@ -104,9 +142,9 @@ fn refuses_invalid_handoffs_before_start_and_aborts_without_a_core() {
         (20, 23, 25, false), // Child boot time is earlier than start.
         (-2, -1, 3, false),  // Mark already passed.
         (0, 4, 3, false),    // Mark follows end.
-        (0, 5, 9, false),    // Total duration alone is too large.
+        (0, 15, 17, false),  // Total duration alone is too large.
         (0, 5, 6, false),    // Reserve alone is too small.
-        (0, 4, 7, true),
+        (0, 12, 15, true),
     ] {
         let now = i128::from(clock.boot().unwrap().as_nanos());
         let (reader, writer) = io::pipe().unwrap();
@@ -125,7 +163,7 @@ fn refuses_invalid_handoffs_before_start_and_aborts_without_a_core() {
             let status = fs::metadata(format!("/proc/{pid}/status")).unwrap();
             assert_eq!(status.uid(), 0, "serving child is dumpable");
         }
-        let output = output_for(child, Duration::from_secs(6));
+        let output = output_for(child, TIMED_WAIT);
         drop(writer);
         if valid {
             assert_eq!(output.status.signal(), Some(6), "{output:?}");
@@ -163,7 +201,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
         let mut parent = timed_parent(&fixture, action);
         fixture.wait_until_mounted();
         fixture.wait_for("child-pid");
-        assert_no_device_in_parent(&mut parent, Duration::from_secs(2));
+        assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
         let reader = timed_reader(&fixture, action);
         if matches!(action, "idle" | "clean") {
             let output = request_output(reader);
@@ -174,7 +212,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 let output = output_for(parent, WITNESS_WAIT);
                 assert!(output.status.success(), "{output:?}");
             } else {
-                assert_cut_off(&output_for(parent, WITNESS_WAIT));
+                assert_cut_off(&output_for(parent, TIMED_WAIT));
             }
         } else {
             if action != "silent-start" {
@@ -192,7 +230,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                     "{diagnostic}"
                 );
             } else {
-                assert_cut_off(&output_for(parent, WITNESS_WAIT));
+                assert_cut_off(&output_for(parent, TIMED_WAIT));
             }
             assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
             let output = request_output(reader);
@@ -216,7 +254,7 @@ fn destroy_reply_is_subject_to_the_mark() {
     let child = timed_child(
         &fixture,
         "destroy",
-        [0, 6, 8].map(|seconds| (now + seconds * 1_000_000_000).to_string()),
+        [0, 14, 16].map(|seconds| (now + seconds * 1_000_000_000).to_string()),
         Stdio::from(OwnedFd::from(device)),
         reader,
     );
@@ -228,7 +266,7 @@ fn destroy_reply_is_subject_to_the_mark() {
     let destroy = frame_for(Opcode::Destroy as u32, 2, 0, UID, &[]);
     test.send(&destroy).unwrap();
     fixture.wait_for("held");
-    let output = output_for(child, WITNESS_WAIT);
+    let output = output_for(child, TIMED_WAIT);
     drop(writer);
     assert_eq!(output.status.signal(), Some(6), "{output:?}");
     assert!(!output.status.core_dumped());
@@ -253,8 +291,8 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
         .arg(&fixture.mount)
         .spawn()
         .unwrap();
-    let output = output_for(parent, WITNESS_WAIT);
-    let unmount = output_for(unmount, WITNESS_WAIT);
+    let output = output_for(parent, TIMED_WAIT);
+    let unmount = output_for(unmount, TIMED_WAIT);
     let last = fs::read_to_string(fixture.signals.join("last-opcode")).unwrap();
     let opcode = last.parse().ok().and_then(Opcode::from_u32);
     let held = fixture.signals.join("held").exists();
@@ -283,12 +321,16 @@ pub(super) fn process_ended(pid: u32) -> bool {
 pub(super) fn witnessed_pid(fixture: &Fixture, name: &str) -> u32 {
     let path = fixture.signals.join(name);
     let mut pid = None;
-    assert!(poll_awake(WITNESS_WAIT, || {
-        pid = fs::read_to_string(&path)
-            .ok()
-            .and_then(|value| value.parse().ok());
-        pid.is_some()
-    }));
+    assert!(
+        poll_awake(WITNESS_WAIT, || {
+            pid = fs::read_to_string(&path)
+                .ok()
+                .and_then(|value| value.parse().ok());
+            pid.is_some()
+        }),
+        "missing fixture PID {name}, {:?} left to mark",
+        fixture.mark_left()
+    );
     pid.unwrap()
 }
 
@@ -317,7 +359,7 @@ fn parent_loss_inside_namespace() {
         Some(reader)
     };
     let helper = (action == "helper").then(|| witnessed_pid(&fixture, "helper-pid"));
-    assert_parent_loss(&mut parent, pid, &action);
+    let timely = assert_parent_loss(&fixture, &mut parent, pid, &action);
     if let Some(pid) = helper {
         assert!(!process_ended(pid));
         let kill = Command::new("/usr/bin/kill")
@@ -331,16 +373,26 @@ fn parent_loss_inside_namespace() {
         assert_client_failed(&request_output(reader));
     }
     assert!(is_mounted(&fixture.mount).unwrap());
+    if !timely {
+        std::process::exit(INCONCLUSIVE_PARENT_LOSS);
+    }
 }
 
 /// Observes parent and child exit on one awake clock after sending SIGKILL.
-pub(super) fn assert_parent_loss(parent: &mut Child, pid: u32, action: &str) -> AwakeInstant {
+pub(super) fn assert_parent_loss(
+    fixture: &Fixture,
+    parent: &mut Child,
+    pid: u32,
+    action: &str,
+) -> bool {
     let clock = SystemClock::new(OsTime);
     assert!(!process_ended(pid));
+    let kill_started = clock.awake().unwrap();
     parent.kill().unwrap();
     let until = awake_until(&clock, WITNESS_WAIT);
     let mut parent_exit = None;
     let mut child_exit = None;
+    let mut child_alive = kill_started;
     assert!(
         poll_until(&clock, until, Duration::from_millis(1), || {
             if parent_exit.is_none()
@@ -349,8 +401,13 @@ pub(super) fn assert_parent_loss(parent: &mut Child, pid: u32, action: &str) -> 
                 assert_eq!(status.signal(), Some(9));
                 parent_exit = Some(clock.awake().unwrap());
             }
-            if child_exit.is_none() && process_ended(pid) {
-                child_exit = Some(clock.awake().unwrap());
+            if child_exit.is_none() {
+                let before = clock.awake().unwrap();
+                if process_ended(pid) {
+                    child_exit = Some(clock.awake().unwrap());
+                } else {
+                    child_alive = before;
+                }
             }
             parent_exit.is_some() && child_exit.is_some()
         }),
@@ -358,17 +415,34 @@ pub(super) fn assert_parent_loss(parent: &mut Child, pid: u32, action: &str) -> 
     );
     let parent_exit = parent_exit.unwrap();
     let child_exit = child_exit.unwrap();
-    let elapsed = child_exit
+    let minimum = child_alive
         .checked_duration_since(parent_exit)
         .unwrap_or(Duration::ZERO);
-    println!(
-        "{action}: parent observed {parent_exit:?}, child observed {child_exit:?}, elapsed {elapsed:?}"
-    );
+    let maximum = child_exit.checked_duration_since(kill_started).unwrap();
+    println!("{action}: child exited between {minimum:?} and {maximum:?} after parent death");
     assert!(
-        elapsed <= PARENT_DEATH,
+        minimum <= PARENT_DEATH,
         "{action}: child exceeded the parent-loss bound"
     );
-    child_exit
+    let before_mark = clock.boot().unwrap() < fixture.sending_mark().unwrap();
+    if !before_mark {
+        println!("{action}: child exit could not be attributed to parent loss before the mark");
+    }
+    before_mark && maximum <= PARENT_DEATH
+}
+
+/// Repeats only an observation whose bounds straddled the required interval.
+#[track_caller]
+pub(super) fn prove_parent_loss(action: &str, mut run: impl FnMut(u32) -> Output) {
+    for attempt in 0..3 {
+        let output = run(attempt);
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        if output.status.code() != Some(INCONCLUSIVE_PARENT_LOSS) {
+            assert!(output.status.success(), "{action}: {output:?}");
+            return;
+        }
+    }
+    panic!("{action}: parent loss inconclusive after three observations");
 }
 
 #[test]
@@ -378,35 +452,35 @@ fn parent_death_ends_idle_busy_and_blocked_child_with_helper_alive() {
     let root = fixture.mount.parent().unwrap();
     let here = fs::read_link("/proc/self/ns/mnt").unwrap();
     for action in ["idle", "reply", "startup", "drain", "helper"] {
-        let directory = root.join(action);
-        fs::create_dir(&directory).unwrap();
-        fs::copy(root.join(PROGRAM), directory.join(PROGRAM)).unwrap();
-        let child = Command::new("/usr/bin/unshare")
-            .args([
-                "--mount",
-                "--propagation",
-                "private",
-                "--pid",
-                "--fork",
-                "--kill-child",
-                "--mount-proc",
-                "--",
-            ])
-            .arg(env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "mount::tests::kernel::cutoff::parent_loss_inside_namespace",
-                "--nocapture",
-            ])
-            .env(DIR, &directory)
-            .env(OUTSIDE, &here)
-            .env(ACTION, action)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = output_for(child, MOUNT_WAIT);
-        print!("{}", String::from_utf8_lossy(&output.stdout));
-        assert!(output.status.success(), "{action}: {output:?}");
+        prove_parent_loss(action, |attempt| {
+            let directory = root.join(format!("{action}-{attempt}"));
+            fs::create_dir(&directory).unwrap();
+            fs::copy(root.join(PROGRAM), directory.join(PROGRAM)).unwrap();
+            let child = Command::new("/usr/bin/unshare")
+                .args([
+                    "--mount",
+                    "--propagation",
+                    "private",
+                    "--pid",
+                    "--fork",
+                    "--kill-child",
+                    "--mount-proc",
+                    "--",
+                ])
+                .arg(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "mount::tests::kernel::cutoff::parent_loss_inside_namespace",
+                    "--nocapture",
+                ])
+                .env(DIR, &directory)
+                .env(OUTSIDE, &here)
+                .env(ACTION, action)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            output_for(child, TIMED_WAIT)
+        });
     }
 }

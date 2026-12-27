@@ -16,12 +16,12 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "2800e32f2b66ed06efd380f596668d3dd499ad04",
-    "f0b8971d799921be12972e3a83ce8ae4d35c0b63",
+    "83b22c11c3c46b7e0a30ad8c1959133bb964eda1",
+    "2854c4f1ea43acfbd255001adf581911bb066250",
 ];
-// These snapshots are approved only in base, default and prior inventories.
+// This snapshot is approved only in base, default and prior inventories.
 const PR_BASE_BLOBS: &[&str] = &["08f487fe3094b8099c04aa6740d85a280827ec42"];
-const MAIN_BLOB: &str = "a45d8f428c0c79270097e2416554a58beb0f5744";
+const MAIN_BLOB: &str = "1fbb291addf623da3798f5a7f938c9e5c5b04440";
 const MAIN_BASE_BLOB: &str = "6a405c4bffdfd0c4e34e52d4ac885331b5f0509e";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";

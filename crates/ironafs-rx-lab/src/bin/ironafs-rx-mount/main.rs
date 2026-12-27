@@ -10,6 +10,8 @@ mod linux;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
+    use std::io::{self, Write as _};
+
     use ironafs_rx_lab::mount::RunVerdict;
 
     match linux::run() {
@@ -20,7 +22,7 @@ fn main() -> ExitCode {
         }
         Ok(RunVerdict::Failed) => ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("mount failed: {error}");
+            let _ = writeln!(io::stderr().lock(), "mount failed: {error}");
             ExitCode::FAILURE
         }
     }
