@@ -141,28 +141,27 @@ fn wall_time_to_timestamp(seconds: i64, nanos: u32) -> Result<Timestamp, Errno> 
 }
 
 /// Translates contract [`Attributes`] into the codec's [`Attr`] for
-/// GETATTR or LOOKUP, under the layer's assigned `ino`.
+/// the layer's assigned `ino`, preserving absence for the reply encoder.
 ///
 /// # Errors
 ///
 /// [`Errno::EIO`] if [`Attributes::kind`] is [`NodeKind::Special`] (ADR
-/// 0004, L3, point 2), or if `accessed`, `modified` or `changed` is before
-/// the Unix epoch or outside the codec's timestamp range (ADR 0004, L1,
-/// point 2; fuse-codec.md 5.5, point 8).
+/// 0004, L3, point 2), or if a supplied `accessed`, `modified` or `changed`
+/// is outside the codec's timestamp range (fuse-codec.md 5.5, point 8).
 pub fn attributes_to_attr(ino: u64, attributes: &Attributes) -> Result<Attr, Errno> {
     let kind = node_kind(attributes.kind)?;
-    let atime = wall_time_to_timestamp(
-        attributes.accessed.seconds(),
-        attributes.accessed.subsec_nanos(),
-    )?;
+    let atime = attributes
+        .accessed
+        .map(|time| wall_time_to_timestamp(time.seconds(), time.subsec_nanos()))
+        .transpose()?;
     let mtime = wall_time_to_timestamp(
         attributes.modified.seconds(),
         attributes.modified.subsec_nanos(),
     )?;
-    let ctime = wall_time_to_timestamp(
-        attributes.changed.seconds(),
-        attributes.changed.subsec_nanos(),
-    )?;
+    let ctime = attributes
+        .changed
+        .map(|time| wall_time_to_timestamp(time.seconds(), time.subsec_nanos()))
+        .transpose()?;
     let size = attributes.size.bytes();
     Ok(Attr {
         ino,

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Anonymous volume read failures without peer reply or abort data.
+//! Anonymous volume read failures and matched abort evidence.
 
 use core::fmt;
 
@@ -21,10 +21,14 @@ pub enum ListingError {
     Stale(Procedure),
     /// The protocol checks refused a request or reply.
     Protocol(Error),
+    /// A live call failed with an unclassified abort and its raw code.
+    Aborted(Aborted),
     /// The sole read/write site is offline because its address was unusable.
     Address(Error),
-    /// The status cannot plan a whole object fetch.
+    /// The status or requested range cannot plan a fetch.
     Plan(Error),
+    /// The location entry's read/write volume differs from the requested id.
+    VolumeMismatch,
     /// A status denied the directory operation.
     Denied(Procedure),
     /// The data reply could supply no directory grant.
@@ -70,12 +74,22 @@ impl ListingError {
             CallError::Rpc(RpcError::NoReply(cause)) => Self::NoReply(procedure, *cause),
             CallError::Stale => Self::Stale(procedure),
             CallError::Rpc(RpcError::Aborted { code, .. }) => {
-                let error = Aborted::matched(procedure, code.cast_unsigned()).failure();
-                match procedure {
+                Self::Aborted(Aborted::matched(procedure, code.cast_unsigned()))
+            }
+        }
+    }
+
+    /// Keeps abort evidence out of the path reader's diagnostic output.
+    pub(super) const fn without_abort_evidence(self) -> Self {
+        match self {
+            Self::Aborted(abort) => {
+                let error = abort.failure();
+                match error.procedure {
                     Procedure::GetAddrs => Self::Address(error),
                     _ => Self::Protocol(error),
                 }
             }
+            other => other,
         }
     }
 }
@@ -103,8 +117,10 @@ impl fmt::Display for ListingError {
             }
             Self::Stale(procedure) => write!(f, "{}: fileserver result crossed", procedure.name()),
             Self::Protocol(error) => error.fmt(f),
+            Self::Aborted(abort) => abort.failure().fmt(f),
             Self::Address(error) => write!(f, "volume offline: {error}"),
             Self::Plan(error) => write!(f, "cannot plan fetch ({error})"),
+            Self::VolumeMismatch => f.write_str("read/write volume changed"),
             Self::Denied(procedure) => write!(f, "{} denied directory access", procedure.name()),
             Self::Undecided => f.write_str("fs.fetch_data64 left directory access undecided"),
             Self::Directory(error) => error.fmt(f),

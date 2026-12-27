@@ -148,8 +148,12 @@ const FOPEN_DIRECT_IO: u32 = 1 << 0;
 /// The permission bits a mode may show: the owner, group and other bits
 /// and the sticky bit, never set-uid (`0o4000`) or set-gid (`0o2000`).
 pub(crate) const SHOWN_PERMISSIONS: u16 = 0o1777;
-/// `STATX_BASIC_STATS`: the fields of `stat`, which a reply always fills.
+/// `STATX_BASIC_STATS`: the fields of `stat`.
 const STATX_BASIC_STATS: u32 = 0x7ff;
+/// `STATX_ATIME`: the access time is supplied.
+pub(crate) const STATX_ATIME: u32 = 0x20;
+/// `STATX_CTIME`: the change time is supplied.
+pub(crate) const STATX_CTIME: u32 = 0x80;
 /// `STATX_BTIME`: the birth time is filled.
 const STATX_BTIME: u32 = 0x800;
 /// The size of STATX's reply body: `fuse_statx_out`.
@@ -205,7 +209,7 @@ pub struct Timestamp {
 }
 
 impl Timestamp {
-    /// Zero seconds: what an absent time's field holds.
+    /// Zero seconds and nanoseconds for STATX's absent birth time.
     const EPOCH: Self = Self {
         seconds: 0,
         nanos: 0,
@@ -223,6 +227,9 @@ impl Timestamp {
 }
 
 /// A node's attributes.
+///
+/// Every reply shows the modification time for an absent access or change
+/// time, and STATX's mask says that it is absent (fuse-codec.md 5.5, point 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attr {
     /// The inode number shown.
@@ -231,12 +238,12 @@ pub struct Attr {
     pub size: u64,
     /// The size in 512-byte blocks.
     pub blocks: u64,
-    /// The last access.
-    pub atime: Timestamp,
+    /// The last access, if supplied.
+    pub atime: Option<Timestamp>,
     /// The last change of data.
     pub mtime: Timestamp,
-    /// The last change of status.
-    pub ctime: Timestamp,
+    /// The last change of status, if supplied.
+    pub ctime: Option<Timestamp>,
     /// The node's type.
     pub kind: Kind,
     /// The permission bits. Only the low nine and the sticky bit are
@@ -518,15 +525,16 @@ fn put_time(out: &mut Vec<u8>, time: Timestamp) {
 
 /// Appends `fuse_attr` (88 bytes).
 fn put_attr(out: &mut Vec<u8>, attr: &Attr) {
+    let (atime, ctime) = attr.shown_times();
     put_u64(out, attr.ino);
     put_u64(out, attr.size);
     put_u64(out, attr.blocks);
-    put_time(out, attr.atime);
+    put_time(out, atime);
     put_time(out, attr.mtime);
-    put_time(out, attr.ctime);
-    put_u32(out, attr.atime.nanos);
+    put_time(out, ctime);
+    put_u32(out, atime.nanos);
     put_u32(out, attr.mtime.nanos);
-    put_u32(out, attr.ctime.nanos);
+    put_u32(out, ctime.nanos);
     put_u32(out, u32::from(attr.mode()));
     put_u32(out, attr.nlink);
     put_u32(out, attr.uid);
@@ -541,6 +549,15 @@ impl Attr {
     /// fits 16 bits, as `struct fuse_statx` carries it.
     const fn mode(&self) -> u16 {
         self.kind.type_bits() | (self.permissions & SHOWN_PERMISSIONS)
+    }
+
+    /// The access and change times written, the modification time in place
+    /// of an absent one.
+    fn shown_times(&self) -> (Timestamp, Timestamp) {
+        (
+            self.atime.unwrap_or(self.mtime),
+            self.ctime.unwrap_or(self.mtime),
+        )
     }
 }
 
@@ -578,12 +595,21 @@ impl ReplyTo<shape::Statx> {
     /// STATX's reply (fuse-codec.md 5.1, point 5): the basic fields, and
     /// the birth time when there is one (ADR 0004, N47, point 6), with the
     /// timeout zero.
+    /// The mask lacks the bit of an absent access or change time. A kernel
+    /// passes that field on all the same (12.1, FM21).
     #[must_use]
     pub fn statx(self, attr: &Attr, birth: Option<Timestamp>) -> Reply {
-        let mask = match birth {
-            Some(_) => STATX_BASIC_STATS | STATX_BTIME,
-            None => STATX_BASIC_STATS,
-        };
+        let mut mask = STATX_BASIC_STATS;
+        if attr.atime.is_none() {
+            mask &= !STATX_ATIME;
+        }
+        if attr.ctime.is_none() {
+            mask &= !STATX_CTIME;
+        }
+        if birth.is_some() {
+            mask |= STATX_BTIME;
+        }
+        let (atime, ctime) = attr.shown_times();
         encode(self.session, self.unique, 0, STATX_OUT_SIZE, |out| {
             put_u64(out, 0); // attr_valid
             put_u32(out, 0); // attr_valid_nsec
@@ -601,9 +627,9 @@ impl ReplyTo<shape::Statx> {
             put_u64(out, attr.size);
             put_u64(out, attr.blocks);
             put_u64(out, 0); // attributes_mask
-            put_sx_time(out, attr.atime);
+            put_sx_time(out, atime);
             put_sx_time(out, birth.unwrap_or(Timestamp::EPOCH));
-            put_sx_time(out, attr.ctime);
+            put_sx_time(out, ctime);
             put_sx_time(out, attr.mtime);
             out.extend_from_slice(&[0; 16]); // rdev and dev: never a device
             out.extend_from_slice(&[0; 112]); // spare

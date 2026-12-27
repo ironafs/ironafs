@@ -80,6 +80,10 @@ pub(super) enum ClaimEffect {
 
 /// What a prepared request will complete with if its fence check passes.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "rule 17: the scripted request table keeps prepared replies inline without an extra allocation"
+)]
 pub(super) enum PreparedOutcome {
     Reply { reply: Reply, effect: ClaimEffect },
     MintOnClaim(ClaimEffect),

@@ -235,6 +235,8 @@ impl Promise {
 ///
 /// It has no `Default`: a status is the core's answer, never a
 /// placeholder (5.6, point 7).
+/// Access and change times are each absent if the server supplies no such
+/// time. Their absence is a successful answer.
 ///
 /// ```compile_fail,E0277
 /// // No default attributes for a layer to fall back on.
@@ -256,12 +258,12 @@ pub struct Attributes {
     pub owner: Displayed,
     /// The group to show.
     pub group: Displayed,
-    /// The last access.
-    pub accessed: WallTime,
+    /// The last access, if the server supplied it.
+    pub accessed: Option<WallTime>,
     /// The last change of the data.
     pub modified: WallTime,
-    /// The last change of the status.
-    pub changed: WallTime,
+    /// The last change of the status, if the server supplied it.
+    pub changed: Option<WallTime>,
     /// The creation time, if the server supplied one. Only for `None` may
     /// a layer synthesise one, from [`Attributes::modified`] (N47,
     /// point 6).

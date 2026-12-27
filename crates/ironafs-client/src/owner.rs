@@ -21,7 +21,7 @@ mod transport;
 
 use calls::Active;
 pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
-pub use listing::{ListingError, ListingRequest};
+pub use listing::{ListingError, ListingRequest, Located};
 
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 

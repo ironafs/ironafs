@@ -249,12 +249,13 @@ fn fs_request_and_reply_round_trips_cover_counts_modes_and_raw_masks() {
             ] {
                 put_word(&mut status, at, value);
             }
-            for (a, b, mode) in [
-                (0, 0, 0),
-                (9, 9, 0o4755),
-                (9, 0x8000_0009, 0o7777),
-                (u32::MAX, u32::MAX, u32::MAX),
+            for (a, b, mode, version) in [
+                (0, 0, 0, 0),
+                (9, 9, 0o4755, 23),
+                (9, 0x8000_0009, 0o7777, 0),
+                (u32::MAX, u32::MAX, u32::MAX, 23),
             ] {
+                put_word(&mut status, 4, version);
                 put_word(&mut status, 7, a);
                 put_word(&mut status, 8, b);
                 put_word(&mut status, 9, mode);

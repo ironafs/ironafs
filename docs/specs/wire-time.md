@@ -22,8 +22,8 @@ and stay stable once reviewed.
 **WT1 supplies the first anonymous long listing's modification time**
 from word 13 of the file-service status record. The access and change
 times have no source. They are to be reported as none
-([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2),
-which the code cannot do yet (Q5).
+([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2;
+Q5).
 L16 supports conversion within the range common to the two signedness
 readings (5.1 and 5.3). Other rows still need the evidence named in Q1
 before their conversions can be used. ADR 0004 C6, point 3 requires
@@ -887,8 +887,8 @@ The values, comparison counts and provenance are in
   no access or change time. **Settled for these two** by
   [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2:
   the core reports none, and a reply without room for that shows WT1.
-  The code does not do this yet: the `Attributes` of `ironafs-vfs` still
-  requires both ([VFS contract](vfs-contract.md#57-values), 5.7, point 1).
+  The contract carries each time only if it is there
+  ([VFS contract](vfs-contract.md#57-values), 5.7, point 1).
   The agreed WT1 range fits the
   [FUSE encoder](fuse-codec.md#55-encoding), 5.5, point 8. If later
   evidence qualifies negative times, the current FUSE reply range still

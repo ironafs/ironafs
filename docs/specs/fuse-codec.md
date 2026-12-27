@@ -425,9 +425,9 @@ In this order; the first failure is the result.
     STATX and encodes its reply: the basic fields, but for an access or
     change time that the layer does not have (5.5, point 8), and the birth
     time only when the layer has one. The mask has a bit for each of these
-    fields `[E74 stat.h: CONFIRMED]`, and the codec sets those of the fields
-    it fills [OWN; what a kernel does with a clear bit is not measured:
-    section 13, Q1]. No registered source says how the kernel
+    fields `[E74 stat.h: CONFIRMED]`, and the codec sets those of the times
+    that the layer has [OWN; what one kernel does with a clear bit: 12.1,
+    FM21]. No registered source says how the kernel
     treats any other error to STATX, so the layer answers STATX and never
     refuses it as not decoded. Before the Linux layer ships, each other
     opcode a kernel may send at the negotiated minor is likewise decoded
@@ -600,14 +600,10 @@ In this order; the first failure is the result.
    **An absent access or change time** (vfs-contract.md 5.7, point 1;
    ADR 0016, point 2). Each is judged by itself. In STATX's reply the
    mask lacks `STATX_ATIME` or `STATX_CTIME` for the one that is absent.
-   What the field itself then holds is open: no registered source says
-   whether a kernel reads it, so that is measured or decided before the
-   code writes one (section 13, Q1). `fuse_attr` has no mask, so
-   there the modification time stands in for it. **Not in the code yet:**
-   `ironafs-vfs` and `ironafs-fuse` still require both times, and the mask
-   always holds all the basic bits. That changes with the first code that fills
-   attributes from a server, which brings the vectors for one and for both
-   times absent.
+   The field itself then holds the modification time. A kernel was seen to
+   pass the field on although its bit was clear, and `stat` printed it (12.1,
+   FM21), so a zero there would be shown as 1970. `fuse_attr` has no mask, so
+   there the modification time stands in for it too [OWN].
 9. **Errors** are sent as the negative of an `Errno`; `Errno` is a closed
    set of values from E74, none of them `ENOSYS` (N43). A success reply
    has error zero.
@@ -897,7 +893,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L2, point 6; L4, points 1 to 3 | 5.5, points 1 and 2 | `init::tests::never_list_flags_are_never_selected`, the compile-time disjointness check |
 | L3, point 2 | 5.5, point 8 | `reply::tests::attr_clears_set_id_bits`, `statx_clears_set_id_bits`, the `Kind` type |
 | L2, point 4; N47, point 6 | 5.4, point 10 | `request::tests::statx_decodes`, `reply::tests::statx_reply_layout_without_birth_time`, `statx_reply_reports_a_birth_time_it_has` |
-| ADR 0016, point 2: an absent access or change time | 5.5, point 8 | none yet: not in the code |
+| ADR 0016, point 2: an absent access or change time | 5.5, point 8 | `reply::tests::statx_marks_an_absent_time_and_shows_the_modification_time`, `driver::convert::tests::lookup_and_getattr_substitute_modified_for_each_missing_time` |
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `a_request_that_is_not_decoded_is_owed_its_refusal`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
@@ -1095,16 +1091,25 @@ after negotiating 7.23, not how a kernel of that time acts. Where a table
 row is one case, another reading may fit it too; section 13 names those that
 matter. Section 13, Q11, lists the kernels still to be measured.
 
+**A second run, for STATX alone.** **EXECUTED** on 2026-12-27 UTC, in a
+container on a virtual machine with Fedora's kernel `7.1.4-200.fc44.aarch64`,
+protocol 7.45 negotiated. The tool is the ignored test
+`driver::mount_tests::measure_statx_times_with_clear_mask_bits` of
+`ironafs-fuse`, on a fresh mount for each of seven cases. `stat` was of GNU
+coreutils 9.7, called with `--cached=never`.
+
+| Id | Case | Observed |
+|---|---|---|
+| FM21 | STATX answered with the bit of the access time, of the change time or of both clear, and in those fields zero or a telling time | `stat` succeeded and printed each field as it was sent: 1970-01-01 for zero, the telling time otherwise. The fields whose bit was set were not affected. A `stat(2)` before and after each was served by GETATTR and showed GETATTR's times. The mask that statx(2) returned to the program was not recorded |
+
 ## 13. Open questions
 
 - **Q1. The rest of the codec.** Each opcode a kernel may send at the
   negotiated minor must be decoded and answered, or refused per operation,
-  before the Linux layer ships (5.4, point 10). READDIR is
-  done, and so is STATX but for absent access and change times (5.5,
-  point 8). For those it is open what the field of a clear bit holds, and
-  whether a kernel shows it to stat(2): answer STATX with the bit clear and
-  a telling value, and read the times with stat(2) and with statx(2). On a
-  read-only mount 5.4, point 12, refuses the rest, parts 3 to 5 for now
+  before the Linux layer ships (5.4, point 10). READDIR and STATX are
+  done. Whether statx(2) hands a clear bit on to the program is not measured
+  (12.1, FM21), and other kernels are left to Q11. On a read-only mount 5.4,
+  point 12, refuses the rest, parts 3 to 5 for now
   only.
   What each remaining part needs, in the order the mount needs it:
   1. **READDIR's reply.** Observed (12.1, FM1 to FM7) and specified in 5.5,
