@@ -7,8 +7,8 @@ Class S. Part of [#90](https://github.com/ironafs/ironafs/issues/90).
 
 [ADR 0015](../adr/0015-callback-admission.md), "Prerequisites", closes three gates to any code that opens a connection: rows 1, 1a and 2. For one program they are met "when the full evidence for their properties is recorded and reviewed on that program's own code". The program is the one of [callbacks.md](../specs/callbacks.md), 5.1.1, point 2: it lists the root of one volume in a lab and ends. This page is that record.
 
-- **Covers:** `ironafs-rx-list` in `ironafs-rx-lab`, with `ironafs-client`, `ironafs-rx` and `ironafs-net` under it, at `3f8992c46f5ea9b1299d09e477d96ef423ac71b3` on `main`. This change adds tests. The program's code does not change.
-- **Covers no other build.** A later program, a mount or a change of this code needs its own evidence.
+- **Covers:** `ironafs-rx-list` in `ironafs-rx-lab`, with `ironafs-client`, `ironafs-rx` and `ironafs-net` under it, at `3f8992c46f5ea9b1299d09e477d96ef423ac71b3` on `main`. This change adds tests. It does not change the program's code.
+- **Covers no other build.** A later program, a mount or a change of this code needs its own evidence. `main` has already moved on: `d58dcc82` (#577) changes how `ironafs-client` lists. A build from there is not covered, so the lab run builds the program from `3f8992c4`.
 - **Opens nothing by itself.** Rows 3 to 7 stay as they are. The program runs only in a lab cut off from all other hosts, with a host UUID thrown away after the run, and each run needs the maintainer's word.
 
 ## What the program can meet
@@ -71,8 +71,10 @@ The rules are in [rx.md](../specs/rx.md), 5.7, 5.10 and Q1, and in [seams-and-sc
 | **Our own packets.** The time after a send is late or cannot be read | `failed_send_stamp_has_a_fixed_late_verdict`, `regressed_or_missing_send_clock_faults_both_roles` |
 | The system reports an error, or has no room | `uncertain_send_repeats_the_bytes_but_cannot_sponsor_a_reply`, `would_block_rechecks_before_redrawing_a_serial`, `blocked_retry_uses_writable_or_backoff_and_a_new_serial` |
 | A call fails after its packet left: the connection is not used again | `handed_failure_retires_the_connection` |
+| Less than 50 ms of the listing's time are left when a packet is due. The call ends and nothing is sent | `run_hands_off_at_fifty_milliseconds_but_refuses_inside_the_margin` |
 | The call is cancelled before anything left | `a_call_cancelled_before_begin_is_unsent` |
 | **The loop.** A flood, or a timer that falls due, does not hold back other work | `peer_flood_yields_at_read_batch_and_runs_due_work_first`, `a_delay_ack_due_during_a_read_ends_the_batch`, `an_idle_poll_waits_at_most_one_millisecond` |
+| **The start.** The host UUID cannot be drawn, or the first reading of the clock fails. Nothing is sent and nothing is printed | `run_refuses_failed_clock_and_random_draw_without_output` |
 | **The clocks:** a failed read, a step back, a suspend, a jump of the wall clock, the order of what ends a wait | The `clock::` tests of the program, one of them on the real clocks of Linux |
 
 ## The whole program
@@ -83,7 +85,7 @@ The rules are in [rx.md](../specs/rx.md), 5.7, 5.10 and Q1, and in [seams-and-sc
 
 EXECUTED at `a55fc8865f56e3f4b3ba9d3808d03b4561ae4e95`, the commit with the new tests:
 
-- macOS Arm64: `cargo xtask check` ends with exit 0, with 3,301 tests passed and 2 skipped (they need Linux). Among them are the 282 tests of the four crates: `ironafs-client` 129, `ironafs-rx-lab` 45, `ironafs-rx` 99, `ironafs-net` 9.
+- macOS Arm64: `cargo xtask check` ends with exit 0, with 3,301 tests passed and 2 skipped. Neither of the two concerns this program: one is a helper process of the simulator's tests, the other needs an installed secret scanner. Among those that passed are the 282 tests of the four crates: `ironafs-client` 129, `ironafs-rx-lab` 45, `ironafs-rx` 99, `ironafs-net` 9.
 - Linux 7.1.4 (Arm64), in containers without a network: all 283 plain tests of the four crates pass. That is the same 282 and one on the real clocks. The two whole runs on real sockets pass too, and so do the two of `ironafs-net` that measure the system's socket.
 
 ## Each test fails on a planted fault
@@ -96,11 +98,11 @@ EXECUTED on macOS Arm64 but for the last two rows. The first runs were at `3f899
 |---|---|---|---|---|
 | `ironafs-client` and `ironafs-rx-lab` | 174 | 163 | 10 | 1 |
 | `ironafs-rx` and `ironafs-net` | 108 | 99 | 8 | 1 |
-| `ironafs-rx-lab`, Linux only | 3 | | 3 | |
+| `ironafs-rx-lab`, Linux only | 3 | 2 | 1 | |
 | `ironafs-net`, Linux only | 2 | 1 | 1 | |
 
 - **The two without a fault test no code of ours, and are not counted as evidence.** `the_answer_differs_from_the_stock_one_only_where_the_page_says` compares two recorded samples. `the_closed_port_is_reported_to_a_socket_that_asks` checks the operating system.
-- **The five on Linux.** The clock test fails when the system's awake clock cannot be read. Both process tests fail when the program skips its first argument. The two of the socket fail when a full send buffer is reported as sent, and when a send without a route is reported as a full buffer.
+- **The five on Linux.** The clock test fails when the system's awake clock cannot be read. Both process tests fail when the program skips its first argument. Of the two of the socket, `a_datagram_refused_for_room_never_arrives` fails when a full send buffer is reported as sent. `a_send_without_a_route_is_an_error_and_the_next_one_leaves` fails, and the other passes, when every other system error of a send is reported as a full buffer.
 
 ### The faults that no test caught
 
@@ -138,7 +140,7 @@ None of the 63 puts a wrong name into a listing, sends on a connection that is n
 - **Strangers.** The flood test shows a right listing or a refusal under a load that one other process can make. The bound for any load is row 3, which stays closed.
 - **The 50 ms bound of a closing** is shown with scripted clocks. Its length on a real Linux machine was not measured. A closing that takes longer refuses everything, as row 2 asks.
 - **Where the faults ran.** The sweep ran on macOS Arm64, the program's own system is Linux. The crates' logic is the same code on both. What differs is the socket and the clocks, and those have the Linux tests above.
-- **One refusal skips the last check.** When the directory's rights deny the listing, or leave it open, the program says so without reading the socket once more for a server's call. It prints no name either way. What can be out of date is the reason it gives. A change of its own repairs this for later programs.
+- **One refusal skips the last check.** When the directory's rights deny the listing, or leave it open, the program says so without reading the socket once more for a server's call. It prints no name either way. What can be out of date is the reason it gives. `d58dcc82` (#577) repairs this for later builds.
 - **The decoders** of the location, status, data and directory replies are not part of these rows. Their evidence is in the records of [the read calls](2026-12-26-483-read-calls.md), [the directory decoder](2026-12-26-56-directory-decoder.md) and [the listing](2026-12-26-90-listing.md).
 
 ## Review
@@ -149,6 +151,8 @@ None of the 63 puts a wrong name into a listing, sends on a connection that is n
 |---|---|---|---|
 | 1 | `gemini:gemini-4-neon-high`, with the repository, read-only | the first text of this page and its one test, at `301b473f` | FAIL 2/6/0; security FAIL |
 | 2 | `gemini:gemini-4-neon-high`, a new session | the page written anew, all tests of this change, the 63 remaining faults one by one against the code, and the notes, at `9a93cced` | FAIL 0/1/2; security PASS |
+| 3 | `gemini:gemini-4-neon-high`, a new session | the repairs of round 2 and the whole page again, at `d36dd072` | PASS 0/0/2; security PASS |
+| 3 | `glm:glm-5.3`, effort max, with the repository, read-only | the whole page, its tests and 33 of the remaining faults against the code, at `d36dd072` | PASS 0/0/2; security PASS |
 
 These verdicts are uncalibrated on IronAFS for a page of evidence.
 
@@ -162,11 +166,15 @@ These verdicts are uncalibrated on IronAFS for a page of evidence.
 
 **Round 2.** All eight are answered, and none of the 63 judgments was found wrong. The major was about the notes: five had the wrong label, and their checker was not named. The minors: the table of planted faults left out the two Linux tests of the socket, and the text on `listing.rs` 219 counted one reading of the clock too few. All are corrected. For one of the two Linux tests a fault was planted for this, and it fails.
 
+**Round 3.** Both pass. Gemini's two: the table counted the skipped argument as an aimed fault, and the sentence on the two tests of the socket did not say which fault breaks which test. GLM's two: the 50 ms that must be left before a packet is sent, and a host UUID that cannot be drawn, each had a test but no row here. All four are corrected. GLM reached its limit of turns while reading and gave its verdict when the session was resumed. It listed what it had taken from the judgments without opening the code: about half of the remaining faults, all of which Gemini had checked in round 2.
+
+After these verdicts `main` (`d58dcc82`, #577) was joined into this change. The page says since then that a build from there is not covered. At the join, `50652c66`, `cargo xtask check` ends with exit 0 on macOS Arm64 (3,325 passed, the same 2 skipped). A wrong reason for the two skipped tests was corrected too.
+
 ## Consistency pass
 
-Commit: a55fc8865f56e3f4b3ba9d3808d03b4561ae4e95
+Commit: 50652c6609dacd8531ea271ff7be207c938dfa5d
 
-`cargo xtask reuse-report 3f8992c46f5ea9b1299d09e477d96ef423ac71b3..a55fc8865f56e3f4b3ba9d3808d03b4561ae4e95`, floor 40, cap 5: 45 definitions, all in tests, one line for each. `codex:gpt-6.2-sol` and `claude-code:claude-opus-5-6` wrote the notes; `gemini:gemini-4-neon-high` checked every line against the code and the report at `9a93cced` and found five wrong labels, which are corrected. The owner allows Claude and GPT to write these notes, though both have a part in the change (2026-12-25). Each line names the best ranked candidate, how many more the cap cut, and what was compared by hand.
+`cargo xtask reuse-report d58dcc826f34920c274da5404481ed75394f5aeb..50652c6609dacd8531ea271ff7be207c938dfa5d`, floor 40, cap 5: 45 definitions, all in tests, one line for each. `codex:gpt-6.2-sol` and `claude-code:claude-opus-5-6` wrote the notes; `gemini:gemini-4-neon-high` checked every line against the code and the report at `9a93cced` and found five wrong labels, which are corrected. The owner allows Claude and GPT to write these notes, though both have a part in the change (2026-12-25). Each line names the best ranked candidate, how many more the cap cut, and what was compared by hand.
 
 - [extends] crates/ironafs-client/src/owner/tests.rs:19 - Socket	struct	586..719 | No ranked match. Cut 0. Extends the unit Socket fixture with the next receive's bytes. Compared the integration Script's FIFO and the existing zero-filled Received-only unit cases. One optional byte vector suffices for the single-read unit fixture. Default still supplies no datagram or prefix.
 - [extends] crates/ironafs-client/src/owner/tests.rs:26 impl(Datagram,for,Socket) receive	fn	752..954 | Rank 88 at crates/ironafs-rx-lab/tests/it/listing/troubles.rs:239 impl(Datagram,for,Rough,<,'_,>) receive. Cut 6. Extends Socket::receive to copy and consume the pending prefix before returning its metadata. Compared Rough::receive and Script::receive, which pop whole queued datagrams and set metadata. Existing unit callers supply only metadata and continue to read the zero-filled owner buffer. The exhaustion test supplies bytes and their matching length.
