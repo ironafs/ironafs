@@ -529,6 +529,7 @@ is broken.
    [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
    and 3, lists what a node may keep to name its object and to check who looked
    it up, and what an open handle may keep to name, compare, narrow and refuse.
+   Point 3 is in force from the merge of that record, not before.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew
@@ -1115,7 +1116,8 @@ point 7). The service never sends a datagram itself.
      it. No entry keeps its tuple, so no serve compares it again, and
      no later reader can reach it under any epoch. What a node
      or an open handle keeps by the lists of ADR 0016, point 3 (5.1.1,
-     point 2) is no such answer: it is served to no one and grants nothing.
+     point 2), once that point is in force, is no such answer: it is served to
+     no one and grants nothing.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
    Before giving an answer from K, the cache runs the fence check
    (point 2) against the entry's recorded tuple. A failed check makes the entry

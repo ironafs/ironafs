@@ -61,7 +61,10 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
    - **A later page** belongs to the snapshot that issued its cookie, up to and
      including the moment its answer is given. A newer snapshot never stands in
      for that one, not even with the same version. A start that fails or is
-     cancelled leaves the enumeration before it as it was.
+     cancelled puts no new snapshot in place and gives out no cookie; the
+     snapshot before it and its cookies stay. That holds only while the handle
+     does: if the same start shows a reason to end the handle, such as another
+     incarnation, the handle ends, and all its cookies with it.
    - **The volume's incarnation.** C13, point 1, stands: the open binds the
      handle to it, or fails. Every later operation of the handle that asks a
      server (each page, the empty last one too, and each read of a file)
@@ -103,9 +106,12 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      bound to the handle's context and generation (C13, point 1). Its open mode
      and its binding are the client's own, and no data from a call.
    - **The rights at open only narrow.** Current rights are fetched afresh for
-     each operation, and the operation gets no more than both allow (C13, point
-     2). Where opens cannot be told apart, any reduction revokes the handle
-     (C13, point 3). The kept rights never grant anything.
+     each operation. Where the layer can tell which open an operation belongs
+     to, the operation gets no more than that open's rights and the current ones
+     both allow (C13, point 2). Where it cannot, there is no open whose rights
+     could be the limit: the kept rights serve only to notice a reduction, and
+     any reduction revokes the handle (C13, point 3). A page of a listing needs
+     its current grant in both cases. The kept rights never grant anything.
    - **It ends with its generation.** What a context obtained is not used after
      its generation retires, and no later generation inherits it, an anonymous
      one included (C18, points 1 and 7). It goes with the node or the handle at
@@ -190,9 +196,10 @@ C22, point 6, and the last sentence of C22, point 7, are applied.
 **Who decides.** As the status line says. All of the text but the owner's two
 paragraphs was written by `claude-code:claude-opus-5-6`.
 
-**Four texts were read** on 2026-12-26 by two families, `codex:gpt-6.2-sol`
+**Five texts were read** on 2026-12-26 by two families, `codex:gpt-6.2-sol`
 (xhigh, codex CLI) and `gemini:gemini-4-neon-high`. Neither disputes the
-owner's two rules. Counts are blockers/majors/minors; every verdict is FAIL.
+owner's two rules. Counts are blockers/majors/minors; a verdict is FAIL where
+nothing else is said.
 
 | Text | codex | gemini | Mostly about |
 |---|---|---|---|
@@ -200,6 +207,7 @@ owner's two rules. Counts are blockers/majors/minors; every verdict is FAIL.
 | `b231675a` | 0/6/4 | 0/5/0 | the mechanism added for cookies and incarnation; places the sweep had missed |
 | `26a773de` | 0/6/0 | 0/3/0 | that mechanism, and Q11 of volume-incarnation.md |
 | `ead9509b` | 0/4/3, security FAIL | 0/3/0, security FAIL | requirements lost when the mechanism left; point 3 too wide for nodes, and without the rights at open |
+| `a3543917` | 0/2/1, security FAIL | PASS 0/0/0, security PASS | two sentences of that repair that said too much |
 
 **Why the mechanism left** after the third reading. Each repair added rules on
 how cookies are marked, when a handle's state changes and which location values
@@ -208,7 +216,7 @@ decisions. They rest on parts that a decision record does not specify, so they
 went to each mount's specification. Of the nine findings of that reading, all
 confirmed, three were repaired as requirements and six went with the mechanism.
 
-**The ten findings on `ead9509b`,** all confirmed and answered in this text:
+**The ten findings on `ead9509b`,** all confirmed and answered:
 
 | Finding | From | Answer |
 |---|---|---|
@@ -221,7 +229,12 @@ confirmed, three were repaired as requirements and six went with the mechanism.
 | Point 3 read as approved already | codex (minor) | the status line, the table above, C20's note and the index |
 | The fetch for an empty last page was stated for every system | codex (minor) | "Consequences": per page asked for |
 
-No reviewer has read this text yet.
+**The three findings on `a3543917`,** from codex, all confirmed. The two majors:
+the limit by the rights at open was asked also where opens cannot be told apart
+(point 3 now keeps C13's two cases apart), and a failed start seemed to save a
+handle that the same start shows must end (point 1, "A later page", now says
+that the handle ends). The minor: callbacks.md spoke of point 3 as in force; it
+now says from when. No reviewer has read this last text yet.
 
 **The supersession sweep** (2026-12-26) covered the whole repository but for the
 review records and research notes. Searched: "C22" with points 6 and 7, "C20",
