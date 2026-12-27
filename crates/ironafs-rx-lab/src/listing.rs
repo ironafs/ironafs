@@ -18,7 +18,10 @@ use ironafs_client::{
     Context, Datagram, ListingError, ListingRequest, Owner, Policy, time::deadline_after,
 };
 use ironafs_config::{CellName, Protocol};
-use ironafs_proto::vl::{Lookup, Version};
+use ironafs_proto::{
+    fs::FileAssembly,
+    vl::{Lookup, Version},
+};
 use ironafs_time::{Clock, ClockKind, Registration, Rng, Waker, Watch, WatchFull};
 
 use crate::{IDENTITY_QUESTION, Identity, LINK_ENDPOINT, Start};
@@ -30,8 +33,6 @@ mod tests;
 const TIME: Duration = Duration::from_secs(120);
 /// The hand-off margin that the specification proposes.
 const MARGIN: Duration = Duration::from_millis(50);
-/// The whole-file limit of vl-fs-read.md, 13, Q1, row 7.
-const FILE_LIMIT: u64 = 4_194_304;
 /// The largest in-flight charge: one regular-file piece (larger than any
 /// directory), its reply allowance and eight request words
 /// (vl-fs-read.md, 5.1.4, point 6, and 5.2).
@@ -273,7 +274,7 @@ fn list(
                     .map(Contents::Names)
             } else {
                 owner
-                    .read_file(&request, &components, FILE_LIMIT)
+                    .read_file(&request, &components, FileAssembly::WHOLE_FILE_MAX)
                     .map(Contents::File)
             }
         }

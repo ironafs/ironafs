@@ -105,9 +105,9 @@ purges, writes, other systems or layers in their own process.
    and one credential context with one generation. The context has no token and
    no way to get one `[ADR 0004 C19.1: Firm]`. Policy, configuration and server
    list are fixed at the start.
-2. **Sizes** `[OWN]`, the decoders' own bounds: files up to 4,194,304 bytes,
-   directories up to 51,200 bytes. A larger object is an error, never a shorter
-   answer.
+2. **Sizes** `[OWN]`, the decoders' own bounds: files up to 2,147,221,504 bytes
+   for range reads (5.8, point 3), and directories up to 51,200 bytes.
+   A larger object is an error, never a shorter answer.
 3. **Counts** `[OWN]`: 65,536 nodes; 1,024 handles; 4,096 connection identities
    in one run. When one is full the request gets `Busy`, and it is counted.
 4. **What the kernel is told.** The mount options are those that
@@ -440,7 +440,11 @@ reads no packet and no request. **What remains:**
    counts is the status that came with the contents: only if that one grants
    listing is a name looked for, a child asked for or an entry shown.
 3. **Reading** `[ADR 0004 C46.4: Working]`. The pieces are 262,144 bytes at
-   multiples of that, and a fetch may start at any of them. All of one READ
+   multiples of that, and a fetch may start at any of them within the lab
+   profile. Files up to 2,147,221,504 octets fit that profile. Each fetch
+   offset and its sum with the requested length are below 2³¹. Offsets of
+   4,194,304 and more are NOT YET OBSERVED on a real server and are allowed
+   only in the lab until the approved run in 10.5. All of one READ
    belong to the version and length of its status. The answer is the range, or
    less only where the file ends. A READ of length 0, or one that starts at or
    after the end, still fetches the first piece: "no bytes" is an answer about
@@ -480,7 +484,7 @@ reads no packet and no request. **What remains:**
    |---|---|---|
    | invalid framing, more bytes than the transport's cap or than planned, an unqualified extent, or a count that the reply's own extent and range do not give | `Protocol` | retired |
    | another kind, including an unknown kind | `Stale` | retired |
-   | another length, for a directory or a file of one piece; a length over 4,194,304 for any file | `Protocol` | retired |
+   | another length, for a directory or a file of one piece; a length over 2,147,221,504 for any file | `Protocol` | retired |
    | another length, for a file of several pieces; another version, for any object | `Stale` | kept |
 
 8. **Attributes** come from that request's status alone:
@@ -814,7 +818,9 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 |---|---|
 | `ls` of the root, of a directory that needs several pages, and of an empty one | every name once, in the directory's order when unsorted |
 | `cat` of an empty file, of one byte, of exactly one piece, of several, of 4 MiB | the bytes, compared by digest |
-| `cat` of a file one byte over 4 MiB | an error, no bytes |
+| `cat` of a generated file larger than 4 MiB | the full length and a matching digest |
+| a read from the middle of that file across offset 4,194,304 | every byte in the requested range |
+| `cat` of a file one byte over 2,147,221,504 | an error, no bytes |
 | a missing name; `touch`, `rm`, `mv` and a write | "No such file or directory"; the errors of 5.12, and no call that could change anything |
 | `cat` of the same file before and after a change at the server | the old bytes, then the new |
 | `set_uid_root_gains_nothing`: a file whose status says owner 0 and mode 4755 is started by the permitted user; the same with set-gid | the mode shown has no set-id bit, and a process so started has the user and group ids it had before. If the program does not start at all, the test fails |
@@ -823,6 +829,12 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 | unmount during a slow read | the read fails, the mount is gone, both processes end |
 
 What the kernel asks for is recorded in each case, for Q2.
+
+Offsets of 4,194,304 and more are NOT YET OBSERVED on a real server. Use
+them only with the lab models until the approved run specified in #592
+(after #591, with the evidence page renewed and reviewed for the running
+revision under ADR 0015). That run checks the digest of a file over 4 MiB
+and reads the largest offset in this profile.
 
 ## 11. Revisit if
 

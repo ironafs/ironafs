@@ -275,6 +275,8 @@ fn fetch_requests_follow_the_checked_plan_and_observed_words() {
         (ObjectKind::File, CHUNK + 1, CHUNK, 1),
         (ObjectKind::Link, 4096, 0, 4096),
         (ObjectKind::File, 4_194_304, 3_932_160, CHUNK),
+        (ObjectKind::File, 4_194_305, 4_194_304, 1),
+        (ObjectKind::File, 2_147_221_504, 2_146_959_360, CHUNK),
     ] {
         let request = plan(kind, length, offset);
         let encoded = request.encode().unwrap();
@@ -308,7 +310,12 @@ fn fetch_plan_rejects_bad_lengths_offsets_and_overflow() {
         (ObjectKind::Link, 0, 0, ErrorKind::ReplyInvalid),
         (ObjectKind::Link, 4097, 0, ErrorKind::SymlinkTooLong),
         (ObjectKind::Link, 10, 1, ErrorKind::RangeNotSupported),
-        (ObjectKind::File, 4_194_305, 0, ErrorKind::RangeNotSupported),
+        (
+            ObjectKind::File,
+            2_147_221_505,
+            0,
+            ErrorKind::RangeNotSupported,
+        ),
         (
             ObjectKind::File,
             u64::from(CHUNK),
@@ -329,6 +336,10 @@ fn fetch_plan_rejects_bad_lengths_offsets_and_overflow() {
             "{kind:?}, {length}, {offset}"
         );
     }
+    let reaches_signed_limit =
+        FetchPlan::new(FID, ObjectKind::File, 2_147_221_505, 2_147_221_504).unwrap_err();
+    assert_eq!(reaches_signed_limit.kind, ErrorKind::RangeNotSupported);
+    assert_eq!(reaches_signed_limit.field, "offset + length");
     assert_eq!(plan(ObjectKind::Directory, 51_200, 0).data_cap(), 51_200);
 }
 
@@ -443,7 +454,7 @@ fn fetch_checks_reply_status_before_serving_any_data() {
             ObjectKind::File,
             CHUNK + 1,
             1,
-            4_194_305,
+            2_147_221_505,
             CHUNK,
             ErrorKind::FetchLengthMismatch,
         ),
@@ -574,24 +585,34 @@ fn assembly_discards_changed_or_incomplete_objects() {
         ErrorKind::RequestInvalid
     );
     for (initial_len, final_len, version, count, error) in [
-        (length, length, 5, 11, ErrorKind::FetchObjectMismatch),
-        (length, length - 1, 4, 10, ErrorKind::FetchObjectMismatch),
+        (Some(length), length, 5, 11, ErrorKind::FetchObjectMismatch),
         (
+            Some(length),
             length - 1,
+            4,
+            10,
+            ErrorKind::FetchObjectMismatch,
+        ),
+        (
+            Some(length - 1),
             length - 1,
             4,
             10,
             ErrorKind::FetchLengthMismatch,
         ),
+        (None, 4_194_305, 4, CHUNK, ErrorKind::FetchLengthMismatch),
     ] {
         let mut assembly = FileAssembly::new(planning(length), &mut buffer).unwrap();
-        assembly.push(&reply(1, initial_len, 4, CHUNK)).unwrap();
+        if let Some(initial_len) = initial_len {
+            assembly.push(&reply(1, initial_len, 4, CHUNK)).unwrap();
+        }
         assert_eq!(
             assembly
                 .push(&reply(1, final_len, version, count))
                 .unwrap_err()
                 .kind,
-            error
+            error,
+            "reply length {final_len}, version {version}"
         );
         assert_eq!(
             assembly.next_fetch().unwrap_err().kind,
@@ -603,6 +624,16 @@ fn assembly_discards_changed_or_incomplete_objects() {
         );
     }
     let mut assembly = FileAssembly::new(planning(length), &mut buffer).unwrap();
+    let oversized = reply(1, 4_194_305, 4, CHUNK);
+    let error = assembly
+        .next_fetch()
+        .unwrap()
+        .unwrap()
+        .decode(&oversized)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::FetchLengthMismatch);
+    assert_eq!(error.field, "object length");
+
     assembly.push(&reply(1, length, 4, CHUNK)).unwrap();
     assert_eq!(
         assembly.finish().unwrap_err().kind,

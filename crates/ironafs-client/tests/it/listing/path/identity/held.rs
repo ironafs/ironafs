@@ -152,7 +152,7 @@ fn held_object_refusals_check_breaks_after_preparation() {
         (Read::Absent, undecided, ListingError::Undecided),
         (
             Read::Range,
-            ranged(4_194_305, &[]),
+            ranged(2_147_221_505, &[]),
             ListingError::Plan(Error {
                 procedure: Procedure::FetchData64,
                 kind: ErrorKind::RangeNotSupported,

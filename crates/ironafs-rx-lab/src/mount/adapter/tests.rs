@@ -151,6 +151,7 @@ fn driver_relays_requests_and_settles_delivered_entries() {
     info[..4].copy_from_slice(&1_u32.to_le_bytes());
     info[8..].copy_from_slice(&1_u64.to_le_bytes());
     let cookie = (1 << 16) | 8;
+    let last_cookie = (1 << 16) | 0xa;
     let device = Script::new([
         frame(1, 2, 1, b"one\0"),
         frame(3, 3, 2, &[0; 16]),
@@ -166,9 +167,9 @@ fn driver_relays_requests_and_settles_delivered_entries() {
         frame(27, 13, 1, &[0; 8]),
         frame(15, 14, 1, &read_body(2, 0, 1)),
         frame(28, 15, 1, &read_body(2, 0, 280)),
-        frame(28, 22, 1, &read_body(2, (1 << 16) | 9, 280)),
+        frame(28, 22, 1, &read_body(2, last_cookie, 280)),
         frame(28, 16, 1, &read_body(2, cookie, 280)),
-        frame(28, 17, 1, &read_body(2, (1 << 16) | 9, 280)),
+        frame(28, 17, 1, &read_body(2, last_cookie, 280)),
         frame(29, 18, 1, &release_body(2)),
         frame(28, 19, 1, &read_body(2, cookie, 280)),
         frame(5, 20, 1, &[]),
@@ -191,7 +192,7 @@ fn driver_relays_requests_and_settles_delivered_entries() {
     assert_reply(&writes, 8, 0, &[0]);
     assert_reply(&writes, 13, 0, &expected_open(2, 0));
     // Records follow the codec fixture: 24-byte prefix, then an aligned name.
-    // The root's nine short names fit in two replies of 280 bytes.
+    // The root's ten short names fit in two replies of 280 bytes.
     let mut directory = Vec::new();
     for (index, (name, display)) in [
         ("empty", 3_u64),
@@ -203,6 +204,7 @@ fn driver_relays_requests_and_settles_delivered_entries() {
         ("max", 10),
         ("oversized", 12),
         ("set-id", 14),
+        ("large", 16),
     ]
     .into_iter()
     .enumerate()

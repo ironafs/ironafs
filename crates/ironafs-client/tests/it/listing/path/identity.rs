@@ -471,7 +471,7 @@ fn identity_range_fetches_only_intersecting_pieces_and_clips_at_eof() {
 fn identity_range_checks_both_size_caps_before_data() {
     for (file, length, sent, field) in [
         (40, 1_048_577, 0, "range length"),
-        (4_194_305, 1, 3, "object length"),
+        (2_147_221_505, 1, 3, "object length"),
     ] {
         let tree = ranged(file, &[]);
         assert_eq!(
@@ -503,9 +503,10 @@ fn identity_range_checks_both_size_caps_before_data() {
 
 #[test]
 fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
+    const LENGTH: u32 = 4_194_305;
     for index in [1, 2] {
-        for (word, value) in [(12, FILE_LENGTH + 1), (12, FILE_LENGTH - 1), (16, 22)] {
-            let mut tree = ranged(FILE_LENGTH, &[(0, CHUNK), (CHUNK, CHUNK)]);
+        for (word, value) in [(12, LENGTH + 1), (12, LENGTH - 1), (16, 22)] {
+            let mut tree = ranged(LENGTH, &[(0, CHUNK), (CHUNK, CHUNK)]);
             patch(&mut tree.fs[index].reply, 8 + CHUNK as usize + word, value);
             let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
             let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
@@ -532,7 +533,7 @@ fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
             let status = owner.status_by_id(&request, fid(ROOT_FILE)).unwrap();
             assert_eq!(
                 status.value.1.extent(),
-                Some((u64::from(FILE_LENGTH), READ_VERSION))
+                Some((u64::from(LENGTH), READ_VERSION))
             );
             assert_eq!(draw.calls(), 2);
         }

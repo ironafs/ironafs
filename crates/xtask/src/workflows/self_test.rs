@@ -624,89 +624,12 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// Removes the exact lab mount-test step from an approved workflow.
+/// Removes the middle-read case to form the baseline workflow fixture.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
-        "approved base without the lab mount-test step",
+        "approved base without the middle-read case",
         source,
-        r#"      - name: Run the kernel tests of the first read-only mount
-        # Each case gets its own directory and its own mount and PID
-        # namespaces. The directory must be searchable by the test accounts.
-        # The C library makes no difference here, so one build is enough.
-        if: matrix.cc != 'musl-gcc'
-        timeout-minutes: 12
-        run: |
-          binary=$(cargo test --offline -j 3 -p ironafs-rx-lab --lib --target "$TARGET" --locked --no-run --message-format json \
-            | python3 -c 'import json, sys
-          for line in sys.stdin:
-              item = json.loads(line)
-              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
-                  print(item["executable"])')
-          test -x "$binary"
-          outside=$(readlink /proc/self/ns/mnt)
-          cases=(
-            helper_ends_self_open
-            outside_unmount
-            dead_child_leaves_no_mount
-            isolation_is_checked
-            mount_ends_before_accounts
-            mount_warning_is_required
-            child_spawn_failure_detaches_mount
-            already_mounted_target_is_refused
-            replacement_mount_is_left_alone
-            acceptance::listings_keep_kernel_order
-            acceptance::file_sizes_match_digests
-            acceptance::oversized_file_fails_without_bytes
-            acceptance::mutations_are_refused_without_model_calls
-            acceptance::later_read_sees_changed_model_bytes
-            acceptance::set_uid_root_gains_nothing
-            acceptance::passed_descriptor_reads
-            acceptance::silent_reads_and_interrupt_end_within_queue_bound
-            acceptance::outside_unmount_ends_slow_read
-            acceptance::busy_mount_detaches_lazily
-          )
-          listed=$(timeout --signal=KILL 10s "$binary" --list --ignored)
-          actual=$(awk '/^mount::tests::kernel::.*: test$/' <<< "$listed" | sort)
-          expected=$(printf 'mount::tests::kernel::%s: test\n' "${cases[@]}" | sort)
-          diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
-
-          fixture=
-          cleanup_lab_mount_fixture() {
-            if [ -n "$fixture" ]; then
-              sudo -n rm -rf --one-file-system -- "$fixture"
-              fixture=
-            fi
-          }
-          trap cleanup_lab_mount_fixture EXIT
-          failed=()
-          run_lab_mount_test() {
-            local test_name="mount::tests::kernel::$1" status=0 output
-            printf '\n%s\n' "$test_name"
-            fixture=$(mktemp -d /tmp/ironafs-mount.XXXXXXXXXX)
-            chmod 0755 "$fixture"
-            install -m 0755 "$binary" "$fixture/lab-tests"
-            output=$(sudo -n timeout --signal=KILL 600s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
-              setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill \
-              --no-new-privs --inh-caps=-all --ambient-caps=-all -- \
-              env -u IRONAFS_MOUNT_TEST_ACTION -u IRONAFS_MOUNT_TEST_IO -u IRONAFS_MOUNT_PROCESS_CASE \
-              "IRONAFS_MOUNT_TEST_OUTSIDE=$outside" "IRONAFS_MOUNT_TEST_DIR=$fixture" \
-              "$fixture/lab-tests" --ignored --exact "$test_name" --color never 2>&1) || status=$?
-            printf '%s\n' "$output"
-            sudo -n find "$fixture" -xdev -type f -name '*.log' -print -exec tail -n 60 -- {} \;
-            # A subprocess can write into libtest's per-case status line.
-            if [ "$status" -ne 0 ] \
-              || ! grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"; then
-              printf 'mount case failed (exit %s): %s\n' "$status" "$test_name"
-              failed+=("$test_name")
-            fi
-            cleanup_lab_mount_fixture
-          }
-          for case in "${cases[@]}"; do run_lab_mount_test "$case"; done
-          if [ "${#failed[@]}" -ne 0 ]; then
-            printf 'failed mount case: %s\n' "${failed[@]}"
-            exit 1
-          fi
-"#,
+        "            acceptance::middle_read_crosses_four_mib\n",
         "",
     )
 }
@@ -723,12 +646,12 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
     for (contents, positive, refusal) in [
         (
             base.as_str(),
-            "approved PR base without the lab mount-test step",
+            "approved PR base without the middle-read case",
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base without the lab mount-test step or ci-ok",
+            "approved PR base without the middle-read case or ci-ok",
             "approved PR base without ci-ok as a candidate",
         ),
     ] {
