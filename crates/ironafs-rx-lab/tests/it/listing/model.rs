@@ -233,21 +233,29 @@ impl Model {
             (Reply::Abort, 3) => vec![packet(key, 0, 4, 0, &106_u32.to_be_bytes())],
             _ if step == 2 && self.answers < 2 => {
                 self.status = Some(key);
-                let question = question_packet(1, "65538 question");
-                if self.outcome != Reply::FirstContact {
-                    return vec![question];
+                let mut packets = vec![question_packet(1, "65538 question")];
+                if self.outcome == Reply::FirstContact {
+                    packets.insert(0, self.ping(key));
                 }
-                let serial = key.serial + 1;
-                self.acks.push_back((
-                    recorded_ack(SendHeader { serial, ..key }, "ACK reason 7 first 1"),
-                    Vec::new(),
-                ));
-                let ping = recorded_ack(SendHeader { serial: 1, ..key }, "ACK reason 6 first 1");
-                vec![ping, question]
+                packets
             }
             (Reply::FirstContact, _) => self.recorded_reply(key, step),
             _ => reply(key, &self.replies[step]),
         }
+    }
+
+    /// The ping on a call that the client has just made. Its answer is owed.
+    fn ping(&mut self, request: SendHeader) -> Vec<u8> {
+        let serial = request.serial + 1;
+        let answer = recorded_ack(SendHeader { serial, ..request }, "ACK reason 7 first 1");
+        self.acks.push_back((answer, Vec::new()));
+        recorded_ack(
+            SendHeader {
+                serial: 1,
+                ..request
+            },
+            "ACK reason 6 first 1",
+        )
     }
 
     fn receive_ack(&mut self, header: Header, body: &[u8]) -> Vec<Vec<u8>> {
