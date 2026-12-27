@@ -15,14 +15,18 @@ use std::{
 
 use ironafs_client::{Datagram, Io, ListingError, Received};
 use ironafs_proto::{fs, vl};
-use ironafs_rx::{NoReplyCause, NotSentCause, Peer, machine::Local, packet::HEADER_SIZE};
+use ironafs_rx::{
+    NoReplyCause, NotSentCause, Peer,
+    machine::Local,
+    packet::{HEADER_SIZE, PAYLOAD_MAX},
+};
 use ironafs_rx_lab::{LINK_ENDPOINT, Plan, RunError, run};
 use ironafs_test_support::{Property, SeededClock, SeededRng, Source};
 use ironafs_time::{AwakeInstant, BootInstant, Clock, ClockKind};
 
 use super::{
     ARGS,
-    model::{Model, NAMES, Reply, question_packet},
+    model::{CHILD, CHILD_NAMES, FILE, Model, NAMES, PIECE, Reply, question_packet},
 };
 
 const TIME: Duration = Duration::from_secs(120);
@@ -59,7 +63,7 @@ use Trouble::{
     Stranger, Suspend, Twice,
 };
 
-/// The size of the root, and each trouble with the index of its read or send.
+/// Whether to use more reply packets, and where to inject each trouble.
 #[derive(Clone, Debug)]
 struct Case {
     largest: bool,
@@ -83,9 +87,15 @@ const LABELS: [&str; 14] = [
     "send blocks",
 ];
 
-fn generate(source: &mut Source) -> Case {
+fn generate(source: &mut Source, file: bool, last_send: usize) -> Case {
     let largest = source.weighted(&[3, 1]) == 1;
-    let reads = if largest { 50 } else { 10 };
+    let reads = if largest && file {
+        210
+    } else if largest {
+        50
+    } else {
+        17
+    };
     let troubles = source.vec_of(0..=3, |source| {
         let kind = source.usize_in(0..=LABELS.len() - 1);
         source.mark_label(LABELS[kind]);
@@ -105,7 +115,12 @@ fn generate(source: &mut Source) -> Case {
             12 => SendError,
             _ => SendBlocks,
         };
-        let last = if of_send(&trouble) { 10 } else { reads };
+        let last = if of_send(&trouble) {
+            // The larger file adds a fetch request and its completion ACK.
+            last_send + 2 * usize::from(largest && file)
+        } else {
+            reads
+        };
         (source.usize_in(0..=last), trouble)
     });
     Case { largest, troubles }
@@ -139,6 +154,8 @@ struct Seen {
     unanswered: bool,
     /// A datagram had arrived but was not read when the run gave up its socket.
     unread: bool,
+    /// Send indices and labels of faults actually applied by the transport.
+    send_faults: Vec<(usize, usize)>,
 }
 
 struct Rough<'a> {
@@ -316,6 +333,15 @@ impl Datagram for Rough<'_> {
         assert!(elapsed + margin <= TIME, "sent after {elapsed:?}");
 
         let trouble = self.take(true).into_iter().next();
+        let label = match trouble {
+            Some(SendLost) => Some(0),
+            Some(SendError) => Some(1),
+            Some(SendBlocks) => Some(2),
+            _ => None,
+        };
+        if let Some(label) = label {
+            self.seen.borrow_mut().send_faults.push((self.sends, label));
+        }
         self.sends += 1;
         self.seen.borrow_mut().unanswered |= trouble.is_some() && bytes[21] == 4;
         match trouble {
@@ -340,13 +366,25 @@ impl Datagram for Rough<'_> {
     }
 }
 
-/// Runs one case, checks the rules and names the run's end.
-fn judge(case: &Case) -> &'static str {
-    let plan = Plan::parse(ARGS).unwrap();
+/// Runs one case, checks the rules and returns the outcome and observations.
+fn judge(prefix: &[&str], case: &Case) -> (&'static str, Seen) {
+    let plan = Plan::parse(prefix.iter().copied().chain(ARGS)).unwrap();
     let mut model = Model::new(FILESERVER, Reply::Directory);
-    if case.largest {
+    if !prefix.is_empty() {
+        model.child();
+    }
+    if case.largest && !prefix.starts_with(&["--file"]) {
         model.largest_root();
     }
+    let contents;
+    let expected = match prefix.first() {
+        Some(&"--file") => {
+            contents = model.file(if case.largest { PIECE + 1 } else { 22 });
+            contents.as_slice()
+        }
+        Some(&"--directory") => CHILD_NAMES,
+        _ => NAMES,
+    };
     let clock = SeededClock::from_seed(18);
     let start = clock.boot().unwrap();
     let seen = RefCell::default();
@@ -376,15 +414,15 @@ fn judge(case: &Case) -> &'static str {
         assert!(result.is_ok(), "{result:?}");
     }
     let Err(error) = result else {
-        assert_eq!(out, NAMES);
-        assert!(!seen.crossed, "names from a status that a start crossed");
-        assert!(!seen.unread, "names before the last datagram was read");
-        let elapsed = elapsed.expect("names without a sure clock");
-        assert!(elapsed < TIME, "names after {elapsed:?}");
-        return "names";
+        assert_eq!(out, expected);
+        assert!(!seen.crossed, "output from a status that a start crossed");
+        assert!(!seen.unread, "output before the last datagram was read");
+        let elapsed = elapsed.expect("output without a sure clock");
+        assert!(elapsed < TIME, "output after {elapsed:?}");
+        return ("output", seen);
     };
     assert_eq!(out, b"");
-    match error {
+    let end = match error {
         RunError::Listing(ListingError::NoReply(_, NoReplyCause::PeerLost)) => "silence",
         RunError::Listing(
             ListingError::NoReply(_, NoReplyCause::Deadline)
@@ -397,22 +435,82 @@ fn judge(case: &Case) -> &'static str {
         ) => "clock",
         RunError::Listing(ListingError::Stale(_)) => "stale",
         _ => "other",
+    };
+    (end, seen)
+}
+
+/// The last send of each request without trouble. Each RPC sends a request and
+/// a completion ACK, and first contact adds two answers. The count starts at 0.
+const MODES: [(&[&str], usize); 3] = [
+    (&[], 11),
+    (&["--directory", CHILD], 15),
+    (&["--file", FILE], 19),
+];
+
+#[test]
+fn each_send_can_be_lost_fail_or_block() {
+    for (prefix, last_send) in MODES {
+        // The larger file adds a fetch request and its completion ACK.
+        let file = prefix.starts_with(&["--file"]);
+        for index in 0..=last_send + 2 * usize::from(file) {
+            for (label, trouble) in [SendLost, SendError, SendBlocks].into_iter().enumerate() {
+                let case = Case {
+                    largest: file,
+                    troubles: vec![(index, trouble)],
+                };
+                let (_, seen) = judge(prefix, &case);
+                assert_eq!(seen.send_faults, [(index, label)], "{prefix:?} {case:?}");
+            }
+        }
     }
 }
 
 #[test]
 fn seeded_troubles_leave_every_run_within_the_rules() {
-    let ends = RefCell::new(BTreeMap::<_, u32>::new());
-    let mut property = Property::new("a run with up to three troubles").cases(2_000);
-    for label in LABELS {
-        property = property.require_label(label, 100);
+    for (prefix, last_send) in MODES {
+        let mut ends = BTreeMap::<_, u32>::new();
+        let mut property = Property::new("a run with up to three troubles").cases(2_000);
+        for label in LABELS {
+            property = property.require_label(label, 100);
+        }
+        let file = prefix.starts_with(&["--file"]);
+        property.check(
+            |source| generate(source, file, last_send),
+            |case| {
+                let (end, _) = judge(prefix, case);
+                *ends.entry(end).or_default() += 1;
+            },
+        );
+        println!("{prefix:?}: {ends:?}");
+        for end in ["output", "silence", "deadline", "clock", "stale"] {
+            assert!(
+                ends.get(end).is_some_and(|&n| n >= 5),
+                "{prefix:?} {end}: {ends:?}"
+            );
+        }
     }
-    property.check(generate, |case| {
-        *ends.borrow_mut().entry(judge(case)).or_default() += 1;
-    });
-    let ends = ends.into_inner();
-    println!("{ends:?}");
-    for end in ["names", "silence", "deadline", "clock", "stale"] {
-        assert!(ends.get(end).is_some_and(|&n| n >= 5), "{end}: {ends:?}");
+}
+
+#[test]
+fn a_second_file_piece_can_arrive_twice_late_or_never() {
+    // Two VL replies, two questions, two root status replies, two status
+    // replies below the root, two split directories and one full file piece.
+    let second = 12 + (PIECE + 128).div_ceil(PAYLOAD_MAX);
+    for (trouble, end) in [
+        (None, "output"),
+        (Some(Twice), "output"),
+        (Some(Late(15)), "output"),
+        (Some(Lost), "silence"),
+        (Some(Suspend(120_000)), "deadline"),
+        (Some(Reset(true)), "stale"),
+    ] {
+        let case = Case {
+            largest: true,
+            troubles: trouble
+                .into_iter()
+                .map(|trouble| (second, trouble))
+                .collect(),
+        };
+        assert_eq!(judge(&["--file", FILE], &case).0, end, "{case:?}");
     }
 }

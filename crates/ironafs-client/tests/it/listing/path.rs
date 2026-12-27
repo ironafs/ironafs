@@ -821,33 +821,42 @@ fn length_growth_in_a_full_middle_chunk_invalidates_assembly() {
 
 #[test]
 fn repeated_directory_status_must_agree_before_kind_rights_or_data() {
+    const DEEP: &[&[u8]] = &[b"mid.bin", b"big.bin", b"big.bin", b"small.txt"];
     for (word, value) in [(4, 1), (12, 4096), (16, 22)] {
-        let mut tree = Tree::root();
-        tree.directory(CHILD, ROOT);
-        patch_entry(&mut tree.fs[3].reply, 17, ROOT);
-        tree.status(ROOT, 2, DIRECTORY_LENGTH, [0, 0]);
-        patch(&mut tree.fs[4].reply, word, value);
-        let expected = ListingError::Protocol(Error {
-            procedure: Procedure::FetchStatus,
-            kind: ErrorKind::FetchObjectMismatch,
-            field: "directory extent",
-        });
-        assert_eq!(tree.file_read(&NESTED[..2], 40, 7), Err(expected));
-        assert_eq!(tree.file_read(NESTED, 40, 7), Err(expected));
-        for crossed_at_publication in [false, true] {
-            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
-            let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
-            let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
-            tree.queue(&script, 0);
-            let refusal = if crossed_at_publication {
-                script.read(suspect());
-                ListingError::Publish(PublishError::Stale)
-            } else {
-                expected
-            };
-            assert_eq!(owner.list_directory(&request, &NESTED[..2]), Err(refusal));
-            tree.assert_sent(&script, 7);
-            assert_eq!(script.unread(), 0);
+        // The second visit is to the first directory of the path, then to a
+        // later one.
+        for (mut tree, again, path) in [(Tree::root(), ROOT, NESTED), (Tree::nested(), CHILD, DEEP)]
+        {
+            if again == ROOT {
+                tree.directory(CHILD, ROOT);
+            }
+            patch_entry(&mut tree.fs.last_mut().unwrap().reply, 17, again);
+            tree.status(again, 2, DIRECTORY_LENGTH, [0, 0]);
+            patch(&mut tree.fs.last_mut().unwrap().reply, word, value);
+            let sent = 2 + tree.fs.len();
+            let directory = &path[..path.len() - 1];
+            let expected = ListingError::Protocol(Error {
+                procedure: Procedure::FetchStatus,
+                kind: ErrorKind::FetchObjectMismatch,
+                field: "directory extent",
+            });
+            assert_eq!(tree.file_read(directory, 40, sent), Err(expected));
+            assert_eq!(tree.file_read(path, 40, sent), Err(expected));
+            for crossed_at_publication in [false, true] {
+                let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+                let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+                let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+                tree.queue(&script, 0);
+                let refusal = if crossed_at_publication {
+                    script.read(suspect());
+                    ListingError::Publish(PublishError::Stale)
+                } else {
+                    expected
+                };
+                assert_eq!(owner.list_directory(&request, directory), Err(refusal));
+                tree.assert_sent(&script, sent);
+                assert_eq!(script.unread(), 0);
+            }
         }
     }
 }

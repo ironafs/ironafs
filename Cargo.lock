@@ -26,6 +26,7 @@ dependencies = [
  "ironafs-rx",
  "ironafs-test-support",
  "ironafs-time",
+ "ironafs-vfs",
 ]
 
 [[package]]
