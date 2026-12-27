@@ -329,8 +329,8 @@ fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
 fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() {
     use ironafs_client::{CheckedSend, SendRefusal};
 
-    let location = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
-    let file = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut location = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut file = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
     let mut wrong_port = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
     let ports = (location.port().unwrap(), file.port().unwrap());
     let endpoints = [at(&location), at(&file)];
@@ -350,6 +350,31 @@ fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() 
     .unwrap();
     let foreign = Ipv4Addr::new(127, 0, 0, 2);
     let mut bytes = [0; PACKET_MAX + 1];
+    let mut owner_refuses = |server, peer, sink: &mut Link| {
+        let client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+        let mut owner = lab_owner(client, &clock, &random, &cell, ports);
+        let connection = owner.open(server, peer, ServiceId(1), &NullClass).unwrap();
+        owner
+            .begin(Call {
+                connection,
+                server,
+                bytes: b"read",
+                request_cap: 4,
+                reply_cap: 4,
+                deadline,
+                cancel: Arc::new(Flag::default()),
+                planning: None,
+            })
+            .unwrap();
+        owner.turn();
+        assert_eq!(sink.receive(&mut bytes).map_len(), Io::WouldBlock);
+        assert_eq!(
+            owner.take().map(Result::unwrap_err),
+            Some(ironafs_client::CallError::Rpc(RpcError::NotSent(
+                NotSentCause::Admission
+            )))
+        );
+    };
     for (server, port) in [(Server::Location, ports.0), (Server::File, ports.1)] {
         let mut wrong_address = Link::bind(foreign, port).unwrap();
         for (peer, sink) in [
@@ -361,28 +386,9 @@ fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() 
                 client.send_checked(LOCAL, peer, b"guard", endpoints, &mut || Ok(())),
                 CheckedSend::Refused(SendRefusal::Destination),
             );
-            assert_eq!(sink.receive(&mut bytes).map_len(), Io::WouldBlock);
-
-            let mut owner = lab_owner(client, &clock, &random, &cell, ports);
-            let connection = owner.open(server, peer, ServiceId(1), &NullClass).unwrap();
-            owner
-                .begin(Call {
-                    connection,
-                    server,
-                    bytes: b"read",
-                    request_cap: 4,
-                    reply_cap: 4,
-                    deadline,
-                    cancel: Arc::new(Flag::default()),
-                    planning: None,
-                })
-                .unwrap();
-            owner.turn();
-            assert_eq!(
-                owner.take().unwrap().unwrap_err(),
-                ironafs_client::CallError::Rpc(RpcError::NotSent(NotSentCause::Admission))
-            );
-            assert_eq!(sink.receive(&mut bytes).map_len(), Io::WouldBlock);
+            owner_refuses(server, peer, sink);
         }
     }
+    owner_refuses(Server::Location, endpoints[1], &mut file);
+    owner_refuses(Server::File, endpoints[0], &mut location);
 }

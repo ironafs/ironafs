@@ -12,7 +12,7 @@ use std::{
 };
 
 use ironafs_fuse::driver::serve_direct;
-use ironafs_time::{AwakeInstant, Clock as _};
+use ironafs_time::{AwakeInstant, BootDeadline, BootInstant, Clock as _};
 
 use crate::{OsTime, SystemClock};
 
@@ -74,6 +74,20 @@ impl Fixture {
         fs::write(self.signals.join(name), b"").unwrap();
     }
 
+    fn sending_mark(&self) -> Option<BootInstant> {
+        fs::read_to_string(self.signals.join("mark"))
+            .ok()?
+            .parse()
+            .ok()
+            .map(BootInstant::from_nanos)
+    }
+
+    fn mark_left(&self) -> Option<Duration> {
+        let now = SystemClock::new(OsTime).boot().unwrap();
+        self.sending_mark()
+            .map(|mark| BootDeadline::at(mark).remaining(now))
+    }
+
     #[track_caller]
     fn wait_for(&self, name: &str) {
         self.wait_for_signal(name, WITNESS_WAIT);
@@ -84,7 +98,8 @@ impl Fixture {
         let path = self.signals.join(name);
         assert!(
             poll_awake(bound, || path.exists()),
-            "missing fixture signal {name}"
+            "missing fixture signal {name}, {:?} left to mark",
+            self.mark_left(),
         );
     }
 
@@ -92,7 +107,8 @@ impl Fixture {
     fn wait_until_mounted(&self) {
         assert!(
             poll_awake(MOUNT_WAIT, || is_mounted(&self.mount).unwrap()),
-            "parent did not mount the fixture"
+            "parent did not mount the fixture, {:?} left to mark",
+            self.mark_left(),
         );
     }
 

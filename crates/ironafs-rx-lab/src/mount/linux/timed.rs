@@ -7,7 +7,7 @@ use std::{
     convert::Infallible,
     ffi::OsStr,
     fs::File,
-    io,
+    io::{self, Write as _},
     net::Ipv4Addr,
     os::{
         fd::AsFd as _,
@@ -21,7 +21,7 @@ use std::{
 
 use ironafs_client::{Cutoff, SendLimit};
 use ironafs_fuse::driver::Device;
-use ironafs_time::{AwakeDeadline, BootDeadline};
+use ironafs_time::{AwakeDeadline, BootDeadline, Clock};
 
 use crate::mount::{
     LabMount, RunMode, RunTimes, RunVerdict, adapter,
@@ -41,6 +41,9 @@ use super::{
 
 /// SIGABRT is the Linux signal raised by the process cutoff.
 const SIGABRT: i32 = 6;
+
+#[cfg(test)]
+mod tests;
 
 /// Starts the timed child with the privilege checks and both watchers in force.
 ///
@@ -194,6 +197,7 @@ pub fn run_timed_parent(
     executable: &Path,
     arguments: &[&OsStr],
     mode: RunMode,
+    lab: Option<&LabMount<'_>>,
 ) -> io::Result<RunVerdict> {
     let clock = SystemClock::new(OsTime);
     let times = RunTimes::new(&clock, mode)?;
@@ -204,7 +208,17 @@ pub fn run_timed_parent(
         .args(arguments)
         .args(times.arguments())
         .stdout(Stdio::from(reader));
-    with_mount(target, outside, ids, |target, mount_id, device| {
+    let notice = || {
+        if let Some(lab) = lab {
+            let [location, file] = lab.endpoints();
+            writeln!(
+                io::stderr().lock(),
+                "using real servers: location {location}, file {file}",
+            )?;
+        }
+        Ok(())
+    };
+    with_mount(target, outside, ids, notice, |target, mount_id, device| {
         command.stdin(Stdio::from(device));
         let child = command.spawn();
         drop(command);
@@ -241,10 +255,10 @@ pub fn run_timed_parent(
 }
 
 /// After a late or doubtful observation, finish cleanup under ordinary bounds.
-fn timed_detach(
+pub(in crate::mount) fn timed_detach(
     target: &Path,
     mount_id: u64,
-    clock: &SystemClock<OsTime>,
+    clock: &dyn Clock,
     end: BootDeadline,
     wait: Duration,
 ) -> io::Result<bool> {
@@ -258,6 +272,7 @@ fn timed_detach(
                 &mut Command::new("/usr/bin/umount"),
                 target,
                 flags,
+                |step| OsTime.sleep(step),
             )
         });
         if timely() && !matches!(result, Ok(false)) {
@@ -270,12 +285,13 @@ fn timed_detach(
 
 /// Runs one umount directly so that killing it leaves no wrapper or inner process.
 fn detach_attempt(
-    clock: &SystemClock<OsTime>,
+    clock: &dyn Clock,
     end: BootDeadline,
     wait: Duration,
     command: &mut Command,
     target: &Path,
     flags: &[&str],
+    sleep: impl FnMut(Duration),
 ) -> bool {
     let Ok(now) = clean_sample(clock) else {
         return false;
@@ -289,7 +305,7 @@ fn detach_attempt(
     let Ok(mut child) = detach_command(command, target, flags).spawn() else {
         return true;
     };
-    let within_end = poll_detach(clock, end, attempt, &mut child);
+    let within_end = poll_detach(clock, end, attempt, &mut child, sleep);
     // Reap a timed-out command before inspecting the mount or trying again.
     // A kernel that will not release a killed process can delay cleanup.
     if !within_end {
@@ -300,10 +316,11 @@ fn detach_attempt(
 }
 
 fn poll_detach(
-    clock: &SystemClock<OsTime>,
+    clock: &dyn Clock,
     end: BootDeadline,
     attempt: AwakeDeadline,
     child: &mut Child,
+    mut sleep: impl FnMut(Duration),
 ) -> bool {
     let mut killed = false;
     while let Ok(now) = clean_sample(clock) {
@@ -324,7 +341,7 @@ fn poll_detach(
             let _ = child.kill();
             killed = true;
         } else {
-            OsTime.sleep(step);
+            sleep(step);
         }
     }
     false

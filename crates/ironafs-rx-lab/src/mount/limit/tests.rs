@@ -56,9 +56,17 @@ fn handoff_refuses_each_bound_independently() {
     assert!(seconds(0, 90, 120).validate(&clock, RunMode::Lab).is_ok());
     assert!(seconds(0, 90, 121).validate(&clock, RunMode::Lab).is_err());
     assert!(seconds(0, 91, 120).validate(&clock, RunMode::Lab).is_err());
-    assert!(seconds(0, 6, 8).validate(&clock, RunMode::Models).is_ok());
-    assert!(seconds(0, 6, 9).validate(&clock, RunMode::Models).is_err());
-    assert!(seconds(0, 7, 8).validate(&clock, RunMode::Models).is_err());
+    assert!(seconds(0, 14, 16).validate(&clock, RunMode::Models).is_ok());
+    assert!(
+        seconds(0, 14, 17)
+            .validate(&clock, RunMode::Models)
+            .is_err()
+    );
+    assert!(
+        seconds(0, 15, 16)
+            .validate(&clock, RunMode::Models)
+            .is_err()
+    );
     assert_eq!(RunMode::Lab.detach_wait(), Duration::from_secs(10));
     assert!(RunMode::Models.detach_wait() * 2 < Duration::from_secs(2));
 }

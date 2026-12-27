@@ -568,12 +568,14 @@ jobs:
             child_spawn_failure_detaches_mount
             already_mounted_target_is_refused
             replacement_mount_is_left_alone
+            cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run
             cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core
             cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies
             cutoff::destroy_reply_is_subject_to_the_mark
             cutoff::outside_unmount_observes_the_last_request_and_run_verdict
             cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive
-            lab::mount_lab_lists_stats_reads_and_discards_idle_calls
+            lab::lab_notice_follows_validation_and_must_be_written
+            lab::mount_lab_lists_stats_reads_without_answering_an_idle_call
             lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches
             lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount
             acceptance::listings_keep_kernel_order

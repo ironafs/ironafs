@@ -22,6 +22,8 @@ use super::{DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner, number, serve};
 
 mod timed;
 
+#[cfg(all(test, target_env = "gnu"))]
+pub(super) use timed::timed_detach;
 pub use timed::{ProcessLimit, run_timed_parent, serve_lab, serve_timed_models, start_timed_child};
 
 #[cfg(test)]
@@ -239,21 +241,28 @@ pub(super) fn mount_and_wait(
     ids: ChildIds,
     mut command: Command,
 ) -> io::Result<ExitStatus> {
-    with_mount(target, outside, ids, |target, mount_id, device| {
-        command.stdin(Stdio::from(device));
-        let child = command.spawn();
-        // Command owns the parent's device copy even after spawn returns.
-        drop(command);
-        let result = child.and_then(|mut child| child.wait());
-        detach(target, mount_id)?;
-        result
-    })
+    with_mount(
+        target,
+        outside,
+        ids,
+        || Ok(()),
+        |target, mount_id, device| {
+            command.stdin(Stdio::from(device));
+            let child = command.spawn();
+            // Command owns the parent's device copy even after spawn returns.
+            drop(command);
+            let result = child.and_then(|mut child| child.wait());
+            detach(target, mount_id)?;
+            result
+        },
+    )
 }
 
-fn with_mount<T>(
+pub(super) fn with_mount<T>(
     target: &Path,
     outside: &OsStr,
     ids: ChildIds,
+    before_mount: impl FnOnce() -> io::Result<()>,
     run: impl FnOnce(&Path, u64, File) -> io::Result<T>,
 ) -> io::Result<T> {
     check_namespace(outside)?;
@@ -269,6 +278,7 @@ fn with_mount<T>(
         .read(true)
         .write(true)
         .open("/dev/fuse")?;
+    before_mount()?;
     writeln!(
         io::stderr().lock(),
         "warning: the contents shown by this lab mount are not authenticated"

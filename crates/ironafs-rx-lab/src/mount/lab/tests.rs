@@ -23,10 +23,22 @@ fn parses_the_named_volume_and_both_ipv4_ports() {
     assert_eq!(*location.ip(), list.location);
     assert_eq!(*file.ip(), list.files[0]);
     assert_eq!((location.port(), file.port()), (17003, 17000));
+
+    let mut args = ARGS;
+    args[3] = "127.0.0.2:17000";
+    let [location, file] = LabMount::parse(&args).unwrap().endpoints();
+    assert_eq!(location.ip(), file.ip());
+    assert_eq!((location.port(), file.port()), (17003, 17000));
 }
 
 #[test]
 fn refuses_each_invalid_endpoint_in_either_role() {
+    let mut same = ARGS;
+    same[3] = same[2];
+    assert_eq!(
+        LabMount::parse(&same).unwrap_err(),
+        BadArgument("distinct LOCATION-IP:PORT and FILE-IP:PORT"),
+    );
     for (index, name) in [(2, "LOCATION-IP:PORT"), (3, "FILE-IP:PORT")] {
         for bad in [
             "0.0.0.0:7",

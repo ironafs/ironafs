@@ -26,17 +26,21 @@ impl<'a> LabMount<'a> {
     ///
     /// # Errors
     ///
-    /// Refuses missing, additional or invalid arguments.
+    /// Refuses missing or invalid arguments and identical server endpoints.
     pub fn parse(words: &'a [impl AsRef<OsStr>]) -> Result<Self, BadArgument> {
         let [cell_name, volume_name, location, file] = words else {
             return Err(BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT"));
         };
-        Ok(Self {
+        let lab = Self {
             cell: cell(cell_name.as_ref())?,
             volume: volume(volume_name.as_ref())?,
             location: endpoint(location.as_ref(), "LOCATION-IP:PORT")?,
             file: endpoint(file.as_ref(), "FILE-IP:PORT")?,
-        })
+        };
+        if lab.location == lab.file {
+            return Err(BadArgument("distinct LOCATION-IP:PORT and FILE-IP:PORT"));
+        }
+        Ok(lab)
     }
 
     /// Returns the fixed endpoints in location-service and file-service order.
