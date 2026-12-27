@@ -39,7 +39,7 @@ fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds) -> Command {
 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
-fn lab_notice_follows_validation_and_must_be_written() {
+fn lab_notice_follows_validation() {
     let fixture = Fixture::new();
     let peers = Peers::start();
     fixture.mount_tmpfs();
@@ -59,6 +59,7 @@ fn lab_notice_follows_validation_and_must_be_written() {
     assert!(is_mounted(&fixture.mount).unwrap());
     fixture.outside_unmount();
 
+    // When neither startup diagnostic can be written, the mount must fail.
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
     let parent = lab_command(&fixture, &peers, IDS)
         .stderr(Stdio::from(full))

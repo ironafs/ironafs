@@ -89,6 +89,27 @@ fn timed_reader(fixture: &Fixture, action: &str) -> Child {
 }
 
 #[track_caller]
+fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut Child>) {
+    let pid = witnessed_pid(fixture, "child-pid");
+    let clock = SystemClock::new(OsTime);
+    let mark = BootDeadline::at(fixture.sending_mark().unwrap());
+    assert!(poll_awake(TIMED_WAIT, || {
+        mark.remaining(clock.boot().unwrap()) <= Duration::from_millis(250)
+    }));
+    assert!(!process_ended(pid), "{action}: serving child already ended");
+    if let Some(reader) = reader {
+        assert!(
+            reader.try_wait().unwrap().is_none(),
+            "{action}: reader already ended"
+        );
+    }
+    assert!(
+        !mark.remaining(clock.boot().unwrap()).is_zero(),
+        "{action}: missed the mark"
+    );
+}
+
+#[track_caller]
 pub(super) fn assert_cut_off(output: &Output) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);
@@ -202,7 +223,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
         fixture.wait_until_mounted();
         fixture.wait_for("child-pid");
         assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
-        let reader = timed_reader(&fixture, action);
+        let mut reader = timed_reader(&fixture, action);
         if matches!(action, "idle" | "clean") {
             let output = request_output(reader);
             assert!(output.status.success(), "{action}: {output:?}");
@@ -212,6 +233,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 let output = output_for(parent, WITNESS_WAIT);
                 assert!(output.status.success(), "{output:?}");
             } else {
+                assert_active_near_mark(&fixture, action, None);
                 assert_cut_off(&output_for(parent, TIMED_WAIT));
             }
         } else {
@@ -219,6 +241,10 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 fixture.wait_for("held");
             }
             if action == "killed" {
+                assert!(
+                    reader.try_wait().unwrap().is_none(),
+                    "{action}: reader already ended"
+                );
                 kill_serving_process(&fixture);
                 let output = output_for(parent, WITNESS_WAIT);
                 assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -230,6 +256,12 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                     "{diagnostic}"
                 );
             } else {
+                // RELEASE can remain owed even after close has returned.
+                assert_active_near_mark(
+                    &fixture,
+                    action,
+                    (action != "release").then_some(&mut reader),
+                );
                 assert_cut_off(&output_for(parent, TIMED_WAIT));
             }
             assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
@@ -349,7 +381,7 @@ fn parent_loss_inside_namespace() {
     fixture.wait_until_mounted();
     let pid = witnessed_pid(&fixture, "child-pid");
     let reader = timed_reader(&fixture, &action);
-    let pending = if matches!(action.as_str(), "idle" | "helper") {
+    let mut pending = if matches!(action.as_str(), "idle" | "helper") {
         let output = request_output(reader);
         assert!(output.status.success(), "{output:?}");
         fixture.wait_for("mounted");
@@ -359,6 +391,15 @@ fn parent_loss_inside_namespace() {
         Some(reader)
     };
     let helper = (action == "helper").then(|| witnessed_pid(&fixture, "helper-pid"));
+    if let Some(reader) = &mut pending {
+        assert!(
+            reader.try_wait().unwrap().is_none(),
+            "{action}: reader already ended"
+        );
+    }
+    if let Some(pid) = helper {
+        assert!(!process_ended(pid), "{action}: helper already ended");
+    }
     let timely = assert_parent_loss(&fixture, &mut parent, pid, &action);
     if let Some(pid) = helper {
         assert!(!process_ended(pid));
