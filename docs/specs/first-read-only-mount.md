@@ -726,7 +726,7 @@ is planted `[OWN]`.
 | F34 | a call to a foreign peer is put directly before the owner's hand-off, past the check of the location's address | at once "not sent"; the transport was not asked; the next request works | `foreign_destination_not_sent` | leave it to the transport |
 | F35 | the transport is given a foreign destination directly | nothing leaves | L `transport_guards_destination` | send it |
 | F36 | the policy stops permitting the file server during a call, or the location server before the last check; the suspect count is used up | `Stale`, the connection ends, nothing more is sent, the mount ends | `policy_or_veto_ends_mount` | ask the policy for the file server only; go on with the next request; start the count again at 0 |
-| F37 | a call ends in each way of 5.10, point 2, but for the policy (F36); aborts with the codes −1 and −5 among them, and an abort that is in before the deadline and settled after it | the next request uses the same connection, or a new one, as it says | `connection_after_each_end` | retire after a crossed result or an abort; retire by the error of the request; keep after a malformed reply |
+| F37 | a call ends in each way of 5.10, point 2, but for the policy (F36); aborts with the codes −1 and −5 among them, and an abort that is in before the deadline and settled after it | the next request uses the same connection, or a new one, as it says; the late abort gives `TimedOut` and keeps it | `connection_after_each_end` | retire after a crossed result or an abort; retire by the error of the request; keep after a malformed reply; give a late abort another error |
 | F38 | 5,000 good requests; then, with the bound set low, requests that each lose their connection | two identities used; then one more each, and at the bound `Busy` and its counter | `connections_are_kept` | open for each request; leave out the bound |
 | F39 | a server's call comes again in a later request, and late after the connection was replaced | the count is raised each time; `Stale` or one more empty answer, never the crossed result | `server_repeat_only_refuses` | look at the call number before counting |
 | F40 | between two pages the version changes; only the count differs; either before the empty last page | `Stale` each | `later_page_is_compared` | compare one of the two; end by the saved count |
@@ -876,18 +876,6 @@ None of its own. What one kernel did with these messages is in fuse-codec.md,
 
 ## 14. Review
 
-Written by `claude-code:claude-opus-5-6`. No review of the present text yet.
-The readings so far, by `codex:gpt-6.2-sol` and `gemini:gemini-4-neon-high`
-(blockers, majors, minors), all failed but the last by gemini:
-
-| Text | codex | gemini |
-|---|---|---|
-| an earlier design with two serving threads, since replaced | 4/11/3 | 0/9/4 |
-| the present design, first text | 3/10/2 | 0/9/2 |
-| second text | 2/8/4 | 0/3/1 |
-| third text | 0/5/6 | 0/1/0 |
-| fourth text | 0/1/2 | 0/0/0 |
-
-Security failed in all but the last three by gemini. After each reading of the
-present design all findings were repaired in one batch. The review record will
-be linked here.
+Written by `claude-code:claude-opus-5-6`; read by `codex:gpt-6.2-sol` and
+`gemini:gemini-4-neon-high`. The rounds, the verdicts and what changed are in
+[the review record](../reviews/2026-12-27-90-first-mount-page.md).
