@@ -183,3 +183,67 @@ fn errors_say_what_failed_and_debug_output_hides_the_peer() {
     };
     assert_eq!(format!("{read:?}"), "Received { len: 3, cut: false, .. }");
 }
+
+#[test]
+fn checked_socket_refuses_the_wrong_address_or_port_before_the_clock() {
+    use ironafs_rx::datagram::{CheckedSend, SendRefusal};
+
+    let (a, b, at_a, at_b) = pair();
+    let wrong_port = local();
+    let address = Ipv4Addr::new(127, 0, 0, 2);
+    #[cfg(target_os = "linux")]
+    let wrong_address = Udp4::bind(address, at_b.0.port()).unwrap();
+    let forbidden = [
+        Peer((address, at_b.0.port()).into()),
+        at(wrong_port.port().unwrap()),
+    ];
+    for peer in forbidden {
+        assert!(matches!(
+            a.send_checked(peer, b"refused", [at_a, at_b], || panic!(
+                "refused destination sampled"
+            )),
+            CheckedSend::Refused(SendRefusal::Destination)
+        ));
+    }
+    assert_eq!(wrong_port.receive(&mut [0; RECEIVE_SIZE]).unwrap(), None);
+    #[cfg(target_os = "linux")]
+    assert_eq!(wrong_address.receive(&mut [0; RECEIVE_SIZE]).unwrap(), None);
+    assert_eq!(b.receive(&mut [0; RECEIVE_SIZE]).unwrap(), None);
+}
+
+#[test]
+fn checked_socket_samples_before_and_after_success_and_system_error() {
+    use ironafs_rx::datagram::{CheckedSend, SendCutoff, SendRefusal};
+
+    let (a, b, at_a, at_b) = pair();
+    let endpoints = [at_a, at_b];
+    let mut bytes = [0; RECEIVE_SIZE];
+    for reason in [SendCutoff::Mark, SendCutoff::End, SendCutoff::Clock] {
+        assert!(matches!(
+            a.send_checked(at_b, b"refused", endpoints, || Err(reason)),
+            CheckedSend::Refused(SendRefusal::Cutoff(actual)) if actual == reason
+        ));
+        assert_eq!(b.receive(&mut bytes).unwrap(), None);
+    }
+    for (data, reason) in [
+        (&b"attempted"[..], SendCutoff::Mark),
+        (&vec![0; 70_000][..], SendCutoff::End),
+    ] {
+        let mut samples = [Ok(()), Err(reason)].into_iter();
+        let outcome = a.send_checked(at_b, data, endpoints, || samples.next().unwrap());
+        assert!(samples.next().is_none());
+        if data.len() < PACKET_MAX {
+            assert!(
+                matches!(outcome, CheckedSend::Attempted { result: Ok(true), cutoff: Some(actual) } if actual == reason)
+            );
+            let read = next(&b, &mut bytes);
+            assert_eq!(read.peer, at_a);
+            assert_eq!(&bytes[..read.len], data);
+        } else {
+            assert!(
+                matches!(outcome, CheckedSend::Attempted { result: Err(Udp4Error::System(_)), cutoff: Some(actual) } if actual == reason)
+            );
+            assert_eq!(b.receive(&mut bytes).unwrap(), None);
+        }
+    }
+}

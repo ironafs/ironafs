@@ -10,10 +10,11 @@ mod owner;
 mod policy;
 pub mod time;
 
-pub use datagram::{Datagram, Io, Received};
+pub use datagram::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusal};
 pub use mount::{HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
 pub use owner::{
-    Call, CallError, Close, ListingError, ListingRequest, Located, LocatedError, LocationEvidence,
-    Owner, PublishError, ReadCheck, ResultReply, Ticket, UncheckedRead,
+    Call, CallError, Close, Cutoff, ListingError, ListingRequest, Located, LocatedError,
+    LocationEvidence, Owner, PublishError, ReadCheck, ResultReply, SendLimit, Ticket,
+    UncheckedRead,
 };
 pub use policy::{Context, Policy, Server};
