@@ -45,17 +45,16 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "direct-mount")))]
 pub mod driver {
     //! Pure value translations between the FUSE codec and `ironafs-vfs`.
     //!
-    //! The `/dev/fuse` driver itself is compiled for tests alone until the
-    //! contract settles the fence step (`docs/specs/vfs-contract.md`
-    //! section 13, Q11), so no shipped build holds it.
+    //! Device serving is available to tests and to the isolated mount program
+    //! through the `direct-mount` feature.
 
     pub mod convert;
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "direct-mount"))]
 pub mod driver;
 pub mod errno;
 pub mod init;
