@@ -15,6 +15,9 @@ use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
 use super::{Connection, Owner};
 use crate::{Context, Datagram, Io, Server, time::deadline_after};
 
+#[cfg(test)]
+mod tests;
+
 /// An encoded read and its request-local bounds.
 pub struct Call<'a> {
     /// Connection to use.
@@ -320,7 +323,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
     }
 
-    fn poll(&mut self, cancel: &dyn Watch, tickets: &[&Ticket]) -> Result<(), NotSentCause> {
+    fn poll(&mut self, cancel: &dyn Watch, tickets: &[Ticket]) -> Result<(), NotSentCause> {
         struct Poll {
             arrival: Stamp,
         }
@@ -344,7 +347,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         for due in boot.into_iter().chain(awake) {
             delay = delay.min(due.unwrap_or(Duration::ZERO));
         }
-        check_times(tickets.iter().map(|ticket| ticket.time()), arrival)?;
+        check_times(tickets.iter().map(Ticket::time), arrival)?;
         for ticket in tickets {
             delay = delay.min(remaining(ticket.deadline, arrival));
         }
@@ -415,14 +418,20 @@ impl<'a, D: Datagram> Owner<'a, D> {
         rights: impl FnOnce(Stamp) -> bool,
         value: T,
     ) -> Result<T, PublishError> {
-        self.publish_with(tickets, cancel, |now, _, _, _| rights(now), value)
+        let [plan, result] = tickets;
+        self.publish_with(
+            &[plan.clone(), result.clone()],
+            cancel,
+            |now, _, _, _| rights(now),
+            value,
+        )
     }
 
     /// Gives the operation the live permit, generation and result link after
     /// the shared drain and final ticket checks.
     pub(super) fn publish_with<T>(
         &mut self,
-        tickets: [&Ticket; 2],
+        tickets: &[Ticket],
         cancel: &dyn Watch,
         rights: impl FnOnce(Stamp, Option<Context<'a>>, Local, Connection<'a>) -> bool,
         value: T,
@@ -432,7 +441,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.publication(tickets, cancel)?;
             let drained = match self.receive(true) {
                 Ok(Io::WouldBlock) => break,
-                Ok(Io::Error(_)) => self.poll(cancel, &tickets),
+                Ok(Io::Error(_)) => self.poll(cancel, tickets),
                 Ok(Io::Accepted(())) => Ok(()),
                 Err(cause) => Err(cause),
             };
@@ -451,15 +460,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     fn publication_fence(
         &self,
-        tickets: [&Ticket; 2],
+        tickets: &[Ticket],
         cancel: &dyn Watch,
     ) -> Result<Option<Connection<'a>>, PublishError> {
-        let [plan, result] = tickets;
-        self.check_ticket_link(plan, true)
-            .map_err(PublishError::Refused)?;
-        let link = self
-            .check_ticket_link(result, true)
-            .map_err(PublishError::Refused)?;
+        let mut link = None;
+        for ticket in tickets {
+            link = self
+                .check_ticket_link(ticket, true)
+                .map_err(PublishError::Refused)?;
+        }
         if cancel.is_set() {
             return Err(PublishError::Refused(NotSentCause::Cancelled));
         }
@@ -468,21 +477,42 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     fn publication(
         &mut self,
-        tickets: [&Ticket; 2],
+        tickets: &[Ticket],
         cancel: &dyn Watch,
     ) -> Result<(Stamp, Connection<'a>), PublishError> {
         let link = self.publication_fence(tickets, cancel)?;
         let now = self.observe().map_err(PublishError::Refused)?;
-        check_times(tickets.map(Ticket::time), now).map_err(PublishError::Refused)?;
-        let [plan, result] = tickets;
-        if self.active.is_some()
-            || plan.connection != result.connection
-            || result.planned_from != Some(plan.call)
-        {
+        if cancel.is_set() {
+            return Err(PublishError::Refused(NotSentCause::Cancelled));
+        }
+        check_times(tickets.iter().map(Ticket::time), now).map_err(PublishError::Refused)?;
+        if self.active.is_some() {
             return Err(PublishError::Stale);
         }
+
+        // Status tickets start groups. Each group has one or more data
+        // tickets planned by that status, on the same connection.
+        let mut plan: Option<&Ticket> = None;
+        let mut needs_result = false;
         for ticket in tickets {
             self.fence_ticket(ticket)?;
+            if let Some(planned_from) = ticket.planned_from {
+                if !plan.is_some_and(|plan| {
+                    plan.call == planned_from && plan.connection == ticket.connection
+                }) {
+                    return Err(PublishError::Stale);
+                }
+                needs_result = false;
+            } else {
+                if needs_result {
+                    return Err(PublishError::Stale);
+                }
+                plan = Some(ticket);
+                needs_result = true;
+            }
+        }
+        if needs_result {
+            return Err(PublishError::Stale);
         }
         Ok((now, link.ok_or(PublishError::Stale)?))
     }

@@ -5,7 +5,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use ironafs_proto::{ServerUuid, VolumeId};
+use ironafs_proto::{
+    ServerUuid, VolumeId,
+    fs::{Status, StatusReply},
+};
 use ironafs_rx::{EndpointGeneration, machine::Input};
 use ironafs_test_support::Flag;
 
@@ -98,10 +101,20 @@ fn refuses_grant(change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
     assert_eq!(
         grant.publish(
             &mut owner,
-            [&plan, &result],
-            &request,
-            &location,
-            status,
+            &VolumeRead {
+                request: &request,
+                location,
+                connection: fs,
+                tickets: vec![plan, result],
+                directory_versions: Vec::new(),
+            },
+            location.root,
+            StatusReply {
+                fid: location.root,
+                status,
+                callback: [0; 12],
+                volume_sync: [0; 24],
+            },
             vec![b".".to_vec()]
         ),
         Err(ListingError::Publish(PublishError::Rights)),
