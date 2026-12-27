@@ -6,13 +6,18 @@
 use core::{
     fmt,
     net::{Ipv4Addr, SocketAddrV4},
+    time::Duration,
 };
+use std::sync::OnceLock;
 
 use ironafs_rx::{NotSentCause, Peer};
-use ironafs_time::{BootInstant, ClockError, Stamp};
+use ironafs_time::{
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, DeadlineError, Stamp,
+    Waited, WallTime, Watch,
+};
 
 use super::{Owner, calls::rpc};
-use crate::{SendCutoff, SendRefusal, Server};
+use crate::{SendCutoff, SendRefusal, Server, time::deadline_after};
 
 /// The serving thread's process cutoff. Its implementation must end the
 /// process immediately without a lock, logging, cleanup or a device reply.
@@ -100,6 +105,43 @@ impl<'a> SendLimit<'a> {
 }
 
 impl<D> Owner<'_, D> {
+    /// Checks a sample before the limited owner can act on it.
+    pub(super) fn check_sample(&mut self, now: Result<Stamp, ClockError>) {
+        if let Some(limit) = &mut self.send_limit
+            && let Err(reason) = limit.check_time(now)
+        {
+            self.stop(reason);
+        }
+    }
+
+    /// Builds a deadline and checks the constructor's own sample under the limit.
+    pub(super) fn deadline_from_arrival(
+        &mut self,
+        kind: ClockKind,
+        arrival: Stamp,
+        duration: Duration,
+    ) -> Result<Deadline, DeadlineError> {
+        struct Start {
+            arrival: Stamp,
+        }
+        let start = Start { arrival };
+        if self.send_limit.is_none() {
+            return deadline_after(self.clock, kind, &start.arrival, duration);
+        }
+        let clock = DeadlineClock {
+            clock: self.clock,
+            sampled: OnceLock::new(),
+        };
+        let deadline = deadline_after(&clock, kind, &start.arrival, duration);
+        self.check_sample(
+            clock
+                .sampled
+                .into_inner()
+                .unwrap_or(Err(ClockError::new(kind))),
+        );
+        deadline
+    }
+
     /// Checks the role's fixed endpoint, including its port, just before a
     /// lab send or before preparing a server answer.
     pub(super) fn check_lab_send(&mut self, kind: Server, peer: Peer) -> Result<(), SendRefusal> {
@@ -134,5 +176,35 @@ impl<D> Owner<'_, D> {
             |limit| limit.endpoint(kind).port(),
         );
         Peer((address, port).into())
+    }
+}
+
+/// Captures the one fresh sample used by the deadline constructor.
+struct DeadlineClock<'a> {
+    clock: &'a dyn Clock,
+    sampled: OnceLock<Result<Stamp, ClockError>>,
+}
+
+impl Clock for DeadlineClock<'_> {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.clock.boot()
+    }
+
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.clock.awake()
+    }
+
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.clock.wall()
+    }
+
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        let sampled = self.clock.sample();
+        let _ = self.sampled.set(sampled);
+        sampled
+    }
+
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.clock.wait(signal, deadline, cancel)
     }
 }

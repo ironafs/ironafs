@@ -393,13 +393,13 @@ impl<D: Datagram> Owner<'_, D> {
                     self.refuse_answer(refusal, now);
                 }
                 CheckedSend::Attempted { result, cutoff } => {
-                    if let Some(reason) = cutoff {
-                        self.stop(reason);
-                    }
                     if let Io::Error(kind) = result {
                         self.hint(kind);
                     }
                     self.veto |= !self.acceptor.sent(ready.id, result == Io::Accepted(()));
+                    if let Some(reason) = cutoff {
+                        self.stop(reason);
+                    }
                 }
             }
         }
