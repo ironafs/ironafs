@@ -196,7 +196,7 @@ C22, point 6, and the last sentence of C22, point 7, are applied.
 **Who decides.** As the status line says. All of the text but the owner's two
 paragraphs was written by `claude-code:claude-opus-5-6`.
 
-**Five texts were read** on 2026-12-26 by two families, `codex:gpt-6.2-sol`
+**Six texts were read** on 2026-12-26 by two families, `codex:gpt-6.2-sol`
 (xhigh, codex CLI) and `gemini:gemini-4-neon-high`. Neither disputes the
 owner's two rules. Counts are blockers/majors/minors; a verdict is FAIL where
 nothing else is said.
@@ -208,6 +208,7 @@ nothing else is said.
 | `26a773de` | 0/6/0 | 0/3/0 | that mechanism, and Q11 of volume-incarnation.md |
 | `ead9509b` | 0/4/3, security FAIL | 0/3/0, security FAIL | requirements lost when the mechanism left; point 3 too wide for nodes, and without the rights at open |
 | `a3543917` | 0/2/1, security FAIL | PASS 0/0/0, security PASS | two sentences of that repair that said too much |
+| `7e528535` | PASS 0/0/0, security PASS | PASS 0/0/0, security PASS | nothing left; only this section changed after it |
 
 **Why the mechanism left** after the third reading. Each repair added rules on
 how cookies are marked, when a handle's state changes and which location values
@@ -234,7 +235,11 @@ the limit by the rights at open was asked also where opens cannot be told apart
 (point 3 now keeps C13's two cases apart), and a failed start seemed to save a
 handle that the same start shows must end (point 1, "A later page", now says
 that the handle ends). The minor: callbacks.md spoke of point 3 as in force; it
-now says from when. No reviewer has read this last text yet.
+now says from when. Both families read that repair, and neither found anything.
+`gemini-4-neon-high` is uncalibrated on IronAFS for fix verifications.
+
+**Checks** (EXECUTED at `7e528535`, macOS Arm64): `cargo xtask check` ends with
+exit 0; 3,307 tests passed and 2 were skipped.
 
 **The supersession sweep** (2026-12-26) covered the whole repository but for the
 review records and research notes. Searched: "C22" with points 6 and 7, "C20",
