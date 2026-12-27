@@ -10,11 +10,12 @@ use ironafs_proto::{
     DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, OperationGrants,
     Procedure, ServerUuid, Uniquifier, Vnode, VolumeId,
     directory::Directory,
-    fs::{self, FetchPlan, FetchStatus, FileAssembly, Status, StatusRecord, StatusReply},
+    fs::{self, FetchPlan, FetchStatus, FileAssembly, LinkKind, Status, StatusRecord, StatusReply},
     vl::{self, GetAddrs, Lookup, LookupDiagnostics, Site},
 };
 use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
 use ironafs_time::{Deadline, WatchRef};
+use ironafs_vfs::{LinkTarget, MAX_LINK_TARGET_BYTES};
 
 use super::calls::{PublicationEnd, check_time};
 use super::{Call, Connection, OpenRefusal, Owner, PublishError, ResultReply, Server, Ticket};
@@ -553,7 +554,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 let (end, answer) = if let Some(child) = child {
                     let (record, _, _) = read.status_record(owner, child)?;
                     let answer = match record {
-                        StatusRecord::Known(status) if status.status.kind() == ObjectKind::Link => {
+                        StatusRecord::Known(status)
+                            if !mount && status.status.kind() == ObjectKind::Link =>
+                        {
                             Err(ListingError::LinkOrMount)
                         }
                         StatusRecord::Known(status) => Ok(Some((status.fid, status.status))),
@@ -659,6 +662,23 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.with_volume_check(request, Some(fid.volume), mount, compare, |owner, read| {
             read.file(owner, fid, FileRead::Range { offset, length })
         })
+    }
+
+    /// Prepares a mount link answer under the caller's own status and data tickets.
+    pub(crate) fn prepare_mount_link(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<UncheckedRead<LinkTarget>, LocatedError> {
+        self.pending_read = None;
+        FetchStatus::new(fid)?;
+        self.with_volume_check(
+            request,
+            Some(fid.volume),
+            true,
+            |_| Ok(()),
+            |owner, read| read.link(owner, fid),
+        )
     }
 
     /// Applies the publication fence to a held answer.
@@ -1144,6 +1164,46 @@ impl VolumeRead<'_> {
         self.hold_answer(PublicationEnd::Data, None, Ok((bytes, status.status)))
     }
 
+    /// Reads a whole target without using a grant or bytes from another request.
+    fn link(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+    ) -> Result<LinkTarget, ListingError> {
+        let (status, planning, _) = self.status(owner, fid)?;
+        if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+            return self.hold_answer(PublicationEnd::Status, None, Err(ListingError::LinkOrMount));
+        }
+        if status
+            .status
+            .extent()
+            .is_some_and(|(length, _)| length > MAX_LINK_TARGET_BYTES as u64)
+        {
+            return Err(ListingError::Plan(invalid_link_target()));
+        }
+        let plan = FetchPlan::from_status(status, 0)?;
+        // The narrowed profile leaves ReadLink undecided. The caller's own
+        // successful fetch supplies the bytes under the server's lookup check.
+        let (result, _) = self.data(owner, plan, &planning, |reply| {
+            check_link_kind(reply.status_reply()).is_ok() && LinkTarget::check(reply.data()).is_ok()
+        })?;
+        let (fetched_status, target) = owner.checked_reply(
+            self.connection,
+            plan.decode(&result.reply.bytes)
+                .and_then(|reply| {
+                    let status = reply.status_reply();
+                    check_link_kind(status)?;
+                    let target =
+                        LinkTarget::new(reply.data()).map_err(|_| invalid_link_target())?;
+                    Ok((status, target))
+                })
+                .map_err(ListingError::from),
+        )?;
+        check_extent(status, fetched_status)?;
+        self.record_data(result.ticket, fetched_status.fid)?;
+        self.hold_answer(PublicationEnd::Data, None, Ok(target))
+    }
+
     /// Marks the terminal answer. Status or data tickets supply authority
     /// for answers that do not depend on a directory's access mask.
     fn hold_answer<T>(
@@ -1452,6 +1512,26 @@ fn check_extent(planned: StatusReply, fetched: StatusReply) -> Result<(), Listin
         field: "planning extent",
     }
     .into())
+}
+
+/// Requires the data reply's own status to identify a symbolic link.
+fn check_link_kind(reply: StatusReply) -> Result<(), Error> {
+    if reply.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+        return Err(Error {
+            procedure: Procedure::FetchData64,
+            kind: ErrorKind::FetchObjectMismatch,
+            field: "link kind",
+        });
+    }
+    Ok(())
+}
+
+const fn invalid_link_target() -> Error {
+    Error {
+        procedure: Procedure::FetchData64,
+        kind: ErrorKind::ReplyInvalid,
+        field: "link target",
+    }
 }
 
 fn check_path(path: &[&[u8]]) -> Result<(), ListingError> {

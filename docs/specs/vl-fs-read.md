@@ -452,7 +452,7 @@ code that reads it merges.
 
    | Field (IronAFS name) | Internal type | Use here | Label |
    |---|---|---|---|
-   | `file_type` | closed enumeration: file, directory, symbolic link | the object's kind; selects which grants apply (5.7) | w1: 1 file, 2 directory, 3 link or mount object (L7, L15) |
+   | `file_type` | closed enumeration: file, directory, link or mount object | the object's wire kind; selects which grants apply (5.7) | w1: 1 file, 2 directory, 3 link or mount object (L7, L15) |
    | `link_count` | `u32` | attribute only | w2 (L7, L16) |
    | `length` | `u64` | the object's size; bounds the data a fetch reply may hold (5.4, point 9; section 6, A3). The length in the planning status limits what a fetch may bring back, never what it asks for (5.1.4, point 6) | w3 for lengths below 2³¹ `[B4, B5: OBSERVED (12.1, L7)]`; its signedness UNVERIFIED and an upper half MISSING (Q1, Q3) |
    | `data_version` | `u64` | the version of the bytes; compared for equality only | `[ADR 0004 N38.1: Firm]`; w4 for the observed low versions (L7, L14); the upper word waits (Q4) |
@@ -1151,7 +1151,7 @@ function, the rights report (point 4), which reads only `caller_access`.
    | `search` (an `X_OK` access answer on a directory) | directory | `l` | as above |
    | `read` (an `R_OK` answer, open for reading, read cached data) | file | `r` and `l`, and the owner read bit | `[V8 HDRWQ580: UNVERIFIED]` `[ADR-017]` |
    | `execute` (an `X_OK` answer) | file | as `read`, and the owner execute bit | `[V8 HDRWQ580: UNVERIFIED]` |
-   | `read_link` (read a symbolic link's target) | symbolic link | `r` and `l` | `[OWN]`: no source states it; the stricter of the file rules, without mode bits (point 5); Q7 checks it |
+   | `read_link` (read a symbolic link's target) | symbolic link | `l` | `[OBSERVED: #80, 2026-12-27]`: lookup alone sufficed and read alone was refused; the first anonymous read still uses the caller's fresh fetch (point 7) |
 
    **Answers that are not mask operations** (not the evaluator's output,
    and not counted by G1):
@@ -1938,9 +1938,8 @@ four octets, most significant first; w*N* is the word at offset 4*N*.
     C20444), the last for the mount the lab made as a read/write
     mount. After each `#` object, which lay in a read-only volume,
     the client's next calls carried the named volume's read-only id;
-    after the `%` object, its read/write id. What a mount object is,
-    and how one is told from a symbolic link, is the namespace
-    specification's to state (#80).
+    after the `%` object, its read/write id. See [the first mount's kind
+    rule](first-read-only-mount.md#58-operations) for classification (#80).
 
 Not exercised by B4 and B5: a volume id of 2³¹ or more, or an
 identifier word of 256 or more; the numbers 526, 155, 130 and 149; any
@@ -2217,7 +2216,8 @@ The observation lab (#51) supplies the evidence these questions name.
   bits across releases, client settings and callers. Hold rights
   fixed while clearing the owner read or execute bit. Vary the
   rights of a named caller, including a dropbox
-  owner. Check link reads independently. Distinguish server results
+  owner. Repeat the link-read rights observation of 5.7 across versions and
+  settle which access word belongs to the caller. Distinguish server results
   from local refusals.
 - **Q8. Sites and server identity.** L3 and L12 cover the whole combinations
   in 5.4, point 11. Which individual bits name the version and release

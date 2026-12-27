@@ -295,7 +295,9 @@ fn kinds_change() {
     let node = rig.add_file(&mut mount);
     let file = rig.open_file(&mut mount, node);
     let link = status_body(&rig.frames, 3, 4, [8, 8]);
-    rig.queue(&[&link]);
+    let mut no_execute = link.clone();
+    patch(&mut no_execute, 36, 0o644);
+    rig.queue(&[&no_execute]);
     let (env, caller) = rig.caller(&mut mount);
     refused(
         mount.answer(
@@ -308,7 +310,7 @@ fn kinds_change() {
         VfsError::NotSupported,
     );
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
-    for status in [&link, &rig.frames.replies[2]] {
+    for status in [&link, &no_execute, &rig.frames.replies[2]] {
         rig.queue(&[status]);
         refused(rig.read(&mut mount, &file, node, 0, 1), VfsError::Stale);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);

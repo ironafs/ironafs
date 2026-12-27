@@ -36,7 +36,7 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_lab_cases_and_executables() {
+fn approved_base_removes_lab_and_link_cases_and_executables() {
     for source in [
         include_str!("../../../../.github/workflows/ci.yml"),
         include_str!("../../../../.github/workflows/ci-main.yml"),
@@ -46,6 +46,7 @@ fn approved_base_removes_lab_cases_and_executables() {
         assert!(!base.contains("mount_program"));
         assert!(!base.contains("lab::"));
         assert!(!base.contains("socket_child"));
+        assert!(!base.contains("acceptance::follows_a_relative_link"));
         assert!(base.contains("acceptance::middle_read_crosses_four_mib"));
         assert!(base.contains(r#"install -m 0755 "$binary" "$fixture/lab-tests""#));
 

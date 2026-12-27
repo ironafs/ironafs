@@ -624,7 +624,7 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// Removes the lab cutoff cases and executable steps from the baseline fixture.
+/// Recovers the pinned base fixture from the selected workflow.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     let without_build = replace(
         "approved base without the lab executable builds",
@@ -660,12 +660,23 @@ pub(super) fn approved_base(source: &str) -> Result<String, Error> {
 ",
         "",
     )?;
-    replace(
+    let without_cutoff = replace(
         "approved base without the lab executable installs",
         &without_cases,
         r#"            install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
             install -m 0755 "$socket_child" "$fixture/mount-socket-child"
 "#,
+        "",
+    )?;
+    replace(
+        "approved base without the link cases",
+        &without_cutoff,
+        r"            acceptance::follows_a_relative_link
+            acceptance::dangling_link_is_listed_but_cannot_be_opened
+            acceptance::looping_link_gets_the_kernel_error
+            acceptance::readlink_returns_exact_model_octets
+            acceptance::mount_point_is_refused_without_showing_a_link
+",
         "",
     )
 }
@@ -679,16 +690,20 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
     let (base_without_ci_ok, _) = base
         .split_once(COMPATIBILITY)
         .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
-    for (contents, positive, refusal) in [
+    for (contents, name, reason, class, refusal) in [
         (
             base.as_str(),
-            "approved PR base without the cutoff cases",
+            "pinned PR base in the baseline inventories",
+            None,
+            Classification::Pr,
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base without the cutoff cases or ci-ok",
-            "approved PR base without ci-ok as a candidate",
+            "modified PR base in the baseline inventories",
+            Some("base refs/heads/main:ci.yml: unreviewed workflow definition"),
+            Classification::Refused,
+            "modified PR base as a candidate",
         ),
     ] {
         let mut sources = admission_inventories(dest, &SPLIT)?;
@@ -697,13 +712,7 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
                 source.files = inventory(source.role, &[("ci.yml", contents), base_main])?.files;
             }
         }
-        check(
-            output,
-            positive,
-            &evaluate(Some(dest), &sources),
-            None,
-            Classification::Pr,
-        )?;
+        check(output, name, &evaluate(Some(dest), &sources), reason, class)?;
         check(
             output,
             refusal,

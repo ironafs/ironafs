@@ -26,6 +26,7 @@ use crate::{
     },
 };
 
+mod links;
 mod listings;
 mod location;
 mod model;
@@ -435,12 +436,13 @@ fn last_check_samples_again() {
     refused(
         mount.answer(
             &env,
-            MountRequest::ReadLink {
+            MountRequest::Access {
                 caller: &caller,
                 node: ROOT,
+                mask: AccessMask::from_bits(AccessMask::WRITE).unwrap(),
             },
         ),
-        VfsError::NotSupported,
+        VfsError::ReadOnly,
     );
     rig.time.samples([None]);
     assert_eq!(mount.check(HeldReply::Error), Err(VfsError::TimedOut));
