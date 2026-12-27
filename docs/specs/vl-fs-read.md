@@ -2089,8 +2089,11 @@ recordings agree. [Completed reads (Rx SR2)](rx.md#121-observed-behaviour)
 #### B8 (EXECUTED)
 
 On 2026-12-27, #80 compared anonymous access to nine entries in the
-isolated lab, using one version of the standard client on one system
-and two servers. Each entry was examined with an empty cache in three
+isolated lab. The standard client and the one server that answered both
+ran the OpenAFS 1.8.16.1-1 packages on Debian 13 amd64 with kernel
+6.12.122+deb13-amd64. Tcpdump 4.99.5-2 recorded both ends. No capture
+dropped a packet and all digests were checked. The lab's second server
+saw no packet. Each entry was examined with an empty cache in three
 rights windows: read and lookup together, lookup alone, and read alone.
 The session table compares `lstat` and attempts to enter the entries
 with the wire kind, mode, target fetch and volume lookup.
