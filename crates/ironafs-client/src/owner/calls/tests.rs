@@ -151,22 +151,18 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
     let site = Site::new();
     let mut owner = site.owner();
     let vl = open(&mut owner, Server::Location);
+    let other_vl = open(&mut owner, Server::Location);
+    let other_wire = owner.links[&other_vl].wire;
     let fs = open(&mut owner, Server::File);
     let volume = VolumeId(900);
     let length = Duration::from_secs(120);
     let deadline = site.read(vl, Server::Location, length).deadline;
     let location = owner.links[&vl].wire;
     let file = owner.links[&fs].wire;
+    let endpoint = Some(file.peer);
     let tickets = [
         (location, Server::Location, 1, None, Some(volume), None),
-        (
-            location,
-            Server::Location,
-            2,
-            Some(1),
-            None,
-            Some(file.peer),
-        ),
+        (location, Server::Location, 2, Some(1), None, endpoint),
         (file, Server::File, 3, None, Some(volume), None),
         (file, Server::File, 4, Some(3), Some(volume), None),
     ]
@@ -195,6 +191,11 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
     assert_eq!(publish(&tickets), Ok(5));
     for change in [
         |tickets: &mut [Ticket; 4]| tickets[0].owner = std::sync::Arc::new(()),
+        |tickets: &mut [Ticket; 4]| tickets[0].volume = Some(VolumeId(901)),
+        |tickets: &mut [Ticket; 4]| tickets[0].server = Server::File,
+        |tickets: &mut [Ticket; 4]| tickets[0].planned_from = Some(CallId(19)),
+        |tickets: &mut [Ticket; 4]| tickets[1].server = Server::File,
+        |tickets: &mut [Ticket; 4]| tickets[1].resolved = None,
         |tickets: &mut [Ticket; 4]| tickets[1].planned_from = Some(CallId(19)),
         |tickets: &mut [Ticket; 4]| tickets[2].volume = Some(VolumeId(901)),
         |tickets: &mut [Ticket; 4]| tickets[3].volume = Some(VolumeId(901)),
@@ -206,6 +207,9 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
         change(&mut wrong);
         assert_eq!(publish(&wrong), Err(PublishError::Stale));
     }
+    let mut other_connection = tickets.clone();
+    other_connection[1].wire = other_wire;
+    assert_eq!(publish(&other_connection), Err(PublishError::Stale));
     assert_eq!(publish(&tickets[1..]), Err(PublishError::Stale));
     assert_eq!(publish(&tickets[2..]), Err(PublishError::Stale));
     let mut expired = tickets.clone();
@@ -216,6 +220,18 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
     assert_eq!(
         publish(&expired),
         Err(PublishError::Refused(NotSentCause::Deadline))
+    );
+    site.clock
+        .regress(ironafs_time::ClockKind::Boot, Duration::from_millis(1))
+        .unwrap();
+    let fresh = site.read(vl, Server::Location, length).deadline;
+    let mut doubtful = tickets.clone();
+    for ticket in &mut doubtful[1..] {
+        ticket.deadline = fresh;
+    }
+    assert_eq!(
+        publish(&doubtful),
+        Err(PublishError::Refused(NotSentCause::ClockFailed))
     );
     owner.close(crate::Close::Connection(vl));
     assert_eq!(

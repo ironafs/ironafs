@@ -103,12 +103,28 @@ fn identity_directory_extent_change_refuses_listing_and_lookup() {
         kind: ErrorKind::FetchObjectMismatch,
         field: "planning extent",
     });
-    run(&tree, 4, |owner, request| {
-        assert_eq!(
-            owner.list_by_id(request, fid(ROOT)).unwrap_err().error,
-            expected
-        );
-    });
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+    let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+    tree.queue(&script, 0);
+    assert_eq!(
+        owner.list_by_id(&request, fid(ROOT)).unwrap_err().error,
+        expected
+    );
+    tree.assert_sent(&script, 4);
+    script.would_block();
+    tree.queue_location(&script, 0, 2);
+    tree.queue_fs(&script, 0, 3, 0);
+    assert_eq!(
+        owner
+            .status_by_id(&request, fid(ROOT))
+            .unwrap()
+            .value
+            .1
+            .kind(),
+        ironafs_proto::ObjectKind::Directory
+    );
+    assert_eq!(draw.calls(), 2);
     run(&tree, 4, |owner, request| {
         assert_eq!(
             owner
@@ -489,19 +505,34 @@ fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
         for (word, value) in [(12, FILE_LENGTH + 1), (12, FILE_LENGTH - 1), (16, 22)] {
             let mut tree = ranged(FILE_LENGTH, &[(0, CHUNK), (CHUNK, CHUNK)]);
             patch(&mut tree.fs[index].reply, 8 + CHUNK as usize + word, value);
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+            let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+            tree.queue_location(&script, 0, 0);
+            for step in 0..=index {
+                tree.queue_fs(&script, step, u32::try_from(step + 1).unwrap(), 0);
+            }
+            let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
             assert_eq!(
-                run(&tree, index + 3, |owner, request| {
-                    owner
-                        .read_range_by_id(request, fid(ROOT_FILE), u64::from(CHUNK) - 1, 2)
-                        .unwrap_err()
-                        .error
-                }),
+                owner
+                    .read_range_by_id(&request, fid(ROOT_FILE), u64::from(CHUNK) - 1, 2)
+                    .unwrap_err()
+                    .error,
                 ListingError::Protocol(Error {
                     procedure: Procedure::FetchData64,
                     kind: ErrorKind::FetchObjectMismatch,
                     field: "planning extent",
                 })
             );
+            tree.assert_sent(&script, index + 3);
+            script.would_block();
+            tree.queue_location(&script, 0, 2);
+            tree.queue_fs(&script, 0, u32::try_from(index + 2).unwrap(), 0);
+            let status = owner.status_by_id(&request, fid(ROOT_FILE)).unwrap();
+            assert_eq!(
+                status.value.1.extent(),
+                Some((u64::from(FILE_LENGTH), READ_VERSION))
+            );
+            assert_eq!(draw.calls(), 2);
         }
     }
 }
@@ -701,6 +732,46 @@ fn identity_read_crossings_at_each_reply_keep_all_tickets_at_publication() {
                 "{read:?}, reply {step}"
             );
             tree.assert_calls(&script, sent, requests);
+        }
+    }
+}
+
+#[test]
+fn read_only_incarnation_evidence_is_bounded_and_requires_a_decoded_entry() {
+    for (raw_id, known) in [
+        (0, None),
+        (0x7fff_ffff, Some(VolumeId(0x7fff_ffff))),
+        (0x8000_0000, None),
+    ] {
+        for entry in ["accepted", "offline", "invalid"] {
+            let mut tree = Tree::new();
+            tree.status(ROOT_FILE, 1, 40, [0, 0]);
+            patch(&mut tree.root.replies[0], 996, raw_id);
+            if entry == "offline" {
+                patch(&mut tree.root.replies[0], 992, 0);
+            } else if entry == "invalid" {
+                patch(&mut tree.root.replies[0], 992, 0x8000_0000);
+            }
+            let sent = if entry == "accepted" { 3 } else { 1 };
+            let result = run(&tree, sent, |owner, request| {
+                owner.status_by_id(request, fid(ROOT_FILE))
+            });
+            match entry {
+                "accepted" => assert_eq!(result.unwrap().read_only_id, known),
+                "offline" => assert_eq!(result.unwrap_err().evidence.unwrap().read_only_id, known),
+                _ => {
+                    let failure = result.unwrap_err();
+                    assert_eq!(
+                        failure.error,
+                        ListingError::Protocol(Error {
+                            procedure: Procedure::GetEntryByName,
+                            kind: ErrorKind::ReplyInvalid,
+                            field: "volume id",
+                        })
+                    );
+                    assert_eq!(failure.evidence, None);
+                }
+            }
         }
     }
 }

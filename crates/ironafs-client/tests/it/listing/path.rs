@@ -906,3 +906,37 @@ fn maximum_depth_and_file_size_fit_the_call_budget() {
     let content = tree.file(NESTED_FILE, 4_194_304, &[262_144; 16], [9, 9]);
     assert_eq!(tree.file_read(&path, 4_194_304, 83), Ok(content));
 }
+
+#[test]
+fn a_whole_file_version_change_keeps_the_connection() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+    let mut tree = Tree::root();
+    let content = tree.file(ROOT_FILE, 40, &[40], [9, 9]);
+    let offset = 8 + content.len() + 16;
+    let version = tree.fs[2].reply[16..20]
+        .try_into()
+        .map(u32::from_be_bytes)
+        .unwrap();
+    patch(&mut tree.fs[3].reply, offset, version + 1);
+    let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+    tree.queue(&script, 0);
+    assert_eq!(
+        owner.read_file(&request, ROOT_PATH, 40),
+        Err(ListingError::Protocol(Error {
+            procedure: Procedure::FetchData64,
+            kind: ErrorKind::FetchObjectMismatch,
+            field: "planning extent",
+        }))
+    );
+    tree.assert_sent(&script, 6);
+    patch(&mut tree.fs[3].reply, offset, version);
+    script.would_block();
+    tree.queue_location(&script, 0, 2);
+    for step in 0..tree.fs.len() {
+        tree.queue_fs(&script, step, u32::try_from(step + 5).unwrap(), 0);
+    }
+    let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+    assert_eq!(owner.read_file(&request, ROOT_PATH, 40), Ok(content));
+    assert_eq!(draw.calls(), 2);
+}

@@ -485,7 +485,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         cancel: &dyn Watch,
         deadline: Option<Deadline>,
     ) -> Result<(), PublishError> {
-        self.publication_fence(tickets, cancel)?;
         self.check_drain(tickets, cancel, deadline)?;
         if self.active.is_some() {
             return Err(PublishError::Stale);
@@ -494,20 +493,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
         loop {
             let mut empty = false;
             for _ in 0..READ_BATCH.min(DRAIN_LIMIT - receives) {
-                match self.receive(Some(&mut receives)) {
+                let result = self.receive(Some(&mut receives));
+                self.publication_fence(tickets, cancel)?;
+                match result {
                     Ok(Io::WouldBlock) => {
                         empty = true;
                         break;
                     }
-                    Ok(Io::Accepted(()) | Io::Error(_)) => {
-                        if cancel.is_set() {
-                            return Err(PublishError::Refused(NotSentCause::Cancelled));
-                        }
-                    }
-                    Err(cause) => {
-                        self.publication_fence(tickets, cancel)?;
-                        return Err(PublishError::Refused(cause));
-                    }
+                    Ok(Io::Accepted(()) | Io::Error(_)) => (),
+                    Err(cause) => return Err(PublishError::Refused(cause)),
                 }
             }
             self.check_drain(tickets, cancel, deadline)?;
@@ -526,13 +520,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         cancel: &dyn Watch,
         deadline: Option<Deadline>,
     ) -> Result<(), PublishError> {
-        if cancel.is_set() {
-            return Err(PublishError::Refused(NotSentCause::Cancelled));
-        }
+        self.publication_fence(tickets, cancel)?;
         let sample = self.observe();
-        if cancel.is_set() {
-            return Err(PublishError::Refused(NotSentCause::Cancelled));
-        }
+        self.publication_fence(tickets, cancel)?;
         check_times(
             tickets
                 .iter()
@@ -541,7 +531,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
             sample.map_err(PublishError::Refused)?,
         )
         .map_err(PublishError::Refused)?;
-        self.publication_fence(tickets, cancel)?;
         for ticket in tickets {
             self.fence_ticket(ticket)?;
         }
@@ -553,6 +542,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         tickets: &[Ticket],
         cancel: &dyn Watch,
     ) -> Result<Option<Connection<'a>>, PublishError> {
+        self.check(Server::Location, None, false)
+            .map_err(PublishError::Refused)?;
+        if self.permit().is_none() {
+            return Err(PublishError::Refused(NotSentCause::Closed));
+        }
         let mut link = None;
         for ticket in tickets {
             link = self

@@ -705,3 +705,198 @@ fn cancelling_a_retry_before_handoff_keeps_the_connection() {
     owner.turn();
     assert_eq!(routes(&script)[1].1, 4);
 }
+
+#[test]
+fn an_on_time_abort_or_reply_keeps_its_connection_after_a_late_verdict() {
+    for abort in [false, true] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut owner = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut owner, Server::File);
+        let limit = Duration::from_secs(1);
+        owner
+            .begin(call(fs, time.deadline_in(limit), None))
+            .unwrap();
+        script.read(if abort {
+            crate::script::abort()
+        } else {
+            reply(1, b"good")
+        });
+        owner.turn();
+        assert_eq!(script.unread(), 0);
+        time.advance(limit);
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+        );
+        script.read(reply(2, b"new"));
+        assert_eq!(
+            owner
+                .fetch(call(fs, time.deadline(), None))
+                .unwrap()
+                .reply
+                .bytes,
+            b"new"
+        );
+        assert_eq!(routes(&script), [(peer(), 4, 1), (peer(), 4, 2)]);
+    }
+}
+
+#[test]
+fn discarded_data_is_judged_by_the_wire_reply_and_the_granted_directory_body() {
+    for (valid_frame, valid_body, granted, keep) in [
+        (false, true, true, false),
+        (true, false, true, false),
+        (true, true, true, true),
+        (true, false, false, true),
+    ] {
+        for cause in [
+            None,
+            Some(NoReplyCause::Deadline),
+            Some(NoReplyCause::Cancelled),
+            Some(NoReplyCause::ClockFailed),
+        ] {
+            let (time, draw, cell, script) = (Rc::new(Time::new()), Draw::new(), cell(), driver());
+            let mut owner = owner(&time, &draw, &cell, script.clone());
+            let mut frames = Frames::new(0);
+            // The reduced reply's version differs from the planning status.
+            if !valid_frame {
+                patch(&mut frames.replies[3], 0, 1);
+            }
+            if !valid_body {
+                frames.replies[3][8..16].fill(0);
+            }
+            if !granted {
+                for offset in [28, 32] {
+                    patch(&mut frames.replies[3], STATUS_START + offset, 0);
+                }
+            }
+            let cancel = Arc::new(Flag::default());
+            let request = inputs(&time, &frames, cancel.clone());
+            for (step, call) in CALLS.into_iter().enumerate().take(3) {
+                frames.queue(&script, step, call);
+            }
+            if let Some(cause) = cause {
+                let (clock, recorder) = (time.clone(), script.clone());
+                // The next send after receiving a fetch fragment is its completion ACK.
+                script.after_queued_reads(move || {
+                    recorder.during_next_send(move || match cause {
+                        NoReplyCause::Deadline => clock.advance(Duration::from_secs(120)),
+                        NoReplyCause::Cancelled => cancel.fire(),
+                        NoReplyCause::ClockFailed => clock.samples([None]),
+                        _ => panic!("unexpected test cause"),
+                    });
+                });
+            } else {
+                script.read(suspect());
+            }
+            frames.queue(&script, 3, 2);
+            let failure = cause.map_or(ListingError::Stale(Procedure::FetchData64), |cause| {
+                ListingError::NoReply(Procedure::FetchData64, cause)
+            });
+            assert_eq!(owner.list_directory(&request, &[]), Err(failure));
+            script.would_block();
+            let good = Frames::new(0);
+            queue_read(&good, &script, (4, 3), if keep { (8, 3) } else { (12, 1) });
+            assert_eq!(
+                owner.list_root(&inputs(&time, &good, Arc::new(Flag::default()))),
+                Ok(names()),
+                "{valid_frame}, {valid_body}, {granted}, {cause:?}"
+            );
+            assert_eq!(
+                routes(&script)[6],
+                if keep {
+                    (peer(), 8, 3)
+                } else {
+                    (peer(), 12, 1)
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_crossing_stops_the_last_drain_after_one_batch() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let frames = Frames::new(0);
+    queue_read(&frames, &script, (4, 1), (8, 1));
+    script.read(suspect());
+    fill_drain(&script, 64, 0);
+    assert_eq!(
+        owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
+        Err(ListingError::Publish(PublishError::Stale))
+    );
+    assert_eq!(owner.suspect_count(), 1);
+    assert_eq!(script.unread(), 1);
+}
+
+#[test]
+fn a_break_past_the_drain_budget_is_counted_by_the_next_request() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let frames = Frames::new(0);
+    let request = inputs(&time, &frames, Arc::new(Flag::default()));
+    queue_read(&frames, &script, (4, 1), (8, 1));
+    fill_drain(&script, 1024, 0);
+    script.read(suspect());
+    assert_eq!(
+        owner.list_root(&request),
+        Err(ListingError::Publish(PublishError::Stale))
+    );
+    assert_eq!(script.unread(), 1);
+    assert_eq!(owner.suspect_count(), 0);
+    script.would_block();
+    queue_read(&frames, &script, (4, 3), (8, 3));
+    assert_eq!(owner.list_root(&request), Ok(names()));
+    assert_eq!(owner.suspect_count(), 1);
+}
+
+#[test]
+fn a_disallowed_location_and_an_empty_endpoint_list_refuse_without_sends() {
+    for allowed in [&[][..], &[peer()][..]] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner(&time, &draw, &cell, script.clone()).with_allowed_endpoints(allowed);
+        let frames = Frames::new(0);
+        assert_eq!(
+            owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
+            Err(ListingError::NotSent(
+                Procedure::GetEntryByName,
+                NotSentCause::Admission
+            ))
+        );
+        let fs = open(&mut owner, Server::File);
+        if allowed.is_empty() {
+            assert_eq!(
+                owner.fetch(call(fs, time.deadline(), None)).unwrap_err(),
+                CallError::Rpc(RpcError::NotSent(NotSentCause::Admission))
+            );
+        }
+        assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+        assert_eq!(draw.calls(), 1);
+    }
+}
+
+#[test]
+fn a_bad_granted_directory_body_retires_even_when_the_version_check_refuses() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let mut bad = Frames::new(0);
+    bad.replies[3][8..16].fill(0);
+    queue_read(&bad, &script, (4, 1), (8, 1));
+    assert_eq!(
+        owner.list_directory(&inputs(&time, &bad, Arc::new(Flag::default())), &[]),
+        Err(protocol(
+            3,
+            ErrorKind::FetchObjectMismatch,
+            "planning extent"
+        ))
+    );
+    script.would_block();
+    let good = Frames::new(0);
+    queue_read(&good, &script, (4, 3), (12, 1));
+    assert_eq!(
+        owner.list_root(&inputs(&time, &good, Arc::new(Flag::default()))),
+        Ok(names())
+    );
+    assert_eq!(routes(&script)[6], (peer(), 12, 1));
+}

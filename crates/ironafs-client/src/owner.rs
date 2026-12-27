@@ -260,7 +260,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.stage(outcome, Some(now));
         match opened {
             Some(Ok(())) => (),
-            Some(Err(OpenError::Bound)) => return Err(OpenRefusal::IdentityExhausted),
+            Some(Err(OpenError::Bound | OpenError::Redraws)) => {
+                return Err(OpenRefusal::IdentityExhausted);
+            }
             _ => return Err(refused.into()),
         }
         Ok(Connection {

@@ -320,3 +320,34 @@ fn read_failures_identify_the_failed_step() {
         assert_eq!(error.to_string(), expected);
     }
 }
+
+#[test]
+fn unusable_identity_draws_report_identity_exhaustion() {
+    struct ZeroDraw;
+
+    impl ironafs_time::Rng for ZeroDraw {
+        fn fill(&self, bytes: &mut [u8]) -> Result<(), ironafs_time::RngError> {
+            bytes.fill(0);
+            Ok(())
+        }
+    }
+
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    owner.random = &ZeroDraw;
+    let request = ListingRequest {
+        volume: b"root",
+        location: Ipv4Addr::LOCALHOST,
+        location_loopback_only: true,
+        file_addresses: &[],
+        deadline: site
+            .read(ConnId(1), Server::Location, Duration::from_secs(1))
+            .deadline,
+        cancel: Arc::new(Flag::default()),
+    };
+    assert_eq!(
+        owner.list_root(&request),
+        Err(ListingError::IdentityExhausted(Procedure::GetEntryByName))
+    );
+    assert_eq!(owner.io.0, [] as [Vec<u8>; 0]);
+}

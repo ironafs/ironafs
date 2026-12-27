@@ -728,15 +728,21 @@ impl VolumeRead<'_> {
         // In this profile the status mask never decides Read. Only
         // the caller's own successful fetches can supply these bytes.
         while let Some(plan) = assembly.next_fetch()? {
-            let (result, _) = self.data(owner, plan, &planning, Some(status))?;
-            let fetched = owner.checked_reply(
-                self.connection,
-                assembly
-                    .push(&result.reply.bytes)
-                    .map_err(ListingError::from),
-            )?;
+            let (result, _) = self.data(owner, plan, &planning, |_| true)?;
+            let bytes = &result.reply.bytes;
+            let fetched = match assembly.push(bytes) {
+                Ok(fetched) => fetched,
+                Err(error) => {
+                    // The assembler also checks agreement between individually valid replies.
+                    owner.checked_reply(
+                        self.connection,
+                        plan.decode(bytes).map_err(ListingError::from),
+                    )?;
+                    return Err(error.into());
+                }
+            };
             if matches!(read, FileRead::Whole { .. }) {
-                owner.checked_reply(self.connection, check_extent(status, fetched))?;
+                check_extent(status, fetched)?;
             }
             self.record_data(result.ticket, fetched.fid)?;
         }
@@ -833,7 +839,7 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'a, impl Datagram>,
         plan: FetchPlan,
         planning: &Ticket,
-        extent: Option<StatusReply>,
+        fits: impl Fn(fs::FetchReply<'_>) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), ListingError> {
         self.reserve_ticket()?;
         let (result, link) = owner.listing_call(
@@ -850,9 +856,7 @@ impl VolumeRead<'_> {
                 })?,
             ),
             (Some(planning), |bytes: &[u8]| {
-                plan.decode(bytes).is_ok_and(|reply| {
-                    extent.is_none_or(|status| check_extent(status, reply.status_reply()).is_ok())
-                })
+                plan.decode(bytes).is_ok_and(&fits)
             }),
         )?;
         Ok((result, link))
@@ -913,28 +917,37 @@ impl VolumeRead<'_> {
             }
             Err(error) => return Err(ListingError::Plan(error)),
         };
-        let (mut result, link) =
-            self.data(owner, plan, &planning, (!legacy_root).then_some(status))?;
+        let is_root = fid == self.location.root;
+        let decode_body = |reply: fs::FetchReply<'_>| {
+            Directory::decode(reply.data(), fid, is_root).map_err(ListingError::from)
+        };
+        let (mut result, link) = self.data(owner, plan, &planning, |reply| {
+            reply.status_reply().status.grants().decision(operation) != Decision::Granted
+                || decode_body(reply).is_ok()
+        })?;
         let fetched = owner.checked_reply(
             self.connection,
             plan.decode(&result.reply.bytes).map_err(ListingError::from),
         )?;
         let fetched_status = fetched.status_reply();
+        let rights = fetched_status.status.grants();
+        let directory = match rights.decision(operation) {
+            Decision::Granted => owner.checked_reply(self.connection, decode_body(fetched)),
+            Decision::Denied => Err(ListingError::Denied(Procedure::FetchData64)),
+            Decision::Undecided => Err(ListingError::Undecided),
+        };
         // The root-only listing accepts one whole snapshot at the reply's
         // version (VL/FS 5.4, point 9). Path reads bind it to planning.
         if !legacy_root {
-            owner.checked_reply(self.connection, check_extent(status, fetched_status))?;
+            check_extent(status, fetched_status)?;
         }
         self.record_data(result.ticket.take(), fetched_status.fid)?;
-        let rights = fetched_status.status.grants();
-        let answer = match rights.decision(operation) {
-            Decision::Denied => Some(ListingError::Denied(Procedure::FetchData64)),
-            Decision::Undecided => Some(ListingError::Undecided),
-            Decision::Granted => None,
+        let directory = match directory {
+            Err(error @ (ListingError::Denied(_) | ListingError::Undecided)) => {
+                return self.publish_answer(owner, PublicationEnd::Data, Err(error));
+            }
+            result => result?,
         };
-        if let Some(answer) = answer {
-            return self.publish_answer(owner, PublicationEnd::Data, Err(answer));
-        }
         let grant = ListingGrant {
             context: link.context,
             local: (result.reply.via.family, result.reply.via.local_generation),
@@ -946,11 +959,6 @@ impl VolumeRead<'_> {
             operation,
             expiry: planning.deadline,
         };
-        let directory = owner.checked_reply(
-            self.connection,
-            Directory::decode(fetched.data(), fid, fid == self.location.root)
-                .map_err(ListingError::from),
-        )?;
         if !legacy_root
             && let Some((length, version)) = fetched_status.status.extent()
             && !self
