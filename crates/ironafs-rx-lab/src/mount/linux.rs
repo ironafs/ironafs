@@ -161,6 +161,8 @@ fn check_child_status(status: &str, ids: ChildIds) -> io::Result<()> {
 /// Refuses failed isolation checks or I/O, failed child launch or wait, or a
 /// mount that remains after the two bounded detach attempts, or a mountpoint
 /// occupied by a different mount.
+/// If the new mount cannot be identified after mounting, its device is closed
+/// and the owner of the mount namespace must remove the remaining mount.
 pub fn run_parent(
     target: &Path,
     outside: &OsStr,
@@ -263,6 +265,20 @@ fn mount_at(target: &Path) -> io::Result<MountAt> {
 }
 
 fn mount_at_in(table: &[u8], target: &Path) -> io::Result<MountAt> {
+    let mut matches = mount_entries_at(table, target)?;
+    Ok(match (matches.next(), matches.next()) {
+        (None, _) => MountAt::Empty,
+        (Some(entry), None) if entry.filesystem == b"fuse" && entry.source == b"ironafs" => {
+            MountAt::IronAfs(entry.id)
+        }
+        _ => MountAt::Occupied,
+    })
+}
+
+pub(super) fn mount_entries_at<'a>(
+    table: &'a [u8],
+    target: &Path,
+) -> io::Result<impl Iterator<Item = MountEntry<'a>> + use<'a>> {
     // The kernel quotes space, tab, newline and backslash as octal.
     let mut encoded = Vec::new();
     for &byte in target.as_os_str().as_bytes() {
@@ -274,22 +290,16 @@ fn mount_at_in(table: &[u8], target: &Path) -> io::Result<MountAt> {
             byte => encoded.push(byte),
         }
     }
-    let mut matches = mount_entries(table)?.filter(|entry| entry.path == encoded);
-    Ok(match (matches.next(), matches.next()) {
-        (None, _) => MountAt::Empty,
-        (Some(entry), None) if entry.filesystem == b"fuse" && entry.source == b"ironafs" => {
-            MountAt::IronAfs(entry.id)
-        }
-        _ => MountAt::Occupied,
-    })
+    Ok(mount_entries(table)?.filter(move |entry| entry.path == encoded))
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct MountEntry<'a> {
+pub(super) struct MountEntry<'a> {
     id: u64,
     path: &'a [u8],
-    filesystem: &'a [u8],
-    source: &'a [u8],
+    pub(super) options: &'a [u8],
+    pub(super) filesystem: &'a [u8],
+    pub(super) source: &'a [u8],
     has_optional_fields: bool,
 }
 
@@ -308,12 +318,12 @@ fn mount_entries(table: &[u8]) -> io::Result<impl Iterator<Item = MountEntry<'_>
             .filter(|id| *id != 0)
             .ok_or(invalid)?;
         let path = fields.nth(3).ok_or(invalid)?;
-        fields.next().ok_or(invalid)?;
+        let options = fields.next().ok_or(invalid)?;
         let separator = fields.position(|field| field == b"-").ok_or(invalid)?;
         let filesystem = fields.next().ok_or(invalid)?;
         let source = fields.next().ok_or(invalid)?;
         let super_options = fields.next().ok_or(invalid)?;
-        if [path, filesystem, source, super_options]
+        if [path, options, filesystem, source, super_options]
             .iter()
             .any(|field| field.is_empty())
         {
@@ -322,6 +332,7 @@ fn mount_entries(table: &[u8]) -> io::Result<impl Iterator<Item = MountEntry<'_>
         entries.push(MountEntry {
             id,
             path,
+            options,
             filesystem,
             source,
             has_optional_fields: separator != 0,

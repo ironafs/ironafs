@@ -40,7 +40,7 @@ fn child_status_refuses_any_retained_privilege() {
 
 #[test]
 fn mountinfo_preserves_escaped_paths_and_detects_propagation() {
-    let table = b"1 2 0:1 / /tmp/a\\040b rw - tmpfs tmpfs rw\n2 1 0:2 / /other rw shared:8 - tmpfs tmpfs rw\n";
+    let table = b"1 2 0:1 / /tmp/a\\040b rw,nosuid,nodev - tmpfs tmpfs rw\n2 1 0:2 / /other rw shared:8 - tmpfs tmpfs rw\n";
     let entries: Vec<_> = mount_entries(table).unwrap().collect();
     assert_eq!(
         entries,
@@ -48,6 +48,7 @@ fn mountinfo_preserves_escaped_paths_and_detects_propagation() {
             MountEntry {
                 id: 1,
                 path: b"/tmp/a\\040b",
+                options: b"rw,nosuid,nodev",
                 filesystem: b"tmpfs",
                 source: b"tmpfs",
                 has_optional_fields: false
@@ -55,6 +56,7 @@ fn mountinfo_preserves_escaped_paths_and_detects_propagation() {
             MountEntry {
                 id: 2,
                 path: b"/other",
+                options: b"rw",
                 filesystem: b"tmpfs",
                 source: b"tmpfs",
                 has_optional_fields: true

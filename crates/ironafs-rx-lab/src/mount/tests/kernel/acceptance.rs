@@ -20,7 +20,7 @@ use super::*;
 use crate::{
     OsTime, SystemClock,
     model::{KernelActions, ModelLink, Models},
-    mount::linux::serve_models,
+    mount::linux::{mount_entries_at, serve_models},
 };
 
 pub(super) const MODEL_CHILD_TEST: &str = "mount::tests::kernel::acceptance::model_child";
@@ -178,7 +178,7 @@ fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
         )),
         "a handle was not released"
     );
-    fixture.outside_unmount();
+    fixture.unmount(&[]);
     assert_eq!(parent_status(parent), 0);
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
@@ -188,6 +188,7 @@ fn launch(uid: u32, gid: u32, program: impl AsRef<OsStr>, arguments: &[&OsStr]) 
         .arg(program)
         .args(arguments)
         .env("LC_ALL", "C")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -456,6 +457,22 @@ fn set_uid_root_gains_nothing() {
     for action in ["model-setuid", "model-setgid"] {
         let _ = fs::remove_file(fixture.signals.join("mounted"));
         let parent = boot(&fixture, action);
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        let mut entries = mount_entries_at(&table, &fixture.mount).unwrap();
+        let entry = entries.next().expect("missing fixture mountinfo entry");
+        assert_eq!(entries.next(), None, "stacked fixture mounts");
+        assert_eq!(entry.filesystem, b"fuse");
+        assert_eq!(entry.source, b"ironafs");
+        for flag in [b"nosuid".as_slice(), b"nodev"] {
+            assert!(
+                entry
+                    .options
+                    .split(|byte| *byte == b',')
+                    .any(|option| option == flag),
+                "missing mount option {} in {entry:?}",
+                String::from_utf8_lossy(flag)
+            );
+        }
         let exe = fixture.mount.join("set-id");
         let out = client(
             "/usr/bin/stat",

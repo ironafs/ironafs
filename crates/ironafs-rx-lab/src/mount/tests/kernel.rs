@@ -121,21 +121,44 @@ impl Fixture {
     }
 
     fn outside_unmount(&self) {
-        let child = Command::new("/usr/bin/timeout")
-            .args([
-                "--signal=KILL",
-                "5s",
-                "/usr/bin/umount",
-                "--internal-only",
-                "--no-canonicalize",
-                "-f",
-                "-l",
-                "--",
-            ])
-            .arg(&self.mount)
-            .spawn()
-            .unwrap();
-        assert!(bounded_output(child).status.success());
+        self.unmount(&["-f", "-l"]);
+    }
+
+    #[track_caller]
+    fn unmount(&self, flags: &[&str]) {
+        let unmount = || {
+            let child = Command::new("/usr/bin/timeout")
+                .args([
+                    "--signal=KILL",
+                    "5s",
+                    "/usr/bin/umount",
+                    "--internal-only",
+                    "--no-canonicalize",
+                ])
+                .args(flags)
+                .arg("--")
+                .arg(&self.mount)
+                .env("LC_ALL", "C")
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            bounded_output(child)
+        };
+        let mut output = unmount();
+        if flags.is_empty() {
+            // Kernel references can outlive the client's last operation briefly.
+            poll_awake(WITNESS_WAIT, || {
+                if output.status.code() == Some(32)
+                    && output.stderr.ends_with(b": target is busy.\n")
+                {
+                    output = unmount();
+                    output.status.success()
+                } else {
+                    true
+                }
+            });
+        }
+        assert!(output.status.success(), "{output:?}");
         assert!(!is_mounted(&self.mount).unwrap());
     }
 
@@ -348,13 +371,16 @@ fn parent_status(parent: Child) -> i32 {
 
 #[track_caller]
 fn assert_no_device_in_parent(parent: &std::process::Child) {
-    let entries = fs::read_dir(format!("/proc/{}/fd", parent.id())).unwrap();
-    for fd in entries {
-        let Ok(path) = fs::read_link(fd.unwrap().path()) else {
-            continue;
-        };
-        assert_ne!(path, Path::new("/dev/fuse"));
-    }
+    let directory = format!("/proc/{}/fd", parent.id());
+    assert!(
+        poll_awake(WITNESS_WAIT, || {
+            fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(|fd| fs::read_link(fd.unwrap().path()).ok())
+                .all(|path| path != Path::new("/dev/fuse"))
+        }),
+        "mount parent retained /dev/fuse"
+    );
 }
 
 /// Observes the fixture's stat sleeping while startup still withholds INIT.
@@ -363,6 +389,7 @@ fn wait_for_blocked_stat(reader: &mut std::process::Child) {
     let status_file = format!("/proc/{}/status", reader.id());
     let executable = fs::canonicalize("/usr/bin/stat").unwrap();
     let basename = executable.file_name().unwrap().to_str().unwrap();
+    let mut seen = 0;
     assert!(
         poll_awake(WITNESS_WAIT, || {
             assert!(
@@ -370,14 +397,17 @@ fn wait_for_blocked_stat(reader: &mut std::process::Child) {
                 "stat left before mount startup"
             );
             // The task name can be that of the multicall binary.
-            fs::read_to_string(&status_file).is_ok_and(|status| {
+            let asleep = fs::read_to_string(&status_file).is_ok_and(|status| {
                 status.lines().any(|line| {
                     line.strip_prefix("Name:\t")
                         .is_some_and(|name| name == "stat" || name == basename)
                 }) && status
                     .lines()
                     .any(|line| line.starts_with("State:\tS") || line.starts_with("State:\tD"))
-            })
+            });
+            // Loading the program also sleeps, but only for a moment.
+            seen = if asleep { seen + 1 } else { 0 };
+            seen == 40
         }),
         "stat did not block while the service was starting"
     );
@@ -423,7 +453,7 @@ fn outside_unmount() {
             fixture.wait_for("answering");
         } else {
             assert_client_failed(&request_output(reader));
-            fixture.outside_unmount();
+            fixture.unmount(&[]);
             assert_eq!(parent_status(parent), 0);
             continue;
         }
