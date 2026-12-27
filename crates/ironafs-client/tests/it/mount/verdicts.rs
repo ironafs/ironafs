@@ -327,23 +327,71 @@ fn next_request_next_version() {
 
 #[test]
 fn change_between_status_and_data() {
-    for (kind, length, bytes, version, error) in [
-        (2, 5, b"12345".as_slice(), 21, VfsError::Protocol),
-        (2, 4, b"1234".as_slice(), 21, VfsError::Stale),
-        (1, 3, b"123".as_slice(), 21, VfsError::Protocol),
-        (1, 4, b"1234".as_slice(), 22, VfsError::Stale),
+    const PIECE: u32 = 262_144;
+    for (plan_kind, plan_length, kind, length, count, version, error, retired) in [
+        (1, 4, 2, 5, 5, 21, VfsError::Protocol, true),
+        (1, 4, 2, 4, 4, 21, VfsError::Stale, true),
+        (1, 4, 1, 3, 3, 21, VfsError::Protocol, true),
+        (1, 4, 1, 4, 4, 22, VfsError::Stale, false),
+        (
+            1,
+            PIECE + 4,
+            1,
+            PIECE + 5,
+            PIECE,
+            21,
+            VfsError::Stale,
+            false,
+        ),
+        (
+            1,
+            PIECE + 4,
+            1,
+            4_194_305,
+            PIECE,
+            21,
+            VfsError::Protocol,
+            true,
+        ),
+        (2, 4096, 2, 2048, 2048, 21, VfsError::Protocol, true),
     ] {
         let rig = Rig::new();
         let mut owner = rig.owner();
         let mut mount = rig.mount(&mut owner);
-        let node = rig.add_file(&mut mount);
-        let file = rig.open_file(&mut mount, node);
-        let status = rig.file_status(4);
+        let (node, handle) = if plan_kind == 1 {
+            let node = rig.add_file(&mut mount);
+            (node, rig.open_file(&mut mount, node))
+        } else {
+            (ROOT, rig.open_directory(&mut mount))
+        };
+        let plan = status_body(&rig.frames, plan_kind, plan_length, [8, 8]);
         let mut fetched = status_body(&rig.frames, kind, length, [8, 8]);
         patch(&mut fetched, 16, version);
-        rig.queue(&[&status, &data_body(bytes, &fetched)]);
-        refused(rig.read(&mut mount, &file, node, 0, 4), error);
+        let body = if plan_kind == 2 {
+            rig.directory(version).1
+        } else {
+            data_body(&vec![0; count as usize], &fetched)
+        };
+        rig.queue(&[&plan, &body]);
+        let answer = if plan_kind == 1 {
+            rig.read(&mut mount, &handle, node, 0, 4)
+        } else {
+            rig.page(&mut mount, &handle, node, Cookie::START)
+        };
+        refused(answer, error);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        if retired {
+            rig.fs_connection.set(12);
+            rig.fs_call.set(0);
+        }
+        rig.queue(&[&plan]);
+        let Reply::Attributes(attrs) = rig.information(&mut mount, &handle, node).outcome.unwrap()
+        else {
+            panic!("expected status of the live handle");
+        };
+        assert_eq!(attrs.size.bytes(), u64::from(plan_length));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(rig.wire_draw.calls(), if retired { 3 } else { 2 });
     }
 }
 
@@ -498,4 +546,281 @@ fn server_repeat_only_refuses() {
     assert_eq!(rig.wire_draw.calls(), 3);
     drop(mount);
     assert_eq!(owner.suspect_count(), 3);
+}
+
+#[test]
+fn unsupported_open_shapes_stop_before_rpc() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let base = regular_open(ROOT);
+    let before = rig.calls();
+    for (open, error) in [
+        (
+            Open {
+                target: OpenTarget::Entry {
+                    parent: ROOT,
+                    name: Name::new(b"file").unwrap(),
+                },
+                ..base.clone()
+            },
+            VfsError::NotSupported,
+        ),
+        (
+            Open {
+                stream: Some(Name::new(b"stream").unwrap()),
+                ..base.clone()
+            },
+            VfsError::NotSupported,
+        ),
+        (
+            Open {
+                share: ShareAccess::from_bits(0).unwrap(),
+                ..base.clone()
+            },
+            VfsError::NotSupported,
+        ),
+        (
+            Open {
+                access: AccessMode::Write,
+                ..base.clone()
+            },
+            VfsError::ReadOnly,
+        ),
+        (
+            Open {
+                access: AccessMode::ReadWrite,
+                ..base.clone()
+            },
+            VfsError::ReadOnly,
+        ),
+        (
+            Open {
+                flags: OpenFlags::from_bits(OpenFlags::TRUNCATE).unwrap(),
+                ..base.clone()
+            },
+            VfsError::ReadOnly,
+        ),
+        (
+            Open {
+                flags: OpenFlags::from_bits(OpenFlags::APPEND).unwrap(),
+                ..base.clone()
+            },
+            VfsError::ReadOnly,
+        ),
+        (
+            Open {
+                disposition: Disposition::Create,
+                ..base.clone()
+            },
+            VfsError::OutOfRange,
+        ),
+        (
+            Open {
+                access: AccessMode::AttributesOnly,
+                ..base.clone()
+            },
+            VfsError::NotSupported,
+        ),
+        (
+            Open {
+                flags: OpenFlags::from_bits(OpenFlags::DIRECTORY).unwrap(),
+                ..base
+            },
+            VfsError::NotSupported,
+        ),
+    ] {
+        let (env, caller) = rig.caller(&mut mount);
+        refused(
+            mount.answer(
+                &env,
+                MountRequest::Open {
+                    caller: &caller,
+                    open,
+                },
+            ),
+            error,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(rig.calls(), before);
+    }
+}
+
+#[test]
+fn attributes_use_wire_extent_permissions_and_time() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    for (kind, size, mode, seconds, expected) in [
+        (2, 53_248, 0o6751, 1_700_000_000, Ok(0o751)),
+        (2, 2048, 0o751, 1 << 31, Err(VfsError::Protocol)),
+        (9, 4, 0o751, 1_700_000_000, Err(VfsError::NotSupported)),
+    ] {
+        let mut status = status_body(&rig.frames, kind, size, [8, 8]);
+        patch(&mut status, 36, mode);
+        patch(&mut status, 52, seconds);
+        rig.queue(&[&status]);
+        let (env, caller) = rig.caller(&mut mount);
+        let result = mount.answer(
+            &env,
+            MountRequest::GetAttributes {
+                caller: &caller,
+                node: ROOT,
+            },
+        );
+        match expected {
+            Ok(permissions) => {
+                let Reply::Attributes(attrs) = result.outcome.unwrap() else {
+                    panic!("expected attributes");
+                };
+                assert_eq!(attrs.mode.bits(), permissions);
+                assert_eq!(attrs.size.bytes(), u64::from(size));
+            }
+            Err(error) => refused(result, error),
+        }
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn unqualified_status_precedes_kind_and_rights() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let file = rig.add_file(&mut mount);
+    let opened = rig.open_file(&mut mount, file);
+    let dir = rig.open_directory(&mut mount);
+    let unqualified_link = status_body(&rig.frames, 3, 1 << 31, [0, 0]);
+    let denied_with_no_length = status_body(&rig.frames, 2, 1 << 31, [0, 0]);
+    let oversized_dir = status_body(&rig.frames, 2, 53_248, [0, 0]);
+    let oversized_file = rig.file_status(4_194_305);
+
+    for (status, error) in [
+        (&unqualified_link, VfsError::Protocol),
+        (&oversized_file, VfsError::NotSupported),
+        (&oversized_dir, VfsError::Protocol),
+    ] {
+        rig.queue(&[status]);
+        let (env, caller) = rig.caller(&mut mount);
+        refused(
+            mount.answer(
+                &env,
+                MountRequest::Access {
+                    caller: &caller,
+                    node: file,
+                    mask: AccessMask::from_bits(0).unwrap(),
+                },
+            ),
+            error,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+    rig.queue(&[&unqualified_link]);
+    refused(
+        rig.information(&mut mount, &opened, file),
+        VfsError::Protocol,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    rig.queue(&[&oversized_file]);
+    let Reply::Attributes(attrs) = rig.information(&mut mount, &opened, file).outcome.unwrap()
+    else {
+        panic!("expected file attributes");
+    };
+    assert_eq!(attrs.size.bytes(), 4_194_305);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    for status in [&denied_with_no_length, &oversized_dir] {
+        let before = rig.calls().len();
+        rig.queue(&[status]);
+        let (env, caller) = rig.caller(&mut mount);
+        refused(
+            mount.answer(
+                &env,
+                MountRequest::Lookup {
+                    caller: &caller,
+                    parent: ROOT,
+                    name: Name::new(b"small.txt").unwrap(),
+                },
+            ),
+            VfsError::Protocol,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+        rig.queue(&[status]);
+        refused(
+            rig.page(&mut mount, &dir, ROOT, Cookie::START),
+            VfsError::Protocol,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+        rig.queue(&[status]);
+        let (env, caller) = rig.caller(&mut mount);
+        refused(
+            mount.answer(
+                &env,
+                MountRequest::OpenDirectory {
+                    caller: &caller,
+                    node: ROOT,
+                },
+            ),
+            VfsError::Protocol,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(
+            &rig.calls()[before..],
+            &[527, 533, 132, 527, 533, 132, 527, 533, 132]
+        );
+    }
+}
+
+#[test]
+fn crossed_status_sends_no_data_and_crossed_parent_records_no_lookup() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let node = rig.add_file(&mut mount);
+    let file = rig.open_file(&mut mount, node);
+    let status = rig.file_status(4);
+    let before = rig.calls().len();
+    rig.queue(&[]);
+    for _ in 0..2 {
+        rig.script.read(suspect());
+        rig.fs(&status);
+    }
+    refused(rig.read(&mut mount, &file, node, 0, 4), VfsError::Stale);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(&rig.calls()[before..], &[527, 533, 132, 132]);
+
+    let (parent, contents) = rig.directory(21);
+    rig.queue(&[&parent, &contents]);
+    rig.script.read(suspect());
+    rig.fs(&status);
+    rig.fs(&status);
+    let (env, caller) = rig.caller(&mut mount);
+    let reserved = entry(mount.answer(
+        &env,
+        MountRequest::Lookup {
+            caller: &caller,
+            parent: ROOT,
+            name: Name::new(b"mid.bin").unwrap(),
+        },
+    ));
+    assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+    mount.settle(SettledReply::NotAccepted);
+    assert!(!mount.end());
+    let before = rig.calls().len();
+    let (env, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &env,
+            MountRequest::GetAttributes {
+                caller: &caller,
+                node: reserved,
+            },
+        ),
+        VfsError::Stale,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.calls().len(), before);
 }

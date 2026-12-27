@@ -130,6 +130,8 @@ struct ActiveRequest {
 /// Only a checked original reply can record a reservation.
 enum Stage {
     Arrived,
+    Attested,
+    AttestationFailed,
     Answered,
     CheckedAnswer,
     CheckedReplacement,
@@ -207,9 +209,11 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// still occupies the slot, or `Stale` after the runner has stopped.
     pub fn arrive(&mut self, id: RequestId) -> Result<Ingress, VfsError> {
         if self.stop {
+            self.discard_request();
             return Err(VfsError::Stale);
         }
         if self.request.is_some() {
+            self.discard_request();
             return Err(VfsError::Busy);
         }
         let (ingress, deadline) = self
@@ -230,17 +234,22 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// # Errors
     ///
     /// Refuses a request outside its attestation step, a uid outside this
-    /// mount's policy, an occupied caller slot or a failed capability draw.
+    /// mount's policy, a nonce collision or a failed capability draw.
     pub fn attest(&mut self, who: Attestation) -> Result<CallerCap, VfsError> {
-        if !self
-            .request
-            .as_ref()
-            .is_some_and(|request| matches!(request.stage, Stage::Arrived))
-        {
+        let active = self.request.as_mut().ok_or(VfsError::Stale)?;
+        if !matches!(active.stage, Stage::Arrived) {
+            self.discard_request();
             return Err(VfsError::Stale);
         }
-        self.tables
-            .attest(&self.mint, who, || operations::draw_nonce(self.random))
+        let result = self
+            .tables
+            .attest(&self.mint, who, || operations::draw_nonce(self.random));
+        active.stage = if result.is_ok() {
+            Stage::Attested
+        } else {
+            Stage::AttestationFailed
+        };
+        result
     }
 
     /// Builds the completion and holds any read check and recording reservation.
@@ -249,7 +258,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             IgnoredExtensions::new(envelope.extensions.ignored_tags(&[])).unwrap_or_default();
         let outcome = (|| {
             let active = self.request.as_mut().ok_or(VfsError::TimedOut)?;
-            if !matches!(active.stage, Stage::Arrived) {
+            if !matches!(active.stage, Stage::Arrived | Stage::Attested) {
+                self.discard_request();
                 return Err(VfsError::Stale);
             }
             let request = self
@@ -299,11 +309,16 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                     listing_error(error.error)
                 })
             }
-            (Stage::Answered, _, _) | (Stage::Arrived, HeldReply::Error, _) => self
-                .owner
-                .claim_deadline(active.deadline)
-                .map_err(error::publish_error),
-            _ => Err(VfsError::Stale),
+            (Stage::Answered, _, _)
+            | (Stage::Arrived | Stage::Attested | Stage::AttestationFailed, HeldReply::Error, _) => {
+                self.owner
+                    .claim_deadline(active.deadline)
+                    .map_err(error::publish_error)
+            }
+            _ => {
+                self.discard_request();
+                return Err(VfsError::Stale);
+            }
         };
         if result.is_ok() && held == HeldReply::Answer {
             active.stage = Stage::CheckedAnswer;
@@ -318,25 +333,23 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         let Some(active) = &mut self.request else {
             return;
         };
-        let stage = core::mem::replace(&mut active.stage, Stage::Settled);
-        match (stage, reply) {
+        match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
             (Stage::CheckedAnswer, SettledReply::Accepted { entries }) => {
                 self.stop |= self.tables.settle(Some(entries)).is_err();
             }
-            (stage, reply) => {
-                let _ = self.tables.settle(None);
-                // A successfully written replacement also arrives as NotAccepted.
-                // The driver itself ends the loop if writing that replacement fails.
-                self.stop |= !matches!(
-                    (stage, reply),
-                    (Stage::CheckedReplacement, SettledReply::NotAccepted)
-                );
+            // A written replacement also arrives as NotAccepted. The check
+            // already dropped its reservation.
+            (Stage::CheckedReplacement, SettledReply::NotAccepted) => {}
+            _ => {
+                self.discard_request();
+                self.stop = true;
             }
         }
     }
 
     /// Drops node references without sampling time.
     pub fn forget(&mut self, node: NodeId, count: u64) {
+        self.discard_request();
         self.tables.forget(node, count);
     }
 
@@ -351,15 +364,20 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         node: NodeId,
         handle: &HandleCap,
     ) -> Result<(), VfsError> {
+        self.discard_request();
         self.tables.release(kind, node, handle)
     }
 
     /// Clears the request and caller slot. Returns true when serving must end.
     pub fn end(&mut self) -> bool {
-        self.tables.end_request();
-        self.request = None;
+        self.discard_request();
         self.stop |= self.owner.mount_refused();
         self.stop
+    }
+
+    fn discard_request(&mut self) {
+        self.request = None;
+        self.tables.end_request();
     }
 }
 

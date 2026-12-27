@@ -308,6 +308,7 @@ fn full_ticket_store_refuses_another_call() {
     // The legal maximum path and file size fill this store at the last
     // fetch. Seed it directly to exercise an attempted extra call.
     let mut read = VolumeRead {
+        mount: false,
         request: &request,
         location,
         connection: fs,

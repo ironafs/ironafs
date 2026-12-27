@@ -110,6 +110,10 @@ pub(super) fn open(site: &mut Owner<'_, Socket>, kind: Server) -> ConnId {
     .unwrap()
 }
 
+pub(crate) fn exhaust_suspect_count<D>(owner: &mut Owner<'_, D>) {
+    owner.count = u64::MAX;
+}
+
 #[test]
 fn failed_closing_entry_retires_location_before_finish() {
     let site = Site::new();

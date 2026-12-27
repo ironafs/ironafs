@@ -13,9 +13,9 @@ use ironafs_test_support::{Flag, SeededRng};
 use ironafs_time::{Clock, Rng};
 use ironafs_vfs::{
     AccessMask, AccessMode, Attestation, BindingId, ByteRange, CallerCap, Completion, ContextId,
-    Cookie, CredentialGeneration, Displayed, Disposition, Envelope, Extensions, HandleCap, Listing,
-    ListingBudget, Mint, Name, NodeId, NodeKind, Open, OpenFlags, OpenTarget, Promise, Reply,
-    RequestId, ShareAccess, VfsError,
+    Cookie, CredentialGeneration, Displayed, Disposition, Envelope, Extensions, HandleCap, Ingress,
+    Listing, ListingBudget, Mint, Name, NodeId, NodeKind, Open, OpenFlags, OpenTarget, Promise,
+    Reply, RequestId, ShareAccess, VfsError,
 };
 
 use crate::{
@@ -51,6 +51,7 @@ struct Rig {
     vl_call: Cell<u32>,
     vl_connection: Cell<u32>,
     fs_call: Cell<u32>,
+    fs_connection: Cell<u32>,
     request: Cell<u64>,
 }
 
@@ -71,6 +72,7 @@ impl Rig {
             vl_call: Cell::new(0),
             vl_connection: Cell::new(4),
             fs_call: Cell::new(0),
+            fs_connection: Cell::new(8),
             request: Cell::new(0),
         }
     }
@@ -138,7 +140,13 @@ impl Rig {
 
     fn fs(&self, body: &[u8]) {
         let call = self.fs_call.get() + 1;
-        queue_body(&self.script, call, endpoint(2), body);
+        let (peer, service, _) = endpoint(2);
+        queue_body(
+            &self.script,
+            call,
+            (peer, service, self.fs_connection.get()),
+            body,
+        );
         self.fs_call.set(call);
     }
 
@@ -256,6 +264,16 @@ impl Rig {
         };
         finish(mount, HeldReply::Answer, ACCEPTED);
         handle
+    }
+
+    fn information(
+        &self,
+        mount: &mut Runner<'_, '_>,
+        handle: &HandleCap,
+        node: NodeId,
+    ) -> Completion {
+        let env = self.arrive(mount);
+        mount.answer(&env, MountRequest::GetInformation { handle, node })
     }
 
     fn read(
@@ -700,4 +718,109 @@ fn failed_open_draw_does_not_reserve_a_handle() {
     rig.cap_draw.set_failing(false);
     let handle = rig.open_directory(&mut mount);
     assert_eq!(handle.handle().0, 1);
+}
+
+#[test]
+fn misordered_steps_discard_the_request() {
+    for action in [
+        "arrive", "attest", "answer", "check", "settle", "forget", "release", "end",
+    ] {
+        for checked in [false, true] {
+            let rig = Rig::new();
+            let mut owner = rig.owner();
+            let mut mount = rig.mount(&mut owner);
+            let dir = rig.open_directory(&mut mount);
+            let reserved = entry(rig.lookup(&mut mount, b"small.txt", 21));
+            if checked {
+                assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+            }
+            match action {
+                "arrive" => assert_eq!(mount.arrive(RequestId(99)).unwrap_err(), VfsError::Busy),
+                "attest" => assert_eq!(mount.attest(WHO).unwrap_err(), VfsError::Stale),
+                "answer" => {
+                    let bogus =
+                        Mint::new().caller(BINDING, ContextId(6), CredentialGeneration(7), 0);
+                    // The envelope is unusable once the previous answer occupies the slot.
+                    let env = Envelope {
+                        binding: BINDING,
+                        ingress: Ingress {
+                            request: RequestId(99),
+                            arrival: rig.time.sample().unwrap(),
+                            cancel: Arc::new(Flag::default()),
+                        },
+                        extensions: Extensions::new(),
+                    };
+                    refused(
+                        mount.answer(
+                            &env,
+                            MountRequest::ReadLink {
+                                caller: &bogus,
+                                node: ROOT,
+                            },
+                        ),
+                        VfsError::Stale,
+                    );
+                }
+                "check" if checked => {
+                    assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+                }
+                "settle" if !checked => {
+                    mount.settle(ACCEPTED);
+                    assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::TimedOut));
+                    assert!(mount.end());
+                    continue;
+                }
+                "check" | "settle" => continue,
+                "forget" => mount.forget(ROOT, 0),
+                "release" => assert_eq!(
+                    mount.release(HandleKind::File, ROOT, &dir),
+                    Err(VfsError::Stale)
+                ),
+                "end" => assert!(!mount.end()),
+                _ => panic!("unknown phase test case {action}"),
+            }
+            // Try an accepted settlement immediately. An earlier checked
+            // reservation must be irrecoverable, even without another check.
+            mount.settle(ACCEPTED);
+            assert_eq!(
+                mount.check(HeldReply::Answer),
+                Err(VfsError::TimedOut),
+                "{action} checked={checked}"
+            );
+            let (env, caller) = rig.caller(&mut mount);
+            refused(
+                mount.answer(
+                    &env,
+                    MountRequest::GetAttributes {
+                        caller: &caller,
+                        node: reserved,
+                    },
+                ),
+                VfsError::Stale,
+            );
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        }
+    }
+}
+
+#[test]
+fn duplicate_attestation_leaves_no_caller_or_deadline() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let (env, caller) = rig.caller(&mut mount);
+    assert_eq!(mount.attest(WHO).unwrap_err(), VfsError::Stale);
+    refused(
+        mount.answer(
+            &env,
+            MountRequest::GetAttributes {
+                caller: &caller,
+                node: ROOT,
+            },
+        ),
+        VfsError::TimedOut,
+    );
+    assert_eq!(mount.check(HeldReply::Error), Err(VfsError::TimedOut));
+    assert_eq!(rig.calls(), [527, 533, 132]);
+    assert!(!mount.end());
 }

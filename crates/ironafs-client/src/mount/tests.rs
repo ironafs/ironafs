@@ -73,3 +73,9 @@ fn policy_or_veto_ends_mount() {
         assert_eq!(mount.arrive(RequestId(2)).unwrap_err(), VfsError::Stale);
     }
 }
+
+impl<'owner, D> MountRunner<'_, 'owner, D> {
+    pub(crate) fn test_owner(&mut self) -> &mut Owner<'owner, D> {
+        self.owner
+    }
+}

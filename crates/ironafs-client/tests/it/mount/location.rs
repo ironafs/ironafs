@@ -225,3 +225,114 @@ fn moves_between_uses() {
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     assert_eq!(rig.wire_draw.calls(), 4);
 }
+
+#[test]
+fn information_and_reads_apply_live_incarnation_changes() {
+    for information in [false, true] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        let mut mount = rig.mount(&mut owner);
+        let node = rig.add_file(&mut mount);
+        let file = rig.open_file(&mut mount, node);
+        let sibling = rig.open_file(&mut mount, node);
+        let status = rig.file_status(4);
+        let data = data_body(b"data", &status);
+        for (read_only, error) in [(0, VfsError::Offline), (VOLUME + 9, VfsError::Stale)] {
+            let mut changed = rig.frames.replies[0].clone();
+            patch(&mut changed, 996, read_only);
+            let prior = rig.calls().len();
+            rig.location(&changed, None);
+            let result = if information {
+                rig.information(&mut mount, &file, node)
+            } else {
+                rig.read(&mut mount, &file, node, 0, 4)
+            };
+            refused(result, error);
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            assert_eq!(&rig.calls()[prior..], &[527]);
+            if error == VfsError::Offline {
+                rig.queue(&[&status]);
+                assert!(matches!(
+                    rig.information(&mut mount, &file, node).outcome,
+                    Ok(Reply::Attributes(_))
+                ));
+                finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            }
+        }
+        let prior = rig.calls().len();
+        refused(rig.read(&mut mount, &file, node, 0, 4), VfsError::Stale);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(rig.calls().len(), prior);
+        rig.queue(&[&status, &data]);
+        let Reply::Data(bytes) = rig.read(&mut mount, &sibling, node, 0, 4).outcome.unwrap() else {
+            panic!("expected live sibling");
+        };
+        assert_eq!(bytes.as_bytes(), b"data");
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn opens_require_complete_location_before_file_calls() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let node = rig.add_file(&mut mount);
+    let mut missing = rig.frames.replies[0].clone();
+    patch(&mut missing, 996, 0);
+    for directory in [false, true] {
+        let before = rig.calls().len();
+        rig.location(&missing, None);
+        let (env, caller) = rig.caller(&mut mount);
+        let request = if directory {
+            MountRequest::OpenDirectory {
+                caller: &caller,
+                node: ROOT,
+            }
+        } else {
+            MountRequest::Open {
+                caller: &caller,
+                open: regular_open(node),
+            }
+        };
+        refused(mount.answer(&env, request), VfsError::Offline);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], &[527]);
+    }
+}
+
+#[test]
+fn exhausted_connection_identities_refuse_with_busy() {
+    use ironafs_client::{Close, Server};
+    use ironafs_rx::{NullClass, ServiceId};
+
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    for _ in 0..4094 {
+        let retired = owner
+            .open(Server::Location, endpoint(0).0, ServiceId(52), &NullClass)
+            .unwrap();
+        owner.close(Close::Connection(retired));
+    }
+    rig.vl_connection.set(4095 * 4);
+    rig.fs_connection.set(4096 * 4);
+    let mut mount = rig.mount(&mut owner);
+    let mut address = rig.frames.replies[1].clone();
+    address[56..60].copy_from_slice(&NEXT_ADDRESS.octets());
+    rig.location(&rig.frames.replies[0], Some(&address));
+    let (env, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &env,
+            MountRequest::GetAttributes {
+                caller: &caller,
+                node: ROOT,
+            },
+        ),
+        VfsError::Busy,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.calls(), [527, 533, 132, 527, 533]);
+    drop(mount);
+    assert_eq!(owner.outgoing_counts().bound, 1);
+}

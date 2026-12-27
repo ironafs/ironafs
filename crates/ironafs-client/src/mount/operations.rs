@@ -90,7 +90,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 let fid = tables.node(parent)?;
                 let read = self
                     .owner
-                    .prepare_lookup_by_id(self.request, fid, name.as_bytes());
+                    .prepare_lookup(self.request, fid, name.as_bytes(), true);
                 let (child, status) = self.hold(read, false)?.value.ok_or(VfsError::NotFound)?;
                 let mut entry = attributes(parent, status)?;
                 entry.node = tables.prepare_lookup(child)?;
@@ -112,8 +112,9 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 }
                 let read = self.owner.prepare_status_by_id(self.request, fid);
                 let (_, status) = self.hold(read, false)?.value;
+                let (length, _) = extent(status)?;
                 node_kind(status)?;
-                FetchPlan::new(fid, status.kind(), extent(status)?.0, 0)
+                FetchPlan::new(fid, status.kind(), length, 0)
                     .map_err(|error| listing_error(ListingError::Plan(error)))?;
                 Ok(Reply::Done)
             }
@@ -132,6 +133,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     self.request,
                     fid,
                     (0, 0),
+                    true,
                     require_location,
                 );
                 let result = self.hold(read, false)?;
@@ -157,12 +159,9 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 );
                 let result = self.hold(read, false)?;
                 let (_, status) = result.value;
-                let (length, _) = extent(status)?;
                 if status.kind() != ObjectKind::Directory {
                     return Err(wrong_directory_kind(status.kind()));
                 }
-                FetchPlan::new(fid, ObjectKind::Directory, length, 0)
-                    .map_err(|error| listing_error(ListingError::Plan(error)))?;
                 let nonce = draw_nonce(self.random)?;
                 let handle = tables.prepare_handle(
                     self.mint,
@@ -213,6 +212,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     self.request,
                     fid,
                     (range.offset(), u64::from(range.length())),
+                    true,
                     |evidence| compare_location(&mut handle, evidence),
                 );
                 let (bytes, _) = self.hold(read, true)?.value;
@@ -220,11 +220,11 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             }
             MountRequest::ReadDirectory { cookie, budget, .. } => {
                 handle.check_cookie(*cookie)?;
-                let read = self
-                    .owner
-                    .prepare_list_with_location(self.request, fid, |evidence| {
-                        compare_location(&mut handle, evidence)
-                    });
+                let read =
+                    self.owner
+                        .prepare_list_with_location(self.request, fid, true, |evidence| {
+                            compare_location(&mut handle, evidence)
+                        });
                 let (directory, status) = self.hold(read, true)?.value;
                 let (_, version) = extent(status)?;
                 Ok(Reply::Listing(
