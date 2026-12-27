@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Lists one volume's root in a closed lab network, for the evidence runs of
-//! ADR 0015, and keeps nothing.
+//! Lists a directory or reads a whole regular file in one read/write volume
+//! in a closed lab network, for the evidence runs of ADR 0015.
 //!
-//! `ironafs-rx-list LOCAL-ADDRESS CELL VOLUME LOCATION-SERVER FILESERVER...`
+//! `ironafs-rx-list [--directory PATH | --file PATH] LOCAL-ADDRESS CELL VOLUME LOCATION-SERVER FILESERVER...`
+//!
+//! The bare invocation lists the root. An explicit path is relative to the
+//! volume root and uses raw octets separated by `/`. Empty paths, empty
+//! components, `.` and `..` are refused. File reads accept up to 4,194,304
+//! octets and write the accepted file verbatim.
 
 use std::process::ExitCode;
 
@@ -21,7 +26,7 @@ const PORT: u16 = 7001;
 
 /// Reports why a run failed, if it did, and what it counted. A cause is in
 /// the client's or the system's own words, with nothing that a peer sent.
-/// Only a listing that was written, with its report, is a success.
+/// Success requires writing the result and its report.
 #[cfg(any(target_os = "linux", test))]
 fn finish(counts: Counts, listed: &Result<(), Box<dyn Error>>, err: &mut dyn Write) -> ExitCode {
     let cause = match listed {
