@@ -267,7 +267,12 @@ impl Walk<'_> {
             .clone()
             .filter(|plan| plan.link == index && self.pick(4) != 0);
         let deadline = self.time.deadline_in(length);
-        let cancel = Arc::new(Flag::default());
+        let cancelled = self.seed.is_multiple_of(5);
+        let cancel = Arc::new(if cancelled {
+            Flag::set()
+        } else {
+            Flag::default()
+        });
         let mut read = call(
             self.links[index].id,
             deadline,
@@ -292,7 +297,7 @@ impl Walk<'_> {
             self.read = Some(Read {
                 link: index,
                 cancel,
-                cancelled: false,
+                cancelled,
                 end,
                 deadline: plan.as_ref().map_or(end, |plan| plan.deadline.min(end)),
                 unclear_clock: self.unclear_clock

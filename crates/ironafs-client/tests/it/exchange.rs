@@ -26,7 +26,10 @@ fn crossed_first_contact_retries_once_then_publishes_current_tickets() {
     script.read(callback(1));
     script.read(callback(2));
     script.read(reply(1, b"crossed"));
-    for _ in 0..5 {
+    owner.turn();
+    owner.turn();
+    assert_eq!(script.unread(), 2);
+    for _ in 0..3 {
         owner.turn();
     }
     assert_eq!(owner.suspect_count(), 1);
@@ -299,6 +302,25 @@ fn two_crossed_successes_return_one_stale() {
 }
 
 #[test]
+fn a_blocked_crossed_read_retry_stays_queued() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    owner.begin(call(fs, time.deadline(), None)).unwrap();
+    script.read(callback(2));
+    script.read(reply(1, b"crossed"));
+    for _ in 0..3 {
+        owner.turn();
+    }
+    assert!(owner.take().is_none());
+    script.send_result(Io::WouldBlock);
+    script.read(reply(2, b"queued"));
+    assert!(owner.turn());
+    assert_eq!(script.unread(), 1);
+    assert!(owner.take().is_none());
+}
+
+#[test]
 fn clean_service_loss_leaves_location_permitted() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let mut owner = owner(&time, &draw, &cell, script.clone());
@@ -449,10 +471,11 @@ fn would_block_rechecks_before_redrawing_a_serial() {
         let fs = open(&mut owner, Server::File);
         owner.begin(call(fs, time.deadline(), None)).unwrap();
         script.send_result(Io::WouldBlock);
+        script.read(reply(1, b"done"));
         owner.turn();
+        assert_eq!(script.unread(), 1);
         assert!(owner.take().is_none());
         time.advance(Duration::from_secs(if expired { 120 } else { 1 }));
-        script.read(reply(1, b"done"));
         owner.turn();
         if expired {
             assert_eq!(
@@ -471,6 +494,24 @@ fn would_block_rechecks_before_redrawing_a_serial() {
 }
 
 #[test]
+fn a_call_cancelled_before_begin_is_unsent() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    let cancel = std::sync::Arc::new(Flag::default());
+    cancel.fire();
+    let mut read = call(fs, time.deadline(), None);
+    read.cancel = cancel;
+    owner.begin(read).unwrap();
+    assert!(!owner.turn());
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NotSent(NotSentCause::Cancelled))
+    );
+    assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+}
+
+#[test]
 fn location_permit_never_returns_to_a_fenced_connection() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let mut owner = owner(&time, &draw, &cell, script.clone());
@@ -479,6 +520,7 @@ fn location_permit_never_returns_to_a_fenced_connection() {
     let mut read = call(vl, time.deadline(), None);
     read.server = Server::Location;
     owner.begin(read).unwrap();
+    owner.close(Close::ServiceLost);
     owner.close(Close::Policy(None));
     owner.close(Close::Policy(Some(policy(&cell, false, false))));
     assert_eq!(
@@ -496,7 +538,6 @@ fn location_permit_never_returns_to_a_fenced_connection() {
 
 #[test]
 fn effective_policy_controls_each_server_kind() {
-    use ironafs_config::{KnownValue, Protocol, Read, SourceName, validate_policy_source};
     for (anonymous, fips, allowed) in [
         ("allow", "auto", true),
         ("allow", "permit-nonapproved", true),
@@ -505,49 +546,9 @@ fn effective_policy_controls_each_server_kind() {
         ("other", "auto", false),
         ("allow", "other", false),
     ] {
-        let settings = format!(
-            "[security]\nanonymous = \"{}\"\nfips = \"{}\"\n",
-            if anonymous == "other" {
-                "allow"
-            } else {
-                anonymous
-            },
-            if fips == "other" { "auto" } else { fips },
-        );
-        let other = KnownValue::Protocol(Protocol::Afs3);
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut owner = owner(&time, &draw, &cell, script.clone());
-        let parsed = validate_policy_source(Read {
-            name: SourceName::new(b"test.toml".as_slice().into()),
-            bytes: settings.as_bytes(),
-        });
-        let values = parsed.values().unwrap().settings();
-        let value = |path| {
-            values
-                .iter()
-                .find(|setting| setting.path() == path)
-                .map(|setting| &setting.value)
-        };
-        let effective = ironafs_client::Policy::new(
-            ironafs_client::Context {
-                cell: &cell,
-                protocol: ironafs_config::Protocol::Afs3,
-                configuration: 1,
-                credential: (1, 1),
-            },
-            if anonymous == "other" {
-                Some(&other)
-            } else {
-                value("security.anonymous")
-            },
-            if fips == "other" {
-                Some(&other)
-            } else {
-                value("security.fips")
-            },
-            false,
-            false,
-        );
+        let effective = effective_policy(&cell, anonymous, fips);
         owner.close(Close::Policy(Some(effective)));
         for kind in [Server::File, Server::Location] {
             let result = owner.open(kind, peer(), ServiceId(1), &NullClass);
@@ -559,6 +560,87 @@ fn effective_policy_controls_each_server_kind() {
         }
         assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
     }
+}
+
+fn effective_policy<'a>(
+    cell: &'a ironafs_config::CellName,
+    anonymous: &str,
+    fips: &str,
+) -> ironafs_client::Policy<'a> {
+    use ironafs_config::{KnownValue, Protocol, Read, SourceName, validate_policy_source};
+    let settings = format!(
+        "[security]\nanonymous = \"{}\"\nfips = \"{}\"\n",
+        if anonymous == "other" {
+            "allow"
+        } else {
+            anonymous
+        },
+        if fips == "other" { "auto" } else { fips },
+    );
+    let other = KnownValue::Protocol(Protocol::Afs3);
+    let parsed = validate_policy_source(Read {
+        name: SourceName::new(b"test.toml".as_slice().into()),
+        bytes: settings.as_bytes(),
+    });
+    let values = parsed.values().unwrap().settings();
+    let value = |path| {
+        values
+            .iter()
+            .find(|setting| setting.path() == path)
+            .map(|setting| &setting.value)
+    };
+    ironafs_client::Policy::new(
+        ironafs_client::Context {
+            cell,
+            protocol: ironafs_config::Protocol::Afs3,
+            configuration: 1,
+            credential: (1, 1),
+        },
+        if anonymous == "other" {
+            Some(&other)
+        } else {
+            value("security.anonymous")
+        },
+        if fips == "other" {
+            Some(&other)
+        } else {
+            value("security.fips")
+        },
+        false,
+        false,
+    )
+}
+
+#[test]
+fn denying_anonymous_access_closes_open_admission() {
+    check_restrictive_policy_closes_admission("deny", "auto");
+}
+
+#[test]
+fn requiring_fips_closes_open_admission() {
+    check_restrictive_policy_closes_admission("allow", "require");
+}
+
+fn check_restrictive_policy_closes_admission(anonymous: &str, fips: &str) {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    owner.close(Close::Policy(Some(effective_policy(
+        &cell, anonymous, fips,
+    ))));
+    owner.close(Close::Policy(Some(policy(&cell, false, false))));
+    // Restoration cannot admit a server before the closing finishes.
+    assert_eq!(
+        owner.open(Server::File, peer(), ServiceId(1), &NullClass),
+        Err(RpcError::NotSent(NotSentCause::Closed))
+    );
+    owner.finish_close();
+    open(&mut owner, Server::File);
+    assert_eq!(
+        owner.begin(call(fs, time.deadline(), None)),
+        Err(RpcError::NotSent(NotSentCause::Closed))
+    );
+    assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
 }
 
 #[test]
@@ -706,4 +788,26 @@ fn failed_wait_ends_the_call_though_every_sample_is_good() {
         CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))
     );
     assert_eq!(script.writes(), [request(1, 1)]);
+}
+
+#[test]
+fn an_idle_poll_waits_at_most_one_millisecond() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    let start = time.awake().unwrap();
+    let late = script.clone();
+    script.during_next_read(move || late.read(reply(1, b"done")));
+    assert_eq!(
+        owner
+            .fetch(call(fs, time.deadline(), None))
+            .unwrap()
+            .reply
+            .bytes,
+        b"done"
+    );
+    assert_eq!(
+        time.awake().unwrap().checked_duration_since(start),
+        Some(Duration::from_millis(1))
+    );
 }

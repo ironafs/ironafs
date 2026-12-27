@@ -315,6 +315,58 @@ fn foreign_tickets_are_stale_after_local_refusal_cancel_and_time_checks() {
 }
 
 #[test]
+fn a_stale_plan_does_not_start_callback_clock_doubt() {
+    for wrong_connection in [false, true] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let deadline = time.deadline();
+        let plan = ticket(&mut site, &script, fs, 1, deadline, None);
+        let target = if wrong_connection {
+            open(&mut site, Server::File)
+        } else {
+            script.read(callback(2));
+            site.turn();
+            fs
+        };
+        let writes = script.writes();
+        site.begin(call(target, deadline, Some(&plan))).unwrap();
+        site.turn();
+        assert_eq!(site.take().unwrap().unwrap_err(), CallError::Stale);
+        assert_eq!(script.writes(), writes);
+
+        site.begin(call(target, deadline, None)).unwrap();
+        script.read(callback(1));
+        site.turn();
+        site.turn();
+        assert_eq!(script.writes().last(), Some(&super::script::answer(1)));
+    }
+}
+
+#[test]
+fn a_ticket_from_before_closing_is_refused_after_admission_reopens() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    let deadline = time.deadline();
+    let plan = ticket(&mut site, &script, fs, 1, deadline, None);
+    site.close(Close::Policy(None));
+    site.close(Close::Policy(Some(super::script::policy(
+        &cell, false, false,
+    ))));
+    site.finish_close();
+    let reopened = open(&mut site, Server::File);
+    let writes = script.writes();
+    site.begin(call(reopened, deadline, Some(&plan))).unwrap();
+    site.turn();
+    assert_eq!(
+        site.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NotSent(NotSentCause::Closed))
+    );
+    assert_eq!(script.writes(), writes);
+}
+
+#[test]
 fn publication_checks_second_ticket_time_before_first_ticket_stale() {
     for case in ["valid", "deadline", "doubt"] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
@@ -407,6 +459,24 @@ fn publication_drain_counts_hints_and_pre_lookup_drops_without_routing() {
         1
     );
     site.turn();
+    assert_eq!(script.writes(), writes);
+
+    let mut wrong_service = callback(1);
+    wrong_service[27] = 2;
+    script.read(wrong_service);
+    assert_eq!(
+        site.publish([&plan, &result], &Flag::default(), |_| true, 7),
+        Err(PublishError::Stale)
+    );
+    assert_eq!(site.suspect_count(), 1);
+    assert_eq!(site.incoming_counts().dropped(DropReason::NoService), 0);
+    assert_eq!(
+        site.incoming_counts()
+            .source(peer().0.ip())
+            .unwrap()
+            .unmatched,
+        3
+    );
     assert_eq!(script.writes(), writes);
 }
 
