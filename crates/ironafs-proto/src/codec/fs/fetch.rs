@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Checked data-fetch plans and whole-file assembly.
+//! Checked data-fetch plans and regular-file assembly.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::directory::layout::valid_object_length;
 
@@ -246,17 +247,20 @@ impl<'a> FetchReply<'a> {
     }
 }
 
-/// A whole regular file assembled into a buffer the caller supplies.
+/// A whole regular file or a range assembled into a caller-supplied buffer.
 #[derive(Debug)]
 pub struct FileAssembly<'a> {
     fid: FileId,
     length: u64,
+    range: Range<u64>,
+    planning_version: Option<DataVersion>,
     buffer: &'a mut [u8],
     progress: Option<Progress>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Progress {
+    next: Option<u64>,
     written: u64,
     version: Option<DataVersion>,
     agreed_length: u64,
@@ -270,12 +274,35 @@ impl<'a> FileAssembly<'a> {
     /// Returns an error if the planning status cannot describe a whole file
     /// within the fetch profile.
     pub fn buffer_len(reply: StatusReply) -> Result<usize, Error> {
+        Self::buffer_size(Self::file_length(reply)?)
+    }
+
+    fn file_length(reply: StatusReply) -> Result<u64, Error> {
         let plan = FetchPlan::from_status(reply, 0)?;
         if plan.kind != ObjectKind::File {
             return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "kind"));
         }
-        usize::try_from(plan.length)
+        Ok(plan.length)
+    }
+
+    fn buffer_size(length: u64) -> Result<usize, Error> {
+        usize::try_from(length)
             .map_err(|_| PROCEDURE.error(ErrorKind::RangeNotSupported, "object length"))
+    }
+
+    /// Returns the size of the range after clipping it to the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same planning refusals as [`Self::buffer_len`].
+    pub fn range_buffer_len(reply: StatusReply, offset: u64, length: u64) -> Result<usize, Error> {
+        let range = Self::clip(Self::file_length(reply)?, offset, length)?;
+        Self::buffer_size(
+            range
+                .end
+                .checked_sub(range.start)
+                .ok_or_else(Self::incomplete)?,
+        )
     }
 
     /// Checks the planning status and an exactly sized destination.
@@ -285,16 +312,68 @@ impl<'a> FileAssembly<'a> {
     /// Returns an error for unusable planning status, a non-file kind or
     /// a destination with the wrong length.
     pub fn new(reply: StatusReply, buffer: &'a mut [u8]) -> Result<Self, Error> {
-        let length = Self::buffer_len(reply)?;
-        if buffer.len() != length {
+        let length = Self::file_length(reply)?;
+        Self::with_range(reply.fid, length, 0..length, None, buffer)
+    }
+
+    /// Plans the pieces intersecting a range, or the first piece for an empty result.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid file status or a buffer whose size differs from
+    /// [`Self::range_buffer_len`].
+    pub fn new_range(
+        reply: StatusReply,
+        offset: u64,
+        length: u64,
+        buffer: &'a mut [u8],
+    ) -> Result<Self, Error> {
+        let file_length = Self::file_length(reply)?;
+        let (_, version) = reply.status.extent().ok_or_else(Self::incomplete)?;
+        let range = Self::clip(file_length, offset, length)?;
+        Self::with_range(reply.fid, file_length, range, Some(version), buffer)
+    }
+
+    fn clip(file_length: u64, offset: u64, length: u64) -> Result<Range<u64>, Error> {
+        // Clip before adding so even an offset at the top of u64 can read EOF.
+        let start = offset.min(file_length);
+        let remaining = file_length
+            .checked_sub(start)
+            .ok_or_else(Self::incomplete)?;
+        let length = length.min(remaining);
+        if length == 0 {
+            return Ok(0..0);
+        }
+        let end = start.checked_add(length).ok_or_else(Self::incomplete)?;
+        Ok(start..end)
+    }
+
+    fn with_range(
+        fid: FileId,
+        length: u64,
+        range: Range<u64>,
+        planning_version: Option<DataVersion>,
+        buffer: &'a mut [u8],
+    ) -> Result<Self, Error> {
+        let size = range
+            .end
+            .checked_sub(range.start)
+            .ok_or_else(Self::incomplete)?;
+        if buffer.len() != Self::buffer_size(size)? {
             return Err(PROCEDURE.error(ErrorKind::RequestInvalid, "assembly buffer"));
         }
+        let first = range
+            .start
+            .checked_sub(range.start % u64::from(CHUNK))
+            .ok_or_else(Self::incomplete)?;
         Ok(Self {
-            fid: reply.fid,
-            length: u64::try_from(length)
-                .map_err(|_| PROCEDURE.error(ErrorKind::RangeNotSupported, "object length"))?,
+            fid,
+            length,
+            range,
+            planning_version,
             buffer,
             progress: Some(Progress {
+                next: Some(first),
                 written: 0,
                 version: None,
                 agreed_length: 0,
@@ -302,17 +381,17 @@ impl<'a> FileAssembly<'a> {
         })
     }
 
-    /// The next contiguous fetch, including one fetch for an empty file.
+    /// The next contiguous fetch, including offset zero for an empty result.
     ///
     /// # Errors
     ///
     /// Returns an error if an earlier reply invalidated this assembly.
     pub fn next_fetch(&self) -> Result<Option<FetchPlan>, Error> {
         let progress = self.progress.ok_or_else(Self::incomplete)?;
-        if progress.version.is_some() && progress.written == self.length {
-            return Ok(None);
-        }
-        FetchPlan::new(self.fid, ObjectKind::File, self.length, progress.written).map(Some)
+        progress
+            .next
+            .map(|offset| FetchPlan::new(self.fid, ObjectKind::File, self.length, offset))
+            .transpose()
     }
 
     /// Checks and appends the completed reply matched to the next fetch.
@@ -326,6 +405,12 @@ impl<'a> FileAssembly<'a> {
         let plan =
             next?.ok_or_else(|| PROCEDURE.error(ErrorKind::RequestInvalid, "assembly complete"))?;
         let reply = plan.decode(bytes)?;
+        if self
+            .planning_version
+            .is_some_and(|version| version != reply.version || self.length != reply.length)
+        {
+            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "planning extent"));
+        }
         if progress.version.is_some_and(|version| {
             version != reply.version || progress.agreed_length != reply.length
         }) {
@@ -335,9 +420,27 @@ impl<'a> FileAssembly<'a> {
         if count != plan.data_cap {
             return Err(Self::incomplete());
         }
+        let offset = u64::from(plan.offset);
+        let chunk_end = offset.checked_add(count).ok_or_else(Self::incomplete)?;
+        let first = self
+            .range
+            .start
+            .max(offset)
+            .checked_sub(offset)
+            .ok_or_else(Self::incomplete)?;
+        let end = self
+            .range
+            .end
+            .min(chunk_end)
+            .checked_sub(offset)
+            .ok_or_else(Self::incomplete)?;
+        let data = reply
+            .data
+            .get(Self::buffer_size(first)?..Self::buffer_size(end)?)
+            .ok_or_else(Self::incomplete)?;
         let written = progress
             .written
-            .checked_add(count)
+            .checked_add(end.checked_sub(first).ok_or_else(Self::incomplete)?)
             .ok_or_else(Self::incomplete)?;
         let start = usize::try_from(progress.written).map_err(|_| Self::incomplete())?;
         let end = usize::try_from(written).map_err(|_| Self::incomplete())?;
@@ -345,8 +448,9 @@ impl<'a> FileAssembly<'a> {
             .buffer
             .get_mut(start..end)
             .ok_or_else(|| PROCEDURE.error(ErrorKind::FetchLengthMismatch, "assembly extent"))?;
-        destination.copy_from_slice(reply.data);
+        destination.copy_from_slice(data);
         self.progress = Some(Progress {
+            next: (chunk_end < self.range.end).then_some(chunk_end),
             written,
             version: Some(reply.version),
             agreed_length: reply.length,
@@ -354,19 +458,20 @@ impl<'a> FileAssembly<'a> {
         Ok(reply.reply)
     }
 
-    /// Returns the whole file and its version after all planned replies agree.
+    /// Returns the requested bytes and their version after all planned replies agree.
     ///
     /// # Errors
     ///
     /// Returns a length mismatch for an incomplete or invalidated assembly.
     pub fn finish(self) -> Result<(&'a [u8], DataVersion), Error> {
         if let Some(Progress {
+            next: None,
             written,
             version: Some(version),
             agreed_length,
         }) = self.progress
-            && written == self.length
-            && written == agreed_length
+            && Self::buffer_size(written) == Ok(self.buffer.len())
+            && (self.planning_version.is_some() || written == agreed_length)
         {
             return Ok((self.buffer, version));
         }

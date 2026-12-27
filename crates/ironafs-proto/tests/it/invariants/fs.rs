@@ -21,7 +21,7 @@ use super::wire::{put_word, word, words};
 
 use ErrorKind::{
     BadLength, FetchLengthMismatch, FetchObjectMismatch, RangeNotSupported, ReplyInvalid,
-    SymlinkTooLong, UnknownFileType,
+    RequestInvalid, SymlinkTooLong, UnknownFileType,
 };
 
 const FID: FileId = FileId {
@@ -163,6 +163,18 @@ pub(crate) fn check_status(bytes: &[u8]) -> Result<(), ErrorKind> {
         assert_eq!(
             FileAssembly::buffer_len(reply).map_err(|err| err.kind),
             expected_len
+        );
+        let offset = expected_len.map_or(0, |len| u64::try_from(len.saturating_sub(1)).unwrap());
+        let expected_range = expected_len.map(|len| usize::from(len != 0));
+        assert_eq!(
+            FileAssembly::range_buffer_len(reply, offset, u64::MAX).map_err(|err| err.kind),
+            expected_range
+        );
+        assert_eq!(
+            FileAssembly::new_range(reply, offset, u64::MAX, &mut [0; 2])
+                .unwrap_err()
+                .kind,
+            expected_range.err().unwrap_or(RequestInvalid)
         );
     }
     expected.map(|_| ())
@@ -332,6 +344,57 @@ fn check_assembly(bytes: &[u8], length: u32) {
             assembly.finish().map_err(|err| err.kind),
             Err(FetchLengthMismatch)
         );
+    }
+    check_range_assembly(reply, bytes, length, expected);
+}
+
+#[track_caller]
+fn check_range_assembly(
+    planning: StatusReply,
+    bytes: &[u8],
+    length: u32,
+    expected: Result<(&[u8], &[u8]), ErrorKind>,
+) {
+    let offset = usize::from(length > 1);
+    let size = usize::try_from(length).unwrap() - offset;
+    let offset_word = u64::try_from(offset).unwrap();
+    assert_eq!(
+        FileAssembly::range_buffer_len(planning, offset_word, u64::MAX),
+        Ok(size)
+    );
+    let mut buffer = vec![0; size];
+    let early = FileAssembly::new_range(planning, offset_word, u64::MAX, &mut buffer).unwrap();
+    assert_eq!(early.finish().unwrap_err().kind, FetchLengthMismatch);
+
+    // The synthetic planning status' version is zero.
+    let expected = expected.and_then(|(data, tail)| {
+        if word(tail, 4) == 0 {
+            Ok(data.get(offset..).unwrap())
+        } else {
+            Err(FetchObjectMismatch)
+        }
+    });
+    let mut assembly =
+        FileAssembly::new_range(planning, offset_word, u64::MAX, &mut buffer).unwrap();
+    assert_eq!(
+        assembly.next_fetch().unwrap().unwrap().data_cap(),
+        u64::from(length)
+    );
+    assert_eq!(
+        assembly.push(bytes).map(|_| ()).map_err(|err| err.kind),
+        expected.map(|_| ())
+    );
+    if let Ok(data) = expected {
+        assert_eq!(assembly.next_fetch(), Ok(None));
+        assert_eq!(assembly.finish(), Ok((data, DataVersion(0))));
+        let mut complete =
+            FileAssembly::new_range(planning, offset_word, u64::MAX, &mut buffer).unwrap();
+        complete.push(bytes).unwrap();
+        assert_eq!(complete.push(bytes).unwrap_err().kind, RequestInvalid);
+    } else {
+        assert_eq!(assembly.next_fetch().unwrap_err().kind, FetchLengthMismatch);
+        assert_eq!(assembly.push(bytes).unwrap_err().kind, FetchLengthMismatch);
+        assert_eq!(assembly.finish().unwrap_err().kind, FetchLengthMismatch);
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Fixed status replies, unpadded fetch replies, and whole-file assembly.
+//! Fixed status replies, unpadded fetch replies, and file assembly.
 
 use ironafs_proto::fs::{self, FetchPlan, FetchStatus, FileAssembly, StatusReply};
 use ironafs_proto::{
@@ -628,5 +628,97 @@ fn assembly_finish_requires_all_planned_octets_even_at_reply_eof() {
     assert_eq!(
         assembly.finish().unwrap_err().kind,
         ErrorKind::FetchLengthMismatch
+    );
+}
+
+#[test]
+fn range_assembly_refuses_wrong_buffer_size() {
+    let status = planning(10);
+    assert_eq!(FileAssembly::range_buffer_len(status, 3, 2), Ok(2));
+    for size in [1, 3] {
+        assert_eq!(
+            FileAssembly::new_range(status, 3, 2, &mut [0; 3][..size])
+                .unwrap_err()
+                .kind,
+            ErrorKind::RequestInvalid
+        );
+    }
+}
+
+#[test]
+fn range_assembly_refuses_nonfiles_and_unresolved_extents() {
+    let request = FetchStatus::new(FID).unwrap();
+    let mut unresolved = status(1, 10, 3);
+    put_word(&mut unresolved, 16, 1);
+    for (bytes, expected) in [
+        (status(2, 2048, 3), ErrorKind::RangeNotSupported),
+        (status(3, 10, 3), ErrorKind::RangeNotSupported),
+        (unresolved, ErrorKind::ReplyInvalid),
+    ] {
+        let status = request.decode(&bytes).unwrap();
+        assert_eq!(
+            FileAssembly::range_buffer_len(status, 0, 0)
+                .unwrap_err()
+                .kind,
+            expected
+        );
+        assert_eq!(
+            FileAssembly::new_range(status, 0, 0, &mut [])
+                .unwrap_err()
+                .kind,
+            expected
+        );
+    }
+}
+
+#[test]
+fn range_assembly_clips_max_length_from_inside_file() {
+    let plan = planning(10);
+    assert_eq!(FileAssembly::range_buffer_len(plan, 7, u64::MAX), Ok(3));
+    let mut buffer = [0; 3];
+    let mut assembly = FileAssembly::new_range(plan, 7, u64::MAX, &mut buffer).unwrap();
+    let frame = encode_fetch(b"0123456789", &status(1, 10, 3));
+    assembly.push(&frame).unwrap();
+    assert_eq!(assembly.finish(), Ok((&b"789"[..], DataVersion(3))));
+}
+
+#[test]
+fn range_assembly_refuses_finish_before_last_piece() {
+    let length = CHUNK + 1;
+    let offset = u64::from(CHUNK - 1);
+    let mut buffer = [0; 2];
+    let mut assembly = FileAssembly::new_range(planning(length), offset, 2, &mut buffer).unwrap();
+    assembly.push(&reply(1, length, 3, CHUNK)).unwrap();
+    assert_eq!(assembly.next_fetch().unwrap().unwrap().data_cap(), 1);
+    assert_eq!(
+        assembly.finish().unwrap_err().kind,
+        ErrorKind::FetchLengthMismatch
+    );
+}
+
+#[test]
+fn range_assembly_refuses_reuse_after_an_error() {
+    let mut buffer = [0; 2];
+    let mut assembly = FileAssembly::new_range(planning(10), 5, 2, &mut buffer).unwrap();
+    assert_eq!(
+        assembly.push(&reply(1, 10, 4, 10)).unwrap_err().kind,
+        ErrorKind::FetchObjectMismatch
+    );
+    let next = assembly.next_fetch().unwrap_err().kind;
+    let push = assembly.push(&reply(1, 10, 3, 10)).unwrap_err().kind;
+    let finish = assembly.finish().unwrap_err().kind;
+    assert_eq!([next, push, finish], [ErrorKind::FetchLengthMismatch; 3]);
+}
+
+#[test]
+fn range_assembly_refuses_push_after_end() {
+    let mut buffer = [0; 2];
+    let mut assembly = FileAssembly::new_range(planning(10), 5, 2, &mut buffer).unwrap();
+    let frame = reply(1, 10, 3, 10);
+    assembly.push(&frame).unwrap();
+    assert_eq!(assembly.next_fetch(), Ok(None));
+    assert_eq!(
+        assembly.push(&frame).unwrap_err().kind,
+        ErrorKind::RequestInvalid
     );
 }

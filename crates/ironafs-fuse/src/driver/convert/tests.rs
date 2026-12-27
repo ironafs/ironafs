@@ -40,9 +40,9 @@ fn sample_attributes() -> Attributes {
     let mut attrs = make_attrs(NodeId(999), NodeKind::File, 0o1755);
     attrs.size = FileSize::new(513).unwrap();
     attrs.links = 3;
-    attrs.accessed = wall(1_700_000_001, 11);
+    attrs.accessed = Some(wall(1_700_000_001, 11));
     attrs.modified = wall(1_700_000_002, 22);
-    attrs.changed = wall(1_700_000_003, 33);
+    attrs.changed = Some(wall(1_700_000_003, 33));
     attrs.data_version = 7;
     attrs
 }
@@ -77,9 +77,9 @@ fn attributes_to_attr_maps_all_fields_and_computes_blocks() {
             ino: 42,
             size: 513,
             blocks: 2,
-            atime: Timestamp::new(1_700_000_001, 11).unwrap(),
+            atime: Some(Timestamp::new(1_700_000_001, 11).unwrap()),
             mtime: Timestamp::new(1_700_000_002, 22).unwrap(),
-            ctime: Timestamp::new(1_700_000_003, 33).unwrap(),
+            ctime: Some(Timestamp::new(1_700_000_003, 33).unwrap()),
             kind: Kind::File,
             permissions: 0o1755,
             nlink: 3,
@@ -181,29 +181,37 @@ fn attributes_map_unmapped_owner_and_group_to_reserved_non_root_id() {
 fn attributes_refuse_negative_times_and_never_clamp_to_epoch() {
     let before_epoch = [wall(-1, 500_000_000), wall(i64::MIN, 0)];
     for bad in before_epoch {
-        let mut accessed = sample_attributes();
-        accessed.accessed = bad;
-        assert_eq!(attributes_to_attr(1, &accessed), Err(Errno::EIO));
+        let sample = sample_attributes();
+        let accessed = Attributes {
+            accessed: Some(bad),
+            ..sample.clone()
+        };
+        let modified = Attributes {
+            modified: bad,
+            ..sample.clone()
+        };
+        let changed = Attributes {
+            changed: Some(bad),
+            ..sample
+        };
 
-        let mut modified = sample_attributes();
-        modified.modified = bad;
-        assert_eq!(attributes_to_attr(1, &modified), Err(Errno::EIO));
-
-        let mut changed = sample_attributes();
-        changed.changed = bad;
-        assert_eq!(attributes_to_attr(1, &changed), Err(Errno::EIO));
+        for attr in [&accessed, &modified, &changed] {
+            assert_eq!(attributes_to_attr(1, attr), Err(Errno::EIO));
+            assert_eq!(attributes_to_entry(1, attr), Err(Errno::EIO));
+            assert_eq!(attributes_to_statx(1, attr), Err(Errno::EIO));
+        }
     }
 
     // Boundary timestamps at the epoch and at i64::MAX succeed.
     let mut bounds = sample_attributes();
-    bounds.accessed = WallTime::UNIX_EPOCH;
+    bounds.accessed = Some(WallTime::UNIX_EPOCH);
     bounds.modified = wall(i64::MAX, 999_999_999);
-    bounds.changed = wall(0, 999_999_999);
+    bounds.changed = Some(wall(0, 999_999_999));
     let attr = attributes_to_attr(1, &bounds).unwrap();
     let max_ts = Timestamp::new(i64::MAX.unsigned_abs(), 999_999_999).unwrap();
-    assert_eq!(attr.atime, Timestamp::new(0, 0).unwrap());
+    assert_eq!(attr.atime, Timestamp::new(0, 0));
     assert_eq!(attr.mtime, max_ts);
-    assert_eq!(attr.ctime, Timestamp::new(0, 999_999_999).unwrap());
+    assert_eq!(attr.ctime, Timestamp::new(0, 999_999_999));
 }
 
 #[test]
@@ -221,6 +229,72 @@ fn attributes_to_entry_sets_zero_generation_and_assigned_ino() {
     let to = ReplyTo::<shape::Entry>::new(0, 2, 0);
     let reply = to.entry(entry.node, entry.generation, &entry.attr);
     assert_eq!(reply.as_bytes().len(), 144);
+}
+
+#[test]
+fn lookup_and_getattr_substitute_modified_for_each_missing_time() {
+    let sample = sample_attributes();
+    for (accessed, changed, seconds, nanos) in [
+        (
+            sample.accessed,
+            sample.changed,
+            [1_700_000_001u64, 1_700_000_002, 1_700_000_003],
+            [11u32, 22, 33],
+        ),
+        (
+            None,
+            sample.changed,
+            [1_700_000_002, 1_700_000_002, 1_700_000_003],
+            [22, 22, 33],
+        ),
+        (
+            sample.accessed,
+            None,
+            [1_700_000_001, 1_700_000_002, 1_700_000_002],
+            [11, 22, 22],
+        ),
+        (
+            None,
+            None,
+            [1_700_000_002, 1_700_000_002, 1_700_000_002],
+            [22, 22, 22],
+        ),
+    ] {
+        let attrs = Attributes {
+            accessed,
+            changed,
+            ..sample.clone()
+        };
+        let attr = attributes_to_attr(1, &attrs).unwrap();
+        let entry = attributes_to_entry(1, &attrs).unwrap();
+        let getattr = ReplyTo::<shape::Attr>::new(0, 1, 0).attr(&attr);
+        let lookup =
+            ReplyTo::<shape::Entry>::new(0, 2, 0).entry(entry.node, entry.generation, &entry.attr);
+        let expected_seconds = seconds.map(u64::to_le_bytes).concat();
+        let expected_nanos = nanos.map(u32::to_le_bytes).concat();
+        // The seconds and nanoseconds follow ino, size and blocks in fuse_attr.
+        assert_eq!(getattr.as_bytes()[56..80], expected_seconds);
+        assert_eq!(getattr.as_bytes()[80..92], expected_nanos);
+        assert_eq!(lookup.as_bytes()[80..104], expected_seconds);
+        assert_eq!(lookup.as_bytes()[104..116], expected_nanos);
+    }
+}
+
+#[test]
+fn lookup_and_getattr_refuse_pre_epoch_modified_with_each_presence_combination() {
+    let sample = sample_attributes();
+    for accessed in [sample.accessed, None] {
+        for changed in [sample.changed, None] {
+            let attrs = Attributes {
+                accessed,
+                modified: wall(-1, 500_000_000),
+                changed,
+                ..sample.clone()
+            };
+            assert_eq!(attributes_to_attr(1, &attrs), Err(Errno::EIO));
+            assert_eq!(attributes_to_entry(1, &attrs), Err(Errno::EIO));
+        }
+    }
 }
 
 #[test]
@@ -256,6 +330,10 @@ fn attributes_to_statx_preserves_birth_time_absence_and_presence() {
     assert_eq!(attributes_to_statx(12, &negative_birth), Err(Errno::EIO));
     let getattr = attributes_to_attr(12, &negative_birth);
     assert_eq!(getattr, Ok(base_attr));
+    assert_eq!(
+        attributes_to_entry(12, &negative_birth).unwrap().attr,
+        base_attr
+    );
 }
 
 #[test]

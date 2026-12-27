@@ -109,21 +109,28 @@ fn entry_reference(
     let entry_flags = word(bytes, 252);
     let released = entry_flags == 0x3000 && (flags == [0x14, 0x12] || flags == [0x14, 0x12, 0x12]);
     let writable = entry_flags == 0x1000 && (flags == [0x14] || flags == [0x14, 0x32]);
-    let (id_word, candidates) = match version {
-        Version::ReadWrite if released || writable => (248, 0..1),
-        Version::ReadOnly if released => (249, 1..count),
-        _ => return Err(Offline),
-    };
-    let id = word(bytes, id_word);
-    if id == 0 {
-        return Err(Offline);
-    }
+    let id = word(
+        bytes,
+        if version == Version::ReadWrite {
+            248
+        } else {
+            249
+        },
+    );
     if id > 0x7fff_ffff {
         return Err(ReplyInvalid);
     }
     let servers: Vec<_> = (0..count)
         .map(|row| read_uuid(bytes, 66 + 11 * row, false))
         .collect::<Result<_, _>>()?;
+    let candidates = match version {
+        Version::ReadWrite if released || writable => 0..1,
+        Version::ReadOnly if released => 1..count,
+        _ => return Err(Offline),
+    };
+    if id == 0 {
+        return Err(Offline);
+    }
     let sites = servers
         .into_iter()
         .zip(flags)
@@ -237,8 +244,8 @@ fn check_resolution(entry: VolumeEntry<'_>, sites: &[Site]) {
 
 #[track_caller]
 fn check_entry_encoding(bytes: &[u8], name: &[u8], version: Version, entry: VolumeEntry<'_>) {
-    // Re-encode the interpreted projection. The uninterpreted fields may
-    // vary independently, including the unrequested volume id and unused rows.
+    // Re-encode the selected entry. The unselected ID and unused rows
+    // may vary independently of that selection.
     let name_wire = words(name.iter().copied().map(u32::from).chain([0]));
     assert_eq!(bytes.get(..name_wire.len()), Some(name_wire.as_slice()));
     let id = if version == Version::ReadWrite {
@@ -290,6 +297,8 @@ fn check_entry_encoding(bytes: &[u8], name: &[u8], version: Version, entry: Volu
     let actual = Lookup::new(name, name, version)
         .unwrap()
         .decode(&changed, &mut LookupDiagnostics::default())
+        .unwrap()
+        .entry
         .unwrap();
     assert_eq!((actual.volume, actual.flags), (entry.volume, entry.flags));
     assert!(actual.sites().eq(entry.sites()));
@@ -317,6 +326,17 @@ pub(crate) fn check_entry(bytes: &[u8], name: &[u8], version: Version) -> Result
     let actual = request
         .decode(bytes, &mut diagnostics)
         .map_err(|error| error.kind);
+    assert_eq!(
+        actual
+            .as_ref()
+            .map(|reply| (reply.read_write_id, reply.read_only_id))
+            .map_err(|error| *error),
+        match &expected {
+            Ok(_) | Err(Offline) => Ok((VolumeId(word(bytes, 248)), word(bytes, 249))),
+            Err(error) => Err(*error),
+        }
+    );
+    let actual = actual.and_then(|reply| reply.entry.map_err(|error| error.kind));
     assert_eq!(
         actual.map(|entry| (entry.volume, entry.flags, entry.sites().collect())),
         expected

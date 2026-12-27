@@ -35,9 +35,9 @@ fn sample_attr() -> Attr {
         ino: 0x0102,
         size: 5000,
         blocks: 10,
-        atime: Timestamp::new(1_700_000_000, 1).unwrap(),
+        atime: Some(Timestamp::new(1_700_000_000, 1).unwrap()),
         mtime: Timestamp::new(1_700_000_001, 2).unwrap(),
-        ctime: Timestamp::new(1_700_000_002, 999_999_999).unwrap(),
+        ctime: Some(Timestamp::new(1_700_000_002, 999_999_999).unwrap()),
         kind: Kind::File,
         permissions: 0o644,
         nlink: 1,
@@ -233,6 +233,40 @@ fn statx_clears_set_id_bits() {
     let reply = to::<shape::Statx>().statx(&value, None);
     let mode = u16::from_le_bytes(reply.as_bytes()[76..78].try_into().unwrap());
     assert_eq!(mode, 0o101_777);
+}
+
+#[test]
+fn statx_marks_an_absent_time_and_shows_the_modification_time() {
+    let sample = sample_attr();
+    let birth = Timestamp::new(1_600_000_000, 5);
+    for (atime, ctime, birth, mask) in [
+        (None, sample.ctime, None, 0x7df_u32),
+        (sample.atime, None, None, 0x77f),
+        (None, None, None, 0x75f),
+        (None, None, birth, 0xf5f),
+    ] {
+        let given = Attr {
+            atime,
+            ctime,
+            ..sample
+        };
+        let shown = Attr {
+            atime: atime.or(Some(sample.mtime)),
+            ctime: ctime.or(Some(sample.mtime)),
+            ..sample
+        };
+        let reply = to::<shape::Statx>().statx(&given, birth);
+        let mut expected = to::<shape::Statx>()
+            .statx(&shown, birth)
+            .as_bytes()
+            .to_vec();
+        expected[48..52].copy_from_slice(&mask.to_le_bytes());
+        assert_eq!(reply.as_bytes(), expected);
+        // Modification time: 1,700,000,001 s and 2 ns, in both layouts' order.
+        let modified = [&1_700_000_001_u64.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
+        assert_eq!(reply.as_bytes()[112..124] == modified, atime.is_none());
+        assert_eq!(reply.as_bytes()[144..156] == modified, ctime.is_none());
+    }
 }
 
 #[test]
