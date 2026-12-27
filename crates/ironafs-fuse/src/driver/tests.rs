@@ -12,16 +12,16 @@ use ironafs_vfs::{
     ReadData, Reply as VfsReply, RequestId, VfsError,
 };
 
-use super::answer::{AnswerPlan, OpenToken, Undo, plan_answer};
+use super::answer::{AnswerPlan, Undo, plan_answer};
 use super::convert::MIN_LISTING_BUDGET;
+use super::decision::{BindingOp, CallerOp, Decision, ExpectedHandle, HandleCall, HandleOp};
 use super::driver_support::{
     access_frame, destroy_frame, forget_frame, frame, getattr_frame, init_frame, interrupt_frame,
     lookup_frame, make_attrs, notify_reply_frame, open_frame, read_frame, readdir_frame,
     release_frame, releasedir_frame, reply_header, statfs_frame, statx_frame,
 };
-use super::reader::{
-    BindingOp, CallerOp, Decision, ExpectedHandle, HandleCall, HandleOp, decide_request,
-};
+use super::encoding::OpenToken;
+use super::reader::decide_request;
 use super::{DRIVER_ID_FLOOR, DriverError, HandleKind, PendingReply, swap_node_id};
 use crate::Errno;
 use crate::init::{ALLOWED, DIRECT_IO_ALLOW_MMAP, DRIVER_INIT_CONFIG, INIT_EXT, InitRefused};
