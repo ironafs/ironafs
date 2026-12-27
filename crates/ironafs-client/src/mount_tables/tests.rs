@@ -13,8 +13,8 @@ use ironafs_vfs::{
 };
 
 use super::{
-    Authority, MountTables,
-    handles::{HandleKind, HandleState, HandleUse, KeptRight, LocationEvidence},
+    Authority, LocationEvidence, MountTables,
+    handles::{HandleKind, HandleState, HandleUse, KeptRight},
 };
 
 mod model;
@@ -26,8 +26,8 @@ const GENERATION: CredentialGeneration = CredentialGeneration(7);
 const UID: u32 = 1000;
 const WHO: Attestation = Attestation::FuseUid { uid: UID };
 const LOCATION: LocationEvidence = LocationEvidence {
-    read_write: Some(VolumeId(4)),
-    read_only: Some(VolumeId(8)),
+    read_write_id: Some(VolumeId(4)),
+    read_only_id: Some(VolumeId(8)),
     server: Some(ServerUuid([3; 16])),
 };
 
@@ -470,11 +470,11 @@ fn kept_right_narrows_data_access_but_does_not_gate_attributes() {
 fn location_changes() -> [LocationEvidence; 3] {
     [
         LocationEvidence {
-            read_write: Some(VolumeId(88)),
+            read_write_id: Some(VolumeId(88)),
             ..LOCATION
         },
         LocationEvidence {
-            read_only: Some(VolumeId(89)),
+            read_only_id: Some(VolumeId(89)),
             ..LOCATION
         },
         LocationEvidence {
@@ -556,11 +556,11 @@ fn missing_location_is_offline_unless_a_known_value_differs() {
     let mut active = handle(&mut tables, &cap, root).unwrap();
     for evidence in [
         LocationEvidence {
-            read_write: None,
+            read_write_id: None,
             ..LOCATION
         },
         LocationEvidence {
-            read_only: None,
+            read_only_id: None,
             ..LOCATION
         },
         LocationEvidence {
@@ -574,7 +574,7 @@ fn missing_location_is_offline_unless_a_known_value_differs() {
     }
     assert_eq!(
         active.check_location(LocationEvidence {
-            read_write: None,
+            read_write_id: None,
             ..location_changes()[2]
         }),
         Err(VfsError::Stale)
@@ -777,7 +777,7 @@ fn identity_and_open_refusals_leave_reservation_counters_intact() {
             root,
             HandleKind::Directory,
             LocationEvidence {
-                read_only: None,
+                read_only_id: None,
                 ..LOCATION
             },
             2,
