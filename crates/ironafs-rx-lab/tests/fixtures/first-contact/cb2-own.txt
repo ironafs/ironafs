@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A fileserver's two questions at first contact, and the answers of IronAFS's unshipped
+# prototype, which two servers accepted (CB2, first run).
+#
+# Fixture provenance: black-box observation of released software by IronAFS's
+# contributors. EXECUTED 2026-12-26 UTC, first of the two answer runs of
+# docs/specs/rx.md 12.1 (SR5): a fresh installation of a closed lab of three
+# virtual machines with a synthetic cell, on Debian 13 (Linux 6.12.122-1). The
+# servers ran OpenAFS 1.8.16.1-1 from Debian. The client was IronAFS's own
+# unshipped prototype. Recording 001 of that run, client side.
+# tcpdump 4.99.5-2, no protocol analyser; null security class. The recordings
+# are kept in the maintainer's private evidence.
+# Exercised: the prototype's anonymous reads over IPv4, and in them each server's
+# first contact with the client. One release, one network path, first
+# contact only.
+# Observed of the released servers: both questions, 65538 as call 1 and 213 as
+# call 2 on one connection, with the last eight identity words of 213
+# sign-extended; and that both servers acknowledged both answers and
+# completed the opening call and every read.
+# Not an observation of released software: the octets of the 65538 answer. IronAFS
+# chose them (docs/specs/callbacks.md 5.5, point 3): count 0, empty tables, one
+# capability word of 0, identity octets zero-extended.
+# Synthetic: both identities: 01234567-89ab-4def-807f-fedcba987654 in the answer,
+# and fedcba98-7654-4321-8fed-cba987654321 in the 213 question. The 44 argument
+# octets of 213 have the shape of an identity; what they mean is not claimed.
+# Each line: procedure, what it is, then the payload after the 28-octet Rx header
+# in hex. Rx headers and ACKs are left out.
+65538 question | 00010002
+65538 answer | 0000000001234567000089ab00004def000000800000007f000000fe000000dc000000ba0000009800000076000000540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000
+213 question | 000000d5fedcba980000765400004321ffffff8fffffffedffffffcbffffffa9ffffff87000000650000004300000021
+213 answer, no octets |

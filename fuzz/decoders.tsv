@@ -18,6 +18,7 @@ crate	ironafs-net	none	Copies datagrams between the system and the caller and re
 crate	ironafs-os	sites
 crate	ironafs-proto	decoders
 crate	ironafs-rx	decoders
+crate	ironafs-rx-lab	none	Passes datagrams to the connection owner and writes two fixed answers; it reads no octet from outside.
 crate	ironafs-sim	tooling	The deterministic simulator and its replay; test-only, never built into a shipped binary.
 crate	ironafs-test-support	tooling	Test generators and helpers; never built into a shipped binary.
 crate	ironafs-time	none	Clock and randomness interfaces and time types; no decoder.

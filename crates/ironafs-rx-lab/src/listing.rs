@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One run of the listing program (callbacks.md, 5.1.1, point 2, "Evidence
+//! program"): one volume, one deadline, nothing kept.
+
+use std::{
+    error::Error,
+    ffi::OsStr,
+    fmt::{self, Write as _},
+    io::{self, Write},
+    net::Ipv4Addr,
+    sync::Arc,
+    time::Duration,
+};
+
+use ironafs_client::{
+    Close, Context, Datagram, ListingError, ListingRequest, Owner, Policy, time::deadline_after,
+};
+use ironafs_config::{CellName, Protocol};
+use ironafs_proto::vl::{Lookup, Version};
+use ironafs_time::{Clock, ClockKind, Registration, Rng, Stamp, Waker, Watch, WatchFull};
+
+use crate::{IDENTITY_QUESTION, Identity, LINK_ENDPOINT};
+
+#[cfg(test)]
+mod tests;
+
+/// The whole run's time on the boot clock.
+const TIME: Duration = Duration::from_secs(120);
+/// The hand-off margin that the specification proposes.
+const MARGIN: Duration = Duration::from_millis(50);
+/// The largest in-flight charge: a whole directory plus its reply allowance
+/// (directory-format.md, 5.2; vl-fs-read.md, 5.2) and eight request words.
+const BUDGET: usize = 51_200 + 2_048 + 32;
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The address of this host in the lab network.
+    pub local: Ipv4Addr,
+    /// The cell's name, for the policy only; it is not sent.
+    pub cell: CellName,
+    /// The volume's base name.
+    pub volume: Vec<u8>,
+    /// The volume-location server.
+    pub location: Ipv4Addr,
+    /// The only fileserver addresses that may be asked.
+    pub files: Vec<Ipv4Addr>,
+}
+
+impl Plan {
+    /// Reads the arguments after the program's name.
+    ///
+    /// # Errors
+    ///
+    /// Names the argument that is missing or not of its form.
+    pub fn parse(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Self, BadArgument> {
+        let mut args = args.into_iter();
+        let mut next = |name| args.next().ok_or(BadArgument(name));
+        let local = address(next("LOCAL-ADDRESS")?.as_ref(), "LOCAL-ADDRESS")?;
+        let cell = CellName::new(next("CELL")?.as_ref().as_encoded_bytes())
+            .map_err(|_| BadArgument("CELL"))?;
+        let volume = next("VOLUME")?;
+        let volume = volume.as_ref().as_encoded_bytes();
+        Lookup::new(volume, volume, Version::ReadWrite).map_err(|_| BadArgument("VOLUME"))?;
+        let location = address(next("LOCATION-SERVER")?.as_ref(), "LOCATION-SERVER")?;
+        let mut files = vec![address(next("FILESERVER")?.as_ref(), "FILESERVER")?];
+        for text in args {
+            files.push(address(text.as_ref(), "FILESERVER")?);
+        }
+        Ok(Self {
+            local,
+            cell,
+            volume: volume.to_vec(),
+            location,
+            files,
+        })
+    }
+}
+
+/// An individual IPv4 address, including loopback for a local test venue.
+fn address(text: &OsStr, name: &'static str) -> Result<Ipv4Addr, BadArgument> {
+    text.to_str()
+        .and_then(|text| text.parse().ok())
+        // One address of this host or of a server, never all or a group.
+        .filter(|address: &Ipv4Addr| {
+            !address.is_unspecified() && !address.is_multicast() && !address.is_broadcast()
+        })
+        .ok_or(BadArgument(name))
+}
+
+/// An argument that is missing or not of its form.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BadArgument(pub &'static str);
+
+impl fmt::Display for BadArgument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "missing or bad argument: {}", self.0)
+    }
+}
+
+impl Error for BadArgument {}
+
+/// Why a run failed.
+#[derive(Debug)]
+pub enum RunError {
+    /// No host UUID could be drawn.
+    Random,
+    /// The clock gave no deadline.
+    Clock,
+    /// The answering side refused its service.
+    Service,
+    /// The listing failed.
+    Listing(ListingError),
+    /// The listing was accepted, but writing it failed.
+    Output(io::Error),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Random => f.write_str("the random source failed"),
+            Self::Clock => f.write_str("the clock failed"),
+            Self::Service => f.write_str("the callback service was refused"),
+            Self::Listing(error) => error.fmt(f),
+            Self::Output(error) => write!(f, "writing the listing failed: {error}"),
+        }
+    }
+}
+
+impl Error for RunError {}
+
+/// What the owner counted over a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Datagrams that could cross a fileserver's result.
+    pub suspect: u64,
+    /// Socket errors.
+    pub hints: u64,
+    /// Ready answers that were not sent.
+    pub refused: u64,
+}
+
+impl fmt::Display for Counts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "suspect={} hints={} refused={}",
+            self.suspect, self.hints, self.refused
+        )
+    }
+}
+
+/// The arrival from which all calls in the run count their deadline.
+struct Request {
+    arrival: Stamp,
+}
+
+/// Runs one root listing and returns its counts even when it fails.
+/// The UUID is drawn for this run and dropped with it.
+///
+/// The entire accepted listing is rendered before output starts. An I/O
+/// failure can leave bytes that the writer already accepted.
+pub fn run(
+    plan: &Plan,
+    io: impl Datagram,
+    clock: &dyn Clock,
+    random: &dyn Rng,
+    out: &mut dyn Write,
+) -> (Counts, Result<(), RunError>) {
+    let mut counts = Counts::default();
+    let result = list(plan, io, clock, random, out, &mut counts);
+    (counts, result)
+}
+
+fn list(
+    plan: &Plan,
+    io: impl Datagram,
+    clock: &dyn Clock,
+    random: &dyn Rng,
+    out: &mut dyn Write,
+    counts: &mut Counts,
+) -> Result<(), RunError> {
+    let request = Request {
+        arrival: clock.sample().map_err(|_| RunError::Clock)?,
+    };
+    let deadline = deadline_after(clock, ClockKind::Boot, &request.arrival, TIME)
+        .map_err(|_| RunError::Clock)?;
+    let identity = Identity::new(host_uuid(random)?);
+    let procedures = identity.procedures();
+    let context = Context {
+        cell: &plan.cell,
+        protocol: Protocol::Afs3,
+        configuration: 1,
+        credential: (1, 1),
+    };
+    // No setting is given, so the specified defaults hold: anonymous access
+    // is allowed, without a token and without an authenticated intent.
+    let policy = Policy::new(context, None, None, false, false);
+    let mut owner = Owner::new(
+        io,
+        clock,
+        random,
+        LINK_ENDPOINT,
+        Some(policy),
+        (&procedures, &IDENTITY_QUESTION),
+        (MARGIN, BUDGET),
+    )
+    .map_err(|_| RunError::Service)?;
+    let listed = owner.list_root(&ListingRequest {
+        volume: &plan.volume,
+        location: plan.location,
+        location_loopback_only: plan.location.is_loopback(),
+        file_addresses: &plan.files,
+        deadline,
+        cancel: Arc::new(Never),
+    });
+    owner.close(Close::Shutdown);
+    owner.finish_close();
+    *counts = Counts {
+        suspect: owner.suspect_count(),
+        hints: owner.socket_hints(),
+        refused: owner.acceptor_reply_refused(),
+    };
+    drop(owner);
+    let names = listed.map_err(RunError::Listing)?;
+    let closed = clock.sample().map_err(|_| RunError::Clock)?;
+    if closed.doubt.boot != deadline.latched_doubt() {
+        return Err(RunError::Clock);
+    }
+    print(&names, out).map_err(RunError::Output)
+}
+
+/// A random UUID, marked as one (version 4).
+fn host_uuid(random: &dyn Rng) -> Result<[u8; 16], RunError> {
+    let mut uuid = [0; 16];
+    random.fill(&mut uuid).map_err(|_| RunError::Random)?;
+    let [_, _, _, _, _, _, version, _, variant, ..] = &mut uuid;
+    *version = *version & 0x0f | 0x40;
+    *variant = *variant & 0x3f | 0x80;
+    Ok(uuid)
+}
+
+/// Submits a complete escaped listing and reports write or flush failure.
+fn print(names: &[Vec<u8>], out: &mut dyn Write) -> io::Result<()> {
+    let mut text = String::new();
+    for name in names {
+        escape(name, &mut text);
+        text.push('\n');
+    }
+    out.write_all(text.as_bytes())?;
+    out.flush()
+}
+
+/// Appends a name that no terminal reads as anything but text.
+fn escape(name: &[u8], text: &mut String) {
+    for &octet in name {
+        match octet {
+            b'\\' => text.push_str("\\\\"),
+            0x20..=0x7e => text.push(char::from(octet)),
+            _ => {
+                // Writing to a string does not fail.
+                let _ = write!(text, "\\x{octet:02x}");
+            }
+        }
+    }
+}
+
+/// The run has no cancel key: ending the process ends it.
+struct Never;
+
+impl Watch for Never {
+    fn is_set(&self) -> bool {
+        false
+    }
+
+    fn register(&self, _waker: Arc<dyn Waker>) -> Result<Registration, WatchFull> {
+        Ok(Registration::new(0))
+    }
+
+    fn deregister(&self, _registration: Registration) {}
+}
