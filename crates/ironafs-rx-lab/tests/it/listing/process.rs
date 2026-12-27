@@ -379,6 +379,13 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
         let report = String::from_utf8(output.stderr).unwrap();
         println!("{kind:?} silent={silent}: {elapsed:?}, {sent} sent, {report}");
         assert!(sent > 100, "{kind:?}");
+        // Only the server's own callback counts as suspect here, never the
+        // stranger's noise.
+        let calm = ["suspect=0 ", "suspect=1 "];
+        assert!(
+            kind == Flood::Starts || calm.iter().any(|count| report.contains(count)),
+            "{kind:?}: {report}"
+        );
         if output.status.code() == Some(0) {
             assert_eq!(output.stdout, expected);
             assert!(!silent);
