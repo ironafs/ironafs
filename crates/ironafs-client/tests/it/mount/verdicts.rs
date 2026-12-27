@@ -351,6 +351,7 @@ fn large_reads_clip_to_eof_and_only_fetch_intersecting_pieces() {
             (eof - 1, 6, &[&last][..], &b"z"[..], &[last_offset][..]),
             (eof, 6, &[&first][..], &b""[..], &[0][..]),
             (eof + 1, 6, &[&first][..], &b""[..], &[0][..]),
+            (1 << 31, 6, &[&first][..], &b""[..], &[0][..]),
         ] {
             let before = rig.calls().len();
             let bodies: Vec<_> = [status.as_slice()]

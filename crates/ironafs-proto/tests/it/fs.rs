@@ -552,24 +552,34 @@ fn assembly_discards_changed_or_incomplete_objects() {
         ErrorKind::RequestInvalid
     );
     for (initial_len, final_len, version, count, error) in [
-        (length, length, 5, 11, ErrorKind::FetchObjectMismatch),
-        (length, length - 1, 4, 10, ErrorKind::FetchObjectMismatch),
+        (Some(length), length, 5, 11, ErrorKind::FetchObjectMismatch),
         (
+            Some(length),
             length - 1,
+            4,
+            10,
+            ErrorKind::FetchObjectMismatch,
+        ),
+        (
+            Some(length - 1),
             length - 1,
             4,
             10,
             ErrorKind::FetchLengthMismatch,
         ),
+        (None, 4_194_305, 4, CHUNK, ErrorKind::FetchLengthMismatch),
     ] {
         let mut assembly = FileAssembly::new(planning(length), &mut buffer).unwrap();
-        assembly.push(&reply(1, initial_len, 4, CHUNK)).unwrap();
+        if let Some(initial_len) = initial_len {
+            assembly.push(&reply(1, initial_len, 4, CHUNK)).unwrap();
+        }
         assert_eq!(
             assembly
                 .push(&reply(1, final_len, version, count))
                 .unwrap_err()
                 .kind,
-            error
+            error,
+            "reply length {final_len}, version {version}"
         );
         assert_eq!(
             assembly.next_fetch().unwrap_err().kind,
