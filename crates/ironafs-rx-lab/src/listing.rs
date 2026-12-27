@@ -15,13 +15,13 @@ use std::{
 };
 
 use ironafs_client::{
-    Close, Context, Datagram, ListingError, ListingRequest, Owner, Policy, time::deadline_after,
+    Context, Datagram, ListingError, ListingRequest, Owner, Policy, time::deadline_after,
 };
 use ironafs_config::{CellName, Protocol};
 use ironafs_proto::vl::{Lookup, Version};
-use ironafs_time::{Clock, ClockKind, Registration, Rng, Stamp, Waker, Watch, WatchFull};
+use ironafs_time::{Clock, ClockKind, Registration, Rng, Waker, Watch, WatchFull};
 
-use crate::{IDENTITY_QUESTION, Identity, LINK_ENDPOINT};
+use crate::{IDENTITY_QUESTION, Identity, LINK_ENDPOINT, Start};
 
 #[cfg(test)]
 mod tests;
@@ -197,11 +197,6 @@ impl From<ListingError> for RunError {
     }
 }
 
-/// The arrival from which all calls in the run count their deadline.
-struct Request {
-    arrival: Stamp,
-}
-
 /// The accepted output before any of it is handed to the writer.
 enum Contents {
     Names(Vec<Vec<u8>>),
@@ -233,12 +228,10 @@ fn list(
     out: &mut dyn Write,
     counts: &mut Counts,
 ) -> Result<(), RunError> {
-    let request = Request {
-        arrival: clock.sample().map_err(|_| RunError::Clock)?,
-    };
+    let request = Start::sample(clock).map_err(|_| RunError::Clock)?;
     let deadline = deadline_after(clock, ClockKind::Boot, &request.arrival, TIME)
         .map_err(|_| RunError::Clock)?;
-    let identity = Identity::new(host_uuid(random)?);
+    let identity = Identity::draw(random).map_err(|_| RunError::Random)?;
     let procedures = identity.procedures();
     let context = Context {
         cell: &plan.cell,
@@ -285,8 +278,7 @@ fn list(
             }
         }
     };
-    owner.close(Close::Shutdown);
-    owner.finish_close();
+    crate::mount::close_owner(&mut owner);
     *counts = Counts {
         suspect: owner.suspect_count(),
         hints: owner.socket_hints(),
@@ -305,16 +297,6 @@ fn list(
     out.write_all(&bytes)
         .and_then(|()| out.flush())
         .map_err(output_error)
-}
-
-/// A random UUID, marked as one (version 4).
-fn host_uuid(random: &dyn Rng) -> Result<[u8; 16], RunError> {
-    let mut uuid = [0; 16];
-    random.fill(&mut uuid).map_err(|_| RunError::Random)?;
-    let [_, _, _, _, _, _, version, _, variant, ..] = &mut uuid;
-    *version = *version & 0x0f | 0x40;
-    *variant = *variant & 0x3f | 0x80;
-    Ok(uuid)
 }
 
 /// Renders a complete escaped listing before any write.
@@ -341,8 +323,8 @@ fn escape(name: &[u8], text: &mut String) {
     }
 }
 
-/// The run has no cancel key: ending the process ends it.
-struct Never;
+/// The lab run has no cancel key. Ending the process ends it.
+pub(crate) struct Never;
 
 impl Watch for Never {
     fn is_set(&self) -> bool {

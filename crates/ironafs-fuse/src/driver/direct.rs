@@ -305,8 +305,7 @@ impl DirectState {
                 let entry = self
                     .handles
                     .position(call.fh)
-                    .and_then(|position| self.handles.entries.get(position))
-                    .filter(|(_, kind, _)| call.expected.matches(*kind));
+                    .and_then(|position| self.handles.entries.get(position));
                 let Some((_, _, handle)) = entry else {
                     self.submit(device, pending.error(Errno::ESTALE))?;
                     return Ok(None);

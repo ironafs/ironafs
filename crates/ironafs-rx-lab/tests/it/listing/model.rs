@@ -3,20 +3,19 @@
 
 //! The two model servers shared by the datagram and process tests.
 
-use std::{collections::VecDeque, net::Ipv4Addr, path::Path};
+use std::{collections::VecDeque, net::Ipv4Addr};
 
 use ironafs_proto::{fs, vl};
 use ironafs_rx::{
     ServiceId,
-    packet::{
-        HEADER_SIZE, Header, PACKET_MAX, PAYLOAD_MAX, SendHeader, encode_reply, encode_request,
-    },
+    packet::{HEADER_SIZE, Header, SendHeader},
 };
-use ironafs_test_support::wire::{fixture, read_fixture};
+use ironafs_rx_lab::model::{Listing, fetch_body, packet, reply};
+use ironafs_test_support::wire::fixture;
 
 use crate::service::{OWN, payload};
 
-pub(super) const VOLUME: &str = "vol.only1";
+pub(super) use ironafs_rx_lab::model::VOLUME;
 pub(super) const NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nbig.bin\n";
 pub(super) const CHILD_NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nlinkjw\n";
 pub(super) const CHILD: &str = "mid.bin";
@@ -27,7 +26,6 @@ pub(super) const PIECE: usize = 262_144;
 pub(super) const LIMIT: usize = 4_194_304;
 const CHILD_ID: [u32; 2] = [4, 3];
 const FILE_CHILD_ID: [u32; 2] = [33, 89];
-const FILE_ID: [u8; 12] = [0x20, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0, 1];
 const SR3: &str = include_str!("../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
 const INIT_STATE_CALL: u32 = 3;
 
@@ -56,41 +54,18 @@ pub(super) struct Model {
 
 impl Model {
     pub(super) fn new(address: Ipv4Addr, outcome: Reply) -> Self {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures");
-        let capture = |name: &str| read_fixture(&dir, name);
-        let mut lookup = capture("vl/vl-lookup-9.request.hex");
-        lookup[8..17].copy_from_slice(VOLUME.as_bytes());
-        let mut addrs = capture("vl/vl-get-addrs.reply.hex");
-        addrs[56..60].copy_from_slice(&address.octets());
-
-        let mut status_request = capture("fs/fs-fetch-status.request.hex");
-        status_request[4..16].copy_from_slice(&FILE_ID);
-        let mut fetch_request = capture("fs/fs-fetch-data64-whole.request.hex");
-        fetch_request[4..16].copy_from_slice(&FILE_ID);
-
-        let status_reply = capture("fs/fs-fetch-status-directory.reply.hex");
-        let mut data = data_reply(
-            &capture("directory/directory-3-files.page.hex"),
-            &status_reply,
-        );
+        let Listing {
+            requests,
+            mut replies,
+        } = Listing::new(address).unwrap();
         if outcome == Reply::Denied {
             // Deny on the last reply, after all RPCs, so the test also
             // requires the operation's publication checks before output.
-            data[8 + 2048 + 28..8 + 2048 + 36].fill(0);
+            replies[3][8 + 2048 + 28..8 + 2048 + 36].fill(0);
         }
         Self {
-            requests: vec![
-                lookup,
-                capture("vl/vl-get-addrs.request.hex"),
-                status_request,
-                fetch_request,
-            ],
-            replies: vec![
-                capture("vl/vl-entry-rw-only.reply.hex"),
-                addrs,
-                status_reply,
-                data,
-            ],
+            requests: requests.into(),
+            replies: replies.into(),
             outcome,
             interruption: None,
             calls: 0,
@@ -145,7 +120,7 @@ impl Model {
             request[20..24].copy_from_slice(&u32::try_from(offset).unwrap().to_be_bytes());
             request[28..32].copy_from_slice(&u32::try_from(PIECE).unwrap().to_be_bytes());
             self.requests.push(request);
-            self.replies.push(data_reply(&bytes[offset..end], &status));
+            self.replies.push(fetch_body(&bytes[offset..end], &status));
         }
         bytes
     }
@@ -180,15 +155,13 @@ impl Model {
     /// Extends the fixture to the directory limit with empty tagged pages.
     pub(super) fn largest_root(&mut self) {
         self.replies[2][12..16].copy_from_slice(&51_200_u32.to_be_bytes());
-        let mut data = 51_200_u64.to_be_bytes().to_vec();
-        data.extend_from_slice(&self.replies[3][8..8 + 2048]);
-        data[8..10].copy_from_slice(&25_u16.to_be_bytes());
-        data.resize(8 + 51_200, 0);
-        for page in data[8 + 2048..].as_chunks_mut::<2048>().0 {
+        let mut data = self.replies[3][8..8 + 2048].to_vec();
+        data[..2].copy_from_slice(&25_u16.to_be_bytes());
+        data.resize(51_200, 0);
+        for page in data[2048..].as_chunks_mut::<2048>().0 {
             page[2..4].copy_from_slice(&1234_u16.to_be_bytes());
         }
-        data.extend_from_slice(&self.replies[2]);
-        self.replies[3] = data;
+        self.replies[3] = fetch_body(&data, &self.replies[2]);
     }
 
     /// Gives a root file another name of the same length.
@@ -311,7 +284,7 @@ impl Model {
                         5,
                         &205_u32.to_be_bytes(),
                     )];
-                    packets.extend(reply(key, &self.replies[step]));
+                    packets.extend(reply(key, &self.replies[step]).unwrap());
                     packets
                 }
                 _ => panic!("unsupported interruption"),
@@ -323,7 +296,7 @@ impl Model {
             (Reply::Abort, 3) => vec![packet(key, 0, 4, 0, &106_u32.to_be_bytes())],
             _ if step == 2 && self.answers < 2 => self.first_questions(key),
             (Reply::FirstContact, _) if step <= 3 => self.recorded_reply(key, step),
-            _ => reply(key, &self.replies[step]),
+            _ => reply(key, &self.replies[step]).unwrap(),
         }
     }
 
@@ -356,7 +329,7 @@ impl Model {
                 if self.outcome == Reply::FirstContact {
                     self.recorded_reply(status, 2)
                 } else {
-                    reply(status, &self.replies[2])
+                    reply(status, &self.replies[2]).unwrap()
                 }
             }
             _ => panic!("unexpected callback answer"),
@@ -438,7 +411,7 @@ impl Model {
             2 | 3 => 2,
             _ => 3,
         };
-        let mut data = reply(SendHeader { serial, ..request }, &self.replies[step]);
+        let mut data = reply(SendHeader { serial, ..request }, &self.replies[step]).unwrap();
         // The third call has sent its answer to the ping already.
         let mut ack = SendHeader {
             serial: request.serial + 1 + u32::from(self.calls == 3),
@@ -459,13 +432,6 @@ impl Model {
             .push_back((recorded_ack(ack, completion), Vec::new()));
         data
     }
-}
-
-fn data_reply(data: &[u8], status: &[u8]) -> Vec<u8> {
-    let mut reply = u64::try_from(data.len()).unwrap().to_be_bytes().to_vec();
-    reply.extend_from_slice(data);
-    reply.extend_from_slice(status);
-    reply
 }
 
 /// Rebinds the recorded ACK to the model call, preserving its flags and body.
@@ -518,40 +484,5 @@ fn question_header(call: u32) -> SendHeader {
 }
 
 pub(super) fn question_packet(call: u32, sample: &str) -> Vec<u8> {
-    let mut bytes = vec![0; PACKET_MAX];
-    let len = encode_request(question_header(call), &payload(OWN, sample), &mut bytes).unwrap();
-    bytes.truncate(len);
-    bytes
-}
-
-fn reply(mut key: SendHeader, body: &[u8]) -> Vec<Vec<u8>> {
-    if body.len() <= PAYLOAD_MAX {
-        let mut bytes = vec![0; PACKET_MAX];
-        let len = encode_reply(key, body, &mut bytes).unwrap();
-        bytes.truncate(len);
-        return vec![bytes];
-    }
-
-    let chunks = body.chunks(PAYLOAD_MAX);
-    let count = chunks.len();
-    chunks
-        .enumerate()
-        .map(|(index, chunk)| {
-            let seq = u32::try_from(index + 1).unwrap();
-            key.serial += 1;
-            packet(key, seq, 1, if index + 1 == count { 4 } else { 0 }, chunk)
-        })
-        .collect()
-}
-
-/// Plain words for split DATA and ABORT, which have no public encoder.
-fn packet(key: SendHeader, seq: u32, kind: u8, flags: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for word in [key.epoch, key.connection, key.call, seq, key.serial] {
-        bytes.extend(word.to_be_bytes());
-    }
-    bytes.extend([kind, flags, 0, 0, 0, 0]);
-    bytes.extend(key.service.0.to_be_bytes());
-    bytes.extend(body);
-    bytes
+    packet(question_header(call), 1, 1, 5, &payload(OWN, sample))
 }

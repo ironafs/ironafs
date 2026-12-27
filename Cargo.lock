@@ -97,12 +97,14 @@ version = "0.0.0"
 dependencies = [
  "ironafs-client",
  "ironafs-config",
+ "ironafs-fuse",
  "ironafs-net",
  "ironafs-os",
  "ironafs-proto",
  "ironafs-rx",
  "ironafs-test-support",
  "ironafs-time",
+ "ironafs-vfs",
 ]
 
 [[package]]
