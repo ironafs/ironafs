@@ -185,3 +185,78 @@ fn root_refuses_grant_without_listing_rights() {
 fn root_refuses_grant_with_a_different_expiry() {
     refuses_grant(|grant, other_expiry| grant.expiry = other_expiry);
 }
+
+#[test]
+fn full_ticket_store_refuses_another_call() {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let ticket = accepted_ticket(
+        &mut owner,
+        site.read(fs, Server::File, Duration::from_secs(120)),
+    );
+    let location = Location {
+        root: FileId {
+            volume: VolumeId(900),
+            vnode: Vnode(1),
+            uniquifier: Uniquifier(1),
+        },
+        flags: 0x1000,
+        site: Site {
+            server: ServerUuid([1; 16]),
+            flags: 0x14,
+        },
+        address: Ipv4Addr::LOCALHOST,
+    };
+    let request = ListingRequest {
+        volume: b"root",
+        location: location.address,
+        location_loopback_only: true,
+        file_addresses: &[location.address],
+        deadline: ticket.deadline,
+        cancel: Arc::new(Flag::default()),
+    };
+    // The legal maximum path and file size fill this store at the last
+    // fetch. Seed it directly to exercise an attempted extra call.
+    let mut read = VolumeRead {
+        request: &request,
+        location,
+        connection: fs,
+        tickets: vec![ticket; 81],
+        directory_versions: Vec::new(),
+    };
+    assert_eq!(read.reserve_ticket(), Err(ListingError::CallLimit));
+}
+
+#[test]
+fn read_failures_identify_the_failed_step() {
+    let plan = Error {
+        procedure: Procedure::FetchData64,
+        kind: ErrorKind::RangeNotSupported,
+        field: "object length",
+    };
+    for (error, expected) in [
+        (
+            ListingError::Plan(plan),
+            format!("cannot plan fetch ({plan})"),
+        ),
+        (
+            ListingError::Denied(Procedure::FetchStatus),
+            "fs.fetch_status denied directory access".to_owned(),
+        ),
+        (
+            ListingError::Undecided,
+            "fs.fetch_data64 left directory access undecided".to_owned(),
+        ),
+        (
+            ListingError::Allocation,
+            "could not allocate read storage".to_owned(),
+        ),
+        (
+            ListingError::Publish(PublishError::Stale),
+            format!("could not publish read result ({})", PublishError::Stale),
+        ),
+    ] {
+        assert_eq!(error.to_string(), expected);
+    }
+}

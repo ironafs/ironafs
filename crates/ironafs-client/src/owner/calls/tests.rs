@@ -5,8 +5,11 @@
 
 use core::time::Duration;
 
-use ironafs_rx::machine::CallId;
+use ironafs_rx::{NotSentCause, machine::CallId};
 use ironafs_test_support::Flag;
+use ironafs_time::{
+    AwakeInstant, BootInstant, Clock, ClockError, Deadline, Stamp, Waited, WallTime, Watch,
+};
 
 use super::{PublicationEnd, PublishError, Ticket};
 use crate::{
@@ -79,4 +82,55 @@ fn publication_checks_every_ticket_including_the_middle() {
         ),
         Err(PublishError::Stale),
     );
+
+    let other = open(&mut owner, Server::File);
+    let mut wrong_call = tickets[..4].to_vec();
+    wrong_call[3].planned_from = Some(tickets[0].call);
+    let mut wrong_connection = tickets[..2].to_vec();
+    wrong_connection[1].connection = other;
+    for (proofs, case) in [
+        (&tickets[1..2], "leading data"),
+        (&wrong_call, "data planned by an earlier status"),
+        (&wrong_connection, "data on another open connection"),
+    ] {
+        assert_eq!(
+            owner.publish_with(proofs, &cancel, PublicationEnd::Data, |_, _, _, _| true, 5),
+            Err(PublishError::Stale),
+            "{case}",
+        );
+    }
+
+    // Isolate cancel during the sample in one publication check.
+    let clock = CancelOnSample(owner.clock, &cancel);
+    owner.clock = &clock;
+    assert!(matches!(
+        owner.publication(&tickets, &cancel, PublicationEnd::Data),
+        Err(PublishError::Refused(NotSentCause::Cancelled)),
+    ));
+}
+
+struct CancelOnSample<'a>(&'a dyn Clock, &'a Flag);
+
+impl Clock for CancelOnSample<'_> {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.0.boot()
+    }
+
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.0.awake()
+    }
+
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.0.wall()
+    }
+
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        let now = self.0.sample()?;
+        self.1.fire();
+        Ok(now)
+    }
+
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.0.wait(signal, deadline, cancel)
+    }
 }

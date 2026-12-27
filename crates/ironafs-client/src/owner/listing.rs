@@ -368,7 +368,17 @@ impl VolumeRead<'_> {
         if let Some(answer) = answer {
             return self.publish_answer(owner, PublicationEnd::Status, Err(answer));
         }
-        let size = FileAssembly::buffer_len(status).map_err(ListingError::Plan)?;
+        let size = match FileAssembly::buffer_len(status) {
+            Ok(size) => size,
+            Err(error) if error.kind == ErrorKind::RangeNotSupported => {
+                return self.publish_answer(
+                    owner,
+                    PublicationEnd::Status,
+                    Err(ListingError::Plan(error)),
+                );
+            }
+            Err(error) => return Err(ListingError::Plan(error)),
+        };
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(size)
@@ -386,7 +396,7 @@ impl VolumeRead<'_> {
         self.publish_answer(owner, PublicationEnd::Data, Ok(bytes))
     }
 
-    /// Publishes lookup and status answers and the reader's own file data.
+    /// Publishes read answers that do not carry a listing grant.
     fn publish_answer<T>(
         &self,
         owner: &mut Owner<'_, impl Datagram>,
@@ -446,7 +456,11 @@ impl VolumeRead<'_> {
             .ticket
             .ok_or(ListingError::Stale(Procedure::FetchStatus))?;
         self.tickets.push(ticket.clone());
-        Ok((call.decode(&result.reply.bytes)?, ticket))
+        let status = call.decode(&result.reply.bytes)?;
+        if let Err(error) = self.check_directory_version(status) {
+            return self.publish_answer(owner, PublicationEnd::Status, Err(error));
+        }
+        Ok((status, ticket))
     }
 
     fn data<'a>(
@@ -498,26 +512,35 @@ impl VolumeRead<'_> {
     ) -> Result<(Directory, ListingGrant<'a>, StatusReply), ListingError> {
         let (status, planning) = self.status(owner, fid)?;
         let answer = match status.status.kind() {
-            ObjectKind::Directory => None,
-            _ if legacy_root => {
-                return Err(Error {
+            ObjectKind::Directory => (status.status.grants().decision(operation)
+                == Decision::Denied)
+                .then_some(ListingError::Denied(Procedure::FetchStatus)),
+            _ if legacy_root => Some(
+                Error {
                     procedure: Procedure::FetchStatus,
                     kind: ErrorKind::FetchObjectMismatch,
                     field: "kind",
                 }
-                .into());
-            }
+                .into(),
+            ),
             ObjectKind::Link => Some(ListingError::LinkOrMount),
             ObjectKind::File => Some(ListingError::DirectoryExpected),
         };
         if let Some(answer) = answer {
             return self.publish_answer(owner, PublicationEnd::Status, Err(answer));
         }
-        if status.status.grants().decision(operation) == Decision::Denied {
-            return Err(ListingError::Denied(Procedure::FetchStatus));
-        }
 
-        let plan = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?;
+        let plan = match FetchPlan::from_status(status, 0) {
+            Ok(plan) => plan,
+            Err(error) if error.kind == ErrorKind::BadLength => {
+                return self.publish_answer(
+                    owner,
+                    PublicationEnd::Status,
+                    Err(ListingError::Plan(error)),
+                );
+            }
+            Err(error) => return Err(ListingError::Plan(error)),
+        };
         let (result, link) = self.data(owner, plan, &planning)?;
         let fetched = plan.decode(&result.bytes)?;
         let fetched_status = fetched.status_reply();
@@ -527,10 +550,13 @@ impl VolumeRead<'_> {
             check_extent(status, fetched_status)?;
         }
         let rights = fetched_status.status.grants();
-        match rights.decision(operation) {
-            Decision::Denied => return Err(ListingError::Denied(Procedure::FetchData64)),
-            Decision::Undecided => return Err(ListingError::Undecided),
-            Decision::Granted => {}
+        let answer = match rights.decision(operation) {
+            Decision::Denied => Some(ListingError::Denied(Procedure::FetchData64)),
+            Decision::Undecided => Some(ListingError::Undecided),
+            Decision::Granted => None,
+        };
+        if let Some(answer) = answer {
+            return self.publish_answer(owner, PublicationEnd::Data, Err(answer));
         }
         let grant = ListingGrant {
             context: link.context,
@@ -543,33 +569,36 @@ impl VolumeRead<'_> {
             expiry: planning.deadline,
         };
         let directory = Directory::decode(fetched.data(), fid, fid == self.location.root)?;
-        if !legacy_root {
-            self.check_directory_version(fetched_status)?;
+        if !legacy_root
+            && let Some((length, version)) = fetched_status.status.extent()
+            && !self
+                .directory_versions
+                .iter()
+                .any(|&(seen, _, _)| seen == fid)
+        {
+            self.directory_versions
+                .try_reserve_exact(1)
+                .map_err(|_| ListingError::Allocation)?;
+            self.directory_versions.push((fid, length, version));
         }
         Ok((directory, grant, fetched_status))
     }
 
-    /// A second visit must see the same directory, even if both of its own calls agree.
-    fn check_directory_version(&mut self, reply: StatusReply) -> Result<(), ListingError> {
-        let changed = Error {
-            procedure: Procedure::FetchData64,
-            kind: ErrorKind::FetchObjectMismatch,
-            field: "directory extent",
-        };
-        let (length, version) = reply.status.extent().ok_or(changed)?;
+    /// A later status must agree with the checked directory from the first visit.
+    fn check_directory_version(&self, reply: StatusReply) -> Result<(), ListingError> {
         if let Some(&(_, earlier_length, earlier_version)) = self
             .directory_versions
             .iter()
             .find(|&&(fid, _, _)| fid == reply.fid)
+            && (reply.status.kind() != ObjectKind::Directory
+                || reply.status.extent() != Some((earlier_length, earlier_version)))
         {
-            if (earlier_length, earlier_version) != (length, version) {
-                return Err(changed.into());
+            return Err(Error {
+                procedure: Procedure::FetchStatus,
+                kind: ErrorKind::FetchObjectMismatch,
+                field: "directory extent",
             }
-        } else {
-            self.directory_versions
-                .try_reserve_exact(1)
-                .map_err(|_| ListingError::Allocation)?;
-            self.directory_versions.push((reply.fid, length, version));
+            .into());
         }
         Ok(())
     }

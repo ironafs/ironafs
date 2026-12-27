@@ -9,7 +9,7 @@ use super::{
     Script, Time, assert_closed, assert_request_bodies, cell, driver, inputs, names, packet, patch,
 };
 use crate::script::{Draw, owner_with_budget};
-use ironafs_proto::{Error, ErrorKind};
+use ironafs_proto::{Error, ErrorKind, directory::DirErrorKind};
 use ironafs_test_support::Flag;
 use std::{sync::Arc, time::Duration};
 
@@ -224,6 +224,43 @@ fn lists_root_and_nested_directories_by_path() {
 }
 
 #[test]
+fn nested_listing_checks_ancestor_tickets_and_the_publication_drain() {
+    let mut tree = Tree::root();
+    tree.directory(CHILD, ROOT);
+    for after_reply in [false, true] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        let cancel = Arc::new(Flag::default());
+        let request = inputs(&time, &tree.root, cancel.clone());
+        let expected = if after_reply {
+            tree.queue(&script, 0);
+            script.before_read(script.unread() + 1, move || cancel.fire());
+            PublishError::Refused(NotSentCause::Cancelled)
+        } else {
+            tree.queue_location(&script, 0);
+            tree.queue_fs(&script, 0, 1, 0);
+            tree.queue_fs(&script, 1, 2, 0);
+            script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+            tree.queue_fs(&script, 2, 3, 0);
+            tree.queue_fs(&script, 2, 4, 0);
+            tree.queue_fs(&script, 3, 5, 0);
+            PublishError::Stale
+        };
+        assert_eq!(
+            owner.list_directory(&request, &NESTED[..1]),
+            Err(ListingError::Publish(expected)),
+        );
+        if after_reply {
+            tree.assert_sent(&script, 6);
+        } else {
+            tree.assert_calls(&script, [(0, 1), (1, 2), (2, 3), (2, 4), (3, 5)], 7);
+        }
+        assert_eq!(script.unread(), 0);
+        assert_closed(&mut owner, &time, true);
+    }
+}
+
+#[test]
 fn empty_file_still_requires_a_data_exchange() {
     let mut tree = Tree::root();
     tree.file(ROOT_FILE, 0, &[0], [9, 9]);
@@ -271,7 +308,25 @@ fn invalid_path_components_and_depth_are_refused_unsent() {
         assert_eq!(result, Err(expected));
         let error = result.unwrap_err().to_string();
         assert!(!error.contains("hidden"));
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+        assert_eq!(owner.list_directory(&request, path), Err(expected));
+        tree.assert_sent(&script, 0);
     }
+}
+
+#[test]
+fn a_component_longer_than_a_directory_name_is_absent() {
+    // The decoder admits names of at most 255 octets. A longer lookup
+    // cannot match, even when its prefix is an actual directory name.
+    let mut component = [b'x'; 256];
+    component[..9].copy_from_slice(b"small.txt");
+    let tree = Tree::root();
+    assert_eq!(
+        tree.file_read(&[&component], 40, 4),
+        Err(ListingError::NameAbsent),
+    );
 }
 
 #[test]
@@ -310,7 +365,10 @@ fn path_refusals_send_only_the_calls_needed_to_decide() {
 
 #[test]
 fn path_answers_require_publication_after_the_last_reply() {
-    use ListingError::{DirectoryExpected, FileExpected, FileTooLarge, LinkOrMount, NameAbsent};
+    use ListingError::{
+        Denied, DirectoryExpected, FileExpected, FileTooLarge, LinkOrMount, NameAbsent, Plan,
+        Protocol, Undecided,
+    };
 
     let root = Tree::root();
     let mut root_status = Tree::new();
@@ -319,61 +377,183 @@ fn path_answers_require_publication_after_the_last_reply() {
     file.status(ROOT_FILE, 1, 40, [9, 9]);
     let mut link = Tree::root();
     link.status(ROOT_FILE, 3, 5, [9, 9]);
+    let mut big = Tree::root();
+    big.status(ROOT_FILE, 1, 4_194_305, [9, 9]);
+    let mut bad_length = Tree::new();
+    bad_length.status(ROOT, 2, 2049, [9, 9]);
+    let mut wrong_kind = Tree::new();
+    wrong_kind.status(ROOT, 1, 40, [9, 9]);
+    let mut status_denied = Tree::new();
+    status_denied.status(ROOT, 2, DIRECTORY_LENGTH, [0, 0]);
+    let mut data_denied = Tree::root();
+    patch(&mut data_denied.fs[1].reply, STATUS_START + 28, 0);
+    patch(&mut data_denied.fs[1].reply, STATUS_START + 32, 0);
+    let mut undecided = Tree::root();
+    patch(&mut undecided.fs[1].reply, STATUS_START + 28, 0);
     let through_file = &[b"small.txt".as_slice(), b"other"];
+    let bad_length_error = Plan(Error {
+        procedure: Procedure::FetchData64,
+        kind: ErrorKind::BadLength,
+        field: "object length",
+    });
+    let status_denied_error = Denied(Procedure::FetchStatus);
+    let data_denied_error = Denied(Procedure::FetchData64);
 
     for (tree, path, limit, answer) in [
-        (&root, &[b"absent".as_slice()][..], None, NameAbsent),
-        (&root_status, &[][..], Some(40), FileExpected),
-        (&file, ROOT_PATH, None, DirectoryExpected),
-        (&file, through_file, Some(40), DirectoryExpected),
-        (&file, ROOT_PATH, Some(39), FileTooLarge),
-        (&link, ROOT_PATH, None, LinkOrMount),
-        (&link, ROOT_PATH, Some(40), LinkOrMount),
-    ] {
-        for refusal in [
-            Some(PublishError::Stale),
-            Some(PublishError::Refused(NotSentCause::Cancelled)),
-            Some(PublishError::Refused(NotSentCause::Deadline)),
-            Some(PublishError::Refused(NotSentCause::ClockFailed)),
+        (&root, Some(&[b"absent".as_slice()][..]), None, NameAbsent),
+        (&root_status, Some(&[][..]), Some(40), FileExpected),
+        (&file, Some(ROOT_PATH), None, DirectoryExpected),
+        (&file, Some(through_file), Some(40), DirectoryExpected),
+        (&file, Some(ROOT_PATH), Some(39), FileTooLarge),
+        (&link, Some(ROOT_PATH), None, LinkOrMount),
+        (&link, Some(ROOT_PATH), Some(40), LinkOrMount),
+        (
+            &big,
+            Some(ROOT_PATH),
+            Some(u64::MAX),
+            Plan(Error {
+                procedure: Procedure::FetchData64,
+                kind: ErrorKind::RangeNotSupported,
+                field: "object length",
+            }),
+        ),
+        (&bad_length, Some(&[][..]), None, bad_length_error),
+        (&bad_length, None, None, bad_length_error),
+        (
+            &wrong_kind,
             None,
-        ] {
-            let (time, draw, cell, script) = (Rc::new(Time::new()), Draw::new(), cell(), driver());
-            let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
-            let cancel = Arc::new(Flag::default());
-            let request = inputs(&time, &tree.root, cancel.clone());
-            tree.queue(&script, 0);
-            let after_reply = script.unread() + 1;
-            match refusal {
-                Some(PublishError::Stale) => {
-                    script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
-                }
-                Some(PublishError::Refused(NotSentCause::Cancelled)) => {
-                    script.before_read(after_reply, move || cancel.fire());
-                }
-                Some(PublishError::Refused(NotSentCause::Deadline)) => {
-                    let at = time.clone();
-                    script.before_read(after_reply, move || at.advance(Duration::from_secs(120)));
-                }
-                Some(PublishError::Refused(NotSentCause::ClockFailed)) => {
-                    let at = time.clone();
-                    script.before_read(after_reply, move || at.samples([None]));
-                }
-                None => {}
-                _ => panic!("unexpected test case"),
+            None,
+            Protocol(Error {
+                procedure: Procedure::FetchStatus,
+                kind: ErrorKind::FetchObjectMismatch,
+                field: "kind",
+            }),
+        ),
+        (
+            &status_denied,
+            Some(ROOT_PATH),
+            Some(40),
+            status_denied_error,
+        ),
+        (&data_denied, Some(ROOT_PATH), Some(40), data_denied_error),
+        (&undecided, Some(ROOT_PATH), Some(40), Undecided),
+        (&status_denied, None, None, status_denied_error),
+        (&data_denied, None, None, data_denied_error),
+        (&undecided, None, None, Undecided),
+    ] {
+        assert_path_answer_publication(tree, path, limit, answer);
+    }
+}
+
+#[track_caller]
+fn assert_path_answer_publication(
+    tree: &Tree,
+    path: Option<&[&[u8]]>,
+    limit: Option<u64>,
+    answer: ListingError,
+) {
+    for refusal in [
+        Some(PublishError::Stale),
+        Some(PublishError::Refused(NotSentCause::Cancelled)),
+        Some(PublishError::Refused(NotSentCause::Deadline)),
+        Some(PublishError::Refused(NotSentCause::ClockFailed)),
+        None,
+    ] {
+        let (time, draw, cell, script) = (Rc::new(Time::new()), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        let cancel = Arc::new(Flag::default());
+        let request = inputs(&time, &tree.root, cancel.clone());
+        tree.queue(&script, 0);
+        let after_reply = script.unread() + 1;
+        match refusal {
+            Some(PublishError::Stale) => {
+                script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
             }
-            let result = match limit {
-                Some(limit) => owner.read_file(&request, path, limit).map(drop),
-                None => owner.list_directory(&request, path).map(drop),
-            };
-            assert_eq!(
-                result,
-                Err(refusal.map_or(answer, ListingError::Publish)),
-                "{answer:?}, {refusal:?}, path {path:?}, limit {limit:?}",
-            );
-            tree.assert_sent(&script, 2 + tree.fs.len());
-            assert_eq!(script.unread(), 0);
-            assert_closed(&mut owner, &time, true);
+            Some(PublishError::Refused(NotSentCause::Cancelled)) => {
+                script.before_read(after_reply, move || cancel.fire());
+            }
+            Some(PublishError::Refused(NotSentCause::Deadline)) => {
+                let at = time.clone();
+                script.before_read(after_reply, move || at.advance(Duration::from_secs(120)));
+            }
+            Some(PublishError::Refused(NotSentCause::ClockFailed)) => {
+                let at = time.clone();
+                script.before_read(after_reply, move || at.samples([None]));
+            }
+            None => {}
+            _ => panic!("unexpected test case"),
         }
+        let result = match (path, limit) {
+            (Some(path), Some(limit)) => owner.read_file(&request, path, limit).map(drop),
+            (Some(path), None) => owner.list_directory(&request, path).map(drop),
+            (None, _) => owner.list_root(&request).map(drop),
+        };
+        assert_eq!(
+            result,
+            Err(refusal.map_or(answer, ListingError::Publish)),
+            "{answer:?}, {refusal:?}, path {path:?}, limit {limit:?}",
+        );
+        tree.assert_sent(&script, 2 + tree.fs.len());
+        assert_eq!(script.unread(), 0);
+        assert_closed(&mut owner, &time, true);
+    }
+}
+
+#[test]
+fn path_refusals_check_earlier_tickets_after_a_status_retry() {
+    for answer in [
+        ListingError::Denied(Procedure::FetchStatus),
+        ListingError::Denied(Procedure::FetchData64),
+        ListingError::Undecided,
+        ListingError::Plan(Error {
+            procedure: Procedure::FetchData64,
+            kind: ErrorKind::RangeNotSupported,
+            field: "object length",
+        }),
+    ] {
+        let mut tree = Tree::root();
+        match answer {
+            ListingError::Denied(Procedure::FetchStatus) => {
+                tree.status(CHILD, 2, DIRECTORY_LENGTH, [0, 0]);
+            }
+            ListingError::Denied(_) | ListingError::Undecided => {
+                tree.directory(CHILD, ROOT);
+                patch(&mut tree.fs[3].reply, STATUS_START + 28, 0);
+                if matches!(answer, ListingError::Denied(_)) {
+                    patch(&mut tree.fs[3].reply, STATUS_START + 32, 0);
+                }
+            }
+            ListingError::Plan(_) => tree.status(ROOT_FILE, 1, 4_194_305, [9, 9]),
+            _ => panic!("unexpected test case"),
+        }
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        tree.queue_location(&script, 0);
+        tree.queue_fs(&script, 0, 1, 0);
+        tree.queue_fs(&script, 1, 2, 0);
+        script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+        tree.queue_fs(&script, 2, 3, 0);
+        tree.queue_fs(&script, 2, 4, 0);
+        let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+        let mut calls = vec![(0, 1), (1, 2), (2, 3), (2, 4)];
+        if tree.fs.len() == 4 {
+            tree.queue_fs(&script, 3, 5, 0);
+            calls.push((3, 5));
+        }
+        let sent = calls.len() + 2;
+        let result = if matches!(answer, ListingError::Plan(_)) {
+            owner.read_file(&request, ROOT_PATH, u64::MAX).map(drop)
+        } else {
+            owner.list_directory(&request, &NESTED[..1]).map(drop)
+        };
+        assert_eq!(
+            result,
+            Err(ListingError::Publish(PublishError::Stale)),
+            "{answer:?}"
+        );
+        tree.assert_calls(&script, calls, sent);
+        assert_eq!(script.unread(), 0);
+        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -630,21 +810,71 @@ fn length_growth_in_a_full_middle_chunk_invalidates_assembly() {
 }
 
 #[test]
-fn repeated_directory_with_changed_version_refuses_the_path() {
-    let mut tree = Tree::root();
-    tree.directory(CHILD, ROOT);
-    patch_entry(&mut tree.fs[3].reply, 17, ROOT);
-    tree.directory(ROOT, ROOT);
-    patch(&mut tree.fs[4].reply, 16, 22);
-    patch(&mut tree.fs[5].reply, STATUS_START + 16, 22);
-    assert_eq!(
-        tree.file_read(NESTED, 40, 8),
-        Err(ListingError::Protocol(Error {
-            procedure: Procedure::FetchData64,
+fn repeated_directory_status_must_agree_before_kind_rights_or_data() {
+    for (word, value) in [(4, 1), (12, 4096), (16, 22)] {
+        let mut tree = Tree::root();
+        tree.directory(CHILD, ROOT);
+        patch_entry(&mut tree.fs[3].reply, 17, ROOT);
+        tree.status(ROOT, 2, DIRECTORY_LENGTH, [0, 0]);
+        patch(&mut tree.fs[4].reply, word, value);
+        let expected = ListingError::Protocol(Error {
+            procedure: Procedure::FetchStatus,
             kind: ErrorKind::FetchObjectMismatch,
             field: "directory extent",
-        })),
-    );
+        });
+        assert_eq!(tree.file_read(&NESTED[..2], 40, 7), Err(expected));
+        assert_eq!(tree.file_read(NESTED, 40, 7), Err(expected));
+        for crossed_at_publication in [false, true] {
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+            let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+            let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+            tree.queue(&script, 0);
+            let refusal = if crossed_at_publication {
+                script.read(packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes()));
+                ListingError::Publish(PublishError::Stale)
+            } else {
+                expected
+            };
+            assert_eq!(owner.list_directory(&request, &NESTED[..2]), Err(refusal));
+            tree.assert_sent(&script, 7);
+            assert_eq!(script.unread(), 0);
+            assert_closed(&mut owner, &time, true);
+        }
+    }
+}
+
+#[test]
+fn nested_listing_checks_its_final_extent_and_parent_entry() {
+    for self_parent in [false, true] {
+        let mut tree = Tree::root();
+        tree.directory(CHILD, if self_parent { CHILD } else { ROOT });
+        if !self_parent {
+            patch(&mut tree.fs[3].reply, STATUS_START + 16, 22);
+        }
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+        let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+        tree.queue(&script, 0);
+        let error = owner.list_directory(&request, &NESTED[..1]).unwrap_err();
+        if self_parent {
+            let ListingError::Directory(error) = error else {
+                panic!("expected a directory error, got {error:?}");
+            };
+            assert_eq!(error.kind, DirErrorKind::SelfEntry);
+        } else {
+            assert_eq!(
+                error,
+                ListingError::Protocol(Error {
+                    procedure: Procedure::FetchData64,
+                    kind: ErrorKind::FetchObjectMismatch,
+                    field: "planning extent",
+                })
+            );
+        }
+        tree.assert_sent(&script, 6);
+        assert_eq!(script.unread(), 0);
+        assert_closed(&mut owner, &time, true);
+    }
 }
 
 #[test]

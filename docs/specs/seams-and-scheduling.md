@@ -1174,7 +1174,7 @@ encoding is the simulator's specification's.
    | Completion ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | Incoming reply | Yes | Yes | Requires Open | Yes | Sponsor | Yes |
    | Accept staged reply or ABORT | Yes | Yes | FS | FS | Yes | Yes |
-   | Publish listing | Yes | Yes | Requires Open | Yes | Both | Both |
+   | Publish read result | Yes | Yes | Requires Open | Yes | Every ticket | Every ticket |
 
    - At `open`, take a fresh sample. On failure give both machines
      ClockFault and refuse. Then check the first four refusals in the
