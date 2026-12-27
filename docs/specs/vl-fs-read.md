@@ -64,6 +64,8 @@ ADR 0004, C46, points 3 and 4 (**Working**):
 > 4. **A failure never looks like success:** never an empty or short
 >    listing, zero bytes or a made-up attribute.
 
+ADR 0016, point 2, says how point 4 reads for access and change times.
+
 ADR 0004, N5, points 2 and 3 (**Firm**):
 
 > 2. Everything else is a **hint**: DNS answers, rxnull replies, rxkad
@@ -1121,7 +1123,7 @@ function, the rights report (point 4), which reads only `caller_access`.
    | Operation | Object | Needs | Lead |
    |---|---|---|---|
    | `lookup` (resolve a name in it, use a cached lookup result) | directory | `l` | `[V6 fs_setacl(1), "l": UNVERIFIED]`; C22, point 6 |
-   | `read_directory` (open, list, resume a listing, fetch the directory object) | directory | `l` | as above; C22, points 6 and 7 |
+   | `read_directory` (open, list, resume a listing, fetch the directory object) | directory | `l` | as above; C22, points 6 and 7, and [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1, where nothing may be kept between requests |
    | `search` (an `X_OK` access answer on a directory) | directory | `l` | as above |
    | `read` (an `R_OK` answer, open for reading, read cached data) | file | `r` and `l`, and the owner read bit | `[V8 HDRWQ580: UNVERIFIED]` `[ADR-017]` |
    | `execute` (an `X_OK` answer) | file | as `read`, and the owner execute bit | `[V8 HDRWQ580: UNVERIFIED]` |
@@ -1170,8 +1172,11 @@ function, the rights report (point 4), which reads only `caller_access`.
    a grant if that evaluation grants the operation; if it is still
    undecided, the data the server returned to this caller is delivered
    to that caller once, for that one request, and nothing from it is
-   cached. A denied operation sends no call. A server refusal of the
-   call is the answer (5.9).
+   cached. **Names are the exception:** no page of a listing, the empty
+   last one included, is delivered without a grant (C22, point 6; ADR 0016,
+   point 1). If the fetch's own status leaves `read_directory` undecided,
+   the page is refused with `Access`. A denied operation sends no call. A
+   server refusal of the call is the answer (5.9).
 
    The case where a server lets a file's owner read
    it without `r` in a directory where the owner has `l` and `i`
@@ -1401,6 +1406,7 @@ ADR 0006). They can try:
 | C6, points 1 and 4 | every point labelled. Section 13, Q1 lists the layouts that the observations in 12.1 open | review of this specification (section 14); no codec for a MISSING layout merges (README, "Labelling claims", point 4) |
 | C22, point 1 | 5.4, point 10; 5.7, points 4 and 6 | G3, G4 (10.5) |
 | C22, point 2 | 5.7, point 7 | G6 (10.5) |
+| ADR 0016, point 1: no page of names without a grant | 5.7, point 7 | G6 (10.5) |
 | C22, point 3 | 5.4, point 7; 5.7, point 6 | G5 (10.5) |
 | C46, point 3 | 5.9 | E1, E2 (10.5) |
 | C46, point 4 | 5.4, points 9 and 10; 5.9; section 7, point 3 | R8, R9, R10 (10.3); E3 (10.5) |
@@ -1538,9 +1544,12 @@ decoder and site selection, and the others in the simulator (#96).
   grants `l` and `r`, and a file in it whose own record lacks `r`: the
   file gets no `read`. (C22, point 3.)
 - **G6 the fetch decides.** With the needed mask or mode rule undecided,
-  a read, a link read and a listing each send a fresh fetch, deliver
-  what the server returned to that caller once, and cache nothing; an
-  `X_OK` answer is "not permitted". In the first anonymous read, also
+  a read, a link read and a listing each send a fresh fetch and cache
+  nothing. The read and the link read deliver what the server returned to
+  that caller, once. The listing is delivered only if the fetch's own status
+  grants `read_directory`; if that leaves it undecided too, the page is
+  refused with `Access`, and so is the empty last page (5.7, point 7; ADR
+  0016, point 1). An `X_OK` answer is "not permitted". In the first anonymous read, also
   exercise `read_link` with equal masks containing only `l`, and a file
   read with planning length zero. Each sends the reader's own data fetch
   and returns any refusal from it. The empty-file request has w7 of
@@ -1647,6 +1656,7 @@ This specification's own choices are reopened if:
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
 | D3 | DECISION | [rx.md](rx.md) and [xdr.md](xdr.md) | 4, 5, 7 |
+| D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 2 | 1, 5.7, 9, 10.5, 13 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 8, 15 and 20 | 5.4, 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
@@ -2121,7 +2131,7 @@ The observation lab (#51) supplies the evidence these questions name.
   | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1. A multi-address server’s reply makes that site unusable. Lookup returns `offline` if no usable site remains | A server with two addresses (Q8) |
   | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20, such as a large file, fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Keep unknown words raw and apply the owner and group display rule of 5.4, point 4 | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
   | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or 262,144 for a link. For a regular file up to 4,194,304 octets, send w7 = 262,144 for every request, starting at offset 0 and advancing by 262,144, with a short final reply where the length calls for it | narrowed | L7, L10, L14, L15, L18, L19; directory Q1, row 5. No reply with count 0 for an empty file was recorded, and no other w7 was answered | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The regular-file fetch cap does not limit sizes in a listing | Upper words, 32-bit fetch and restart after a change during assembly (Q3) |
-  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and apply `l` only to anonymous directory lookup and listing when both masks agree (5.7, points 1, 2 and 4) | narrowed | L16, L17 | File read, execute and `read_link` stay undecided. File and link reads, plus directory operations with unequal masks, use the caller’s fresh fetch. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). A full POSIX attributes reply for `ls -l` waits for an access- and change-time contract decision | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). Track the access- and change-time decision as a contract issue ([wire time Q5](wire-time.md#13-open-questions) and [VFS 5.6 and 5.7](vfs-contract.md#57-values)) |
+  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and apply `l` only to anonymous directory lookup and listing when both masks agree (5.7, points 1, 2 and 4) | narrowed | L16, L17 | File read, execute and `read_link` stay undecided. File and link reads, plus directory operations with unequal masks, use the caller’s fresh fetch. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The type of the two times in the contract changes with the first code that fills it ([VFS 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A status-bearing listing asks for each file's status on its own. The [evidence program](callbacks.md#511-framing-and-registration) emits names from the one checked directory object and makes no per-entry status call. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
 

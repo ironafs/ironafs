@@ -114,6 +114,11 @@ ADR 0004, C20, point 1 (**Working**):
 > 1. Data from an unauthenticated call lives only in that request's buffers:
 >    no cache entry, no shared fetch, no reuse.
 
+[ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3,
+partly supersedes this line, as that record's status says: where nothing may be
+kept between requests, an open handle may still keep the location evidence of
+its open (5.4, point 1). A node keeps none.
+
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
 
@@ -299,7 +304,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
   counter alone is **narrow**.
 - **Holder:** a handle, a directory snapshot or a journal record that the
   context holds for the volume; a record with a holder is **pinned**
-  (5.2).
+  (5.2). Where nothing may be kept between requests, a handle and what it
+  keeps by ADR 0016, point 3, are not holders.
 - **Verify by refetch:** fetching a chunk's byte range again in the
   reader's own context and comparing the bytes with the cached chunk
   (5.6, point 6).
@@ -477,7 +483,9 @@ Eviction and the full table `[OWN]`:
    1, "A reply that is never cached"). A request that would make a holder
    on an unrecorded volume (an open, a directory snapshot, a journal
    record) is refused with the retryable busy error, as a pin over budget
-   is (C11, point 10), because a holder needs a record to pin. **Bound:**
+   is (C11, point 10), because a holder needs a record to pin. A handle of a
+   mount that keeps nothing between requests is no holder and pins no record
+   (5.4, point 1). **Bound:**
    the state ends as soon as the context releases one holder, or another
    context's shared-part records go idle for
    `inc.records.idle_reclaim_after`; a context with a floor that holds
@@ -521,7 +529,17 @@ in this order `[OWN]`:
    cached data, because its data is never cached (C20, point 1); its
    values are compared with nothing and kept nowhere, and its replies are
    fenced on the fence tuple's other five values (5.6, point 1, "A reply
-   that is never cached").
+   that is never cached"). **One exception:** where
+   nothing may be kept between requests, a handle is still bound to the
+   volume's incarnation at its open (C13, point 1), by the location evidence
+   it keeps itself
+   ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
+   and 3). A node keeps none. Every later operation of the handle that asks
+   a server succeeds only once its own evidence matches what was bound. A known
+   difference ends that handle; missing evidence alone refuses the operation
+   and is never a match. Which values are compared, and where they may come
+   from, is for the mount's own specification. It makes no record and no
+   `epoch`, is no outcome of this section, and tells no other context anything.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -1010,6 +1028,7 @@ the user's own key (N5, point 2).
 | C24, points 2 to 6 | 5.6, points 4 to 6 and 12 | AC7, AC8, AC10 |
 | C16, point 1 | 5.6, point 3, steps 1 to 3, before step 4 | AC9 |
 | C20, point 1 | 5.4, point 1 | AC13 |
+| ADR 0016, points 1 and 3: a handle of a mount that keeps nothing is bound to the volume's incarnation | 5.4, point 1 | none here: the mount's own specification brings them |
 | N38, point 8 | 5.6, points 1 and 3; 5.8, point 2; A1 | AC1, AC3; the counter's own tests (S5) |
 | O13, point 1 | 5.6, point 11 | AC14 |
 | ADR 0006, decision 1, point 5 | 5.6, point 7 | AC10 |
@@ -1151,12 +1170,13 @@ able to restore a volume from a dump it holds:
   evicts C's own least recently used unpinned floor record. Variant 1:
   C holds a handle on each of its floor volumes and observes one more.
   Result: "unrecorded": a read of a file there fetches and caches
-  nothing; an open of a file, and a directory listing that would make a
-  directory snapshot, are each refused as busy. When C closes one
-  handle, its next observation gets a record. Variant 2: one other
-  context D has used none of its records for
-  `inc.records.idle_reclaim_after`. Result: C's next record reclaims
-  D's least recently used unpinned shared-part record; D's floor and
+  nothing; an open of a file that must pin a record, and a directory listing
+  that would make a directory snapshot with contents kept, are each refused as
+  busy. An open whose handle is no holder (5.2, point 5) is not refused for
+  this. When C closes one handle, its next observation gets a record. Variant
+  2: one other context D has used none of its records for
+  `inc.records.idle_reclaim_after`. Result: C's next record reclaims D's least
+  recently used unpinned shared-part record; D's floor and
   pinned records are untouched; D's next observation of that volume is
   "new". Variant 3: the shared part has room and C holds a full floor
   below `inc.records.per_context_max`. Result: C's next record is made
@@ -1240,6 +1260,7 @@ This specification's own choices are reopened if:
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[ADR-008]` and `[DES-057]`, re-read on 2026-11-21 (section 12.2) | 12.2 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C40 ([part 1](../adr/0004-architecture-1-core.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 8, 9 |
+| D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3 | 1, 4, 5.2, 5.4, 9, 10.5, 13 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md): 5.1.3, 5.1.4, 5.2, 5.4, 5.9 and section 7; the callback specification (#66): 5.2 and 5.6, points 1 to 7 and 11 | 2, 4, 5, 8 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1, 2 and 15 | 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
@@ -1398,8 +1419,12 @@ was found and is raised as section 13, Q3.
   interface vl-fs-read.md does not define: which site of which entry a
   file-service call was sent to, named as that entry names it, and
   whether that entry is the context's own observation rather than
-  another context's, if the location cache is shared. Blocks: nothing in
-  M2a (C20); the authenticated cache of M2b. Recommendation: define that
+  another context's, if the location cache is shared. Blocks: the
+  authenticated cache of M2b; and in M2a, where no reply is cached (C20), the
+  handles of a mount that keeps nothing. They are bound to the volume's
+  incarnation (5.4, point 1), so that mount's specification must first say how
+  an operation knows its site and whose observation the entry is, or refuse the
+  operation. Recommendation: define that
   attribution in vl-fs-read.md (a site named in the entry's own form,
   with the entry's provenance), then compare it here as T2.
 

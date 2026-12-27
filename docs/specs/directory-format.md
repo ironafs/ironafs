@@ -122,7 +122,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
      one data version as its input (5.4, point 1);
    - caching the decoded result, directory snapshots, enumeration cookies
      and the rights needed to use them: ADR 0004, C22, points 6 and 7, and
-     the cache's specifications;
+     the cache's specifications; where nothing may be kept between requests,
+     [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1,
+     and the mount's own specification;
    - how a name is presented on each operating system, and whether it can
      be reversed: the name codec, specified with the contract (#67; ADR
      0004, L24, L25 and L29). The decoder hands the codec raw bytes;
@@ -521,7 +523,9 @@ whose output is checked by hand (10.1).
    listing shows is a name a lookup finds, and the reverse.
 2. **Enumeration order** is by the record index of each entry's first
    record, which is stable for a given object and needs no hash `[OWN]`.
-   Cookies and snapshots are the cache's (section 2).
+   Cookies and snapshots are specified elsewhere (section 2). The entry
+   count that ADR 0016, point 1, compares is the number of entries in the
+   decoded set, `.` and `..` included.
 3. **Lookup** takes a name as raw octets and checks it before any
    search, by the rules of 5.4, point 10, in this order: an empty name
    is `NameEmpty`, a name containing a zero octet is `NameHasZero`, and
@@ -806,6 +810,7 @@ The ids are this page's own. B2 here is B3 of [vl-fs-read.md](vl-fs-read.md).
 | I1 | SPECIFICATION | T. Keiser, "AFS-3 Directory Object Type Definition", Internet-Draft draft-keiser-afs3-directory-object-00, 2012-04-23, expired, register of editions row E3 ([README](README.md)), <https://datatracker.ietf.org/doc/draft-keiser-afs3-directory-object/>. A lead only: no passage is allowlisted (register row E3), so every fact taken from it is UNVERIFIED. Its Appendix B is excluded by name. | 3, 5.1, 5.3, 5.4, 7 |
 | F1 | DOCUMENTATION | OpenAFS, `fileserver(8)` reference page, section "Cautions", register of editions row E4 ([README](README.md)), <https://docs.openafs.org/Reference/8/fileserver.html>. A lead only (README, "Sources and provenance", rules 11 and 14). | 5.1, point 14 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C4, C6, C22 ([part 1](../adr/0004-architecture-1-core.md)); L1, L24, L25, L29 ([part 2](../adr/0004-architecture-2-os-layers.md)); N31 ([part 4](../adr/0004-architecture-4-negotiation.md)); A12 | 1, 2, 5.4, 7, 9, 10, 11 |
+| D6 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 1 | 2, 5.6 |
 | D2 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy" and "Test tools and test data" | 10, 12 |
 | D3 | DECISION | [Coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10 |
 | D4 | DECISION | [XDR profile](xdr.md), 5.2, point 9, for the ledger's method | 5.2 |

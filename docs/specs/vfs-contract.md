@@ -44,6 +44,7 @@ an ADR decides, and restates no decision as its own.
 | N46 | 1, 2, 4 | Working | 5.5, points 1 and 5; 5.6, point 8; 13, Q10 |
 | N47 | 3, 5 | Firm | 5.10; 5.12 |
 | O45 | 3 | Working | 5.8 |
+| [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md) | 1, 2 | Firm | 5.5, point 3; 5.6, point 7; 5.7, point 1 |
 | ADR 0004 S1 | | (specification item) | 2 |
 
 The invariants this page must keep, word for word:
@@ -79,7 +80,8 @@ The invariants this page must keep, word for word:
 - **C46, point 4** (Working): "**A failure never looks like success:**
   never an empty or short listing, zero bytes or a made-up attribute."
 - **L1, point 2** (Firm): a layer never "turns an error into success, an
-  empty or short listing, zero bytes or a made-up attribute".
+  empty or short listing, zero bytes or a made-up attribute". ADR 0016,
+  point 2, says how this and C46, point 4, read for access and change times.
 - **L1, point 7** (Firm): a layer never "waits without a deadline".
 - **N41, point 4** (Firm): "**A request with an unknown critical extension
   is refused whole** (not supported), never applied in part."
@@ -569,8 +571,20 @@ C13.2, C13.3: Firm].
    holds an entry; it never takes an empty page that has not ended for the
    end of the directory [OWN]. A listing that fails after
    entries were returned in earlier replies fails its next call; a cookie
-   the core did not issue for this handle, or one from before the
-   directory changed, fails with `Stale` [OWN; ADR 0004 C46.4: Working].
+   the core did not issue for this handle fails with `Stale` [OWN; ADR 0004
+   C46.4: Working]. What else a cookie is checked against depends on what
+   the handle keeps:
+   - **It keeps the directory's contents.** The cookie is checked against
+     those, and a change of the live directory alone does not make it stale
+     [ADR 0004 C22.7: Firm] (issue #496).
+   - **Nothing may be kept between requests.** Each page is fetched afresh.
+     A page from cookie 0 begins a new snapshot, the directory's version and
+     entry count. Every later page, the empty last one too, fails with
+     `Stale` if either differs from it [ADR 0016, point 1: Firm]. The rest of
+     what that point asks (cookies, a page's tie to its snapshot, the volume's
+     incarnation) is met as the mount's own specification says, and no code is
+     written before it does.
+
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
    is over the budget. A layer carries the end state to its reply, and
@@ -672,8 +686,10 @@ C13.2, C13.3: Firm].
    for FUSE, a FUSE_INTERRUPT "requires no response" `[E61: CONFIRMED]`].
 7. **No made-up values.** A completion's every field comes from the core's
    state; a field the core cannot fill fails the operation rather than
-   being filled with a default [ADR 0004 C46.4: Working]. The creation time
-   records whether the server supplied it (N47, point 6). A value from the
+   being filled with a default [ADR 0004 C46.4: Working]. For an access or
+   change time that the server does not supply, `None` is the core's answer
+   and not a field it could not fill [ADR 0016, point 2: Firm]. The creation
+   time records whether the server supplied it (N47, point 6). A value from the
    server that the contract cannot carry (a name that is not a `Name`, a
    link target over its cap, a time outside C38's range) fails the
    operation with `Protocol` (5.12, point 5).
@@ -724,11 +740,14 @@ C13.2, C13.3: Firm].
 1. **`Attributes`:** node, kind (file, directory, symbolic link, mount
    point not yet resolved, special), size, link count, mode (permission
    bits only, 5.2, point 7), the displayed owner and group (display only,
-   L30), access, modification and change times (C38's 64-bit wall time),
-   creation time with whether the server supplied it (N47, point 6), the
-   data version, the status-change token (N47, point 1; "none" under
-   `afs3`), the coherency promise's kind and scope (N47, point 2; no scope
-   where the kind is "none" [OWN]), and
+   L30), the modification time (C38's 64-bit wall time), access and change
+   times, each only if the server supplied it (ADR 0016, point 2: `None` is
+   reported, and a layer's reply without room for that shows the
+   modification time; `ironafs-vfs` still requires both until the first code
+   that fills `Attributes` from a server), creation time with whether the
+   server supplied it (N47, point 6), the data version, the status-change token
+   (N47, point 1; "none" under `afs3`), the coherency promise's kind and scope
+   (N47, point 2; no scope where the kind is "none" [OWN]), and
    `Extensions` [ADR 0004 N41.1: Firm]. Its full field list is fixed with
    the file service's specification (issue #65).
 2. **`SetAttributes`:** each of mode, size, access time, modification time
@@ -1435,6 +1454,7 @@ lookup (5.4, point 6).
 | C17, point 2 | 5.9, point 4; 5.10, points 2 and 4 | `ironafs-client`: `binding::drain_before_purge`, `binding::drain_timeout_is_purge_failure`, `binding::ack_only_after_purge` |
 | C39, point 2 | 5.8, point 8 | `ironafs-client`: `ingress::executor_full_is_busy_and_counted` |
 | C39, point 4 | 5.8, point 6; 5.9, points 1 and 2 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::lock_set_in_key_order` (lock-order check in the simulator) |
+| ADR 0016, points 1 and 2 | 5.5, point 3; 5.6, point 7; 5.7, point 1 | none yet: they come with the code that serves such a listing and such attributes |
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
 | L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
@@ -1640,6 +1660,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
+| ADR 0016 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 2 | 5.5, 5.6, 5.7 |
 | ADR 0004 | DECISION | [ADR 0004](../adr/0004-architecture.md), parts 1 to 4, accepted 2026-11-20: the decisions of section 1, and S1, S2 | throughout |
 | Seams | DECISION | [The seams specification](seams-and-scheduling.md), draft (2026-11-21): 4, 5.3, 5.4 point 2, 5.6 points 6 and 7, 5.7 point 4, 5.8, section 13 Q3 | 5.8, 5.9, 5.12 point 7 |
 | Callbacks | DECISION | The callback service specification, draft, issue #66 (pull request #119): section 4's terms "Fence tuple", "Fence table" and "Ticket"; 5.6, points 1 to 3 and row P1 of point 9 | 4, 5.9 points 2, 3 and 7, 13 Q9 |
