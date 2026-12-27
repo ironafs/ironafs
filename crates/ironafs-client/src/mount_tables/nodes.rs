@@ -3,12 +3,10 @@
 
 //! Node identities and lookup references owned by the binding.
 
-use std::collections::BTreeMap;
-
 use ironafs_proto::{FileId, VolumeId};
 use ironafs_vfs::{NodeId, VfsError};
 
-use super::Authority;
+use super::{Authority, sorted_map::SortedMap};
 
 const MAX_NODES: usize = 65_536;
 pub(super) const ROOT: NodeId = NodeId(1);
@@ -30,26 +28,31 @@ impl NodeRecord {
 
 pub(super) struct Nodes {
     volume: VolumeId,
-    pub(super) records: BTreeMap<NodeId, NodeRecord>,
-    pub(super) by_file: BTreeMap<(u32, u32, u32), NodeId>,
+    pub(super) records: SortedMap<NodeId, NodeRecord>,
+    pub(super) by_file: SortedMap<(u32, u32, u32), NodeId>,
     pub(super) last_node: u64,
+    pub(super) full: u64,
 }
 
 impl Nodes {
     pub(super) fn new(root: FileId) -> Self {
-        Self {
+        let mut nodes = Self {
             volume: root.volume,
-            records: BTreeMap::from([(
-                ROOT,
-                NodeRecord {
-                    file: root,
-                    references: 0,
-                    lookup: None,
-                },
-            )]),
-            by_file: BTreeMap::from([(file_key(root), ROOT)]),
+            records: SortedMap::new(),
+            by_file: SortedMap::new(),
             last_node: ROOT.0,
-        }
+            full: 0,
+        };
+        nodes.records.insert(
+            ROOT,
+            NodeRecord {
+                file: root,
+                references: 0,
+                lookup: None,
+            },
+        );
+        nodes.by_file.insert(file_key(root), ROOT);
+        nodes
     }
 
     pub(super) fn resolve(&self, node: NodeId, authority: Authority) -> Result<FileId, VfsError> {
@@ -77,9 +80,13 @@ impl Nodes {
             });
         }
         if self.records.len() >= MAX_NODES {
+            self.full = self.full.saturating_add(1);
             return Err(VfsError::Busy);
         }
         let next = self.last_node.checked_add(1).ok_or(VfsError::Busy)?;
+        // An accepted reply must be recordable without allocating.
+        self.records.reserve_one()?;
+        self.by_file.reserve_one()?;
         self.last_node = next;
         Ok(LookupUpdate {
             node: NodeId(next),

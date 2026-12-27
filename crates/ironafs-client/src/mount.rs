@@ -1,0 +1,410 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The serial request and submission boundary of an uncached read-only mount.
+
+use core::{fmt, net::Ipv4Addr, time::Duration};
+
+use ironafs_proto::ObjectKind;
+use ironafs_time::{Deadline, Rng, WatchRef};
+use ironafs_vfs::{
+    AccessMask, Attestation, BindingId, ByteRange, CallerCap, Completion, ContextId, Cookie,
+    CredentialGeneration, Envelope, HandleCap, IgnoredExtensions, Ingress, ListingBudget, Mint,
+    Name, NodeId, Open, RequestId, VfsError,
+};
+
+use crate::{Datagram, ListingRequest, Owner, ReadCheck, mount_tables::MountTables};
+
+mod error;
+mod operations;
+#[cfg(test)]
+mod tests;
+
+pub use crate::mount_tables::handles::HandleKind;
+
+use error::{lasting_refusal, listing_error, needs_read_check};
+use operations::Operations;
+
+const REQUEST_TIME: Duration = Duration::from_secs(20);
+
+/// One decoded request and the capability presented for it.
+#[derive(Debug)]
+pub enum MountRequest<'a> {
+    /// Looks up a name in a directory.
+    Lookup {
+        caller: &'a CallerCap,
+        parent: NodeId,
+        name: Name,
+    },
+    /// Reads attributes by node id.
+    GetAttributes { caller: &'a CallerCap, node: NodeId },
+    /// Checks the requested access by node id.
+    Access {
+        caller: &'a CallerCap,
+        node: NodeId,
+        mask: AccessMask,
+    },
+    /// Opens a regular file.
+    Open { caller: &'a CallerCap, open: Open },
+    /// Opens a directory.
+    OpenDirectory { caller: &'a CallerCap, node: NodeId },
+    /// Requests a link target.
+    ReadLink { caller: &'a CallerCap, node: NodeId },
+    /// Reads attributes through an open.
+    GetInformation { handle: &'a HandleCap, node: NodeId },
+    /// Reads bytes through an open file.
+    Read {
+        handle: &'a HandleCap,
+        node: NodeId,
+        range: ByteRange,
+    },
+    /// Reads a page through an open directory.
+    ReadDirectory {
+        handle: &'a HandleCap,
+        node: NodeId,
+        cookie: Cookie,
+        budget: ListingBudget,
+    },
+}
+
+/// The encoded reply the driver holds for its submission check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldReply {
+    /// The original completion, including a refusal from the runner.
+    Answer,
+    /// An error supplied in place of the completion, or for failed attestation.
+    Error,
+}
+
+/// What the driver could deliver of the runner's completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettledReply {
+    /// The driver wrote the complete reply.
+    Accepted {
+        /// The number of directory records encoded, or zero for other replies.
+        entries: usize,
+    },
+    /// The completion was replaced or the device did not accept the whole reply.
+    NotAccepted,
+}
+
+/// The fixed volume, endpoints and authority of one mount.
+pub struct MountConfig<'a> {
+    /// Base volume name, in wire octets.
+    pub volume: &'a [u8],
+    /// The configured volume-location server.
+    pub location: Ipv4Addr,
+    /// Whether all configured volume-location servers are on loopback.
+    pub location_loopback_only: bool,
+    /// The only file-service addresses the mount may use.
+    pub file_addresses: &'a [Ipv4Addr],
+    /// The binding that owns these nodes and handles.
+    pub binding: BindingId,
+    /// The anonymous credential context.
+    pub context: ContextId,
+    /// The mount's sole credential generation.
+    pub generation: CredentialGeneration,
+    /// The nonzero uid permitted to make caller operations.
+    pub permitted_uid: u32,
+}
+
+/// Drives one read-only request through prepare, check and settlement.
+pub struct MountRunner<'a, 'owner, D> {
+    owner: &'a mut Owner<'owner, D>,
+    config: MountConfig<'a>,
+    mint: Mint,
+    random: &'a dyn Rng,
+    cancel: WatchRef,
+    tables: MountTables,
+    request: Option<ActiveRequest>,
+    stop: bool,
+}
+
+struct ActiveRequest {
+    id: RequestId,
+    deadline: Deadline,
+    stage: Stage,
+    check: Option<ReadCheck>,
+}
+
+/// Only a checked original reply can record a reservation.
+enum Stage {
+    Arrived,
+    Attested,
+    AttestationFailed,
+    Answered,
+    CheckedAnswer,
+    CheckedReplacement,
+    Settled,
+}
+
+impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
+    /// Verifies the named read/write volume's root and attaches its file id.
+    ///
+    /// Supply an owner for the same fixed anonymous policy and allowed endpoints,
+    /// and a watch that stays clear for the duration of the mount. After serving,
+    /// drop the runner and close the borrowed owner.
+    ///
+    /// # Errors
+    ///
+    /// Refuses unavailable roots, non-directories, call failures and failed fences.
+    pub fn start(
+        owner: &'a mut Owner<'owner, D>,
+        config: MountConfig<'a>,
+        mint: Mint,
+        random: &'a dyn Rng,
+        cancel: WatchRef,
+    ) -> Result<Self, VfsError> {
+        let (ingress, deadline) = owner
+            .mount_ingress(RequestId(0), cancel.clone(), REQUEST_TIME)
+            .map_err(error::not_sent)?;
+        let request = config.listing_request(deadline, ingress.cancel);
+        let read = owner.prepare_mount_status(&request, None, false, |_| Ok(()));
+        let (answer, check) = match read {
+            Ok(read) => read.into_unchecked_parts(),
+            Err(error) => {
+                owner
+                    .claim_deadline(deadline)
+                    .map_err(error::publish_error)?;
+                return Err(listing_error(error.error));
+            }
+        };
+        owner
+            .check_read(check)
+            .map_err(|error| listing_error(error.error))?;
+        let root = answer.map_err(|error| listing_error(error.error))?.value;
+        if root.1.kind() != ObjectKind::Directory {
+            return Err(operations::wrong_directory_kind(root.1.kind()));
+        }
+        let tables = MountTables::attach(
+            config.binding,
+            config.context,
+            config.generation,
+            root.0,
+            config.permitted_uid,
+        );
+        Ok(Self {
+            owner,
+            config,
+            mint,
+            random,
+            cancel,
+            tables,
+            request: None,
+            stop: false,
+        })
+    }
+
+    /// Returns the node held by the mount itself.
+    #[must_use]
+    pub const fn root(&self) -> NodeId {
+        MountTables::root()
+    }
+
+    /// Records the arrival and holds the request's deadline through submission.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TimedOut` when no deadline can be built, `Busy` if a request
+    /// still occupies the slot, or `Stale` after the runner has stopped.
+    pub fn arrive(&mut self, id: RequestId) -> Result<Ingress, VfsError> {
+        if self.stop {
+            self.discard_request();
+            return Err(VfsError::Stale);
+        }
+        if self.request.is_some() {
+            self.discard_request();
+            return Err(VfsError::Busy);
+        }
+        let (ingress, deadline) = self
+            .owner
+            .mount_ingress(id, self.cancel.clone(), REQUEST_TIME)
+            .map_err(error::not_sent)?;
+        self.request = Some(ActiveRequest {
+            id,
+            deadline,
+            stage: Stage::Arrived,
+            check: None,
+        });
+        Ok(ingress)
+    }
+
+    /// Attests the current request's caller.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a request outside its attestation step, a uid outside this
+    /// mount's policy, a nonce collision or a failed capability draw.
+    pub fn attest(&mut self, who: Attestation) -> Result<CallerCap, VfsError> {
+        let active = self.request.as_mut().ok_or(VfsError::Stale)?;
+        if !matches!(active.stage, Stage::Arrived) {
+            self.discard_request();
+            return Err(VfsError::Stale);
+        }
+        let result = self
+            .tables
+            .attest(&self.mint, who, || operations::draw_nonce(self.random));
+        active.stage = if result.is_ok() {
+            Stage::Attested
+        } else {
+            Stage::AttestationFailed
+        };
+        result
+    }
+
+    /// Builds the completion and holds any read check and recording reservation.
+    pub fn answer(&mut self, envelope: &Envelope, operation: MountRequest<'_>) -> Completion {
+        let ignored_extensions =
+            IgnoredExtensions::new(envelope.extensions.ignored_tags(&[])).unwrap_or_default();
+        let outcome = (|| {
+            let active = self.request.as_mut().ok_or(VfsError::TimedOut)?;
+            if !matches!(active.stage, Stage::Arrived | Stage::Attested) {
+                self.discard_request();
+                return Err(VfsError::Stale);
+            }
+            let request = self
+                .config
+                .listing_request(active.deadline, self.cancel.clone());
+            let (outcome, check) = if envelope.binding != self.config.binding
+                || envelope.ingress.request != active.id
+            {
+                (Err(VfsError::Stale), None)
+            } else if self.owner.mount_refused() {
+                self.stop = true;
+                (Err(VfsError::Stale), None)
+            } else {
+                let mut operations = Operations::new(self.owner, &request, &self.mint, self.random);
+                let outcome = operations.answer(&mut self.tables, &envelope.extensions, operation);
+                self.stop |= operations.stop;
+                let check = operations
+                    .check
+                    .take()
+                    .filter(|_| needs_read_check(&outcome));
+                (outcome, check)
+            };
+            active.check = check;
+            active.stage = Stage::Answered;
+            outcome
+        })();
+        Completion {
+            outcome,
+            ignored_extensions,
+        }
+    }
+
+    /// Claims the deadline and checks a held answer immediately before writing.
+    ///
+    /// # Errors
+    ///
+    /// A failed check replaces the reply and discards its reservation. Each
+    /// successful arrival allows only one check.
+    pub fn check(&mut self, held: HeldReply) -> Result<(), VfsError> {
+        let active = self.request.as_mut().ok_or(VfsError::TimedOut)?;
+        let stage = core::mem::replace(&mut active.stage, Stage::CheckedReplacement);
+        let check = active.check.take();
+        let result = match (stage, held, check) {
+            (Stage::Answered, HeldReply::Answer, Some(check)) => {
+                self.owner.check_read(check).map_err(|error| {
+                    self.stop |= lasting_refusal(error.error);
+                    listing_error(error.error)
+                })
+            }
+            (Stage::Answered, _, _)
+            | (Stage::Arrived | Stage::Attested | Stage::AttestationFailed, HeldReply::Error, _) => {
+                self.owner
+                    .claim_deadline(active.deadline)
+                    .map_err(error::publish_error)
+            }
+            _ => {
+                self.discard_request();
+                return Err(VfsError::Stale);
+            }
+        };
+        if result.is_ok() && held == HeldReply::Answer {
+            active.stage = Stage::CheckedAnswer;
+        } else {
+            let _ = self.tables.settle(None);
+        }
+        result
+    }
+
+    /// Records only an original answer that passed its check and was accepted.
+    pub fn settle(&mut self, reply: SettledReply) {
+        let Some(active) = &mut self.request else {
+            return;
+        };
+        match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
+            (Stage::CheckedAnswer, SettledReply::Accepted { entries }) => {
+                self.stop |= self.tables.settle(Some(entries)).is_err();
+            }
+            // A written replacement also arrives as NotAccepted. The check
+            // already dropped its reservation.
+            (Stage::CheckedReplacement, SettledReply::NotAccepted) => {}
+            _ => {
+                self.discard_request();
+                self.stop = true;
+            }
+        }
+    }
+
+    /// Drops node references without sampling time.
+    pub fn forget(&mut self, node: NodeId, count: u64) {
+        self.discard_request();
+        self.tables.forget(node, count);
+    }
+
+    /// Releases a capability without sampling time.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Stale` if a known handle belongs to another kind or node.
+    pub fn release(
+        &mut self,
+        kind: HandleKind,
+        node: NodeId,
+        handle: &HandleCap,
+    ) -> Result<(), VfsError> {
+        self.discard_request();
+        self.tables.release(kind, node, handle)
+    }
+
+    /// Clears the request and caller slot. Returns true when serving must end.
+    pub fn end(&mut self) -> bool {
+        self.discard_request();
+        self.stop |= self.owner.mount_refused();
+        self.stop
+    }
+
+    fn discard_request(&mut self) {
+        self.request = None;
+        self.tables.end_request();
+    }
+}
+
+impl<D> fmt::Debug for MountRunner<'_, '_, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MountRunner")
+            .field("binding", &self.config.binding)
+            .field("stopped", &self.stop)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for MountConfig<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MountConfig").finish_non_exhaustive()
+    }
+}
+
+impl MountConfig<'_> {
+    fn listing_request(&self, deadline: Deadline, cancel: WatchRef) -> ListingRequest<'_> {
+        ListingRequest {
+            volume: self.volume,
+            location: self.location,
+            location_loopback_only: self.location_loopback_only,
+            file_addresses: self.file_addresses,
+            deadline,
+            cancel,
+        }
+    }
+}

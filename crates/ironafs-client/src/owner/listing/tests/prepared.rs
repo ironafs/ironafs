@@ -6,7 +6,7 @@
 use super::*;
 use crate as client;
 
-#[path = "../../../../tests/it/listing/fixture.rs"]
+#[path = "../../../../tests/it/vl_fs.rs"]
 #[expect(
     dead_code,
     reason = "rule 15: the shared listing fixture also serves integration tests"
@@ -233,4 +233,82 @@ fn held_check_reports_a_crossed_ticket_before_a_lost_right() {
             }),
         );
     });
+}
+
+#[test]
+fn held_answer_and_live_call_stop_on_lasting_refusal() {
+    use crate::{Close, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
+    use fixture::{VL, requests_on_wire, suspect};
+    use ironafs_test_support::SeededRng;
+    use ironafs_vfs::{
+        Attestation, BindingId, ContextId, CredentialGeneration, Envelope, Extensions, Mint,
+        RequestId, VfsError,
+    };
+
+    for during_call in [false, true] {
+        let frames = Frames::new(0);
+        let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
+        for (step, call) in [(0, 1), (1, 2), (2, 1)] {
+            frames.queue(&script, step, call);
+        }
+        let random = SeededRng::new(48);
+        let mut mount = MountRunner::start(
+            &mut owner,
+            MountConfig {
+                volume: frames.name,
+                location: VL,
+                location_loopback_only: false,
+                file_addresses: &[fixture::FILE],
+                binding: BindingId(5),
+                context: ContextId(6),
+                generation: CredentialGeneration(7),
+                permitted_uid: 1000,
+            },
+            Mint::new(),
+            &random,
+            Arc::new(Flag::default()),
+        )
+        .unwrap();
+
+        script.would_block();
+        frames.queue(&script, 0, 3);
+        frames.queue(&script, 1, 4);
+        if during_call {
+            crate::owner::exhaust_suspect_count(mount.test_owner());
+            script.read(suspect());
+        } else {
+            frames.queue(&script, 2, 2);
+        }
+        let env = Envelope {
+            binding: BindingId(5),
+            ingress: mount.arrive(RequestId(1)).unwrap(),
+            extensions: Extensions::new(),
+        };
+        let caller = mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap();
+        let completion = mount.answer(
+            &env,
+            MountRequest::GetAttributes {
+                caller: &caller,
+                node: mount.root(),
+            },
+        );
+        if during_call {
+            assert_eq!(completion.outcome.unwrap_err(), VfsError::Stale);
+            assert_eq!(mount.test_owner().suspect_count(), u64::MAX);
+            assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+            mount.settle(SettledReply::Accepted { entries: 0 });
+        } else {
+            assert!(matches!(
+                completion.outcome,
+                Ok(ironafs_vfs::Reply::Attributes(_))
+            ));
+            mount.test_owner().close(Close::Policy(None));
+            assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+            mount.settle(SettledReply::NotAccepted);
+        }
+        assert!(mount.end());
+        assert_eq!(mount.arrive(RequestId(2)).unwrap_err(), VfsError::Stale);
+        assert_eq!(requests_on_wire(&script).len(), 6);
+    }
 }

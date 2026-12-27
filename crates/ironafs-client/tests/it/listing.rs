@@ -7,7 +7,6 @@ use std::{net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration};
 
 use ironafs_client::{Close, ListingError, ListingRequest, PublishError, Server};
 
-use super::client;
 use ironafs_proto::{
     Error, ErrorKind, Procedure,
     directory::{DirError, DirErrorKind, DirLocation},
@@ -16,15 +15,15 @@ use ironafs_rx::{NoReplyCause, NotSentCause, Peer};
 use ironafs_test_support::Flag;
 
 use super::script::{
-    self, Draw, LOCAL, Script, Time, answer, call, callback, cell, open, owner, packet, policy,
-    reply,
+    Draw, LOCAL, Script, Time, answer, call, callback, cell, open, owner, packet, policy, reply,
 };
 
-mod fixture;
+use crate::vl_fs as fixture;
+
 mod path;
 mod reuse;
 
-use fixture::{FILE, Frames, STATUS_START, VL, driver, endpoint, inputs, patch};
+use fixture::{FILE, Frames, STATUS_START, VL, driver, endpoint, inputs, patch, requests_on_wire};
 
 const CALLS: [u32; 4] = [1, 2, 1, 2];
 const PROCEDURES: [Procedure; 4] = [
@@ -42,15 +41,6 @@ fn assert_requests(script: &Script, frames: &Frames, expected: &[(usize, u32)]) 
             .iter()
             .map(|&(step, call)| (step, call, frames.requests[step].as_slice())),
     );
-}
-
-fn requests_on_wire(script: &Script) -> Vec<(Vec<u8>, Peer)> {
-    script
-        .writes()
-        .into_iter()
-        .zip(script.destinations())
-        .filter(|(bytes, _)| bytes[20] == 1 && bytes[21] == 5)
-        .collect()
 }
 
 #[track_caller]

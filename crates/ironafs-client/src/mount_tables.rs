@@ -12,6 +12,7 @@ use ironafs_vfs::{
 pub(crate) mod handles;
 mod listing;
 mod nodes;
+mod sorted_map;
 
 #[cfg(test)]
 mod tests;
@@ -53,10 +54,6 @@ impl Authority {
 }
 
 /// State for one binding, volume and anonymous credential generation.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "rule 6: the mount runner owns these tables")
-)]
 pub(crate) struct MountTables {
     authority: Authority,
     permitted_uid: u32,
@@ -67,13 +64,6 @@ pub(crate) struct MountTables {
     layer_faults: u64,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "rule 6: the mount runner drives the table entry points"
-    )
-)]
 impl MountTables {
     /// Attaches the mount after the serving process has verified its root.
     pub(crate) fn attach(
@@ -104,6 +94,7 @@ impl MountTables {
     }
 
     /// Count of layer faults, clamped at the counter's maximum.
+    #[cfg(test)]
     pub(crate) const fn layer_faults(&self) -> u64 {
         self.layer_faults
     }
@@ -114,13 +105,14 @@ impl MountTables {
     ///
     /// Refuses attestations other than the permitted nonzero uid with
     /// `Access`. Otherwise, an effect that waits, an occupied caller slot
-    /// or a live nonce collision gives `Busy`.
-    /// The runner supplies a fresh random nonce for each mint.
+    /// or a live nonce collision gives `Busy`. For an eligible caller, a
+    /// failure from the nonce supplier is returned before the table mints
+    /// a capability.
     pub(crate) fn attest(
         &mut self,
         mint: &Mint,
         who: Attestation,
-        nonce: u128,
+        draw: impl FnOnce() -> Result<u128, VfsError>,
     ) -> Result<CallerCap, VfsError> {
         let Attestation::FuseUid { uid } = who else {
             return Err(VfsError::Access);
@@ -130,7 +122,11 @@ impl MountTables {
         }
         // The end of a request clears both slots.
         check_slot(self.reserved.as_ref())?;
-        if self.caller.is_some() || self.handles.has_nonce(nonce) {
+        if self.caller.is_some() {
+            return Err(VfsError::Busy);
+        }
+        let nonce = draw()?;
+        if self.handles.has_nonce(nonce) {
             return Err(VfsError::Busy);
         }
         let authority = self.authority;
@@ -238,7 +234,7 @@ impl MountTables {
     /// # Errors
     ///
     /// Returns `Busy` if the table is full or the id counter is exhausted.
-    pub(crate) fn check_open_room(&self) -> Result<(), VfsError> {
+    pub(crate) fn check_open_room(&mut self) -> Result<(), VfsError> {
         self.handles.check_room().map(|_| ())
     }
 
@@ -247,8 +243,8 @@ impl MountTables {
     /// # Errors
     ///
     /// Returns `Stale` for a missing or mismatched node or location,
-    /// `Offline` for incomplete location evidence, `IsADirectory` for a
-    /// file open of the root, or `Busy` if an effect is waiting or room, id
+    /// `Offline` for incomplete location evidence, or `Busy` if an effect
+    /// is waiting or room, id
     /// or nonce is unavailable.
     pub(crate) fn prepare_handle(
         &mut self,
@@ -260,9 +256,6 @@ impl MountTables {
     ) -> Result<HandleCap, VfsError> {
         check_slot(self.reserved.as_ref())?;
         let file = self.node(node)?;
-        if node == nodes::ROOT && kind == HandleKind::File {
-            return Err(VfsError::IsADirectory);
-        }
         if self.caller.as_ref().is_some_and(|cap| cap.nonce() == nonce) {
             return Err(VfsError::Busy);
         }

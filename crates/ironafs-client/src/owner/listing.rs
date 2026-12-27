@@ -36,6 +36,7 @@ const MAX_TICKETS: usize = MAX_LOCATION_TICKETS + 2 * MAX_PATH_COMPONENTS + 1 + 
 
 struct VolumeRead<'r> {
     request: &'r ListingRequest<'r>,
+    mount: bool,
     location: Location,
     connection: ConnId,
     tickets: Vec<Ticket>,
@@ -382,6 +383,53 @@ impl<'a, D: Datagram> Owner<'a, D> {
         })
     }
 
+    pub(crate) fn prepare_mount_status(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: Option<FileId>,
+        open_directory: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+    ) -> Result<UncheckedRead<(FileId, Status)>, LocatedError> {
+        self.pending_read = None;
+        if let Some(fid) = fid {
+            FetchStatus::new(fid)?;
+        }
+        self.with_volume_check(
+            request,
+            fid.map(|id| id.volume),
+            true,
+            compare,
+            |owner, read| {
+                let (status, planning, link) =
+                    read.status(owner, fid.unwrap_or(read.location.root))?;
+                let mut authority = None;
+                if open_directory {
+                    read.mount_data_plan(status)?;
+                }
+                let answer = if open_directory && status.status.kind() == ObjectKind::Directory {
+                    let operation = Operation::ReadDirectory;
+                    let decision = status.status.grants().decision(operation);
+                    let grant = ListingGrant::new(
+                        link,
+                        read.location,
+                        status,
+                        operation,
+                        planning.deadline,
+                    );
+                    authority = Some((grant, (status.fid, status.status), decision));
+                    match decision {
+                        Decision::Granted => Ok((status.fid, status.status)),
+                        Decision::Denied => Err(ListingError::Denied(Procedure::FetchStatus)),
+                        Decision::Undecided => Err(ListingError::Undecided),
+                    }
+                } else {
+                    Ok((status.fid, status.status))
+                };
+                read.hold_answer(PublicationEnd::Status, authority, answer)
+            },
+        )
+    }
+
     /// Lists a directory in record order with the status from its data reply.
     ///
     /// # Errors
@@ -420,9 +468,19 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         fid: FileId,
     ) -> Result<UncheckedRead<(Directory, Status)>, LocatedError> {
+        self.prepare_list_with_location(request, fid, false, |_| Ok(()))
+    }
+
+    pub(crate) fn prepare_list_with_location(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        mount: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+    ) -> Result<UncheckedRead<(Directory, Status)>, LocatedError> {
         self.pending_read = None;
         FetchStatus::new(fid)?;
-        self.with_volume(request, Some(fid.volume), |owner, read| {
+        self.with_volume_check(request, Some(fid.volume), mount, compare, |owner, read| {
             read.list(owner, fid, false, |directory, status| {
                 Ok((directory, status.status))
             })
@@ -472,32 +530,48 @@ impl<'a, D: Datagram> Owner<'a, D> {
         parent: FileId,
         name: &[u8],
     ) -> Result<UncheckedRead<Option<(FileId, Status)>>, LocatedError> {
+        self.prepare_lookup(request, parent, name, false)
+    }
+
+    pub(crate) fn prepare_lookup(
+        &mut self,
+        request: &ListingRequest<'_>,
+        parent: FileId,
+        name: &[u8],
+        mount: bool,
+    ) -> Result<UncheckedRead<Option<(FileId, Status)>>, LocatedError> {
         self.pending_read = None;
         check_path(&[name])?;
         FetchStatus::new(parent)?;
-        self.with_volume(request, Some(parent.volume), |owner, read| {
-            let (child, grant, directory_status) = read.lookup_entry(owner, parent, name)?;
-            let (end, answer) = if let Some(child) = child {
-                let (status, _, _) = read.status(owner, child)?;
-                let answer = if status.status.kind() == ObjectKind::Link {
-                    Err(ListingError::LinkOrMount)
+        self.with_volume_check(
+            request,
+            Some(parent.volume),
+            mount,
+            |_| Ok(()),
+            |owner, read| {
+                let (child, grant, directory_status) = read.lookup_entry(owner, parent, name)?;
+                let (end, answer) = if let Some(child) = child {
+                    let (status, _, _) = read.status(owner, child)?;
+                    let answer = if status.status.kind() == ObjectKind::Link {
+                        Err(ListingError::LinkOrMount)
+                    } else {
+                        Ok(Some((status.fid, status.status)))
+                    };
+                    (PublicationEnd::Status, answer)
                 } else {
-                    Ok(Some((status.fid, status.status)))
+                    (PublicationEnd::Data, Ok(None))
                 };
-                (PublicationEnd::Status, answer)
-            } else {
-                (PublicationEnd::Data, Ok(None))
-            };
-            read.hold_answer(
-                end,
-                Some((
-                    grant,
-                    (directory_status.fid, directory_status.status),
-                    Decision::Granted,
-                )),
-                answer,
-            )
-        })
+                read.hold_answer(
+                    end,
+                    Some((
+                        grant,
+                        (directory_status.fid, directory_status.status),
+                        Decision::Granted,
+                    )),
+                    answer,
+                )
+            },
+        )
     }
 
     /// Reads at most 1 MiB of one regular file with its planning status.
@@ -559,6 +633,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
         offset: u64,
         length: u64,
     ) -> Result<UncheckedRead<(Vec<u8>, Status)>, LocatedError> {
+        self.prepare_range_with_location(request, fid, (offset, length), false, |_| Ok(()))
+    }
+
+    pub(crate) fn prepare_range_with_location(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        (offset, length): (u64, u64),
+        mount: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+    ) -> Result<UncheckedRead<(Vec<u8>, Status)>, LocatedError> {
         self.pending_read = None;
         if length > MAX_READ_RANGE {
             return Err(ListingError::Plan(Error {
@@ -569,7 +654,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             .into());
         }
         FetchStatus::new(fid)?;
-        self.with_volume(request, Some(fid.volume), |owner, read| {
+        self.with_volume_check(request, Some(fid.volume), mount, compare, |owner, read| {
             read.file(owner, fid, FileRead::Range { offset, length })
         })
     }
@@ -664,6 +749,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
         required_volume: Option<VolumeId>,
         read: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
     ) -> Result<UncheckedRead<T>, LocatedError> {
+        self.with_volume_check(request, required_volume, false, |_| Ok(()), read)
+    }
+
+    fn with_volume_check<T>(
+        &mut self,
+        request: &ListingRequest<'_>,
+        required_volume: Option<VolumeId>,
+        mount: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+        read: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
+    ) -> Result<UncheckedRead<T>, LocatedError> {
         let lookup = Lookup::new(request.volume, request.volume, vl::Version::ReadWrite)?;
         self.finish_close();
         if self.active.is_some() {
@@ -700,12 +796,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
             server: located.read_write_server,
         };
         let result = (|| {
-            if let Some(server) = evidence.server
-                && let Some((id, previous)) = self.file_connection
-                && previous != server
-            {
-                self.retire(id)
-                    .map_err(|cause| ListingError::Close(Server::File, cause))?;
+            // Apply a known difference even if retiring the old connection fails.
+            let comparison = compare(evidence);
+            let retirement = self
+                .file_connection
+                .filter(|(_, previous)| evidence.server.is_some_and(|server| server != *previous))
+                .map_or(Ok(()), |(id, _)| {
+                    self.retire(id)
+                        .map_err(|cause| ListingError::Close(Server::File, cause))
+                });
+            if !mount {
+                retirement?;
             }
             if required_volume
                 .zip(evidence.read_write_id)
@@ -713,6 +814,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             {
                 return Err(ListingError::VolumeMismatch);
             }
+            comparison?;
+            retirement?;
             let mut entry_ticket = entry
                 .ticket
                 .ok_or(ListingError::Stale(Procedure::GetEntryByName))?;
@@ -744,6 +847,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             tickets.extend([entry_ticket, address_ticket]);
             let mut volume = VolumeRead {
                 request,
+                mount,
                 location,
                 connection: file_connection,
                 tickets,
@@ -963,6 +1067,9 @@ impl VolumeRead<'_> {
         read: FileRead,
     ) -> Result<(Vec<u8>, Status), ListingError> {
         let (status, planning, _) = self.status(owner, fid)?;
+        if status.status.kind() == ObjectKind::Directory {
+            self.mount_data_plan(status)?;
+        }
         let answer = match status.status.kind() {
             ObjectKind::Link => Some(ListingError::LinkOrMount),
             ObjectKind::Directory => Some(ListingError::FileExpected),
@@ -1096,6 +1203,9 @@ impl VolumeRead<'_> {
             self.connection,
             call.decode(&result.reply.bytes).map_err(ListingError::from),
         )?;
+        if self.mount {
+            require_extent(status)?;
+        }
         ticket.volume = Some(status.fid.volume);
         self.tickets.push(ticket.clone());
         if let Err(error) = self.check_directory_version(status) {
@@ -1148,6 +1258,20 @@ impl VolumeRead<'_> {
             .map_err(|_| ListingError::Allocation)
     }
 
+    /// Checks data size limits before the mount decides kind or rights.
+    fn mount_data_plan(&mut self, status: StatusReply) -> Result<Option<FetchPlan>, ListingError> {
+        if !self.mount || status.status.kind() == ObjectKind::Link {
+            return Ok(None);
+        }
+        match FetchPlan::from_status(status, 0) {
+            Ok(plan) => Ok(Some(plan)),
+            Err(error) if error.kind == ErrorKind::RangeNotSupported => {
+                self.hold_answer(PublicationEnd::Status, None, Err(ListingError::Plan(error)))
+            }
+            Err(error) => Err(ListingError::Plan(error)),
+        }
+    }
+
     /// Checks the directory's own authority before exposing a name to lookup or listing.
     fn directory(
         &mut self,
@@ -1157,6 +1281,7 @@ impl VolumeRead<'_> {
         legacy_root: bool,
     ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
         let (status, planning, link) = self.status(owner, fid)?;
+        let plan = self.mount_data_plan(status)?;
         let answer = match status.status.kind() {
             ObjectKind::Directory => (status.status.grants().decision(operation)
                 == Decision::Denied)
@@ -1181,7 +1306,7 @@ impl VolumeRead<'_> {
             return self.hold_answer(PublicationEnd::Status, authority, Err(answer));
         }
 
-        let plan = match FetchPlan::from_status(status, 0) {
+        let plan = match plan.map_or_else(|| FetchPlan::from_status(status, 0), Ok) {
             Ok(plan) => plan,
             Err(error) if error.kind == ErrorKind::BadLength => {
                 return self.hold_answer(
@@ -1212,7 +1337,7 @@ impl VolumeRead<'_> {
             Decision::Denied => Err(ListingError::Denied(Procedure::FetchData64)),
             Decision::Undecided => Err(ListingError::Undecided),
         };
-        // The root-only listing accepts one whole snapshot at the reply's
+        // The root-only listing accepts one whole snapshot at the data reply's
         // version (VL/FS 5.4, point 9). Path reads bind it to planning.
         if !legacy_root {
             check_extent(status, fetched_status)?;
@@ -1272,6 +1397,18 @@ impl VolumeRead<'_> {
 
 fn decode_entry<'a>(lookup: Lookup<'_>, bytes: &'a [u8]) -> Result<vl::LookupReply<'a>, Error> {
     lookup.decode(bytes, &mut LookupDiagnostics::default())
+}
+
+fn require_extent(status: StatusReply) -> Result<(), ListingError> {
+    status
+        .status
+        .extent()
+        .map(|_| ())
+        .ok_or(ListingError::Plan(Error {
+            procedure: Procedure::FetchStatus,
+            kind: ErrorKind::ReplyInvalid,
+            field: "status extent",
+        }))
 }
 
 fn check_extent(planned: StatusReply, fetched: StatusReply) -> Result<(), ListingError> {

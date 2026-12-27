@@ -16,7 +16,7 @@ use crate::{Call, CallError, Io, Received, time::deadline_after};
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
 
 #[derive(Default)]
-pub(super) struct Socket(
+pub(crate) struct Socket(
     pub(super) Vec<Vec<u8>>,
     pub(super) Option<Received>,
     pub(super) Vec<u8>,
@@ -37,14 +37,14 @@ impl Datagram for Socket {
     }
 }
 
-pub(super) struct Site {
+pub(crate) struct Site {
     pub(super) clock: SeededClock,
     random: SeededRng,
     cell: CellName,
 }
 
 impl Site {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             clock: SeededClock::starting_at(
                 BootInstant::from_nanos(0),
@@ -56,7 +56,7 @@ impl Site {
         }
     }
 
-    pub(super) fn owner(&self) -> Owner<'_, Socket> {
+    pub(crate) fn owner(&self) -> Owner<'_, Socket> {
         let context = Context {
             cell: &self.cell,
             protocol: Protocol::Afs3,
@@ -108,6 +108,10 @@ pub(super) fn open(site: &mut Owner<'_, Socket>, kind: Server) -> ConnId {
         &NullClass,
     )
     .unwrap()
+}
+
+pub(crate) fn exhaust_suspect_count<D>(owner: &mut Owner<'_, D>) {
+    owner.count = u64::MAX;
 }
 
 #[test]

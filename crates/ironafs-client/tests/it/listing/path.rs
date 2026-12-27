@@ -3,7 +3,7 @@
 
 //! Anonymous path reads with replies derived from the reduced wire fixtures.
 
-use super::fixture::{Frames, endpoint, queue_body};
+use super::fixture::{Frames, data_body, endpoint, queue_body, status_body, wire_words};
 use super::fixture::{VOLUME, suspect};
 use super::{
     CALLS, ListingError, NoReplyCause, NotSentCause, Procedure, PublishError, Rc, STATUS_START,
@@ -58,11 +58,7 @@ impl Tree {
     }
 
     fn status(&mut self, id: [u32; 2], kind: u32, length: u32, masks: [u32; 2]) {
-        let mut reply = self.root.replies[2].clone();
-        patch(&mut reply, 4, kind);
-        patch(&mut reply, 12, length);
-        patch(&mut reply, 28, masks[0]);
-        patch(&mut reply, 32, masks[1]);
+        let reply = status_body(&self.root, kind, length, masks);
         self.fs.push(Exchange {
             request: wire_words(&[132, VOLUME, id[0], id[1]]),
             reply,
@@ -107,9 +103,7 @@ impl Tree {
         let payload = (offset..offset + count)
             .map(|position| (position % 251) as u8)
             .collect::<Vec<_>>();
-        let mut reply = wire_words(&[0, count]);
-        reply.extend(&payload);
-        reply.extend(status);
+        let reply = data_body(&payload, status);
         self.fs.push(Exchange {
             request: wire_words(&[65537, VOLUME, id[0], id[1], 0, offset, 0, CHUNK]),
             reply,
@@ -188,10 +182,6 @@ impl Tree {
         self.assert_sent(&script, sent);
         result
     }
-}
-
-fn wire_words(words: &[u32]) -> Vec<u8> {
-    words.iter().flat_map(|word| word.to_be_bytes()).collect()
 }
 
 fn patch_entry(reply: &mut [u8], record: usize, [vnode, unique]: [u32; 2]) {

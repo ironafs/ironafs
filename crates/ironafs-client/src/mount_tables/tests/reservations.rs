@@ -3,11 +3,9 @@
 
 //! Reply settlement across separate calls and intervening state changes.
 
-use ironafs_vfs::CallerCap;
-
 use super::{
     Attestation, Cookie, DataVersion, Directory, HandleKind, LOCATION, ListingBudget, Mint,
-    MountTables, NodeId, VfsError, WHO, attach, directory, empty_directory_page, file, handle,
+    MountTables, VfsError, WHO, attach, directory, empty_directory_page, file, handle,
     location_changes, lookup, open, page, start_listing,
 };
 
@@ -67,7 +65,7 @@ fn forget_invalidates_a_reserved_lookup_without_restoring_a_balance() {
     assert_eq!(tables.prepare_lookup(file(1)), Ok(root));
     tables.forget(root, 1);
     tables.settle(Some(0)).unwrap();
-    assert_eq!(tables.nodes.records[&root].references, 0);
+    assert_eq!(tables.nodes.records.get(&root).unwrap().references, 0);
 
     let node = lookup(&mut tables, file(2));
     assert_eq!(tables.prepare_lookup(file(2)), Ok(node));
@@ -82,7 +80,7 @@ fn end_request_abandons_the_open_and_caller_without_recycling_the_id() {
     let mint = Mint::new();
     let mut tables = attach();
     let root = MountTables::root();
-    let caller = tables.attest(&mint, WHO, 1).unwrap();
+    let caller = tables.attest(&mint, WHO, || Ok(1)).unwrap();
     let cap = tables
         .prepare_handle(&mint, root, HandleKind::Directory, LOCATION, 2)
         .unwrap();
@@ -106,10 +104,13 @@ fn attestation_refuses_every_waiting_effect_without_changing_it() {
     let root = MountTables::root();
 
     let node = tables.prepare_lookup(file(2)).unwrap();
-    assert_eq!(tables.attest(&mint, WHO, 20).err(), Some(VfsError::Busy));
+    assert_eq!(
+        tables.attest(&mint, WHO, || Ok(20)).err(),
+        Some(VfsError::Busy)
+    );
     assert_eq!(
         tables
-            .attest(&mint, Attestation::FuseUid { uid: 0 }, 21)
+            .attest(&mint, Attestation::FuseUid { uid: 0 }, || Ok(21))
             .err(),
         Some(VfsError::Access)
     );
@@ -121,7 +122,10 @@ fn attestation_refuses_every_waiting_effect_without_changing_it() {
     let cap = tables
         .prepare_handle(&mint, root, HandleKind::Directory, LOCATION, 1)
         .unwrap();
-    assert_eq!(tables.attest(&mint, WHO, 22).err(), Some(VfsError::Busy));
+    assert_eq!(
+        tables.attest(&mint, WHO, || Ok(22)).err(),
+        Some(VfsError::Busy)
+    );
     assert!(tables.caller.is_none());
     assert_eq!(handle(&mut tables, &cap, root).err(), Some(VfsError::Stale));
     tables.settle(Some(0)).unwrap();
@@ -130,7 +134,10 @@ fn attestation_refuses_every_waiting_effect_without_changing_it() {
     let old = start_listing(&mut tables, &cap, &content);
     let next = page(&mut tables, &cap, Cookie::START, 10, &content).unwrap();
     let new = next.entries()[0].next;
-    assert_eq!(tables.attest(&mint, WHO, 23).err(), Some(VfsError::Busy));
+    assert_eq!(
+        tables.attest(&mint, WHO, || Ok(23)).err(),
+        Some(VfsError::Busy)
+    );
     assert!(tables.caller.is_none());
     let active = handle(&mut tables, &cap, root).unwrap();
     assert_eq!(active.check_cookie(old), Ok(()));
@@ -140,7 +147,7 @@ fn attestation_refuses_every_waiting_effect_without_changing_it() {
     assert_eq!(active.check_cookie(old), Err(VfsError::Stale));
     assert_eq!(active.check_cookie(new), Ok(()));
     assert_eq!(tables.layer_faults(), 0);
-    assert_eq!(tables.attest(&mint, WHO, 24).unwrap().nonce(), 24);
+    assert_eq!(tables.attest(&mint, WHO, || Ok(24)).unwrap().nonce(), 24);
 }
 
 #[test]
@@ -203,45 +210,6 @@ fn finishing_invalidates_a_reserved_page_and_does_not_restore_its_cookies() {
             .check_cookie(old),
         Err(VfsError::Stale)
     );
-}
-
-struct Runner {
-    tables: MountTables,
-}
-
-impl Runner {
-    fn answer(&mut self) -> Result<NodeId, VfsError> {
-        self.tables.prepare_lookup(file(2))
-    }
-
-    fn check(&mut self, cap: &CallerCap) -> Result<(), VfsError> {
-        self.tables.check_caller(cap)
-    }
-
-    fn settle(&mut self, accepted: bool) -> Result<(), VfsError> {
-        self.tables.settle(accepted.then_some(0))
-    }
-}
-
-#[test]
-fn runner_owns_the_reservation_across_answer_check_and_settle() {
-    let mint = Mint::new();
-    let mut runner = Runner { tables: attach() };
-    let caller = runner.tables.attest(&mint, WHO, 1).unwrap();
-    let discarded = runner.answer().unwrap();
-    assert_eq!(runner.check(&caller), Ok(()));
-    assert_eq!(runner.tables.node(discarded), Err(VfsError::Stale));
-    runner.settle(false).unwrap();
-    runner.tables.end_request();
-    assert_eq!(runner.tables.node(discarded), Err(VfsError::Stale));
-
-    let caller = runner.tables.attest(&mint, WHO, 2).unwrap();
-    let given = runner.answer().unwrap();
-    assert_ne!(given, discarded);
-    assert_eq!(runner.check(&caller), Ok(()));
-    assert_eq!(runner.tables.node(given), Err(VfsError::Stale));
-    runner.settle(true).unwrap();
-    assert_eq!(runner.tables.node(given), Ok(file(2)));
 }
 
 fn ten_short_names() -> Directory {
