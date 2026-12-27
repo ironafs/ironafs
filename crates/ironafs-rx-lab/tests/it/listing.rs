@@ -23,7 +23,7 @@ mod model;
 mod process;
 mod troubles;
 
-use model::{CHILD, FILE, LIMIT, Model, NAMES, PIECE, Reply, VOLUME};
+use model::{CHILD, FILE, LIMIT, Model, NAMES, PIECE, RAW_NAME, Reply, VOLUME};
 
 const ARGS: [&str; 5] = [
     "192.0.2.1",
@@ -572,7 +572,7 @@ fn run_lists_the_named_directory_and_escapes_its_raw_names() {
     let mut model = Model::new(plan.files[0], Reply::Directory);
     model.child();
     // The replacement has the same bucket as small.txt.
-    model.rename_in(5, b"small.txt", b"\xffmall.txh");
+    model.rename_in(5, b"small.txt", RAW_NAME);
     let mut out = Vec::new();
     let (counts, result) = scripted_read(&plan, &mut model, &mut out);
     result.unwrap();
@@ -585,29 +585,29 @@ fn run_lists_the_named_directory_and_escapes_its_raw_names() {
 fn run_resolves_a_file_name_with_a_non_utf8_octet() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
+    let path = [CHILD.as_bytes(), RAW_NAME].join(&b'/');
     let plan = Plan::parse(
-        [
-            OsStr::new("--file"),
-            OsStr::from_bytes(b"mid.bin/\xffmall.txh"),
-        ]
-        .into_iter()
-        .chain(ARGS.map(OsStr::new)),
+        [OsStr::new("--file"), OsStr::from_bytes(&path)]
+            .into_iter()
+            .chain(ARGS.map(OsStr::new)),
     )
     .unwrap();
-    let mut model = Model::new(plan.files[0], Reply::Directory);
+    let mut model = Model::new(plan.files[0], Reply::FirstContact);
     model.child();
-    model.rename_in(5, b"small.txt", b"\xffmall.txh");
-    let expected = model.file(257);
+    model.rename_in(5, b"small.txt", RAW_NAME);
+    let expected = model.file(2 * PIECE + 17);
     // In the anonymous profile, the file's own fetch decides the read.
-    for step in [6, 7] {
+    for step in 6..=9 {
         for word in [7, 8] {
             model.status_word(step, word, 0);
         }
     }
     let mut out = Vec::new();
-    let (_, result) = scripted_read(&plan, &mut model, &mut out);
+    let (counts, result) = scripted_read(&plan, &mut model, &mut out);
     result.unwrap();
     assert_eq!(out, expected);
+    assert_eq!((model.calls, model.answers, counts.suspect), (11, 2, 1));
+    model.assert_acks_sent();
 }
 
 #[test]

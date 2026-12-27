@@ -87,7 +87,7 @@ const LABELS: [&str; 14] = [
     "send blocks",
 ];
 
-fn generate(source: &mut Source, file: bool) -> Case {
+fn generate(source: &mut Source, file: bool, last_send: usize) -> Case {
     let largest = source.weighted(&[3, 1]) == 1;
     let reads = if largest && file {
         210
@@ -115,7 +115,12 @@ fn generate(source: &mut Source, file: bool) -> Case {
             12 => SendError,
             _ => SendBlocks,
         };
-        let last = if of_send(&trouble) { 10 } else { reads };
+        let last = if of_send(&trouble) {
+            // The larger file adds a fetch request and its completion ACK.
+            last_send + 2 * usize::from(largest && file)
+        } else {
+            reads
+        };
         (source.usize_in(0..=last), trouble)
     });
     Case { largest, troubles }
@@ -149,6 +154,8 @@ struct Seen {
     unanswered: bool,
     /// A datagram had arrived but was not read when the run gave up its socket.
     unread: bool,
+    /// Send indices and labels of faults actually applied by the transport.
+    send_faults: Vec<(usize, usize)>,
 }
 
 struct Rough<'a> {
@@ -326,6 +333,15 @@ impl Datagram for Rough<'_> {
         assert!(elapsed + margin <= TIME, "sent after {elapsed:?}");
 
         let trouble = self.take(true).into_iter().next();
+        let label = match trouble {
+            Some(SendLost) => Some(0),
+            Some(SendError) => Some(1),
+            Some(SendBlocks) => Some(2),
+            _ => None,
+        };
+        if let Some(label) = label {
+            self.seen.borrow_mut().send_faults.push((self.sends, label));
+        }
         self.sends += 1;
         self.seen.borrow_mut().unanswered |= trouble.is_some() && bytes[21] == 4;
         match trouble {
@@ -350,8 +366,8 @@ impl Datagram for Rough<'_> {
     }
 }
 
-/// Runs one case, checks the rules and names the run's end.
-fn judge(prefix: &[&str], case: &Case) -> &'static str {
+/// Runs one case, checks the rules and returns the outcome and observations.
+fn judge(prefix: &[&str], case: &Case) -> (&'static str, Seen) {
     let plan = Plan::parse(prefix.iter().copied().chain(ARGS)).unwrap();
     let mut model = Model::new(FILESERVER, Reply::Directory);
     if !prefix.is_empty() {
@@ -403,10 +419,10 @@ fn judge(prefix: &[&str], case: &Case) -> &'static str {
         assert!(!seen.unread, "output before the last datagram was read");
         let elapsed = elapsed.expect("output without a sure clock");
         assert!(elapsed < TIME, "output after {elapsed:?}");
-        return "output";
+        return ("output", seen);
     };
     assert_eq!(out, b"");
-    match error {
+    let end = match error {
         RunError::Listing(ListingError::NoReply(_, NoReplyCause::PeerLost)) => "silence",
         RunError::Listing(
             ListingError::NoReply(_, NoReplyCause::Deadline)
@@ -419,26 +435,51 @@ fn judge(prefix: &[&str], case: &Case) -> &'static str {
         ) => "clock",
         RunError::Listing(ListingError::Stale(_)) => "stale",
         _ => "other",
-    }
+    };
+    (end, seen)
 }
 
 #[test]
 fn seeded_troubles_leave_every_run_within_the_rules() {
-    for prefix in [&[][..], &["--directory", CHILD], &["--file", FILE]] {
-        let ends = RefCell::new(BTreeMap::<_, u32>::new());
+    // Each untroubled RPC sends a request and a completion ACK, plus the
+    // two answers at first contact. Indices start at zero.
+    for (prefix, last_send) in [
+        (&[][..], 11),
+        (&["--directory", CHILD], 15),
+        (&["--file", FILE], 19),
+    ] {
+        let mut ends = BTreeMap::<_, u32>::new();
+        let mut faults = BTreeMap::<_, [u32; 3]>::new();
         let mut property = Property::new("a run with up to three troubles").cases(2_000);
         for label in LABELS {
             property = property.require_label(label, 100);
         }
         let file = prefix.starts_with(&["--file"]);
         property.check(
-            |source| generate(source, file),
+            |source| generate(source, file, last_send),
             |case| {
-                *ends.borrow_mut().entry(judge(prefix, case)).or_default() += 1;
+                let (end, seen) = judge(prefix, case);
+                *ends.entry(end).or_default() += 1;
+                for (index, label) in seen.send_faults {
+                    faults.entry(index).or_default()[label] += 1;
+                }
             },
         );
-        let ends = ends.into_inner();
         println!("{prefix:?}: {ends:?}");
+        println!(
+            "{prefix:?} applied send faults by index, {:?}: {faults:?}",
+            &LABELS[11..]
+        );
+        for index in 11..=last_send + 2 * usize::from(file) {
+            assert!(
+                faults
+                    .get(&index)
+                    .is_some_and(|counts| counts.iter().all(|&n| n > 0)),
+                "{prefix:?} send {index}: counts for {:?} are {:?}",
+                &LABELS[11..],
+                faults.get(&index)
+            );
+        }
         for end in ["output", "silence", "deadline", "clock", "stale"] {
             assert!(
                 ends.get(end).is_some_and(|&n| n >= 5),
@@ -468,6 +509,6 @@ fn a_second_file_piece_can_arrive_twice_late_or_never() {
                 .map(|trouble| (second, trouble))
                 .collect(),
         };
-        assert_eq!(judge(&["--file", FILE], &case), end, "{case:?}");
+        assert_eq!(judge(&["--file", FILE], &case).0, end, "{case:?}");
     }
 }

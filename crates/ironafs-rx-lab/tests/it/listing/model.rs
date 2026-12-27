@@ -21,6 +21,8 @@ pub(super) const NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nbig.bin\n";
 pub(super) const CHILD_NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nlinkjw\n";
 pub(super) const CHILD: &str = "mid.bin";
 pub(super) const FILE: &str = "mid.bin/small.txt";
+/// A raw replacement for small.txt in the same directory bucket.
+pub(super) const RAW_NAME: &[u8] = b"\xffmall.txh";
 pub(super) const PIECE: usize = 262_144;
 pub(super) const LIMIT: usize = 4_194_304;
 const CHILD_ID: [u32; 2] = [4, 3];
@@ -201,7 +203,11 @@ impl Model {
     /// The calls must come in the order of an untroubled run.
     pub(super) fn receive(&mut self, port: u16, bytes: &[u8]) -> Vec<Vec<u8>> {
         let header = Header::decode(bytes.first_chunk().unwrap()).unwrap();
-        if self.outcome == Reply::InitState {
+        if self.outcome == Reply::InitState
+            || self
+                .interruption
+                .is_some_and(|(_, reply)| reply == Reply::InitState)
+        {
             let dropped = question_header(INIT_STATE_CALL);
             assert_ne!(
                 (header.epoch, header.connection, header.call),
@@ -257,7 +263,7 @@ impl Model {
         assert_eq!(header.service, ServiceId(service));
         if header.packet_type == 2 {
             assert_eq!(header.flags, 0x21);
-            if self.outcome == Reply::FirstContact {
+            if self.outcome == Reply::FirstContact && self.calls <= 5 {
                 return self.receive_ack(header, body);
             }
             return Vec::new();
@@ -308,7 +314,7 @@ impl Model {
             (Reply::Silent, 1) => Vec::new(),
             (Reply::Abort, 3) => vec![packet(key, 0, 4, 0, &106_u32.to_be_bytes())],
             _ if step == 2 && self.answers < 2 => self.first_questions(key),
-            (Reply::FirstContact, _) => self.recorded_reply(key, step),
+            (Reply::FirstContact, _) if step <= 3 => self.recorded_reply(key, step),
             _ => reply(key, &self.replies[step]),
         }
     }

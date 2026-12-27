@@ -4,8 +4,10 @@
 //! The built Linux process and both model servers in one network namespace.
 
 use std::{
+    ffi::OsStr,
     io,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
+    os::unix::ffi::OsStrExt,
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -13,11 +15,16 @@ use std::{
 };
 
 use ironafs_proto::{fs, vl};
-use ironafs_rx::packet::PACKET_MAX;
+use ironafs_rx::{
+    NullClass, Peer,
+    packet::{Body, Frame, Header, PACKET_MAX},
+};
 use ironafs_test_support::SeededRng;
 use ironafs_time::Rng;
 
-use super::model::{CHILD, CHILD_NAMES, FILE, Model, NAMES, Reply, VOLUME, question_packet};
+use super::model::{
+    CHILD, CHILD_NAMES, FILE, Model, NAMES, PIECE, RAW_NAME, Reply, VOLUME, question_packet,
+};
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const LOCATION: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
@@ -41,7 +48,7 @@ impl Drop for Program {
     clippy::disallowed_types,
     reason = "rule 7: ignored venue tests run the program against its real clock and random source"
 )]
-fn program(prefix: &[&str]) -> Command {
+fn program(prefix: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ironafs-rx-list"));
     command.args(prefix);
     command.args([&LOCAL.to_string(), "test.invalid", VOLUME]);
@@ -56,14 +63,60 @@ fn serve(socket: &UdpSocket, local: SocketAddr, model: &mut Model, through: usiz
     while model.calls < through || model.awaiting_ack() {
         let (len, source) = socket.recv_from(&mut bytes).unwrap();
         assert_eq!(source, local);
-        for reply in model.receive(socket.local_addr().unwrap().port(), &bytes[..len]) {
-            assert_eq!(socket.send_to(&reply, source).unwrap(), reply.len());
+        let replies = model.receive(socket.local_addr().unwrap().port(), &bytes[..len]);
+        send_replies(socket, source, replies);
+    }
+}
+
+/// Sends long replies in batches small enough for the loopback receive queue.
+/// The next batch waits for the client to report the contiguous prefix.
+fn send_replies(socket: &UdpSocket, client: SocketAddr, mut replies: Vec<Vec<u8>>) {
+    let mut batches = replies.chunks_mut(8).peekable();
+    while let Some(batch) = batches.next() {
+        let boundary = batches.peek().map(|_| {
+            let last = batch.last_mut().unwrap();
+            last[21] |= 2;
+            Header::decode(last.first_chunk().unwrap()).unwrap()
+        });
+        for reply in batch {
+            assert_eq!(socket.send_to(reply, client).unwrap(), reply.len());
+        }
+        if let Some(boundary) = boundary {
+            let mut bytes = [0; PACKET_MAX];
+            loop {
+                let (len, source) = socket.recv_from(&mut bytes).unwrap();
+                assert_eq!(source, client);
+                let frame = Frame::decode(&bytes[..len], Peer(source)).unwrap();
+                let header = frame.header();
+                assert_eq!(
+                    (header.epoch, header.connection, header.call, header.service),
+                    (
+                        boundary.epoch,
+                        boundary.connection,
+                        boundary.call,
+                        boundary.service
+                    )
+                );
+                assert!(header.from_initiator());
+                let Body::Ack(ack) = frame.decode_body(NullClass).unwrap() else {
+                    panic!("expected a file reply ACK, got {header:?}");
+                };
+                if ack.first_packet == boundary.sequence + 1 {
+                    break;
+                }
+                assert!(ack.first_packet <= boundary.sequence);
+            }
         }
     }
 }
 
 /// Drives the process's expected exchanges and verifies its socket closes.
-fn run_process(prefix: &[&str], closed: bool, calls: usize, model: &mut Model) -> Output {
+fn run_process(
+    prefix: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    closed: bool,
+    calls: usize,
+    model: &mut Model,
+) -> Output {
     let location = UdpSocket::bind((LOCATION, vl::PORT)).unwrap();
     let fileserver = UdpSocket::bind((FILESERVER, fs::PORT)).unwrap();
     for socket in [&location, &fileserver] {
@@ -87,6 +140,7 @@ fn run_process(prefix: &[&str], closed: bool, calls: usize, model: &mut Model) -
         serve(&location, client, model, 2);
         serve(&fileserver, client, model, calls);
         assert_eq!(model.answers, 2);
+        model.assert_acks_sent();
     }
     let output = child.0.take().unwrap().wait_with_output().unwrap();
     // Rebinding gives direct evidence of process-owned socket teardown.
@@ -178,13 +232,34 @@ fn process_reads_on_one_socket_and_reports_success_failures_and_closed_stdout() 
         assert_eq!(output.stdout, if status == 0 { expected } else { b"" });
         assert_eq!(output.stderr, stderr);
     }
-    let invalid = program(&["--file", "mid.bin/.."]).output().unwrap();
+    let invalid = program(["--file", "mid.bin/.."]).output().unwrap();
     assert_eq!(invalid.status.code(), Some(1));
     assert_eq!(invalid.stdout, b"");
     assert_eq!(
         invalid.stderr,
         b"failed: missing or bad argument: PATH\nsuspect=0 hints=0 refused=0\n"
     );
+    assert_raw_file_after_first_contact(reported);
+}
+
+#[track_caller]
+fn assert_raw_file_after_first_contact(reported: &[u8]) {
+    let mut model = Model::new(FILESERVER, Reply::FirstContact);
+    model.child();
+    model.rename_in(5, b"small.txt", RAW_NAME);
+    let expected = model.file(2 * PIECE + 17);
+    let path = [CHILD.as_bytes(), RAW_NAME].join(&b'/');
+    let raw = [OsStr::new("--file"), OsStr::from_bytes(&path)];
+    let output = run_process(raw, false, 11, &mut model);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout.len(), expected.len());
+    let difference = output
+        .stdout
+        .iter()
+        .zip(&expected)
+        .position(|(actual, want)| actual != want);
+    assert_eq!(difference, None, "first differing file octet");
+    assert_eq!(output.stderr, reported);
 }
 
 /// What a stranger on the network keeps sending.
