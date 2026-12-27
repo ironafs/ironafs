@@ -73,6 +73,7 @@ struct Read {
     tries: BTreeSet<u32>,
     /// Whether the transport took the last one.
     accepted: bool,
+    settled_call: Option<u32>,
     unclear_clock: bool,
 }
 
@@ -103,8 +104,8 @@ struct Walk<'a> {
     proofs: (Option<Proof>, Option<Proof>),
     written: usize,
     sends: VecDeque<Io<()>>,
-    /// For each datagram in the socket, whether a read of it is suspect.
-    arrivals: VecDeque<bool>,
+    /// Whether each queued datagram is suspect and which call it can settle.
+    arrivals: VecDeque<(bool, Option<(u32, u32)>)>,
     replies: BTreeSet<(u32, u32)>,
     aborts: BTreeSet<(u32, u32)>,
 }
@@ -313,6 +314,7 @@ impl Walk<'_> {
                 handed_at: None,
                 tries: BTreeSet::new(),
                 accepted: false,
+                settled_call: None,
             });
         }
     }
@@ -339,6 +341,10 @@ impl Walk<'_> {
             assert!(!link.ended, "seed {}: a refused connection sent", self.seed);
             if bytes[20] != 1 {
                 assert!(read.handed_at.is_some());
+                if word(&bytes, 32) == 2 {
+                    // The model sends single-DATA replies. E = 2 covers the whole reply.
+                    read.settled_call = Some(word(&bytes, 8));
+                }
                 let name = if bytes[44] == 8 {
                     "ack"
                 } else {
@@ -383,8 +389,22 @@ impl Walk<'_> {
     /// Counts the datagrams that the step took from the socket.
     fn received(&mut self) {
         while self.arrivals.len() > self.script.unread() {
-            let suspect = self.arrivals.pop_front().unwrap();
+            let (suspect, terminal) = self.arrivals.pop_front().unwrap();
             self.count += u64::from(suspect && self.open);
+            if let Some(read) = &mut self.read {
+                let link = &self.links[read.link];
+                if terminal == Some((link.word, read.number))
+                    && !link.ended
+                    && !read.cancelled
+                    && read.regressions == self.regressions
+                    && self.now < read.deadline
+                    && read
+                        .handed_at
+                        .is_some_and(|at| self.now.saturating_sub(at) < SILENCE)
+                {
+                    read.settled_call = Some(read.number);
+                }
+            }
         }
         assert_eq!(self.site.suspect_count(), self.count, "{self}");
     }
@@ -446,8 +466,10 @@ impl Walk<'_> {
                     read.cancelled,
                     read.deadline
                 );
-                assert_eq!(reply.ticket.is_some(), link.kind == Server::File);
-                if let Some(ticket) = reply.ticket {
+                let ticket = reply
+                    .ticket
+                    .expect("every accepted reply has a hand-off ticket");
+                if link.kind == Server::File {
                     assert_eq!(read.counts.unwrap().1, self.count, "{self}: crossed");
                     assert_eq!(read.period, self.period, "{self}: crossed closing");
                     let proof = Some(Proof {
@@ -511,16 +533,22 @@ impl Walk<'_> {
                 };
                 assert!(true_cause, "{self}: {name} is not true");
                 if name != "closed" && handed {
-                    // The owner retires it itself, unless a retry was queued.
-                    self.links[read.link].ended = true;
-                    if again {
-                        self.site.close(Close::Connection(self.links[read.link].id));
-                    }
+                    self.retire_unanswered(&read, again);
                 }
                 name
             }
         };
         *seen.entry(cause).or_default() += 1;
+    }
+
+    fn retire_unanswered(&mut self, read: &Read, retry_queued: bool) {
+        if retry_queued || read.settled_call != Some(read.number) {
+            self.links[read.link].ended = true;
+            if retry_queued {
+                // The model cannot see a retry that never reached the transport.
+                self.site.close(Close::Connection(self.links[read.link].id));
+            }
+        }
     }
 
     fn publish(&mut self, failed: bool, seen: &mut Seen) {
@@ -583,20 +611,24 @@ impl Walk<'_> {
         });
         let at = (word, number);
         let mut suspect = false;
+        let mut terminal = None;
         let bytes = match self.pick(20) {
             6..=15 if handed => {
                 self.replies.insert(at);
+                terminal = Some(at);
                 let flags = [4, 6][self.pick(2) as usize];
                 packet([42, word, number, 1, 5], 1, flags, 1, b"done")
             }
             3 if handed => {
                 self.aborts.insert(at);
+                terminal = Some(at);
                 packet([42, word, number, 0, 5], 4, 0, 1, &(-1_i32).to_be_bytes())
             }
             // These answer another call, which may still be to come.
             other @ 4..=5 => {
                 let (word, number) = [(word, number + 1), (word + 4, number)][other as usize - 4];
                 self.replies.insert((word, number));
+                terminal = Some((word, number));
                 packet([42, word, number, 1, 5], 1, 4, 1, b"other")
             }
             0 => {
@@ -609,7 +641,7 @@ impl Walk<'_> {
             }
             _ => callback(1),
         };
-        self.arrivals.push_back(suspect);
+        self.arrivals.push_back((suspect, terminal));
         self.script.read(bytes);
     }
 

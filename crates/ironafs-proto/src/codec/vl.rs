@@ -150,19 +150,24 @@ impl<'a> Lookup<'a> {
             Version::ReadOnly => VolumeId(read_only_id),
         };
         let entry_flags = u32::from_be_bytes(*entry_flags);
-        let entry = match self.qualify_sites(identities, flags, entry_flags, volume, diagnostics) {
-            Ok(sites) => Ok(VolumeEntry {
+        let (read_write_server, sites) =
+            self.qualify_sites(identities, flags, entry_flags, volume, diagnostics)?;
+        let entry = if sites.iter().all(Option::is_none) {
+            Err(ENTRY.error(ErrorKind::Offline, "site flags"))
+        } else if volume.0 == 0 {
+            Err(ENTRY.error(ErrorKind::Offline, "volume id"))
+        } else {
+            Ok(VolumeEntry {
                 volume,
                 flags: entry_flags,
                 sites,
                 wire: frame,
-            }),
-            Err(error) if error.kind == ErrorKind::Offline => Err(error),
-            Err(error) => return Err(error),
+            })
         };
         Ok(LookupReply {
             read_write_id,
             read_only_id,
+            read_write_server,
             entry,
         })
     }
@@ -174,7 +179,7 @@ impl<'a> Lookup<'a> {
         entry_flags: u32,
         volume: VolumeId,
         diagnostics: &mut LookupDiagnostics,
-    ) -> Result<[Option<Site>; 2], Error> {
+    ) -> Result<(Option<ServerUuid>, [Option<Site>; 2]), Error> {
         diagnostics.site_unknown_flags = flags
             .iter()
             .filter(|flag| !matches!(u32::from_be_bytes(**flag), 0x14 | 0x12 | 0x32))
@@ -184,29 +189,25 @@ impl<'a> Lookup<'a> {
         if volume.0 > MAX_SELECTED_VOLUME_ID {
             return Err(ENTRY.error(ErrorKind::ReplyInvalid, "volume id"));
         }
-        let selected = match (entry_flags, flags, self.version) {
-            (
-                0x1000,
-                [[0, 0, 0, 0x14]] | [[0, 0, 0, 0x14], [0, 0, 0, 0x32]],
-                Version::ReadWrite,
-            )
-            | (
-                0x3000,
-                [[0, 0, 0, 0x14], [0, 0, 0, 0x12]]
-                | [[0, 0, 0, 0x14], [0, 0, 0, 0x12], [0, 0, 0, 0x12]],
-                Version::ReadWrite,
-            ) => 0..1,
-            (0x3000, [[0, 0, 0, 0x14], [0, 0, 0, 0x12]], Version::ReadOnly) => 1..2,
-            (0x3000, [[0, 0, 0, 0x14], [0, 0, 0, 0x12], [0, 0, 0, 0x12]], Version::ReadOnly) => {
-                1..3
-            }
-            _ => 0..0,
+        let (read_write, read_only) = match (entry_flags, flags) {
+            (0x1000, [[0, 0, 0, 0x14]] | [[0, 0, 0, 0x14], [0, 0, 0, 0x32]]) => (true, 1..1),
+            (0x3000, [[0, 0, 0, 0x14], [0, 0, 0, 0x12]]) => (true, 1..2),
+            (0x3000, [[0, 0, 0, 0x14], [0, 0, 0, 0x12], [0, 0, 0, 0x12]]) => (true, 1..3),
+            _ => (false, 1..1),
+        };
+        let selected = match self.version {
+            Version::ReadWrite => 0..usize::from(read_write),
+            Version::ReadOnly => read_only,
         };
         let (rows, _) = identities.as_chunks::<UUID_WORDS>();
         let mut sites = [None; 2];
+        let mut read_write_server = None;
         let mut selected_sites = sites.iter_mut();
         for (index, row) in rows.iter().take(flags.len()).enumerate() {
             let server = uuid_from_reply(row, ENTRY)?;
+            if read_write && index == 0 {
+                read_write_server = Some(server);
+            }
             if selected.contains(&index) {
                 let slot = selected_sites
                     .next()
@@ -220,13 +221,7 @@ impl<'a> Lookup<'a> {
                 });
             }
         }
-        if selected.is_empty() {
-            return Err(ENTRY.error(ErrorKind::Offline, "site flags"));
-        }
-        if volume.0 == 0 {
-            return Err(ENTRY.error(ErrorKind::Offline, "volume id"));
-        }
-        Ok(sites)
+        Ok((read_write_server, sites))
     }
 }
 
@@ -282,6 +277,8 @@ pub struct LookupReply<'a> {
     pub read_write_id: VolumeId,
     /// The recorded read-only word, which may be zero and conveys no existence claim.
     pub read_only_id: u32,
+    /// The server identity from a qualified read/write layout, even if its ID is zero.
+    pub read_write_server: Option<ServerUuid>,
     /// The qualified entry, or the offline reason if no site can be selected.
     pub entry: Result<VolumeEntry<'a>, Error>,
 }

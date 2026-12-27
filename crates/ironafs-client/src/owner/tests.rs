@@ -20,10 +20,12 @@ pub(super) struct Socket(
     pub(super) Vec<Vec<u8>>,
     pub(super) Option<Received>,
     pub(super) Vec<u8>,
+    pub(super) usize,
 );
 
 impl Datagram for Socket {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        self.3 += 1;
         bytes[..self.2.len()].copy_from_slice(&self.2);
         self.2.clear();
         self.1.take().map_or(Io::WouldBlock, Io::Accepted)
@@ -36,7 +38,7 @@ impl Datagram for Socket {
 }
 
 pub(super) struct Site {
-    clock: SeededClock,
+    pub(super) clock: SeededClock,
     random: SeededRng,
     cell: CellName,
 }
@@ -238,7 +240,7 @@ fn owner_clock_steps_reach_both_roles_at_the_sample() {
                     local: wire.local,
                     peer: wire.peer,
                 });
-                assert_eq!(owner.receive(false), Ok(Io::Accepted(())));
+                assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
             }
             _ => panic!("unexpected sample site"),
         }
@@ -322,5 +324,46 @@ fn admission_period_uses_the_last_value_then_fails_closed() {
         assert!(owner.admission == Admission::Closed);
         assert_eq!(owner.machine.is_open(vl), !exhausted);
         assert_eq!(owner.links.contains_key(&vl), !exhausted);
+    }
+}
+
+#[test]
+fn lasting_refusals_stop_an_empty_ticket_drain_before_cancel_or_clock() {
+    for case in ["shutdown", "veto", "no policy", "no permit"] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let deadline = site
+            .read(ConnId(1), Server::Location, Duration::from_secs(1))
+            .deadline;
+        match case {
+            "shutdown" => owner.close(Close::Shutdown),
+            "veto" => owner.veto = true,
+            "no policy" => owner.close(Close::Policy(None)),
+            "no permit" => {
+                let context = owner.permit().unwrap();
+                owner.close(Close::Policy(Some(Policy::new(
+                    context, None, None, true, false,
+                ))));
+            }
+            _ => panic!("unknown case"),
+        }
+        site.advance(Duration::from_secs(1));
+        for cancel in [Flag::set(), Flag::default()] {
+            assert_eq!(
+                owner.drain(&[], &cancel, Some(deadline)),
+                Err(PublishError::Refused(NotSentCause::Closed)),
+                "{case}"
+            );
+        }
+        let doubt = site.clock.sample().unwrap().doubt;
+        site.clock.set_failing(ClockKind::Boot, true);
+        assert_eq!(
+            owner.drain(&[], &Flag::default(), Some(deadline)),
+            Err(PublishError::Refused(NotSentCause::Closed)),
+            "{case}"
+        );
+        site.clock.set_failing(ClockKind::Boot, false);
+        assert_eq!(site.clock.sample().unwrap().doubt, doubt, "{case}");
+        assert_eq!(owner.io.3, 0, "{case}");
     }
 }

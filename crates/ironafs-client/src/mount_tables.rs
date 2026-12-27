@@ -16,7 +16,8 @@ mod nodes;
 #[cfg(test)]
 mod tests;
 
-use handles::{HandleKind, HandleUpdate, Handles, LocationEvidence, PresentedHandle};
+use crate::LocationEvidence;
+use handles::{HandleKind, HandleUpdate, Handles, PresentedHandle};
 use listing::PageUpdate;
 use nodes::{LookupUpdate, Nodes};
 

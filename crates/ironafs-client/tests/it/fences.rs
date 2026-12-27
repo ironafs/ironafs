@@ -162,10 +162,7 @@ fn planned_read_checks_time_before_crossing_at_handoff_and_take() {
             );
             assert_eq!(script.writes(), sent);
             if !at_handoff {
-                assert_eq!(
-                    site.begin(call(fs, deadline, None)),
-                    Err(RpcError::NotSent(NotSentCause::Closed))
-                );
+                assert_eq!(site.begin(call(fs, deadline, None)), Ok(()));
             }
         }
     }
@@ -481,7 +478,7 @@ fn publication_drain_counts_hints_and_pre_lookup_drops_without_routing() {
 }
 
 #[test]
-fn publication_drain_rechecks_time_before_each_read_after_hint() {
+fn publication_drain_rechecks_time_after_a_batch_with_a_hint() {
     for cause in [NotSentCause::Deadline, NotSentCause::ClockFailed] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
@@ -492,7 +489,8 @@ fn publication_drain_rechecks_time_before_each_read_after_hint() {
         script.receive_error(ErrorKind::ConnectionRefused);
         script.read(callback(1));
         if cause == NotSentCause::Deadline {
-            time.advance(Duration::from_millis(50));
+            // Expire during the receive-error batch.
+            time.samples([Some(Duration::ZERO), Some(Duration::from_millis(51))]);
         } else {
             let good = time.sample().unwrap();
             let mut doubtful = good;
@@ -514,7 +512,7 @@ fn publication_drain_rechecks_time_before_each_read_after_hint() {
             Err(PublishError::Refused(cause))
         );
         assert_eq!(site.socket_hints(), 1);
-        assert_eq!(script.unread(), 1);
+        assert_eq!(script.unread(), 0);
         assert_eq!(script.writes(), writes);
     }
 }

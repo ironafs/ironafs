@@ -9,7 +9,7 @@ use ironafs_proto::{
     ServerUuid, VolumeId,
     fs::{Status, StatusReply},
 };
-use ironafs_rx::{EndpointGeneration, machine::Input};
+use ironafs_rx::{EndpointGeneration, RpcError, machine::Input};
 use ironafs_test_support::Flag;
 
 use super::*;
@@ -55,24 +55,35 @@ fn directory_status(fid: FileId, mask: u8) -> Status {
 fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
     let site = TestSite::new();
     let mut owner = site.owner();
-    let fs = open(&mut owner, Server::File);
     let length = Duration::from_secs(120);
+    let volume = VolumeId(900);
+    let vl = open(&mut owner, Server::Location);
+    let mut entry = accepted_ticket(&mut owner, site.read(vl, Server::Location, length));
+    entry.volume = Some(volume);
+    let mut call = site.read(vl, Server::Location, length);
+    call.planning = Some(&entry);
+    let mut address = accepted_ticket(&mut owner, call);
+    let fs = open(&mut owner, Server::File);
+    address.resolved = Some(owner.links[&fs].wire.peer);
     let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
     let mut call = site.read(fs, Server::File, length);
     call.planning = Some(&plan);
     let result = accepted_ticket(&mut owner, call);
     let deadline = result.deadline;
-    let mut tickets = vec![plan, result];
+    let mut tickets = vec![entry, address, plan, result];
     if end == PublicationEnd::Status {
         tickets.push(accepted_ticket(
             &mut owner,
             site.read(fs, Server::File, length),
         ));
     }
+    for ticket in &mut tickets[2..] {
+        ticket.volume = Some(volume);
+    }
     let link = owner.links[&fs];
     let location = Location {
         root: FileId {
-            volume: VolumeId(900),
+            volume,
             vnode: Vnode(1),
             uniquifier: Uniquifier(1),
         },
@@ -271,7 +282,7 @@ fn full_ticket_store_refuses_another_call() {
         request: &request,
         location,
         connection: fs,
-        tickets: vec![ticket; 81],
+        tickets: vec![ticket; 83],
         directory_versions: Vec::new(),
     };
     assert_eq!(read.reserve_ticket(), Err(ListingError::CallLimit));
@@ -308,4 +319,64 @@ fn read_failures_identify_the_failed_step() {
     ] {
         assert_eq!(error.to_string(), expected);
     }
+}
+
+#[test]
+fn unusable_identity_draws_report_identity_exhaustion() {
+    struct ZeroDraw;
+
+    impl ironafs_time::Rng for ZeroDraw {
+        fn fill(&self, bytes: &mut [u8]) -> Result<(), ironafs_time::RngError> {
+            bytes.fill(0);
+            Ok(())
+        }
+    }
+
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    owner.random = &ZeroDraw;
+    let request = ListingRequest {
+        volume: b"root",
+        location: Ipv4Addr::LOCALHOST,
+        location_loopback_only: true,
+        file_addresses: &[],
+        deadline: site
+            .read(ConnId(1), Server::Location, Duration::from_secs(1))
+            .deadline,
+        cancel: Arc::new(Flag::default()),
+    };
+    assert_eq!(
+        owner.list_root(&request),
+        Err(ListingError::IdentityExhausted(Procedure::GetEntryByName))
+    );
+    // The direct entry point has no name of its own for it.
+    assert_eq!(
+        owner.open(
+            Server::Location,
+            Peer((Ipv4Addr::LOCALHOST, 7003).into()),
+            ServiceId(52),
+            &NullClass,
+        ),
+        Err(RpcError::NotSent(NotSentCause::Admission))
+    );
+    assert_eq!(owner.io.0, [] as [Vec<u8>; 0]);
+}
+
+/// The protocol machine can end a connection that the owner still keeps.
+#[test]
+fn a_connection_that_the_machine_ended_is_replaced() {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    let connect = |owner: &mut Owner<'_, Socket>| {
+        owner
+            .listing_connection(Procedure::GetEntryByName, Ipv4Addr::LOCALHOST, None)
+            .unwrap()
+    };
+    let first = connect(&mut owner);
+    assert_eq!(connect(&mut owner), first);
+    owner.step(Input::Close(first), None);
+    let second = connect(&mut owner);
+    assert_ne!(second, first);
+    assert!(owner.machine.is_open(second));
+    assert!(!owner.links.contains_key(&first));
 }

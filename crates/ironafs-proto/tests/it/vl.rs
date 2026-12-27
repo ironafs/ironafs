@@ -142,6 +142,11 @@ fn lookup_qualifies_only_whole_flag_combinations() {
                     (reply.read_write_id, reply.read_only_id),
                     (VolumeId(rw_id), ro_id)
                 );
+                assert_eq!(
+                    reply.read_write_server,
+                    (!rw.is_empty()).then_some(FIRST),
+                    "{entry_flags:x}, {flags:x?}, {version:?}, read/write id {rw_id}"
+                );
                 if expected.is_empty() || id == 0 {
                     let field = if expected.is_empty() {
                         "site flags"

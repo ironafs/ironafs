@@ -45,7 +45,7 @@ impl<D: Datagram> Owner<'_, D> {
         }
         let mut read = false;
         for _ in 0..READ_BATCH {
-            match self.receive(false) {
+            match self.receive(None) {
                 Ok(Io::WouldBlock) => break,
                 // Without a sample here, the next turn applies the cancel.
                 Ok(Io::Error(_)) if self.cancelled().is_some() => return false,
@@ -131,10 +131,9 @@ impl<D: Datagram> Owner<'_, D> {
                         RequestResult::Blocked(post.map(|stamp| stamp.awake))
                     } else {
                         if let Some(call) = &self.active {
-                            let ticket = (call.link.kind == crate::Server::File)
-                                .then(|| self.make_ticket(call));
+                            let ticket = self.make_ticket(call);
                             if let Some(call) = &mut self.active {
-                                call.ticket = ticket;
+                                call.ticket = Some(ticket);
                                 call.handed = true;
                                 if deadline_failure(call.deadline, post).is_some() {
                                     // Handed late: no other cause can win.
@@ -210,6 +209,7 @@ impl<D: Datagram> Owner<'_, D> {
         wire.permit = action.permit;
         self.check(call.link.kind, Some(wire), false)
             .map_err(error)?;
+        self.check_endpoint(wire.peer).map_err(error)?;
         if action.completion {
             return Ok(());
         }
@@ -236,7 +236,7 @@ impl<D: Datagram> Owner<'_, D> {
         let own = (call.deadline, margin);
         check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
         if let Some(plan) = plan {
-            if plan.connection != wire.handle {
+            if plan.connection() != wire.handle {
                 return Err((CallError::Stale, false));
             }
             self.fence_ticket(plan)
@@ -272,6 +272,7 @@ impl<D: Datagram> Owner<'_, D> {
         })?;
         self.check(call.link.kind, Some(call.link.wire), true)
             .ok()?;
+        self.check_endpoint(call.link.wire.peer).ok()?;
         Some(Sponsor {
             key: SponsorKey {
                 connection: call.link.wire.handle,
@@ -315,9 +316,18 @@ impl<D: Datagram> Owner<'_, D> {
         }
     }
 
-    pub(super) fn receive(&mut self, publishing: bool) -> Result<Io<()>, NotSentCause> {
+    pub(super) fn receive(
+        &mut self,
+        mut drained: Option<&mut usize>,
+    ) -> Result<Io<()>, NotSentCause> {
         let mut bytes = [0; PACKET_MAX + 1];
-        let read = match self.io.receive(&mut bytes) {
+        let received = self.io.receive(&mut bytes);
+        if !matches!(received, Io::WouldBlock)
+            && let Some(count) = &mut drained
+        {
+            **count += 1;
+        }
+        let read = match received {
             Io::WouldBlock => return Ok(Io::WouldBlock),
             Io::Error(kind) => {
                 self.hint(kind);
@@ -331,7 +341,7 @@ impl<D: Datagram> Owner<'_, D> {
         let exhausted = self.before_drop(bytes, cut, now);
         // Account for this read's sample before closing can take another. A
         // call that it ends is `Closed` by the veto of an exhausted count.
-        let result = self.route_read(read, bytes, cut, now, publishing || exhausted);
+        let result = self.route_read(read, bytes, cut, now, drained.is_some() || exhausted);
         if exhausted {
             self.enter_closing();
             self.retire_closing();

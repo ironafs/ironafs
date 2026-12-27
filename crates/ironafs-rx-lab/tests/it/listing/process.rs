@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ironafs_client::PublishError;
 use ironafs_proto::{fs, vl};
 use ironafs_rx::{
     NullClass, Peer,
@@ -378,6 +379,13 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
         let report = String::from_utf8(output.stderr).unwrap();
         println!("{kind:?} silent={silent}: {elapsed:?}, {sent} sent, {report}");
         assert!(sent > 100, "{kind:?}");
+        // Only the server's own callback counts as suspect here, never the
+        // stranger's noise.
+        let calm = ["suspect=0 ", "suspect=1 "];
+        assert!(
+            kind == Flood::Starts || calm.iter().any(|count| report.contains(count)),
+            "{kind:?}: {report}"
+        );
         if output.status.code() == Some(0) {
             assert_eq!(output.stdout, expected);
             assert!(!silent);
@@ -385,7 +393,13 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             assert_eq!(output.status.code(), Some(1), "{kind:?}: ended by itself");
             assert_eq!(output.stdout, b"");
             assert!(report.starts_with("failed: "), "{report}");
-            assert!(silent || kind == Flood::Starts, "{kind:?}: {report}");
+            // Any flood can keep the waiting packets from running out before
+            // the client's bound, and that refuses the read.
+            let unread = format!("({})", PublishError::Stale);
+            assert!(
+                silent || kind == Flood::Starts || report.contains(&unread),
+                "{kind:?}: {report}"
+            );
         }
         // Silence ends the call after a minute, and the deadline after two.
         assert!(elapsed < Duration::from_secs(if silent { 65 } else { 20 }));

@@ -368,7 +368,7 @@ fn failed_closing_entry_after_an_exhausted_count_faults_the_acceptor() {
         local: wire.local,
         peer: wire.peer,
     });
-    assert_eq!(owner.receive(false), Ok(Io::Accepted(())));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
     assert!(matches!(owner.admission, Admission::Closing(None)));
     owner.clock = good;
     let now = owner.observe().unwrap();
@@ -413,7 +413,7 @@ fn an_exhausted_count_outranks_the_end_of_a_call_at_the_same_read() {
             local: wire.local,
             peer: wire.peer,
         });
-        assert_eq!(owner.receive(false).is_err(), failed);
+        assert_eq!(owner.receive(None).is_err(), failed);
         assert_eq!(owner.acceptor_reply_refused(), 1, "failed={failed}");
         assert_eq!(
             owner.take().unwrap().unwrap_err(),
@@ -509,4 +509,54 @@ fn a_sponsor_is_ineligible_as_soon_as_its_cancel_fires() {
     assert!(owner.sponsor(now).is_some());
     cancel.fire();
     assert!(owner.sponsor(now).is_none());
+}
+
+#[test]
+fn count_exhaustion_stops_the_first_drain_at_that_receive() {
+    for failed in [false, true] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        let deadline = site.read(fs, Server::File, Duration::from_secs(1)).deadline;
+        let wire = owner.links[&fs].wire;
+        let clock = FailsSecond(owner.clock, AtomicBool::new(false));
+        if failed {
+            owner.clock = &clock;
+        }
+        owner.count = u64::MAX;
+        owner.io.1 = Some(Received {
+            len: 20,
+            cut: true,
+            local: wire.local,
+            peer: wire.peer,
+        });
+        assert_eq!(
+            owner.drain(&[], &ironafs_test_support::Flag::default(), Some(deadline)),
+            Err(crate::PublishError::Refused(NotSentCause::Closed))
+        );
+        assert!(owner.veto);
+        assert_eq!(owner.io.3, 1, "clock failed: {failed}");
+    }
+}
+
+#[test]
+fn a_disallowed_endpoint_cannot_sponsor_a_ready_callback_reply() {
+    for allowed in [true, false] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        owner
+            .begin(site.read(fs, Server::File, Duration::from_secs(120)))
+            .unwrap();
+        owner.turn();
+        let now = owner.clock.sample().unwrap();
+        let sponsor = owner.sponsor(now).unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        if !allowed {
+            owner = owner.with_allowed_endpoints(&[]);
+        }
+        owner.answer();
+        assert_eq!(owner.io.0.len(), if allowed { 2 } else { 1 });
+        assert_eq!(owner.acceptor_reply_refused(), u64::from(!allowed));
+    }
 }

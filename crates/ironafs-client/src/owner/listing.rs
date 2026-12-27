@@ -16,7 +16,7 @@ use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Loca
 use ironafs_time::{Deadline, WatchRef};
 
 use super::calls::PublicationEnd;
-use super::{Call, Connection, Owner, ResultReply, Server, Ticket};
+use super::{Call, Connection, OpenRefusal, Owner, ResultReply, Server, Ticket};
 use crate::{Context, Datagram};
 
 mod error;
@@ -25,11 +25,13 @@ mod tests;
 
 pub use error::ListingError;
 
+const MAX_VOLUME_ID: u32 = i32::MAX as u32;
 const MAX_PATH_COMPONENTS: usize = 32;
 const MAX_READ_RANGE: u64 = 1_048_576;
 // Each ancestor uses status and data. The final status can plan sixteen
 // chunks (VL/FS Q1, row 7). Each status can also retry once inside the owner.
-const MAX_FILESERVER_TICKETS: usize = 2 * MAX_PATH_COMPONENTS + 1 + 16;
+const MAX_LOCATION_TICKETS: usize = 2;
+const MAX_TICKETS: usize = MAX_LOCATION_TICKETS + 2 * MAX_PATH_COMPONENTS + 1 + 16;
 
 struct VolumeRead<'r> {
     request: &'r ListingRequest<'r>,
@@ -67,11 +69,56 @@ impl fmt::Debug for ListingRequest<'_> {
     }
 }
 
+/// Incarnation evidence from a wholly decoded, name-matched location entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocationEvidence {
+    /// The read/write volume ID, if present.
+    pub read_write_id: Option<VolumeId>,
+    /// The recorded read-only ID, when usable as evidence.
+    pub read_only_id: Option<VolumeId>,
+    /// The server identity from a qualified read/write layout.
+    pub server: Option<ServerUuid>,
+}
+
+/// A failed by-ID read, with incarnation evidence when an entry was accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocatedError {
+    /// The read's failure.
+    pub error: ListingError,
+    /// Values the caller may compare before applying the failure.
+    pub evidence: Option<LocationEvidence>,
+}
+
+impl From<ListingError> for LocatedError {
+    fn from(error: ListingError) -> Self {
+        Self {
+            error,
+            evidence: None,
+        }
+    }
+}
+
+impl From<Error> for LocatedError {
+    fn from(error: Error) -> Self {
+        ListingError::from(error).into()
+    }
+}
+
+impl fmt::Display for LocatedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for LocatedError {}
+
 /// A fresh result and the location that selected the fileserver called.
 #[derive(Debug)]
 pub struct Located<T> {
     /// The read/write volume identifier from this request's location entry.
     pub volume: VolumeId,
+    /// The recorded read-only ID, when usable as evidence.
+    pub read_only_id: Option<VolumeId>,
     /// The identity of the called site as supplied by the location service.
     pub server: ServerUuid,
     /// The result accepted for this request.
@@ -114,6 +161,7 @@ impl ListingGrant<'_> {
                 &read.tickets,
                 read.request.cancel.as_ref(),
                 end,
+                Some(read.location.root.volume),
                 |_, context, local, link| {
                     Some(self.context) == context
                         && self.local == local
@@ -146,12 +194,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Refuses invalid input, unavailable location, failed calls, invalid
     /// directory data or a listing that cannot pass the publication fence.
-    /// The operation closes the connections it opens on both outcomes.
+    /// The owner retains usable connections. The caller closes the owner
+    /// when the bounded run ends.
     ///
     /// # Cancellation safety
     ///
-    /// Cancellation observed before publication prevents delivery and the
-    /// operation closes its connections before returning.
+    /// Cancellation observed before publication prevents delivery. No
+    /// request data or tickets are retained.
     ///
     /// ```
     /// use ironafs_client::{Datagram, ListingError, ListingRequest, Owner};
@@ -179,7 +228,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Cancellation safety
     ///
-    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    /// Uses the publication and request cleanup of [`Self::list_root`].
     pub fn list_directory(
         &mut self,
         request: &ListingRequest<'_>,
@@ -197,7 +246,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Cancellation safety
     ///
-    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    /// Uses the publication and request cleanup of [`Self::list_root`].
     pub fn read_file(
         &mut self,
         request: &ListingRequest<'_>,
@@ -210,7 +259,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             read.file(owner, fid, FileRead::Whole { limit })
         })
         .map(|located| located.value.0)
-        .map_err(ListingError::without_abort_evidence)
+        .map_err(|failure| failure.error.without_abort_evidence())
     }
 
     /// Gets the status of an object in this request's read/write volume.
@@ -222,12 +271,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Cancellation safety
     ///
-    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    /// Uses the publication and request cleanup of [`Self::list_root`].
     pub fn status_by_id(
         &mut self,
         request: &ListingRequest<'_>,
         fid: FileId,
-    ) -> Result<Located<(FileId, Status)>, ListingError> {
+    ) -> Result<Located<(FileId, Status)>, LocatedError> {
         FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
             let (status, _) = read.status(owner, fid)?;
@@ -248,12 +297,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Cancellation safety
     ///
-    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    /// Uses the publication and request cleanup of [`Self::list_root`].
     pub fn list_by_id(
         &mut self,
         request: &ListingRequest<'_>,
         fid: FileId,
-    ) -> Result<Located<(Directory, Status)>, ListingError> {
+    ) -> Result<Located<(Directory, Status)>, LocatedError> {
         FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
             read.list(owner, fid, false, |directory, status| {
@@ -274,13 +323,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Cancellation safety
     ///
-    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    /// Uses the publication and request cleanup of [`Self::list_root`].
     pub fn lookup_by_id(
         &mut self,
         request: &ListingRequest<'_>,
         parent: FileId,
         name: &[u8],
-    ) -> Result<Located<Option<(FileId, Status)>>, ListingError> {
+    ) -> Result<Located<Option<(FileId, Status)>>, LocatedError> {
         check_path(&[name])?;
         FetchStatus::new(parent)?;
         self.with_volume(request, Some(parent.volume), |owner, read| {
@@ -313,17 +362,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Cancellation safety
     ///
-    /// Uses the publication and connection cleanup of [`Self::list_root`].
+    /// Uses the publication and request cleanup of [`Self::list_root`].
     ///
     /// ```
-    /// use ironafs_client::{Datagram, ListingError, ListingRequest, Located, Owner};
+    /// use ironafs_client::{Datagram, LocatedError, ListingRequest, Located, Owner};
     /// use ironafs_proto::{FileId, fs::Status};
     ///
     /// fn header(
     ///     owner: &mut Owner<'_, impl Datagram>,
     ///     request: &ListingRequest<'_>,
     ///     file: FileId,
-    /// ) -> Result<Located<(Vec<u8>, Status)>, ListingError> {
+    /// ) -> Result<Located<(Vec<u8>, Status)>, LocatedError> {
     ///     owner.read_range_by_id(request, file, 0, 512)
     /// }
     /// ```
@@ -333,13 +382,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
         fid: FileId,
         offset: u64,
         length: u64,
-    ) -> Result<Located<(Vec<u8>, Status)>, ListingError> {
+    ) -> Result<Located<(Vec<u8>, Status)>, LocatedError> {
         if length > MAX_READ_RANGE {
             return Err(ListingError::Plan(Error {
                 procedure: Procedure::FetchData64,
                 kind: ErrorKind::RangeNotSupported,
                 field: "range length",
-            }));
+            })
+            .into());
         }
         FetchStatus::new(fid)?;
         self.with_volume(request, Some(fid.volume), |owner, read| {
@@ -361,7 +411,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             })
         })
         .map(|located| located.value)
-        .map_err(ListingError::without_abort_evidence)
+        .map_err(|failure| failure.error.without_abort_evidence())
     }
 
     fn with_volume<T>(
@@ -369,112 +419,198 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: &ListingRequest<'_>,
         required_volume: Option<VolumeId>,
         read: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
-    ) -> Result<Located<T>, ListingError> {
+    ) -> Result<Located<T>, LocatedError> {
         let lookup = Lookup::new(request.volume, request.volume, vl::Version::ReadWrite)?;
-        let location = self.with_listing_connection(
-            Procedure::GetEntryByName,
-            request.location,
-            |owner, connection| owner.locate_root(request, lookup, connection, required_volume),
-        )?;
-        self.with_listing_connection(
-            Procedure::FetchStatus,
-            location.address,
-            |owner, connection| {
-                read(
-                    owner,
-                    &mut VolumeRead {
-                        request,
-                        location,
-                        connection,
-                        tickets: Vec::new(),
-                        directory_versions: Vec::new(),
-                    },
-                )
-            },
-        )
-        .map(|value| Located {
-            volume: location.root.volume,
-            server: location.site.server,
-            value,
-        })
-    }
-
-    fn with_listing_connection<T>(
-        &mut self,
-        procedure: Procedure,
-        address: Ipv4Addr,
-        read: impl FnOnce(&mut Self, ConnId) -> Result<T, ListingError>,
-    ) -> Result<T, ListingError> {
         self.finish_close();
         if self.active.is_some() {
-            return Err(ListingError::NotSent(procedure, NotSentCause::Admission));
+            return Err(
+                ListingError::NotSent(Procedure::GetEntryByName, NotSentCause::Admission).into(),
+            );
         }
-        let server = procedure_server(procedure);
-        let (port, service) = match server {
-            Server::Location => (vl::PORT, vl::SERVICE_ID),
-            Server::File => (fs::PORT, fs::SERVICE_ID),
-        };
-        let connection = self
-            .open(
-                server,
-                Peer((address, port).into()),
-                ServiceId(service),
-                &NullClass,
-            )
-            .map_err(|error| ListingError::call(procedure, &super::CallError::Rpc(error)))?;
-        let result = read(self, connection);
-        let closed = self
-            .retire(connection)
-            .map_err(|cause| ListingError::Close(server, cause));
-        result.and_then(|value| closed.map(|()| value))
-    }
-
-    fn locate_root(
-        &mut self,
-        request: &ListingRequest<'_>,
-        lookup: Lookup<'_>,
-        connection: ConnId,
-        required_volume: Option<VolumeId>,
-    ) -> Result<Location, ListingError> {
+        self.drain(&[], request.cancel.as_ref(), Some(request.deadline))
+            .map_err(|failure| match failure {
+                super::PublishError::Refused(cause) => {
+                    ListingError::NotSent(Procedure::GetEntryByName, cause)
+                }
+                other => ListingError::Publish(other),
+            })?;
+        let connection =
+            self.listing_connection(Procedure::GetEntryByName, request.location, None)?;
         let (entry, _) = self.listing_call(
             request,
             connection,
             Procedure::GetEntryByName,
             &lookup.encode()?,
             (Lookup::REQUEST_CAP as usize, Lookup::REPLY_CAP as usize),
-            None,
+            (None, |bytes: &[u8]| decode_entry(lookup, bytes).is_ok()),
         )?;
-        let located = lookup.decode(&entry.reply.bytes, &mut LookupDiagnostics::default())?;
-        // The ids stand even when no site can be used. A zero names no volume.
-        if required_volume
-            .is_some_and(|volume| located.read_write_id.0 != 0 && volume != located.read_write_id)
-        {
-            return Err(ListingError::VolumeMismatch);
+        let located = self.checked_reply(
+            connection,
+            decode_entry(lookup, &entry.reply.bytes).map_err(ListingError::from),
+        )?;
+        let evidence = LocationEvidence {
+            read_write_id: (located.read_write_id.0 != 0).then_some(located.read_write_id),
+            read_only_id: (1..=MAX_VOLUME_ID)
+                .contains(&located.read_only_id)
+                .then_some(VolumeId(located.read_only_id)),
+            server: located.read_write_server,
+        };
+        let result = (|| {
+            if let Some(server) = evidence.server
+                && let Some((id, previous)) = self.file_connection
+                && previous != server
+            {
+                self.retire(id)
+                    .map_err(|cause| ListingError::Close(Server::File, cause))?;
+            }
+            if required_volume
+                .zip(evidence.read_write_id)
+                .is_some_and(|(required, actual)| required != actual)
+            {
+                return Err(ListingError::VolumeMismatch);
+            }
+            let mut entry_ticket = entry
+                .ticket
+                .ok_or(ListingError::Stale(Procedure::GetEntryByName))?;
+            let entry = located.entry?;
+            entry_ticket.volume = Some(entry.volume);
+            let site = entry.sites().next().ok_or(Error {
+                procedure: Procedure::GetEntryByName,
+                kind: ErrorKind::Offline,
+                field: "site flags",
+            })?;
+            let (address, address_ticket) =
+                self.resolve_site(request, connection, site, &entry_ticket)?;
+            let file_connection =
+                self.listing_connection(Procedure::FetchStatus, address, Some(site.server))?;
+            let location = Location {
+                root: FileId {
+                    volume: entry.volume,
+                    vnode: Vnode(1),
+                    uniquifier: Uniquifier(1),
+                },
+                flags: entry.flags,
+                site,
+                address,
+            };
+            let mut tickets = Vec::new();
+            tickets
+                .try_reserve_exact(MAX_LOCATION_TICKETS)
+                .map_err(|_| ListingError::Allocation)?;
+            tickets.extend([entry_ticket, address_ticket]);
+            read(
+                self,
+                &mut VolumeRead {
+                    request,
+                    location,
+                    connection: file_connection,
+                    tickets,
+                    directory_versions: Vec::new(),
+                },
+            )
+            .map(|value| Located {
+                volume: entry.volume,
+                read_only_id: evidence.read_only_id,
+                server: site.server,
+                value,
+            })
+        })();
+        result.map_err(|error| LocatedError {
+            error,
+            evidence: Some(evidence),
+        })
+    }
+
+    fn listing_connection(
+        &mut self,
+        procedure: Procedure,
+        address: Ipv4Addr,
+        identity: Option<ServerUuid>,
+    ) -> Result<ConnId, ListingError> {
+        let server = procedure_server(procedure);
+        let (port, service, cached) = match server {
+            Server::Location => (
+                vl::PORT,
+                vl::SERVICE_ID,
+                self.location_connection.map(|id| (id, None)),
+            ),
+            Server::File => (
+                fs::PORT,
+                fs::SERVICE_ID,
+                self.file_connection.map(|(id, uuid)| (id, Some(uuid))),
+            ),
+        };
+        let peer = Peer((address, port).into());
+        if let Some((id, previous)) = cached {
+            if let Some(link) = self.links.get(&id)
+                && link.wire.peer == peer
+                && previous == identity
+                && self.check(server, Some(link.wire), false).is_ok()
+                && self.machine.is_open(id)
+            {
+                return Ok(id);
+            }
+            self.retire(id)
+                .map_err(|cause| ListingError::Close(server, cause))?;
         }
-        let entry = located.entry?;
-        let site = entry.sites().next().ok_or(Error {
-            procedure: Procedure::GetEntryByName,
-            kind: ErrorKind::Offline,
-            field: "site flags",
-        })?;
+        self.check_endpoint(peer)
+            .map_err(|cause| ListingError::NotSent(procedure, cause))?;
+        let connection = self
+            .open_link(server, peer, ServiceId(service), &NullClass)
+            .map_err(|error| match error {
+                OpenRefusal::Rpc(error) => {
+                    ListingError::call(procedure, &super::CallError::Rpc(error))
+                }
+                OpenRefusal::IdentityExhausted => ListingError::IdentityExhausted(procedure),
+            })?;
+        if let Some(uuid) = identity {
+            self.file_connection = Some((connection, uuid));
+        } else {
+            self.location_connection = Some(connection);
+        }
+        Ok(connection)
+    }
+
+    fn resolve_site(
+        &mut self,
+        request: &ListingRequest<'_>,
+        connection: ConnId,
+        site: Site,
+        entry_ticket: &Ticket,
+    ) -> Result<(Ipv4Addr, Ticket), ListingError> {
         let addresses = GetAddrs::new(site.server);
-        let (address_reply, _) = self.listing_call(
+        let (result, _) = self.listing_call(
             request,
             connection,
             Procedure::GetAddrs,
             &addresses.encode()?,
             (GetAddrs::REQUEST_CAP as usize, GetAddrs::REPLY_CAP as usize),
-            None,
+            (Some(entry_ticket), |bytes: &[u8]| {
+                addresses.decode(bytes).is_ok()
+            }),
+        )?;
+        let addresses = self.checked_reply(
+            connection,
+            addresses
+                .decode(&result.reply.bytes)
+                .map_err(ListingError::Address),
         )?;
         let address = addresses
-            .decode(&address_reply.reply.bytes)
-            .map_err(ListingError::Address)?
             .usable(request.location_loopback_only && request.location.is_loopback())
             .ok_or(ListingError::Address(Error {
                 procedure: Procedure::GetAddrs,
                 kind: ErrorKind::Offline,
                 field: "unusable site address",
             }))?;
+        if let Some((id, _)) = self.file_connection
+            && self
+                .links
+                .get(&id)
+                .is_some_and(|link| link.wire.peer != Peer((address, fs::PORT).into()))
+        {
+            self.retire(id)
+                .map_err(|cause| ListingError::Close(Server::File, cause))?;
+        }
         if !request.file_addresses.contains(&address) {
             return Err(ListingError::Address(Error {
                 procedure: Procedure::GetAddrs,
@@ -482,16 +618,23 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 field: "site address outside allowed set",
             }));
         }
-        Ok(Location {
-            root: FileId {
-                volume: entry.volume,
-                vnode: Vnode(1),
-                uniquifier: Uniquifier(1),
-            },
-            flags: entry.flags,
-            site,
-            address,
-        })
+        let mut ticket = result
+            .ticket
+            .ok_or(ListingError::Stale(Procedure::GetAddrs))?;
+        ticket.resolved = Some(Peer((address, fs::PORT).into()));
+        Ok((address, ticket))
+    }
+
+    /// Retires a connection whose completed reply failed protocol validation.
+    fn checked_reply<T>(
+        &mut self,
+        connection: ConnId,
+        reply: Result<T, ListingError>,
+    ) -> Result<T, ListingError> {
+        if reply.is_err() {
+            let _ = self.retire(connection);
+        }
+        reply
     }
 
     fn listing_call(
@@ -501,18 +644,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
         procedure: Procedure,
         bytes: &[u8],
         caps: (usize, usize),
-        planning: Option<&Ticket>,
+        (planning, fits): (Option<&Ticket>, impl FnMut(&[u8]) -> bool),
     ) -> Result<(ResultReply, Connection<'a>), ListingError> {
-        self.fetch_with_link(Call {
-            connection,
-            server: procedure_server(procedure),
-            bytes,
-            request_cap: caps.0,
-            reply_cap: caps.1,
-            deadline: request.deadline,
-            cancel: request.cancel.clone(),
-            planning,
-        })
+        self.fetch_with_link(
+            Call {
+                connection,
+                server: procedure_server(procedure),
+                bytes,
+                request_cap: caps.0,
+                reply_cap: caps.1,
+                deadline: request.deadline,
+                cancel: request.cancel.clone(),
+                planning,
+            },
+            fits,
+        )
         .map_err(|error| ListingError::call(procedure, &error))
     }
 }
@@ -582,11 +728,23 @@ impl VolumeRead<'_> {
         // In this profile the status mask never decides Read. Only
         // the caller's own successful fetches can supply these bytes.
         while let Some(plan) = assembly.next_fetch()? {
-            let (result, _) = self.data(owner, plan, &planning)?;
-            let fetched = assembly.push(&result.bytes)?;
+            let (result, _) = self.data(owner, plan, &planning, |_| true)?;
+            let bytes = &result.reply.bytes;
+            let fetched = match assembly.push(bytes) {
+                Ok(fetched) => fetched,
+                Err(error) => {
+                    // The assembler also checks agreement between individually valid replies.
+                    owner.checked_reply(
+                        self.connection,
+                        plan.decode(bytes).map_err(ListingError::from),
+                    )?;
+                    return Err(error.into());
+                }
+            };
             if matches!(read, FileRead::Whole { .. }) {
                 check_extent(status, fetched)?;
             }
+            self.record_data(result.ticket, fetched.fid)?;
         }
         assembly.finish()?;
         self.publish_answer(owner, PublicationEnd::Data, Ok((bytes, status.status)))
@@ -604,6 +762,7 @@ impl VolumeRead<'_> {
                 &self.tickets,
                 self.request.cancel.as_ref(),
                 end,
+                Some(self.location.root.volume),
                 |_, _, _, _| true,
                 answer,
             )
@@ -658,13 +817,17 @@ impl VolumeRead<'_> {
                 FetchStatus::REQUEST_CAP as usize,
                 FetchStatus::REPLY_CAP as usize,
             ),
-            None,
+            (None, |bytes: &[u8]| call.decode(bytes).is_ok()),
         )?;
-        let ticket = result
+        let mut ticket = result
             .ticket
             .ok_or(ListingError::Stale(Procedure::FetchStatus))?;
+        let status = owner.checked_reply(
+            self.connection,
+            call.decode(&result.reply.bytes).map_err(ListingError::from),
+        )?;
+        ticket.volume = Some(status.fid.volume);
         self.tickets.push(ticket.clone());
-        let status = call.decode(&result.reply.bytes)?;
         if let Err(error) = self.check_directory_version(status) {
             return self.publish_answer(owner, PublicationEnd::Status, Err(error));
         }
@@ -676,7 +839,8 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'a, impl Datagram>,
         plan: FetchPlan,
         planning: &Ticket,
-    ) -> Result<(ironafs_rx::Reply, Connection<'a>), ListingError> {
+        fits: impl Fn(fs::FetchReply<'_>) -> bool,
+    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
         self.reserve_ticket()?;
         let (result, link) = owner.listing_call(
             self.request,
@@ -691,18 +855,22 @@ impl VolumeRead<'_> {
                     field: "reply cap",
                 })?,
             ),
-            Some(planning),
+            (Some(planning), |bytes: &[u8]| {
+                plan.decode(bytes).is_ok_and(&fits)
+            }),
         )?;
-        self.tickets.push(
-            result
-                .ticket
-                .ok_or(ListingError::Stale(Procedure::FetchData64))?,
-        );
-        Ok((result.reply, link))
+        Ok((result, link))
+    }
+
+    fn record_data(&mut self, ticket: Option<Ticket>, fid: FileId) -> Result<(), ListingError> {
+        let mut ticket = ticket.ok_or(ListingError::Stale(Procedure::FetchData64))?;
+        ticket.volume = Some(fid.volume);
+        self.tickets.push(ticket);
+        Ok(())
     }
 
     fn reserve_ticket(&mut self) -> Result<(), ListingError> {
-        if self.tickets.len() == MAX_FILESERVER_TICKETS {
+        if self.tickets.len() == MAX_TICKETS {
             return Err(ListingError::CallLimit);
         }
         self.tickets
@@ -749,26 +917,40 @@ impl VolumeRead<'_> {
             }
             Err(error) => return Err(ListingError::Plan(error)),
         };
-        let (result, link) = self.data(owner, plan, &planning)?;
-        let fetched = plan.decode(&result.bytes)?;
+        let is_root = fid == self.location.root;
+        let decode_body = |reply: fs::FetchReply<'_>| {
+            Directory::decode(reply.data(), fid, is_root).map_err(ListingError::from)
+        };
+        let (mut result, link) = self.data(owner, plan, &planning, |reply| {
+            reply.status_reply().status.grants().decision(operation) != Decision::Granted
+                || decode_body(reply).is_ok()
+        })?;
+        let fetched = owner.checked_reply(
+            self.connection,
+            plan.decode(&result.reply.bytes).map_err(ListingError::from),
+        )?;
         let fetched_status = fetched.status_reply();
+        let rights = fetched_status.status.grants();
+        let directory = match rights.decision(operation) {
+            Decision::Granted => owner.checked_reply(self.connection, decode_body(fetched)),
+            Decision::Denied => Err(ListingError::Denied(Procedure::FetchData64)),
+            Decision::Undecided => Err(ListingError::Undecided),
+        };
         // The root-only listing accepts one whole snapshot at the reply's
         // version (VL/FS 5.4, point 9). Path reads bind it to planning.
         if !legacy_root {
             check_extent(status, fetched_status)?;
         }
-        let rights = fetched_status.status.grants();
-        let answer = match rights.decision(operation) {
-            Decision::Denied => Some(ListingError::Denied(Procedure::FetchData64)),
-            Decision::Undecided => Some(ListingError::Undecided),
-            Decision::Granted => None,
+        self.record_data(result.ticket.take(), fetched_status.fid)?;
+        let directory = match directory {
+            Err(error @ (ListingError::Denied(_) | ListingError::Undecided)) => {
+                return self.publish_answer(owner, PublicationEnd::Data, Err(error));
+            }
+            result => result?,
         };
-        if let Some(answer) = answer {
-            return self.publish_answer(owner, PublicationEnd::Data, Err(answer));
-        }
         let grant = ListingGrant {
             context: link.context,
-            local: (result.via.family, result.via.local_generation),
+            local: (result.reply.via.family, result.reply.via.local_generation),
             peer: link.wire.peer,
             fid: fetched_status.fid,
             location: self.location,
@@ -777,7 +959,6 @@ impl VolumeRead<'_> {
             operation,
             expiry: planning.deadline,
         };
-        let directory = Directory::decode(fetched.data(), fid, fid == self.location.root)?;
         if !legacy_root
             && let Some((length, version)) = fetched_status.status.extent()
             && !self
@@ -811,6 +992,10 @@ impl VolumeRead<'_> {
         }
         Ok(())
     }
+}
+
+fn decode_entry<'a>(lookup: Lookup<'_>, bytes: &'a [u8]) -> Result<vl::LookupReply<'a>, Error> {
+    lookup.decode(bytes, &mut LookupDiagnostics::default())
 }
 
 fn check_extent(planned: StatusReply, fetched: StatusReply) -> Result<(), ListingError> {

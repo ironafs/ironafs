@@ -11,7 +11,7 @@ use ironafs_vfs::{
 };
 
 use super::{
-    Authority, ReservedStep, check_slot, count_fault,
+    Authority, LocationEvidence, ReservedStep, check_slot, count_fault,
     listing::{Marks, PageUpdate, Snapshot},
 };
 
@@ -31,15 +31,6 @@ pub(crate) enum KeptRight {
     List,
 }
 
-/// Known values from an accepted location reply. The runner qualifies each
-/// value independently and keeps site and address errors apart until comparison.
-#[derive(Clone, Copy)]
-pub(crate) struct LocationEvidence {
-    pub(crate) read_write: Option<VolumeId>,
-    pub(crate) read_only: Option<VolumeId>,
-    pub(crate) server: Option<ServerUuid>,
-}
-
 #[derive(Clone, Copy)]
 struct LocationCopy {
     read_write: VolumeId,
@@ -49,7 +40,7 @@ struct LocationCopy {
 
 impl LocationEvidence {
     fn complete(self) -> Result<LocationCopy, VfsError> {
-        match (self.read_write, self.read_only, self.server) {
+        match (self.read_write_id, self.read_only_id, self.server) {
             (Some(read_write), Some(read_only), Some(server)) => Ok(LocationCopy {
                 read_write,
                 read_only,
@@ -62,8 +53,10 @@ impl LocationEvidence {
 
 impl LocationCopy {
     fn compare(self, evidence: LocationEvidence) -> Result<(), VfsError> {
-        if evidence.read_write.is_some_and(|id| id != self.read_write)
-            || evidence.read_only.is_some_and(|id| id != self.read_only)
+        if evidence
+            .read_write_id
+            .is_some_and(|id| id != self.read_write)
+            || evidence.read_only_id.is_some_and(|id| id != self.read_only)
             || evidence.server.is_some_and(|id| id != self.server)
         {
             return Err(VfsError::Stale);
@@ -144,7 +137,7 @@ impl Handles {
         nonce: u128,
     ) -> Result<(HandleCap, HandleUpdate), VfsError> {
         let (node, file) = target;
-        if evidence.read_write.is_some_and(|id| id != file.volume) {
+        if evidence.read_write_id.is_some_and(|id| id != file.volume) {
             return Err(VfsError::Stale);
         }
         let location = evidence.complete()?;
