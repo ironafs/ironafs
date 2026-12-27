@@ -238,7 +238,7 @@ fn owner_clock_steps_reach_both_roles_at_the_sample() {
                     local: wire.local,
                     peer: wire.peer,
                 });
-                assert_eq!(owner.receive(false), Ok(Io::Accepted(())));
+                assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
             }
             _ => panic!("unexpected sample site"),
         }

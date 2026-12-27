@@ -55,24 +55,35 @@ fn directory_status(fid: FileId, mask: u8) -> Status {
 fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant<'_>, Deadline)) {
     let site = TestSite::new();
     let mut owner = site.owner();
-    let fs = open(&mut owner, Server::File);
     let length = Duration::from_secs(120);
+    let volume = VolumeId(900);
+    let vl = open(&mut owner, Server::Location);
+    let mut entry = accepted_ticket(&mut owner, site.read(vl, Server::Location, length));
+    entry.volume = Some(volume);
+    let mut call = site.read(vl, Server::Location, length);
+    call.planning = Some(&entry);
+    let mut address = accepted_ticket(&mut owner, call);
+    let fs = open(&mut owner, Server::File);
+    address.resolved = Some(owner.links[&fs].wire.peer);
     let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
     let mut call = site.read(fs, Server::File, length);
     call.planning = Some(&plan);
     let result = accepted_ticket(&mut owner, call);
     let deadline = result.deadline;
-    let mut tickets = vec![plan, result];
+    let mut tickets = vec![entry, address, plan, result];
     if end == PublicationEnd::Status {
         tickets.push(accepted_ticket(
             &mut owner,
             site.read(fs, Server::File, length),
         ));
     }
+    for ticket in &mut tickets[2..] {
+        ticket.volume = Some(volume);
+    }
     let link = owner.links[&fs];
     let location = Location {
         root: FileId {
-            volume: VolumeId(900),
+            volume,
             vnode: Vnode(1),
             uniquifier: Uniquifier(1),
         },
@@ -271,7 +282,7 @@ fn full_ticket_store_refuses_another_call() {
         request: &request,
         location,
         connection: fs,
-        tickets: vec![ticket; 81],
+        tickets: vec![ticket; 83],
         directory_versions: Vec::new(),
     };
     assert_eq!(read.reserve_ticket(), Err(ListingError::CallLimit));

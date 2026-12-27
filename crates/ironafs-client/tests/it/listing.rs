@@ -5,12 +5,12 @@
 
 use std::{net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration};
 
-use ironafs_client::{Close, ListingError, ListingRequest, Owner, PublishError, Server};
+use ironafs_client::{Close, ListingError, ListingRequest, PublishError, Server};
 use ironafs_proto::{
     Error, ErrorKind, Procedure,
     directory::{DirError, DirErrorKind, DirLocation},
 };
-use ironafs_rx::{ConnId, NoReplyCause, NotSentCause, Peer, RpcError};
+use ironafs_rx::{NoReplyCause, NotSentCause, Peer};
 use ironafs_test_support::Flag;
 
 use super::script::{
@@ -19,6 +19,7 @@ use super::script::{
 
 mod fixture;
 mod path;
+mod reuse;
 
 use fixture::{FILE, Frames, STATUS_START, VL, endpoint, patch};
 
@@ -44,6 +45,7 @@ fn inputs<'a>(time: &Time, frames: &'a Frames, cancel: Arc<Flag>) -> ListingRequ
 fn driver() -> Script {
     let script = Script::default();
     script.allow_peer(endpoint(0).0);
+    script.would_block();
     script
 }
 
@@ -57,18 +59,22 @@ fn assert_requests(script: &Script, frames: &Frames, expected: &[(usize, u32)]) 
     );
 }
 
+fn requests_on_wire(script: &Script) -> Vec<(Vec<u8>, Peer)> {
+    script
+        .writes()
+        .into_iter()
+        .zip(script.destinations())
+        .filter(|(bytes, _)| bytes[20] == 1 && bytes[21] == 5)
+        .collect()
+}
+
 #[track_caller]
 fn assert_request_bodies<'a>(
     script: &Script,
     expected: impl IntoIterator<Item = (usize, u32, &'a [u8])>,
 ) {
     let expected: Vec<_> = expected.into_iter().collect();
-    let actual: Vec<_> = script
-        .writes()
-        .into_iter()
-        .zip(script.destinations())
-        .filter(|(bytes, _)| bytes[20] == 1 && bytes[21] == 5)
-        .collect();
+    let actual = requests_on_wire(script);
     assert_eq!(actual.len(), expected.len());
     for ((bytes, destination), (step, call, body)) in actual.iter().zip(expected) {
         let (address, service, connection) = endpoint(step);
@@ -77,23 +83,6 @@ fn assert_request_bodies<'a>(
         assert_eq!(
             bytes,
             &packet([42, connection, call, 1, serial], 1, 5, service, body),
-        );
-    }
-}
-
-#[track_caller]
-fn assert_closed(owner: &mut Owner<'_, Script>, time: &Time, file: bool) {
-    let mut vl = call(ConnId(1), time.deadline(), None);
-    vl.server = Server::Location;
-    assert_eq!(
-        owner.begin(vl),
-        Err(RpcError::NotSent(NotSentCause::Closed))
-    );
-    if file {
-        let fs = call(ConnId(4), time.deadline(), None);
-        assert_eq!(
-            owner.begin(fs),
-            Err(RpcError::NotSent(NotSentCause::Closed))
         );
     }
 }
@@ -112,7 +101,6 @@ fn refuses(frames: &Frames, step: usize, verdict: ListingError) {
     );
     let expected: Vec<_> = CALLS.into_iter().enumerate().take(step + 1).collect();
     assert_requests(&script, frames, &expected);
-    assert_closed(&mut owner, &time, step >= 2);
 }
 
 fn names() -> Vec<Vec<u8>> {
@@ -150,7 +138,6 @@ fn root_lists_each_read_write_site_shape_in_record_order() {
             "entry shape {shape}",
         );
         assert_requests(&script, &frames, &[(0, 1), (1, 2), (2, 1), (3, 2)]);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -186,7 +173,6 @@ fn root_retries_crossed_first_status_then_sends_one_planned_fetch() {
     let writes = script.writes();
     assert_eq!(writes[5..7], [answer(1), answer(2)]);
     assert_requests(&script, &frames, &[(0, 1), (1, 2), (2, 1), (2, 2), (3, 3)]);
-    assert_closed(&mut owner, &time, true);
 }
 
 #[test]
@@ -302,7 +288,6 @@ fn root_uses_loopback_only_with_a_loopback_location_set() {
             "{location}, {loopback_only}"
         );
         assert_eq!(draw.calls(), if allowed { 2 } else { 1 });
-        assert_closed(&mut owner, &time, allowed);
     }
 }
 
@@ -477,7 +462,6 @@ fn root_refuses_crossed_fetch_and_publication_without_retry() {
                 Err(verdict)
             );
             assert_requests(&script, &frames, &[(0, 1), (1, 2), (2, 1), (3, 2)]);
-            assert_closed(&mut owner, &time, true);
         }
     }
 }
@@ -498,7 +482,7 @@ fn root_refuses_clock_deadline_and_cancel_at_each_reply_and_publication() {
                 frames.queue(&script, step, number);
             }
             let (at, flag) = (time.clone(), cancel.clone());
-            script.before_read(read, move || match cause {
+            script.before_read(read + 1, move || match cause {
                 NoReplyCause::ClockFailed => at.samples([None]),
                 NoReplyCause::Deadline => at.advance(Duration::from_secs(120)),
                 NoReplyCause::Cancelled => flag.fire(),
@@ -521,7 +505,6 @@ fn root_refuses_clock_deadline_and_cancel_at_each_reply_and_publication() {
             );
             let expected: Vec<_> = CALLS.into_iter().enumerate().take(step + 1).collect();
             assert_requests(&script, &frames, &expected);
-            assert_closed(&mut owner, &time, step >= 2);
         }
     }
 }
@@ -590,7 +573,7 @@ fn root_finishes_overdue_closing_without_opening_location() {
 
 #[test]
 fn root_refuses_before_opening_location_when_a_call_is_active() {
-    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let mut owner = owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
@@ -661,7 +644,6 @@ fn root_classifies_and_redacts_location_aborts() {
         assert_eq!(error, protocol(step, ErrorKind::Aborted, "outcome"));
         let expected: Vec<_> = CALLS.into_iter().enumerate().take(step + 1).collect();
         assert_requests(&script, &frames, &expected);
-        assert_closed(&mut owner, &time, false);
     }
 }
 
@@ -700,7 +682,6 @@ fn root_refuses_a_mismatched_fileserver_reply_and_redacts_the_abort() {
         assert!(!verdict.unwrap_err().to_string().contains("42"));
         let expected: Vec<_> = CALLS.into_iter().enumerate().take(step + 1).collect();
         assert_requests(&script, &frames, &expected);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -714,35 +695,6 @@ fn root_refuses_an_rx_reply_over_each_call_cap() {
             step,
             ListingError::NoReply(PROCEDURES[step], NoReplyCause::ReplyTooLarge),
         );
-    }
-}
-
-#[test]
-fn root_refuses_a_failed_close_sample_without_leaking_a_connection() {
-    for server in [Server::Location, Server::File] {
-        let (time, draw, cell, script) = (Rc::new(Time::new()), Draw::new(), cell(), driver());
-        let mut owner = owner(&time, &draw, &cell, script.clone());
-        let frames = Frames::new(0);
-        for (step, number) in CALLS.into_iter().enumerate() {
-            frames.queue(&script, step, number);
-        }
-        let clock = time.clone();
-        let file = server == Server::File;
-        let (read, good) = if file { (6, 1) } else { (2, 3) };
-        script.before_read(read, move || {
-            clock.samples((0..good).map(|_| Some(Duration::ZERO)).chain([None]));
-        });
-        assert_eq!(
-            owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
-            Err(ListingError::Close(server, NotSentCause::ClockFailed))
-        );
-        let expected: Vec<_> = CALLS
-            .into_iter()
-            .enumerate()
-            .take(if file { 4 } else { 2 })
-            .collect();
-        assert_requests(&script, &frames, &expected);
-        assert_closed(&mut owner, &time, file);
     }
 }
 
@@ -807,7 +759,6 @@ fn root_stops_when_the_retried_status_is_crossed() {
             Err(ListingError::Stale(Procedure::FetchStatus)),
         );
         assert_requests(&script, &frames, &[(0, 1), (1, 2), (2, 1), (2, 2)]);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -876,7 +827,7 @@ fn root_does_not_restart_a_crossed_planned_fetch() {
     script.read(callback(2));
     frames.queue(&script, 3, 2);
     let clock = time.clone();
-    script.before_read(6, move || {
+    script.before_read(7, move || {
         // Sample the last DATA, its ACK and the verdict. The next sample belongs to cleanup.
         clock.samples([Some(Duration::ZERO); 3].into_iter().chain([None]));
     });
@@ -885,5 +836,4 @@ fn root_does_not_restart_a_crossed_planned_fetch() {
         Err(ListingError::Stale(Procedure::FetchData64))
     );
     assert_requests(&script, &frames, &[(0, 1), (1, 2), (2, 1), (3, 2)]);
-    assert_closed(&mut owner, &time, true);
 }

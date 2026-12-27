@@ -87,6 +87,13 @@ impl Script {
         );
     }
 
+    pub(super) fn after_queued_reads(&self, effect: impl FnOnce() + 'static) {
+        let state = self.0.borrow();
+        let number = state.reads + state.receive.len() + 1;
+        drop(state);
+        self.before_read(number, effect);
+    }
+
     /// Runs `effect` inside the next read, in place of one set before for it.
     pub(super) fn during_next_read(&self, effect: impl FnOnce() + 'static) {
         let mut state = self.0.borrow_mut();
@@ -108,6 +115,10 @@ impl Script {
             .borrow_mut()
             .receive
             .push_back(Io::Accepted((source, local, cut, bytes)));
+    }
+
+    pub(super) fn would_block(&self) {
+        self.0.borrow_mut().receive.push_back(Io::WouldBlock);
     }
 
     pub(super) fn receive_error(&self, error: ErrorKind) {

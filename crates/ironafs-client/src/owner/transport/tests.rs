@@ -368,7 +368,7 @@ fn failed_closing_entry_after_an_exhausted_count_faults_the_acceptor() {
         local: wire.local,
         peer: wire.peer,
     });
-    assert_eq!(owner.receive(false), Ok(Io::Accepted(())));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
     assert!(matches!(owner.admission, Admission::Closing(None)));
     owner.clock = good;
     let now = owner.observe().unwrap();
@@ -413,7 +413,7 @@ fn an_exhausted_count_outranks_the_end_of_a_call_at_the_same_read() {
             local: wire.local,
             peer: wire.peer,
         });
-        assert_eq!(owner.receive(false).is_err(), failed);
+        assert_eq!(owner.receive(None).is_err(), failed);
         assert_eq!(owner.acceptor_reply_refused(), 1, "failed={failed}");
         assert_eq!(
             owner.take().unwrap().unwrap_err(),

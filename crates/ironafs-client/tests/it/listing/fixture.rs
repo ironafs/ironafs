@@ -5,6 +5,7 @@
 
 use std::net::Ipv4Addr;
 
+use ironafs_proto::ServerUuid;
 use ironafs_rx::Peer;
 use ironafs_test_support::wire::read_fixture;
 
@@ -12,6 +13,10 @@ pub(super) use crate::script::FILE;
 use crate::script::{LOCAL, Script, packet, peer};
 
 pub(super) const VL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
+pub(super) const SERVER: ServerUuid = ServerUuid([
+    1, 35, 69, 103, 137, 171, 28, 222, 129, 240, 2, 0, 198, 0, 127, 1,
+]);
+pub(super) const VOLUME: u32 = 0x2000_0009;
 pub(super) const STATUS_START: usize = 8 + 2048;
 
 pub(super) struct Frames {
@@ -26,7 +31,7 @@ impl Frames {
             .join("../ironafs-proto/tests/fixtures");
         let capture = |name: &str| read_fixture(&directory, name);
         let (file, name, volume): (_, &[_], u32) = match shape {
-            0 | 1 => ("vl-entry-rw-only.reply.hex", b"vol.only1", 0x2000_0009),
+            0 | 1 => ("vl-entry-rw-only.reply.hex", b"vol.only1", VOLUME),
             2 => ("vl-entry-2-sites.reply.hex", b"vol.demo", 0x2000_0000),
             3 => ("vl-entry-3-sites.reply.hex", b"vol.demo2", 0x2000_0003),
             _ => panic!("unknown entry shape"),
@@ -118,4 +123,8 @@ pub(super) fn endpoint(step: usize) -> (Peer, u16, u32) {
 
 pub(super) fn patch(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+pub(super) fn suspect() -> Vec<u8> {
+    packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes())
 }

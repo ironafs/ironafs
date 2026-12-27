@@ -4,9 +4,10 @@
 //! Anonymous path reads with replies derived from the reduced wire fixtures.
 
 use super::fixture::{Frames, endpoint, queue_body};
+use super::fixture::{VOLUME, suspect};
 use super::{
     CALLS, ListingError, NoReplyCause, NotSentCause, Procedure, PublishError, Rc, STATUS_START,
-    Script, Time, assert_closed, assert_request_bodies, cell, driver, inputs, names, packet, patch,
+    Script, Time, assert_request_bodies, cell, driver, inputs, names, packet, patch,
 };
 use crate::script::{Draw, owner_with_budget};
 use ironafs_proto::{Error, ErrorKind, directory::DirErrorKind};
@@ -24,7 +25,6 @@ const NESTED: &[&[u8]] = &[b"mid.bin", b"big.bin", b"small.txt"];
 const ROOT_PATH: &[&[u8]] = &[b"small.txt"];
 const DIRECTORY_LENGTH: u32 = 2048;
 const CHUNK: u32 = 262_144;
-const VOLUME: u32 = 0x2000_0009;
 
 struct Exchange {
     request: Vec<u8>,
@@ -117,13 +117,13 @@ impl Tree {
         payload
     }
 
-    fn queue_location(&self, script: &Script, connection_offset: u32) {
+    fn queue_location(&self, script: &Script, connection_offset: u32, call_offset: u32) {
         for (step, call) in CALLS.into_iter().take(2).enumerate() {
             let (peer, service, connection) = endpoint(step);
             self.root.queue_from(
                 script,
                 step,
-                call,
+                call + call_offset,
                 (peer, service, connection + connection_offset),
             );
         }
@@ -140,7 +140,7 @@ impl Tree {
     }
 
     fn queue(&self, script: &Script, connection_offset: u32) {
-        self.queue_location(script, connection_offset);
+        self.queue_location(script, connection_offset, 0);
         for index in 0..self.fs.len() {
             self.queue_fs(
                 script,
@@ -186,7 +186,6 @@ impl Tree {
             limit,
         );
         self.assert_sent(&script, sent);
-        assert_closed(&mut owner, &time, sent > 2);
         result
     }
 }
@@ -225,7 +224,6 @@ fn lists_root_and_nested_directories_by_path() {
         let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
         assert_eq!(owner.list_directory(&request, path), Ok(names()));
         tree.assert_sent(&script, 2 + tree.fs.len());
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -243,7 +241,7 @@ fn nested_listing_checks_ancestor_tickets_and_the_publication_drain() {
             script.before_read(script.unread() + 1, move || cancel.fire());
             PublishError::Refused(NotSentCause::Cancelled)
         } else {
-            tree.queue_location(&script, 0);
+            tree.queue_location(&script, 0, 0);
             tree.queue_fs(&script, 0, 1, 0);
             tree.queue_fs(&script, 1, 2, 0);
             script.read(suspect());
@@ -262,7 +260,6 @@ fn nested_listing_checks_ancestor_tickets_and_the_publication_drain() {
             tree.assert_calls(&script, [(0, 1), (1, 2), (2, 3), (2, 4), (3, 5)], 7);
         }
         assert_eq!(script.unread(), 0);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -501,7 +498,6 @@ fn assert_path_answer_publication(
         );
         tree.assert_sent(&script, 2 + tree.fs.len());
         assert_eq!(script.unread(), 0);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -534,7 +530,7 @@ fn path_refusals_check_earlier_tickets_after_a_status_retry() {
         }
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
-        tree.queue_location(&script, 0);
+        tree.queue_location(&script, 0, 0);
         tree.queue_fs(&script, 0, 1, 0);
         tree.queue_fs(&script, 1, 2, 0);
         script.read(suspect());
@@ -559,7 +555,6 @@ fn path_refusals_check_earlier_tickets_after_a_status_retry() {
         );
         tree.assert_calls(&script, calls, sent);
         assert_eq!(script.unread(), 0);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -604,7 +599,6 @@ fn file_refusal_and_acceptance_are_decided_by_the_fetch() {
         })),
     );
     tree.assert_sent(&script, 6);
-    assert_closed(&mut owner, &time, true);
     let mut tree = Tree::root();
     let content = tree.file(ROOT_FILE, 40, &[40], [0, 0]);
     assert_eq!(tree.file_read(ROOT_PATH, 40, 6), Ok(content));
@@ -681,6 +675,7 @@ fn repeated_requests_fetch_names_absences_status_and_data_again() {
     let mut first = first;
     // Remove its hash bucket's reference to the record, making the name absent.
     first.fs[1].reply[8 + 160 + 101 * 2..8 + 162 + 101 * 2].fill(0);
+    let mut file_call = 1;
     for (index, (tree, expected)) in [
         (&first, Err(ListingError::NameAbsent)),
         (&second, Ok(content)),
@@ -689,12 +684,19 @@ fn repeated_requests_fetch_names_absences_status_and_data_again() {
     .into_iter()
     .enumerate()
     {
-        tree.queue(&script, u32::try_from(index).unwrap() * 8);
+        if index != 0 {
+            script.would_block();
+        }
+        tree.queue_location(&script, 0, u32::try_from(index).unwrap() * 2);
+        for step in 0..tree.fs.len() {
+            tree.queue_fs(&script, step, file_call, 0);
+            file_call += 1;
+        }
         let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
         assert_eq!(owner.read_file(&request, path, 40), expected);
         assert_eq!(script.unread(), 0);
     }
-    assert_eq!(draw.calls(), 6);
+    assert_eq!(draw.calls(), 2);
 }
 
 const REPLY_FAULTS: [(u8, NoReplyCause, NotSentCause); 4] = [
@@ -705,17 +707,13 @@ const REPLY_FAULTS: [(u8, NoReplyCause, NotSentCause); 4] = [
 ];
 
 fn fault_on_read(script: &Script, number: usize, effect: u8, at: Rc<Time>, cancel: Arc<Flag>) {
-    script.before_read(number, move || match effect {
+    script.before_read(number + 1, move || match effect {
         0 => at.samples([None]),
         1 => at.advance(Duration::from_secs(120)),
         2 => cancel.fire(),
         3 => at.regress(Duration::from_millis(1)),
         _ => panic!("unexpected test case"),
     });
-}
-
-fn suspect() -> Vec<u8> {
-    packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes())
 }
 
 #[test]
@@ -751,7 +749,6 @@ fn path_fences_cancel_time_doubt_and_clock_at_each_reply_and_publication() {
                 "reply packet {position}, effect {effect}",
             );
             tree.assert_sent(&script, (step + 1).min(10));
-            assert_closed(&mut owner, &time, step >= 2);
         }
     }
 }
@@ -804,7 +801,6 @@ fn path_crossings_at_each_reply_follow_planning_and_fence_all_earlier_tickets() 
             "step {step}"
         );
         tree.assert_calls(&script, sent, requests);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -852,7 +848,6 @@ fn repeated_directory_status_must_agree_before_kind_rights_or_data() {
             assert_eq!(owner.list_directory(&request, &NESTED[..2]), Err(refusal));
             tree.assert_sent(&script, 7);
             assert_eq!(script.unread(), 0);
-            assert_closed(&mut owner, &time, true);
         }
     }
 }
@@ -887,7 +882,6 @@ fn nested_listing_checks_its_final_extent_and_parent_entry() {
         }
         tree.assert_sent(&script, 6);
         assert_eq!(script.unread(), 0);
-        assert_closed(&mut owner, &time, true);
     }
 }
 

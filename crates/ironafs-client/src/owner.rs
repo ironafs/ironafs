@@ -6,10 +6,11 @@
 use core::{fmt, time::Duration};
 use std::{collections::BTreeMap, sync::Arc};
 
+use ironafs_proto::ServerUuid;
 use ironafs_rx::{
     AddrFamily, ConnId, NotSentCause, Peer, RpcError, SecurityFailure, SecurityObject, ServiceId,
     acceptor::{Acceptor, BadService, Procedure},
-    machine::{CallId, Failure, IDENTITIES, Input, Local, Machine, Notice, Open, Outcome},
+    machine::{CallId, Failure, Input, Local, Machine, Notice, Open, OpenError, Outcome},
 };
 use ironafs_time::{Clock, Rng, Stamp};
 
@@ -21,7 +22,7 @@ mod transport;
 
 use calls::Active;
 pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
-pub use listing::{ListingError, ListingRequest, Located};
+pub use listing::{ListingError, ListingRequest, Located, LocatedError, LocationEvidence};
 
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 
@@ -52,7 +53,21 @@ enum Admission {
     Closing(Option<Stamp>),
 }
 
+enum OpenRefusal {
+    Rpc(RpcError),
+    IdentityExhausted,
+}
+
+impl From<RpcError> for OpenRefusal {
+    fn from(error: RpcError) -> Self {
+        Self::Rpc(error)
+    }
+}
+
 /// Owns the machines and orders every hand-off, verdict and fence.
+///
+/// The Rx machine reserves up to 4,096 live and retired wire identities
+/// until teardown. A long-lived run requires release after the Rx linger interval.
 pub struct Owner<'a, D> {
     io: D,
     clock: &'a dyn Clock,
@@ -62,6 +77,9 @@ pub struct Owner<'a, D> {
     acceptor: Acceptor<'a>,
     links: BTreeMap<ConnId, Connection<'a>>,
     policy: Option<Policy<'a>>,
+    allowed_endpoints: Option<&'a [Peer]>,
+    location_connection: Option<ConnId>,
+    file_connection: Option<(ConnId, ServerUuid)>,
     admission: Admission,
     closing_permit: Option<Context<'a>>,
     sequence: u64,
@@ -108,6 +126,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             machine: Machine::new(),
             acceptor: Acceptor::new(ServiceId(1), service.0)?,
             links: BTreeMap::new(),
+            allowed_endpoints: None,
+            location_connection: None,
+            file_connection: None,
             admission: Admission::Closed,
             closing_permit: None,
             sequence: 0,
@@ -120,6 +141,26 @@ impl<'a, D: Datagram> Owner<'a, D> {
             active: None,
             hints: 0,
         })
+    }
+
+    /// Restricts hand-offs to the given fixed set of normalized endpoints.
+    ///
+    /// Set this when constructing the owner. An empty set refuses every call.
+    #[must_use]
+    pub fn with_allowed_endpoints(mut self, endpoints: &'a [Peer]) -> Self {
+        self.allowed_endpoints = Some(endpoints);
+        self
+    }
+
+    fn check_endpoint(&self, peer: Peer) -> Result<(), NotSentCause> {
+        if self
+            .allowed_endpoints
+            .is_none_or(|endpoints| endpoints.contains(&peer))
+        {
+            Ok(())
+        } else {
+            Err(NotSentCause::Admission)
+        }
     }
 
     /// Opens under the current policy and registers a fileserver for callbacks.
@@ -135,6 +176,20 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
     ) -> Result<ConnId, RpcError> {
+        self.open_link(kind, peer, service, class)
+            .map_err(|refusal| match refusal {
+                OpenRefusal::Rpc(error) => error,
+                OpenRefusal::IdentityExhausted => RpcError::NotSent(NotSentCause::Admission),
+            })
+    }
+
+    fn open_link(
+        &mut self,
+        kind: Server,
+        peer: Peer,
+        service: ServiceId,
+        class: &dyn SecurityObject,
+    ) -> Result<ConnId, OpenRefusal> {
         let now = self.sample().map_err(RpcError::NotSent)?;
         if let Admission::Closing(entry) = self.admission
             && !closing_within_bound(entry, now)
@@ -142,7 +197,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             let _ = self.acceptor.tick(Some(now));
             let _ = self.acceptor.purge(None);
             self.end_closing(false);
-            return Err(RpcError::NotSent(NotSentCause::Closed));
+            return Err(RpcError::NotSent(NotSentCause::Closed).into());
         }
         self.step(Input::Tick, Some(now));
         let link = self.open_connection(kind, peer, service, class, now)?;
@@ -161,23 +216,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
         now: Stamp,
-    ) -> Result<Connection<'a>, RpcError> {
+    ) -> Result<Connection<'a>, OpenRefusal> {
         self.check(kind, None, false).map_err(RpcError::NotSent)?;
         let null = ironafs_rx::NullClass;
         if class.index() != null.index()
             || class.level() != null.level()
             || class.overhead() != null.overhead()
         {
-            return Err(RpcError::NotSent(NotSentCause::Security(
-                SecurityFailure::new(),
-            )));
+            return Err(RpcError::NotSent(NotSentCause::Security(SecurityFailure::new())).into());
         }
         let context = self
             .permit()
             .ok_or(RpcError::NotSent(NotSentCause::Closed))?;
         let refused = RpcError::NotSent(NotSentCause::Admission);
-        if self.local.0 != AddrFamily::V4 || self.links.len() >= IDENTITIES {
-            return Err(refused);
+        if self.local.0 != AddrFamily::V4 {
+            return Err(refused.into());
         }
         let peer = ironafs_rx::packet::normalize_peer(peer)
             .map_err(|_| RpcError::NotSent(NotSentCause::ProtocolViolation))?;
@@ -189,7 +242,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             service,
             permit: handle.0,
         };
-        let mut opened = false;
+        let mut opened = None;
         let mut outcome = None;
         let random = self.random;
         let mut draw = |bytes: &mut [u8; 8]| random.fill(bytes).is_ok();
@@ -198,14 +251,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Some(now),
                 Input::Open(wire, &mut draw),
                 &mut |notice| match notice {
-                    Notice::Opened(id, verdict) => opened = id == handle && verdict.is_ok(),
+                    Notice::Opened(id, verdict) if id == handle => opened = Some(verdict),
+                    Notice::Opened(..) => (),
                     Notice::Call(id, result) => outcome = Some((id, result)),
                 },
             )
             .map_err(|_| refused)?;
         self.stage(outcome, Some(now));
-        if !opened {
-            return Err(refused);
+        match opened {
+            Some(Ok(())) => (),
+            Some(Err(OpenError::Bound)) => return Err(OpenRefusal::IdentityExhausted),
+            _ => return Err(refused.into()),
         }
         Ok(Connection {
             wire,
@@ -319,6 +375,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn retire(&mut self, id: ConnId) -> Result<(), NotSentCause> {
+        if self.location_connection == Some(id) {
+            self.location_connection = None;
+        }
+        if self
+            .file_connection
+            .is_some_and(|(connection, _)| connection == id)
+        {
+            self.file_connection = None;
+        }
         if self.links.remove(&id).is_some() {
             let now = self.clock.sample().ok();
             self.refuse_ready(id, now);

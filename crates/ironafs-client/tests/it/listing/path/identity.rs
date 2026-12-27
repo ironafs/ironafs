@@ -3,17 +3,15 @@
 
 //! File identity requests and range replies through the direct owner.
 
+use super::super::fixture::SERVER;
 use ironafs_client::{ListingRequest, Located, Owner};
+
 use ironafs_proto::{
-    Aborted, DataVersion, Decision, FileId, ObjectKind, Operation, ServerUuid, Uniquifier, Vnode,
-    VolumeId,
+    Aborted, DataVersion, Decision, FileId, ObjectKind, Operation, Uniquifier, Vnode, VolumeId,
 };
 
 use super::*;
 
-const SERVER: ServerUuid = ServerUuid([
-    1, 35, 69, 103, 137, 171, 28, 222, 129, 240, 2, 0, 198, 0, 127, 1,
-]);
 const READ_VERSION: DataVersion = DataVersion(21);
 const FILE_LENGTH: u32 = 2 * CHUNK + 5;
 
@@ -37,7 +35,6 @@ fn run<T>(
     let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
     let result = read(&mut owner, &request);
     tree.assert_sent(&script, sent);
-    assert_closed(&mut owner, &time, sent > 2);
     result
 }
 
@@ -107,13 +104,17 @@ fn identity_directory_extent_change_refuses_listing_and_lookup() {
         field: "planning extent",
     });
     run(&tree, 4, |owner, request| {
-        assert_eq!(owner.list_by_id(request, fid(ROOT)).unwrap_err(), expected);
+        assert_eq!(
+            owner.list_by_id(request, fid(ROOT)).unwrap_err().error,
+            expected
+        );
     });
     run(&tree, 4, |owner, request| {
         assert_eq!(
             owner
                 .lookup_by_id(request, fid(ROOT), b"small.txt")
-                .unwrap_err(),
+                .unwrap_err()
+                .error,
             expected
         );
     });
@@ -146,6 +147,7 @@ fn identity_lookup_distinguishes_child_absence_link_and_authority() {
             owner
                 .lookup_by_id(request, fid(CHILD), b"small.txt")
                 .unwrap_err()
+                .error
         }),
         ListingError::LinkOrMount
     );
@@ -163,12 +165,16 @@ fn identity_lookup_distinguishes_child_absence_link_and_authority() {
             assert_eq!(
                 owner
                     .lookup_by_id(request, fid(CHILD), b"missing")
-                    .unwrap_err(),
+                    .unwrap_err()
+                    .error,
                 error
             );
         });
         run(&tree, sent, |owner, request| {
-            assert_eq!(owner.list_by_id(request, fid(CHILD)).unwrap_err(), error);
+            assert_eq!(
+                owner.list_by_id(request, fid(CHILD)).unwrap_err().error,
+                error
+            );
         });
     }
 }
@@ -187,7 +193,10 @@ fn identity_lookup_refuses_invalid_components_unsent() {
     ] {
         run(&tree, 0, |owner, request| {
             assert_eq!(
-                owner.lookup_by_id(request, fid(ROOT), name).unwrap_err(),
+                owner
+                    .lookup_by_id(request, fid(ROOT), name)
+                    .unwrap_err()
+                    .error,
                 expected,
                 "{name:?}"
             );
@@ -205,12 +214,20 @@ fn identity_operations_stop_before_resolving_a_different_volume() {
     for operation in 0..4 {
         run(&tree, 1, |owner, request| {
             let error = match operation {
-                0 => owner.status_by_id(request, wrong).unwrap_err(),
-                1 => owner.list_by_id(request, wrong).unwrap_err(),
-                2 => owner
-                    .lookup_by_id(request, wrong, b"small.txt")
-                    .unwrap_err(),
-                _ => owner.read_range_by_id(request, wrong, 0, 1).unwrap_err(),
+                0 => owner.status_by_id(request, wrong).unwrap_err().error,
+                1 => owner.list_by_id(request, wrong).unwrap_err().error,
+                2 => {
+                    owner
+                        .lookup_by_id(request, wrong, b"small.txt")
+                        .unwrap_err()
+                        .error
+                }
+                _ => {
+                    owner
+                        .read_range_by_id(request, wrong, 0, 1)
+                        .unwrap_err()
+                        .error
+                }
             };
             assert_eq!(error, ListingError::VolumeMismatch);
         });
@@ -237,10 +254,15 @@ fn identity_operations_refuse_invalid_file_ids_unsent() {
         for operation in ["status", "list", "lookup", "read range"] {
             run(&tree, 0, |owner, request| {
                 let error = match operation {
-                    "status" => owner.status_by_id(request, id).unwrap_err(),
-                    "list" => owner.list_by_id(request, id).unwrap_err(),
-                    "lookup" => owner.lookup_by_id(request, id, b"small.txt").unwrap_err(),
-                    _ => owner.read_range_by_id(request, id, 0, 1).unwrap_err(),
+                    "status" => owner.status_by_id(request, id).unwrap_err().error,
+                    "list" => owner.list_by_id(request, id).unwrap_err().error,
+                    "lookup" => {
+                        owner
+                            .lookup_by_id(request, id, b"small.txt")
+                            .unwrap_err()
+                            .error
+                    }
+                    _ => owner.read_range_by_id(request, id, 0, 1).unwrap_err().error,
                 };
                 assert_eq!(error, expected, "{operation}, volume {volume}");
             });
@@ -266,7 +288,7 @@ fn identity_volume_is_compared_before_the_verdict_on_sites() {
         patch(&mut tree.root.replies[0], READ_WRITE_ID, recorded);
         patch(&mut tree.root.replies[0], ENTRY_FLAGS, 0);
         let error = run(&tree, 1, |owner, request| {
-            owner.status_by_id(request, fid(ROOT)).unwrap_err()
+            owner.status_by_id(request, fid(ROOT)).unwrap_err().error
         });
         assert_eq!(error, expected, "recorded id {recorded}");
     }
@@ -340,7 +362,7 @@ fn identity_lookup_refuses_invalid_location_before_using_ids() {
             tree.root.replies[0] = frame;
             run(&tree, 1, |owner, request| {
                 assert_eq!(
-                    owner.status_by_id(request, fid(ROOT)).unwrap_err(),
+                    owner.status_by_id(request, fid(ROOT)).unwrap_err().error,
                     ListingError::Protocol(Error {
                         procedure: Procedure::GetEntryByName,
                         kind,
@@ -354,7 +376,7 @@ fn identity_lookup_refuses_invalid_location_before_using_ids() {
 }
 
 #[test]
-fn identity_requests_resolve_and_close_each_time() {
+fn identity_requests_resolve_afresh_using_the_same_connections() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
     let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
     let mut tree = Tree::new();
@@ -367,17 +389,18 @@ fn identity_requests_resolve_and_close_each_time() {
             .extent(),
         Some((49, READ_VERSION))
     );
-    assert_closed(&mut owner, &time, true);
     let mut changed = Tree::new();
     changed.status(NESTED_FILE, 1, 50, [0, 0]);
-    changed.queue(&script, 8);
+    script.would_block();
+    changed.queue_location(&script, 0, 2);
+    changed.queue_fs(&script, 0, 2, 0);
     assert_eq!(
         located(owner.status_by_id(&request, fid(NESTED_FILE)).unwrap())
             .1
             .extent(),
         Some((50, READ_VERSION))
     );
-    assert_eq!(draw.calls(), 4);
+    assert_eq!(draw.calls(), 2);
 }
 
 type RangeCase<'a> = (u32, u64, u64, u32, &'a [(u32, u32)]);
@@ -438,6 +461,7 @@ fn identity_range_checks_both_size_caps_before_data() {
                 owner
                     .read_range_by_id(request, fid(ROOT_FILE), 0, length)
                     .unwrap_err()
+                    .error
             }),
             ListingError::Plan(Error {
                 procedure: Procedure::FetchData64,
@@ -470,6 +494,7 @@ fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
                     owner
                         .read_range_by_id(request, fid(ROOT_FILE), u64::from(CHUNK) - 1, 2)
                         .unwrap_err()
+                        .error
                 }),
                 ListingError::Protocol(Error {
                     procedure: Procedure::FetchData64,
@@ -487,7 +512,7 @@ fn identity_empty_range_still_reports_the_raw_data_refusal() {
     for (offset, length) in [(0, 0), (40, 1), (0, 1)] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
-        tree.queue_location(&script, 0);
+        tree.queue_location(&script, 0, 0);
         tree.queue_fs(&script, 0, 1, 0);
         let (source, service, connection) = endpoint(2);
         script.read_at(
@@ -505,13 +530,13 @@ fn identity_empty_range_still_reports_the_raw_data_refusal() {
         let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
         let error = owner
             .read_range_by_id(&request, fid(ROOT_FILE), offset, length)
-            .unwrap_err();
+            .unwrap_err()
+            .error;
         assert_eq!(
             error,
             ListingError::Aborted(Aborted::matched(Procedure::FetchData64, 13))
         );
         tree.assert_sent(&script, 4);
-        assert_closed(&mut owner, &time, true);
     }
 }
 
@@ -565,6 +590,7 @@ impl Read {
                 )
                 .map(|_| ()),
         }
+        .map_err(|failure| failure.error)
     }
 }
 
@@ -618,7 +644,6 @@ fn identity_read_fences_cancel_deadline_doubt_and_clock_at_each_reply() {
                     "{read:?}, reply {step}, effect {effect}"
                 );
                 tree.assert_sent(&script, (step + 1).min(2 + tree.fs.len()));
-                assert_closed(&mut owner, &time, step >= 2);
             }
         }
     }
@@ -676,7 +701,6 @@ fn identity_read_crossings_at_each_reply_keep_all_tickets_at_publication() {
                 "{read:?}, reply {step}"
             );
             tree.assert_calls(&script, sent, requests);
-            assert_closed(&mut owner, &time, true);
         }
     }
 }

@@ -5,15 +5,21 @@
 
 use core::{fmt, time::Duration};
 
+use ironafs_proto::VolumeId;
 use ironafs_rx::{
-    ConnId, NoReplyCause, NotSentCause, Reply, RpcError,
-    machine::{CallId, Failure, Input, Local, Outcome, Start, deadline_failure, remaining},
+    ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError,
+    machine::{
+        CallId, Failure, Input, Local, Open, Outcome, READ_BATCH, Start, deadline_failure,
+        remaining,
+    },
     packet::{NUMBER_MAX, PAYLOAD_MAX},
 };
 use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
 
 use super::{Connection, Owner};
 use crate::{Context, Datagram, Io, Server, time::deadline_after};
+
+const DRAIN_LIMIT: usize = 1_024;
 
 #[cfg(test)]
 mod tests;
@@ -38,30 +44,36 @@ pub struct Call<'a> {
     pub planning: Option<&'a Ticket>,
 }
 
-/// A fenced proof of when a fileserver result was fetched.
+/// A fenced proof of when a result was fetched.
 #[derive(Clone)]
 pub struct Ticket {
     owner: std::sync::Arc<()>,
-    pub(super) connection: ConnId,
+    wire: Open,
+    server: Server,
+    pub(super) volume: Option<VolumeId>,
+    pub(super) resolved: Option<Peer>,
     call: CallId,
     planned_from: Option<CallId>,
-    count: u64,
-    period: u64,
+    fileserver_fence: Option<(u64, u64)>,
     pub(super) deadline: Deadline,
 }
 
 impl Ticket {
+    pub(super) const fn connection(&self) -> ConnId {
+        self.wire.handle
+    }
+
     /// The ticket's deadline and margin, for [`check_times`].
     pub(super) const fn time(&self) -> (Deadline, Duration) {
         (self.deadline, Duration::ZERO)
     }
 }
 
-/// A reply with a ticket if it came from a fileserver.
+/// A complete reply and its hand-off ticket.
 pub struct ResultReply {
     /// Complete RPC payload and transport evidence.
     pub reply: Reply,
-    /// Fileserver fence under which the result was accepted.
+    /// Fence under which the result was accepted.
     pub ticket: Option<Ticket>,
 }
 
@@ -128,7 +140,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             .ok_or(RpcError::NotSent(NotSentCause::Closed))?;
         self.check(link.kind, Some(link.wire), false)
             .map_err(RpcError::NotSent)?;
-        if link.kind != call.server || (call.server == Server::Location && call.planning.is_some())
+        if link.kind != call.server || call.planning.is_some_and(|plan| plan.server != call.server)
         {
             return Err(RpcError::NotSent(NotSentCause::ProtocolViolation));
         }
@@ -212,13 +224,25 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Finishes a staged verdict or queues the one eligible crossed-read retry.
     #[must_use]
     pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
+        self.take_with(|_| true)
+    }
+
+    /// A discarded whole reply can keep its connection only if it fits the call.
+    fn take_with(
+        &mut self,
+        fits: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<Result<ResultReply, CallError>> {
         self.finish_close();
         self.active.as_ref()?.outcome.as_ref()?;
         self.drain_sends();
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
-        let verdict = self.verdict(&call, outcome);
-        if matches!(verdict, Err(CallError::Stale))
+        let no_reply = matches!(outcome, Outcome::Failed(..));
+        let verdict = self.verdict(&call, &outcome);
+        let bad_discard = verdict.is_err()
+            && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
+        if !bad_discard
+            && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
             && !call.retried
             && call.ticket.is_some()
@@ -236,25 +260,23 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Err(_) => return Some(Err(CallError::Stale)),
             }
         }
-        if call.handed
-            && matches!(
-                verdict,
-                Err(CallError::Rpc(RpcError::NoReply(
-                    NoReplyCause::Deadline
-                        | NoReplyCause::Cancelled
-                        | NoReplyCause::ClockFailed
-                        | NoReplyCause::PeerLost
-                        | NoReplyCause::ReplyTooLarge
-                        | NoReplyCause::ProtocolViolation
-                )))
-            )
+        if bad_discard
+            || (call.handed
+                && no_reply
+                && matches!(verdict, Err(CallError::Rpc(RpcError::NoReply(_)))))
         {
             let _ = self.retire(call.link.wire.handle);
         }
-        Some(verdict)
+        Some(verdict.and_then(|()| match outcome {
+            Outcome::Completed(reply) => Ok(ResultReply {
+                reply,
+                ticket: call.ticket,
+            }),
+            _ => Err(rpc(NotSentCause::ProtocolViolation, call.handed)),
+        }))
     }
 
-    fn verdict(&mut self, call: &Active<'_>, outcome: Outcome) -> Result<ResultReply, CallError> {
+    fn verdict(&mut self, call: &Active<'_>, outcome: &Outcome) -> Result<(), CallError> {
         let handed = call.handed || call.retried;
         let stale = matches!(call.refusal, Some(CallError::Stale));
         if let Outcome::Failed(failure, sent) = outcome
@@ -263,7 +285,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(call
                 .refusal
                 .clone()
-                .unwrap_or_else(|| CallError::Rpc(failed(failure, sent || handed))));
+                .unwrap_or_else(|| CallError::Rpc(failed(*failure, *sent || handed))));
         }
         self.check(call.link.kind, Some(call.link.wire), false)
             .map_err(|cause| rpc(cause, handed))?;
@@ -289,16 +311,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(CallError::Stale);
         }
         match outcome {
-            Outcome::Completed(reply) => {
+            Outcome::Completed(_) => {
                 for ticket in call.ticket.iter().chain(&call.planning) {
                     self.fence_ticket(ticket).map_err(|_| CallError::Stale)?;
                 }
-                Ok(ResultReply {
-                    reply,
-                    ticket: call.ticket.clone(),
-                })
+                Ok(())
             }
-            Outcome::Aborted(code, via) => Err(CallError::Rpc(RpcError::Aborted { code, via })),
+            Outcome::Aborted(code, via) => Err(CallError::Rpc(RpcError::Aborted {
+                code: *code,
+                via: *via,
+            })),
             Outcome::Failed(_, _) => Err(rpc(NotSentCause::ProtocolViolation, handed)),
         }
     }
@@ -309,28 +331,29 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Returns admission, transport or fileserver fence failures.
     pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply, CallError> {
-        self.fetch_with_link(call).map(|(reply, _)| reply)
+        self.fetch_with_link(call, |_| true).map(|(reply, _)| reply)
     }
 
     /// Returns the admitted link only with the call's accepted reply.
     pub(super) fn fetch_with_link(
         &mut self,
         call: Call<'_>,
+        mut fits: impl FnMut(&[u8]) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), CallError> {
         let link = self.begin_call(call).map_err(CallError::Rpc)?;
         loop {
             let idle = self.turn();
-            if let Some(result) = self.take() {
+            if let Some(result) = self.take_with(&mut fits) {
                 return result.map(|reply| (reply, link));
             }
             if idle && let Some(call) = &self.active {
                 let cancel = call.cancel.clone();
-                let _ = self.poll(cancel.as_ref(), &[]);
+                let _ = self.poll(cancel.as_ref());
             }
         }
     }
 
-    fn poll(&mut self, cancel: &dyn Watch, tickets: &[Ticket]) -> Result<(), NotSentCause> {
+    fn poll(&mut self, cancel: &dyn Watch) -> Result<(), NotSentCause> {
         struct Poll {
             arrival: Stamp,
         }
@@ -345,7 +368,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             return Ok(());
         }
-        let poll = Poll { arrival };
         let (boot, awake) = self.due();
         // A time already due leaves nothing to wait for.
         let boot = boot.map(|at| at.checked_duration_since(arrival.boot));
@@ -354,10 +376,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         for due in boot.into_iter().chain(awake) {
             delay = delay.min(due.unwrap_or(Duration::ZERO));
         }
-        check_times(tickets.iter().map(Ticket::time), arrival)?;
-        for ticket in tickets {
-            delay = delay.min(remaining(ticket.deadline, arrival));
-        }
+        let poll = Poll { arrival };
         let deadline = deadline_after(self.clock, ClockKind::Awake, &poll.arrival, delay);
         if deadline
             .is_ok_and(|deadline| self.clock.wait(cancel, &deadline, cancel) != Waited::ClockFailed)
@@ -372,19 +391,22 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub(super) fn make_ticket(&self, call: &Active<'_>) -> Ticket {
         Ticket {
             owner: self.identity.clone(),
-            connection: call.link.wire.handle,
+            wire: call.link.wire,
+            server: call.link.kind,
+            volume: None,
+            resolved: None,
             call: call.id,
             planned_from: call.planning.as_ref().map(|ticket| ticket.call),
-            count: self.count,
-            period: self.period,
+            fileserver_fence: (call.link.kind == Server::File).then_some((self.count, self.period)),
             deadline: call.deadline,
         }
     }
 
     pub(super) fn fence_ticket(&self, ticket: &Ticket) -> Result<(), PublishError> {
         if !std::sync::Arc::ptr_eq(&self.identity, &ticket.owner)
-            || self.count != ticket.count
-            || self.period != ticket.period
+            || ticket
+                .fileserver_fence
+                .is_some_and(|fence| fence != (self.count, self.period))
         {
             return Err(PublishError::Stale);
         }
@@ -396,7 +418,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         ticket: &Ticket,
         requires_open: bool,
     ) -> Result<Option<Connection<'a>>, NotSentCause> {
-        self.check(Server::File, None, requires_open)?;
+        self.check(ticket.server, None, requires_open)?;
         if self.permit().is_none() {
             return Err(NotSentCause::Closed);
         }
@@ -405,10 +427,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         let link = self
             .links
-            .get(&ticket.connection)
+            .get(&ticket.wire.handle)
             .copied()
             .ok_or(NotSentCause::Closed)?;
-        self.check(Server::File, Some(link.wire), false)?;
+        self.check(ticket.server, Some(ticket.wire), false)?;
         Ok(Some(link))
     }
 
@@ -430,6 +452,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             &[plan.clone(), result.clone()],
             cancel,
             PublicationEnd::Data,
+            None,
             |now, _, _, _| rights(now),
             value,
         )
@@ -442,29 +465,87 @@ impl<'a, D: Datagram> Owner<'a, D> {
         tickets: &[Ticket],
         cancel: &dyn Watch,
         end: PublicationEnd,
+        volume: Option<VolumeId>,
         rights: impl FnOnce(Stamp, Option<Context<'a>>, Local, Connection<'a>) -> bool,
         value: T,
     ) -> Result<T, PublishError> {
         self.finish_close();
-        loop {
-            self.publication(tickets, cancel, end)?;
-            let drained = match self.receive(true) {
-                Ok(Io::WouldBlock) => break,
-                Ok(Io::Error(_)) => self.poll(cancel, tickets),
-                Ok(Io::Accepted(())) => Ok(()),
-                Err(cause) => Err(cause),
-            };
-            if let Err(cause) = drained {
-                // A fence or a cancel of the same read outranks its clock.
-                self.publication_fence(tickets, cancel)?;
-                return Err(PublishError::Refused(cause));
-            }
-        }
-        let (now, link) = self.publication(tickets, cancel, end)?;
+        self.drain(tickets, cancel, None)?;
+        let (now, link) = self.publication(tickets, cancel, end, volume)?;
         if !rights(now, self.permit(), self.local, link) {
             return Err(PublishError::Rights);
         }
         Ok(value)
+    }
+
+    /// Reads without sends or a live call, fencing the request after each batch.
+    pub(super) fn drain(
+        &mut self,
+        tickets: &[Ticket],
+        cancel: &dyn Watch,
+        deadline: Option<Deadline>,
+    ) -> Result<(), PublishError> {
+        self.publication_fence(tickets, cancel)?;
+        self.check_drain(tickets, cancel, deadline)?;
+        if self.active.is_some() {
+            return Err(PublishError::Stale);
+        }
+        let mut receives = 0;
+        loop {
+            let mut empty = false;
+            for _ in 0..READ_BATCH.min(DRAIN_LIMIT - receives) {
+                match self.receive(Some(&mut receives)) {
+                    Ok(Io::WouldBlock) => {
+                        empty = true;
+                        break;
+                    }
+                    Ok(Io::Accepted(()) | Io::Error(_)) => {
+                        if cancel.is_set() {
+                            return Err(PublishError::Refused(NotSentCause::Cancelled));
+                        }
+                    }
+                    Err(cause) => {
+                        self.publication_fence(tickets, cancel)?;
+                        return Err(PublishError::Refused(cause));
+                    }
+                }
+            }
+            self.check_drain(tickets, cancel, deadline)?;
+            if empty {
+                return Ok(());
+            }
+            if receives == DRAIN_LIMIT {
+                return Err(PublishError::Stale);
+            }
+        }
+    }
+
+    fn check_drain(
+        &mut self,
+        tickets: &[Ticket],
+        cancel: &dyn Watch,
+        deadline: Option<Deadline>,
+    ) -> Result<(), PublishError> {
+        if cancel.is_set() {
+            return Err(PublishError::Refused(NotSentCause::Cancelled));
+        }
+        let sample = self.observe();
+        if cancel.is_set() {
+            return Err(PublishError::Refused(NotSentCause::Cancelled));
+        }
+        check_times(
+            tickets
+                .iter()
+                .map(Ticket::time)
+                .chain(deadline.map(|at| (at, Duration::ZERO))),
+            sample.map_err(PublishError::Refused)?,
+        )
+        .map_err(PublishError::Refused)?;
+        self.publication_fence(tickets, cancel)?;
+        for ticket in tickets {
+            self.fence_ticket(ticket)?;
+        }
+        Ok(())
     }
 
     fn publication_fence(
@@ -489,6 +570,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         tickets: &[Ticket],
         cancel: &dyn Watch,
         end: PublicationEnd,
+        volume: Option<VolumeId>,
     ) -> Result<(Stamp, Connection<'a>), PublishError> {
         let link = self.publication_fence(tickets, cancel)?;
         let now = self.observe().map_err(PublishError::Refused)?;
@@ -503,13 +585,40 @@ impl<'a, D: Datagram> Owner<'a, D> {
         // Status tickets start groups. Data tickets must use that group's
         // status and connection. Only an answer decided by status ends
         // with a status that has no data tickets.
-        let mut plan: Option<&Ticket> = None;
-        let mut needs_result = false;
         for ticket in tickets {
             self.fence_ticket(ticket)?;
+        }
+        let files = if let Some(volume) = volume {
+            let [entry, address, rest @ ..] = tickets else {
+                return Err(PublishError::Stale);
+            };
+            if entry.server != Server::Location
+                || entry.planned_from.is_some()
+                || address.server != Server::Location
+                || address.planned_from != Some(entry.call)
+                || entry.wire.handle != address.wire.handle
+                || entry.volume != Some(volume)
+                || address.resolved.is_none()
+                || rest.is_empty()
+                || rest.iter().any(|ticket| {
+                    ticket.volume != Some(volume) || Some(ticket.wire.peer) != address.resolved
+                })
+            {
+                return Err(PublishError::Stale);
+            }
+            rest
+        } else {
+            tickets
+        };
+        let mut plan: Option<&Ticket> = None;
+        let mut needs_result = false;
+        for ticket in files {
+            if ticket.server != Server::File {
+                return Err(PublishError::Stale);
+            }
             if let Some(planned_from) = ticket.planned_from {
                 if !plan.is_some_and(|plan| {
-                    plan.call == planned_from && plan.connection == ticket.connection
+                    plan.call == planned_from && plan.wire.handle == ticket.wire.handle
                 }) {
                     return Err(PublishError::Stale);
                 }

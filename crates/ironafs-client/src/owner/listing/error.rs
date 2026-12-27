@@ -13,6 +13,8 @@ use crate::{CallError, PublishError, Server};
 /// The failed step of an anonymous volume read and its reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListingError {
+    /// The run has used its supply of connection identities.
+    IdentityExhausted(Procedure),
     /// A call was refused without sending.
     NotSent(Procedure, NotSentCause),
     /// A call that may have been sent produced no usable reply.
@@ -109,6 +111,9 @@ impl From<DirError> for ListingError {
 impl fmt::Display for ListingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IdentityExhausted(procedure) => {
+                write!(f, "{}: connection identities exhausted", procedure.name())
+            }
             Self::NotSent(procedure, cause) => {
                 write!(f, "{}: {}", procedure.name(), RpcError::NotSent(*cause))
             }

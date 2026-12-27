@@ -5,7 +5,8 @@
 
 use core::time::Duration;
 
-use ironafs_rx::{NotSentCause, machine::CallId};
+use ironafs_proto::VolumeId;
+use ironafs_rx::{NotSentCause, Peer, machine::CallId};
 use ironafs_test_support::Flag;
 use ironafs_time::{
     AwakeInstant, BootInstant, Clock, ClockError, Deadline, Stamp, Waited, WallTime, Watch,
@@ -36,11 +37,13 @@ fn publication_checks_every_ticket_including_the_middle() {
     ]
     .map(|(call, planned_from)| Ticket {
         owner: owner.identity.clone(),
-        connection,
+        wire: owner.links[&connection].wire,
+        server: Server::File,
+        volume: None,
+        resolved: None,
         call: CallId(call),
         planned_from: planned_from.map(CallId),
-        count: owner.count,
-        period: owner.period,
+        fileserver_fence: Some((owner.count, owner.period)),
         deadline,
     });
     let cancel = Flag::default();
@@ -49,20 +52,20 @@ fn publication_checks_every_ticket_including_the_middle() {
         (&tickets[..3], PublicationEnd::Status, PublicationEnd::Data),
     ] {
         assert_eq!(
-            owner.publish_with(proofs, &cancel, end, |_, _, _, _| true, 5),
+            owner.publish_with(proofs, &cancel, end, None, |_, _, _, _| true, 5),
             Ok(5)
         );
         assert_eq!(
-            owner.publish_with(proofs, &cancel, wrong_end, |_, _, _, _| true, 5),
+            owner.publish_with(proofs, &cancel, wrong_end, None, |_, _, _, _| true, 5),
             Err(PublishError::Stale),
             "wrong end for {} tickets",
             proofs.len(),
         );
         for index in 0..proofs.len() {
             let mut changed = proofs.to_vec();
-            changed[index].count += 1;
+            changed[index].fileserver_fence = Some((owner.count + 1, owner.period));
             assert_eq!(
-                owner.publish_with(&changed, &cancel, end, |_, _, _, _| true, 5),
+                owner.publish_with(&changed, &cancel, end, None, |_, _, _, _| true, 5),
                 Err(PublishError::Stale),
                 "ticket {index} of {}",
                 proofs.len(),
@@ -77,6 +80,7 @@ fn publication_checks_every_ticket_including_the_middle() {
             &unfinished,
             &cancel,
             PublicationEnd::Status,
+            None,
             |_, _, _, _| true,
             5
         ),
@@ -87,14 +91,21 @@ fn publication_checks_every_ticket_including_the_middle() {
     let mut wrong_call = tickets[..4].to_vec();
     wrong_call[3].planned_from = Some(tickets[0].call);
     let mut wrong_connection = tickets[..2].to_vec();
-    wrong_connection[1].connection = other;
+    wrong_connection[1].wire = owner.links[&other].wire;
     for (proofs, case) in [
         (&tickets[1..2], "leading data"),
         (&wrong_call, "data planned by an earlier status"),
         (&wrong_connection, "data on another open connection"),
     ] {
         assert_eq!(
-            owner.publish_with(proofs, &cancel, PublicationEnd::Data, |_, _, _, _| true, 5),
+            owner.publish_with(
+                proofs,
+                &cancel,
+                PublicationEnd::Data,
+                None,
+                |_, _, _, _| true,
+                5
+            ),
             Err(PublishError::Stale),
             "{case}",
         );
@@ -104,7 +115,7 @@ fn publication_checks_every_ticket_including_the_middle() {
     let clock = CancelOnSample(owner.clock, &cancel);
     owner.clock = &clock;
     assert!(matches!(
-        owner.publication(&tickets, &cancel, PublicationEnd::Data),
+        owner.publication(&tickets, &cancel, PublicationEnd::Data, None),
         Err(PublishError::Refused(NotSentCause::Cancelled)),
     ));
 }
@@ -133,4 +144,89 @@ impl Clock for CancelOnSample<'_> {
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
         self.0.wait(signal, deadline, cancel)
     }
+}
+
+#[test]
+fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let vl = open(&mut owner, Server::Location);
+    let fs = open(&mut owner, Server::File);
+    let volume = VolumeId(900);
+    let length = Duration::from_secs(120);
+    let deadline = site.read(vl, Server::Location, length).deadline;
+    let location = owner.links[&vl].wire;
+    let file = owner.links[&fs].wire;
+    let tickets = [
+        (location, Server::Location, 1, None, Some(volume), None),
+        (
+            location,
+            Server::Location,
+            2,
+            Some(1),
+            None,
+            Some(file.peer),
+        ),
+        (file, Server::File, 3, None, Some(volume), None),
+        (file, Server::File, 4, Some(3), Some(volume), None),
+    ]
+    .map(|(wire, server, call, plan, volume, resolved)| Ticket {
+        owner: owner.identity.clone(),
+        wire,
+        server,
+        volume,
+        resolved,
+        call: CallId(call),
+        planned_from: plan.map(CallId),
+        fileserver_fence: (server == Server::File).then_some((0, 0)),
+        deadline,
+    });
+    let cancel = Flag::default();
+    let mut publish = |proofs: &[Ticket]| {
+        owner.publish_with(
+            proofs,
+            &cancel,
+            PublicationEnd::Data,
+            Some(volume),
+            |_, _, _, _| true,
+            5,
+        )
+    };
+    assert_eq!(publish(&tickets), Ok(5));
+    for change in [
+        |tickets: &mut [Ticket; 4]| tickets[0].owner = std::sync::Arc::new(()),
+        |tickets: &mut [Ticket; 4]| tickets[1].planned_from = Some(CallId(19)),
+        |tickets: &mut [Ticket; 4]| tickets[2].volume = Some(VolumeId(901)),
+        |tickets: &mut [Ticket; 4]| tickets[3].volume = Some(VolumeId(901)),
+        |tickets: &mut [Ticket; 4]| {
+            tickets[1].resolved = Some(Peer(([192, 0, 2, 19], 7000).into()));
+        },
+    ] {
+        let mut wrong = tickets.clone();
+        change(&mut wrong);
+        assert_eq!(publish(&wrong), Err(PublishError::Stale));
+    }
+    assert_eq!(publish(&tickets[1..]), Err(PublishError::Stale));
+    assert_eq!(publish(&tickets[2..]), Err(PublishError::Stale));
+    let mut expired = tickets.clone();
+    expired[1].deadline = site
+        .read(vl, Server::Location, Duration::from_secs(1))
+        .deadline;
+    site.advance(Duration::from_secs(1));
+    assert_eq!(
+        publish(&expired),
+        Err(PublishError::Refused(NotSentCause::Deadline))
+    );
+    owner.close(crate::Close::Connection(vl));
+    assert_eq!(
+        owner.publish_with(
+            &tickets,
+            &cancel,
+            PublicationEnd::Data,
+            Some(volume),
+            |_, _, _, _| true,
+            5
+        ),
+        Err(PublishError::Refused(NotSentCause::Closed)),
+    );
 }
