@@ -9,7 +9,7 @@ use ironafs_proto::{
     ServerUuid, VolumeId,
     fs::{Status, StatusReply},
 };
-use ironafs_rx::{EndpointGeneration, machine::Input};
+use ironafs_rx::{EndpointGeneration, RpcError, machine::Input};
 use ironafs_test_support::Flag;
 
 use super::*;
@@ -349,5 +349,34 @@ fn unusable_identity_draws_report_identity_exhaustion() {
         owner.list_root(&request),
         Err(ListingError::IdentityExhausted(Procedure::GetEntryByName))
     );
+    // The direct entry point has no name of its own for it.
+    assert_eq!(
+        owner.open(
+            Server::Location,
+            Peer((Ipv4Addr::LOCALHOST, 7003).into()),
+            ServiceId(52),
+            &NullClass,
+        ),
+        Err(RpcError::NotSent(NotSentCause::Admission))
+    );
     assert_eq!(owner.io.0, [] as [Vec<u8>; 0]);
+}
+
+/// The protocol machine can end a connection that the owner still keeps.
+#[test]
+fn a_connection_that_the_machine_ended_is_replaced() {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    let connect = |owner: &mut Owner<'_, Socket>| {
+        owner
+            .listing_connection(Procedure::GetEntryByName, Ipv4Addr::LOCALHOST, None)
+            .unwrap()
+    };
+    let first = connect(&mut owner);
+    assert_eq!(connect(&mut owner), first);
+    owner.step(Input::Close(first), None);
+    let second = connect(&mut owner);
+    assert_ne!(second, first);
+    assert!(owner.machine.is_open(second));
+    assert!(!owner.links.contains_key(&first));
 }
