@@ -116,6 +116,14 @@ impl Model {
         self.requests.push(self.request_for(3, CHILD_ID));
     }
 
+    /// Lets the root also name the child directory by an octet that is not UTF-8.
+    #[cfg(unix)]
+    pub(super) fn child_by_raw_name(&mut self) {
+        let at = 8 + 15 * 32 + 4;
+        self.replies[3][at..at + 8].copy_from_slice(&CHILD_ID.map(u32::to_be_bytes).concat());
+        self.rename(b"small.txt", RAW_NAME);
+    }
+
     /// Adds the named nested file. Its contents are the oracle for stdout.
     pub(super) fn file(&mut self, length: usize) -> Vec<u8> {
         self.object(FILE_CHILD_ID, 1, length);

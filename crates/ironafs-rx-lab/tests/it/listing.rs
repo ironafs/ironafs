@@ -582,6 +582,27 @@ fn run_lists_the_named_directory_and_escapes_its_raw_names() {
 
 #[cfg(unix)]
 #[test]
+fn run_lists_a_directory_with_a_non_utf8_name() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let plan = Plan::parse(
+        [OsStr::new("--directory"), OsStr::from_bytes(RAW_NAME)]
+            .into_iter()
+            .chain(ARGS.map(OsStr::new)),
+    )
+    .unwrap();
+    let mut model = Model::new(plan.files[0], Reply::Directory);
+    model.child();
+    model.child_by_raw_name();
+    let mut out = Vec::new();
+    let (counts, result) = scripted_read(&plan, &mut model, &mut out);
+    result.unwrap();
+    assert_eq!(out, model::CHILD_NAMES);
+    assert_eq!((model.calls, model.answers, counts.suspect), (7, 2, 1));
+}
+
+#[cfg(unix)]
+#[test]
 fn run_resolves_a_file_name_with_a_non_utf8_octet() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 

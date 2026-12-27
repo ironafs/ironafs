@@ -439,17 +439,36 @@ fn judge(prefix: &[&str], case: &Case) -> (&'static str, Seen) {
     (end, seen)
 }
 
+/// The last send of each request without trouble. Each RPC sends a request and
+/// a completion ACK, and first contact adds two answers. The count starts at 0.
+const MODES: [(&[&str], usize); 3] = [
+    (&[], 11),
+    (&["--directory", CHILD], 15),
+    (&["--file", FILE], 19),
+];
+
+#[test]
+fn each_send_can_be_lost_fail_or_block() {
+    for (prefix, last_send) in MODES {
+        // The larger file adds a fetch request and its completion ACK.
+        let file = prefix.starts_with(&["--file"]);
+        for index in 0..=last_send + 2 * usize::from(file) {
+            for (label, trouble) in [SendLost, SendError, SendBlocks].into_iter().enumerate() {
+                let case = Case {
+                    largest: file,
+                    troubles: vec![(index, trouble)],
+                };
+                let (_, seen) = judge(prefix, &case);
+                assert_eq!(seen.send_faults, [(index, label)], "{prefix:?} {case:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn seeded_troubles_leave_every_run_within_the_rules() {
-    // Each untroubled RPC sends a request and a completion ACK, plus the
-    // two answers at first contact. Indices start at zero.
-    for (prefix, last_send) in [
-        (&[][..], 11),
-        (&["--directory", CHILD], 15),
-        (&["--file", FILE], 19),
-    ] {
+    for (prefix, last_send) in MODES {
         let mut ends = BTreeMap::<_, u32>::new();
-        let mut faults = BTreeMap::<_, [u32; 3]>::new();
         let mut property = Property::new("a run with up to three troubles").cases(2_000);
         for label in LABELS {
             property = property.require_label(label, 100);
@@ -458,28 +477,11 @@ fn seeded_troubles_leave_every_run_within_the_rules() {
         property.check(
             |source| generate(source, file, last_send),
             |case| {
-                let (end, seen) = judge(prefix, case);
+                let (end, _) = judge(prefix, case);
                 *ends.entry(end).or_default() += 1;
-                for (index, label) in seen.send_faults {
-                    faults.entry(index).or_default()[label] += 1;
-                }
             },
         );
         println!("{prefix:?}: {ends:?}");
-        println!(
-            "{prefix:?} applied send faults by index, {:?}: {faults:?}",
-            &LABELS[11..]
-        );
-        for index in 11..=last_send + 2 * usize::from(file) {
-            assert!(
-                faults
-                    .get(&index)
-                    .is_some_and(|counts| counts.iter().all(|&n| n > 0)),
-                "{prefix:?} send {index}: counts for {:?} are {:?}",
-                &LABELS[11..],
-                faults.get(&index)
-            );
-        }
         for end in ["output", "silence", "deadline", "clock", "stale"] {
             assert!(
                 ends.get(end).is_some_and(|&n| n >= 5),
