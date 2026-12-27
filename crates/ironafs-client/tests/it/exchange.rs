@@ -690,3 +690,20 @@ fn doubt_at_a_poll_ends_the_call_without_a_wait() {
     assert_eq!(time.awake().unwrap(), good.awake);
     assert_eq!(script.writes(), [request(1, 1)]);
 }
+
+#[test]
+fn failed_wait_ends_the_call_though_every_sample_is_good() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut owner, Server::File);
+    time.fail_next_wait();
+    // The first turn's one read finds nothing. The reply is there after the
+    // failed wait and must not count.
+    let late = script.clone();
+    script.before_read(2, move || late.read(reply(1, b"late")));
+    assert_eq!(
+        owner.fetch(call(fs, time.deadline(), None)).unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))
+    );
+    assert_eq!(script.writes(), [request(1, 1)]);
+}
