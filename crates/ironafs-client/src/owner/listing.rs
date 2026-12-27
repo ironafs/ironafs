@@ -872,19 +872,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
         identity: Option<ServerUuid>,
     ) -> Result<ConnId, ListingError> {
         let server = procedure_server(procedure);
-        let (port, service, cached) = match server {
+        let (service, cached) = match server {
             Server::Location => (
-                vl::PORT,
                 vl::SERVICE_ID,
                 self.location_connection.map(|id| (id, None)),
             ),
             Server::File => (
-                fs::PORT,
                 fs::SERVICE_ID,
                 self.file_connection.map(|(id, uuid)| (id, Some(uuid))),
             ),
         };
-        let peer = Peer((address, port).into());
+        let peer = self.server_peer(server, address);
         if let Some((id, previous)) = cached {
             if let Some(link) = self.links.get(&id)
                 && link.wire.peer == peer
@@ -899,6 +897,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         self.check_endpoint(peer)
             .map_err(|cause| ListingError::NotSent(procedure, cause))?;
+        if self
+            .send_limit
+            .as_ref()
+            .is_some_and(|limit| peer != Peer(limit.endpoint(server).into()))
+        {
+            return Err(ListingError::NotSent(procedure, NotSentCause::Admission));
+        }
         let connection = self
             .open_link(server, peer, ServiceId(service), &NullClass)
             .map_err(|error| match error {
@@ -946,11 +951,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 kind: ErrorKind::Offline,
                 field: "unusable site address",
             }))?;
+        let peer = self.server_peer(Server::File, address);
         if let Some((id, _)) = self.file_connection
             && self
                 .links
                 .get(&id)
-                .is_some_and(|link| link.wire.peer != Peer((address, fs::PORT).into()))
+                .is_some_and(|link| link.wire.peer != peer)
         {
             self.retire(id)
                 .map_err(|cause| ListingError::Close(Server::File, cause))?;
@@ -965,7 +971,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let mut ticket = result
             .ticket
             .ok_or(ListingError::Stale(Procedure::GetAddrs))?;
-        ticket.resolved = Some(Peer((address, fs::PORT).into()));
+        ticket.resolved = Some(peer);
         Ok((address, ticket))
     }
 

@@ -5,14 +5,27 @@
 
 use std::{
     io::ErrorKind,
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
     thread,
     time::Duration,
 };
 
-use ironafs_client::{Datagram, Io, Received};
-use ironafs_rx::{AddrFamily, EndpointGeneration, Peer, machine::Local, packet::PACKET_MAX};
+use ironafs_client::{
+    Call, Context, Cutoff, Datagram, Io, Owner, Policy, Received, SendCutoff, SendLimit, Server,
+    time::deadline_after,
+};
+use ironafs_config::{CellName, Protocol};
+use ironafs_rx::{
+    AddrFamily, ConnId, EndpointGeneration, NotSentCause, NullClass, Peer, RpcError, ServiceId,
+    acceptor::{Procedure, Request},
+    machine::Local,
+    packet::{PACKET_MAX, SendHeader, encode_request},
+};
 use ironafs_rx_lab::Link;
+use ironafs_test_support::{Flag, SeededClock, SeededRng};
+use ironafs_time::{AwakeInstant, BootInstant, Clock, ClockKind, Deadline, WallTime};
 
 const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(1));
 
@@ -79,4 +92,179 @@ impl MapLen for Io<Received> {
             Io::Error(kind) => Io::Error(kind),
         }
     }
+}
+
+struct Stop;
+
+impl Cutoff for Stop {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        std::panic::resume_unwind(Box::new(reason))
+    }
+}
+
+fn lab_owner<'a>(
+    client: Link,
+    clock: &'a SeededClock,
+    random: &'a SeededRng,
+    cell: &'a CellName,
+    ports: (u16, u16),
+) -> Owner<'a, Link> {
+    const PROCEDURES: &[Procedure<'_>] = &[Procedure {
+        request: Request::Exact(b"stop"),
+        reply: b"done",
+        identity: false,
+    }];
+    let context = Context {
+        cell,
+        protocol: Protocol::Afs3,
+        configuration: 1,
+        credential: (1, 1),
+    };
+    let mark = BootInstant::from_nanos(1_000_000_000);
+    let limit = SendLimit::new(
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, ports.0),
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, ports.1),
+        mark,
+        BootInstant::from_nanos(2_000_000_000),
+        clock.sample().unwrap(),
+        &Stop,
+    )
+    .unwrap();
+    Owner::new(
+        client,
+        clock,
+        random,
+        LOCAL,
+        Some(Policy::new(context, None, None, false, false)),
+        (PROCEDURES, b"uuid"),
+        (Duration::ZERO, 1024),
+    )
+    .unwrap()
+    .with_send_limit(limit)
+}
+
+/// Queues a valid idle callback first. On Linux the following burst also
+/// overflows the receive queue; the caller verifies the loss against sends.
+fn queue_idle(file: &mut Link, client: Peer, callback: &[u8]) -> u64 {
+    assert_eq!(file.send(LOCAL, client, callback), Io::Accepted(()));
+    let mut sent = 1;
+    if cfg!(target_os = "linux") {
+        let mut large = [0; PACKET_MAX];
+        large[..callback.len()].copy_from_slice(callback);
+        for _ in 0..8_192 {
+            match file.send(LOCAL, client, &large) {
+                Io::Accepted(()) => sent += 1,
+                Io::WouldBlock => (),
+                Io::Error(kind) => panic!("idle flood failed: {kind}"),
+            }
+        }
+    }
+    sent
+}
+
+/// A full drain batch may refuse admission. Retry only after it accounted
+/// for the whole batch so no queued input can reach the incoming role.
+fn begin_after_idle(owner: &mut Owner<'_, Link>, connection: ConnId, deadline: Deadline) {
+    for _ in 0..9 {
+        let before = owner.suspect_count();
+        let result = owner.begin(Call {
+            connection,
+            server: Server::File,
+            bytes: b"read",
+            request_cap: 4,
+            reply_cap: 4,
+            deadline,
+            cancel: Arc::new(Flag::default()),
+            planning: None,
+        });
+        if result.is_ok() {
+            return;
+        }
+        assert_eq!(result, Err(RpcError::NotSent(NotSentCause::Admission)));
+        assert_eq!(owner.suspect_count() - before, 1_024);
+    }
+    panic!("idle input was not drained");
+}
+
+#[test]
+fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
+    let mut file = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let location = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let peer = at(&file);
+    let client_address = at(&client);
+    let clock = SeededClock::starting_at(
+        BootInstant::from_nanos(0),
+        AwakeInstant::from_nanos(0),
+        WallTime::UNIX_EPOCH,
+    );
+    let random = SeededRng::new(7);
+    let cell = CellName::new(b"test.example").unwrap();
+    let arrival = clock.sample().unwrap();
+    let mut owner = lab_owner(
+        client,
+        &clock,
+        &random,
+        &cell,
+        (location.port().unwrap(), file.port().unwrap()),
+    );
+    let connection = owner
+        .open(Server::File, peer, ServiceId(1), &NullClass)
+        .unwrap();
+    let mut callback = [0; 32];
+    let len = encode_request(
+        SendHeader {
+            epoch: 7,
+            connection: 8,
+            call: 1,
+            serial: 1,
+            service: ServiceId(1),
+        },
+        b"stop",
+        &mut callback,
+    )
+    .unwrap();
+    let sent = queue_idle(&mut file, client_address, &callback[..len]);
+    let deadline =
+        deadline_after(&clock, ClockKind::Boot, &arrival, Duration::from_secs(5)).unwrap();
+    begin_after_idle(&mut owner, connection, deadline);
+    let counted = owner.suspect_count();
+    if cfg!(target_os = "linux") {
+        assert!(
+            (1..sent).contains(&counted),
+            "sent {sent}, drained {counted}"
+        );
+    } else {
+        assert_eq!(counted, 1);
+    }
+    owner.turn();
+    let mut bytes = [0; PACKET_MAX + 1];
+    let data = next(&mut file, &mut bytes);
+    assert_eq!(data.peer, client_address);
+    let mut reply = bytes[..data.len].to_vec();
+    assert_eq!(file.receive(&mut bytes).map_len(), Io::WouldBlock);
+
+    assert_eq!(
+        file.send(LOCAL, client_address, &callback[..len]),
+        Io::Accepted(())
+    );
+    owner.turn();
+    owner.turn();
+    let answer = next(&mut file, &mut bytes);
+    assert_eq!(answer.peer, client_address);
+    assert_eq!(&bytes[28..answer.len], b"done");
+
+    reply[21] = 4;
+    assert_eq!(file.send(LOCAL, client_address, &reply), Io::Accepted(()));
+    owner.turn();
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let reason = catch_unwind(AssertUnwindSafe(|| {
+        let _ = owner.take();
+    }))
+    .unwrap_err();
+    assert_eq!(
+        reason.downcast::<SendCutoff>().ok().map(|reason| *reason),
+        Some(SendCutoff::Mark)
+    );
+    assert_eq!(file.receive(&mut bytes).map_len(), Io::WouldBlock);
 }

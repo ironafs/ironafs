@@ -3,6 +3,7 @@
 
 //! Nonblocking datagrams under the connection owner's ordering.
 
+pub use ironafs_rx::datagram::{CheckedSend, SendCutoff, SendRefusal};
 use ironafs_rx::{Peer, machine::Local};
 use std::{fmt, io::ErrorKind};
 
@@ -47,4 +48,18 @@ pub trait Datagram {
 
     /// Attempts to hand the entire datagram to one destination.
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()>;
+
+    /// Checks both fixed endpoints and samples `time` before and after one
+    /// socket attempt. Returns interruption to the owner like any OS error.
+    /// A transport without checked sends refuses without using the socket.
+    fn send_checked(
+        &mut self,
+        _local: Local,
+        _peer: Peer,
+        _bytes: &[u8],
+        _endpoints: [Peer; 2],
+        _time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Io<()>> {
+        CheckedSend::Refused(SendRefusal::Destination)
+    }
 }

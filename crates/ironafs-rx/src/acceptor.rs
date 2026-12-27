@@ -107,6 +107,13 @@ struct Slot<'a> {
     live: Option<Live<'a>>,
 }
 
+/// An encoded answer whose rate and slot state are still provisional.
+struct Prepared {
+    id: ReplyId,
+    attempt: Attempt,
+    header: SendHeader,
+}
+
 impl Slot<'_> {
     fn knows(&self, head: Header) -> bool {
         self.committed
@@ -144,7 +151,7 @@ pub struct Acceptor<'a> {
     rates: Rates,
     clock: ClockState,
     serial: u64,
-    action: Option<ReplyId>,
+    action: Option<Prepared>,
     counts: Counts,
     refused: u64,
     aborts: u64,
@@ -511,7 +518,8 @@ impl<'a> Acceptor<'a> {
 
     /// Writes the one reply for an immediate socket attempt. Returns its length.
     /// Supply freshly checked sponsor facts for this arbitration. Report the
-    /// outcome with [`Self::sent`] before handing back control to the machine.
+    /// outcome with [`Self::sent`] or [`Self::refuse_prepared`] before handing
+    /// back control to the machine.
     /// `None` means that there is nothing to send for this handle.
     ///
     /// # Errors
@@ -542,12 +550,12 @@ impl<'a> Acceptor<'a> {
             return None;
         }
         let attempt = live.attempt(now.boot)?;
-        let Some(stamp) = self.rates.vacancy(attempt) else {
+        if self.rates.vacancy(attempt).is_none() {
             self.counts
                 .drop_packet(attempt.ip, now.awake, DropReason::OverloadDropped);
             self.end(id);
             return None;
-        };
+        }
         let slot = self
             .slots
             .iter_mut()
@@ -569,9 +577,11 @@ impl<'a> Acceptor<'a> {
             self.end(id);
             return None;
         };
-        *stamp = Some(attempt);
-        slot.committed = Some(header);
-        self.action = Some(id);
+        self.action = Some(Prepared {
+            id,
+            attempt,
+            header,
+        });
         Some(len)
     }
 
@@ -582,18 +592,38 @@ impl<'a> Acceptor<'a> {
         self.release_empty();
     }
 
-    /// Resolves the attempt. Socket failure ends the live call.
+    /// Discards an answer that the transport refused before a socket attempt.
     #[must_use = "a wrong id leaves the attempt outstanding"]
-    pub fn sent(&mut self, id: ReplyId, accepted: bool) -> bool {
-        if self.action != Some(id) {
+    pub fn refuse_prepared(&mut self, id: ReplyId) -> bool {
+        if self.action.as_ref().is_none_or(|action| action.id != id) {
             return false;
         }
         self.action = None;
-        if accepted {
-            if let Some(live) = self.pending(id).and_then(|slot| slot.live.as_mut()) {
+        self.end(id);
+        self.refused = self.refused.saturating_add(1);
+        true
+    }
+
+    /// Commits the attempt. Socket failure still consumes its allowance and
+    /// advances identity state, and ends the live call.
+    #[must_use = "a wrong id leaves the attempt outstanding"]
+    pub fn sent(&mut self, id: ReplyId, accepted: bool) -> bool {
+        let Some(prepared) = self.action.as_ref().filter(|action| action.id == id) else {
+            return false;
+        };
+        let Some(stamp) = self.rates.vacancy(prepared.attempt) else {
+            return false;
+        };
+        *stamp = Some(prepared.attempt);
+        let header = prepared.header;
+        self.action = None;
+        if let Some(slot) = self.pending(id) {
+            slot.committed = Some(header);
+            if accepted && let Some(live) = &mut slot.live {
                 live.accepted = true;
             }
-        } else {
+        }
+        if !accepted {
             self.end(id);
         }
         true

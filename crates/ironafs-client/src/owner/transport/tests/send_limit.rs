@@ -1,0 +1,692 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The checked owner's arbitration with scripted socket outcomes.
+
+use std::{
+    collections::VecDeque,
+    io::ErrorKind,
+    net::{Ipv4Addr, SocketAddrV4},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
+
+use ironafs_rx::{
+    ConnId, NullClass,
+    machine::Local,
+    packet::{SendHeader, encode_request},
+};
+
+use super::*;
+use crate::{Cutoff, SendCutoff, SendLimit};
+
+const FILE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7010);
+const LOCATION: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7011);
+const MARK: BootInstant = BootInstant::from_nanos(5_000_000_000);
+const END: BootInstant = BootInstant::from_nanos(10_000_000_000);
+
+struct Stop;
+
+impl Cutoff for Stop {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        resume_unwind(Box::new(reason))
+    }
+}
+
+#[track_caller]
+fn stopped(run: impl FnOnce(), reason: SendCutoff) {
+    assert_eq!(
+        *catch_unwind(AssertUnwindSafe(run))
+            .unwrap_err()
+            .downcast::<SendCutoff>()
+            .unwrap(),
+        reason
+    );
+}
+
+#[derive(Default)]
+enum Change {
+    #[default]
+    None,
+    Advance(u64),
+    Regress,
+    Fail,
+}
+
+impl Change {
+    fn apply(self, site: &Site) {
+        match self {
+            Self::None => (),
+            Self::Advance(nanos) => site.advance(Duration::from_nanos(nanos)),
+            Self::Regress => site
+                .clock
+                .regress(ClockKind::Boot, Duration::from_nanos(1))
+                .unwrap(),
+            Self::Fail => site.clock.set_failing(ClockKind::Boot, true),
+        }
+    }
+}
+
+struct Attempt {
+    result: Io<()>,
+    after: Change,
+    after_sample: Change,
+}
+
+struct Script<'a> {
+    site: &'a Site,
+    input: VecDeque<(Received, Vec<u8>)>,
+    outcomes: VecDeque<Attempt>,
+    before_socket: Change,
+    refuse_at: Option<usize>,
+    refused: usize,
+    attempted: Vec<Vec<u8>>,
+}
+
+impl Datagram for Script<'_> {
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        let Some((read, data)) = self.input.pop_front() else {
+            return Io::WouldBlock;
+        };
+        bytes[..data.len()].copy_from_slice(&data);
+        Io::Accepted(read)
+    }
+
+    fn send(&mut self, _: Local, _: Peer, _: &[u8]) -> Io<()> {
+        panic!("lab traffic must use the checked socket")
+    }
+
+    fn send_checked(
+        &mut self,
+        _: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Io<()>> {
+        assert_eq!(endpoints, [Peer(LOCATION.into()), Peer(FILE.into())]);
+        if !endpoints.contains(&peer) || self.refuse_at == Some(self.attempted.len()) {
+            self.refused += 1;
+            return CheckedSend::Refused(SendRefusal::Destination);
+        }
+        core::mem::take(&mut self.before_socket).apply(self.site);
+        if let Err(reason) = time() {
+            self.refused += 1;
+            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
+        }
+        self.attempted.push(bytes.to_vec());
+        let Attempt {
+            result,
+            after,
+            after_sample,
+        } = self.outcomes.pop_front().unwrap_or(Attempt {
+            result: Io::Accepted(()),
+            after: Change::None,
+            after_sample: Change::None,
+        });
+        after.apply(self.site);
+        let cutoff = time().err();
+        after_sample.apply(self.site);
+        CheckedSend::Attempted { result, cutoff }
+    }
+}
+
+fn owner(site: &Site, mark: BootInstant) -> Owner<'_, Script<'_>> {
+    site.owner_with(Script {
+        site,
+        input: VecDeque::new(),
+        outcomes: VecDeque::new(),
+        before_socket: Change::None,
+        refuse_at: None,
+        refused: 0,
+        attempted: Vec::new(),
+    })
+    .with_send_limit(
+        SendLimit::new(
+            LOCATION,
+            FILE,
+            mark,
+            END,
+            site.clock.sample().unwrap(),
+            &Stop,
+        )
+        .unwrap(),
+    )
+}
+
+fn begin(owner: &mut Owner<'_, Script<'_>>, kind: Server, endpoint: SocketAddrV4) -> ConnId {
+    let id = owner
+        .open(kind, Peer(endpoint.into()), ServiceId(1), &NullClass)
+        .unwrap();
+    owner
+        .begin(owner.io.site.read(id, kind, Duration::from_secs(20)))
+        .unwrap();
+    id
+}
+
+#[test]
+fn lab_owner_refuses_wrong_role_address_and_port_before_the_transport() {
+    for (kind, peer) in [
+        (Server::File, LOCATION),
+        (
+            Server::File,
+            SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), FILE.port()),
+        ),
+        (Server::File, SocketAddrV4::new(*FILE.ip(), 7012)),
+    ] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        begin(&mut owner, kind, peer);
+        owner.turn();
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            rpc(NotSentCause::Admission, false)
+        );
+        assert_eq!(owner.io.refused, 0);
+        assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
+        assert_eq!(owner.hints, 0);
+    }
+}
+
+#[test]
+fn lab_socket_clock_refusal_stops_without_a_possible_handoff_or_hint() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    begin(&mut owner, Server::Location, LOCATION);
+    owner.io.before_socket = Change::Advance(MARK.as_nanos());
+    stopped(
+        || {
+            owner.turn();
+        },
+        SendCutoff::Mark,
+    );
+    assert_eq!(owner.io.refused, 1);
+    assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
+    assert_eq!(owner.hints, 0);
+    assert_eq!(
+        owner.active.as_ref().unwrap().refusal,
+        Some(rpc(NotSentCause::Deadline, false))
+    );
+}
+
+#[test]
+fn lab_post_sample_stops_before_repeating_or_reading() {
+    for (result, change, reason) in [
+        (
+            Io::Accepted(()),
+            Change::Advance(MARK.as_nanos()),
+            SendCutoff::Mark,
+        ),
+        (
+            Io::Error(ErrorKind::Interrupted),
+            Change::Advance(END.as_nanos()),
+            SendCutoff::End,
+        ),
+        (Io::Error(ErrorKind::Other), Change::Fail, SendCutoff::Clock),
+        (Io::WouldBlock, Change::Regress, SendCutoff::Clock),
+    ] {
+        let site = Site::new();
+        site.advance(Duration::from_nanos(1));
+        let mut owner = owner(&site, MARK);
+        begin(&mut owner, Server::File, FILE);
+        owner.io.outcomes.push_back(Attempt {
+            result,
+            after: change,
+            after_sample: Change::None,
+        });
+        stopped(
+            || {
+                owner.turn();
+            },
+            reason,
+        );
+        assert_eq!(owner.io.attempted.len(), 1);
+        assert_eq!(
+            owner.active.as_ref().unwrap().refusal,
+            Some(rpc(NotSentCause::Deadline, result != Io::WouldBlock))
+        );
+    }
+}
+
+#[test]
+fn lab_owner_post_sample_catches_time_after_the_socket_sample() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    begin(&mut owner, Server::File, FILE);
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::Accepted(()),
+        after: Change::None,
+        after_sample: Change::Advance(END.as_nanos()),
+    });
+    stopped(
+        || {
+            owner.turn();
+        },
+        SendCutoff::End,
+    );
+    assert_eq!(owner.io.attempted.len(), 1);
+    assert_eq!(
+        owner.active.as_ref().unwrap().refusal,
+        Some(rpc(NotSentCause::Deadline, true))
+    );
+}
+
+#[test]
+fn lab_same_hold_repeat_rechecks_owner_after_error_or_interruption() {
+    for error in [ErrorKind::Other, ErrorKind::Interrupted] {
+        for late in [false, true] {
+            let site = Site::new();
+            let mut owner = owner(&site, MARK);
+            begin(&mut owner, Server::File, FILE);
+            owner.io.outcomes.push_back(Attempt {
+                result: Io::Error(error),
+                after: Change::None,
+                after_sample: if late {
+                    Change::Advance(MARK.as_nanos())
+                } else {
+                    Change::None
+                },
+            });
+            if late {
+                stopped(
+                    || {
+                        owner.turn();
+                    },
+                    SendCutoff::Mark,
+                );
+                assert_eq!(owner.io.attempted.len(), 1);
+                assert_eq!(owner.io.refused, 0);
+                assert_eq!(
+                    owner.active.as_ref().unwrap().refusal,
+                    Some(rpc(NotSentCause::Deadline, true))
+                );
+            } else {
+                owner.turn();
+                assert_eq!(owner.io.attempted.len(), 2);
+                assert_eq!(owner.io.attempted[0], owner.io.attempted[1]);
+            }
+            assert_eq!(owner.hints, 1);
+        }
+    }
+}
+
+#[test]
+fn lab_blocked_first_data_uses_a_fresh_checked_attempt() {
+    for late in [None, Some(false), Some(true)] {
+        let site = Site::new();
+        let clock = OnSample {
+            site: &site,
+            trips_at: 3,
+            samples: 0.into(),
+        };
+        let mut owner = owner(&site, MARK);
+        begin(&mut owner, Server::File, FILE);
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::WouldBlock,
+            after: Change::None,
+            after_sample: Change::None,
+        });
+        owner.turn();
+        assert!(!owner.active.as_ref().unwrap().handed);
+        site.advance(Duration::from_secs(1));
+        if let Some(socket_late) = late {
+            if socket_late {
+                owner.io.before_socket = Change::Advance(MARK.as_nanos() - 1_000_000_000);
+            } else {
+                owner.clock = &clock;
+            }
+            stopped(
+                || {
+                    owner.turn();
+                },
+                SendCutoff::Mark,
+            );
+            assert_eq!(owner.io.refused, usize::from(socket_late));
+            assert_eq!(owner.io.attempted.len(), 1);
+        } else {
+            owner.turn();
+            assert_eq!(owner.io.attempted.len(), 2);
+            assert_ne!(owner.io.attempted[0], owner.io.attempted[1]);
+        }
+        assert_eq!(owner.hints, 0);
+    }
+}
+
+#[test]
+fn lab_final_ack_checks_the_owner_and_socket_clock() {
+    for socket_late in [false, true] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        let id = begin(&mut owner, Server::File, FILE);
+        owner.turn();
+        let mut reply = owner.io.attempted[0].clone();
+        reply[21] = 4;
+        let wire = owner.links[&id].wire;
+        let now = owner.clock.sample().unwrap();
+        owner.step(
+            Input::Read {
+                local: wire.local,
+                peer: wire.peer,
+                bytes: &reply,
+            },
+            Some(now),
+        );
+        assert!(matches!(
+            owner.active.as_ref().unwrap().outcome,
+            Some(ironafs_rx::machine::Outcome::Completed(_))
+        ));
+        if socket_late {
+            owner.io.before_socket = Change::Advance(MARK.as_nanos());
+        } else {
+            site.advance(Duration::from_nanos(MARK.as_nanos()));
+        }
+        stopped(
+            || {
+                let _ = owner.take();
+            },
+            SendCutoff::Mark,
+        );
+        assert_eq!(owner.io.refused, usize::from(socket_late));
+        assert_eq!(owner.io.attempted.len(), 1);
+        assert_eq!(
+            owner.active.as_ref().unwrap().refusal,
+            Some(rpc(NotSentCause::Deadline, true))
+        );
+    }
+}
+
+#[test]
+fn lab_refused_final_ack_drops_the_ack_and_ends_the_handed_call() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    let id = begin(&mut owner, Server::File, FILE);
+    owner.turn();
+    let mut reply = owner.io.attempted[0].clone();
+    reply[21] = 4;
+    let wire = owner.links[&id].wire;
+    let now = owner.clock.sample().unwrap();
+    owner.step(
+        Input::Read {
+            local: wire.local,
+            peer: wire.peer,
+            bytes: &reply,
+        },
+        Some(now),
+    );
+    owner.io.refuse_at = Some(1);
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        rpc(NotSentCause::Admission, true)
+    );
+    assert_eq!(owner.io.attempted.len(), 1);
+    assert_eq!(owner.io.refused, 1);
+    assert_eq!(owner.hints, 0);
+    assert!(owner.take().is_none());
+}
+
+#[test]
+fn lab_socket_refusal_of_an_answer_drops_the_preparation() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    begin(&mut owner, Server::File, FILE);
+    owner.turn();
+    let now = owner.clock.sample().unwrap();
+    let sponsor = owner.sponsor(now).unwrap();
+    queue_candidate(&mut owner, now, sponsor);
+    owner.io.before_socket = Change::Advance(MARK.as_nanos());
+    stopped(|| owner.answer(), SendCutoff::Mark);
+    assert_eq!(owner.io.attempted.len(), 1);
+    assert_eq!(owner.io.refused, 1);
+    assert_eq!(owner.acceptor_reply_refused(), 1);
+    assert_eq!(owner.acceptor.tick(Some(now)), Ok(()));
+    assert_eq!(
+        owner.active.as_ref().unwrap().refusal,
+        Some(rpc(NotSentCause::Deadline, true))
+    );
+}
+
+fn queued_call(local: Local) -> (Received, Vec<u8>) {
+    let mut bytes = [0; 32];
+    let len = encode_request(
+        SendHeader {
+            epoch: 7,
+            connection: 8,
+            call: 1,
+            serial: 1,
+            service: ServiceId(1),
+        },
+        b"read",
+        &mut bytes,
+    )
+    .unwrap();
+    (
+        Received {
+            len,
+            cut: false,
+            local,
+            peer: Peer(FILE.into()),
+        },
+        bytes.to_vec(),
+    )
+}
+
+#[test]
+fn lab_idle_queue_is_counted_and_drained_before_a_call_can_sponsor_it() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    let id = owner
+        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+        .unwrap();
+    let read = || site.read(id, Server::File, Duration::from_secs(20));
+    owner
+        .io
+        .input
+        .extend((0..1025).map(|_| queued_call(owner.local)));
+    assert_eq!(
+        owner.begin(read()),
+        Err(RpcError::NotSent(NotSentCause::Admission))
+    );
+    assert_eq!(owner.suspect_count(), 1024);
+    assert!(owner.active.is_none());
+    assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
+    assert_eq!(owner.io.input.len(), 1);
+    owner.begin(read()).unwrap();
+    assert_eq!(owner.suspect_count(), 1025);
+    assert!(owner.io.input.is_empty());
+    owner.turn();
+    assert_eq!(owner.io.attempted.len(), 1);
+    assert!(owner.acceptor.ready().is_none());
+}
+
+#[test]
+fn lab_mount_deadline_and_outgoing_poll_use_the_earlier_bound() {
+    let site = Site::new();
+    let mark = BootInstant::from_nanos(500_000);
+    let mut owner = owner(&site, mark);
+    let flag = std::sync::Arc::new(ironafs_test_support::Flag::default());
+    for (duration, expected) in [
+        (Duration::from_micros(10), 10_000),
+        (Duration::from_secs(20), mark.as_nanos()),
+    ] {
+        let (_, deadline) = owner
+            .mount_ingress(ironafs_vfs::RequestId(1), flag.clone(), duration)
+            .unwrap();
+        assert_eq!(
+            deadline.boot_at().unwrap().instant(),
+            BootInstant::from_nanos(expected)
+        );
+    }
+    let id = owner
+        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+        .unwrap();
+    stopped(
+        || {
+            let _ = owner.fetch(site.read(id, Server::File, Duration::from_secs(20)));
+        },
+        SendCutoff::Mark,
+    );
+    assert_eq!(site.clock.boot().unwrap(), mark);
+    assert_eq!(owner.io.attempted.len(), 1);
+}
+
+/// Changes boot time on one sample, independently of the transport.
+struct OnSample<'a> {
+    site: &'a Site,
+    trips_at: usize,
+    samples: std::sync::atomic::AtomicUsize,
+}
+
+impl Clock for OnSample<'_> {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.site.clock.boot()
+    }
+
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.site.clock.awake()
+    }
+
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.site.clock.wall()
+    }
+
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        if self.samples.fetch_add(1, Ordering::Relaxed) + 1 == self.trips_at {
+            self.site.advance(Duration::from_nanos(MARK.as_nanos()));
+        }
+        self.site.clock.sample()
+    }
+
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.site.clock.wait(signal, deadline, cancel)
+    }
+}
+
+#[test]
+fn lab_owner_clock_checks_first_data_and_both_sides_of_answer_preparation() {
+    let site = Site::new();
+    let clock = OnSample {
+        site: &site,
+        trips_at: 3,
+        samples: 0.into(),
+    };
+    let mut owner = owner(&site, MARK);
+    begin(&mut owner, Server::File, FILE);
+    owner.clock = &clock;
+    stopped(
+        || {
+            owner.turn();
+        },
+        SendCutoff::Mark,
+    );
+    assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
+    assert_eq!(owner.io.refused, 0);
+
+    for (sample, socket_refusals) in [(2, 0), (3, 0), (4, 1), (5, 0)] {
+        let site = Site::new();
+        let clock = OnSample {
+            site: &site,
+            trips_at: sample,
+            samples: 0.into(),
+        };
+        let mut owner = self::owner(&site, MARK);
+        begin(&mut owner, Server::File, FILE);
+        owner.turn();
+        let now = owner.clock.sample().unwrap();
+        let sponsor = owner.sponsor(now).unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        owner.clock = &clock;
+        stopped(|| owner.answer(), SendCutoff::Mark);
+        assert_eq!(owner.io.refused, socket_refusals, "answer sample {sample}");
+        assert_eq!(
+            owner.io.attempted.len(),
+            if sample == 5 { 2 } else { 1 },
+            "answer sample {sample}"
+        );
+    }
+}
+
+#[test]
+fn lab_destination_refusal_is_terminal_without_counting_a_socket_error() {
+    for prior in [false, true] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        begin(&mut owner, Server::File, FILE);
+        if prior {
+            owner.turn();
+            let now = owner.clock.sample().unwrap();
+            let sponsor = owner.sponsor(now).unwrap();
+            queue_candidate(&mut owner, now, sponsor);
+        }
+        owner.io.refuse_at = Some(usize::from(prior));
+        owner.turn();
+        assert_eq!(owner.io.refused, 1);
+        assert_eq!(owner.io.attempted.len(), usize::from(prior));
+        assert_eq!(owner.hints, 0);
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            rpc(NotSentCause::Admission, prior)
+        );
+    }
+}
+
+#[test]
+fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    begin(&mut owner, Server::File, FILE);
+    owner.io.refuse_at = Some(1);
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::Error(ErrorKind::Interrupted),
+        after: Change::None,
+        after_sample: Change::None,
+    });
+    owner.turn();
+    assert_eq!(owner.io.attempted.len(), 1);
+    assert_eq!(owner.io.refused, 1);
+    assert_eq!(owner.hints, 1);
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        rpc(NotSentCause::Admission, true)
+    );
+}
+
+#[test]
+fn lab_idle_input_is_accounted_even_if_its_sample_trips_cutoff() {
+    let site = Site::new();
+    let clock = OnSample {
+        site: &site,
+        trips_at: 2,
+        samples: 0.into(),
+    };
+    let mut owner = owner(&site, MARK);
+    let id = owner
+        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+        .unwrap();
+    owner.io.input.push_back(queued_call(owner.local));
+    owner.clock = &clock;
+    stopped(
+        || {
+            let _ = owner.begin(site.read(id, Server::File, Duration::from_secs(20)));
+        },
+        SendCutoff::Mark,
+    );
+    assert_eq!(owner.suspect_count(), 1);
+    assert!(owner.active.is_none());
+}
+
+#[test]
+fn lab_boot_regression_and_doubt_each_require_cutoff() {
+    let site = Site::new();
+    site.advance(Duration::from_nanos(1));
+    let owner = owner(&site, MARK);
+    let now = site.clock.sample().unwrap();
+    let mut limit = owner.send_limit.unwrap();
+    let earlier = Stamp {
+        boot: BootInstant::from_nanos(0),
+        ..now
+    };
+    let mut doubtful = now;
+    doubtful.doubt.boot += 1;
+    for sample in [earlier, doubtful] {
+        assert_eq!(limit.check_time(Ok(sample)), Err(SendCutoff::Clock));
+    }
+}

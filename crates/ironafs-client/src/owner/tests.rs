@@ -57,6 +57,10 @@ impl Site {
     }
 
     pub(crate) fn owner(&self) -> Owner<'_, Socket> {
+        self.owner_with(Socket::default())
+    }
+
+    pub(super) fn owner_with<D: Datagram>(&self, io: D) -> Owner<'_, D> {
         let context = Context {
             cell: &self.cell,
             protocol: Protocol::Afs3,
@@ -64,7 +68,7 @@ impl Site {
             credential: (1, 1),
         };
         Owner::new(
-            Socket::default(),
+            io,
             &self.clock,
             &self.random,
             LOCAL,

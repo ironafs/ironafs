@@ -18,6 +18,7 @@ use crate::{Context, Datagram, Policy, Server};
 
 mod calls;
 mod listing;
+mod send_limit;
 mod transport;
 
 use calls::Active;
@@ -25,6 +26,7 @@ pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
 pub use listing::{
     ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck, UncheckedRead,
 };
+pub use send_limit::{Cutoff, SendLimit};
 
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 
@@ -80,6 +82,7 @@ pub struct Owner<'a, D> {
     links: BTreeMap<ConnId, Connection<'a>>,
     policy: Option<Policy<'a>>,
     allowed_endpoints: Option<&'a [Peer]>,
+    send_limit: Option<SendLimit<'a>>,
     location_connection: Option<ConnId>,
     file_connection: Option<(ConnId, ServerUuid)>,
     admission: Admission,
@@ -130,6 +133,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             acceptor: Acceptor::new(ServiceId(1), service.0)?,
             links: BTreeMap::new(),
             allowed_endpoints: None,
+            send_limit: None,
             location_connection: None,
             file_connection: None,
             admission: Admission::Closed,
@@ -154,6 +158,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub fn with_allowed_endpoints(mut self, endpoints: &'a [Peer]) -> Self {
         self.pending_read = None;
         self.allowed_endpoints = Some(endpoints);
+        self
+    }
+
+    /// Enables the guarded transport, boot cutoff and wait cap. Install the
+    /// limit before opening connections or processing requests.
+    #[must_use]
+    pub fn with_send_limit(mut self, limit: SendLimit<'a>) -> Self {
+        self.pending_read = None;
+        self.send_limit = Some(limit);
         self
     }
 
@@ -352,7 +365,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn enter_closing(&mut self) {
         if self.admission == Admission::Open {
             self.closing_permit = self.permit();
-            let entry = self.clock.sample().ok();
+            let entry = self.sample_clock().ok();
             self.admission = Admission::Closing(entry);
             if entry.is_none() {
                 self.veto = true;
@@ -393,7 +406,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.file_connection = None;
         }
         if self.links.remove(&id).is_some() {
-            let now = self.clock.sample().ok();
+            let now = self.sample_clock().ok();
             self.refuse_ready(id, now);
             self.step(Input::Close(id), now);
             if now.is_none() {
@@ -427,7 +440,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         self.retire_refused();
         let purged = self.acceptor.purge(None).is_ok();
-        let finish = self.clock.sample().ok();
+        let finish = self.sample_clock().ok();
         if finish.is_some() {
             let _ = self.acceptor.tick(finish);
         }
@@ -464,21 +477,45 @@ impl<'a, D: Datagram> Owner<'a, D> {
             arrival: self.sample()?,
             cancel,
         };
+        let length = self.send_limit.as_ref().map_or(length, |limit| {
+            length.min(
+                limit
+                    .mark
+                    .checked_duration_since(ingress.arrival.boot)
+                    .unwrap_or_default(),
+            )
+        });
         let deadline = crate::time::deadline_after(
             self.clock,
             ironafs_time::ClockKind::Boot,
             &ingress.arrival,
             length,
         )
-        .map_err(|_| NotSentCause::ClockFailed)?;
+        .map_err(|_| {
+            if self.send_limit.is_some() {
+                self.stop(crate::SendCutoff::Clock);
+            }
+            NotSentCause::ClockFailed
+        })?;
         Ok((ingress, deadline))
     }
 
     fn sample(&mut self) -> Result<Stamp, NotSentCause> {
-        self.clock.sample().map_err(|_| {
+        self.sample_clock().map_err(|_| {
             self.fault();
             NotSentCause::ClockFailed
         })
+    }
+
+    /// Samples without applying the ordinary owner clock-fault machinery.
+    fn sample_clock(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
+        let now = self.clock.sample();
+        if let Some(limit) = &mut self.send_limit
+            && let Err(reason) = limit.check_time(now)
+        {
+            self.stop(reason);
+        }
+        now
     }
 
     /// Samples the clock for both roles, the outgoing machine first.
@@ -489,6 +526,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn fault(&mut self) {
+        if self.send_limit.is_some() {
+            self.stop(crate::SendCutoff::Clock);
+        }
         if let Some(call) = &mut self.active
             && matches!(
                 call.outcome,

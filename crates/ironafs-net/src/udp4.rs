@@ -11,7 +11,11 @@ use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
 };
 
-use ironafs_rx::{Peer, packet::PACKET_MAX};
+use ironafs_rx::{
+    Peer,
+    datagram::{CheckedSend, SendCutoff, SendRefusal},
+    packet::PACKET_MAX,
+};
 
 /// One octet more than the largest packet, so that a longer datagram shows.
 pub const RECEIVE_SIZE: usize = PACKET_MAX + 1;
@@ -153,11 +157,59 @@ impl Udp4 {
                 sent => break sent,
             }
         };
-        match sent {
-            Ok(sent) if sent == bytes.len() => Ok(true),
-            Ok(_) => Err(Udp4Error::Short),
-            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(false),
-            Err(error) => Err(Udp4Error::System(error)),
-        }
+        send_result(sent, bytes.len())
+    }
+
+    /// Checks the fixed destinations and the clock around one system call.
+    /// An interruption is returned to the caller for a fresh arbitration.
+    #[must_use]
+    pub fn send_checked(
+        &self,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: impl FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Result<bool, Udp4Error>> {
+        checked_send(peer, bytes.len(), endpoints, time, |to| {
+            self.socket.send_to(bytes, to)
+        })
     }
 }
+
+/// Arbitrates one system call. In particular, interruption returns through
+/// this bracket before the owner can decide whether to repeat.
+fn checked_send(
+    peer: Peer,
+    length: usize,
+    endpoints: [Peer; 2],
+    mut time: impl FnMut() -> Result<(), SendCutoff>,
+    attempt: impl FnOnce(SocketAddrV4) -> io::Result<usize>,
+) -> CheckedSend<Result<bool, Udp4Error>> {
+    let SocketAddr::V4(to) = peer.0 else {
+        return CheckedSend::Refused(SendRefusal::Destination);
+    };
+    if !endpoints.contains(&peer) {
+        return CheckedSend::Refused(SendRefusal::Destination);
+    }
+    if let Err(reason) = time() {
+        return CheckedSend::Refused(SendRefusal::Cutoff(reason));
+    }
+    let sent = attempt(to);
+    let cutoff = time().err();
+    CheckedSend::Attempted {
+        result: send_result(sent, length),
+        cutoff,
+    }
+}
+
+fn send_result(sent: io::Result<usize>, length: usize) -> Result<bool, Udp4Error> {
+    match sent {
+        Ok(sent) if sent == length => Ok(true),
+        Ok(_) => Err(Udp4Error::Short),
+        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(false),
+        Err(error) => Err(Udp4Error::System(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests;
