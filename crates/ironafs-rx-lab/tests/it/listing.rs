@@ -236,6 +236,24 @@ fn run_lists_names_after_acknowledging_first_contact_and_split_reply() {
 }
 
 #[test]
+fn run_drops_procedure_205_silently_and_counts_it() {
+    let plan = Plan::parse(ARGS).unwrap();
+    let mut model = Model::new(plan.files[0], Reply::InitState);
+    let mut out = Vec::new();
+    let (counts, result) = attempt(
+        &plan,
+        &mut model,
+        &SeededClock::from_seed(18),
+        &SeededRng::new(67),
+        &mut out,
+        None,
+    );
+    result.unwrap();
+    assert_eq!(out, NAMES);
+    assert_eq!((model.calls, model.answers, counts.suspect), (5, 2, 2));
+}
+
+#[test]
 fn run_can_fetch_the_largest_directory() {
     let plan = Plan::parse(ARGS).unwrap();
     let mut model = Model::new(plan.files[0], Reply::Directory);

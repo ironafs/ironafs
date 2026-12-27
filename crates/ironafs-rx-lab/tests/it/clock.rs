@@ -133,6 +133,15 @@ fn each_failed_read_adds_doubt_and_a_run_of_them_is_one_episode() {
 }
 
 #[test]
+fn the_first_sample_can_start_a_failure_episode() {
+    let (script, clock) = Script::start();
+    script.now().failing = Some(ClockKind::Boot);
+    assert_eq!(clock.sample(), Err(ClockError::new(ClockKind::Boot)));
+    script.now().failing = None;
+    assert_eq!(counts(clock.sample().unwrap()), (1, 1, 1));
+}
+
+#[test]
 fn a_clock_that_goes_back_moves_only_the_boot_doubt_and_counts_once() {
     for kind in [ClockKind::Boot, ClockKind::Awake] {
         let (script, clock) = Script::start();

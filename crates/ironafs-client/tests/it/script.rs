@@ -185,6 +185,7 @@ impl Datagram for Script {
 pub(super) struct Time {
     clock: SeededClock,
     samples: Mutex<VecDeque<Sample>>,
+    failed_wait: Mutex<bool>,
 }
 
 pub(super) enum Sample {
@@ -202,6 +203,7 @@ impl Time {
                 WallTime::UNIX_EPOCH,
             ),
             samples: Mutex::default(),
+            failed_wait: Mutex::default(),
         }
     }
 
@@ -215,6 +217,11 @@ impl Time {
 
     pub(super) fn scripted(&self, script: impl IntoIterator<Item = Sample>) {
         self.samples.lock().unwrap().extend(script);
+    }
+
+    /// Makes the next wait report a failed clock, with every sample good.
+    pub(super) fn fail_next_wait(&self) {
+        *self.failed_wait.lock().unwrap() = true;
     }
 
     pub(super) fn clear(&self) {
@@ -273,6 +280,9 @@ impl Clock for Time {
         }
     }
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        if std::mem::take(&mut *self.failed_wait.lock().unwrap()) {
+            return Waited::ClockFailed;
+        }
         self.clock.wait(signal, deadline, cancel)
     }
 }

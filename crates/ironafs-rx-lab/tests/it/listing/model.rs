@@ -20,11 +20,13 @@ pub(super) const VOLUME: &str = "vol.only1";
 pub(super) const NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nbig.bin\n";
 const FILE_ID: [u8; 12] = [0x20, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0, 1];
 const SR3: &str = include_str!("../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
+const INIT_STATE_CALL: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reply {
     Directory,
     FirstContact,
+    InitState,
     Missing,
     Denied,
     Abort,
@@ -114,6 +116,14 @@ impl Model {
     /// The calls must come in the order of an untroubled run.
     pub(super) fn receive(&mut self, port: u16, bytes: &[u8]) -> Vec<Vec<u8>> {
         let header = Header::decode(bytes.first_chunk().unwrap()).unwrap();
+        if self.outcome == Reply::InitState {
+            let dropped = question_header(INIT_STATE_CALL);
+            assert_ne!(
+                (header.epoch, header.connection, header.call),
+                (dropped.epoch, dropped.connection, dropped.call),
+                "procedure 205 drew a datagram"
+            );
+        }
         if header.packet_type == 1 && header.flags == 5 {
             self.assert_acks_sent();
             let step = match self.calls {
@@ -131,7 +141,11 @@ impl Model {
     }
 
     pub(super) fn assert_acks_sent(&self) {
-        assert!(self.acks.is_empty(), "missing client ACK");
+        assert!(!self.awaiting_ack(), "missing client ACK");
+    }
+
+    pub(super) fn awaiting_ack(&self) -> bool {
+        !self.acks.is_empty()
     }
 
     /// Whether a datagram asks for the root's status.
@@ -231,17 +245,29 @@ impl Model {
             (Reply::Missing, 1) => vec![packet(key, 0, 4, 0, &363_524_u32.to_be_bytes())],
             (Reply::Silent, 1) => Vec::new(),
             (Reply::Abort, 3) => vec![packet(key, 0, 4, 0, &106_u32.to_be_bytes())],
-            _ if step == 2 && self.answers < 2 => {
-                self.status = Some(key);
-                let mut packets = vec![question_packet(1, "65538 question")];
-                if self.outcome == Reply::FirstContact {
-                    packets.insert(0, self.ping(key));
-                }
-                packets
-            }
+            _ if step == 2 && self.answers < 2 => self.first_questions(key),
             (Reply::FirstContact, _) => self.recorded_reply(key, step),
             _ => reply(key, &self.replies[step]),
         }
+    }
+
+    /// Queues the opening status call until the model's callback exchange ends.
+    fn first_questions(&mut self, request: SendHeader) -> Vec<Vec<u8>> {
+        self.status = Some(request);
+        let mut packets = Vec::new();
+        match self.outcome {
+            Reply::FirstContact => packets.push(self.ping(request)),
+            Reply::InitState => packets.push(packet(
+                question_header(INIT_STATE_CALL),
+                1,
+                1,
+                5,
+                &205_u32.to_be_bytes(),
+            )),
+            _ => {}
+        }
+        packets.push(question_packet(1, "65538 question"));
+        packets
     }
 
     /// The ping on a call that the client has just made. Its answer is owed.

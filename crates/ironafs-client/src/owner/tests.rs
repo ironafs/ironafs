@@ -16,10 +16,16 @@ use crate::{Call, CallError, Io, Received, time::deadline_after};
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
 
 #[derive(Default)]
-pub(super) struct Socket(pub(super) Vec<Vec<u8>>, pub(super) Option<Received>);
+pub(super) struct Socket(
+    pub(super) Vec<Vec<u8>>,
+    pub(super) Option<Received>,
+    pub(super) Vec<u8>,
+);
 
 impl Datagram for Socket {
-    fn receive(&mut self, _bytes: &mut [u8]) -> Io<Received> {
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        bytes[..self.2.len()].copy_from_slice(&self.2);
+        self.2.clear();
         self.1.take().map_or(Io::WouldBlock, Io::Accepted)
     }
 
@@ -262,4 +268,59 @@ fn a_clean_finish_ends_a_location_call_at_its_deadline() {
     assert!(!owner.veto);
     assert!(owner.links.contains_key(&vl));
     assert!(owner.active.unwrap().outcome.is_some());
+}
+
+#[test]
+fn an_unclean_closing_retires_the_location_connection() {
+    for case in ["overdue open", "overdue finish", "failed finish"] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let vl = open(&mut owner, Server::Location);
+        open(&mut owner, Server::File);
+        owner.close(Close::ServiceLost);
+        assert!(owner.links.contains_key(&vl), "{case}");
+        assert!(owner.machine.is_open(vl), "{case}");
+
+        if case == "failed finish" {
+            site.clock.set_failing(ClockKind::Boot, true);
+        } else {
+            site.advance(Duration::from_millis(51));
+        }
+        if case == "overdue open" {
+            assert_eq!(
+                owner.open(
+                    Server::Location,
+                    Peer((Ipv4Addr::LOCALHOST, 7000).into()),
+                    ServiceId(1),
+                    &NullClass,
+                ),
+                Err(RpcError::NotSent(NotSentCause::Closed))
+            );
+        } else {
+            owner.finish_close();
+        }
+
+        assert!(owner.admission == Admission::Closed, "{case}");
+        assert!(owner.veto, "{case}");
+        assert!(!owner.links.contains_key(&vl), "{case}");
+        assert!(!owner.machine.is_open(vl), "{case}");
+    }
+}
+
+#[test]
+fn admission_period_uses_the_last_value_then_fails_closed() {
+    for (period, exhausted) in [(u64::MAX - 1, false), (u64::MAX, true)] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let vl = open(&mut owner, Server::Location);
+        open(&mut owner, Server::File);
+        owner.period = period;
+        owner.close(Close::ServiceLost);
+        assert_eq!(owner.period, u64::MAX);
+        assert_eq!(owner.veto, exhausted);
+        owner.finish_close();
+        assert!(owner.admission == Admission::Closed);
+        assert_eq!(owner.machine.is_open(vl), !exhausted);
+        assert_eq!(owner.links.contains_key(&vl), !exhausted);
+    }
 }

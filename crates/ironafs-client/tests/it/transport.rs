@@ -33,6 +33,7 @@ fn before_drop_counts_possible_starts_except_the_exact_question() {
         ("no direction", false, 1),
         ("non-DATA", true, 0),
         ("acceptor direction", true, 0),
+        ("cut control with no direction", true, 0),
         ("sequence", false, 1),
         ("flags", false, 1),
         ("channel", false, 1),
@@ -60,6 +61,10 @@ fn before_drop_counts_possible_starts_except_the_exact_question() {
             "no direction" => bytes.truncate(21),
             "non-DATA" => bytes[20] = 2,
             "acceptor direction" => bytes[21] = 4,
+            "cut control with no direction" => {
+                bytes[20] = 2;
+                bytes.truncate(21);
+            }
             "sequence" => bytes[15] = 2,
             "flags" => bytes[21] = 1,
             "channel" => bytes[7] |= 1,
@@ -306,6 +311,80 @@ fn regressed_or_missing_send_clock_faults_both_roles() {
 }
 
 #[test]
+fn a_missing_start_or_pre_send_sample_faults_the_acceptor() {
+    for at_start in [true, false] {
+        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let mut site = owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut site, Server::File);
+        let deadline = time.deadline();
+        if at_start {
+            time.samples([None]);
+        }
+        site.begin(call(fs, deadline, None)).unwrap();
+        if !at_start {
+            time.samples([Some(Duration::ZERO), None]);
+            assert!(!site.turn());
+        }
+        assert_eq!(
+            site.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NotSent(NotSentCause::ClockFailed))
+        );
+        assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+
+        site.begin(call(fs, deadline, None)).unwrap();
+        script.read(callback(1));
+        site.turn();
+        site.turn();
+        assert_eq!(script.writes().len(), 1, "at_start={at_start}");
+        assert_eq!(
+            site.incoming_counts().dropped(DropReason::OverloadDropped),
+            1
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_turn_sample_ends_the_turn_before_reading() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    script.read(reply(1, b"unread"));
+    time.samples([None]);
+    assert!(!site.turn());
+    assert_eq!(script.unread(), 1);
+    assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+    assert_eq!(
+        site.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NotSent(NotSentCause::ClockFailed))
+    );
+}
+
+#[test]
+fn silence_at_the_read_sample_ends_the_callback_sponsor() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    site.turn();
+    script.read(callback(1));
+    time.samples([Some(Duration::ZERO), Some(Duration::from_secs(60))]);
+    site.turn();
+    assert_eq!(
+        site.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost))
+    );
+    assert_eq!(
+        site.incoming_counts()
+            .source(peer().0.ip())
+            .unwrap()
+            .unmatched,
+        1
+    );
+    assert_eq!(script.writes(), [request(1, 1)]);
+}
+
+#[test]
 fn incoming_candidate_refused_before_attempt_does_not_commit() {
     for name in [
         "fenced",
@@ -426,6 +505,24 @@ fn peer_flood_yields_at_read_batch_and_runs_due_work_first() {
         site.take().unwrap().unwrap_err(),
         CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
     );
+}
+
+#[test]
+fn a_delay_ack_due_during_a_read_ends_the_batch() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    script.read(feedback(8).0);
+    site.turn();
+    script.read(reply(2, b"another call"));
+    script.read(reply(1, b"last"));
+    time.samples([Some(Duration::ZERO), Some(Duration::from_millis(100))]);
+    assert!(!site.turn());
+    assert_eq!(script.unread(), 1);
+    assert_eq!(script.writes(), [request(1, 1)]);
+    site.turn();
+    assert_eq!(script.writes(), [request(1, 1), feedback(8).1]);
 }
 
 #[test]

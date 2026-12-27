@@ -501,7 +501,12 @@ fn initiator_data_is_unmatched_and_close_purges_completion_ack() {
 #[test]
 fn implicit_data_ack_moves_the_cumulative_position() {
     let (mut script, req) = call(2);
-    script.read(1, &data(&req, 2, 0, b"b"));
+    script.read(1, &data(&req, 33, 0, b"b"));
     script.read(2, &peer_ack(&req, 1, 8, &[]));
+    assert_eq!(script.machine.counts().dropped(DropReason::AckBackwards), 0);
+    script.read(3, &data(&req, 2, 0, b"b"));
+    script.read(4, &peer_ack(&req, 2, 8, &[]));
+    assert_eq!(script.machine.counts().dropped(DropReason::AckBackwards), 0);
+    script.read(5, &peer_ack(&req, 1, 8, &[]));
     assert_eq!(script.machine.counts().dropped(DropReason::AckBackwards), 1);
 }
