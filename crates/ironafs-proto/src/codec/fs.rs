@@ -147,6 +147,31 @@ pub struct StatusReply {
     pub volume_sync: [u8; SYNC_SIZE],
 }
 
+/// A framed status reply, possibly for an object whose kind cannot be served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusRecord {
+    /// The status and associated records for a known kind.
+    Known(StatusReply),
+    /// An unsupported kind.
+    UnknownKind {
+        /// The independently qualified extent, if any.
+        extent: Option<(u64, DataVersion)>,
+        /// The refusal for a caller that needs known status.
+        refusal: Error,
+    },
+}
+
+impl StatusRecord {
+    /// The qualified extent, even when the object kind is unknown.
+    #[must_use]
+    pub const fn extent(self) -> Option<(u64, DataVersion)> {
+        match self {
+            Self::Known(reply) => reply.status.extent(),
+            Self::UnknownKind { extent, .. } => extent,
+        }
+    }
+}
+
 /// A checked status request for the anonymous file service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FetchStatus(FileId);
@@ -190,6 +215,18 @@ impl FetchStatus {
     ///
     /// Returns an error for an invalid frame or an unknown object kind.
     pub fn decode(self, bytes: &[u8]) -> Result<StatusReply, Error> {
+        match self.decode_record(bytes)? {
+            StatusRecord::Known(reply) => Ok(reply),
+            StatusRecord::UnknownKind { refusal, .. } => Err(refusal),
+        }
+    }
+
+    /// Decodes the framed reply without treating an unsupported kind as a framing failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid frame.
+    pub fn decode_record(self, bytes: &[u8]) -> Result<StatusRecord, Error> {
         let procedure = Procedure::FetchStatus;
         let tail = fixed_reply::<TAIL_SIZE, STATUS_REPLY_CAP>(bytes, procedure)?;
         status_reply(tail, self.0, procedure)
@@ -208,7 +245,7 @@ fn status_reply(
     tail: &[u8; TAIL_SIZE],
     fid: FileId,
     procedure: Procedure,
-) -> Result<StatusReply, Error> {
+) -> Result<StatusRecord, Error> {
     let (status, rest) = tail
         .split_first_chunk::<STATUS_SIZE>()
         .ok_or_else(|| procedure.error(ErrorKind::ReplyInvalid, "status"))?;
@@ -245,12 +282,6 @@ fn status_reply(
     else {
         return Err(procedure.error(ErrorKind::ReplyInvalid, "status"));
     };
-    let kind = match u32::from_be_bytes(*kind) {
-        1 => ObjectKind::File,
-        2 => ObjectKind::Directory,
-        3 => ObjectKind::Link,
-        _ => return Err(procedure.error(ErrorKind::UnknownFileType, "status.kind")),
-    };
     let extent = if length < &[0x80, 0, 0, 0]
         && [w16, w17, w18, w19, w20].into_iter().all(|w| *w == [0; 4])
     {
@@ -260,6 +291,17 @@ fn status_reply(
         ))
     } else {
         None
+    };
+    let kind = match u32::from_be_bytes(*kind) {
+        1 => ObjectKind::File,
+        2 => ObjectKind::Directory,
+        3 => ObjectKind::Link,
+        _ => {
+            return Ok(StatusRecord::UnknownKind {
+                extent,
+                refusal: procedure.error(ErrorKind::UnknownFileType, "status.kind"),
+            });
+        }
     };
     let mode = u32::from_be_bytes(*mode);
     let decoded = Status {
@@ -273,10 +315,10 @@ fn status_reply(
         mode_high_bits: (mode & !0o7777).count_ones(),
         mtime: client_mtime(u32::from_be_bytes(*mtime)),
     };
-    Ok(StatusReply {
+    Ok(StatusRecord::Known(StatusReply {
         fid,
         status: decoded,
         callback: *callback,
         volume_sync,
-    })
+    }))
 }

@@ -14,6 +14,47 @@ use crate::{Close, owner::Site};
 use super::*;
 
 #[test]
+fn object_answers_without_checks_fail_closed() {
+    use ironafs_vfs::Reply;
+    use operations::AnswerCheck;
+
+    let fid = FileId {
+        volume: VolumeId(4),
+        vnode: Vnode(1),
+        uniquifier: Uniquifier(1),
+    };
+    let mut tables = MountTables::attach(
+        BindingId(5),
+        ContextId(6),
+        CredentialGeneration(7),
+        fid,
+        1000,
+    );
+    for error in [
+        VfsError::Access,
+        VfsError::NotFound,
+        VfsError::IsADirectory,
+        VfsError::NotADirectory,
+        VfsError::NotSupported,
+    ] {
+        tables.prepare_lookup(fid).unwrap();
+        let (answer, check) = AnswerCheck::from_read().hold(Err(error), &mut tables);
+        assert_eq!(answer.unwrap_err(), VfsError::Protocol, "{error:?}");
+        assert!(check.is_none());
+        tables.prepare_lookup(fid).unwrap();
+        tables.settle(None).unwrap();
+        let (answer, check) = AnswerCheck::default().hold(Err(error), &mut tables);
+        assert_eq!(answer.unwrap_err(), error);
+        assert!(check.is_none());
+    }
+    for source in [AnswerCheck::default(), AnswerCheck::from_read()] {
+        let (answer, check) = source.hold(Ok(Reply::Done), &mut tables);
+        assert_eq!(answer.unwrap_err(), VfsError::Protocol);
+        assert!(check.is_none());
+    }
+}
+
+#[test]
 fn policy_or_veto_ends_mount() {
     for closing in [Close::Policy(None), Close::ServiceLost, Close::Shutdown] {
         let site = Site::new();
