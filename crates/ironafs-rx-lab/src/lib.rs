@@ -4,7 +4,7 @@
 //! What the evidence runs of ADR 0015 need around the client's own code: a
 //! clock over the operating system, the socket as the owner's transport, and
 //! the answers to a fileserver's two questions at first contact, and one
-//! anonymous root listing.
+//! anonymous volume read.
 
 mod clock;
 mod link;

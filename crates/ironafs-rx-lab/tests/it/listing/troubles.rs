@@ -15,14 +15,18 @@ use std::{
 
 use ironafs_client::{Datagram, Io, ListingError, Received};
 use ironafs_proto::{fs, vl};
-use ironafs_rx::{NoReplyCause, NotSentCause, Peer, machine::Local, packet::HEADER_SIZE};
+use ironafs_rx::{
+    NoReplyCause, NotSentCause, Peer,
+    machine::Local,
+    packet::{HEADER_SIZE, PAYLOAD_MAX},
+};
 use ironafs_rx_lab::{LINK_ENDPOINT, Plan, RunError, run};
 use ironafs_test_support::{Property, SeededClock, SeededRng, Source};
 use ironafs_time::{AwakeInstant, BootInstant, Clock, ClockKind};
 
 use super::{
     ARGS,
-    model::{Model, NAMES, Reply, question_packet},
+    model::{CHILD, CHILD_NAMES, FILE, Model, NAMES, PIECE, Reply, question_packet},
 };
 
 const TIME: Duration = Duration::from_secs(120);
@@ -59,7 +63,7 @@ use Trouble::{
     Stranger, Suspend, Twice,
 };
 
-/// The size of the root, and each trouble with the index of its read or send.
+/// Whether to use more reply packets, and where to inject each trouble.
 #[derive(Clone, Debug)]
 struct Case {
     largest: bool,
@@ -83,9 +87,15 @@ const LABELS: [&str; 14] = [
     "send blocks",
 ];
 
-fn generate(source: &mut Source) -> Case {
+fn generate(source: &mut Source, file: bool) -> Case {
     let largest = source.weighted(&[3, 1]) == 1;
-    let reads = if largest { 50 } else { 10 };
+    let reads = if largest && file {
+        210
+    } else if largest {
+        50
+    } else {
+        17
+    };
     let troubles = source.vec_of(0..=3, |source| {
         let kind = source.usize_in(0..=LABELS.len() - 1);
         source.mark_label(LABELS[kind]);
@@ -341,12 +351,24 @@ impl Datagram for Rough<'_> {
 }
 
 /// Runs one case, checks the rules and names the run's end.
-fn judge(case: &Case) -> &'static str {
-    let plan = Plan::parse(ARGS).unwrap();
+fn judge(prefix: &[&str], case: &Case) -> &'static str {
+    let plan = Plan::parse(prefix.iter().copied().chain(ARGS)).unwrap();
     let mut model = Model::new(FILESERVER, Reply::Directory);
-    if case.largest {
+    if !prefix.is_empty() {
+        model.child();
+    }
+    if case.largest && !prefix.starts_with(&["--file"]) {
         model.largest_root();
     }
+    let contents;
+    let expected = match prefix.first() {
+        Some(&"--file") => {
+            contents = model.file(if case.largest { PIECE + 1 } else { 22 });
+            contents.as_slice()
+        }
+        Some(&"--directory") => CHILD_NAMES,
+        _ => NAMES,
+    };
     let clock = SeededClock::from_seed(18);
     let start = clock.boot().unwrap();
     let seen = RefCell::default();
@@ -376,12 +398,12 @@ fn judge(case: &Case) -> &'static str {
         assert!(result.is_ok(), "{result:?}");
     }
     let Err(error) = result else {
-        assert_eq!(out, NAMES);
-        assert!(!seen.crossed, "names from a status that a start crossed");
-        assert!(!seen.unread, "names before the last datagram was read");
-        let elapsed = elapsed.expect("names without a sure clock");
-        assert!(elapsed < TIME, "names after {elapsed:?}");
-        return "names";
+        assert_eq!(out, expected);
+        assert!(!seen.crossed, "output from a status that a start crossed");
+        assert!(!seen.unread, "output before the last datagram was read");
+        let elapsed = elapsed.expect("output without a sure clock");
+        assert!(elapsed < TIME, "output after {elapsed:?}");
+        return "output";
     };
     assert_eq!(out, b"");
     match error {
@@ -402,17 +424,50 @@ fn judge(case: &Case) -> &'static str {
 
 #[test]
 fn seeded_troubles_leave_every_run_within_the_rules() {
-    let ends = RefCell::new(BTreeMap::<_, u32>::new());
-    let mut property = Property::new("a run with up to three troubles").cases(2_000);
-    for label in LABELS {
-        property = property.require_label(label, 100);
+    for prefix in [&[][..], &["--directory", CHILD], &["--file", FILE]] {
+        let ends = RefCell::new(BTreeMap::<_, u32>::new());
+        let mut property = Property::new("a run with up to three troubles").cases(2_000);
+        for label in LABELS {
+            property = property.require_label(label, 100);
+        }
+        let file = prefix.starts_with(&["--file"]);
+        property.check(
+            |source| generate(source, file),
+            |case| {
+                *ends.borrow_mut().entry(judge(prefix, case)).or_default() += 1;
+            },
+        );
+        let ends = ends.into_inner();
+        println!("{prefix:?}: {ends:?}");
+        for end in ["output", "silence", "deadline", "clock", "stale"] {
+            assert!(
+                ends.get(end).is_some_and(|&n| n >= 5),
+                "{prefix:?} {end}: {ends:?}"
+            );
+        }
     }
-    property.check(generate, |case| {
-        *ends.borrow_mut().entry(judge(case)).or_default() += 1;
-    });
-    let ends = ends.into_inner();
-    println!("{ends:?}");
-    for end in ["names", "silence", "deadline", "clock", "stale"] {
-        assert!(ends.get(end).is_some_and(|&n| n >= 5), "{end}: {ends:?}");
+}
+
+#[test]
+fn a_second_file_piece_can_arrive_twice_late_or_never() {
+    // Two VL replies, two questions, two root status replies, two status
+    // replies below the root, two split directories and one full file piece.
+    let second = 12 + (PIECE + 128).div_ceil(PAYLOAD_MAX);
+    for (trouble, end) in [
+        (None, "output"),
+        (Some(Twice), "output"),
+        (Some(Late(15)), "output"),
+        (Some(Lost), "silence"),
+        (Some(Suspend(120_000)), "deadline"),
+        (Some(Reset(true)), "stale"),
+    ] {
+        let case = Case {
+            largest: true,
+            troubles: trouble
+                .into_iter()
+                .map(|trouble| (second, trouble))
+                .collect(),
+        };
+        assert_eq!(judge(&["--file", FILE], &case), end, "{case:?}");
     }
 }

@@ -18,6 +18,13 @@ use crate::service::{OWN, payload};
 
 pub(super) const VOLUME: &str = "vol.only1";
 pub(super) const NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nbig.bin\n";
+pub(super) const CHILD_NAMES: &[u8] = b".\n..\nsmall.txt\nmid.bin\nlinkjw\n";
+pub(super) const CHILD: &str = "mid.bin";
+pub(super) const FILE: &str = "mid.bin/small.txt";
+pub(super) const PIECE: usize = 262_144;
+pub(super) const LIMIT: usize = 4_194_304;
+const CHILD_ID: [u32; 2] = [4, 3];
+const FILE_CHILD_ID: [u32; 2] = [33, 89];
 const FILE_ID: [u8; 12] = [0x20, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0, 1];
 const SR3: &str = include_str!("../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
 const INIT_STATE_CALL: u32 = 3;
@@ -34,9 +41,10 @@ pub(super) enum Reply {
 }
 
 pub(super) struct Model {
-    requests: [Vec<u8>; 4],
-    replies: [Vec<u8>; 4],
+    requests: Vec<Vec<u8>>,
+    replies: Vec<Vec<u8>>,
     outcome: Reply,
+    interruption: Option<(usize, Reply)>,
     pub(super) calls: usize,
     pub(super) answers: usize,
     pub(super) uuid: Option<[u8; 16]>,
@@ -59,34 +67,104 @@ impl Model {
         fetch_request[4..16].copy_from_slice(&FILE_ID);
 
         let status_reply = capture("fs/fs-fetch-status-directory.reply.hex");
-        let mut data = 2048_u64.to_be_bytes().to_vec();
-        data.extend(capture("directory/directory-3-files.page.hex"));
-        data.extend_from_slice(&status_reply);
+        let mut data = data_reply(
+            &capture("directory/directory-3-files.page.hex"),
+            &status_reply,
+        );
         if outcome == Reply::Denied {
             // Deny on the last reply, after all RPCs, so the test also
             // requires the operation's publication checks before output.
             data[8 + 2048 + 28..8 + 2048 + 36].fill(0);
         }
         Self {
-            requests: [
+            requests: vec![
                 lookup,
                 capture("vl/vl-get-addrs.request.hex"),
                 status_request,
                 fetch_request,
             ],
-            replies: [
+            replies: vec![
                 capture("vl/vl-entry-rw-only.reply.hex"),
                 addrs,
                 status_reply,
                 data,
             ],
             outcome,
+            interruption: None,
             calls: 0,
             answers: 0,
             uuid: None,
             status: None,
             acks: VecDeque::new(),
         }
+    }
+
+    /// Turns the root fixture's mid.bin into a directory with its own entries.
+    pub(super) fn child(&mut self) {
+        let mut data = self.replies[3].clone();
+        for (record, id) in [(13, CHILD_ID), (15, FILE_CHILD_ID), (16, [8, 5])] {
+            let at = 8 + record * 32 + 4;
+            data[at..at + 8].copy_from_slice(&id.map(u32::to_be_bytes).concat());
+        }
+        // "linkjw" shares the bucket of "big.bin" in the recorded page.
+        self.replies.push(self.replies[2].clone());
+        self.replies.push(data);
+        self.rename_in(5, b"big.bin", b"linkjw");
+        self.requests.push(self.request_for(2, CHILD_ID));
+        self.requests.push(self.request_for(3, CHILD_ID));
+    }
+
+    /// Adds the named nested file. Its contents are the oracle for stdout.
+    pub(super) fn file(&mut self, length: usize) -> Vec<u8> {
+        self.object(FILE_CHILD_ID, 1, length);
+        // Beyond the limit the status alone is enough to refuse the read.
+        if length > LIMIT {
+            return Vec::new();
+        }
+        let status = self.replies.last().unwrap().clone();
+        let bytes = (0..=u8::MAX)
+            .chain([0xa5])
+            .cycle()
+            .take(length)
+            .collect::<Vec<_>>();
+        // Even an empty file requires an authorized data call at offset zero.
+        for index in 0..length.div_ceil(PIECE).max(1) {
+            let offset = index * PIECE;
+            let end = (offset + PIECE).min(length);
+            let mut request = self.request_for(3, FILE_CHILD_ID);
+            request[20..24].copy_from_slice(&u32::try_from(offset).unwrap().to_be_bytes());
+            request[28..32].copy_from_slice(&u32::try_from(PIECE).unwrap().to_be_bytes());
+            self.requests.push(request);
+            self.replies.push(data_reply(&bytes[offset..end], &status));
+        }
+        bytes
+    }
+
+    /// Appends the status for a terminal object with no data reply yet.
+    pub(super) fn object(&mut self, id: [u32; 2], kind: u32, length: usize) {
+        let mut status = self.replies[2].clone();
+        status[4..8].copy_from_slice(&kind.to_be_bytes());
+        status[12..16].copy_from_slice(&u32::try_from(length).unwrap().to_be_bytes());
+        self.requests.push(self.request_for(2, id));
+        self.replies.push(status);
+    }
+
+    fn request_for(&self, template: usize, id: [u32; 2]) -> Vec<u8> {
+        let mut request = self.requests[template].clone();
+        request[8..16].copy_from_slice(&id.map(u32::to_be_bytes).concat());
+        request
+    }
+
+    /// Changes a status word in a status-only or data reply.
+    pub(super) fn status_word(&mut self, step: usize, word: usize, value: u32) {
+        let reply = &mut self.replies[step];
+        let at = reply.len() - 120 + word * 4;
+        reply[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    /// Provides a scripted refusal, silence or a server call on a selected reply.
+    pub(super) fn interrupt(&mut self, step: usize, outcome: Reply) {
+        self.interruption = Some((step, outcome));
     }
 
     /// Extends the fixture to the directory limit with empty tagged pages.
@@ -103,12 +181,19 @@ impl Model {
         self.replies[3] = data;
     }
 
-    /// Gives a file another name of the same length.
+    /// Gives a root file another name of the same length.
     pub(super) fn rename(&mut self, from: &[u8], to: &[u8]) {
-        let data = &mut self.replies[3];
+        self.rename_in(3, from, to);
+    }
+
+    /// Replaces an entry's name with one in the same bucket.
+    pub(super) fn rename_in(&mut self, step: usize, from: &[u8], to: &[u8]) {
+        assert!(to.len() <= from.len());
+        let data = &mut self.replies[step];
         let at = data.windows(from.len()).position(|name| name == from);
         let at = at.unwrap();
-        data[at..at + from.len()].copy_from_slice(to);
+        data[at..at + from.len()].fill(0);
+        data[at..at + to.len()].copy_from_slice(to);
     }
 
     /// Takes a datagram at the specified server and returns packets from it
@@ -129,8 +214,7 @@ impl Model {
             let step = match self.calls {
                 0..=2 => self.calls,
                 3 => 2, // The reset invalidated the first status ticket.
-                4 => 3,
-                _ => panic!("unexpected call"),
+                _ => self.calls - 1,
             };
             assert_eq!(bytes[HEADER_SIZE..], self.requests[step]);
         }
@@ -148,7 +232,7 @@ impl Model {
         !self.acks.is_empty()
     }
 
-    /// Whether a datagram asks for the root's status.
+    /// Whether a datagram asks for the first status of the run.
     pub(super) fn is_status(&self, bytes: &[u8]) -> bool {
         bytes[HEADER_SIZE..] == self.requests[2]
     }
@@ -167,50 +251,8 @@ impl Model {
         };
 
         if header.packet_type == 1 && header.flags == 4 {
-            assert_eq!((port, header.sequence), (fs::PORT, 1));
-            let question = question_header(u32::try_from(self.answers + 1).unwrap());
-            if self.status.is_none()
-                || (header.epoch, header.connection, header.call, header.service)
-                    != (
-                        question.epoch,
-                        question.connection,
-                        question.call,
-                        question.service,
-                    )
-            {
-                return Vec::new();
-            }
-            // The ping came before the first question, so its answer goes first.
-            self.assert_acks_sent();
-            self.answers += 1;
-            let mut packets = match self.answers {
-                1 => {
-                    self.uuid = Some(identity_uuid(body));
-                    vec![question_packet(2, "213 question")]
-                }
-                2 => {
-                    assert_eq!(body, payload(OWN, "213 answer"));
-                    let status = self.status.take().unwrap();
-                    if self.outcome == Reply::FirstContact {
-                        self.recorded_reply(status, 2)
-                    } else {
-                        reply(status, &self.replies[2])
-                    }
-                }
-                _ => panic!("unexpected callback answer"),
-            };
-            if self.outcome == Reply::FirstContact {
-                // The callback connection sends question 1, ACK 1, question 2, ACK 2.
-                let serial = 2 * question.call;
-                if self.answers == 1 {
-                    packets[0][16..20].copy_from_slice(&(serial + 1).to_be_bytes());
-                }
-                packets.insert(
-                    0,
-                    recorded_ack(SendHeader { serial, ..question }, "ACK reason 8 first 2"),
-                );
-            }
-            return packets;
+            assert_eq!(port, fs::PORT);
+            return self.answer_question(header, body);
         }
         assert_eq!(header.service, ServiceId(service));
         if header.packet_type == 2 {
@@ -241,6 +283,26 @@ impl Model {
             },
             service: header.service,
         };
+        if let Some((at, outcome)) = self.interruption
+            && step == at
+        {
+            return match outcome {
+                Reply::Silent => Vec::new(),
+                Reply::Abort => vec![packet(key, 0, 4, 0, &106_u32.to_be_bytes())],
+                Reply::InitState => {
+                    let mut packets = vec![packet(
+                        question_header(INIT_STATE_CALL),
+                        1,
+                        1,
+                        5,
+                        &205_u32.to_be_bytes(),
+                    )];
+                    packets.extend(reply(key, &self.replies[step]));
+                    packets
+                }
+                _ => panic!("unsupported interruption"),
+            };
+        }
         match (self.outcome, self.calls) {
             (Reply::Missing, 1) => vec![packet(key, 0, 4, 0, &363_524_u32.to_be_bytes())],
             (Reply::Silent, 1) => Vec::new(),
@@ -249,6 +311,54 @@ impl Model {
             (Reply::FirstContact, _) => self.recorded_reply(key, step),
             _ => reply(key, &self.replies[step]),
         }
+    }
+
+    /// Accepts an answer only to the model's outstanding question.
+    fn answer_question(&mut self, header: Header, body: &[u8]) -> Vec<Vec<u8>> {
+        assert_eq!(header.sequence, 1);
+        let question = question_header(u32::try_from(self.answers + 1).unwrap());
+        if self.status.is_none()
+            || (header.epoch, header.connection, header.call, header.service)
+                != (
+                    question.epoch,
+                    question.connection,
+                    question.call,
+                    question.service,
+                )
+        {
+            return Vec::new();
+        }
+        // The ping came before the first question, so its answer goes first.
+        self.assert_acks_sent();
+        self.answers += 1;
+        let mut packets = match self.answers {
+            1 => {
+                self.uuid = Some(identity_uuid(body));
+                vec![question_packet(2, "213 question")]
+            }
+            2 => {
+                assert_eq!(body, payload(OWN, "213 answer"));
+                let status = self.status.take().unwrap();
+                if self.outcome == Reply::FirstContact {
+                    self.recorded_reply(status, 2)
+                } else {
+                    reply(status, &self.replies[2])
+                }
+            }
+            _ => panic!("unexpected callback answer"),
+        };
+        if self.outcome == Reply::FirstContact {
+            // The callback connection sends question 1, ACK 1, question 2, ACK 2.
+            let serial = 2 * question.call;
+            if self.answers == 1 {
+                packets[0][16..20].copy_from_slice(&(serial + 1).to_be_bytes());
+            }
+            packets.insert(
+                0,
+                recorded_ack(SendHeader { serial, ..question }, "ACK reason 8 first 2"),
+            );
+        }
+        packets
     }
 
     /// Queues the opening status call until the model's callback exchange ends.
@@ -335,6 +445,13 @@ impl Model {
             .push_back((recorded_ack(ack, completion), Vec::new()));
         data
     }
+}
+
+fn data_reply(data: &[u8], status: &[u8]) -> Vec<u8> {
+    let mut reply = u64::try_from(data.len()).unwrap().to_be_bytes().to_vec();
+    reply.extend_from_slice(data);
+    reply.extend_from_slice(status);
+    reply
 }
 
 /// Rebinds the recorded ACK to the model call, preserving its flags and body.

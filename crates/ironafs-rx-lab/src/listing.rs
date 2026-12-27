@@ -6,7 +6,7 @@
 
 use std::{
     error::Error,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt::{self, Write as _},
     io::{self, Write},
     net::Ipv4Addr,
@@ -30,9 +30,20 @@ mod tests;
 const TIME: Duration = Duration::from_secs(120);
 /// The hand-off margin that the specification proposes.
 const MARGIN: Duration = Duration::from_millis(50);
-/// The largest in-flight charge: a whole directory plus its reply allowance
-/// (directory-format.md, 5.2; vl-fs-read.md, 5.2) and eight request words.
-const BUDGET: usize = 51_200 + 2_048 + 32;
+/// The whole-file limit of vl-fs-read.md, 13, Q1, row 7.
+const FILE_LIMIT: u64 = 4_194_304;
+/// The largest in-flight charge: one regular-file piece (larger than any
+/// directory), its reply allowance and eight request words
+/// (vl-fs-read.md, 5.1.4, point 6, and 5.2).
+const BUDGET: usize = 262_144 + 2_048 + size_of::<[u32; 8]>();
+
+/// The single operation and, for an explicit request, its command-line path.
+#[derive(Debug, PartialEq, Eq)]
+enum Operation {
+    Root,
+    Directory(OsString),
+    File(OsString),
+}
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +58,7 @@ pub struct Plan {
     pub location: Ipv4Addr,
     /// The only fileserver addresses that may be asked.
     pub files: Vec<Ipv4Addr>,
+    operation: Operation,
 }
 
 impl Plan {
@@ -54,11 +66,23 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// Names the argument that is missing or not of its form.
+    /// Names a missing or malformed argument. The client's component checks
+    /// run before the first call in [`run`].
     pub fn parse(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Self, BadArgument> {
         let mut args = args.into_iter();
         let mut next = |name| args.next().ok_or(BadArgument(name));
-        let local = address(next("LOCAL-ADDRESS")?.as_ref(), "LOCAL-ADDRESS")?;
+        let first = next("LOCAL-ADDRESS")?;
+        let operation = match first.as_ref().as_encoded_bytes() {
+            b"--directory" => Operation::Directory(next("PATH")?.as_ref().to_os_string()),
+            b"--file" => Operation::File(next("PATH")?.as_ref().to_os_string()),
+            _ => Operation::Root,
+        };
+        let local = if operation == Operation::Root {
+            first
+        } else {
+            next("LOCAL-ADDRESS")?
+        };
+        let local = address(local.as_ref(), "LOCAL-ADDRESS")?;
         let cell = CellName::new(next("CELL")?.as_ref().as_encoded_bytes())
             .map_err(|_| BadArgument("CELL"))?;
         let volume = next("VOLUME")?;
@@ -75,6 +99,7 @@ impl Plan {
             volume: volume.to_vec(),
             location,
             files,
+            operation,
         })
     }
 }
@@ -111,10 +136,14 @@ pub enum RunError {
     Clock,
     /// The answering side refused its service.
     Service,
-    /// The listing failed.
+    /// The client refused a command-line path before sending.
+    Argument(BadArgument),
+    /// The volume read failed.
     Listing(ListingError),
     /// The listing was accepted, but writing it failed.
     Output(io::Error),
+    /// The file was accepted, but writing it failed.
+    FileOutput(io::Error),
 }
 
 impl fmt::Display for RunError {
@@ -123,8 +152,10 @@ impl fmt::Display for RunError {
             Self::Random => f.write_str("the random source failed"),
             Self::Clock => f.write_str("the clock failed"),
             Self::Service => f.write_str("the callback service was refused"),
+            Self::Argument(error) => error.fmt(f),
             Self::Listing(error) => error.fmt(f),
             Self::Output(error) => write!(f, "writing the listing failed: {error}"),
+            Self::FileOutput(error) => write!(f, "writing the file failed: {error}"),
         }
     }
 }
@@ -152,15 +183,35 @@ impl fmt::Display for Counts {
     }
 }
 
+impl From<ListingError> for RunError {
+    fn from(error: ListingError) -> Self {
+        match error {
+            ListingError::EmptyComponent
+            | ListingError::DotComponent
+            | ListingError::DotDotComponent
+            | ListingError::NulInComponent
+            | ListingError::SlashInComponent
+            | ListingError::PathTooDeep => Self::Argument(BadArgument("PATH")),
+            _ => Self::Listing(error),
+        }
+    }
+}
+
 /// The arrival from which all calls in the run count their deadline.
 struct Request {
     arrival: Stamp,
 }
 
-/// Runs one root listing and returns its counts even when it fails.
+/// The accepted output before any of it is handed to the writer.
+enum Contents {
+    Names(Vec<Vec<u8>>),
+    File(Vec<u8>),
+}
+
+/// Runs one volume read and returns its counts even when it fails.
 /// The UUID is drawn for this run and dropped with it.
 ///
-/// The entire accepted listing is rendered before output starts. An I/O
+/// The whole result is accepted before output starts. An I/O
 /// failure can leave bytes that the writer already accepted.
 pub fn run(
     plan: &Plan,
@@ -208,14 +259,32 @@ fn list(
         (MARGIN, BUDGET),
     )
     .map_err(|_| RunError::Service)?;
-    let listed = owner.list_root(&ListingRequest {
+    let request = ListingRequest {
         volume: &plan.volume,
         location: plan.location,
         location_loopback_only: plan.location.is_loopback(),
         file_addresses: &plan.files,
         deadline,
         cancel: Arc::new(Never),
-    });
+    };
+    let read = match &plan.operation {
+        Operation::Root => owner.list_root(&request).map(Contents::Names),
+        Operation::Directory(path) | Operation::File(path) => {
+            let components = path
+                .as_encoded_bytes()
+                .split(|&byte| byte == b'/')
+                .collect::<Vec<_>>();
+            if matches!(plan.operation, Operation::Directory(_)) {
+                owner
+                    .list_directory(&request, &components)
+                    .map(Contents::Names)
+            } else {
+                owner
+                    .read_file(&request, &components, FILE_LIMIT)
+                    .map(Contents::File)
+            }
+        }
+    };
     owner.close(Close::Shutdown);
     owner.finish_close();
     *counts = Counts {
@@ -224,12 +293,18 @@ fn list(
         refused: owner.acceptor_reply_refused(),
     };
     drop(owner);
-    let names = listed.map_err(RunError::Listing)?;
+    let contents = read?;
     let closed = clock.sample().map_err(|_| RunError::Clock)?;
     if closed.doubt.boot != deadline.latched_doubt() {
         return Err(RunError::Clock);
     }
-    print(&names, out).map_err(RunError::Output)
+    let (bytes, output_error): (_, fn(io::Error) -> RunError) = match contents {
+        Contents::Names(names) => (render(&names).into_bytes(), RunError::Output),
+        Contents::File(bytes) => (bytes, RunError::FileOutput),
+    };
+    out.write_all(&bytes)
+        .and_then(|()| out.flush())
+        .map_err(output_error)
 }
 
 /// A random UUID, marked as one (version 4).
@@ -242,15 +317,14 @@ fn host_uuid(random: &dyn Rng) -> Result<[u8; 16], RunError> {
     Ok(uuid)
 }
 
-/// Submits a complete escaped listing and reports write or flush failure.
-fn print(names: &[Vec<u8>], out: &mut dyn Write) -> io::Result<()> {
+/// Renders a complete escaped listing before any write.
+fn render(names: &[Vec<u8>]) -> String {
     let mut text = String::new();
     for name in names {
         escape(name, &mut text);
         text.push('\n');
     }
-    out.write_all(text.as_bytes())?;
-    out.flush()
+    text
 }
 
 /// Appends a name that no terminal reads as anything but text.
