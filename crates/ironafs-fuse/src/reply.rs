@@ -148,8 +148,12 @@ const FOPEN_DIRECT_IO: u32 = 1 << 0;
 /// The permission bits a mode may show: the owner, group and other bits
 /// and the sticky bit, never set-uid (`0o4000`) or set-gid (`0o2000`).
 pub(crate) const SHOWN_PERMISSIONS: u16 = 0o1777;
-/// `STATX_BASIC_STATS`: the fields of `stat`, which a reply always fills.
+/// `STATX_BASIC_STATS`: the fields of `stat`.
 const STATX_BASIC_STATS: u32 = 0x7ff;
+/// `STATX_ATIME`: the access time is supplied.
+pub(crate) const STATX_ATIME: u32 = 0x20;
+/// `STATX_CTIME`: the change time is supplied.
+pub(crate) const STATX_CTIME: u32 = 0x80;
 /// `STATX_BTIME`: the birth time is filled.
 const STATX_BTIME: u32 = 0x800;
 /// The size of STATX's reply body: `fuse_statx_out`.
@@ -224,8 +228,8 @@ impl Timestamp {
 
 /// A node's attributes.
 ///
-/// The maskless LOOKUP and GETATTR replies show the modification time
-/// for an absent access or change time (fuse-codec.md 5.5, point 8).
+/// Every reply shows the modification time for an absent access or change
+/// time, and STATX's mask says that it is absent (fuse-codec.md 5.5, point 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attr {
     /// The inode number shown.
@@ -313,8 +317,6 @@ pub enum EncodeError {
     /// A listing that has not ended, with no entry that fits the size asked
     /// for.
     DirectoryTooSmall,
-    /// STATX has no specified field contents for an absent access or change time.
-    StatxMissingTime,
 }
 
 impl core::fmt::Display for EncodeError {
@@ -323,7 +325,6 @@ impl core::fmt::Display for EncodeError {
             Self::DataTooLong => "reply data over the read size",
             Self::LinkTarget => "link target empty, over 4,095 bytes or holding a nul",
             Self::DirectoryTooSmall => "the next directory entry does not fit the size asked for",
-            Self::StatxMissingTime => "statx reply missing access or change time",
         })
     }
 }
@@ -524,8 +525,7 @@ fn put_time(out: &mut Vec<u8>, time: Timestamp) {
 
 /// Appends `fuse_attr` (88 bytes).
 fn put_attr(out: &mut Vec<u8>, attr: &Attr) {
-    let atime = attr.atime.unwrap_or(attr.mtime);
-    let ctime = attr.ctime.unwrap_or(attr.mtime);
+    let (atime, ctime) = attr.shown_times();
     put_u64(out, attr.ino);
     put_u64(out, attr.size);
     put_u64(out, attr.blocks);
@@ -549,6 +549,15 @@ impl Attr {
     /// fits 16 bits, as `struct fuse_statx` carries it.
     const fn mode(&self) -> u16 {
         self.kind.type_bits() | (self.permissions & SHOWN_PERMISSIONS)
+    }
+
+    /// The access and change times written, the modification time in place
+    /// of an absent one.
+    fn shown_times(&self) -> (Timestamp, Timestamp) {
+        (
+            self.atime.unwrap_or(self.mtime),
+            self.ctime.unwrap_or(self.mtime),
+        )
     }
 }
 
@@ -586,28 +595,22 @@ impl ReplyTo<shape::Statx> {
     /// STATX's reply (fuse-codec.md 5.1, point 5): the basic fields, and
     /// the birth time when there is one (ADR 0004, N47, point 6), with the
     /// timeout zero.
-    ///
-    /// # Errors
-    ///
-    /// [`EncodeError::StatxMissingTime`] with the unused reply token if the
-    /// access or change time is absent. The contents of a field with a
-    /// clear mask bit are unspecified for these times (section 13, Q1).
-    pub fn statx(
-        self,
-        attr: &Attr,
-        birth: Option<Timestamp>,
-    ) -> Result<Reply, Refused<shape::Statx>> {
-        let (Some(atime), Some(ctime)) = (attr.atime, attr.ctime) else {
-            return Err(Refused {
-                error: EncodeError::StatxMissingTime,
-                reply: self,
-            });
-        };
-        let mask = match birth {
-            Some(_) => STATX_BASIC_STATS | STATX_BTIME,
-            None => STATX_BASIC_STATS,
-        };
-        let reply = encode(self.session, self.unique, 0, STATX_OUT_SIZE, |out| {
+    /// The mask lacks the bit of an absent access or change time. A kernel
+    /// passes that field on all the same (12.1, FM21).
+    #[must_use]
+    pub fn statx(self, attr: &Attr, birth: Option<Timestamp>) -> Reply {
+        let mut mask = STATX_BASIC_STATS;
+        if attr.atime.is_none() {
+            mask &= !STATX_ATIME;
+        }
+        if attr.ctime.is_none() {
+            mask &= !STATX_CTIME;
+        }
+        if birth.is_some() {
+            mask |= STATX_BTIME;
+        }
+        let (atime, ctime) = attr.shown_times();
+        encode(self.session, self.unique, 0, STATX_OUT_SIZE, |out| {
             put_u64(out, 0); // attr_valid
             put_u32(out, 0); // attr_valid_nsec
             put_u32(out, 0); // flags
@@ -630,8 +633,7 @@ impl ReplyTo<shape::Statx> {
             put_sx_time(out, attr.mtime);
             out.extend_from_slice(&[0; 16]); // rdev and dev: never a device
             out.extend_from_slice(&[0; 112]); // spare
-        });
-        Ok(reply)
+        })
     }
 }
 

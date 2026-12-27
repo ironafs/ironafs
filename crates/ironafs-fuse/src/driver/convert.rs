@@ -92,9 +92,7 @@ pub struct StatxValues {
 pub const fn encode_error_to_errno(error: EncodeError) -> Errno {
     match error {
         EncodeError::DirectoryTooSmall => Errno::EINVAL,
-        EncodeError::DataTooLong | EncodeError::LinkTarget | EncodeError::StatxMissingTime => {
-            errno::for_error(VfsError::Protocol)
-        }
+        EncodeError::DataTooLong | EncodeError::LinkTarget => errno::for_error(VfsError::Protocol),
     }
 }
 

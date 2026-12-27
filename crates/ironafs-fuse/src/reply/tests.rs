@@ -206,10 +206,7 @@ fn sample_statx_bytes(mask: u32, birth: &[u8]) -> Vec<u8> {
 fn statx_reply_layout_without_birth_time() {
     let expected = le(&[&head(304, 0, 7), &sample_statx_bytes(0x7ff, &[0; 16])]);
     assert_eq!(
-        to::<shape::Statx>()
-            .statx(&sample_attr(), None)
-            .unwrap()
-            .as_bytes(),
+        to::<shape::Statx>().statx(&sample_attr(), None).as_bytes(),
         expected
     );
 }
@@ -224,7 +221,6 @@ fn statx_reply_reports_a_birth_time_it_has() {
     assert_eq!(
         to::<shape::Statx>()
             .statx(&sample_attr(), Some(birth))
-            .unwrap()
             .as_bytes(),
         expected
     );
@@ -234,24 +230,42 @@ fn statx_reply_reports_a_birth_time_it_has() {
 fn statx_clears_set_id_bits() {
     let mut value = sample_attr();
     value.permissions = 0o7777;
-    let reply = to::<shape::Statx>().statx(&value, None).unwrap();
+    let reply = to::<shape::Statx>().statx(&value, None);
     let mode = u16::from_le_bytes(reply.as_bytes()[76..78].try_into().unwrap());
     assert_eq!(mode, 0o101_777);
 }
 
 #[test]
-fn statx_refuses_missing_access_or_change_time_and_returns_token() {
+fn statx_marks_an_absent_time_and_shows_the_modification_time() {
     let sample = sample_attr();
-    for (atime, ctime) in [(None, sample.ctime), (sample.atime, None), (None, None)] {
-        let attr = Attr {
+    let birth = Timestamp::new(1_600_000_000, 5);
+    for (atime, ctime, birth, mask) in [
+        (None, sample.ctime, None, 0x7df_u32),
+        (sample.atime, None, None, 0x77f),
+        (None, None, None, 0x75f),
+        (None, None, birth, 0xf5f),
+    ] {
+        let given = Attr {
             atime,
             ctime,
             ..sample
         };
-        let refused = to::<shape::Statx>().statx(&attr, None).unwrap_err();
-        assert_eq!(refused.error, EncodeError::StatxMissingTime);
-        assert_eq!(refused.reply, to::<shape::Statx>());
-        assert_eq!(refused.reply.error(Errno::EIO).as_bytes(), head(16, -5, 7));
+        let shown = Attr {
+            atime: atime.or(Some(sample.mtime)),
+            ctime: ctime.or(Some(sample.mtime)),
+            ..sample
+        };
+        let reply = to::<shape::Statx>().statx(&given, birth);
+        let mut expected = to::<shape::Statx>()
+            .statx(&shown, birth)
+            .as_bytes()
+            .to_vec();
+        expected[48..52].copy_from_slice(&mask.to_le_bytes());
+        assert_eq!(reply.as_bytes(), expected);
+        // Modification time: 1,700,000,001 s and 2 ns, in both layouts' order.
+        let modified = [&1_700_000_001_u64.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
+        assert_eq!(reply.as_bytes()[112..124] == modified, atime.is_none());
+        assert_eq!(reply.as_bytes()[144..156] == modified, ctime.is_none());
     }
 }
 

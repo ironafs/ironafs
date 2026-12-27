@@ -310,9 +310,7 @@ fn attributes_to_statx_preserves_birth_time_absence_and_presence() {
             birth: None,
         }
     );
-    let reply = ReplyTo::<shape::Statx>::new(0, 3, 0)
-        .statx(&statx.attr, statx.birth)
-        .unwrap();
+    let reply = ReplyTo::<shape::Statx>::new(0, 3, 0).statx(&statx.attr, statx.birth);
     let mask = u32::from_le_bytes(reply.as_bytes()[48..52].try_into().unwrap());
     assert_eq!(mask, 0x7ff);
 
@@ -322,9 +320,7 @@ fn attributes_to_statx_preserves_birth_time_absence_and_presence() {
     let statx = attributes_to_statx(12, &present).unwrap();
     let expected_birth = Timestamp::new(1_600_000_000, 44).unwrap();
     assert_eq!(statx.birth, Some(expected_birth));
-    let reply = ReplyTo::<shape::Statx>::new(0, 4, 0)
-        .statx(&statx.attr, statx.birth)
-        .unwrap();
+    let reply = ReplyTo::<shape::Statx>::new(0, 4, 0).statx(&statx.attr, statx.birth);
     let mask = u32::from_le_bytes(reply.as_bytes()[48..52].try_into().unwrap());
     assert_eq!(mask, 0xfff);
 

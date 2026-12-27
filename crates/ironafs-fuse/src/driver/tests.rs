@@ -438,7 +438,7 @@ fn plan_answer_handles_lookup_success_and_refusals_with_undo() {
 }
 
 #[test]
-fn plan_answer_returns_eio_for_statx_with_missing_times() {
+fn plan_answer_serves_statx_with_a_missing_time() {
     let root = NodeId(100);
     let sample = make_attrs(NodeId(2), NodeKind::File, 0o644);
     assert_eq!(sample.accessed, Some(sample.modified));
@@ -456,9 +456,11 @@ fn plan_answer_returns_eio_for_statx_with_missing_times() {
         completion(Ok(VfsReply::Attributes(attrs))),
     )
     else {
-        panic!("expected an error reply without undo");
+        panic!("expected a reply without undo");
     };
-    assert_eq!(reply_header(reply.as_bytes()), (16, -Errno::EIO.get(), 7));
+    assert_eq!(reply_header(reply.as_bytes()), (304, 0, 7));
+    // Basic fields without the change time.
+    assert_eq!(reply.as_bytes()[48..52], 0x77f_u32.to_le_bytes());
 }
 
 #[test]

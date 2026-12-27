@@ -29,6 +29,7 @@ use ironafs_vfs::{
 use super::driver_support::{ServeHandle, TestAttachment, make_attrs, reply_header};
 use super::{Attachment as _, Device, EndReason, Ended, RECEIVE_BUFFER_SIZE, UNIX_ENODEV};
 use crate::init::{DIRECT_IO_ALLOW_MMAP, MAJOR, MIN_MINOR, NEVER, select_flags};
+use crate::reply::{STATX_ATIME, STATX_CTIME};
 use crate::request::peek_header;
 use crate::wire::Reader;
 use crate::{Errno, Opcode};
@@ -837,8 +838,6 @@ fn show_a_listing() {
     mounted.unmount_and_verify();
 }
 
-const STATX_ATIME: u32 = 0x20;
-const STATX_CTIME: u32 = 0x80;
 // Frame offsets include the headers (fuse-codec.md 5.1, points 2 to 5).
 const STATX_REQUEST_FLAGS: usize = 56;
 const STATX_REPLY_MASK: usize = 48;

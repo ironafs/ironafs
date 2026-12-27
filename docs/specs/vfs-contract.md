@@ -743,8 +743,7 @@ C13.2, C13.3: Firm].
    L30), the modification time (C38's 64-bit wall time), access and change
    times, each only if the server supplied it (ADR 0016, point 2: `None` is
    reported, and a layer's reply without room for that shows the
-   modification time; `ironafs-vfs` still requires both until the first code
-   that fills `Attributes` from a server), creation time with whether the
+   modification time), creation time with whether the
    server supplied it (N47, point 6), the data version, the status-change token
    (N47, point 1; "none" under `afs3`), the coherency promise's kind and scope
    (N47, point 2; no scope where the kind is "none" [OWN]), and
