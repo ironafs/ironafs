@@ -1356,6 +1356,12 @@ conversions throughout (coding standards rule 2); nothing saturates.
 
 `[OWN]` for every row; each follows from the section it names.
 
+The ACK bound uses the number of DATA packets actually received
+([rx.md](rx.md), section 6, point 10). At 1,416 payload octets per packet
+apart from the last, A12 gives 47 packets for 65,536 data octets. At
+the regular-file cap, A5 gives room for 187 packets with that packing
+(`[OWN]`). A peer can use smaller packets within the same byte limit.
+
 ## 7. Errors and failure
 
 1. **One closed error set for this layer** `[OWN]`; tests assert the

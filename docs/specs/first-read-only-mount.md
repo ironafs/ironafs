@@ -730,14 +730,15 @@ this page's `[OWN]` where no other tag stands.
      the two named endpoints and checks the mark again. Only the owner checks
      kind. A location reply cannot change either endpoint. This covers the
      first send, every retry, the same-hold repeat, a repeat after an
-     interrupted system call, the final ACK and an answer to a server. For that
-     answer, the owner checks before preparing it and again before attempting
-     the send.
+     interrupted system call, every outgoing ACK and an answer to a server.
+     The outgoing ACK count and byte bounds are in [rx.md](rx.md),
+     section 6, points 10 and 11. For an incoming answer, the owner checks
+     before preparing it and again before attempting the send.
    - **Refusals.** At either layer a destination or clock refusal is `refused,
      not handed over`, distinct from `WouldBlock` and an OS send error. On
      refusal, end as `NotSent` if there has been no possible hand-off, or as
      `NoReply` if the call was handed over or may have been. There is no
-     repeat, including a crossed-read retry. Discard a refused final ACK. A
+     repeat, including a crossed-read retry. Discard a refused outgoing ACK. A
      refused server answer commits no identity, watermark, serial cursor or
      quota. A refusal for the mark, including doubt about time, fixes a live
      call's cause at `Deadline` and starts process cutoff. An invalid clock
@@ -908,7 +909,7 @@ is planted `[OWN]`. The lab cases follow F55.
 | F54 | the parent is started as it should be; with a shared mount in its namespace, or in the outer namespace; and so that it starts the child with a privilege left | the child makes its first call under the uid and gid meant for it; nothing is mounted; the child ends before its first call, and the mount is gone | K `isolation_is_checked` | mount all the same; start the child as the parent's user; leave the child's check out |
 | F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
 | F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
-| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, final ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
+| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
 | F58 | full receive queue, late input and refused calls around the idle drain | account for the input before dropping it; no old input supplies an answer, a reply or a ticket for the next request | L idle input | let a new call sponsor or use the backlog |
 | F59 | mark during startup, idle receive, silent call, full drain or a held device reply, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | at cutoff no sender or device reply remains, no core dump is written, pending requests fail and the parent reports a failed run; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
 | F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |

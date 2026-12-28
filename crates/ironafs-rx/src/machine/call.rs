@@ -105,6 +105,7 @@ impl Call {
                 prefix: Vec::new(),
                 gaps: [const { None }; WINDOW as usize - 1],
                 first: 1,
+                last_ack_first: 1,
                 last: None,
                 held: 0,
                 cap: start.reply_cap,
@@ -167,6 +168,7 @@ struct Gap {
 pub(super) struct ReplyState {
     pub prefix: Vec<u8>,
     pub delay: Option<AwakeInstant>,
+    pub last_ack_first: u32,
     gaps: [Option<Gap>; WINDOW as usize - 1],
     first: u32,
     last: Option<u32>,
@@ -262,13 +264,20 @@ impl ReplyState {
         {
             self.append(&gap.bytes)?;
         }
-        let ack = if self.gaps.iter().all(Option::is_none) && head.requests_ack() {
+        let gap_free = self.gaps.iter().all(Option::is_none);
+        let ack = if gap_free && head.requests_ack() {
             Some(OutgoingAck::Requested {
                 first_packet: self.first,
                 previous_packet: sequence,
                 serial: head.serial,
             })
-        } else if self.complete() {
+        } else if self.complete()
+            || gap_free
+                && self
+                    .first
+                    .checked_sub(self.last_ack_first)
+                    .is_some_and(|advance| advance >= 2)
+        {
             Some(self.delay_ack())
         } else {
             if self.delay.is_none() {
