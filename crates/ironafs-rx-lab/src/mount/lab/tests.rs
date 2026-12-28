@@ -71,11 +71,11 @@ fn refuses_invalid_cell_volume_and_word_count() {
         assert_eq!(LabMount::parse(&args).unwrap_err(), BadArgument(name));
     }
     let mut extra = ARGS.to_vec();
-    extra.push("models");
-    for count in [0, 1, 2, 3] {
+    extra.extend(["models", "extra"]);
+    for count in [0, 1, 2, 3, 6] {
         assert_eq!(
             LabMount::parse(&extra[..count]).unwrap_err(),
-            BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT"),
+            BadArgument("CELL VOLUME [SECOND-VOLUME] LOCATION-IP:PORT FILE-IP:PORT"),
         );
     }
 }

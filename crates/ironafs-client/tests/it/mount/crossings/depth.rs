@@ -106,21 +106,7 @@ fn depth_32_uses_170_tickets_for_an_unaligned_mebibyte() {
     route.prefix(&rig, DEPTH);
     rig.fs(&status);
     rig.fs(&data_body(&pieces[0], &status));
-    let (envelope, caller) = rig.caller(&mut mount);
-    let Reply::Opened { handle, .. } = mount
-        .answer(
-            &envelope,
-            MountRequest::Open {
-                caller: &caller,
-                open: regular_open(node),
-            },
-        )
-        .outcome
-        .unwrap()
-    else {
-        panic!("expected a file open at depth 32");
-    };
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let handle = rig.open_prepared_file(&mut mount, node);
     mount.forget(deepest, 1);
     mount.forget(node, 1);
 
@@ -254,7 +240,17 @@ fn process_cutoff_wins_while_a_deep_prefix_is_live() {
 
 #[test]
 fn replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges() {
-    for change in 0..5 {
+    for (change, kind, deciding_calls) in [
+        (0, 2, 2),
+        (1, 2, 2),
+        (2, 2, 4),
+        (3, 1, 1),
+        (3, 3, 1),
+        (3, 9, 1),
+        (4, 1, 5),
+        (4, 3, 5),
+        (4, 9, 5),
+    ] {
         let rig = Rig::new();
         let mut owner = rig.owner();
         qualified_start(&rig);
@@ -299,13 +295,13 @@ fn replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
             }
             3 => {
                 let mut wrong = route.holder.clone();
-                patch(&mut wrong, 4, 1);
+                patch(&mut wrong, 4, kind);
                 rig.fs(&wrong);
             }
             _ => {
                 route.selection(&rig, 1);
                 let mut wrong = route.holder.clone();
-                patch(&mut wrong, 4, 1);
+                patch(&mut wrong, 4, kind);
                 rig.fs(&wrong);
             }
         }
@@ -314,12 +310,149 @@ fn replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
             VfsError::Stale,
         );
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        assert_eq!(rig.calls().len() - before, 9 + [2, 2, 4, 1, 5][change]);
+        assert_eq!(rig.calls().len() - before, 9 + deciding_calls);
         route.prefix(&rig, 32);
         rig.fs(&route.holder);
         let handle = open_directory(&rig, &mut mount, node);
         assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
     }
+}
+
+#[test]
+fn replay_compares_the_binding_root_across_edges() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let route = Route::new(&rig);
+    let node = route.build(&rig, &mut mount);
+
+    // Edge 1 returns to the full FileId that held edge 0.
+    for (word, value) in [(12, 2048), (16, 99)] {
+        route.prefix(&rig, 1);
+        route.selection(&rig, 1);
+        let mut root = route.holder.clone();
+        patch(&mut root, word, value);
+        rig.fs(&root);
+        let before = rig.calls().len();
+        refused(
+            lookup_name(&rig, &mut mount, node, b"data"),
+            VfsError::Stale,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(rig.calls().len() - before, 14);
+    }
+    route.prefix(&rig, DEPTH);
+    rig.fs(&route.holder);
+    let handle = open_directory(&rig, &mut mount, node);
+    assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
+}
+
+#[test]
+fn handles_replay_after_forgetting_the_non_root_holder_and_open_nodes() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let route = Route::new(&rig);
+    route.prefix(&rig, 1);
+    let holder = entry(lookup_name(&rig, &mut mount, ROOT, component(0).as_bytes()));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    route.prefix(&rig, 2);
+    let crossed = entry(lookup_name(
+        &rig,
+        &mut mount,
+        holder,
+        component(1).as_bytes(),
+    ));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    route.prefix(&rig, 2);
+    rig.fs(&route.holder);
+    let directory = open_directory(&rig, &mut mount, crossed);
+    let status = rig.file_status(4);
+    route.prefix(&rig, 2);
+    for body in [&route.holder, &route.directory, &status] {
+        rig.fs(body);
+    }
+    let file = entry(lookup_name(&rig, &mut mount, crossed, b"data"));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    route.prefix(&rig, 2);
+    rig.fs(&status);
+    rig.fs(&data_body(b"data", &status));
+    let handle = rig.open_prepared_file(&mut mount, file);
+
+    let before = rig.calls();
+    for node in [holder, crossed, file] {
+        mount.forget(node, 1);
+        let (env, caller) = rig.caller(&mut mount);
+        refused(
+            mount.answer(
+                &env,
+                MountRequest::GetAttributes {
+                    caller: &caller,
+                    node,
+                },
+            ),
+            VfsError::Stale,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+    let (env, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &env,
+            MountRequest::OpenDirectory {
+                caller: &caller,
+                node: crossed,
+            },
+        ),
+        VfsError::Stale,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.calls(), before);
+
+    route.prefix(&rig, 2);
+    rig.fs(&route.holder);
+    rig.fs(&route.directory);
+    let page = listing(rig.page(&mut mount, &directory, crossed, Cookie::START));
+    assert_ne!(page.entries(), []);
+    finish(
+        &mut mount,
+        HeldReply::Answer,
+        SettledReply::Accepted {
+            entries: page.entries().len(),
+        },
+    );
+    route.prefix(&rig, 2);
+    rig.fs(&status);
+    rig.fs(&data_body(b"data", &status));
+    let Reply::Data(data) = rig.read(&mut mount, &handle, file, 1, 2).outcome.unwrap() else {
+        panic!("expected file data after FORGET");
+    };
+    assert_eq!(data.as_bytes(), b"at");
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    route.prefix(&rig, 1);
+    let new_holder = entry(lookup_name(&rig, &mut mount, ROOT, component(0).as_bytes()));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_ne!(new_holder, holder);
+    route.prefix(&rig, 2);
+    let new_crossed = entry(lookup_name(
+        &rig,
+        &mut mount,
+        new_holder,
+        component(1).as_bytes(),
+    ));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_ne!(new_crossed, crossed);
+
+    let before = rig.calls();
+    assert_eq!(
+        mount.release(HandleKind::Directory, crossed, &directory),
+        Ok(())
+    );
+    assert_eq!(mount.release(HandleKind::File, file, &handle), Ok(()));
+    assert_eq!(rig.calls(), before);
 }
 
 #[test]

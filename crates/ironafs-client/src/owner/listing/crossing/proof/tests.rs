@@ -7,15 +7,30 @@ use super::*;
 use crate::owner::listing::crossing::{
     CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput,
 };
-use crate::{Close, Owner, PublishError, Server};
+use crate::{
+    Close, HeldReply, MountConfig, MountRequest, MountRunner, Owner, PublishError, Server,
+    SettledReply,
+};
 use ironafs_proto::{Uniquifier, Vnode, VolumeId};
-use ironafs_test_support::Flag;
+use ironafs_test_support::{Flag, SeededRng};
+use ironafs_vfs::{
+    Attestation, BindingId, ContextId, CredentialGeneration, Envelope, Extensions, Mint, Name,
+    Reply, RequestId, VfsError,
+};
 use std::{net::Ipv4Addr, sync::Arc};
 
 use crate::owner::listing::tests::prepared::{fixture, script};
 
 use fixture::{Frames, VOLUME, data_body, endpoint, inputs, patch, queue_body, status_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
+
+use fixture::crossing::{SECOND, second_entry};
+
+fn crossing_entries(frames: &Frames) -> [Vec<u8>; 2] {
+    let mut binding = frames.replies[0].clone();
+    patch(&mut binding, 996, VOLUME + 1);
+    [binding, second_entry(frames, VOLUME + 2)]
+}
 
 fn prepared(verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck)) {
     prepared_case(false, |owner, check, _| verify(owner, check));
@@ -38,15 +53,9 @@ fn prepared_listing(
     let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
     let root = super::super::volume_root(VolumeId(VOLUME));
     let second = super::super::volume_root(VolumeId(VOLUME + 2));
-    let mut entry = frames.replies[0].clone();
-    patch(&mut entry, 996, VOLUME + 1);
-    queue_body(&io, 1, endpoint(0), &entry);
+    let [binding, second_entry] = crossing_entries(&frames);
+    queue_body(&io, 1, endpoint(0), &binding);
     queue_body(&io, 2, endpoint(0), &frames.replies[1]);
-    for (word, byte) in entry.as_chunks_mut::<4>().0.iter_mut().zip(b"vol.only2") {
-        word[3] = *byte;
-    }
-    patch(&mut entry, 992, VOLUME + 2);
-    patch(&mut entry, 996, VOLUME + 3);
     let (contents, holder) = fixture::crossing::full_holder(&frames);
     let text = b"%vol.only2.";
     let mut link = status_body(&frames, 3, u32::try_from(text.len()).unwrap(), [8; 2]);
@@ -64,7 +73,7 @@ fn prepared_listing(
             queue_body(&io, call, endpoint(2), body);
         }
         if call == 4 {
-            queue_body(&io, 3, endpoint(0), &entry);
+            queue_body(&io, 3, endpoint(0), &second_entry);
             queue_body(&io, 4, endpoint(0), &frames.replies[1]);
         }
         call += 1;
@@ -95,7 +104,7 @@ fn prepared_listing(
     let outcome = owner.prepare_crossing(
         &request,
         CrossingInput {
-            second: b"vol.only2",
+            second: SECOND,
             binding_root: root,
             file: root,
             operation: CrossingOperation::ReadDirectory(snapshot),
@@ -440,6 +449,111 @@ fn held_crossing_stops_on_policy_or_permit_loss() {
             assert!(matches!(claim(owner, check), Err(PublishError::Refused(_))));
         });
     }
+}
+
+#[test]
+fn veto_while_replaying_a_crossed_node_ends_the_mount() {
+    let frames = Frames::new(0);
+    let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+    // Seed the last count so one unsolicited callback can latch the veto.
+    crate::owner::exhaust_suspect_count(&mut owner);
+    let cap_draw = SeededRng::new(42);
+    let [binding, second] = crossing_entries(&frames);
+    let address = &frames.replies[1];
+    let (contents, holder) = fixture::crossing::full_holder(&frames);
+    let location = |call, entry: &[u8]| {
+        queue_body(&io, call, endpoint(0), entry);
+        queue_body(&io, call + 1, endpoint(0), address);
+    };
+    location(1, &binding);
+    location(3, &second);
+    for call in [1, 2] {
+        queue_body(&io, call, endpoint(2), &holder);
+    }
+    let scope = BindingId(5);
+    let mut mount = MountRunner::start_two_volumes(
+        &mut owner,
+        MountConfig {
+            volume: frames.name,
+            location: fixture::VL,
+            location_loopback_only: false,
+            file_addresses: &[fixture::FILE],
+            binding: scope,
+            context: ContextId(6),
+            generation: CredentialGeneration(7),
+            permitted_uid: 1000,
+        },
+        SECOND,
+        Mint::new(),
+        &cap_draw,
+        Arc::new(Flag::default()),
+    )
+    .unwrap();
+
+    let arrival = |mount: &mut MountRunner<'_, '_, Script>, id| {
+        let env = Envelope {
+            binding: scope,
+            ingress: mount.arrive(RequestId(id)).unwrap(),
+            extensions: Extensions::new(),
+        };
+        (
+            env,
+            mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap(),
+        )
+    };
+    let text = b"%vol.only2.";
+    let mut link = status_body(&frames, 3, u32::try_from(text.len()).unwrap(), [8; 2]);
+    patch(&mut link, 36, 0o644);
+    io.would_block();
+    location(5, &binding);
+    for (call, body) in (3..).zip([&holder, &contents, &link, &data_body(text, &link)]) {
+        queue_body(&io, call, endpoint(2), body);
+    }
+    location(7, &second);
+    queue_body(&io, 7, endpoint(2), &holder);
+    let (env, caller) = arrival(&mut mount, 1);
+    let root = mount.root();
+    let Reply::Entry(entry) = mount
+        .answer(
+            &env,
+            MountRequest::Lookup {
+                caller: &caller,
+                parent: root,
+                name: Name::new(fixture::crossing::component(0).as_bytes()).unwrap(),
+            },
+        )
+        .outcome
+        .unwrap()
+    else {
+        panic!("crossed entry");
+    };
+    let accepted = SettledReply::Accepted { entries: 0 };
+    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+    mount.settle(accepted);
+    assert!(!mount.end());
+
+    io.would_block();
+    location(9, &binding);
+    queue_body(&io, 8, endpoint(2), &holder);
+    io.read(fixture::suspect());
+    queue_body(&io, 9, endpoint(2), &contents);
+    let (env, caller) = arrival(&mut mount, 2);
+    assert!(matches!(
+        mount
+            .answer(
+                &env,
+                MountRequest::GetAttributes {
+                    caller: &caller,
+                    node: entry.node,
+                }
+            )
+            .outcome,
+        Err(VfsError::Stale)
+    ));
+    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+    mount.settle(accepted);
+    assert!(mount.end());
 }
 
 #[test]

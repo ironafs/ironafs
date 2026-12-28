@@ -92,7 +92,7 @@ pub(super) fn run() -> io::Result<RunVerdict> {
             concat!(
                 "expected mount MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID or ",
                 "mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID ",
-                "CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT",
+                "CELL VOLUME [SECOND-VOLUME] LOCATION-IP:PORT FILE-IP:PORT",
             ),
         )),
     }

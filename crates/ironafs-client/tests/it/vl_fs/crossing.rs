@@ -1,11 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Maximum holding directories shared by runner and claim tests.
+//! Two-volume fixtures shared by runner and claim tests.
 
 use super::*;
 
 pub(crate) const DEPTH: usize = 32;
+
+pub(crate) const SECOND: &[u8] = b"vol.only2";
+
+pub(crate) fn second_entry(frames: &Frames, volume: u32) -> Vec<u8> {
+    let mut second = frames.replies[0].clone();
+    for (word, byte) in second.as_chunks_mut::<4>().0.iter_mut().zip(SECOND) {
+        word[3] = *byte;
+    }
+    patch(&mut second, 992, volume);
+    patch(&mut second, 996, volume + 1);
+    second
+}
 
 pub(crate) fn component(index: usize) -> String {
     format!("edge{index:02}")

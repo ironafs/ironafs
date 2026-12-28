@@ -8,16 +8,10 @@ use super::*;
 mod depth;
 mod matrix;
 
-const SECOND: &[u8] = b"vol.only2";
+use crate::vl_fs::crossing::{self, SECOND};
 
 fn second_entry(rig: &Rig, volume: u32) -> Vec<u8> {
-    let mut second = rig.frames.replies[0].clone();
-    for (word, byte) in second.as_chunks_mut::<4>().0.iter_mut().zip(SECOND) {
-        word[3] = *byte;
-    }
-    patch(&mut second, 992, volume);
-    patch(&mut second, 996, volume + 1);
-    second
+    crossing::second_entry(&rig.frames, volume)
 }
 
 fn second_location(rig: &Rig, entry: &[u8], address: Option<&[u8]>) {
@@ -330,18 +324,7 @@ fn crosses_lists_opens_and_reads_after_forget() {
     queue_edge(&rig, &second);
     rig.fs(&file);
     rig.fs(&data_body(b"data", &file));
-    let (envelope, caller) = rig.caller(&mut mount);
-    let answer = mount.answer(
-        &envelope,
-        MountRequest::Open {
-            caller: &caller,
-            open: regular_open(node),
-        },
-    );
-    let Reply::Opened { handle, .. } = answer.outcome.unwrap() else {
-        panic!("expected crossed file open");
-    };
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let handle = rig.open_prepared_file(&mut mount, node);
 
     queue_edge(&rig, &second);
     rig.fs(&file);
@@ -387,11 +370,12 @@ fn crosses_lists_opens_and_reads_after_forget() {
 
 #[test]
 fn mount_text_denial_precedes_nul_and_version_precedes_denial() {
-    for (mask, changed, break_at_claim, error) in [
-        (0, false, false, VfsError::Access),
-        (0, true, false, VfsError::Stale),
-        (8, false, false, VfsError::Protocol),
-        (8, false, true, VfsError::Protocol),
+    for (masks, changed, break_at_claim, error) in [
+        ([0, 0], false, false, VfsError::Access),
+        ([0, 0], true, false, VfsError::Stale),
+        ([8, 8], false, false, VfsError::Protocol),
+        ([8, 8], false, true, VfsError::Protocol),
+        ([8, 0], false, false, VfsError::Protocol),
     ] {
         let rig = Rig::new();
         let mut owner = rig.owner();
@@ -401,7 +385,7 @@ fn mount_text_denial_precedes_nul_and_version_precedes_denial() {
         let (holder, directory) = rig.directory(21);
         let text = b"%vol.\0nly2.";
         let planning = text_status(&rig, text, [8; 2]);
-        let mut fetched = text_status(&rig, text, [mask; 2]);
+        let mut fetched = text_status(&rig, text, masks);
         if changed {
             patch(&mut fetched, 16, 49);
         }
@@ -430,10 +414,12 @@ fn mount_text_denial_precedes_nul_and_version_precedes_denial() {
 
 #[test]
 fn holder_denial_and_version_refusals_stop_before_target() {
-    for (planning_mask, fetched_version, error) in [
+    for (planning_mask, fetch, error) in [
         (0, None, VfsError::Access),
-        (8, Some(21), VfsError::Access),
-        (8, Some(22), VfsError::Stale),
+        (8, Some((21, 0)), VfsError::Access),
+        (8, Some((22, 0)), VfsError::Stale),
+        (8, Some((22, 8)), VfsError::Stale),
+        (8, Some((21, 8)), VfsError::Protocol),
     ] {
         let rig = Rig::new();
         let mut owner = rig.owner();
@@ -443,12 +429,12 @@ fn holder_denial_and_version_refusals_stop_before_target() {
         patch(&mut holder, 28, planning_mask);
         patch(&mut holder, 32, planning_mask);
         rig.queue(&[&holder]);
-        if let Some(version) = fetched_version {
+        if let Some((version, grant)) = fetch {
             // The bytes would be refused if the version and the grant allowed decoding.
             directory[8..STATUS_START].fill(0);
             patch(&mut directory, STATUS_START + 16, version);
-            patch(&mut directory, STATUS_START + 28, 0);
-            patch(&mut directory, STATUS_START + 32, 0);
+            patch(&mut directory, STATUS_START + 28, grant);
+            patch(&mut directory, STATUS_START + 32, grant);
             rig.fs(&directory);
         }
         let before = rig.calls().len();
@@ -456,12 +442,38 @@ fn holder_denial_and_version_refusals_stop_before_target() {
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(
             &rig.calls()[before..],
-            &[527, 533, 132, 65537][..3 + usize::from(fetched_version.is_some())]
+            &[527, 533, 132, 65537][..3 + usize::from(fetch.is_some())]
         );
+        if error == VfsError::Protocol {
+            rig.fs_connection.set(rig.fs_connection.get() + 4);
+            rig.fs_call.set(0);
+        }
         queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
         entry(lookup(&rig, &mut mount, ROOT));
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
     }
+}
+
+#[test]
+fn break_after_holder_status_refuses_its_fetch() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let (holder, contents) = rig.directory(21);
+    let before = rig.calls().len();
+    rig.queue(&[&holder]);
+    // Deliver the break after the planning reply and before any fetch bytes.
+    rig.script.read(suspect());
+    rig.fs(&contents);
+    refused(lookup(&rig, &mut mount, ROOT), VfsError::Stale);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(&rig.calls()[before..], [527, 533, 132, 65537]);
+    assert_eq!(rig.script.unread(), 0);
+    assert!(!mount.end());
+    queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+    entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
 }
 
 #[test]

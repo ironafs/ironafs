@@ -109,8 +109,8 @@ def check(path, expected_parent, fd):
         assert identity(os.fstat(up)) == identity(os.stat(expected_parent)), path
     finally:
         os.close(up)
-    os.fchdir(fd)
-    assert os.getcwd() == path, (path, os.getcwd())
+    descriptor_path = os.readlink(f"/proc/self/fd/{fd}")
+    assert descriptor_path == path, (path, descriptor_path)
 
 a, b = os.open(left, flags), os.open(right, flags)
 try:
@@ -139,8 +139,14 @@ try:
         finally:
             os.close(fd)
     assert os.stat(root + "/self").st_ino != base.st_ino
-    os.fchdir(a)
-    assert identity(os.stat("../enter")) == identity(first)
+    assert identity(os.stat("../enter", dir_fd=a)) == identity(first)
+    for directory in (left, root + "/left"):
+        try:
+            os.chdir(directory)
+        except OSError as failure:
+            assert failure.errno == errno.EACCES, (directory, failure)
+        else:
+            raise AssertionError(f"chdir admitted: {directory}")
     assert os.path.isdir(root + "/self/../self/left/enter")
     for path in (root + "/self/self", root + "/self/self-alias", left + "/back/left/enter"):
         try:
@@ -150,7 +156,6 @@ try:
         else:
             raise AssertionError("repeated crossing was admitted")
 finally:
-    os.chdir("/")
     os.close(b)
     os.close(a)
 "#,
@@ -569,9 +574,20 @@ else:
     raise AssertionError("edge 33 was admitted")
 
 # Traverse the same edges again after ascent, with no depth inherited from the prior path.
-os.chdir(deep)
-os.chdir("/".join([".."] * 32))
-assert os.getcwd() == root
+flags = os.O_RDONLY | os.O_DIRECTORY
+fd = os.open(deep, flags)
+try:
+    assert os.readlink(f"/proc/self/fd/{fd}") == deep
+    ascent = "/".join([".."] * 32)
+    up = os.open(ascent, flags, dir_fd=fd)
+    try:
+        assert os.readlink(f"/proc/self/fd/{up}") == root
+        base, reached = os.stat(root), os.fstat(up)
+        assert (base.st_dev, base.st_ino) == (reached.st_dev, reached.st_ino)
+    finally:
+        os.close(up)
+finally:
+    os.close(fd)
 with open(deep + "/large", "rb", buffering=0) as data:
     seen = os.pread(data.fileno(), 1048576, 17)
     cycle = bytes(range(251))
@@ -652,6 +668,8 @@ with open(left + "/one", "rb", buffering=0) as first, open(right + "/one", "rb",
         for state_change, expected in (
             ("holder-status-denied,second-offline", errno.EACCES),
             ("holder-status-denied,second-malformed", errno.EACCES),
+            ("holder-status-denied,second-silent", errno.EACCES),
+            ("holder-status-denied,second-abort", errno.EACCES),
             ("second-offline", errno.ENETDOWN),
             ("second-malformed", errno.EIO),
             ("second-abort", errno.EIO),

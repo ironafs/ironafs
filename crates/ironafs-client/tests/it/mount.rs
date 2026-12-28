@@ -253,6 +253,10 @@ impl Rig {
         first_piece: &[u8],
     ) -> HandleCap {
         self.queue(&[status, &data_body(first_piece, status)]);
+        self.open_prepared_file(mount, node)
+    }
+
+    fn open_prepared_file(&self, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
         let (env, caller) = self.caller(mount);
         let completion = mount.answer(
             &env,

@@ -68,7 +68,11 @@ impl AnswerCheck {
         tables: &mut MountTables,
     ) -> (Result<Reply, VfsError>, Option<ReadFence>) {
         if self.crossing {
-            if matches!(outcome, Err(VfsError::Busy)) {
+            // A refusal produced after a successful read uses only the deadline.
+            let local_failure = outcome.is_err()
+                && matches!(&self.read, Some(ReadFence::Crossing(_, decision, _, _))
+                    if decision.outcome.is_ok());
+            if local_failure || matches!(outcome, Err(VfsError::Busy)) {
                 return (outcome, None);
             }
             if self.read.is_some() || outcome.is_err() {

@@ -30,22 +30,7 @@ fn file_open(rig: &Rig, mount: &mut Runner<'_, '_>, root: NodeId) -> (NodeId, Ha
     let file = rig.file_status(4);
     rig.fs(&file);
     rig.fs(&data_body(b"data", &file));
-    let (env, caller) = rig.caller(mount);
-    let Reply::Opened { handle, .. } = mount
-        .answer(
-            &env,
-            MountRequest::Open {
-                caller: &caller,
-                open: regular_open(node),
-            },
-        )
-        .outcome
-        .unwrap()
-    else {
-        panic!("expected file open")
-    };
-    finish(mount, HeldReply::Answer, ACCEPTED);
-    (node, handle)
+    (node, rig.open_prepared_file(mount, node))
 }
 
 fn information(
@@ -56,6 +41,42 @@ fn information(
 ) -> Completion {
     let env = rig.arrive(mount);
     mount.answer(&env, MountRequest::GetInformation { handle, node })
+}
+
+#[test]
+fn live_crossed_node_checks_replaced_id_before_site() {
+    for unusable_site in [false, true] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        let node = crossed(&rig, &mut mount);
+        let mut changed = second_entry(&rig, VOLUME + 4);
+        if unusable_site {
+            patch(&mut changed, 1008, 0x5000);
+        }
+        queue_selection(&rig);
+        second_location(&rig, &changed, None);
+        let before = rig.calls().len();
+        let (env, caller) = rig.caller(&mut mount);
+        refused(
+            mount.answer(
+                &env,
+                MountRequest::GetAttributes {
+                    caller: &caller,
+                    node,
+                },
+            ),
+            VfsError::Stale,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(
+            &rig.calls()[before..],
+            [527, 533, 132, 65537, 132, 65537, 527]
+        );
+        let handle = directory_open(&rig, &mut mount, node);
+        assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
+    }
 }
 
 #[test]
@@ -244,6 +265,79 @@ fn missing_values_binding_failure_and_rights_recover_with_cookies() {
 }
 
 #[test]
+fn holder_grant_cannot_authorize_a_target_file_fetch() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let root = crossed(&rig, &mut mount);
+    let (node, handle) = file_open(&rig, &mut mount, root);
+    let status = rig.file_status(4);
+
+    queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+    rig.fs(&status);
+    rig.abort(13);
+    let before = rig.calls().len();
+    // Read permission is decided by the target FetchData64 call. Its
+    // unmapped abort uses the generic call failure for this mount.
+    refused(
+        rig.read(&mut mount, &handle, node, 0, 4),
+        VfsError::Protocol,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(&rig.calls()[before + 9..], [132, 65537]);
+
+    queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+    rig.fs(&status);
+    rig.fs(&data_body(b"data", &status));
+    let Reply::Data(data) = rig.read(&mut mount, &handle, node, 0, 4).outcome.unwrap() else {
+        panic!("target grant did not restore the read");
+    };
+    assert_eq!(data.as_bytes(), b"data");
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
+}
+
+#[test]
+fn denied_holder_stops_before_silent_or_aborting_target() {
+    for abort in [false, true] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        let root = crossed(&rig, &mut mount);
+        let (node, handle) = file_open(&rig, &mut mount, root);
+
+        let (mut holder, _) = rig.directory(21);
+        patch(&mut holder, 28, 0);
+        patch(&mut holder, 32, 0);
+        rig.queue(&[&holder]);
+        if abort {
+            let (peer, service, _) = endpoint(0);
+            rig.script.read_at(
+                peer,
+                LOCAL,
+                false,
+                packet(
+                    [42, rig.vl_connection.get(), rig.vl_call.get() + 1, 0, 1],
+                    4,
+                    0,
+                    service,
+                    &1_i32.to_be_bytes(),
+                ),
+            );
+        }
+        let before = rig.calls().len();
+        refused(rig.read(&mut mount, &handle, node, 0, 4), VfsError::Access);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], [527, 533, 132]);
+        assert_eq!(rig.script.unread(), 0);
+        assert!(!mount.end());
+        assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
+    }
+}
+
+#[test]
 fn mount_text_lengths_grants_and_root_kinds_stop_at_the_deciding_call() {
     for length in [0, 4096] {
         let rig = Rig::new();
@@ -331,6 +425,61 @@ fn mount_text_lengths_grants_and_root_kinds_stop_at_the_deciding_call() {
             },
         );
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn failed_open_nonce_needs_only_the_deadline() {
+    for directory in [false, true] {
+        for expired in [false, true] {
+            let rig = Rig::new();
+            let mut owner = rig.owner();
+            qualified_start(&rig);
+            let mut mount = start(&rig, &mut owner).unwrap();
+            let root = crossed(&rig, &mut mount);
+            let node = if directory {
+                queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+                rig.fs(&rig.directory(31).0);
+                root
+            } else {
+                let (status, contents) = rig.directory(31);
+                let file = rig.file_status(4);
+                queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+                for body in [&status, &contents, &file] {
+                    rig.fs(body);
+                }
+                let node = entry(lookup(&rig, &mut mount, root));
+                finish(&mut mount, HeldReply::Answer, ACCEPTED);
+                queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+                rig.fs(&file);
+                rig.fs(&data_body(b"data", &file));
+                node
+            };
+            let (env, caller) = rig.caller(&mut mount);
+            rig.cap_draw.set_failing(true);
+            let operation = if directory {
+                MountRequest::OpenDirectory {
+                    caller: &caller,
+                    node,
+                }
+            } else {
+                MountRequest::Open {
+                    caller: &caller,
+                    open: regular_open(node),
+                }
+            };
+            refused(mount.answer(&env, operation), VfsError::Protocol);
+            assert_eq!(rig.script.unread(), 0);
+            rig.script.read(suspect());
+            if expired {
+                rig.time.suspend(Duration::from_secs(20));
+                assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::TimedOut));
+                mount.settle(SettledReply::NotAccepted);
+            } else {
+                finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            }
+            assert!(!mount.end());
+        }
     }
 }
 

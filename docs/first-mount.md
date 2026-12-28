@@ -34,7 +34,7 @@ From the fixture's private mount namespace, use an existing mount point and
 supply the outer mount namespace and the serving account's nonzero UID and GID.
 
 ```text
-ironafs-rx-mount mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT
+ironafs-rx-mount mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL VOLUME [SECOND-VOLUME] LOCATION-IP:PORT FILE-IP:PORT
 ```
 
 Use a base read/write volume name and two individual IPv4 endpoints with

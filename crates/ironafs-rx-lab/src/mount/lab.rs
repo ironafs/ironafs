@@ -33,7 +33,11 @@ impl<'a> LabMount<'a> {
         let (cell_name, volume_name, second, location, file) = match words {
             [cell, volume, location, file] => (cell, volume, None, location, file),
             [cell, volume, second, location, file] => (cell, volume, Some(second), location, file),
-            _ => return Err(BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT")),
+            _ => {
+                return Err(BadArgument(
+                    "CELL VOLUME [SECOND-VOLUME] LOCATION-IP:PORT FILE-IP:PORT",
+                ));
+            }
         };
         let cell = cell(cell_name.as_ref())?;
         let first = volume(volume_name.as_ref())?;
