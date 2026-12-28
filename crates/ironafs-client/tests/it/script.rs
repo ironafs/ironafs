@@ -81,6 +81,7 @@ struct Packets {
     reads: usize,
     read_effects: BTreeMap<usize, Box<dyn FnOnce()>>,
     send_effect: Option<Box<dyn FnOnce()>>,
+    after_send: Option<Box<dyn FnOnce()>>,
 }
 
 impl Script {
@@ -115,6 +116,11 @@ impl Script {
     /// Runs `effect` inside the next send, in place of one set before for it.
     pub(crate) fn during_next_send(&self, effect: impl FnOnce() + 'static) {
         self.0.borrow_mut().send_effect = Some(Box::new(effect));
+    }
+
+    /// Runs the effect after the next send has been recorded.
+    pub(crate) fn after_next_send(&self, effect: impl FnOnce() + 'static) {
+        self.0.borrow_mut().after_send = Some(Box::new(effect));
     }
 
     pub(crate) fn read(&self, bytes: Vec<u8>) {
@@ -199,6 +205,11 @@ impl Datagram for Script {
         let result = state.send.pop_front().unwrap_or(Io::Accepted(()));
         if result == Io::Accepted(()) {
             state.accepted += 1;
+        }
+        let after_send = state.after_send.take();
+        drop(state);
+        if let Some(effect) = after_send {
+            effect();
         }
         result
     }

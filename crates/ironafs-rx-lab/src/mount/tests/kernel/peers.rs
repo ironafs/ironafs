@@ -14,17 +14,15 @@ use std::{
 
 use ironafs_rx::{
     ServiceId,
-    packet::{
-        HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack, encode_request,
-    },
+    packet::{HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack},
 };
-use ironafs_test_support::lock;
+use ironafs_test_support::{lock, wire::fixture};
 use ironafs_time::BootInstant;
 
 use super::{cutoff::process_ended, *};
 use crate::{
     CALLBACK_PORT, IDENTITY_QUESTION,
-    model::{ENDPOINTS, Models, SECOND_VOLUME},
+    model::{ENDPOINTS, Models, SECOND_VOLUME, packet},
 };
 
 pub(super) const SOCKET_BYTES: &[u8] = b"served by the loopback socket fixture\n";
@@ -34,7 +32,7 @@ const MARK_FENCE: &[u8] = b"before mark";
 const EXIT_FENCE: &[u8] = b"after exit";
 const QUIET_FENCE: &[u8] = b"after quiet window";
 const FIRST_CONTACT: SendHeader = SendHeader {
-    epoch: 700,
+    epoch: 0x8000_02bc,
     connection: 4,
     call: 1,
     serial: 1,
@@ -45,6 +43,20 @@ const IDLE_QUESTION: SendHeader = SendHeader {
     ..FIRST_CONTACT
 };
 
+fn opening_ping(request: &[u8]) -> Vec<u8> {
+    let sr3 = include_str!("../../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
+    let hex = sr3
+        .lines()
+        .find_map(|line| line.split_once(" | ACK reason 6 first 1 w36 1 echo 0 N 1 | "))
+        .unwrap()
+        .1;
+    let mut ping = fixture(hex);
+    // Rebind the recorded PING to the opening request's identity.
+    ping[..12].copy_from_slice(&request[..12]);
+    ping[26..HEADER_SIZE].copy_from_slice(&request[26..HEADER_SIZE]);
+    ping
+}
+
 enum FirstContact {
     Opening,
     Awaiting { call: u32, root_reply: Vec<Vec<u8>> },
@@ -52,6 +64,22 @@ enum FirstContact {
 }
 
 impl FirstContact {
+    fn answer_call(header: Header, len: usize) -> Option<u32> {
+        let payload = match header.call {
+            1 => 440,
+            2 => 0,
+            _ => return None,
+        };
+        (header.epoch == FIRST_CONTACT.epoch
+            && header.connection == FIRST_CONTACT.connection
+            && header.service == FIRST_CONTACT.service
+            && header.packet_type == 1
+            && header.sequence == 1
+            && header.flags == 4
+            && len == HEADER_SIZE + payload)
+            .then_some(header.call)
+    }
+
     fn exchange(
         &mut self,
         models: &Models,
@@ -59,7 +87,6 @@ impl FirstContact {
         header: Header,
         request: &[u8],
     ) -> Option<Vec<Vec<u8>>> {
-        let mut packet = [0; PACKET_MAX];
         match self {
             Self::Opening => {
                 let root_reply = models.exchange(endpoint, request)?;
@@ -67,40 +94,31 @@ impl FirstContact {
                     &request[HEADER_SIZE..HEADER_SIZE + 4],
                     &132_u32.to_be_bytes()
                 );
-                let len = encode_request(FIRST_CONTACT, &IDENTITY_QUESTION, &mut packet).unwrap();
                 *self = Self::Awaiting {
                     call: 1,
                     root_reply,
                 };
-                Some(vec![packet[..len].to_vec()])
+                Some(vec![
+                    opening_ping(request),
+                    packet(FIRST_CONTACT, 1, 1, 5, &IDENTITY_QUESTION),
+                ])
             }
             Self::Awaiting { call, root_reply } => {
-                if header.from_initiator()
-                    || header.epoch != FIRST_CONTACT.epoch
-                    || header.connection != FIRST_CONTACT.connection
-                    || header.service != FIRST_CONTACT.service
-                    || header.call != *call
-                {
+                if Self::answer_call(header, request.len()) != Some(*call) {
                     return None;
                 }
-                let payload = if *call == 1 { 440 } else { 0 };
-                assert_eq!(
-                    (
-                        header.packet_type,
-                        header.sequence,
-                        header.flags,
-                        request.len()
-                    ),
-                    (1, 1, 4, HEADER_SIZE + payload)
-                );
                 let ack = SendHeader {
+                    // The encoder takes a client epoch. Restore the server epoch below.
+                    epoch: FIRST_CONTACT.epoch & 0x7fff_ffff,
                     call: *call,
                     serial: *call * 2,
                     ..FIRST_CONTACT
                 };
+                let mut bytes = [0; PACKET_MAX];
                 let len =
-                    encode_ack(ack, OutgoingAck::Delay { first_packet: 2 }, &mut packet).unwrap();
-                let mut replies = vec![packet[..len].to_vec()];
+                    encode_ack(ack, OutgoingAck::Delay { first_packet: 2 }, &mut bytes).unwrap();
+                bytes[..4].copy_from_slice(&FIRST_CONTACT.epoch.to_be_bytes());
+                let mut replies = vec![bytes[..len].to_vec()];
                 if *call == 1 {
                     let mut reset = [0; 48];
                     reset[..4].copy_from_slice(&213_u32.to_be_bytes());
@@ -109,8 +127,7 @@ impl FirstContact {
                         serial: 3,
                         ..FIRST_CONTACT
                     };
-                    let len = encode_request(reset_call, &reset, &mut packet).unwrap();
-                    replies.push(packet[..len].to_vec());
+                    replies.push(packet(reset_call, 1, 1, 5, &reset));
                     *call = 2;
                 } else {
                     replies.append(root_reply);
@@ -128,22 +145,17 @@ struct Packet {
     received_by: BootInstant,
     awake_received_by: AwakeInstant,
     header: Header,
+    len: usize,
     port: u16,
     second_entry: bool,
 }
 
 impl Packet {
     fn first_contact_answer(&self, file_port: u16) -> Option<u32> {
-        let header = self.header;
-        (self.port == file_port
-            && header.epoch == FIRST_CONTACT.epoch
-            && header.connection == FIRST_CONTACT.connection
-            && header.service == FIRST_CONTACT.service
-            && header.packet_type == 1
-            && header.sequence == 1
-            && header.flags == 4
-            && matches!(header.call, 1 | 2))
-        .then_some(header.call)
+        if self.port != file_port {
+            return None;
+        }
+        FirstContact::answer_call(self.header, self.len)
     }
 }
 
@@ -337,9 +349,11 @@ impl Peers {
             thread::sleep(left.min(Duration::from_millis(100)));
         }
 
-        let mut bytes = [0; PACKET_MAX];
-        let len = encode_request(IDLE_QUESTION, &IDENTITY_QUESTION, &mut bytes).unwrap();
-        assert_eq!(self.sockets[1].send_to(&bytes[..len], CLIENT).unwrap(), len);
+        let bytes = packet(IDLE_QUESTION, 1, 1, 5, &IDENTITY_QUESTION);
+        assert_eq!(
+            self.sockets[1].send_to(&bytes, CLIENT).unwrap(),
+            bytes.len()
+        );
     }
 
     pub(super) fn assert_no_callback_answers(&self) {
@@ -496,6 +510,7 @@ fn record(
             received_by,
             awake_received_by,
             header,
+            len,
             port,
             second_entry,
         });
