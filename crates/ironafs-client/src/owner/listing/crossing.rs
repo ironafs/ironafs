@@ -604,8 +604,10 @@ impl<D: Datagram> Owner<'_, D> {
         claim: &CrossingClaim,
         admission: impl FnOnce() -> Result<(), PublishError>,
     ) -> Result<(), PublishError> {
+        let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
         let current = self.pending_read == Some(check.sequence);
         self.claim_deadline(deadline)?;
+        drained?;
         if !current || !Arc::ptr_eq(&check.owner, &self.identity) || check.deadline != deadline {
             return Err(PublishError::Stale);
         }
@@ -721,7 +723,7 @@ impl VolumeRead<'_> {
             return Err(ListingError::VolumeMismatch);
         }
         let plan = FetchPlan::for_mount_text(child).map_err(ListingError::Plan)?;
-        self.observe_grant(Operation::ReadMountText, false)?;
+        let _ = self.observe_grant(Operation::ReadMountText, false);
         let planning = self
             .tickets
             .last()
@@ -746,7 +748,7 @@ impl VolumeRead<'_> {
         if recorded.is_some_and(|edge| edge.target != target) {
             return Err(ListingError::VolumeMismatch);
         }
-        if depth >= MAX_DEPTH || self.ledger()?.repeated(child.fid, depth) {
+        if depth + 1 >= MAX_DEPTH || self.ledger()?.repeated(child.fid, depth) {
             return Err(ListingError::LinkOrMount);
         }
         let location = if let Some(location) = self.ledger()?.qualified(target) {
