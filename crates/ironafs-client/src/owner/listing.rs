@@ -17,9 +17,10 @@ use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Loca
 use ironafs_time::{Deadline, WatchRef};
 use ironafs_vfs::{LinkTarget, MAX_LINK_TARGET_BYTES};
 
-use super::calls::{PublicationEnd, check_time};
+use super::calls::{ListingFence, PublicationEnd, check_time};
 use super::{Call, Connection, OpenRefusal, Owner, PublishError, ResultReply, Server, Ticket};
 use crate::Datagram;
+use crate::mount_tables::chains::VolumeSlot;
 
 pub(super) mod crossing;
 mod error;
@@ -51,14 +52,7 @@ pub(crate) struct VolumeRead<'r> {
 enum ReadMode {
     Standalone,
     Mount,
-    Startup,
-}
-
-/// Two-name reads use a single hand-off and fence earlier replies.
-#[derive(Clone, Copy)]
-enum ListingFence<'a> {
-    Legacy,
-    Checked(&'a [Ticket]),
+    Startup(VolumeSlot),
 }
 
 #[derive(Clone, Copy)]
@@ -1042,7 +1036,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             addresses
                 .decode(&result.reply.bytes)
                 .map_err(|error| match fence {
-                    ListingFence::Checked(_) => ListingError::Protocol(error),
+                    ListingFence::Checked(_) | ListingFence::FirstRoot(_) => {
+                        ListingError::Protocol(error)
+                    }
                     ListingFence::Legacy => ListingError::Address(error),
                 }),
         )?;
@@ -1073,7 +1069,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         (planning, fits): (Option<&Ticket>, impl FnMut(&[u8]) -> bool),
         fence: ListingFence<'_>,
     ) -> Result<(ResultReply, Connection<'a>), ListingError> {
-        if let ListingFence::Checked(earlier) = fence {
+        if let ListingFence::Checked(earlier) | ListingFence::FirstRoot(earlier) = fence {
             self.claim_deadline(request.deadline)
                 .map_err(ListingError::Publish)?;
             self.crossing_fence(earlier, request.cancel.as_ref())?;
@@ -1089,7 +1085,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 cancel: request.cancel.clone(),
                 planning,
             },
-            matches!(fence, ListingFence::Legacy),
+            fence,
             fits,
         )
         .map_err(|error| ListingError::call(procedure, &error))
@@ -1481,7 +1477,11 @@ impl VolumeRead<'_> {
                 FetchStatus::REPLY_CAP as usize,
             ),
             (None, |bytes: &[u8]| decode(bytes).is_ok()),
-            self.call_fence(),
+            if self.mode == ReadMode::Startup(VolumeSlot::Binding) {
+                ListingFence::FirstRoot(&self.tickets)
+            } else {
+                self.call_fence()
+            },
         )?;
         let mut ticket = result
             .ticket
@@ -1490,7 +1490,7 @@ impl VolumeRead<'_> {
             self.connection,
             decode(&result.reply.bytes).map_err(ListingError::from),
         )?;
-        if self.mode == ReadMode::Startup || self.crossing.is_some() {
+        if matches!(self.mode, ReadMode::Startup(_)) || self.crossing.is_some() {
             owner.crossing_fence(&self.tickets, self.request.cancel.as_ref())?;
         }
         ticket.volume = Some(fid.volume);
@@ -1622,7 +1622,7 @@ impl VolumeRead<'_> {
     }
 
     fn call_fence(&self) -> ListingFence<'_> {
-        if self.mode == ReadMode::Startup || self.crossing.is_some() {
+        if matches!(self.mode, ReadMode::Startup(_)) || self.crossing.is_some() {
             ListingFence::Checked(&self.tickets)
         } else {
             ListingFence::Legacy
@@ -1633,7 +1633,7 @@ impl VolumeRead<'_> {
         if let Some(ledger) = &mut self.crossing {
             return ledger.reserve(&mut self.tickets);
         }
-        if self.mode == ReadMode::Startup {
+        if matches!(self.mode, ReadMode::Startup(_)) {
             return crossing::reserve_startup_ticket(&mut self.tickets);
         }
         if self.tickets.len() == MAX_TICKETS {

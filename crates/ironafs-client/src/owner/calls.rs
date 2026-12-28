@@ -124,6 +124,14 @@ pub(super) enum PublicationEnd {
     Status,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ListingFence<'a> {
+    Legacy,
+    Checked(&'a [Ticket]),
+    /// The startup binding root can repeat after a first-contact reset.
+    FirstRoot(&'a [Ticket]),
+}
+
 pub(super) struct Active<'a> {
     pub(super) link: Connection<'a>,
     pub(super) id: CallId,
@@ -255,13 +263,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     #[must_use]
     pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
         self.pending_read = None;
-        self.take_with(true, |_| true)
+        self.take_with(ListingFence::Legacy, |_| true)
     }
 
     /// A discarded whole reply can keep its connection only if it fits the call.
     fn take_with(
         &mut self,
-        retry: bool,
+        fence: ListingFence<'_>,
         fits: impl FnOnce(&[u8]) -> bool,
     ) -> Option<Result<ResultReply, CallError>> {
         self.finish_close();
@@ -273,13 +281,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let verdict = self.verdict(&call, &outcome);
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
-        if retry
+        if matches!(fence, ListingFence::Legacy)
             && !bad_discard
             && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
             && !call.retried
             && call.ticket.is_some()
         {
+            if let ListingFence::FirstRoot(earlier) = fence
+                && let Err(error) = self.crossing_fence(earlier, call.cancel.as_ref())
+            {
+                return Some(Err(match error {
+                    PublishError::Refused(cause) => rpc(cause, true),
+                    _ => CallError::Stale,
+                }));
+            }
             match self.next_id() {
                 Ok(id) => {
                     call.id = CallId(id);
@@ -373,7 +389,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     _ => CallError::Stale,
                 })?;
         }
-        self.fetch_with_link(call, true, |_| true)
+        self.fetch_with_link(call, ListingFence::Legacy, |_| true)
             .map(|(reply, _)| reply)
     }
 
@@ -381,13 +397,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub(super) fn fetch_with_link(
         &mut self,
         call: Call<'_>,
-        retry: bool,
+        fence: ListingFence<'_>,
         mut fits: impl FnMut(&[u8]) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), CallError> {
         let link = self.begin_call(call).map_err(CallError::Rpc)?;
         loop {
             let idle = self.turn();
-            if let Some(result) = self.take_with(retry, &mut fits) {
+            if let Some(result) = self.take_with(fence, &mut fits) {
                 return result.map(|reply| (reply, link));
             }
             if idle && let Some(call) = &self.active {
@@ -583,6 +599,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         for ticket in tickets {
             self.fence_ticket(ticket)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn crossing_fence(
+        &self,
+        tickets: &[Ticket],
+        cancel: &dyn Watch,
+    ) -> Result<(), PublishError> {
+        for ticket in tickets {
+            self.fence_ticket(ticket)?;
+        }
+        self.publication_fence(tickets, cancel, false)?;
         Ok(())
     }
 

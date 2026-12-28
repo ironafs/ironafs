@@ -108,6 +108,12 @@ impl From<DirError> for ListingError {
     }
 }
 
+impl From<PublishError> for ListingError {
+    fn from(error: PublishError) -> Self {
+        Self::Publish(error)
+    }
+}
+
 impl fmt::Display for ListingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -456,6 +456,49 @@ impl<D: Datagram> Owner<'_, D> {
         }
         // Account for this read's sample before closing can take another. A
         // call that it ends is `Closed` by the veto of an exhausted count.
+        if drained.is_some()
+            && bytes.get(28..) == Some(self.question)
+            && let (Some((connection, _)), Some(now), Ok(frame)) = (
+                self.file_connection,
+                now,
+                Frame::decode_routed(bytes, read.peer),
+            )
+        {
+            let sponsor = Sponsor {
+                key: SponsorKey {
+                    connection,
+                    call: CallId(0),
+                    local: read.local,
+                    peer: read.peer,
+                },
+                accepted: Some(now.awake),
+            };
+            let _ = self.acceptor.read(read.local, frame, now, &[sponsor]);
+            if let Some(ready) = self.acceptor.ready() {
+                let mut answer = [0; PACKET_MAX];
+                if let Ok(Some(len)) =
+                    self.acceptor
+                        .prepare(ready.id, now, Some(sponsor), &mut answer)
+                {
+                    let sent = self.send_once(
+                        Server::File,
+                        read.local,
+                        read.peer,
+                        answer.get(..len).unwrap_or_default(),
+                    );
+                    let _ = self.acceptor.sent(
+                        ready.id,
+                        matches!(
+                            sent,
+                            CheckedSend::Attempted {
+                                result: Io::Accepted(()),
+                                ..
+                            }
+                        ),
+                    );
+                }
+            }
+        }
         let result = self.route_read(read, bytes, cut, now, drained.is_some() || exhausted);
         if exhausted {
             self.enter_closing();

@@ -3,12 +3,18 @@
 
 //! Two-name qualification through the mount entry point.
 
+use std::rc::Rc;
+
 use super::*;
+use ironafs_client::SendCutoff;
 
 mod depth;
 mod matrix;
 
-use crate::vl_fs::crossing::{self, SECOND};
+use crate::{
+    script::{UnexpectedCutoff, answer, callback},
+    vl_fs::crossing::{self, SECOND},
+};
 
 fn second_entry(rig: &Rig, volume: u32) -> Vec<u8> {
     crossing::second_entry(&rig.frames, volume)
@@ -28,12 +34,205 @@ pub(super) fn start<'a, 'rig>(
     )
 }
 
-pub(super) fn qualified_start(rig: &Rig) {
+fn queue_start_locations(rig: &Rig) {
     let address = &rig.frames.replies[1];
     rig.location(&rig.frames.replies[0], Some(address));
     rig.queue_location(&second_entry(rig, VOLUME + 2), Some(address));
+}
+
+pub(super) fn qualified_start(rig: &Rig) {
+    queue_start_locations(rig);
     rig.fs(&rig.frames.replies[2]);
     rig.fs(&rig.frames.replies[2]);
+}
+
+#[test]
+fn two_volume_start_survives_first_contact() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    queue_start_locations(&rig);
+    rig.script.read(callback(1));
+    rig.script.read(callback(2));
+    for _ in 0..3 {
+        rig.fs(&rig.frames.replies[2]);
+    }
+
+    assert_eq!(start(&rig, &mut owner).unwrap().root(), ROOT);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132, 132]);
+    let sends = requests_on_wire(&rig.script);
+    for ((packet, _), volume) in sends[4..].iter().zip([VOLUME, VOLUME, VOLUME + 2]) {
+        assert_eq!(&packet[32..36], &volume.to_be_bytes());
+    }
+}
+
+#[test]
+fn two_volume_start_refuses_a_break_during_the_repeat() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    queue_start_locations(&rig);
+    rig.script.read(callback(1));
+    rig.script.read(callback(2));
+    rig.fs(&rig.frames.replies[2]);
+    rig.script.read(callback(3));
+    for _ in 0..3 {
+        rig.fs(&rig.frames.replies[2]);
+    }
+
+    assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Stale);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
+    assert_eq!(rig.script.unread(), 2);
+}
+
+#[test]
+fn two_volume_start_does_not_repeat_a_malformed_crossed_root() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    queue_start_locations(&rig);
+    rig.script.read(callback(2));
+    let status = &rig.frames.replies[2];
+    rig.fs(&status[..status.len() - 4]);
+    rig.fs(status);
+    rig.fs(status);
+
+    assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Stale);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132]);
+    assert_eq!(rig.script.unread(), 2);
+}
+
+#[test]
+fn limited_two_volume_start_survives_first_contact() {
+    let rig = Rig::new();
+    let mut owner = rig.limited_owner(&UnexpectedCutoff);
+    queue_start_locations(&rig);
+    rig.script.read(callback(1));
+    rig.script.read(callback(2));
+    for _ in 0..3 {
+        rig.fs(&rig.frames.replies[2]);
+    }
+
+    assert_eq!(start(&rig, &mut owner).unwrap().root(), ROOT);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132, 132]);
+    assert_eq!(
+        rig.script
+            .writes()
+            .into_iter()
+            .filter(|packet| packet[21] & 1 == 0)
+            .collect::<Vec<_>>(),
+        [answer(1), answer(2)]
+    );
+    assert_eq!(rig.script.unread(), 0);
+}
+
+struct Stop;
+
+impl Cutoff for Stop {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        std::panic::panic_any(reason)
+    }
+}
+
+#[test]
+fn sending_mark_cuts_off_the_first_root_repeat() {
+    let rig = Rig::new();
+    let mut owner = rig.limited_owner(&Stop);
+    queue_start_locations(&rig);
+    rig.script.read(callback(2));
+    let (clock, script) = (rig.time.clone(), rig.script.clone());
+    rig.script.after_queued_reads(move || {
+        // Cross the sending mark during the first reply's final ACK.
+        script.during_next_send(move || {
+            clock.suspend(
+                LIMITED_MARK
+                    .checked_duration_since(clock.boot().unwrap())
+                    .unwrap(),
+            );
+        });
+    });
+    rig.fs(&rig.frames.replies[2]);
+    rig.fs(&rig.frames.replies[2]);
+
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = start(&rig, &mut owner);
+    }))
+    .expect_err("sending mark did not cut off startup");
+    assert_eq!(*stopped.downcast::<SendCutoff>().unwrap(), SendCutoff::Mark);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132]);
+    assert_eq!(rig.script.writes().last().unwrap()[20], 2, "final ACK");
+    assert_eq!(rig.script.unread(), 1);
+}
+
+#[test]
+fn two_volume_start_refuses_a_reset_during_the_second_root() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    queue_start_locations(&rig);
+    rig.fs(&rig.frames.replies[2]);
+    rig.script.read(callback(2));
+    rig.fs(&rig.frames.replies[2]);
+    rig.fs(&rig.frames.replies[2]);
+
+    assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Stale);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
+    assert_eq!(rig.script.unread(), 1);
+}
+
+#[test]
+fn first_root_repeat_keeps_the_startup_deadline() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    queue_start_locations(&rig);
+    rig.script.read(callback(2));
+    let (clock, script) = (rig.time.clone(), rig.script.clone());
+    rig.script.after_queued_reads(move || {
+        clock.suspend(Duration::from_secs(19));
+        // After the first reply's final ACK, cross the deadline in the repeat's send.
+        let after_ack = script.clone();
+        script.during_next_send(move || {
+            after_ack.during_next_send(move || clock.suspend(Duration::from_secs(1)));
+        });
+    });
+    rig.fs(&rig.frames.replies[2]);
+    rig.fs(&rig.frames.replies[2]);
+
+    assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::TimedOut);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
+    assert_eq!(rig.script.unread(), 1);
+}
+
+#[test]
+fn cancellation_stops_the_first_root_repeat() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let cancel = Arc::new(Flag::default());
+    let sent_at_cancel = Rc::new(Cell::new(None));
+    queue_start_locations(&rig);
+    rig.script.read(callback(2));
+    let (script, flag, sent) = (rig.script.clone(), cancel.clone(), sent_at_cancel.clone());
+    rig.script.after_queued_reads(move || {
+        let trace = script.clone();
+        script.after_next_send(move || {
+            let writes = trace.writes();
+            assert_eq!(writes.last().unwrap()[20], 2, "first root's final ACK");
+            sent.set(Some(writes.len()));
+            flag.fire();
+        });
+    });
+    for _ in 0..3 {
+        rig.fs(&rig.frames.replies[2]);
+    }
+
+    let result = MountRunner::start_two_volumes(
+        &mut owner,
+        rig.mount_config(&[FILE]),
+        SECOND,
+        Mint::new(),
+        &rig.cap_draw,
+        cancel,
+    );
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132]);
+    assert_eq!(sent_at_cancel.get(), Some(rig.script.writes().len()));
+    assert_eq!(rig.script.unread(), 2);
+    assert_eq!(result.unwrap_err(), VfsError::Interrupted);
 }
 
 #[test]
@@ -455,6 +654,39 @@ fn mount_text_denial_precedes_nul_and_version_precedes_denial() {
         entry(lookup(&rig, &mut mount, ROOT));
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
     }
+}
+
+#[test]
+fn forgetting_a_refused_crossing_retires_its_file_connection() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let (holder, directory) = rig.directory(21);
+    let text = b"%vol.\0nly2.";
+    let status = text_status(&rig, text, [8; 2]);
+    rig.queue(&[&holder, &directory, &status, &data_body(text, &status)]);
+    refused(lookup(&rig, &mut mount, ROOT), VfsError::Protocol);
+    mount.forget(ROOT, 1);
+
+    let fresh = rig.fs_connection.get() + 4;
+    rig.fs_connection.set(fresh);
+    rig.fs_call.set(0);
+    let before = rig.calls().len();
+    queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+    entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let sends = requests_on_wire(&rig.script);
+    assert_eq!(
+        &rig.calls()[before..],
+        [527, 533, 132, 65537, 132, 65537, 527, 533, 132]
+    );
+    let (opening, peer) = &sends[before + 2];
+    assert_eq!(*peer, endpoint(2).0);
+    assert_eq!(
+        &opening[4..12],
+        [fresh.to_be_bytes(), 1_u32.to_be_bytes()].concat()
+    );
 }
 
 #[test]

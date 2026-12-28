@@ -3,14 +3,15 @@
 
 //! The serial mount contract through actual owner calls and device settlements.
 
-use std::{cell::Cell, sync::Arc, time::Duration};
+use std::{cell::Cell, net::SocketAddrV4, sync::Arc, time::Duration};
 
 use ironafs_client::{
-    HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, Owner, SettledReply,
+    Cutoff, HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, Owner, SendLimit,
+    SettledReply,
 };
 use ironafs_config::CellName;
 use ironafs_test_support::{Flag, SeededRng};
-use ironafs_time::{Clock, Rng};
+use ironafs_time::{BootInstant, Clock, Rng};
 use ironafs_vfs::{
     AccessMask, AccessMode, Attestation, BindingId, ByteRange, CallerCap, Completion, ContextId,
     Cookie, CredentialGeneration, Displayed, Disposition, Envelope, Extensions, HandleCap, Ingress,
@@ -41,6 +42,7 @@ const ROOT: NodeId = NodeId(1);
 const WHO: Attestation = Attestation::FuseUid { uid: 1000 };
 const ACCEPTED: SettledReply = SettledReply::Accepted { entries: 0 };
 const ZERO: Duration = Duration::ZERO;
+const LIMITED_MARK: BootInstant = BootInstant::from_nanos(5_000_000_000);
 
 type Runner<'a, 'owner> = MountRunner<'a, 'owner, Script>;
 
@@ -88,6 +90,19 @@ impl Rig {
             self.script.clone(),
             300_000,
         )
+    }
+
+    fn limited_owner<'a>(&'a self, cutoff: &'a dyn Cutoff) -> Owner<'a, Script> {
+        let limit = SendLimit::new(
+            SocketAddrV4::new(VL, 7003),
+            SocketAddrV4::new(FILE, 7000),
+            LIMITED_MARK,
+            BootInstant::from_nanos(10_000_000_000),
+            self.time.sample().unwrap(),
+            cutoff,
+        )
+        .unwrap();
+        self.owner().with_send_limit(limit)
     }
 
     fn mount_with_draw<'a, 'rig: 'a>(
