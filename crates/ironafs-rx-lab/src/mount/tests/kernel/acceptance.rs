@@ -35,17 +35,53 @@ struct ObservedDevice {
     fixture: Fixture,
     trace: Mutex<File>,
     actions: Arc<Mutex<KernelActions>>,
+    crossing: bool,
+    short_reply: std::sync::atomic::AtomicU64,
+    local_call: Mutex<Option<(u32, u64)>>,
+    rpc_log: PathBuf,
 }
 
 impl Device for ObservedDevice {
     fn receive(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some((opcode, rpc_bytes)) = lock(&self.local_call).take() {
+            assert_eq!(
+                self.rpc_bytes()?,
+                rpc_bytes,
+                "local FUSE opcode {opcode} sent an RPC"
+            );
+        }
         let count = self.device.receive(buf)?;
         if count >= 40 {
             let opcode = u32::from_le_bytes(buf[4..8].try_into().unwrap());
             let unique = u64::from_le_bytes(buf[8..16].try_into().unwrap());
             let node = u64::from_le_bytes(buf[16..24].try_into().unwrap());
             let uid = u32::from_le_bytes(buf[24..28].try_into().unwrap());
-            writeln!(lock(&self.trace), "request {opcode} {unique} {node} {uid}")?;
+            let mut trace = lock(&self.trace);
+            writeln!(trace, "request {opcode} {unique} {node} {uid}")?;
+            if self.crossing {
+                if matches!(opcode, 2 | 18 | 29 | 42) {
+                    *lock(&self.local_call) = Some((opcode, self.rpc_bytes()?));
+                }
+                if opcode == 1 {
+                    let name = buf[40..count].split(|&byte| byte == 0).next().unwrap();
+                    writeln!(
+                        trace,
+                        "lookup {unique} {node} {}",
+                        String::from_utf8_lossy(name)
+                    )?;
+                }
+                if opcode == 28 && count >= 56 {
+                    let cookie = u64::from_le_bytes(buf[48..56].try_into().unwrap());
+                    writeln!(trace, "page {unique} {cookie}")?;
+                }
+                let condition =
+                    fs::read_to_string(self.fixture.signals.join("crossing-condition"))?;
+                if condition == "short-open" && opcode == 14 {
+                    self.short_reply
+                        .store(unique, std::sync::atomic::Ordering::Relaxed);
+                }
+                lock(&self.actions).crossing = Some(condition);
+            }
             if self.fixture.signals.join("change").exists()
                 && !self.fixture.signals.join("change-received").exists()
             {
@@ -67,6 +103,22 @@ impl Device for ObservedDevice {
         let error = i32::from_le_bytes(bytes[4..8].try_into().unwrap());
         let unique = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
         writeln!(lock(&self.trace), "reply {unique} {error} {}", bytes.len())?;
+        if self.crossing && bytes.len() >= 24 && error == 0 {
+            let value = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
+            writeln!(lock(&self.trace), "payload {unique} {value}")?;
+            if self.short_reply.load(std::sync::atomic::Ordering::Relaxed) == unique {
+                writeln!(lock(&self.trace), "short {unique}")?;
+                self.fixture.mark("short-crossing-write");
+                return Ok(bytes.len() - 1);
+            }
+        }
+        if self.crossing
+            && error == -5
+            && fs::read_to_string(self.fixture.signals.join("crossing-condition"))? == "hold-nul"
+        {
+            self.fixture.mark("held-crossing-write");
+            self.fixture.wait_for("release-crossing-write");
+        }
         let count = self.device.send(bytes)?;
         writeln!(lock(&self.trace), "sent {unique}")?;
         Ok(count)
@@ -74,6 +126,12 @@ impl Device for ObservedDevice {
 
     fn protocol_settled(&self, _: Negotiated) {
         self.fixture.mark("mounted");
+    }
+}
+
+impl ObservedDevice {
+    fn rpc_bytes(&self) -> io::Result<u64> {
+        Ok(fs::metadata(&self.rpc_log)?.len())
     }
 }
 
@@ -90,7 +148,20 @@ fn model_child() {
         std::process::id().to_string(),
     )
     .unwrap();
-    let mut models = Models::new().unwrap();
+    let crossing = action.starts_with("model-crossing");
+    let mut models = if crossing {
+        Models::two_volumes().unwrap()
+    } else {
+        Models::new().unwrap()
+    };
+    if crossing {
+        models.set_crossing_condition(
+            fs::read_to_string(fixture.signals.join("crossing-condition")).unwrap(),
+        );
+    }
+    if action == "model-crossing-depth" {
+        models.full_crossing_directories().unwrap();
+    }
     if action == "model-links" {
         models.add_link_fixtures().unwrap();
     }
@@ -105,7 +176,8 @@ fn model_child() {
         assert!(executable.len() <= 4_194_304);
         models.set_executable(executable, mode).unwrap();
     }
-    models.trace_calls(File::create(fixture.signals.join(format!("{action}-rpc.log"))).unwrap());
+    let rpc_log = fixture.signals.join(format!("{action}-rpc.log"));
+    models.trace_calls(File::create(&rpc_log).unwrap());
     let mut link = ModelLink::new(models);
     let actions = Arc::new(Mutex::new(KernelActions::default()));
     link.actions = Some(actions.clone());
@@ -116,12 +188,16 @@ fn model_child() {
         ),
         fixture,
         actions,
+        crossing,
+        short_reply: 0.into(),
+        local_call: Mutex::default(),
+        rpc_log,
     };
     let result = serve_models(device, IDS, link);
     match result.unwrap() {}
 }
 
-fn boot(fixture: &Fixture, action: &str) -> Child {
+pub(super) fn boot(fixture: &Fixture, action: &str) -> Child {
     let mut parent = Fixture::parent(action);
     // A permitted operation on the mounted filesystem prompts deferred INIT.
     fixture.wait_until_mounted();
@@ -173,7 +249,7 @@ fn handles_are_released_when_every_reply_is_sent() {
 }
 
 #[track_caller]
-fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
+pub(super) fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
     let trace = fixture.signals.join(format!("{action}-fuse.log"));
     assert!(
         poll_awake(WITNESS_WAIT, || handles_released(

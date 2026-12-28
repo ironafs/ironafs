@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The fixed anonymous volume and two socket destinations of a lab mount.
+//! The fixed anonymous volume names and two socket destinations of a lab mount.
 
 use std::{ffi::OsStr, net::SocketAddrV4};
 
 use ironafs_config::CellName;
+use ironafs_proto::fs::valid_mount_volume_name;
 
 use crate::listing::{BadArgument, cell, individual_address, volume};
 
@@ -17,23 +18,38 @@ mod tests;
 pub struct LabMount<'a> {
     cell: CellName,
     volume: &'a [u8],
+    second: Option<&'a [u8]>,
     location: SocketAddrV4,
     file: SocketAddrV4,
 }
 
 impl<'a> LabMount<'a> {
-    /// Reads the cell, base volume, location endpoint and file endpoint in order.
+    /// Reads the cell, one or two base volumes, and the location and file endpoints.
     ///
     /// # Errors
     ///
-    /// Refuses missing or invalid arguments and identical server endpoints.
+    /// Refuses missing or invalid arguments, duplicate names and identical endpoints.
     pub fn parse(words: &'a [impl AsRef<OsStr>]) -> Result<Self, BadArgument> {
-        let [cell_name, volume_name, location, file] = words else {
-            return Err(BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT"));
+        let (cell_name, volume_name, second, location, file) = match words {
+            [cell, volume, location, file] => (cell, volume, None, location, file),
+            [cell, volume, second, location, file] => (cell, volume, Some(second), location, file),
+            _ => return Err(BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT")),
         };
+        let cell = cell(cell_name.as_ref())?;
+        let first = volume(volume_name.as_ref())?;
+        let second = second.map(|name| volume(name.as_ref())).transpose()?;
+        if let Some(second) = second {
+            if !valid_mount_volume_name(first) || !valid_mount_volume_name(second) {
+                return Err(BadArgument("VOLUME"));
+            }
+            if first == second {
+                return Err(BadArgument("distinct volume names"));
+            }
+        }
         let lab = Self {
-            cell: cell(cell_name.as_ref())?,
-            volume: volume(volume_name.as_ref())?,
+            cell,
+            volume: first,
+            second,
             location: endpoint(location.as_ref(), "LOCATION-IP:PORT")?,
             file: endpoint(file.as_ref(), "FILE-IP:PORT")?,
         };
@@ -59,6 +75,12 @@ impl<'a> LabMount<'a> {
     #[must_use]
     pub fn volume(&self) -> &[u8] {
         self.volume
+    }
+
+    /// The second base name when crossing is enabled.
+    #[must_use]
+    pub fn second_volume(&self) -> Option<&[u8]> {
+        self.second
     }
 }
 

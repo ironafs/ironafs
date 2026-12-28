@@ -19,6 +19,7 @@ fn parses_the_named_volume_and_both_ipv4_ports() {
         crate::Plan::parse(["127.0.0.1", ARGS[0], ARGS[1], "127.0.0.2", "127.0.0.3"]).unwrap();
     assert_eq!(lab.cell(), &list.cell);
     assert_eq!(lab.volume(), list.volume);
+    assert_eq!(lab.second_volume(), None);
     let [location, file] = lab.endpoints();
     assert_eq!(*location.ip(), list.location);
     assert_eq!(*file.ip(), list.files[0]);
@@ -71,10 +72,40 @@ fn refuses_invalid_cell_volume_and_word_count() {
     }
     let mut extra = ARGS.to_vec();
     extra.push("models");
-    for count in [0, 1, 2, 3, 5] {
+    for count in [0, 1, 2, 3] {
         assert_eq!(
             LabMount::parse(&extra[..count]).unwrap_err(),
             BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT"),
         );
     }
+}
+
+#[test]
+fn parses_two_base_names_before_the_same_endpoints() {
+    let [cell, binding, location, file] = ARGS;
+    let words = [cell, binding, "vol.only2", location, file];
+    let lab = LabMount::parse(&words).unwrap();
+    assert_eq!(lab.volume(), binding.as_bytes());
+    assert_eq!(lab.second_volume(), Some(b"vol.only2".as_slice()));
+    assert_eq!(lab.endpoints(), LabMount::parse(&ARGS).unwrap().endpoints());
+}
+
+#[test]
+fn both_crossing_names_must_fit_the_mount_grammar_and_differ() {
+    let [cell, binding, location, file] = ARGS;
+    for bad in ["", "with space", "cell:volume", "bad/volume", "é"] {
+        for (first, second) in [(bad, binding), (binding, bad)] {
+            assert_eq!(
+                LabMount::parse(&[cell, first, second, location, file]).unwrap_err(),
+                BadArgument("VOLUME"),
+                "{bad}"
+            );
+        }
+    }
+    assert_eq!(
+        LabMount::parse(&[cell, binding, binding, location, file]).unwrap_err(),
+        BadArgument("distinct volume names")
+    );
+    assert!(LabMount::parse(&[cell, binding, location, file, "vol.only2"]).is_err());
+    assert!(LabMount::parse(&[cell, binding, "vol.only2", location, file, "extra"]).is_err());
 }

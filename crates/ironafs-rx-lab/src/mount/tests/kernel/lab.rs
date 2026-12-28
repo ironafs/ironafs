@@ -13,7 +13,7 @@ use super::{
     *,
 };
 use crate::{
-    model::VOLUME,
+    model::{SECOND_VOLUME, VOLUME},
     mount::{RunMode, RunVerdict, linux::run_timed_parent},
 };
 
@@ -22,7 +22,7 @@ const CELL: &str = "test.invalid";
 const SHORT_PARENT: &str = "mount::tests::kernel::lab::short_parent";
 const PARENT_LOSS: &str = "mount::tests::kernel::lab::socket_parent_loss_inside_namespace";
 
-fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds) -> Command {
+fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds, second: Option<&str>) -> Command {
     let mut command = Command::new(fixture.mount.parent().unwrap().join(PROGRAM));
     command
         .arg("mount-lab")
@@ -30,6 +30,7 @@ fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds) -> Command {
         .arg(&fixture.outside)
         .args([ids.uid.to_string(), ids.gid.to_string()])
         .args([CELL, VOLUME])
+        .args(second)
         .args(peers.endpoints())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -48,7 +49,7 @@ fn lab_notice_follows_validation() {
         (IDS, "mountpoint is already mounted"),
     ] {
         let output = output_for(
-            lab_command(&fixture, &peers, ids).spawn().unwrap(),
+            lab_command(&fixture, &peers, ids, None).spawn().unwrap(),
             WITNESS_WAIT,
         );
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -61,7 +62,7 @@ fn lab_notice_follows_validation() {
 
     // When neither startup diagnostic can be written, the mount must fail.
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let parent = lab_command(&fixture, &peers, IDS)
+    let parent = lab_command(&fixture, &peers, IDS, None)
         .stderr(Stdio::from(full))
         .spawn()
         .unwrap();
@@ -69,10 +70,15 @@ fn lab_notice_follows_validation() {
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
-fn start_short(fixture: &Fixture, peers: &Peers) -> Child {
+fn start_short(fixture: &Fixture, peers: &Peers, second: Option<&str>) -> Child {
     fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
+    let action = if second.is_some() {
+        "socket-parent-crossing"
+    } else {
+        "socket-parent"
+    };
     let mut parent = test_command(SHORT_PARENT)
-        .env(ACTION, "socket-parent")
+        .env(ACTION, action)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -91,23 +97,25 @@ fn start_short(fixture: &Fixture, peers: &Peers) -> Child {
 
 #[test]
 fn short_parent() {
-    if env::var(ACTION).as_deref() != Ok("socket-parent") {
-        return;
-    }
+    let second = match env::var(ACTION).as_deref() {
+        Ok("socket-parent") => None,
+        Ok("socket-parent-crossing") => Some(OsStr::new(SECOND_VOLUME)),
+        _ => return,
+    };
     let fixture = Fixture::paths();
     let peers = fs::read_to_string(fixture.signals.join("peers")).unwrap();
     let (location, file) = peers.split_once('\n').unwrap();
     let uid = UID.to_string();
     let gid = GID.to_string();
-    let arguments = [
+    let mut arguments = vec![
         fixture.signals.as_os_str(),
         OsStr::new(&uid),
         OsStr::new(&gid),
         OsStr::new(CELL),
         OsStr::new(VOLUME),
-        OsStr::new(location),
-        OsStr::new(file),
     ];
+    arguments.extend(second);
+    arguments.extend([OsStr::new(location), OsStr::new(file)]);
     let verdict = run_timed_parent(
         &fixture.mount,
         &fixture.outside,
@@ -133,7 +141,7 @@ fn short_parent() {
 fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let parent = lab_command(&fixture, &peers, IDS).spawn().unwrap();
+    let parent = lab_command(&fixture, &peers, IDS, None).spawn().unwrap();
     fixture.wait_until_mounted();
     let actual = names(&fixture, &fixture.mount);
     assert_eq!(
@@ -188,7 +196,7 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
     let fixture = Fixture::new();
     for action in ["idle", "busy", "killed"] {
         let mut peers = Peers::start();
-        let parent = start_short(&fixture, &peers);
+        let parent = start_short(&fixture, &peers, None);
         let pid = witnessed_pid(&fixture, "child-pid");
         let mark = fixture.sending_mark().unwrap();
         let pending = (action != "idle").then(|| {
@@ -232,7 +240,7 @@ fn socket_parent_loss_inside_namespace() {
     }
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let mut parent = start_short(&fixture, &peers);
+    let mut parent = start_short(&fixture, &peers, None);
     let pid = witnessed_pid(&fixture, "child-pid");
     let before = peers.silence_file();
     let request = launch(
@@ -290,4 +298,59 @@ fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
         assert!(!is_mounted(&directory.join("mount")).unwrap());
         output
     });
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn mount_lab_crosses_to_the_second_model_over_loopback() {
+    let fixture = Fixture::new();
+    let peers = Peers::start_crossing();
+    let parent = lab_command(&fixture, &peers, IDS, Some(SECOND_VOLUME))
+        .spawn()
+        .unwrap();
+    fixture.wait_until_mounted();
+    let crossed = fixture.mount.join("left/enter");
+    assert_eq!(
+        names(&fixture, &crossed),
+        ["one", "sub", "back", "empty", "many"],
+        "loopback did not list the second root"
+    );
+    let output = client("/usr/bin/cat", &[crossed.join("one").as_os_str()]);
+    assert_success(&output);
+    assert_eq!(
+        output.stdout, b"second-volume\n",
+        "loopback did not read the second volume"
+    );
+    fixture.unmount(&[]);
+    let output = output_for(parent, WITNESS_WAIT);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!is_mounted(&fixture.mount).unwrap());
+    peers.assert_quiet(None);
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn sending_mark_ends_a_pending_crossing_and_detaches() {
+    let fixture = Fixture::new();
+    let mut peers = Peers::start_crossing();
+    let parent = start_short(&fixture, &peers, Some(SECOND_VOLUME));
+    let crossed = fixture.mount.join("left/enter/one");
+    let output = client("/usr/bin/cat", &[crossed.as_os_str()]);
+    assert_success(&output);
+    assert_eq!(
+        output.stdout, b"second-volume\n",
+        "initial crossing did not complete"
+    );
+
+    let pid = witnessed_pid(&fixture, "child-pid");
+    let mark = fixture.sending_mark().unwrap();
+    let before = peers.silence_second_entry();
+    let request = launch(UID, GID, "/usr/bin/cat", &[crossed.as_os_str()]);
+    let request = peers.wait_for_second_entry(&fixture, before, pid, request);
+    peers.fence_before_mark(mark);
+    assert_cut_off(&output_for(parent, TIMED_WAIT));
+    assert!(process_ended(pid));
+    assert!(!is_mounted(&fixture.mount).unwrap());
+    assert_client_failed(&request_output(request));
+    peers.assert_quiet(Some(mark));
 }

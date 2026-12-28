@@ -22,7 +22,7 @@ use ironafs_time::BootInstant;
 use super::{cutoff::process_ended, *};
 use crate::{
     CALLBACK_PORT, IDENTITY_QUESTION,
-    model::{ENDPOINTS, Models},
+    model::{ENDPOINTS, Models, SECOND_VOLUME},
 };
 
 pub(super) const SOCKET_BYTES: &[u8] = b"served by the loopback socket fixture\n";
@@ -38,6 +38,7 @@ struct Packet {
     awake_received_by: AwakeInstant,
     header: Header,
     port: u16,
+    second_entry: bool,
 }
 
 #[derive(Default)]
@@ -52,6 +53,7 @@ pub(super) struct Peers {
     sockets: [UdpSocket; 2],
     trace: Arc<Mutex<Trace>>,
     file_silent: Arc<AtomicBool>,
+    models: Arc<Mutex<Models>>,
     timely_fences: Vec<u16>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
@@ -59,6 +61,14 @@ pub(super) struct Peers {
 
 impl Peers {
     pub(super) fn start() -> Self {
+        Self::with_models(Models::with_file_address(Ipv4Addr::LOCALHOST).unwrap())
+    }
+
+    pub(super) fn start_crossing() -> Self {
+        Self::with_models(Models::with_two_volumes(Ipv4Addr::LOCALHOST).unwrap())
+    }
+
+    fn with_models(mut models: Models) -> Self {
         let sockets = [(); 2].map(|()| {
             let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             socket
@@ -69,7 +79,6 @@ impl Peers {
         let stop = Arc::new(AtomicBool::new(false));
         let file_silent = Arc::new(AtomicBool::new(false));
         let trace = Arc::new(Mutex::new(Trace::default()));
-        let mut models = Models::with_file_address(Ipv4Addr::LOCALHOST).unwrap();
         models.replace_file(4, SOCKET_BYTES.to_vec()).unwrap();
         let models = Arc::new(Mutex::new(models));
         let threads = sockets
@@ -92,6 +101,7 @@ impl Peers {
             sockets,
             trace,
             file_silent,
+            models,
             timely_fences: Vec::new(),
             stop,
             threads,
@@ -110,28 +120,55 @@ impl Peers {
         trace.packets.len()
     }
 
+    pub(super) fn silence_second_entry(&self) -> usize {
+        let trace = lock(&self.trace);
+        lock(&self.models).set_crossing_condition("second-silent".into());
+        trace.packets.len()
+    }
+
     #[track_caller]
     pub(super) fn wait_for_file_call(
         &self,
         fixture: &Fixture,
         after: usize,
         pid: u32,
-        mut request: Child,
+        request: Child,
     ) -> Child {
         let port = self.sockets[1].local_addr().unwrap().port();
+        self.wait_for_call(fixture, after, pid, request, |p| {
+            p.port == port && p.header.starts_incoming()
+        })
+    }
+
+    #[track_caller]
+    pub(super) fn wait_for_second_entry(
+        &self,
+        fixture: &Fixture,
+        after: usize,
+        pid: u32,
+        request: Child,
+    ) -> Child {
+        self.wait_for_call(fixture, after, pid, request, |p| p.second_entry)
+    }
+
+    #[track_caller]
+    fn wait_for_call(
+        &self,
+        fixture: &Fixture,
+        after: usize,
+        pid: u32,
+        mut request: Child,
+        matches: impl Fn(&Packet) -> bool,
+    ) -> Child {
         if poll_awake(WITNESS_WAIT, || {
-            lock(&self.trace)
-                .packets
-                .iter()
-                .skip(after)
-                .any(|p| p.port == port && p.header.starts_incoming())
+            lock(&self.trace).packets.iter().skip(after).any(&matches)
         }) {
             return request;
         }
         let serving = !process_ended(pid);
         let status = request.try_wait();
         eprintln!(
-            "no file request reached the silent peer, serving child {pid} running: {serving}, client status: {status:?}, {:?} left to mark",
+            "expected request did not reach the silent peer, serving child {pid} running: {serving}, client status: {status:?}, {:?} left to mark",
             fixture.mark_left(),
         );
         {
@@ -151,7 +188,7 @@ impl Peers {
             let _ = request.kill();
         }
         let output = request_output(request);
-        panic!("no file request reached the silent peer, client output: {output:?}");
+        panic!("expected request did not reach the silent peer, client output: {output:?}");
     }
 
     pub(super) fn queue_idle(&self) {
@@ -320,11 +357,17 @@ fn record(
         }
         assert_eq!(source, SocketAddr::from(CLIENT));
         let header = Header::decode(bytes[..HEADER_SIZE].try_into().unwrap()).unwrap();
+        let second_entry = header.starts_incoming()
+            && bytes.get(HEADER_SIZE..len).is_some_and(|body| {
+                body.starts_with(&527_u32.to_be_bytes())
+                    && body.get(8..17) == Some(SECOND_VOLUME.as_bytes())
+            });
         lock(trace).packets.push(Packet {
             received_by,
             awake_received_by,
             header,
             port,
+            second_entry,
         });
         // Every fresh lookup needs the location peer before it can call the file peer.
         if (endpoint != file || !file_silent.load(Ordering::Acquire))
