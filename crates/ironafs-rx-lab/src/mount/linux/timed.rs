@@ -111,7 +111,7 @@ pub type ProcessLimit = limit::ProcessLimit<SystemClock<OsTime>>;
 impl ProcessLimit {
     /// Ends all serving threads and closes all process descriptors.
     pub fn cutoff() -> ! {
-        std::process::exit(1)
+        std::process::abort()
     }
 }
 
@@ -159,7 +159,7 @@ pub fn serve_lab(
             TimedDevice { device, limit },
             &mut owner.with_send_limit(send_limit),
             config,
-            lab.second_volume(),
+            None,
             || limit.check(),
         )
     })
