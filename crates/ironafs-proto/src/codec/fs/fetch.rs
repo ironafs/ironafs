@@ -164,8 +164,8 @@ impl FetchPlan {
             reply.fid,
             ObjectKind::File,
             FileAssembly::file_length(reply)?,
-            (0, 1),
-            1,
+            (0, CHUNK),
+            FileAssembly::file_length(reply)?.min(u64::from(CHUNK)),
             FetchShape::Proof,
         )
     }
