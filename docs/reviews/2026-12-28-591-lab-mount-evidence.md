@@ -5,7 +5,7 @@
 
 Class S. This is part (c) of #591. The evidence is for
 `ironafs-rx-mount mount-lab` at
-`67c817fc5bfcc94c696716de9c0201b0f22e2ccb`. Each lab run records its
+`e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0`. Each lab run records its
 built commit and uses the identity check below.
 
 The [ADR](../adr/0015-callback-admission.md) calls for reviewed evidence
@@ -206,8 +206,10 @@ container at `a10372f0`, all plain and socket tests of `ironafs-client`,
 On macOS at `b32b9176` with the evidence tests, 810 of 823 tests passed.
 Thirteen socket cases stopped at bind with permission denied. The 809 portable
 cases passed. For the paths in the identity check, the earlier plant
-bases `ef0b6d1e`, `a10372f0`, `6bb770b3` and `b32b9176` differ from
-the evidence commit only in test files. Later runs are below.
+bases `ef0b6d1e`, `a10372f0`, `6bb770b3`, `b32b9176`, `67c817fc` and
+`7fc903ae` differ from the evidence commit only in test files and in the
+stand-ins for system calls that only a Miri build compiles. Later runs are
+below.
 
 The first macOS round recorded 107 red plants. The rows for A04, A17,
 E04 and H08 now show the reruns. Each red run below selected one test
@@ -633,15 +635,18 @@ approval. Rows 3 to 7 of ADR 0015 retain their own gates.
 
 | Venue | Built commit | Result |
 |---|---|---|
-| macOS Arm64 | `419604ba327d958eb95a7a32d433f2ee15fa4c51` | `cargo xtask check`: exit 0, 3,613 tests passed, 2 skipped. The identity paths match the evidence commit. |
-| Linux Arm64 container | `67c817fc5bfcc94c696716de9c0201b0f22e2ccb` | 831 passed, 7 ignored, exit 0 across the six crates. |
-| Linux kernel CI, run 52218714805 | `86e9b939b30f91d08372f4d60346a48226c7dafe` | All 35 lab-mount kernel cases passed on each of the four lanes. CI merged the evidence commit into its ancestor `6a4bb1c0`. |
+| macOS Arm64 | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | @@MACOS@@ |
+| Linux Arm64 container | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | @@LINUX@@ |
+| Linux kernel CI, run 52224970686 | `a936ddbfb9f91fae66ce1f66dcd97e0a00e3da8f` | All 35 lab-mount kernel cases passed on each of the four lanes. CI merged the evidence commit into its ancestor `73a97ea8`. |
 | Lab, external cut (F61) | One fixed revision of the lab's own scripts | `mount-sender-1` and `mount-queued-1` passed. The lab red run and suspended-client recording are open. |
 
 Earlier executions
 
 | Venue | Head | Result |
 |---|---|---|
+| macOS Arm64 | `419604ba327d958eb95a7a32d433f2ee15fa4c51` | `cargo xtask check`: exit 0, 3,613 tests passed, 2 skipped. |
+| Linux Arm64 container | `67c817fc5bfcc94c696716de9c0201b0f22e2ccb` | 831 passed, 7 ignored, exit 0 across the six crates. |
+| Linux kernel CI, run 52218714805 | `86e9b939b30f91d08372f4d60346a48226c7dafe` | All 35 lab-mount kernel cases passed on each of the four lanes. CI merged `67c817fc` into its ancestor `6a4bb1c0`. |
 | macOS Arm64 | `287a7316b5802871b9d51b32627e0e795710a505`, the revision joined with `main` | `cargo xtask check`: exit 0, 3,602 tests passed, 2 skipped |
 | Linux Arm64 container | `6bb770b3f93ddc2593a97ec3cd9f7bf6035896a7` | The tests of the six crates of the program: none failed, 7 ignored (they need a mount or the venue) |
 | Linux kernel CI, run 52202389749 | `6bb770b3f93ddc2593a97ec3cd9f7bf6035896a7` | All 35 kernel cases of the lab mount passed on each of the four lanes |
@@ -651,10 +656,10 @@ first observation of each exit. It also logs the last peer receive sample
 on the same awake clock and checks 100 ms of silence after the exit fences.
 The clock values are printed in nanoseconds. The exit poll sleeps up to 1 ms
 between passes, with system call and scheduling delay in the measurements.
-In kernel CI run 52218714805, across its four lanes, the parent had ended
-1.12 to 1.18 ms after SIGKILL and the child 1.14 to 1.22 ms after it.
-The last peer packet arrived 1.09 to 4.46 ms before SIGKILL and
-2.24 to 5.69 ms before the observed child exit. Both peers were quiet
+In kernel CI run 52224970686, across its four lanes, the parent had ended
+1.06 to 1.14 ms after SIGKILL and the child 1.07 to 1.18 ms after it.
+The last peer packet arrived 0.82 to 4.41 ms before SIGKILL and
+1.99 to 5.58 ms before the observed child exit. Both peers were quiet
 during the checked 100 ms after the exits.
 
 Each lab run records the executable digest, built commit, complete build
@@ -665,7 +670,7 @@ Git reports no difference in the program, its local dependencies, and
 its build metadata. Replace `BUILD_COMMIT` with the commit to build.
 
 ```sh
-git diff --quiet 67c817fc5bfcc94c696716de9c0201b0f22e2ccb BUILD_COMMIT -- \
+git diff --quiet e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0 BUILD_COMMIT -- \
   Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml \
   crates/ironafs-rx-lab crates/ironafs-client crates/ironafs-config \
   crates/ironafs-fuse crates/ironafs-net crates/ironafs-os crates/ironafs-proto \
