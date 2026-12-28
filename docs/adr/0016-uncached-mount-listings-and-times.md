@@ -299,8 +299,9 @@ entered. @@SECOND@@
 The repository sweep checked C11, point 1, the anchor and kept-state rules,
 and the ADR references. It updated ADR 0004's overview, core and the ADR
 index, and the summary in callbacks.md, 5.1.1. The location, node and handle
-rules in first-read-only-mount.md, vfs-contract.md and volume-incarnation.md
-cover the narrower current one-volume path. #594 specifies the chain checks
+rules in first-read-only-mount.md, and the notes on the uncached mount in
+vfs-contract.md (5.5, point 3; Q11 and Q12) and volume-incarnation.md
+(section 1; 5.4, point 1), cover the narrower current one-volume path. #594 specifies the chain checks
 and per-volume comparison before crossing code can use the exception.
 
 The maintainer's session checks the evidence for chain lifetimes and the
