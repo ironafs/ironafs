@@ -698,10 +698,11 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      are below 2³¹ `[OWN]`.
 
      The lab restriction and offset qualifications are in Q3 and Q3a.
-     Observations of these exact ranges and the proof are MISSING (Q3a).
-     Until an approved lab run from the exact revision observes the
-     reads of Q3a, the change cannot merge and these request shapes are
-     used only with models and in that run.
+     The approved lab run from the exact revision observed the direct
+     reads and proofs in Q3a `[B10: OBSERVED (12.1)]`.
+     A READ larger than 262,144 octets reaching the mount whole is
+     MISSING. The kernel split the 1 MiB request into eight READs of
+     131,072 octets each.
      That each zero word is the upper half of the word after it is
      UNVERIFIED. No offset or length of 2³² or more was recorded (Q3). In
      `fs.fetch_data64` both are 64-bit; in `fs.fetch_data` they are
@@ -1788,6 +1789,7 @@ This specification's own choices are reopened if:
 | B7 | OBSERVED | Server replies to the project's reader in the repeat of recording 001, in the same lab on 2026-12-26 UTC ([Rx SR2](rx.md#121-observed-behaviour), L19 below) | 5.1, 12.1, 12.2, 13 |
 | B8 | OBSERVED | #80, 2026-12-27, isolated lab comparison of links and mount points (12.1) | 5.7, 12.1, 13 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, isolated lab mount `mount-read-1`, scenario `read` (12.1) | 5.1.4, 5.7, 12.1, 12.2, 13 |
+| B10 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28 (12.1) | 5.1.4, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
@@ -2276,6 +2278,14 @@ Not exercised: following a link, opening a dangling one or a loop, a
 mount point, a link with a mount point's text, and the program's own time
 limits, since it ended well before its sending mark.
 
+**B10 (EXECUTED).** On 2026-12-28 the lab mount read the final
+262,144 octets of a 2,147,221,504-octet file. The digest matched.
+There were two fetches of 131,072 octets, at offsets 2,146,959,360
+and 2,147,090,432. The direct reads matched by count and digest.
+They included exact unaligned and clipped requests, proofs on OPEN
+and an empty READ, and a 1 MiB request split by the kernel. See Q3a
+and the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
+
 ### 12.2 Every procedure and field, with its source
 
 The acceptance table #65 asks for. "Register" is the row in
@@ -2294,7 +2304,7 @@ independent source or capture that would confirm the fact.
 | Number | −455, "unknown procedure" | V1 errors.html, E7 | a stage C call of an unassigned number (Q10) | UNVERIFIED |
 | Abort codes | 363524 (missing volume), 106 (offline volume), 49733388 (lookup-only read) | B6, L17 | Q10 | OBSERVED in those situations |
 | Abort codes | catalogue meanings and other values in 5.9 | V1 errors.html and et/VL.html, E7; `[DES-055]` | Q10 | UNVERIFIED |
-| 64-bit fetch | the 64-bit fetch exists beside the 32-bit one, with 64-bit offsets | V1 rx/RXAFS.txt, E7; V2 §4, E9; L10, L14, L15, L18, L19; B9 | stage C capture of both calls, past 2³² (Q3) | OBSERVED: the request and reply layout through offset 3,932,160, with counts up to 262,144, short final counts and all four residues without fill. B9 recorded correct data through fetch offset 4,456,448. The upper halves, signedness and 32-bit fetch remain UNVERIFIED |
+| 64-bit fetch | the 64-bit fetch exists beside the 32-bit one, with 64-bit offsets | V1 rx/RXAFS.txt, E7; V2 §4, E9; L10, L14, L15, L18, L19; B9 | stage C capture of both calls, past 2³² (Q3) | OBSERVED: the request and reply layout through offset 3,932,160, with counts up to 262,144, short final counts and all four residues without fill. B9 recorded correct data through fetch offset 4,456,448. The upper halves, signedness and 32-bit fetch remain UNVERIFIED. B10 adds exact ranges and a correct reply at 2,147,090,432 |
 | File id | three unsigned 32-bit values | D1, N38.2 (decision); B2 to B6, 12.1, including L13 | Q6 | OBSERVED: three 32-bit words, volume id, vnode, uniquifier, in that order; signedness at the 2³¹ boundary UNVERIFIED |
 | Status record | every field of 5.1.3, point 2 | L6, L7, L14 to L16, L17 | Q1, Q4, Q6, Q7 | OBSERVED: 21 words in L6; roles are limited by 5.1.3, point 2 |
 | Data version | 64-bit | D1, N38.1 (decision); L14; `[DES-057]` via claim record | Q4 | OBSERVED: low versions (L14); upper word UNVERIFIED |
@@ -2331,7 +2341,8 @@ The observation lab (#51) supplies the evidence these questions name.
   Q1, and what no row names waits. The wire claims rest on the stock client's
   observations and the server replies in the repeat of 001 (12.1).
   B9 adds the offsets, attributes and link targets that the mount read. It
-  opens no new wire layout. B1, B2 and B3 open nothing.
+  opens no new wire layout. B10 adds the direct reads, proofs and
+  high-offset fetches. B1, B2 and B3 open nothing.
   - No code of `ironafs-proto` is written before the table of wire time
     fields ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6,
     point 3: Firm). So the rows say what that code may then hold.
@@ -2349,7 +2360,7 @@ The observation lab (#51) supplies the evidence these questions name.
   | 4 | Select sites by the whole flag combinations in 5.4, point 11 | narrowed | L3, L12, [directory-format.md](directory-format.md), 12.1, P8 | Includes L3’s three-site case. Four or more sites, reordered rows, backup-bearing entries and combined RW/RO rows fail lookup with `offline`. Independent bit rules and freshness wait | Other site and release states (Q8) |
   | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1. A multi-address server’s reply makes that site unusable. Lookup returns `offline` if no usable site remains | A server with two addresses (Q8) |
   | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. B9 gives mount attributes for a 4,500,011-octet file and three links. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20 fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Qualified lengths above the range fetch cap in row 7 can still be reported as attributes. Keep unknown words raw and apply the owner and group display rule of 5.4, point 4. Apply the first mount's kind-3 dispatch in the lab subset (section 2) | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and wider namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
-  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or lab mount text, or 262,144 for a symbolic link. For a whole regular file send w7 = 262,144 at piece offsets, with a short final reply where the length calls for it. For ranges and empty proofs follow 5.1.4, point 6 | narrowed | L7, L10, L11, L14, L15, L18, L19; directory Q1, row 5. B9 gives correct data at piece offsets through 4,456,448 and exact targets for three ordinary links. A count 0 for an empty regular file, a smaller regular-file w7 and a misaligned wire start are MISSING (Q3a) | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. Lab mount text also needs the kind, execute class and version checks of 5.4, point 9. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. Every exact range and proof reply must match the planning length and version. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. Use the lab restriction and separate offset qualifications in Q3 and Q3a. Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, a later chunk requested first on the wire (Q3), and exact ranges on real servers (Q3a) |
+  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or lab mount text, or 262,144 for a symbolic link. For a whole regular file send w7 = 262,144 at piece offsets, with a short final reply where the length calls for it. For ranges and empty proofs follow 5.1.4, point 6 | narrowed | L7, L10, L11, L14, L15, L18, L19; directory Q1, row 5. B9 gives correct data at piece offsets through 4,456,448 and exact targets for three ordinary links. B10 gives count 0 for an empty regular file, smaller w7 values, misaligned starts and the largest observed offset of 2,147,090,432 (Q3 and Q3a) | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. Lab mount text also needs the kind, execute class and version checks of 5.4, point 9. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. Every exact range and proof reply must match the planning length and version. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. Use the lab restriction and separate offset qualifications in Q3 and Q3a. Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, a later chunk requested first on the wire (Q3), and one READ larger than 262,144 reaching the mount whole (Q3a) |
   | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). For directory `lookup`, `read_directory` and `search`, the evaluator grants on agreed masks with `l`, denies on agreed masks without it and leaves unequal masks undecided. For lab mount text it decides explicit denial (5.7, points 1, 2, 4 and 7) | narrowed | L16, L17, B8. B9 gives exact link targets in the public lab case. | File `read` and `execute`, and `read_link`, stay undecided (5.7, point 4). File and ordinary link reads use the caller's fresh fetch. An undecided directory planning status permits a fresh fetch whose own grant decides. Lab mount-text inspection uses the caller's fresh fetch unless its own entry or fetch status explicitly denies it. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The contract carries the two times only if they are there ([VFS 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A status-bearing listing asks for each file's status on its own. The [evidence program](callbacks.md#511-framing-and-registration) emits names from the one checked directory object and makes no per-entry status call. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
@@ -2383,9 +2394,11 @@ The observation lab (#51) supplies the evidence these questions name.
   that is done, range reads run only against test servers in a lab.
   L10 and B9 observed whole-piece requests through offsets 3,932,160
   and 4,456,448 respectively. See Q3a for the exact requests within
-  the 4,500,011-octet fixture. Wider high offsets stay with the models
-  until the lab reads the largest offset in the profile, just under
-  2,147,221,504 (#592). Files of 2 GiB and more remain unobserved.
+  the 4,500,011-octet fixture. B10 reached the high end of the lab
+  profile. Two fetches of 131,072 octets covered the final 262,144
+  octets of the 2,147,221,504-octet file. The largest offset asked
+  and answered was 2,147,090,432. See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
+  Files of 2 GiB and more remain unobserved.
   The upper words need fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1
   and 2³², of files across those sizes (O40, point 1's boundaries).
 - **Q3a. Exact regular-file fetches and the one-octet proof.** Use
@@ -2395,14 +2408,15 @@ The observation lab (#51) supplies the evidence these questions name.
   [mount Q8](first-read-only-mount.md#13-open-questions)). Seed the
   readable files independently with byte i = 1 + (i mod 251).
   In the table, read pairs are (offset, count), and wire pairs are
-  (offset, w7), in octets.
+  (offset, w7), in octets. B10 records the approved lab run.
+  See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 
   | File length | Operation through the mount | Expected target data call or calls | Server result |
   |---:|---|---|---|
-  | 65,536 and 0 | OPEN each file. Read (0, 8,192) on the empty file if the kernel forwards it | Each operation sends (0, 1). Count 1 on the nonempty file and count 0 on the empty file | MISSING |
-  | 65,536 | Read (0, 8,192) and (8,192, 8,192) | (0, 8,192) and (8,192, 8,192) | MISSING |
-  | 4,500,011 | Read (4,490,001, 16,384) first after OPEN, then (262,143, 2), (4,194,293, 32) and (4,500,010, 1) | (4,490,001, 10,010), (262,143, 2), (4,194,293, 32) and (4,500,010, 1) | MISSING |
-  | 4,500,011 | Read (17, 1,048,576) | Four calls of 262,144 starting at 17, 262,161, 524,305 and 786,449 if the kernel submits one READ | MISSING |
+  | 65,536 and 0 | OPEN each file. Read (0, 8,192) on the empty file if the kernel forwards it | Each operation sends (0, 1). Count 1 on the nonempty file and count 0 on the empty file | OBSERVED. The kernel forwarded the empty READ. It returned zero octets |
+  | 65,536 | Read (0, 8,192) and (8,192, 8,192) | (0, 8,192) and (8,192, 8,192) | OBSERVED. Both counts and digests matched |
+  | 4,500,011 | Read (4,490,001, 16,384) first after OPEN, then (262,143, 2), (4,194,293, 32) and (4,500,010, 1) | (4,490,001, 10,010), (262,143, 2), (4,194,293, 32) and (4,500,010, 1) | OBSERVED. All four requests, counts and digests matched |
+  | 4,500,011 | Read (17, 1,048,576) | Four calls of 262,144 starting at 17, 262,161, 524,305 and 786,449 if the kernel submits one READ | MISSING for one READ. OBSERVED eight kernel READs, each with its own status and a fetch of 131,072 octets. The total count and digest matched |
 
   Record the kernel READs and actual wire order, including the OPEN
   proof before the first content fetch. Verify any kernel subdivision
@@ -2411,8 +2425,10 @@ The observation lab (#51) supplies the evidence these questions name.
   zero word, exact `128 + count` frame and agreement of qualified kind,
   length and version with the operation's fresh status. The
   first content fetch tests a later start after the OPEN proof.
-  The separate later-piece-first and high-offset questions in Q3
-  remain.
+  The first content fetch in B10 started near the end of the file
+  after the one-octet OPEN proof. A later chunk as the first fetch on
+  a new connection remains MISSING (Q3). The broader offset and width
+  questions in Q3 also remain.
 
   SR1 in [rx.md](rx.md) records a lookup-only read refused on
   FetchStatus. Whether a server gives status and answers (0, 1) or a

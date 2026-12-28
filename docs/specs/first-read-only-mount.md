@@ -348,6 +348,11 @@ a server snapshot.
    `[ADR 0015, points 2 and 5: Firm]`. Then the process ends, which closes the
    device. The lab process cutoff takes precedence (5.11).
 
+**OBSERVED (B11).** In the cutoff run the process ended by itself near
+the sending mark, before the independent cut. The mount was gone when
+checked. The first read failure was `ETIMEDOUT` at the 50 ms send margin.
+See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
+
 ### 5.5 What the driver must offer
 
 1. **A second entry point** `[OWN]`, here `serve_direct`, runs the loop of 5.2
@@ -640,9 +645,9 @@ a server snapshot.
    grant for a later READ (5.7, point 5; vl-fs-read.md, Q3a).
 
    Files up to 2,147,221,504 octets fit the profile. Every fetch offset
-   and its sum with the wanted count are below 2³¹ `[OWN]`. Server
-   behavior for these request shapes is MISSING (Q8). See 10.5 for
-   the offset qualification.
+   and its sum with the wanted count are below 2³¹ `[OWN]`.
+   The direct reads and proofs observed on the lab server are in Q8.
+   See 10.5 for the offset qualification.
 4. **Access answers** `[ADR 0004 N28.4, L1.1: Firm]`. After admission
    (5.2, points 1 to 4), take the first matching row `[OWN]`:
 
@@ -1234,8 +1239,15 @@ and 187 for each full fetch, including its request). Count ACKs,
 smaller packets, fragments, repeats and callbacks separately.
 A walk of 32 crossing lookups can take 2,768 calls
 (the sum of `4 + 5h` for `h` from 1 to 32). Depth gives no extra time.
-Replay is the cost of keeping no reusable answer or grant. Qualify the
-shallow workload under the 90 s sending mark and 120 s detach bound.
+Replay is the cost of keeping no reusable answer or grant. The shallow
+workload must fit under the 90 s sending mark and 120 s detach bound.
+
+**OBSERVED (B11).** The shallow same-server crossing ended and detached
+within the bounds. Each two-volume start in the crossing and cutoff
+recordings asked for the first root twice and the second root once.
+The file run's 1 MiB direct read reached the mount as eight READs
+of 131,072 octets each. The four-call case for one 1 MiB READ remains
+MISSING on real servers. See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 
 ## 7. Errors and failure
 
@@ -1275,7 +1287,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F20 | the file changes, its break lost: between two requests, two READs among them | the later one shows the new version whole | `next_request_next_version` | plan from the last request's status |
 | F21 | an absent name, a wrong kind, a link, an unknown kind and a file over the bound, each with a break before the last check, and without. Include search on a file, link and unknown kind | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
 | F22 | listing denied, and undecided: at `open_directory`, and in the contents' status of a `lookup` of a present and an absent name, a page and the empty last page | `Access`, no handle, no name shown or denied | `names_need_grant` | let "undecided" pass |
-| F23 | each row of 5.8, point 7. For an exact (0, 4) on planning length 4, give (kind, length, count) of (2, 5, 5), (9, 5, 4), or (1, 3, 3), with unchanged version | respectively `Protocol` and retire for the over-cap count, `Stale` and retire for the count-consistent wrong kind, `Stale` and keep for the count-consistent shrink. No data. Check the connection on the next request | `change_between_status_and_data` | let kind win over a cap or invalid count, equate a valid exact reply's changed length with bad framing, or publish any bytes from a refused reply |
+| F23 | each row of 5.8, point 7, including a new version alone. For an exact (0, 4) on planning length 4, give (kind, length, count) of (2, 5, 5), (9, 5, 4), or (1, 3, 3), with unchanged version | the error of the applicable row, and for the three tuples respectively `Protocol` and retire for the over-cap count, `Stale` and retire for the count-consistent wrong kind, `Stale` and keep for the count-consistent shrink. No data. Check the connection on the next request | `change_between_status_and_data` | compare lengths or versions alone, let kind win over a cap or invalid count, equate a valid exact reply's changed length with bad framing, keep the connection on every refusal, or publish bytes from a refused reply |
 | F24 | for an open or a READ at the end, beyond it or of length 0, refuse the fetch. For an open and an empty READ give a proof with count 0 and unchanged nonempty status, then with count 0 and changed version at length 0 | the call's error on refusal. The nonempty status with count 0 gives `Protocol` and retirement. The empty status with changed version gives `Stale` and keeps the connection. No handle or empty success on any failure | `read_right_is_asked` and proof verdicts | open from the status, answer without a fetch, accept count 0 for a nonempty file, or skip version checking for an empty file |
 | F25 | all eight masks on a file, a directory and a symbolic link. Vary mode and use agreed masks with `l`, agreed zero and nonzero masks without `l`, and unequal masks. On one directory grant, revoke and restore `l` between requests. Queue a break after each deciding directory search status, on a grant and on each refusal | as 5.8, point 4. Check call order and count, no final data fetch and no new reference or handle. With the break, `Stale` | `access_answers` | answer from mode or an earlier status; treat any nonzero mask as `l`; let undecided pass; let read plus execute use the search rule; call before a local refusal; claim time alone |
 | F26 | a length of 2 GiB or a nonzero upper word. Test both status-backed access masks with an unqualified extent, on a directory with and without `l` and on a file. For both masks also try qualified lengths one octet over 51,200 on a directory with `l` and one over 2,147,221,504 on a file, and link lengths of 0 and 4,096 octets | as 5.8, point 6. Unqualified extent gives `Protocol`. For the qualified lengths, empty-mask access applies the data bounds. Execute-only access grants search on the directory and gives `Access` on the file and links, with no data fetch | `lengths_not_served` | use the low word as the length; decide search before qualifying the extent; enforce any final data bound on search |
@@ -1444,11 +1456,11 @@ The approved run on 2026-12-28 verified the tail and whole-file digests
 of a 4,500,011-octet file and returned three exact link targets. See
 [VL/FS observation B9](vl-fs-read.md#b9-executed).
 
-- **Exact ranges and the read proof.** Until an approved lab run from
-  the exact revision observes the reads of VL/FS Q3a, the change cannot
-  merge and these request shapes are used only with models and in that
-  run (Q8). Wider high offsets stay with the models until a lab run reads
-  the largest offset in the profile, just under 2,147,221,504 (#592).
+- **Exact ranges and the read proof.** The approved run from the exact
+  revision observed the direct reads of VL/FS Q3a and their proofs (Q8).
+  The high-offset check for the lab profile reached 2,147,090,432.
+  The final 262,144 octets matched by digest in two 131,072-octet fetches.
+  Range reads stay in the lab. See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 - **#593.** The run had no link with a mount point's text, because the
   standard client makes such a link into a mount point
   ([B8](vl-fs-read.md#b8-executed)). The maintainer decided on 2026-12-28
@@ -1458,19 +1470,30 @@ of a 4,500,011-octet file and returned three exact link targets. See
   point was not tried on a real server either.
 
 Crossing on the kernel with models and crossing on a real server both need
-their own evidence. After the crossing lands and #591 is complete, renew the
-ADR 0015 evidence for the exact running revision and obtain separate approval
-for the isolated lab run.
-Qualify both locations and roots from a cold mount, cross, list the second
-root and verify a file below it by digest. Vary the holding directory's
-lookup and read rights independently of target access, and record the masks,
-entry, text and target calls and outcomes. Record the accepted location
-values across move, restore and replacement where the fixture permits.
-Measure startup, replay at depth 32 on models with full directories,
-silence and late breaks from either volume. In the shallow real-server run
-record time left at the sending mark and on detach, the 90 s send stop and
-120 s detach limit, and the existing external-cutoff, idle, silent-server
-and process-exit cases. Keep #594 open through the successful run.
+their own evidence. For each isolated lab run, renew the ADR 0015 evidence
+for the exact running revision and obtain separate approval.
+
+**OBSERVED (B11).** Both volume lookups came before the root checks.
+The file server sent 65538 and 213 before its first root reply and both
+were answered. Startup repeated the binding root once. Both volumes
+were on the same file server. The crossing was a directory and `cd`
+and listing inside it succeeded. Lookup alone allowed crossing.
+Read alone and neither right led to refusal without a mount-point call.
+A closed target directory refused listing. The second listing and file
+digest agreed before and after the pause. No traffic crossed in that
+pause. The cutoff run read the file after a longer idle period, then
+ended by itself before the independent cut. The mount was gone when
+checked.
+See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
+
+MISSING: a crossing to another file server, location changes on move,
+restore or replacement, and late breaks from either volume. Record
+location values when the fixture permits those changes. Measure depth-32
+replay with full model directories. Keep the external-cutoff, idle,
+silent-server and process-exit cases. Record the remaining time at the
+sending mark and on detach when the recording can place both.
+The cutoff recording did not decide whether two calls near the edges
+of its pause fell inside it.
 
 ## 11. Revisit if
 
@@ -1500,7 +1523,8 @@ and process-exit cases. Keep #594 open through the successful run.
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
-| B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
+| B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28, 12.1 | 5.8, 10.5 |
+| B11 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28, 12.1 | 5.4, 5.8, 6, 10.5, Q6, Q8 |
 | E73 | DOCUMENTATION | `fuse(4)`, Linux man-pages 6.19, 2026-02-08, register row E73, FUSE_ACCESS | 5.8 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | E82 | DOCUMENTATION | `access(2)`, Linux man-pages 6.20, 2026-02-08, register row E82, DESCRIPTION | 5.8 |
@@ -1522,11 +1546,11 @@ had one GitHub-hosted job for each combination of Ubuntu 24.04 and 26.04
 with x86-64 and Arm64.
 
 - Revision `ed3f07addb9261b3af519a6085a38f023ccb5430`, CI run `52246288379`,
-  started 2026-12-28 at 07:15 UTC. In all four jobs, `fchdir` on a crossed
+  started 2026-12-28. In all four jobs, `fchdir` on a crossed
   entrance's descriptor and `chdir` by path to a directory below 32
   crossings gave `EACCES`. This revision contains those tests.
 - Revision `6eed0a6f7aec36da71db3b515c54a5e4c55aa2c8`, CI run `52250870845`,
-  started 2026-12-28 at 07:47 UTC. In all four jobs,
+  started 2026-12-28. In all four jobs,
   `crossed_entrances_keep_linux_parents` asserted `EACCES` from `chdir` on
   an ordinary directory and a crossed entrance. The earlier `fchdir` and
   32-crossing `chdir` tests appear only in the first revision.
@@ -1536,8 +1560,8 @@ messages from the first four jobs were not recorded. For those revisions,
 an ACCESS refusal is inferred from the mount's mask handling `[O1: INSPECTED]`.
 
 CI run [52268114879](https://github.com/ironafs/ironafs/actions/runs/52268114879),
-revision `c20954ba11ecea83d6c9df9672eb6b725124d75f`, started 2026-12-28
-at about 09:43 UTC, recorded the five probes of 10.5 on all four systems.
+revision `c20954ba11ecea83d6c9df9672eb6b725124d75f`, recorded the five
+probes of 10.5 on all four systems on 2026-12-28.
 The fixture's `probes.log` extracts are retained in that run's job logs.
 Ubuntu 24.04 ran kernel `7.0.0-1020-azure`; Ubuntu 26.04 ran
 `7.0.0-1024-azure`. On each Ubuntu version, the x86-64 and Arm64 counts
@@ -1579,6 +1603,12 @@ MISSING: the kernel releases and first run's FUSE messages for the
 two earlier revisions, and the two-account cache measurements still
 required by Q2. These probes do not settle Q2.
 
+**B11. Real-server mount.** EXECUTED on 2026-12-28. The mount served
+exact ranges and read proofs, crossed between two volumes on the same
+file server, and admitted `cd` through that crossing. It also ended by
+itself near the sending mark in a separate recording. See the
+[run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
+
 ## 13. Open questions
 
 - **Q1. The device write.** Which results, `ENOENT` first, prove that the
@@ -1612,22 +1642,26 @@ required by Q2. These probes do not settle Q2.
   on real servers was on 2026-12-27, with the program built at `320c4958`
   and its [lab mount evidence](../reviews/2026-12-28-591-lab-mount-evidence.md),
   which the [renewal](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md)
-  extends for the next build.
+  extends with the approved #613 run (B11).
   The names, attributes and digests of two files were right twice, with a
   pause of over ten seconds between. No packet arrived in the pause. The
   mount was ended from outside after 22 seconds, so the program's own limits
   were not reached.
-  What a real server does with a connection that stays idle for longer, or
-  with unanswered calls, is unknown. Each further mount run against a real
+  B11 read the crossed file after 59.3 s idle. Calls near the edges of
+  that pause could not be placed inside or outside it. Longer idle
+  periods and unanswered calls remain open. Each further mount run against a real
   server needs all conditions of 5.11 and of
   [ADR 0015](../adr/0015-callback-admission.md) for the lab mount, with
   reviewed evidence for rows 1, 1a and 2 on its exact revision and the
   owner's approval for the run. Rows 3 to 7 hold as written.
 - **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
-- **Q8. Exact regular-file ranges and one-octet read proof.** MISSING:
-  the server's answers to the direct lab mount reads listed in
+- **Q8. Exact regular-file ranges and one-octet read proof.** OBSERVED
+  (B11). The server answered the direct reads and proofs listed in
   [vl-fs-read.md, Q3a](vl-fs-read.md#13-open-questions).
+  MISSING: a READ larger than 262,144 octets reaching the mount whole.
+  The kernel split the 1 MiB request into eight 131,072-octet READs.
+  See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
   Renew the mount evidence page on the exact revision under 5.11 and
   ADR 0015, and obtain the owner's approval for each run. If a read
   on the readable fixture is refused or its bytes differ in that run,

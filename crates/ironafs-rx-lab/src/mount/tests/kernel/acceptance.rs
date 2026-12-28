@@ -65,12 +65,14 @@ impl Device for ObservedDevice {
             if self.trace_ranges {
                 let rpc = self.rpc_bytes()?;
                 if opcode == 14 {
-                    writeln!(trace, "range-open {unique} {rpc}")?;
+                    trace.write_all(format!("range-open {unique} {rpc}\n").as_bytes())?;
                     *lock(&self.range_unique) = Some(unique);
                 } else if opcode == 15 && count >= 60 {
                     let offset = u64::from_le_bytes(buf[48..56].try_into().unwrap());
                     let wanted = u32::from_le_bytes(buf[56..60].try_into().unwrap());
-                    writeln!(trace, "range-read {unique} {offset} {wanted} {rpc}")?;
+                    trace.write_all(
+                        format!("range-read {unique} {offset} {wanted} {rpc}\n").as_bytes(),
+                    )?;
                     *lock(&self.range_unique) = Some(unique);
                 }
             }
@@ -133,10 +135,8 @@ impl Device for ObservedDevice {
         if let Some(request) = lock(&self.range_unique).take() {
             assert_eq!(unique, request);
             let rpc = self.rpc_bytes()?;
-            writeln!(
-                lock(&self.trace),
-                "range-end {unique} {error} {} {rpc}",
-                bytes.len()
+            lock(&self.trace).write_all(
+                format!("range-end {unique} {error} {} {rpc}\n", bytes.len()).as_bytes(),
             )?;
         }
         if let Some((request, node, mask, start)) = lock(&self.access).take() {

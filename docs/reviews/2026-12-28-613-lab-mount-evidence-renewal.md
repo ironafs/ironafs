@@ -165,39 +165,131 @@ file link. No input can independently invalidate the location tickets or
 their link between these attempts. This part is inspection evidence,
 without a location-loss test or fault witness.
 
-## Pending observations
+## Observations on 2026-12-28
 
-Each item below is pending for the next real-server run.
+**EXECUTED.** The approved run used revision
+`836dd6c29aa3724afca43445bd3ec242e72bde28`.
+The checker matched the program SHA-256 in all three recordings:
+`496ec2797d70681c1f66935a4d6795081db16edecfdc8a41a66f343a9dc0830c`.
+The recorded file and location server packages were both at 1.8.16.1-1.
 
-- All recordings. Record the exact executable revision and executable digest.
-- All recordings. Record the server release, including for any refusal.
-- All recordings. Confirm the non-loopback bind and the two allowed destinations.
-- All recordings. Record both clocks, the sending mark, the independent cut, exit, detach and silence at the applicable bounds.
-- Files. Verify the fixture sizes and digests and whether the largest sparse file can be made.
-- Files. Check the listing and the largest file's type, size and mode.
-- Files. Verify the 65,536-octet file, the tail and the whole-file digest.
-- Files. Record the request and reply for 262,144 octets at offset 2,146,959,360.
-- Direct reads. Check bytes and exact spans against the kernel READ boundaries, including unaligned and clipped requests.
-- Direct reads. Check the one-octet OPEN and empty READ proofs, including the discarded first byte of the nonempty file and a count of zero on the empty file.
-- ACKs. Check for client waits of 50 ms or more at both fetch sizes and whether the whole file takes less than 26.3 seconds.
-- Crossing. Record what each server sent before the first root reply in two-volume mode, including 65538 and 213, and whether startup used its one retry.
-- Crossing. Verify qualification order, stable location values, mount text and the advertised rights.
-- Crossing. Check the first listing, the second root's mode and the refusal of readlink on the crossing.
-- Crossing. Check holder lookup and read rights independently, and confirm no mount-text call when lookup is denied.
-- Crossing. Check the denied target directory and whether a process can change into the crossed directory.
-- Crossing. Check names and digest before and after the pause, and observe traffic during it.
-- Cutoff. Check the file after about 50 idle seconds and through repeated reads up to the mark.
-- Cutoff. Record the first refused read, the cutoff verdict, self-exit and the last outgoing packet.
-- Comparison. Verify both clients' outputs and the test fixtures for each command.
-- Comparison. Check cold traffic, the standard client's shutdown and silence before the mount starts.
-- Comparison. Record cold, warm and lab times, calls, packets and octets for each command, including stopped trials.
+### All three recordings
 
-Watcher spawn failure still rests on inspection. Suspension of the mount
-itself across the cut and power-down remain unrecorded. Ordinary mount point
-refusal on real servers and longer idle or unanswered calls remain open.
-The mount specification records the earlier small file, large file and link
-runs. Its section 10.5 accepts model evidence for an ordinary symbolic link
-with mount-point text.
+The packet tables show non-loopback traffic to the two allowed
+destinations only. The two recordings of the network agreed before the
+cut in each case. The cut was armed before startup. The two clocks
+drifted apart by at most 2 ms between readings. The largest reported
+error bound for the cut was 1.508 s. The independent cut finished
+after the sending mark and before the end limit. No packet crossed after
+the cut was complete or at or after the end limit.
+
+The file and crossing runs exited 0. The program sent nothing after it
+ended in either. At exit the file and crossing runs had about 79 s and
+73 s left before the sending mark, and about 109 s and 103 s left before
+the end limit. All three mounts were gone when checked. The cutoff
+recording has no separate detach timestamp. The exact local socket bind
+is MISSING from the reduced tables.
+
+### Files and direct reads
+
+The servers’ tools made the 0-, 65,536- and 4,500,011-octet direct-read
+fixtures and the 2,147,221,504-octet file. The listing had the six
+expected names. The largest file was regular, with the expected size
+and mode 600. Its physical allocation is MISSING.
+
+The digests matched for the 65,536-octet file, the tail of the largest
+file and the whole 4,500,011-octet file. The largest file's final
+262,144 octets came in two 131,072-octet fetches. The first started at
+2,146,959,360. The second started at 2,147,090,432, the largest offset
+asked and answered. A single 262,144-octet fetch from the tail start
+was not observed.
+
+All eight direct reads matched by count and digest. Each of the three
+OPENs sent a status request and a one-octet request at offset 0, with
+the expected answer. The kernel forwarded the empty-file READ. Its
+one-octet request at offset 0 returned count zero and the READ returned
+no data. OPEN returned no file data. The discarded proof octet and
+individual status-tail fields are not shown separately in the tables.
+
+| Direct READ (offset, count) | Fetch (offset, count) | READ result in octets |
+|---|---|---:|
+| (0, 8,192), nonempty file | (0, 8,192) | 8,192 |
+| (8,192, 8,192) | (8,192, 8,192) | 8,192 |
+| (0, 8,192), empty file | (0, 1) | 0 |
+| (4,490,001, 16,384) | (4,490,001, 10,010) | 10,010 |
+| (262,143, 2) | (262,143, 2) | 2 |
+| (4,194,293, 32) | (4,194,293, 32) | 32 |
+| (4,500,010, 1) | (4,500,010, 1) | 1 |
+| (17, 1,048,576) | Eight adjacent fetches of 131,072, starting at 17 | 1,048,576 |
+
+The 1 MiB request reached the mount as eight READs, each with its own
+status. The checker had the fetch offsets, while the kernel READ offsets
+for those eight requests were not recorded. One READ larger than
+262,144 octets reaching the mount whole remains MISSING. Outside the
+direct reads, the checker found each requested octet fetched once after
+status, with the right answer.
+
+### Acknowledgements
+
+The 65,536-octet fetch waited at most 1.4 ms for the client. Across 44
+fetches of 131,072 octets, the longest client wait was 1.9 ms. Each
+was below 50 ms by the checker’s measure. The whole 4,500,011-octet
+file took 0.7 s, against about 26.3 s in the previous run.
+
+### Crossing
+
+Both volumes were on the same file server. The two name lookups
+preceded the root calls. The location replies kept the expected IDs
+and placement. In the crossing and cutoff recordings the file server
+sent 65538 and 213 before its first root reply. Both got answers before
+that reply. The startup status calls show one repeat of the binding root
+and one check of the second root.
+
+The first volume listed the seven expected names. The crossing
+appeared as a directory with the second root's mode, 777. The link
+read failed with an invalid argument. The server returned the mount
+text as made and the client then asked for the second root. The rights
+matched those set. Lookup with or without read allowed crossing. Read
+alone and neither right refused it, with no call about the mount point.
+Listing a closed directory in the target was refused. A program could
+`cd` into the crossed directory and list it. The second volume's
+listing and the file digest matched before and after the pause. No
+packets arrived or left during that pause.
+
+MISSING: a crossing to another file server, a move, restore or
+replacement of a volume, and late breaks from either volume.
+
+### Cutoff
+
+The crossed file read correctly after 59.3 s idle. There were 51
+correct reads in all. The last success was 0.58 s before the mark.
+The first failure was `ETIMEDOUT` 50 ms before the mark. All four
+later reads failed. The program reported cutoff and exited 1 on its
+own about 50 ms after the mark, before the end limit. The checker placed
+the last outgoing packet about 50 ms before the mark, with up to 1.61 s
+of clock uncertainty. No packet left more than 2.5 s after the mark.
+
+The checker first said “no” for “Reads went on until the sending mark.”
+Its rule omitted the client's own 50 ms send margin. The rule was
+corrected after the run. Reading the same recording again gave “yes.”
+The pause has no confirmed calls. Two near its edges could not be
+placed inside or outside it.
+
+### Refused comparison and other gaps
+
+The fourth recording was refused because the packet recorder lost
+packets. IronAFS did not run in it. Comparison outputs and fixture
+checks, cold traffic, standard-client shutdown and silence before the
+mount, and per-command cold, warm and lab times, calls, packets and
+octets remain MISSING. There is no speed result against the standard
+client.
+
+Watcher spawn failure still rests on inspection. Suspension of the
+mount across the cut, power-down, ordinary mount-point refusal on real
+servers, longer idle periods and unanswered calls remain MISSING. The
+earlier small-file, large-file and link runs are in the mount
+specification. Section 10.5 accepts model evidence for an ordinary
+symbolic link with mount-point text.
 
 ## Review and validity
 
@@ -209,7 +301,10 @@ with mount-point text.
 | Linux kernel cases and red runs | At B, 49 of 49 kernel cases passed on four systems: Ubuntu 24.04 and 26.04, each on x86-64 and Arm64. 26 faults were planted, 13 of them at B and 13 at `51fc96de`, whose planted files and deciding test files are the same at B. Each made its named test fail on all four systems. The kernel fault table names each one. |
 | Reviews | A fresh session of `claude-code:claude-opus-5-6` (second seat; its family wrote parts of this page) first found the missing first contact, FAIL 1/3/3, and then passed the page, PASS 0/0/4. `gemini:gemini-4-neon-high` found contradictions and a claim without a test, FAIL 0/2/1, then the kernel faults that had not run at B, FAIL 0/1/0, and passed the repaired page, PASS 0/0/0. All findings are repaired but one: Gemini called three line numbers wrong that are right at B, and did not repeat it. Both passed its security each time. The counts are blocker, major and minor. |
 
-The validity command below was run with `BUILD_COMMIT=HEAD` and exited 0.
+Before the merge with main, the validity command below ran with
+`BUILD_COMMIT=HEAD` and exited 0. The real-server observations above
+are for the program identified by the revision and digest in those
+recordings.
 
 The decision on rows 1, 1a and 2 is in the reviews row above.
 The earlier page gives the build record and approval requirements. Use the
