@@ -71,6 +71,7 @@ pub(super) struct Call {
     pub request: Request,
     pub hearing: Option<AwakeInstant>,
     pub delay: Option<AwakeInstant>,
+    pub reported_prefix: u32,
     blocks: usize,
     cap: usize,
     timeout: Duration,
@@ -80,7 +81,7 @@ pub(super) struct Call {
 }
 
 pub(super) struct Ack {
-    first: u32,
+    pub first: u32,
     previous: u32,
     echo: u32,
     reason: u8,
@@ -132,6 +133,7 @@ impl Call {
             request: Request::Ready,
             hearing: None,
             delay: None,
+            reported_prefix: 0,
             blocks: 0,
             cap: start.reply_cap,
             timeout: start.timeout.unwrap_or(Duration::from_secs(60)),
@@ -250,6 +252,16 @@ impl Call {
                 reason: 1,
             }),
             (_, _, true) => Some(Ack::delay(next)),
+            (None, false, false)
+                if self
+                    .packets
+                    .range(self.reported_prefix + 1..next)
+                    .take(2)
+                    .count()
+                    == 2 =>
+            {
+                Some(Ack::delay(next))
+            }
             _ => {
                 self.delay = self
                     .delay

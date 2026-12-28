@@ -107,6 +107,7 @@ impl Connection {
             bytes,
             completion: completion && matches!(form, OutgoingAck::Delay { .. }),
         });
+        call.reply.last_ack_first = form.first_packet();
         Ok(())
     }
 }

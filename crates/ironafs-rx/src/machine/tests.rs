@@ -155,6 +155,7 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
     let mut bytes = [0; PACKET_MAX];
     let open = machine.live.get(&4).unwrap().open;
     let mut capacities = Vec::new();
+    let mut acks = 0;
     for sequence in 1..=257_u32 {
         packet[12..16].copy_from_slice(&sequence.to_be_bytes());
         machine
@@ -173,12 +174,17 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
         if capacities.last() != Some(&capacity) {
             capacities.push(capacity);
         }
-        assert!(
-            machine
-                .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
-                .is_none()
-        );
+        if let Some(ack) = machine.next_send(&mut bytes, &mut |_| panic!("unexpected notice")) {
+            assert_eq!(ack.kind, SendKind::Ack);
+            assert!(
+                machine.sent(ack.id, SendResult::Ack(AckResult::Accepted), &mut |_| {
+                    panic!("unexpected notice")
+                })
+            );
+            acks += 1;
+        }
     }
+    assert_eq!(acks, 128);
     assert_eq!(capacities, [1, 2, 4, 8, 16, 32, 64, 128, 256, cap]);
 }
 
@@ -199,7 +205,7 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
     let mut packet = hand_off(&mut machine);
     packet[21] = 2; // Each packet asks for an ACK at once.
     let open = machine.live.get(&4).unwrap().open;
-    let limit = READ_BATCH + IDENTITIES;
+    let limit = 4_160;
     // One place is left, for the first packet's ACK.
     machine.acks.extend((1..limit).map(|_| QueuedAck {
         open,
@@ -210,9 +216,15 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
     let mut notices = Vec::new();
     for (sequence, ended, queued) in [(1, 0, limit), (2, 1, limit - 1)] {
         packet[15] = sequence;
+        packet[19] = 100 + sequence;
+        let nanos = u64::from(sequence - 1) * 1_000_000;
         machine
             .step(
-                Some(NOW),
+                Some(Stamp {
+                    awake: AwakeInstant::from_nanos(nanos),
+                    boot: BootInstant::from_nanos(nanos),
+                    ..NOW
+                }),
                 Input::Read {
                     local: open.local,
                     peer: open.peer,
@@ -222,6 +234,14 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
             )
             .unwrap();
         assert_eq!((notices.len(), machine.acks.len()), (ended, queued));
+        if sequence == 1 {
+            let ack = machine.acks.back().unwrap();
+            assert_eq!(ack.call, CALL);
+            assert_eq!(
+                &ack.bytes[32..46],
+                &[0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 101, 1, 0]
+            );
+        }
     }
     assert_eq!(
         notices,
@@ -229,5 +249,23 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
             CALL,
             Outcome::Failed(Failure::ProtocolViolation, true)
         )]
+    );
+    assert!(machine.acks.iter().all(|ack| ack.call == CallId(2)));
+    let mut bytes = [0; PACKET_MAX];
+    for _ in 1..limit {
+        let send = machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        assert_eq!(send.call, CallId(2));
+        assert!(machine.sent(
+            send.id,
+            SendResult::Ack(AckResult::Accepted),
+            &mut |_| panic!("unexpected notice")
+        ));
+    }
+    assert!(
+        machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .is_none()
     );
 }

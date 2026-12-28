@@ -89,7 +89,7 @@ const LABELS: [&str; 14] = [
     "send blocks",
 ];
 
-fn generate(source: &mut Source, file: bool, last_send: usize) -> Case {
+fn generate(source: &mut Source, file: bool, last_send: [usize; 2]) -> Case {
     let largest = source.weighted(&[3, 1]) == 1;
     let reads = if largest && file {
         210
@@ -118,8 +118,7 @@ fn generate(source: &mut Source, file: bool, last_send: usize) -> Case {
             _ => SendBlocks,
         };
         let last = if of_send(&trouble) {
-            // The larger file adds a fetch request and its completion ACK.
-            last_send + 2 * usize::from(largest && file)
+            last_send[usize::from(largest)]
         } else {
             reads
         };
@@ -441,27 +440,32 @@ fn judge(prefix: &[&str], case: &Case) -> (&'static str, Seen) {
     (end, seen)
 }
 
-/// The last send of each request without trouble. Each RPC sends a request and
-/// a completion ACK, and first contact adds two answers. The count starts at 0.
-const MODES: [(&[&str], usize); 3] = [
-    (&[], 11),
-    (&["--directory", CHILD], 15),
-    (&["--file", FILE], 19),
+/// The last send index for each small and large untroubled listing.
+/// The large root's 37 DATA draw 19 ACKs. The full file piece's 186 DATA
+/// draw 93, and the second piece adds a request and completion ACK.
+const MODES: [(&[&str], [usize; 2]); 3] = [
+    (&[], [11, 29]),
+    (&["--directory", CHILD], [15, 33]),
+    (&["--file", FILE], [19, 113]),
 ];
 
 #[test]
 fn each_send_can_be_lost_fail_or_block() {
-    for (prefix, last_send) in MODES {
-        // The larger file adds a fetch request and its completion ACK.
-        let file = prefix.starts_with(&["--file"]);
-        for index in 0..=last_send + 2 * usize::from(file) {
-            for (label, trouble) in [SendLost, SendError, SendBlocks].into_iter().enumerate() {
-                let case = Case {
-                    largest: file,
-                    troubles: vec![(index, trouble)],
-                };
-                let (_, seen) = judge(prefix, &case);
-                assert_eq!(seen.send_faults, [(index, label)], "{prefix:?} {case:?}");
+    for (prefix, last_sends) in MODES {
+        for (largest, last_send) in [false, true].into_iter().zip(last_sends) {
+            for index in 0..=last_send + 1 {
+                for (label, trouble) in [SendLost, SendError, SendBlocks].into_iter().enumerate() {
+                    let case = Case {
+                        largest,
+                        troubles: vec![(index, trouble)],
+                    };
+                    let (_, seen) = judge(prefix, &case);
+                    let expected: Vec<_> = (index <= last_send)
+                        .then_some((index, label))
+                        .into_iter()
+                        .collect();
+                    assert_eq!(seen.send_faults, expected, "{prefix:?} {case:?}");
+                }
             }
         }
     }

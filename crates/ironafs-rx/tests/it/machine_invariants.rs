@@ -174,6 +174,7 @@ impl Site {
     fn queue_ack(&mut self, ack: Ack, queued: &mut VecDeque<Datagram>) {
         if let Some(call) = &mut self.call {
             call.delay = None;
+            call.reported_prefix = ack.first - 1;
             let id = call.id;
             queued.push_back(self.outgoing(id, Some(ack)));
         }
