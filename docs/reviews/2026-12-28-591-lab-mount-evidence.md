@@ -4,7 +4,7 @@
 # ADR 0015 lab mount evidence for #591, #592 and #593
 
 Class S. This is part (c) of #591. The evidence is for
-`ironafs-rx-mount mount-lab` at **@@REVISION@@**, with the dependencies
+`ironafs-rx-mount mount-lab` at `6bb770b3f93ddc2593a97ec3cd9f7bf6035896a7`, with the dependencies
 built from that revision and its lockfile. The program under inspection is
 at `ef0b6d1ea5b9af7ec9e5b518b543e02d4084eeb1`.
 
@@ -367,26 +367,33 @@ test targets.
 
 | Plant | File and line | Fault | Test | Linux plant result |
 |---|---|---|---|---|
-| K01 | [timed.rs:95](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L95) | Return from the mark watcher without ending the process | `mount::tests::kernel::cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies` | Pending |
-| K02 | [timed.rs:89](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L89) | Return after parent-pipe EOF without ending the child | `mount::tests::kernel::lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` | Pending |
-| K03 | [timed.rs:60](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L60) | Skip dump suppression when starting the process | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Pending |
-| K04 | [timed.rs:282](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L282) | Count fallback detach as timely | `mount::tests::kernel::cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run` | Pending |
-| K05 | [linux.rs:111](../../crates/ironafs-rx-lab/src/mount/linux.rs#L111) | Omit the child's privilege check | `mount::tests::kernel::isolation_is_checked` | Pending |
-| K06 | [udp4.rs:191](../../crates/ironafs-net/src/udp4.rs#L191) | Allow a socket attempt to a port outside both endpoints | `link::neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server` | Pending |
-| K07 | [calls.rs:131](../../crates/ironafs-client/src/owner/calls.rs#L131) | Skip the drain at lab begin | `link::lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark` | Pending |
-| K08 | [timed.rs:230](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L230) | Misreport a successful child as aborted | `mount::tests::kernel::lab::mount_lab_lists_stats_reads_without_answering_an_idle_call` | Pending |
-| K09 | [timed.rs:222](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L222) | Allow parent to hold the device descriptor until the child exits | `mount::tests::kernel::lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches` | Pending |
-| K10 | [timed.rs:79](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L79) | Let stdout on /dev/null stand in for the parent pipe | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Pending |
-| K11 | [linux.rs:82](../../crates/ironafs-rx-lab/src/mount/linux.rs#L82) | Allow the outer namespace | `lab::mount_lab_refuses_outer_namespace_before_announcing_servers` | Pending |
-| K12 | [linux.rs:92](../../crates/ironafs-rx-lab/src/mount/linux.rs#L92) | Allow shared mount propagation | `mount::tests::kernel::isolation_is_checked` | Pending |
-| K13 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Make ENODEV a receive failure | `mount::tests::kernel::outside_unmount` | Pending |
+| K01 | [timed.rs:95](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L95) | Return from the mark watcher without ending the process | `mount::tests::kernel::cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies` | Caught in kernel CI at `cutoff.rs:281`: the child did not end at the mark |
+| K02 | [timed.rs:89](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L89) | Return after parent-pipe EOF without ending the child | `mount::tests::kernel::lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` | Caught in kernel CI at `lab.rs:271`: the child's exit was not observed |
+| K03 | [timed.rs:60](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L60) | Skip dump suppression when starting the process | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Caught in kernel CI at `cutoff.rs:201`: the serving child could be dumped |
+| K04 | [timed.rs:282](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L282) | Count fallback detach as timely | `mount::tests::kernel::cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run` | Caught in kernel CI at `cutoff.rs:53`: the late detach was not reported |
+| K05 | [linux.rs:111](../../crates/ironafs-rx-lab/src/mount/linux.rs#L111) | Omit the child's privilege check | `mount::tests::kernel::isolation_is_checked` | Caught in kernel CI at `kernel.rs:388`, by another symptom than planned: the child served on instead of exiting 77, so the test's wait for its end ran out |
+| K06 | [udp4.rs:191](../../crates/ironafs-net/src/udp4.rs#L191) | Allow a socket attempt to a port outside both endpoints | `link::neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server` | Caught in the container at `link.rs:385` |
+| K07 | [calls.rs:131](../../crates/ironafs-client/src/owner/calls.rs#L131) | Skip the drain at lab begin | `link::lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark` | Caught in the container at `link.rs:279` |
+| K08 | [timed.rs:230](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L230) | Misreport a successful child as aborted | `mount::tests::kernel::lab::mount_lab_lists_stats_reads_without_answering_an_idle_call` | Caught in kernel CI at `lab.rs:173` |
+| K09 | [timed.rs:222](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L222) | Allow parent to hold the device descriptor until the child exits | `mount::tests::kernel::lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches` | Caught in kernel CI at `lab.rs:88`: the parent still held the device |
+| K10 | [timed.rs:79](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L79) | Let stdout on /dev/null stand in for the parent pipe | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Caught in kernel CI at `cutoff.rs:174`, by another symptom than planned: the child ended by signal 6 instead of exit 1 with the missing-pipe message |
+| K11 | [linux.rs:82](../../crates/ironafs-rx-lab/src/mount/linux.rs#L82) | Allow the outer namespace | `lab::mount_lab_refuses_outer_namespace_before_announcing_servers` | Caught in the container at `lab.rs:30` |
+| K12 | [linux.rs:92](../../crates/ironafs-rx-lab/src/mount/linux.rs#L92) | Allow shared mount propagation | `mount::tests::kernel::isolation_is_checked` | Caught in kernel CI at `kernel.rs:550`: the shared mount was accepted |
+| K13 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Make ENODEV a receive failure | `mount::tests::kernel::outside_unmount` | Caught in kernel CI by another test, `ironafs-fuse`'s `driver::mount_tests::mount_serves_scripted_tree_and_enforces_read_only_rules` at `mount_tests.rs:768`, which fails first. The named test did not run in that build |
 
 K13 depends on the kernel delivering ENODEV during receive. J16 forces
 that branch with a scripted device.
 
+The kernel plants ran on the four glibc lanes with a mount (Ubuntu 24.04
+and 26.04, x86-64 and Arm64), on a branch that is never merged, and
+failed alike on all four. Some shared a build, chosen so that each names
+its own test: K02 with K08 and K12, K05 with K10. A first build with K01
+and K05 together did not show K05's own failure, so K05 ran again without
+K01. K06, K07 and K11 each ran alone in the Linux container; one test
+failed and 54 passed each time.
+
 ## What remains to show
 
-- Run the Linux kernel cases and the pending plants for the recorded build.
 - **Inspection only.** Failure to spawn either watcher propagates before
   serving. See [the parent watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L85)
   and [the mark watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L92).
@@ -423,17 +430,29 @@ approval. Rows 3 to 7 of ADR 0015 retain their own gates.
 
 ## Review and validity
 
-**@@RESULTS@@**
+EXECUTED at the revision named at the top. Later commits of this change
+alter this page only, and `main` was joined without a change to the
+program, its dependencies or its tests.
 
 | Venue | Head | Result |
 |---|---|---|
-| macOS Arm64 | Pending pin | Pending |
-| Linux Arm64 container | Pending pin | Pending |
-| Linux kernel CI | Pending pin | Pending |
+| macOS Arm64 | `287a7316b5802871b9d51b32627e0e795710a505`, the revision joined with `main` | `cargo xtask check`: exit 0, 3,602 tests passed, 2 skipped |
+| Linux Arm64 container | the revision | The tests of the six crates of the program: none failed, 7 ignored (they need a mount or the venue) |
+| Linux kernel CI, run 52202389749 | the revision | All 36 kernel tests of the lab mount passed on each of the four lanes |
 
-Record the executable digest, build command, target, kernel, fixture and
-test exit statuses with the results. The controller records the class S
-and consistency verdicts after review.
+The parent-death case of F60 logged these times on the awake clock. Both
+peers were silent after the exit.
+
+| Lane | Child ended after the parent | Last packet before the child's end |
+|---|---|---|
+| Ubuntu 24.04, x86-64 | 0.027 ms | 1.954 ms |
+| Ubuntu 24.04, Arm64 | 0.025 ms | 4.194 ms |
+| Ubuntu 26.04, x86-64 | 0.031 ms | 5.365 ms |
+| Ubuntu 26.04, Arm64 | 0.038 ms | 6.105 ms |
+
+These builds are test binaries. Each lab run records the digest, build
+command, target and kernel of its own executable, with the fixture and
+every exit status.
 
 Redo the evidence for another executable revision. Revisit the ADR if
 the build adds a binding, login, context, volume, host, server or port,
@@ -442,4 +461,5 @@ the cutoff or isolation, or changes a supplier of any prerequisite.
 Re-qualify changes to the test kernel, fixture or lab cut when they
 affect what was observed.
 
-Written by codex:gpt-6.2-sol.
+Written by codex:gpt-6.2-sol; the results of the runs by
+claude-code:claude-opus-5-6, for the maintainer.
