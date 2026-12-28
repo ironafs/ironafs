@@ -129,6 +129,12 @@ impl Directory {
         self.records.iter().filter_map(|slot| self.entry(slot))
     }
 
+    /// Counts the whole enumeration, including dot entries when present.
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.by_name.len()
+    }
+
     /// Looks up one raw name.
     ///
     /// # Errors

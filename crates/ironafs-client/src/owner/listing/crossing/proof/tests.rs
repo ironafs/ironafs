@@ -25,6 +25,14 @@ fn prepared_case(
     retirement: bool,
     verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck, Result<(), ListingError>),
 ) {
+    prepared_listing(retirement, None, verify);
+}
+
+fn prepared_listing(
+    retirement: bool,
+    snapshot: Option<(DataVersion, usize)>,
+    verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck, Result<(), ListingError>),
+) {
     let frames = Frames::new(0);
     let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
     let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
@@ -90,7 +98,7 @@ fn prepared_case(
             second: b"vol.only2",
             binding_root: root,
             file: root,
-            operation: CrossingOperation::ReadDirectory,
+            operation: CrossingOperation::ReadDirectory(snapshot),
             replay,
             opening: false,
             handle: None,
@@ -99,10 +107,42 @@ fn prepared_case(
     );
     if retirement {
         assert!(outcome.answer.is_err());
-    } else {
+    } else if snapshot.is_none() {
         outcome.answer.unwrap();
     }
     verify(&mut owner, outcome.check.unwrap(), outcome.answer);
+}
+
+#[test]
+fn continuation_claim_checks_the_fresh_directory_version_and_count() {
+    for (snapshot, expected) in [
+        ((DataVersion(21), 34), Ok(())),
+        ((DataVersion(22), 34), Err(ListingError::VolumeMismatch)),
+        ((DataVersion(21), 35), Err(ListingError::VolumeMismatch)),
+    ] {
+        prepared_listing(false, Some(snapshot), |owner, check, answer| {
+            let deadline = check.deadline;
+            let result = owner.check_crossing(
+                check,
+                deadline,
+                (b"vol.only1", b"vol.only2"),
+                fixture::FILE,
+                &CrossingClaim {
+                    decision: CrossingDecision {
+                        file: super::super::volume_root(VolumeId(VOLUME)),
+                        operation: CrossingOperation::ReadDirectory(Some(snapshot)),
+                        outcome: expected,
+                        component: None,
+                    },
+                    opening: false,
+                    handle: None,
+                },
+                || Ok(()),
+            );
+            assert_eq!(answer, expected, "{snapshot:?}");
+            assert_eq!(result, Ok(()), "{snapshot:?}");
+        });
+    }
 }
 
 fn claim(owner: &mut Owner<'_, Script>, check: CrossingCheck) -> Result<(), PublishError> {
@@ -111,11 +151,17 @@ fn claim(owner: &mut Owner<'_, Script>, check: CrossingCheck) -> Result<(), Publ
 
 #[test]
 fn every_ticket_substitution_is_refused_even_when_both_tickets_are_live() {
-    prepared(|owner, check| assert_eq!(claim(owner, check), Ok(())));
-    // Includes each location, prefix status/fetch, current entry and text.
-    for index in 0..165 {
+    const TICKET_COUNT: usize = 166;
+    prepared(|owner, check| {
+        assert_eq!(check.tickets.len(), TICKET_COUNT);
+        assert_eq!(claim(owner, check), Ok(()));
+    });
+    // Includes each location, replayed edge and the final directory fetch.
+    let mut substitutions = 0;
+    for index in 0..TICKET_COUNT {
         prepared(|owner, mut check| {
-            let other = if index == 164 { 163 } else { 164 };
+            let last = check.tickets.len() - 1;
+            let other = if index == last { last - 1 } else { last };
             check.tickets[index] = check.tickets[other].clone();
             assert_eq!(
                 claim(owner, check),
@@ -123,7 +169,134 @@ fn every_ticket_substitution_is_refused_even_when_both_tickets_are_live() {
                 "ticket {index}"
             );
         });
+        substitutions += 1;
     }
+    assert_eq!(substitutions, TICKET_COUNT);
+}
+
+#[test]
+fn claim_rejects_entries_the_read_write_decoder_cannot_produce() {
+    use ironafs_proto::{Error, ErrorKind};
+
+    let mut accepted = Vec::new();
+    for index in [0, 6] {
+        for (change, kind) in [
+            ("missing UUID with site", None),
+            ("non-offline refusal", Some(ErrorKind::UnknownFileType)),
+            ("offline volume ID with known ID", Some(ErrorKind::Offline)),
+            (
+                "offline site flags with known UUID",
+                Some(ErrorKind::Offline),
+            ),
+        ] {
+            prepared(|owner, mut check| {
+                let Evidence::Entry(entry) = &mut check.ledger.observations[index].evidence else {
+                    panic!("entry");
+                };
+                let outcome = if let Some(kind) = kind {
+                    let error = Error {
+                        procedure: Procedure::GetEntryByName,
+                        kind,
+                        field: if change == "offline volume ID with known ID" {
+                            "volume id"
+                        } else {
+                            "site flags"
+                        },
+                    };
+                    entry.entry.site = Err(error);
+                    entry.route = Err(error.into());
+                    check.tickets.truncate(index + 1);
+                    check.ledger.observations.truncate(index + 1);
+                    check.ledger.operation = None;
+                    if index == 0 {
+                        check.ledger.edges.clear();
+                    } else {
+                        check.ledger.edges.truncate(1);
+                        check.ledger.edges[0].completed = None;
+                        check.ledger.edges[0].root_attempt = None;
+                    }
+                    Err(error.into())
+                } else {
+                    entry.entry.evidence.server = None;
+                    Ok(())
+                };
+                let result = claim_with(owner, check, false, None, outcome);
+                if result != Err(PublishError::Stale) {
+                    accepted.push((index, change, result));
+                }
+            });
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn attribute_status_claim_refuses_no_execute_link_and_bad_mtime() {
+    use ironafs_proto::{Error, ErrorKind};
+
+    let mut wrong = Vec::new();
+    for (kind, offset, word, expected) in [
+        (3, 36, 0o644, Err(ListingError::LinkOrMount)),
+        (
+            2,
+            52,
+            1 << 31,
+            Err(Error {
+                procedure: Procedure::FetchStatus,
+                kind: ErrorKind::ReplyInvalid,
+                field: "status.client_mtime",
+            }
+            .into()),
+        ),
+        (3, 36, 0o755, Ok(())),
+    ] {
+        let frames = Frames::new(0);
+        let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+        let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+        let root = super::super::volume_root(VolumeId(VOLUME));
+        queue_body(&io, 1, endpoint(0), &frames.replies[0]);
+        queue_body(&io, 2, endpoint(0), &frames.replies[1]);
+        let mut status = status_body(&frames, kind, 12, [8; 2]);
+        patch(&mut status, offset, word);
+        queue_body(&io, 1, endpoint(2), &status);
+        let request = inputs(&time, &frames, Arc::new(Flag::default()));
+        let operation = CrossingOperation::Status;
+        let outcome = owner.prepare_crossing(
+            &request,
+            CrossingInput {
+                second: b"vol.only2",
+                binding_root: root,
+                file: root,
+                operation,
+                replay: Vec::new(),
+                opening: false,
+                handle: None,
+            },
+            |owner, read| read.mount_status(owner, root, false),
+        );
+        let actual = outcome.answer.map(|_| ());
+        let claim = owner.check_crossing(
+            outcome.check.unwrap(),
+            request.deadline,
+            (b"vol.only1", b"vol.only2"),
+            fixture::FILE,
+            &CrossingClaim {
+                decision: CrossingDecision {
+                    file: root,
+                    operation,
+                    outcome: expected,
+                    component: None,
+                },
+                opening: false,
+                handle: None,
+            },
+            || Ok(()),
+        );
+        if actual != expected || claim != Ok(()) {
+            wrong.push((kind, word, actual, claim));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[test]
@@ -193,7 +366,7 @@ fn each_location_relation_and_grant_binding_is_rechecked_at_claim() {
                             &CrossingClaim {
                                 decision: CrossingDecision {
                                     file: super::super::volume_root(VolumeId(VOLUME)),
-                                    operation: CrossingOperation::ReadDirectory,
+                                    operation: CrossingOperation::ReadDirectory(None),
                                     outcome: Ok(()),
                                     component: None,
                                 },
@@ -364,7 +537,7 @@ fn claim_with(
         &CrossingClaim {
             decision: CrossingDecision {
                 file,
-                operation: CrossingOperation::ReadDirectory,
+                operation: CrossingOperation::ReadDirectory(None),
                 outcome,
                 component: None,
             },

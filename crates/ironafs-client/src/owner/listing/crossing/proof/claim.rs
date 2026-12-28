@@ -5,17 +5,18 @@
 
 use ironafs_proto::{
     ObjectKind,
-    fs::{FileAssembly, LinkKind, StatusReply},
+    fs::{FileAssembly, LinkKind, Status, StatusReply},
 };
 
 use super::super::super::{check_mount_link_length, directory_kind, invalid_link_target};
 use super::super::{
-    CrossingClaim, CrossingOperation, PublishError, Server, address_route, root_directory,
+    CrossingClaim, CrossingOperation, PublishError, Server, address_route, check_attributes,
+    root_directory,
 };
 use super::{
-    Edge, EdgeProof, Evidence, FetchPlan, FileId, FileObservation, Ledger, ListingError, Location,
-    MAX_DEPTH, MountText, Names, Observation, Operation, Peer, StatusRecord, Ticket, VolumeSlot,
-    agreement, require_grant,
+    Contents, Edge, EdgeProof, Evidence, FetchPlan, FileId, FileObservation, Ledger, ListingError,
+    Location, MAX_DEPTH, MountText, Names, Observation, Operation, Peer, StatusRecord, Ticket,
+    VolumeSlot, agreement, require_grant,
 };
 
 enum Failure {
@@ -134,12 +135,7 @@ impl<'a> Claim<'a> {
             || context.binding != *VolumeSlot::Binding.get(&self.locations)
             || context.opening != self.expected.opening
             || context.handle != self.expected.handle
-            || proof.entry.evidence.server.is_some_and(|server| {
-                proof
-                    .entry
-                    .site
-                    .is_ok_and(|(_, site)| site.server != server)
-            })
+            || !proof.entry.matches_decoder()
             || route != proof.route
             || entry.ticket.server != Server::Location
             || entry.ticket.planned_from.is_some()
@@ -268,7 +264,12 @@ impl<'a> Claim<'a> {
         }
     }
 
-    fn directory(&mut self, fid: FileId, operation: Operation, replay: bool) -> Checked<()> {
+    fn directory(
+        &mut self,
+        fid: FileId,
+        operation: Operation,
+        replay: bool,
+    ) -> Checked<(Status, usize)> {
         let (holder, planning) = self.status(fid)?;
         let status = Self::known(holder, replay)?;
         if replay && status.status.kind() != ObjectKind::Directory {
@@ -281,7 +282,9 @@ impl<'a> Claim<'a> {
         Self::agreed(contents)?;
         Self::grant(contents, operation, true)?;
         match contents.contents {
-            Some(Ok(())) => Ok(()),
+            Some(Ok(Contents::Directory(count))) => {
+                Ok((Self::known(contents, false)?.status, count))
+            }
             Some(Err(error @ ListingError::Directory(_))) => Err(error.into()),
             _ => Err(Failure::Stale),
         }
@@ -304,14 +307,20 @@ impl<'a> Claim<'a> {
         {
             return Err(Failure::Stale);
         }
-        let result = self.follow(edge, recorded, depth);
-        if result.is_err() && edge.completed.is_some() {
-            return Err(Failure::Stale);
+        match self.follow(edge, recorded, depth) {
+            Ok(status) if recorded.is_none() => Ok(check_attributes(status)?),
+            Ok(_) => Ok(()),
+            Err(_) if edge.completed.is_some() => Err(Failure::Stale),
+            Err(error) => Err(error),
         }
-        result
     }
 
-    fn follow(&mut self, edge: &EdgeProof, recorded: Option<&Edge>, depth: usize) -> Checked<()> {
+    fn follow(
+        &mut self,
+        edge: &EdgeProof,
+        recorded: Option<&Edge>,
+        depth: usize,
+    ) -> Checked<Status> {
         let replay = recorded.is_some();
         self.directory(edge.holder, Operation::Lookup, replay)?;
         let (index, selected) = edge.selected.ok_or(Failure::Stale)?;
@@ -336,7 +345,7 @@ impl<'a> Claim<'a> {
                 Err(ListingError::VolumeMismatch.into())
             } else if edge.text.is_none() && edge.root_attempt.is_none() && edge.completed.is_none()
             {
-                Ok(())
+                Ok(status.status)
             } else {
                 Err(Failure::Stale)
             };
@@ -386,18 +395,19 @@ impl<'a> Claim<'a> {
         }
         self.slot = target;
         let (root_status, _) = self.status(root)?;
-        root_directory(root_status.record, replay)?;
+        let status = root_directory(root_status.record, replay)?;
         if edge.completed != Some((point, target, root)) {
             return Err(Failure::Stale);
         }
-        Ok(())
+        Ok(status)
     }
 
     fn operation(&mut self) -> Checked<()> {
         let fid = self.expected.decision.file;
         let operation = self.expected.decision.operation;
-        if operation == CrossingOperation::ReadDirectory {
-            return self.directory(fid, Operation::ReadDirectory, false);
+        if let CrossingOperation::ReadDirectory(_) = operation {
+            let (status, count) = self.directory(fid, Operation::ReadDirectory, false)?;
+            return Ok(operation.directory_decision(status, count)?);
         }
         let (file, planning) = self.status(fid)?;
         let status = Self::known(file, false)?;
@@ -424,6 +434,9 @@ impl<'a> Claim<'a> {
                     let fetched = self.fetch(fid, planning, plan.map_err(ListingError::from)?)?;
                     Self::agreed(fetched)?;
                 }
+                if self.expected.opening {
+                    check_attributes(status.status)?;
+                }
                 Ok(())
             }
             CrossingOperation::Link => {
@@ -435,7 +448,7 @@ impl<'a> Claim<'a> {
                 let plan = FetchPlan::for_symbolic_link(status).map_err(ListingError::from)?;
                 let fetched = self.fetch(fid, planning, plan)?;
                 match fetched.contents {
-                    Some(Ok(())) => Self::agreed(fetched),
+                    Some(Ok(Contents::Link)) => Self::agreed(fetched),
                     Some(Err(ListingError::Protocol(error)))
                         if error == invalid_link_target() && fetched.agreement.is_none() =>
                     {
@@ -444,7 +457,7 @@ impl<'a> Claim<'a> {
                     _ => Err(Failure::Stale),
                 }
             }
-            CrossingOperation::Lookup | CrossingOperation::ReadDirectory => Err(Failure::Stale),
+            CrossingOperation::Lookup | CrossingOperation::ReadDirectory(_) => Err(Failure::Stale),
         }
     }
 }

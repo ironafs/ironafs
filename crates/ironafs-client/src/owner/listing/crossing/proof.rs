@@ -122,7 +122,14 @@ pub(crate) struct FileObservation {
     pub(super) data: Option<FetchProof>,
     agreement: Option<Result<(), ListingError>>,
     grant: Option<(Operation, bool, Result<(), ListingError>)>,
-    contents: Option<Result<(), ListingError>>,
+    contents: Option<Result<Contents, ListingError>>,
+}
+
+/// The part of successfully decoded contents needed after the data is dropped.
+#[derive(Clone, Copy)]
+pub(crate) enum Contents {
+    Directory(usize),
+    Link,
 }
 
 impl FileObservation {
@@ -455,7 +462,7 @@ impl Ledger {
 
     pub(crate) fn contents(
         &mut self,
-        result: Result<(), ListingError>,
+        result: Result<Contents, ListingError>,
     ) -> Result<(), ListingError> {
         let Some(Observation {
             evidence: Evidence::File(file),

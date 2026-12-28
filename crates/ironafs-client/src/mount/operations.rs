@@ -24,7 +24,7 @@ use crate::{
     },
     owner::{
         CrossingCheck, CrossingDecision, CrossingInput, CrossingOperation, CrossingOutcome,
-        FileRead, VolumeRead, check_mount_link_length,
+        FileRead, VolumeRead, check_attributes, check_mount_link_length,
     },
 };
 
@@ -327,14 +327,16 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     length: 0,
                 },
                 |owner, read| {
-                    read.file(
+                    let answer = read.file(
                         owner,
                         fid,
                         FileRead::Range {
                             offset: 0,
                             length: 0,
                         },
-                    )
+                    )?;
+                    check_attributes(answer.1)?;
+                    Ok(answer)
                 },
             )?;
             (status, Locations::new(values)?)
@@ -412,9 +414,10 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             MountRequest::ReadDirectory { cookie, budget, .. } => {
                 handle.check_cookie(*cookie)?;
                 let (directory, status) = if self.crossing.is_some() {
+                    let snapshot = handle.page_snapshot(*cookie)?;
                     self.read_handle(
                         &mut handle,
-                        CrossingOperation::ReadDirectory,
+                        CrossingOperation::ReadDirectory(snapshot),
                         |owner, read| read.mount_directory(owner, fid),
                     )?
                 } else {
