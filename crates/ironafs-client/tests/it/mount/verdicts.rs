@@ -398,26 +398,31 @@ fn lengths_not_served() {
 }
 
 #[test]
-fn empty_access_keeps_attribute_checks_before_the_data_bound() {
-    let rig = Rig::new();
-    let mut owner = rig.owner();
-    let mut mount = rig.mount(&mut owner);
-    let file = rig.add_file(&mut mount);
-    let mut status = status_body(&rig.frames, 1, 2_147_221_505, [8, 8]);
-    patch(&mut status, 52, 1 << 31);
-    for (mask, expected) in [
-        (0, VfsError::Protocol),
-        (AccessMask::EXECUTE, VfsError::Access),
-    ] {
-        access_case(
-            &rig,
-            &mut mount,
-            file,
-            mask,
-            Some(&status),
-            Err(expected),
-            false,
-        );
+fn empty_access_ignores_attribute_time_in_both_modes() {
+    for crossed in [false, true] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        let mut mount = if crossed {
+            super::crossings::qualified_start(&rig);
+            super::crossings::start(&rig, &mut owner).unwrap()
+        } else {
+            rig.mount(&mut owner)
+        };
+        let file = rig.add_file(&mut mount);
+        let link_status = super::links::link_status(&rig, 0o755, 4, 8);
+        let link = entry(rig.lookup_with_status(&mut mount, b"small.txt", 21, &link_status));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        for (node, kind, size, expected) in [
+            (file, 1, 4, Ok(())),
+            (ROOT, 2, 2048, Ok(())),
+            (link, 3, 4, Ok(())),
+            (file, 1, 2_147_221_505, Err(VfsError::NotSupported)),
+        ] {
+            let mut status = status_body(&rig.frames, kind, size, [8, 8]);
+            patch(&mut status, 36, 0o755);
+            patch(&mut status, 52, 1 << 31);
+            access_case(&rig, &mut mount, node, 0, Some(&status), expected, false);
+        }
     }
 }
 
@@ -1123,7 +1128,7 @@ fn unqualified_status_precedes_kind_and_rights() {
     assert_eq!(attrs.size.bytes(), 2_147_221_505);
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
 
-    for status in [&denied_with_no_length, &oversized_dir] {
+    for status in [&denied_with_no_length, &oversized_dir, &unqualified_kind] {
         let before = rig.calls().len();
         rig.queue(&[status]);
         let (env, caller) = rig.caller(&mut mount);

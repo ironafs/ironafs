@@ -14,7 +14,7 @@ fn second_entry(rig: &Rig, volume: u32) -> Vec<u8> {
     crossing::second_entry(&rig.frames, volume)
 }
 
-fn start<'a, 'rig>(
+pub(super) fn start<'a, 'rig>(
     rig: &'rig Rig,
     owner: &'a mut Owner<'rig, Script>,
 ) -> Result<Runner<'a, 'rig>, VfsError> {
@@ -28,7 +28,7 @@ fn start<'a, 'rig>(
     )
 }
 
-fn qualified_start(rig: &Rig) {
+pub(super) fn qualified_start(rig: &Rig) {
     let address = &rig.frames.replies[1];
     rig.location(&rig.frames.replies[0], Some(address));
     rig.queue_location(&second_entry(rig, VOLUME + 2), Some(address));
@@ -757,7 +757,7 @@ fn repeated_crossed_root_kind_is_checked_for_each_status_operation() {
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     let root = rig.directory(31).0;
     for mask in [None, Some(0), Some(AccessMask::EXECUTE)] {
-        for kind in [1, 3] {
+        for kind in [1, 3, 91] {
             let mut changed = root.clone();
             patch(&mut changed, 4, kind);
             patch(&mut changed, 36, 0o644);

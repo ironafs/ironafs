@@ -299,6 +299,8 @@ pub struct Models {
     crossing: kernel::CrossingControls,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     deny_many_lookup: bool,
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    deny_many_fetch: bool,
 }
 
 impl Models {
@@ -328,6 +330,8 @@ impl Models {
             crossing: kernel::CrossingControls::default(),
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             deny_many_lookup: false,
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            deny_many_fetch: false,
         })
     }
 
@@ -536,7 +540,7 @@ impl Models {
             }
         }
         #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
-        self.apply_directory_rights(volume, vnode, &mut status)?;
+        self.apply_directory_rights(volume, vnode, data.is_some(), &mut status)?;
         Some(match data {
             Some(data) => fetch_body(&data, &status),
             None => status,
@@ -559,6 +563,7 @@ fn word(body: &[u8], offset: usize) -> Option<u32> {
 pub(crate) struct KernelActions {
     pub(crate) change: bool,
     pub(crate) deny_many_lookup: Option<bool>,
+    pub(crate) deny_many_fetch: Option<bool>,
     pub(crate) silence: bool,
     pub(crate) crossing: Option<String>,
 }
@@ -691,6 +696,9 @@ impl Datagram for ModelLink {
             let actions = std::mem::take(&mut *ironafs_test_support::lock(actions));
             if let Some(deny) = actions.deny_many_lookup {
                 models.deny_many_lookup = deny;
+            }
+            if let Some(deny) = actions.deny_many_fetch {
+                models.deny_many_fetch = deny;
             }
             if let Some(condition) = actions.crossing {
                 models.set_crossing_condition(condition);

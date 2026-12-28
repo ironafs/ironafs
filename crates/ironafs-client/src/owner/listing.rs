@@ -226,13 +226,7 @@ fn access_status_decision(
 ) -> Result<StatusReply, ListingError> {
     require_extent(record)?;
     match record {
-        StatusRecord::Known(status) => {
-            // Empty-mask access retains the attribute checks before data bounds.
-            if operation == crossing::CrossingOperation::Access {
-                crossing::check_attributes(status.status)?;
-            }
-            operation.status_decision(status).map(|()| status)
-        }
+        StatusRecord::Known(status) => operation.status_decision(status).map(|()| status),
         StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
     }
 }
@@ -588,7 +582,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
                             Err(ListingError::LinkOrMount)
                         }
                         StatusRecord::Known(status) => Ok(Some((status.fid, status.status))),
-                        StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+                        StatusRecord::UnknownKind { refusal, .. } => {
+                            Err(ListingError::from(refusal))
+                        }
                     };
                     (PublicationEnd::Status, answer)
                 } else {

@@ -34,9 +34,13 @@ impl Models {
         &self,
         volume: VolumeId,
         vnode: u32,
+        fetch: bool,
         status: &mut [u8],
     ) -> Option<()> {
-        if self.deny_many_lookup && volume == VOLUME_ID && vnode == tree::MANY {
+        if (self.deny_many_lookup || (fetch && self.deny_many_fetch))
+            && volume == VOLUME_ID
+            && vnode == tree::MANY
+        {
             for offset in [28, 32] {
                 write_word(status, offset, 1)?;
             }

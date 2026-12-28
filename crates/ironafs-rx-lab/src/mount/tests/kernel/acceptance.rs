@@ -63,17 +63,17 @@ impl Device for ObservedDevice {
                 let mask = u32::from_le_bytes(buf[40..44].try_into().unwrap());
                 *lock(&self.access) = Some((unique, node, mask, self.rpc_bytes()?));
             }
+            if opcode == 1 {
+                let name = buf[40..count].split(|&byte| byte == 0).next().unwrap();
+                writeln!(
+                    trace,
+                    "lookup {unique} {node} {}",
+                    String::from_utf8_lossy(name)
+                )?;
+            }
             if self.crossing {
                 if matches!(opcode, 2 | 18 | 29 | 42) {
                     *lock(&self.local_call) = Some((opcode, self.rpc_bytes()?));
-                }
-                if opcode == 1 {
-                    let name = buf[40..count].split(|&byte| byte == 0).next().unwrap();
-                    writeln!(
-                        trace,
-                        "lookup {unique} {node} {}",
-                        String::from_utf8_lossy(name)
-                    )?;
                 }
                 if opcode == 28 && count >= 56 {
                     let cookie = u64::from_le_bytes(buf[48..56].try_into().unwrap());
@@ -88,8 +88,11 @@ impl Device for ObservedDevice {
                 lock(&self.actions).crossing = Some(condition);
             }
             if !self.crossing {
-                lock(&self.actions).deny_many_lookup =
+                let mut actions = lock(&self.actions);
+                actions.deny_many_lookup =
                     Some(self.fixture.signals.join("deny-many-lookup").exists());
+                actions.deny_many_fetch =
+                    Some(self.fixture.signals.join("deny-many-fetch").exists());
             }
             if self.fixture.signals.join("change").exists()
                 && !self.fixture.signals.join("change-received").exists()
@@ -423,9 +426,16 @@ pub(super) fn trace_access(fuse: &str, rpc: &str) -> usize {
 }
 
 pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
-    let release = client("/usr/bin/uname", &[OsStr::new("-r")]);
-    assert_success(&release);
-    eprintln!("kernel {}", String::from_utf8_lossy(&release.stdout).trim());
+    let release = fixture.signals.join("kernel-release");
+    assert_success(&request_output(
+        user_command(UID, GID)
+            .args(["/usr/bin/uname", "-r"])
+            .stdout(Stdio::from(File::create(&release).unwrap()))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    eprintln!("kernel {}", fs::read_to_string(release).unwrap().trim());
     for (probe, program, flags) in [
         (
             "access X_OK",
@@ -448,7 +458,17 @@ pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
         let rpc_before = trace(fixture, action, "rpc").len();
         let mut args: Vec<_> = flags.iter().map(OsStr::new).collect();
         args.push(path.as_os_str());
-        assert_success(&client(program, &args));
+        assert_success(&request_output(
+            user_command(UID, GID)
+                .arg(program)
+                .args(&args)
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
         let fuse = trace(fixture, action, "fuse");
         let rpc = trace(fixture, action, "rpc");
         let access = trace_access(fuse.get(before..).unwrap(), &rpc);
@@ -513,7 +533,64 @@ finally:
     ));
     let fuse = trace(fixture, action, "fuse");
     assert!(trace_access(fuse.get(before..).unwrap(), &trace(fixture, action, "rpc")) > 0);
+    fresh_lookup(fixture, action);
     trace_probes(fixture, action, &fixture.mount.join("many"));
+}
+
+fn fresh_lookup(fixture: &Fixture, action: &str) {
+    let script = r#"
+import errno, os, pathlib, sys
+
+root, signals = sys.argv[1:]
+os.chdir(root + "/many")
+denial = pathlib.Path(signals) / "deny-many-fetch"
+denial.touch()
+try:
+    assert os.access(".", os.X_OK), "status did not grant search"
+    try:
+        os.lstat("entry-0766-abcdefghijklmnopqrstuvwxyz")
+    except OSError as failure:
+        assert failure.errno == errno.EACCES, failure
+    else:
+        raise AssertionError("relative lookup reused an earlier grant")
+finally:
+    denial.unlink()
+"#;
+    let before = trace(fixture, action, "fuse").len();
+    assert_success(&client(
+        "/usr/bin/python3",
+        &[
+            OsStr::new("-c"),
+            OsStr::new(script),
+            fixture.mount.as_os_str(),
+            fixture.signals.as_os_str(),
+        ],
+    ));
+    let fuse = trace(fixture, action, "fuse");
+    let events = fuse.get(before..).unwrap();
+    eprintln!("fresh lookup trace:\n{events}");
+    let mut lookups = std::collections::BTreeMap::new();
+    let mut searched = std::collections::BTreeSet::new();
+    let mut refused = false;
+    for event in events.lines() {
+        let fields: Vec<_> = event.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["access", _, node, "1", "0", _, _] => {
+                searched.insert(*node);
+            }
+            ["lookup", id, node, "entry-0766-abcdefghijklmnopqrstuvwxyz"] => {
+                lookups.insert(*id, *node);
+            }
+            ["reply", id, error, bytes] if lookups.contains_key(id) => {
+                assert!(searched.contains(lookups[id]), "no search grant: {events}");
+                assert_eq!((*error, *bytes), ("-13", "16"), "{events}");
+                assert!(events.lines().any(|line| line == format!("sent {id}")));
+                refused = true;
+            }
+            _ => (),
+        }
+    }
+    assert!(refused, "no LOOKUP answered with EACCES: {events}");
 }
 
 const DIGESTS: [(&str, u64, &str); 6] = [

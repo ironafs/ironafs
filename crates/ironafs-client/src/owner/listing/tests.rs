@@ -182,6 +182,57 @@ fn publication_binds_whole_status_without_comparing_separate_observations() {
 }
 
 #[test]
+fn publication_binds_one_volume_search_ticket_verdict_and_grant() {
+    use prepared::{fixture, script};
+
+    for substitution in [None, Some("ticket"), Some("verdict"), Some("grant")] {
+        let frames = fixture::Frames::new(0);
+        let (time, draw, cell, transport) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            fixture::driver(),
+        );
+        let mut owner = script::owner_with_budget(&time, &draw, &cell, transport.clone(), 65_536);
+        for (step, call) in [(0, 1), (1, 2), (2, 1)] {
+            frames.queue(&transport, step, call);
+        }
+        let request = fixture::inputs(&time, &frames, Arc::new(Flag::default()));
+        let fid = volume_root(VolumeId(fixture::VOLUME));
+        let (answer, mut check) = owner
+            .prepare_mount_status(
+                &request,
+                Some(fid),
+                crossing::CrossingOperation::Search,
+                |_| Ok(()),
+            )
+            .unwrap()
+            .into_unchecked_parts();
+        assert!(answer.is_ok());
+        match substitution {
+            None => (),
+            Some("ticket") => {
+                check.publication.access.as_mut().unwrap().ticket = check.tickets[0].clone();
+            }
+            Some("verdict") => {
+                check.publication.access.as_mut().unwrap().verdict = Err(ListingError::Undecided);
+            }
+            Some("grant") => {
+                check.publication.authority.as_mut().unwrap().0.status = directory_status(fid, 1);
+            }
+            _ => panic!("unexpected substitution"),
+        }
+        let expected = substitution.map_or(Ok(()), |_| {
+            Err(LocatedError {
+                error: ListingError::Publish(PublishError::Rights),
+                evidence: Some(check.evidence),
+            })
+        });
+        assert_eq!(owner.check_read(check), expected, "{substitution:?}");
+    }
+}
+
+#[test]
 fn root_refuses_grant_for_another_permit() {
     refuses_grant(PublicationEnd::Data, |grant, _| {
         grant.permit += 1;
