@@ -211,6 +211,14 @@ struct Location {
     address: Ipv4Addr,
 }
 
+fn volume_root(volume: VolumeId) -> FileId {
+    FileId {
+        volume,
+        vnode: Vnode(1),
+        uniquifier: Uniquifier(1),
+    }
+}
+
 struct ListingGrant {
     permit: u64,
     local: Local,
@@ -817,11 +825,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             let file_connection =
                 self.listing_connection(Procedure::FetchStatus, address, Some(site.server))?;
             let location = Location {
-                root: FileId {
-                    volume: entry.volume,
-                    vnode: Vnode(1),
-                    uniquifier: Uniquifier(1),
-                },
+                root: volume_root(entry.volume),
                 flags: entry.flags,
                 site,
                 address,

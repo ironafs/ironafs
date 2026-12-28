@@ -99,10 +99,17 @@ fn user_reservations_include_a_new_prefix_and_recover_on_release() {
 #[test]
 fn chain_ids_never_wrap_or_return_after_abandonment_or_release() {
     let mut chains = Chains {
-        last_id: u64::MAX - 1,
+        last_id: u64::MAX - 2,
         ..Chains::default()
     };
-    let update = chains.reserve_edge(ChainId::EMPTY, &edge(2)).unwrap();
+    let target = edge(2);
+    // Drop the reservation without recording the edge.
+    let abandoned = chains.reserve_edge(ChainId::EMPTY, &target).unwrap().id;
+    assert_eq!(abandoned, ChainId(u64::MAX - 1));
+    assert_eq!(chains.replay(abandoned), Err(VfsError::Stale));
+    assert_eq!(chains.by_edge, []);
+
+    let update = chains.reserve_edge(ChainId::EMPTY, &target).unwrap();
     assert_eq!(update.id, ChainId(u64::MAX));
     chains.record_edge(update);
     chains.add_user(ChainId(u64::MAX));
@@ -112,13 +119,54 @@ fn chain_ids_never_wrap_or_return_after_abandonment_or_release() {
     );
     // An existing record needs no new id, even at the high-water mark.
     assert_eq!(
-        chains.reserve_edge(ChainId::EMPTY, &edge(2)).unwrap().id,
+        chains.reserve_edge(ChainId::EMPTY, &target).unwrap().id,
         ChainId(u64::MAX)
     );
     chains.drop_user(ChainId(u64::MAX));
     assert_eq!(
-        chains.reserve_edge(ChainId::EMPTY, &edge(2)).err(),
+        chains.reserve_edge(ChainId::EMPTY, &target).err(),
         Some(VfsError::Busy)
     );
     assert_eq!(chains.full, 2);
+}
+
+#[test]
+fn live_chain_key_distinguishes_component_and_recorded_root() {
+    for changed_root in [false, true] {
+        let mut chains = Chains::default();
+        let first = edge(2);
+        let mut second = if changed_root {
+            first
+        } else {
+            Edge::new(
+                first.holder,
+                b"alias",
+                first.point,
+                first.target,
+                first.root,
+            )
+            .unwrap()
+        };
+        if changed_root {
+            second.root.volume.0 += 1;
+        }
+        let update = chains.reserve_edge(ChainId::EMPTY, &first).unwrap();
+        let old = update.id;
+        chains.record_edge(update);
+        chains.add_user(old);
+        assert_eq!(chains.reserve_edge(ChainId::EMPTY, &first).unwrap().id, old);
+        let update = chains.reserve_edge(ChainId::EMPTY, &second).unwrap();
+        let new = update.id;
+        assert_ne!(old, new);
+        chains.record_edge(update);
+        chains.add_user(new);
+        assert_eq!(chains.replay(old).unwrap(), [first]);
+        assert_eq!(chains.replay(new).unwrap(), [second]);
+        chains.drop_user(old);
+        assert_eq!(chains.replay(old), Err(VfsError::Stale));
+        assert_eq!(chains.replay(new).unwrap(), [second]);
+        chains.drop_user(new);
+        assert_eq!(chains.records.len(), 0);
+        assert_eq!(chains.users, 0);
+    }
 }

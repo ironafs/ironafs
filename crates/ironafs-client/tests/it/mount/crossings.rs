@@ -14,18 +14,6 @@ fn second_entry(rig: &Rig, volume: u32) -> Vec<u8> {
     crossing::second_entry(&rig.frames, volume)
 }
 
-fn second_location(rig: &Rig, entry: &[u8], address: Option<&[u8]>) {
-    let (peer, service, _) = endpoint(0);
-    let route = (peer, service, rig.vl_connection.get());
-    let call = rig.vl_call.get() + 1;
-    queue_body(&rig.script, call, route, entry);
-    rig.vl_call.set(call);
-    if let Some(address) = address {
-        queue_body(&rig.script, call + 1, route, address);
-        rig.vl_call.set(call + 1);
-    }
-}
-
 fn start<'a, 'rig>(
     rig: &'rig Rig,
     owner: &'a mut Owner<'rig, Script>,
@@ -43,7 +31,7 @@ fn start<'a, 'rig>(
 fn qualified_start(rig: &Rig) {
     let address = &rig.frames.replies[1];
     rig.location(&rig.frames.replies[0], Some(address));
-    second_location(rig, &second_entry(rig, VOLUME + 2), Some(address));
+    rig.queue_location(&second_entry(rig, VOLUME + 2), Some(address));
     rig.fs(&rig.frames.replies[2]);
     rig.fs(&rig.frames.replies[2]);
 }
@@ -106,7 +94,7 @@ fn startup_rejects_duplicate_id_and_wrong_uuid_before_second_address() {
             patch(&mut second, 264, 0x1234_5678);
         }
         rig.location(&rig.frames.replies[0], Some(&rig.frames.replies[1]));
-        second_location(&rig, &second, None);
+        rig.queue_location(&second, None);
         assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Stale);
         assert_eq!(rig.calls(), [527, 533, 527]);
     }
@@ -122,11 +110,7 @@ fn startup_checks_the_second_peer_and_both_root_kinds() {
         let mut foreign = address.clone();
         foreign[56..60].copy_from_slice(&NEXT_ADDRESS.octets());
         rig.location(&rig.frames.replies[0], Some(address));
-        second_location(
-            &rig,
-            &second,
-            Some(if bad_address { &foreign } else { address }),
-        );
+        rig.queue_location(&second, Some(if bad_address { &foreign } else { address }));
         if !bad_address {
             let file = rig.file_status(4);
             rig.fs(if bad_root == 1 {
@@ -190,7 +174,7 @@ fn startup_stops_at_an_unavailable_root() {
         let second = second_entry(&rig, VOLUME + 2);
         let address = &rig.frames.replies[1];
         rig.location(&rig.frames.replies[0], Some(address));
-        second_location(&rig, &second, Some(address));
+        rig.queue_location(&second, Some(address));
         if roots == 2 {
             rig.fs(&rig.frames.replies[2]);
         }
@@ -217,7 +201,7 @@ fn queue_selection(rig: &Rig) {
 
 fn queue_edge(rig: &Rig, second: &[u8]) {
     queue_selection(rig);
-    second_location(rig, second, Some(&rig.frames.replies[1]));
+    rig.queue_location(second, Some(&rig.frames.replies[1]));
     rig.fs(&rig.directory(31).0);
 }
 
@@ -235,22 +219,6 @@ fn lookup_name(rig: &Rig, mount: &mut Runner<'_, '_>, parent: NodeId, name: &[u8
             name: Name::new(name).unwrap(),
         },
     )
-}
-
-fn open_directory(rig: &Rig, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
-    let (envelope, caller) = rig.caller(mount);
-    let answer = mount.answer(
-        &envelope,
-        MountRequest::OpenDirectory {
-            caller: &caller,
-            node,
-        },
-    );
-    let Reply::DirectoryOpened(handle) = answer.outcome.unwrap() else {
-        panic!("expected directory open");
-    };
-    finish(mount, HeldReply::Answer, ACCEPTED);
-    handle
 }
 
 #[track_caller]
@@ -285,7 +253,7 @@ fn crosses_lists_opens_and_reads_after_forget() {
 
     let (holder, directory) = rig.directory(21);
     rig.queue(&[&holder]);
-    let holding = open_directory(&rig, &mut mount, ROOT);
+    let holding = rig.open_prepared_directory(&mut mount, ROOT);
     rig.queue(&[&holder, &directory]);
     accept_page_with_component(&rig, &mut mount, &holding, ROOT);
 
@@ -308,7 +276,7 @@ fn crosses_lists_opens_and_reads_after_forget() {
     let (root, contents) = rig.directory(31);
     queue_edge(&rig, &second);
     rig.fs(&root);
-    let open_root = open_directory(&rig, &mut mount, crossed.node);
+    let open_root = rig.open_prepared_directory(&mut mount, crossed.node);
     queue_edge(&rig, &second);
     rig.fs(&root);
     rig.fs(&contents);
@@ -488,7 +456,7 @@ fn target_location_refusal_needs_the_holder_at_claim() {
         foreign[56..60].copy_from_slice(&NEXT_ADDRESS.octets());
 
         queue_selection(&rig);
-        second_location(&rig, &second, Some(&foreign));
+        rig.queue_location(&second, Some(&foreign));
         let before = rig.calls().len();
         refused(lookup(&rig, &mut mount, ROOT), VfsError::Offline);
         if break_after_answer {
@@ -524,10 +492,10 @@ fn reached_entry_difference_finishes_only_that_open_and_its_cookies() {
 
     queue_edge(&rig, &second);
     rig.fs(&status);
-    let first = open_directory(&rig, &mut mount, node);
+    let first = rig.open_prepared_directory(&mut mount, node);
     queue_edge(&rig, &second);
     rig.fs(&status);
-    let sibling = open_directory(&rig, &mut mount, node);
+    let sibling = rig.open_prepared_directory(&mut mount, node);
     queue_edge(&rig, &second);
     rig.fs(&status);
     rig.fs(&contents);
@@ -557,7 +525,7 @@ fn reached_entry_difference_finishes_only_that_open_and_its_cookies() {
     patch(&mut changed, 996, 0);
     patch(&mut changed, 1008, 0x5000);
     queue_selection(&rig);
-    second_location(&rig, &changed, None);
+    rig.queue_location(&changed, None);
     let before = rig.calls().len();
     refused(rig.page(&mut mount, &first, node, cookie), VfsError::Stale);
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
@@ -650,7 +618,7 @@ fn replay_rejects_a_changed_extent_on_the_same_root() {
 
     queue_edge(&rig, &second);
     rig.fs(&rig.directory(31).0);
-    let handle = open_directory(&rig, &mut mount, node);
+    let handle = rig.open_prepared_directory(&mut mount, node);
     assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
 }
 
@@ -661,7 +629,7 @@ fn malformed_target_location_is_a_call_failure_even_if_holder_breaks() {
     qualified_start(&rig);
     let mut mount = start(&rig, &mut owner).unwrap();
     queue_selection(&rig);
-    second_location(&rig, b"x", None);
+    rig.queue_location(b"x", None);
     let before = rig.calls().len();
     refused(lookup(&rig, &mut mount, ROOT), VfsError::Protocol);
     // The replacement of the failed location connection is independent of
@@ -700,23 +668,6 @@ fn unsupported_target_does_not_contact_second_volume() {
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(&rig.calls()[before..], [527, 533, 132, 65537, 132, 65537]);
     }
-}
-
-#[test]
-fn file_at_target_root_does_not_become_a_lookup_result() {
-    let rig = Rig::new();
-    let mut owner = rig.owner();
-    qualified_start(&rig);
-    let mut mount = start(&rig, &mut owner).unwrap();
-    queue_selection(&rig);
-    second_location(
-        &rig,
-        &second_entry(&rig, VOLUME + 2),
-        Some(&rig.frames.replies[1]),
-    );
-    rig.fs(&rig.file_status(4));
-    refused(lookup(&rig, &mut mount, ROOT), VfsError::NotADirectory);
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
 }
 
 #[test]
@@ -794,7 +745,7 @@ fn malformed_address_reply_during_crossing_retires_location_link() {
         let mut mount = start(&rig, &mut owner).unwrap();
         queue_selection(&rig);
         let bad = bad_address(&rig, truncated);
-        second_location(&rig, &second_entry(&rig, VOLUME + 2), Some(&bad));
+        rig.queue_location(&second_entry(&rig, VOLUME + 2), Some(&bad));
         let before = rig.calls().len();
         let answer = lookup(&rig, &mut mount, ROOT);
         answers.push(answer.outcome.unwrap_err());

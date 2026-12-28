@@ -574,3 +574,28 @@ fn a_disallowed_endpoint_cannot_sponsor_a_ready_callback_reply() {
         assert_eq!(owner.acceptor_reply_refused(), u64::from(!allowed));
     }
 }
+
+#[test]
+fn deferred_retirement_refuses_a_ready_callback_reply() {
+    for deferred in [false, true] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        owner
+            .begin(site.read(fs, Server::File, Duration::from_secs(120)))
+            .unwrap();
+        owner.turn();
+        let now = owner.clock.sample().unwrap();
+        let sponsor = owner.sponsor(now).unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        if deferred {
+            owner.deferred_file_retirement = Some(fs);
+        }
+        owner.answer();
+        assert_eq!(owner.io.0.len(), if deferred { 1 } else { 2 });
+        assert_eq!(owner.acceptor_reply_refused(), u64::from(deferred));
+        assert!(owner.machine.is_open(fs));
+        owner.settle_crossing();
+        assert_eq!(owner.machine.is_open(fs), !deferred);
+    }
+}

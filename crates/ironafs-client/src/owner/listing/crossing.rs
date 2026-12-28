@@ -7,7 +7,7 @@ use core::net::Ipv4Addr;
 use std::sync::Arc;
 
 use ironafs_proto::{
-    DataVersion, Error, ErrorKind, FileId, ObjectKind, Operation, Procedure, Uniquifier, Vnode,
+    DataVersion, Error, ErrorKind, FileId, ObjectKind, Operation, Procedure,
     fs::{self, FetchPlan, LinkKind, Status, StatusRecord, StatusReply},
     vl::{self, Lookup},
 };
@@ -18,7 +18,7 @@ use ironafs_vfs::Name;
 use super::{
     ListingError, ListingFence, ListingRequest, Location, LocationEvidence, MAX_VOLUME_ID,
     ReadMode, VolumeRead, check_mount_link_length, decode_entry, directory_kind, entry_evidence,
-    invalid_link_target,
+    invalid_link_target, volume_root,
 };
 use crate::{
     Datagram, Owner, PublishError, Server, Ticket,
@@ -352,14 +352,6 @@ fn address_route(returned: Option<Peer>, fixed: Peer, allowed: bool) -> Result<(
         return Err(offline(Procedure::GetAddrs, "fixed fileserver peer"));
     }
     Ok(())
-}
-
-fn volume_root(volume: ironafs_proto::VolumeId) -> FileId {
-    FileId {
-        volume,
-        vnode: Vnode(1),
-        uniquifier: Uniquifier(1),
-    }
 }
 
 fn reserve_crossing_call(

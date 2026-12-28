@@ -763,3 +763,285 @@ fn claim_rejects_substitutions_in_complete_proof() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+#[test]
+fn claim_rechecks_each_independent_observation_relation() {
+    for change in [
+        "unchanged",
+        "peer",
+        "policy",
+        "address plan",
+        "fetch verdict",
+        "finished",
+        "entry slot",
+        "expected root",
+        "binding",
+        "opening",
+        "handle",
+        "file slot",
+        "grant",
+    ] {
+        prepared(|_, mut check| {
+            let mut allowed = true;
+            match change {
+                "unchanged" => {}
+                "peer" => {
+                    // Keep the observation and supplied ticket individually bound.
+                    for (file_index, location_index) in [(2, 0), (3, 1)] {
+                        let mut ticket = check.tickets[location_index].clone();
+                        ticket.server = Server::File;
+                        ticket.volume = Some(check.binding_root.volume);
+                        ticket.call = check.tickets[file_index].call;
+                        ticket.planned_from = check.tickets[file_index].planned_from;
+                        check.tickets[file_index] = ticket.clone();
+                        check.ledger.observations[file_index].ticket = ticket;
+                    }
+                }
+                "policy" => allowed = false,
+                "address plan" => {
+                    check.tickets[7].planned_from = Some(check.tickets[0].call);
+                    check.ledger.observations[7].ticket = check.tickets[7].clone();
+                }
+                "fetch verdict" => {
+                    let Evidence::File(file) = &mut check.ledger.observations[165].evidence else {
+                        panic!("file")
+                    };
+                    file.data.as_mut().unwrap().count += 1;
+                }
+                "finished" => check.ledger.finished = true,
+                "file slot" => {
+                    let Evidence::File(file) = &mut check.ledger.observations[164].evidence else {
+                        panic!("file")
+                    };
+                    file.slot = VolumeSlot::Second;
+                }
+                "grant" => {
+                    let Evidence::File(file) = &mut check.ledger.observations[165].evidence else {
+                        panic!("file")
+                    };
+                    file.record = ironafs_proto::fs::FetchStatus::new(file.fid)
+                        .unwrap()
+                        .decode_record(&status_body(&Frames::new(0), 2, 51_200, [0; 2]))
+                        .unwrap();
+                }
+                _ => {
+                    let locations = check.ledger.locations();
+                    let Evidence::Entry(entry) = &mut check.ledger.observations[6].evidence else {
+                        panic!("entry")
+                    };
+                    match change {
+                        "entry slot" => entry.context.slot = VolumeSlot::Binding,
+                        "expected root" => entry.context.expected = None,
+                        "binding" => entry.context.binding = None,
+                        "opening" => entry.context.opening = true,
+                        "handle" => {
+                            entry.context.handle =
+                                Some(super::super::Locations::new(locations).unwrap());
+                        }
+                        _ => panic!("case"),
+                    }
+                }
+            }
+            let result = check.ledger.verify(
+                &check.tickets,
+                &check.replay,
+                Names::new(b"vol.only1", b"vol.only2"),
+                (endpoint(2).0, allowed),
+                check.binding_root,
+                &CrossingClaim {
+                    decision: CrossingDecision {
+                        file: check.binding_root,
+                        operation: CrossingOperation::ReadDirectory(None),
+                        outcome: Ok(()),
+                        component: None,
+                    },
+                    opening: false,
+                    handle: None,
+                },
+            );
+            let expected = if change == "unchanged" {
+                Ok(())
+            } else {
+                Err(PublishError::Stale)
+            };
+            assert_eq!(result, expected, "{change}");
+        });
+    }
+}
+
+#[test]
+fn claim_deadline_outranks_a_simultaneous_drain_refusal() {
+    prepared(|owner, mut check| {
+        // A lost admission causes the drain to refuse before sampling time.
+        owner.veto = true;
+        let stamp = owner.clock.sample().unwrap();
+        check.deadline = crate::time::deadline_after(
+            owner.clock,
+            ironafs_time::ClockKind::Boot,
+            &stamp,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(
+            claim(owner, check),
+            Err(PublishError::Refused(ironafs_rx::NotSentCause::Deadline))
+        );
+    });
+}
+
+#[test]
+fn earlier_tickets_are_checked_before_call_and_fetch_decoding() {
+    for decoding in [false, true] {
+        prepared(|owner, check| {
+            let frames = Frames::new(0);
+            let time = Time::new();
+            let request = inputs(&time, &frames, Arc::new(Flag::default()));
+            owner.period += 1;
+            let writes = owner.io.writes();
+            if decoding {
+                let mut read = super::super::super::VolumeRead::new(
+                    &request,
+                    super::super::super::ReadMode::Mount,
+                    check.ledger.binding().unwrap(),
+                    check.tickets[2].connection(),
+                    check.tickets.clone(),
+                );
+                read.crossing = Some(check.ledger);
+                let Evidence::File(file) =
+                    &read.crossing.as_ref().unwrap().observations[165].evidence
+                else {
+                    panic!("fetch")
+                };
+                let plan = file.data.as_ref().unwrap().plan;
+                let (contents, _) = fixture::crossing::full_holder(&frames);
+                queue_body(&owner.io, 163, endpoint(2), &contents);
+                let mut result = owner
+                    .fetch(crate::Call {
+                        connection: check.tickets[2].connection(),
+                        server: Server::File,
+                        bytes: &plan.encode().unwrap(),
+                        request_cap: 64,
+                        reply_cap: usize::try_from(plan.reply_cap()).unwrap(),
+                        deadline: request.deadline,
+                        cancel: request.cancel.clone(),
+                        planning: None,
+                    })
+                    .unwrap();
+                let writes = owner.io.writes();
+                assert_eq!(
+                    read.decode_crossing_frame(owner, plan, &check.tickets[164], &mut result)
+                        .err(),
+                    Some(ListingError::Publish(PublishError::Stale))
+                );
+                assert_eq!(owner.io.writes(), writes);
+                return;
+            }
+            let result = owner.listing_call(
+                &request,
+                (check.tickets[2].connection(), Procedure::FetchStatus),
+                &[0; 16],
+                (16, 128),
+                (None, |_| true),
+                super::super::super::ListingFence::Checked(&check.tickets),
+            );
+            assert_eq!(
+                result.err(),
+                Some(ListingError::Publish(PublishError::Stale))
+            );
+            assert_eq!(owner.io.writes(), writes);
+        });
+    }
+}
+
+#[test]
+fn crossing_checks_reused_root_identity_and_new_root_time_before_returning() {
+    for replaying in [false, true] {
+        prepared(|owner, check| {
+            let frames = Frames::new(0);
+            let time = Time::new();
+            let request = inputs(&time, &frames, Arc::new(Flag::default()));
+            let [binding, second] = crossing_entries(&frames);
+            owner.io.would_block();
+            queue_body(&owner.io, 5, endpoint(0), &binding);
+            queue_body(&owner.io, 6, endpoint(0), &frames.replies[1]);
+            let (contents, holder) = fixture::crossing::full_holder(&frames);
+            let mut text = status_body(&frames, 3, 11, [8; 2]);
+            patch(&mut text, 36, 0o644);
+            let mut call = 162;
+            for index in 0..if replaying { 2 } else { 1 } {
+                let target = if index == 0 {
+                    b"%vol.only2."
+                } else {
+                    b"%vol.only1."
+                };
+                for body in [&holder, &contents, &text, &data_body(target, &text)] {
+                    call += 1;
+                    queue_body(&owner.io, call, endpoint(2), body);
+                }
+                if index == 0 {
+                    queue_body(&owner.io, 7, endpoint(0), &second);
+                    queue_body(&owner.io, 8, endpoint(0), &frames.replies[1]);
+                }
+                let mut root = holder.clone();
+                if !replaying {
+                    patch(&mut root, 52, 1 << 31);
+                }
+                call += 1;
+                queue_body(&owner.io, call, endpoint(2), &root);
+            }
+            queue_body(&owner.io, call + 1, endpoint(2), &holder);
+            let mut replay = if replaying {
+                check.replay[..2].to_vec()
+            } else {
+                Vec::new()
+            };
+            if replaying {
+                replay[1].root.vnode = Vnode(99);
+            }
+            let before = fixture::requests_on_wire(&owner.io).len();
+            let root = check.binding_root;
+            let outcome = owner.prepare_crossing(
+                &request,
+                CrossingInput {
+                    second: SECOND,
+                    binding_root: root,
+                    file: root,
+                    operation: if replaying {
+                        CrossingOperation::Status
+                    } else {
+                        CrossingOperation::Lookup
+                    },
+                    replay,
+                    opening: false,
+                    handle: None,
+                },
+                |owner, read| {
+                    if replaying {
+                        read.mount_status(owner, root, false).map(|_| ())
+                    } else {
+                        read.lookup_crossing(
+                            owner,
+                            root,
+                            fixture::crossing::component(0).as_bytes(),
+                        )
+                        .map(|_| ())
+                    }
+                },
+            );
+            let expected = if replaying {
+                ListingError::VolumeMismatch
+            } else {
+                ListingError::Protocol(ironafs_proto::Error {
+                    procedure: Procedure::FetchStatus,
+                    kind: ironafs_proto::ErrorKind::ReplyInvalid,
+                    field: "status.client_mtime",
+                })
+            };
+            assert_eq!(outcome.answer, Err(expected));
+            assert_eq!(
+                fixture::requests_on_wire(&owner.io).len() - before,
+                if replaying { 13 } else { 9 }
+            );
+        });
+    }
+}
