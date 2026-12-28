@@ -1104,6 +1104,11 @@ fn queued(state: &State, kind: EventKind) -> bool {
     state.events.keys().any(|(queued, _)| *queued == kind)
 }
 
+/// Whether a call is on its way, such as the one that starts the push.
+fn called(state: &State) -> bool {
+    queued(state, EventKind::Delivery)
+}
+
 #[test]
 fn push_expiry_overflow_fails_without_recording_or_queueing_push() {
     let config = Config::new("push-expiry-overflow", 3);
@@ -1224,8 +1229,6 @@ fn task_delivery_and_answer_latency_overflow_fail_without_queueing_event() {
 #[test]
 fn push_first_arrival_latency_overflow_fails_and_zero_attempts_needs_no_arrival() {
     let config = Config::new("push-arrival-overflow", 3);
-    // The call that starts the push is on its way before the network slows.
-    let called: fn(&State) -> bool = |state| queued(state, EventKind::Delivery);
     let (outcome, shared, world) = run_push(&config, 0, &push_to_zero(7), Some(called));
     assert_time_overflowed(&outcome);
     assert!(outcome.trace.contains(" world reply c0 6f6b\n"));
@@ -1250,8 +1253,9 @@ fn an_overflowing_push_does_not_stop_a_release_of_the_same_poll() {
         ..push_to_zero(7)
     };
     // The expiry overflows, or the first arrival does.
-    let called: fn(&State) -> bool = |state| queued(state, EventKind::Delivery);
-    for (push, slow) in [(unending, None), (push_to_zero(7), Some(called))] {
+    let cases: [(Push, Option<fn(&State) -> bool>); 2] =
+        [(unending, None), (push_to_zero(7), Some(called))];
+    for (push, slow) in cases {
         let once = |replay| {
             let world = SharedWorld::new(0, Some(push.clone()));
             run_shared(&config, None, replay, slow, |setup| {
