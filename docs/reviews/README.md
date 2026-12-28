@@ -33,6 +33,8 @@ Each record lists:
 
 - **every seat:** agent id, served model, effort and verdict, and for a
   GPT seat its route (the codex CLI or the API, `docs/workflow.md` §2);
+- **a fallback second seat:** what `docs/workflow.md` §2,
+  "The second seat", asks for;
 - **every finding:** what it was, its `origin:` (pre-existing, or
   introduced by fix round N) and `kind:` (correctness, contract,
   consistency between parts, missing mechanism, or other), and whether it
@@ -101,7 +103,8 @@ sibling trait methods. Use `[departure]` to explain why separate
 implementations are necessary. Below 100 or without hits, `[new]` still
 needs a comparison. A low score can hide a partial copy.
 
-Name the verdict writer and the verifier from a second non-author family.
+Name the verdict writer and the verifier from a second family, chosen under
+workflow §3, step 5.
 Give both consistency pass pins from workflow §2. Refer to the single
 list above for the identities each covered. The verifier checks each
 label and reason against the pinned diff, code and full candidate report,

@@ -225,11 +225,12 @@ interoperability suite.
 ## How IronAFS is built
 
 One person builds IronAFS with AI models from **five families**. Each has a
-main role (the table; [AI.md](AI.md) has the others), and **no required review
-is ever done by the family that wrote the change**: models from other families
-review it, and they tend to miss different things. The more a mistake could
-cost, the more independent reviews a change needs
-([docs/workflow.md](docs/workflow.md)).
+main role (the table; [AI.md](AI.md) has the others), and **every change with a
+required review is reviewed by a family that wrote none of it**: models from
+other families tend to miss different things. A fresh Claude Code or Codex
+session may take the second seat under workflow §2, and the review record
+says when it does. The more a mistake could cost, the more reviews a change
+needs ([docs/workflow.md](docs/workflow.md)).
 
 | Family | Models | Role |
 |---|---|---|
@@ -244,7 +245,7 @@ Model versions change; [AI.md](AI.md) always has the current list.
 **The human stays in charge.** Every commit that lands on `main` is shown to
 the maintainer with its exact message, and made only after their approval.
 Every squash merge to `main` must end with trailers that give its class, which
-models wrote it (or `none`), which reviewed it (required for every class but
+models wrote it (or `none`), which independent ones reviewed it (required for every class but
 editorial fixes) and the maintainer's sign-off; the
 [errata](docs/reviews/2026-11-21-commit-message-errata.md) record the early
 exceptions. Every decision carries its full review history, findings included.

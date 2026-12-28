@@ -26,7 +26,7 @@ Security problems go to [SECURITY.md](SECURITY.md), not to public issues.
   spec-only draft PR first. The maintainer arranges the required design or
   contract review before code is written.
 - End the description with the trailer block from the PR template: `Class:`,
-  `Assisted-by:` and `AI-Reviewed-by:` for each model review whose final
+  `Assisted-by:` and `AI-Reviewed-by:` for each independent model review whose final
   verdict covers the change as it lands (ADR 0003, point 7).
   [AI.md](AI.md) explains each one.
 - Put `Assisted-by:` on your branch commits too, and never
@@ -47,7 +47,7 @@ observed behaviour at each caller. Reuse equivalents or explain departures
 in your handoff and pull request. A low score can miss a partial copy.
 
 The controller checks this evidence against each commit. CI refuses
-`[new]` at a top score of 100 or more. A second non-author family checks
+`[new]` at a top score of 100 or more. A second eligible family checks
 every label and reason against the pinned code, diff and full report before
 the record is final. See [the workflow](docs/workflow.md#3a-reuse-and-consistency)
 for the two seats and the embargo rule.
