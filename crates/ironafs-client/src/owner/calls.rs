@@ -281,7 +281,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let verdict = self.verdict(&call, &outcome);
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
-        if matches!(fence, ListingFence::Legacy)
+        if matches!(fence, ListingFence::Legacy | ListingFence::FirstRoot(_))
             && !bad_discard
             && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
