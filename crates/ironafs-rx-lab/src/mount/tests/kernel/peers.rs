@@ -176,7 +176,8 @@ impl Peers {
             lock(&self.trace)
                 .packets
                 .iter()
-                .all(|packet| packet.header.from_initiator())
+                .all(|packet| packet.header.from_initiator()),
+            "a peer received an idle callback answer"
         );
     }
 

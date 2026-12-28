@@ -26,6 +26,7 @@ use crate::{
     },
 };
 
+mod idle;
 mod links;
 mod listings;
 mod location;

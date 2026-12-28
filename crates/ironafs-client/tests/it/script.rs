@@ -26,8 +26,8 @@ use ironafs_time::{
 };
 
 use super::client::{
-    Call, CheckedSend, Context, Datagram, Io, Owner, Policy, Received, SendCutoff, SendRefusal,
-    Server, Ticket, time::deadline_after,
+    Call, CheckedSend, Context, Cutoff, Datagram, Io, Owner, Policy, Received, SendCutoff,
+    SendRefusal, Server, Ticket, time::deadline_after,
 };
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
@@ -35,6 +35,15 @@ pub(super) const QUESTION: &[u8; 4] = b"\0\x01\0\x02";
 pub(super) const BODY: &[u8] = b"read";
 pub(super) const FILE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 17);
 const TEMPLATE: [u8; 440] = [0x17; 440];
+
+/// Fails a send-limited script whose clock should stay before cutoff.
+pub(super) struct UnexpectedCutoff;
+
+impl Cutoff for UnexpectedCutoff {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        panic!("unexpected cutoff: {reason:?}")
+    }
+}
 
 const PLAN: [Procedure<'_>; 2] = [
     Procedure {

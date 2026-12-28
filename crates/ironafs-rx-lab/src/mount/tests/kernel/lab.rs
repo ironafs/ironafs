@@ -242,16 +242,19 @@ fn socket_parent_loss_inside_namespace() {
         &[fixture.mount.join("one").as_os_str()],
     );
     let request = peers.wait_for_file_call(&fixture, before, pid, request);
-    let (timely, parent_exit, child_exit) =
+    let (timely, kill_started, parent_exit, child_exit) =
         assert_parent_loss(&fixture, &mut parent, pid, "busy socket mount");
     assert_client_failed(&request_output(request));
     let last_packet = peers.assert_quiet(None);
     fs::write(
         fixture.signals.join("parent-loss.log"),
         format!(
-            "F60 awake ns: parent exit {}, child exit {}, last peer packet {}; both peers quiet after exit fences\n",
+            "F60 awake ns: SIGKILL {}, parent exit {} ({} since SIGKILL), child exit {} ({} since SIGKILL), last peer packet {}; both peers quiet after exit fences\n",
+            kill_started.as_nanos(),
             parent_exit.as_nanos(),
+            parent_exit.checked_duration_since(kill_started).unwrap().as_nanos(),
             child_exit.as_nanos(),
+            child_exit.checked_duration_since(kill_started).unwrap().as_nanos(),
             last_packet.as_nanos(),
         ),
     )

@@ -416,7 +416,7 @@ fn parent_loss_inside_namespace() {
     if let Some(pid) = helper {
         assert!(!process_ended(pid), "{action}: helper already ended");
     }
-    let (timely, _, _) = assert_parent_loss(&fixture, &mut parent, pid, &action);
+    let (timely, ..) = assert_parent_loss(&fixture, &mut parent, pid, &action);
     if let Some(pid) = helper {
         assert!(!process_ended(pid));
         let kill = Command::new("/usr/bin/kill")
@@ -441,7 +441,7 @@ pub(super) fn assert_parent_loss(
     parent: &mut Child,
     pid: u32,
     action: &str,
-) -> (bool, AwakeInstant, AwakeInstant) {
+) -> (bool, AwakeInstant, AwakeInstant, AwakeInstant) {
     let clock = SystemClock::new(OsTime);
     assert!(!process_ended(pid));
     let kill_started = clock.awake().unwrap();
@@ -487,6 +487,7 @@ pub(super) fn assert_parent_loss(
     }
     (
         before_mark && maximum <= PARENT_DEATH,
+        kill_started,
         parent_exit,
         child_exit,
     )

@@ -464,8 +464,13 @@ fn helper_ends_self_open() {
     let fixture = Fixture::new();
     let parent = Fixture::parent("self-open");
     fixture.wait_for("starting");
+    let pid = cutoff::witnessed_pid(&fixture, "child-pid");
     let reader = fixture.stat();
     fixture.wait_for("answering");
+    assert!(
+        poll_awake(WITNESS_WAIT, || cutoff::process_ended(pid)),
+        "self-open outlasted the helper witness bound"
+    );
     assert_eq!(parent_status(parent), 124);
     assert_client_failed(&request_output(reader));
 }
@@ -602,7 +607,11 @@ fn mount_ends_before_accounts() {
         }
         assert!(!is_mounted(&fixture.mount).unwrap());
         fixture.mark("end-session");
-        assert!(bounded_output(session).status.success());
+        let output = bounded_output(session);
+        assert!(
+            output.status.success(),
+            "session ended before detach: {output:?}"
+        );
         fixture.wait_for("session-ended");
     }
 }
