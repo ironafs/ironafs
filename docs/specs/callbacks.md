@@ -530,6 +530,9 @@ is broken.
    and 3, lists what a node may keep to name its object and to check who looked
    it up, and what an open handle may keep to name, compare, narrow and refuse.
    Point 3 is in force from the merge of that record, not before.
+   From the merge of the crossing amendment, a node or handle may also keep
+   its crossing chain for the lab mount under ADR 0015, and a handle may keep
+   its open's location evidence for each volume on that chain.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew
