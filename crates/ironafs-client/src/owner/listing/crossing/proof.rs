@@ -454,8 +454,8 @@ impl Ledger {
             .count()
     }
 
-    pub(super) fn repeated(&self, point: FileId) -> bool {
-        self.edges.iter().any(|edge| {
+    pub(super) fn repeated(&self, point: FileId, before: usize) -> bool {
+        self.edges.iter().take(before).any(|edge| {
             edge.completed
                 .is_some_and(|(earlier, _, _)| earlier == point)
         })
