@@ -142,6 +142,8 @@ purges, writes, other systems or layers in their own process.
    directory buffers or mount-text buffers for the last check. The checked
    observations and their links to the calls suffice. Release the proof at
    settlement. The read, directory and Rx buffer limits still apply.
+9. **Kind time** `[OWN]`. The initial interval for kind work is at
+   least 500 ms (5.9, point 9).
 
 ### 5.2 One request, from the device to the device
 
@@ -950,9 +952,10 @@ this page's `[OWN]` where no other tag stands.
    **Leave time for the page.** Use one boot-clock deadline for all
    optional work. After the fit take a fresh sample. End the kind work
    at the earlier of 1 s from that sample and 1 s before the request's
-   effective deadline (5.2, point 2). Use checked arithmetic. Skip the
-   calls if the arithmetic fails, there is no such time left or the
-   owner's hand-off margin cannot be met. Pass that deadline to every
+   effective deadline (5.2, point 2). Use checked arithmetic. Skip all
+   kind calls if the arithmetic fails, the initial interval is below
+   the minimum in 5.1, point 9, or the owner's hand-off margin cannot
+   be met. Pass that deadline to every
    batch. Start a batch only while at least half the original kind
    interval remains, rounded up to a clock tick. Check this again
    before its first request hand-off, including a later attempt after
@@ -974,12 +977,14 @@ this page's `[OWN]` where no other tag stands.
    kept as in 5.10, point 1. Later lookups, attributes and crossings
    use their own replies.
 
-   **A complete, clean permutation is invisible.** The reply echoes
-   no file ids. A wrong kind can make `find -type f` include or miss a
-   name, or make a walk miss a subtree. It can make `ls` show a wrong
-   type indicator, skip a lookup or miss a directory in a recursive
-   listing. This is accepted for a listing hint. The mount still checks
-   every actual descent, lookup and access under its own grant.
+   **What the reply can hide.** The reply echoes no file ids, so a
+   complete, clean permutation is invisible. A failed item that
+   shows all the required values also passes the success checks.
+   The worst result in either case is a wrong hint. That can make
+   `find -type f` include or miss a name, or make a walk miss a subtree.
+   It can make `ls` show a wrong type indicator, skip a lookup or miss
+   a directory in a recursive listing. The mount still checks every
+   actual descent, lookup and access under its own grant.
 10. **The end** `[ADR 0016, point 1: Firm]`. A page after the last entry is
     fetched, compared and granted like any other, and is then empty. The saved
     count alone never ends a listing.
@@ -1449,16 +1454,16 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F74 | change each count independently with the right frame length. Truncate a record, add a trailing octet or exceed the cap. Repeat with sends queued and another batch left | the failed batch and later ones are unknown. Stop sends, set the skip memo and retire after claim and write. The page and cookies go out if the proof passes | bulk framing | omit either count check; accept trailing or short data; retire before claim; send a queued ACK or callback reply after the decision |
 | F75 | return kind 3 for a link and a mount point, with and without execute bits, beside clean file and directory items | each kind-3 entry is unknown without a text fetch or crossing. The other items keep their kinds | K entry types | infer a link or directory from kind 3, mode or text |
 | F76 | put distinctive rights, mode, times, version, promise and volume words into a clean batch. Follow the page with lookup, attributes and access, with different answers or a denial | only the kinds reach READDIR. Later calls go to the server and give their own answers. There is no retained grant, attribute, proof or trust from the batch | kinds stay in the page | mint or reuse a grant, keep attributes, install a callback promise or consult the reply at claim |
-| F77 | give −455 or each malformed-reply failure of 5.10. Separately lose two successive handed calls, resume with the next page on a new link, and repeat with a complete doubtful reply between the losses. Try at expiry and with another key. Give an ordinary abort and an unsent call as controls | the skip follows −455, a malformed reply or the second silence without a complete reply. A single silence allows a try on the next link. A complete doubtful reply clears the first silence. Expiry and a different key allow a try, and no fallback is sent | kind record and skip | skip after one silence; probe after two; keep a silence across a complete reply; use a link id as the key; let this record select F2 |
+| F77 | give −455 or each malformed-reply failure of 5.10. Lose two successive handed calls on the same key after reopening the link. Between the two silences, separately give a complete doubtful reply, give an ordinary abort, leave a call unsent or let the first silence expire. Also try at skip expiry and with another key | −455 and a malformed reply set the skip. The abort and the unsent call leave the first silence in place, so the second sets the skip if it comes before expiry. A complete reply or expiry clears the first silence, so the next silence alone sets no skip. Skip expiry and a different key allow a try. No fallback is sent | kind record and skip | skip after one silence; probe after two; clear the first silence on an abort; clear it on an unsent call; count an expired first silence; keep a silence across a complete reply; use a link id as the key; let this record select F2 |
 | F78 | reach the kind deadline during a silent handed call or after an on-time reply or abort. Queue an ACK and callback reply for silence. Between decision and claim separately inject a reset, cancellation, cutoff, clock fault, permit or policy loss, admission loss and actual link closure | on silence the page goes to its own check with unknown kinds. The live link retires after the write, even a substituted error, and before another request. A real closure or failed check still prevents the page. Cutoff prevents the write | optional settlement; L cutoff | spend the listing's deadline on kinds; retire before claim; send after decision; skip the last drain; publish after a crossed ticket or real closure |
 | F79 | send a complete reply with two individually clean items reversed | each is taken at its position. Only the hints can be wrong. Later object requests get their own answers | positional residual | use a hint as an identity, a grant or the basis for skipping a later fetch |
 | F80 | run the nested 128-name kernel workload below, with varied raw status words | correct results and the fixed call bounds | K listing calls | erase kinds in a nested directory; reuse attributes or omit a fresh status; issue a kind batch at end |
 | F81 | list a nested directory containing a subdirectory, two names for one file, different owner values and varied w5 and w10 to w12. Repeat in the crossed volume. Include a raw w14 beyond the WT1 range | every file and directory with qualified size and client time gives its kind. The calls use the nested directory's own volume | nested kinds and raw status | require a root's fixed value at each raw position in turn, apply WT1 to w14 or use the wrong volume |
 | F82 | start with a clean reply and a clean following batch. In separate cases set status w0 to 0, w1 to 4, w2 to 0, each of w16 to w20 to 1, or callback w0 or w2 to 0. Use first, middle and last items for each case. Set each of the five volume tail words to 1 alone in separate cases | each altered batch is wholly unknown. A later clean batch gives its kinds. The decoded refusal keeps the link and sets no skip memo | one case per success check | remove only the check for the word that case changes |
-| F83 | within an otherwise clean batch set w3 to 2³¹ on one regular file. In a separate case set w13 out of the WT1 range on one item. Try them at first, middle and last positions, and check a clean second batch | only that item is unknown in each case. All neighbours and the clean second batch give their kinds. A fresh size- or time-dependent operation still applies its own check | size and time are local to the item | give the unqualified item's kind; discard the clean neighbours; bypass the size or time check on a later status |
+| F83 | within an otherwise clean batch set w3 to 2³¹ on one regular file. In a separate case set w13 out of the WT1 range on one item. Try them at first, middle and last positions, and check a clean second batch | only that item is unknown in each case. All neighbours and the clean second batch give their kinds. The link stays open and no silence or skip is recorded. A fresh size- or time-dependent operation still applies its own check | size and time are local to the item | give the unqualified item's kind; discard the clean neighbours; retire the link or record a failure for this bound; bypass the size or time check on a later status |
 | F84 | obtain kinds for page one. While the next page has tickets, inject a break for a child from page one during the last drain. Repeat during a read of an unrelated file and with a break before the first ticket as control | the break advances the same count, crosses the held fileserver tickets and gives `Stale`. The control leaves the later tickets usable | child breaks during another request | count only a break for the directory or the object being read; ignore the packet at the last drain |
 | F85 | call for kinds twice, with no held page, with zero, or with a count larger than the page. In a driver case give a result of the wrong length | `Protocol` for the bad call or result, and no kind send for an invalid call. The driver can still encode the error and settle the same request | D fit, kinds and encoding order | truncate an impossible prefix, answer twice, encode first or partially apply the wrong result length |
-| F86 | an honest model answers the first batch after more than half of the kind interval, before its end. Repeat at exactly half remaining, then just below it, and with the initial would-block attempt spanning the half-time boundary | the slow good batch gives its kinds. A new batch may start at half if the normal send margin holds. Less time means no hand-off, unknown remaining kinds, and no retirement or skip | slow good server | send with less than half the interval left or use a half-time refusal as a handed timeout |
+| F86 | start with an initial kind interval of 500 ms, then one tick less. In a separate run an honest model answers the first batch after more than half of the interval, before its end. Check a new batch at exactly half remaining, then just below it, and with the initial would-block attempt spanning the half-time boundary | at 500 ms the first batch may start if the send margin holds. Below it no kind call is made. A slow good batch gives its kinds. A later batch may start at half if the margin holds. Less time means no hand-off, unknown remaining kinds, and no retirement or skip | kind time limits | start below the minimum interval; send with less than half the interval left; use a half-time refusal as a handed timeout |
 | F87 | lose one handed request packet, then answer the next page's kind call normally | only the failed page's remaining kinds are unknown. Its live link retires after the write. The next page uses a fresh link and can get kinds | K one lost request | suppress kinds on the next page or retry the lost call on the held link |
 
 ## 8. Security

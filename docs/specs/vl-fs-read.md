@@ -957,7 +957,9 @@ rules below state when an unresolved value stops an operation.
       in error cases `[V5: UNVERIFIED]`. So, until Q5 shows that items
       stay positional when one fails, any rejected item, or any item that
       reports a failure, discards the whole reply, status records and
-      callback promises alike;
+      callback promises alike. For listing kinds, the item-local size
+      or time check below is an exception. The reply still decodes
+      successfully and just that item's kind is unknown;
     - for status-bearing uses, 5.8, F3 handles a rejected reply. A
       reply that passes mints each item's grants from that item alone
       (C22, point 1), and hands callback promise i, with file id i, to
