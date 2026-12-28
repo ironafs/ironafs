@@ -223,7 +223,12 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         owner: &mut Owner<'_, D>,
         request: &ListingRequest<'_>,
     ) -> Result<FileId, VfsError> {
-        let read = owner.prepare_mount_status(request, None, false, |_| Ok(()));
+        let read = owner.prepare_mount_status(
+            request,
+            None,
+            crate::owner::CrossingOperation::Status,
+            |_| Ok(()),
+        );
         let (answer, check) = match read {
             Ok(read) => read.into_unchecked_parts(),
             Err(error) => {

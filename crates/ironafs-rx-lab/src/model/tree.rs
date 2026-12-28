@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, io};
 use super::{Contents, Object, ObjectKind, PIECE, RANGE_FILE_MAX};
 
 const ROOT: u32 = 1;
+pub(super) const MANY: u32 = 5;
 pub(super) const SET_ID: u32 = 14;
 const PAGE: usize = 2048;
 const RECORD: usize = 32;
@@ -17,7 +18,7 @@ pub(super) fn mount_tree() -> io::Result<BTreeMap<u32, Object>> {
     let mut tree = BTreeMap::new();
     let root = [
         ("empty", 3),
-        ("many", 5),
+        ("many", MANY),
         ("zero", 2),
         ("one", 4),
         ("piece", 6),
@@ -31,7 +32,11 @@ pub(super) fn mount_tree() -> io::Result<BTreeMap<u32, Object>> {
         .map(|index| format!("entry-{index:04}-abcdefghijklmnopqrstuvwxyz"))
         .collect();
     let many: Vec<_> = names.iter().map(|name| (name.as_str(), 4)).collect();
-    for (node, names) in [(ROOT, root.as_slice()), (3, &[][..]), (5, many.as_slice())] {
+    for (node, names) in [
+        (ROOT, root.as_slice()),
+        (3, &[][..]),
+        (MANY, many.as_slice()),
+    ] {
         insert_directory(&mut tree, node, names)?;
     }
     for (node, length, mode) in [
@@ -159,7 +164,7 @@ pub(super) fn crossing_target() -> io::Result<BTreeMap<u32, Object>> {
             ("sub", 31),
             ("back", 32),
             ("empty", 3),
-            ("many", 5),
+            ("many", MANY),
         ],
     )?;
     insert_directory(&mut tree, 31, &[("one", 4)])?;

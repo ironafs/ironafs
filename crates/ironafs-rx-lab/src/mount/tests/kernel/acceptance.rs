@@ -38,6 +38,7 @@ struct ObservedDevice {
     crossing: bool,
     short_reply: std::sync::atomic::AtomicU64,
     local_call: Mutex<Option<(u32, u64)>>,
+    access: Mutex<Option<(u64, u64, u32, u64)>>,
     rpc_log: PathBuf,
 }
 
@@ -58,6 +59,10 @@ impl Device for ObservedDevice {
             let uid = u32::from_le_bytes(buf[24..28].try_into().unwrap());
             let mut trace = lock(&self.trace);
             writeln!(trace, "request {opcode} {unique} {node} {uid}")?;
+            if opcode == 34 && count >= 48 {
+                let mask = u32::from_le_bytes(buf[40..44].try_into().unwrap());
+                *lock(&self.access) = Some((unique, node, mask, self.rpc_bytes()?));
+            }
             if self.crossing {
                 if matches!(opcode, 2 | 18 | 29 | 42) {
                     *lock(&self.local_call) = Some((opcode, self.rpc_bytes()?));
@@ -82,6 +87,10 @@ impl Device for ObservedDevice {
                 }
                 lock(&self.actions).crossing = Some(condition);
             }
+            if !self.crossing {
+                lock(&self.actions).deny_many_lookup =
+                    Some(self.fixture.signals.join("deny-many-lookup").exists());
+            }
             if self.fixture.signals.join("change").exists()
                 && !self.fixture.signals.join("change-received").exists()
             {
@@ -103,6 +112,14 @@ impl Device for ObservedDevice {
         let error = i32::from_le_bytes(bytes[4..8].try_into().unwrap());
         let unique = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
         writeln!(lock(&self.trace), "reply {unique} {error} {}", bytes.len())?;
+        if let Some((request, node, mask, start)) = lock(&self.access).take() {
+            assert_eq!(unique, request);
+            let end = self.rpc_bytes()?;
+            writeln!(
+                lock(&self.trace),
+                "access {unique} {node} {mask} {error} {start} {end}"
+            )?;
+        }
         if self.crossing && bytes.len() >= 24 && error == 0 {
             let value = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
             writeln!(lock(&self.trace), "payload {unique} {value}")?;
@@ -191,6 +208,7 @@ fn model_child() {
         crossing,
         short_reply: 0.into(),
         local_call: Mutex::default(),
+        access: Mutex::default(),
         rpc_log,
     };
     let result = serve_models(device, IDS, link);
@@ -368,6 +386,7 @@ fn listings_keep_kernel_order() {
         .map(|i| format!("entry-{i:04}-abcdefghijklmnopqrstuvwxyz"))
         .collect();
     assert_eq!(names(&fixture, &fixture.mount.join("many")), many);
+    working_directory(&fixture, "model-listings");
     shutdown(&fixture, parent, "model-listings");
     let trace = fs::read_to_string(fixture.signals.join("model-listings-fuse.log")).unwrap();
     let mut pages = std::collections::BTreeMap::<&str, usize>::new();
@@ -387,6 +406,114 @@ fn listings_keep_kernel_order() {
         }
     }
     assert!(pages.values().any(|count| *count > 1), "{pages:?}");
+}
+
+pub(super) fn trace_access(fuse: &str, rpc: &str) -> usize {
+    let mut count = 0;
+    for line in fuse.lines() {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if let ["access", _, _, _, _, start, end] = fields.as_slice() {
+            let start = start.parse::<usize>().unwrap();
+            let end = end.parse::<usize>().unwrap();
+            eprintln!("{line}\n{}", rpc.get(start..end).unwrap());
+            count += 1;
+        }
+    }
+    count
+}
+
+pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
+    let release = client("/usr/bin/uname", &[OsStr::new("-r")]);
+    assert_success(&release);
+    eprintln!("kernel {}", String::from_utf8_lossy(&release.stdout).trim());
+    for (probe, program, flags) in [
+        (
+            "access X_OK",
+            "/usr/bin/python3",
+            &[
+                "-c",
+                "import os, sys; assert os.access(sys.argv[1], os.X_OK)",
+            ][..],
+        ),
+        (
+            "pathname lookup",
+            "/usr/bin/python3",
+            &["-c", "import os, sys; os.lstat(sys.argv[1])"][..],
+        ),
+        ("ls", "/bin/ls", &[][..]),
+        ("ls -l", "/bin/ls", &["-l"][..]),
+        ("ls -ld", "/bin/ls", &["-ld"][..]),
+    ] {
+        let before = trace(fixture, action, "fuse").len();
+        let rpc_before = trace(fixture, action, "rpc").len();
+        let mut args: Vec<_> = flags.iter().map(OsStr::new).collect();
+        args.push(path.as_os_str());
+        assert_success(&client(program, &args));
+        let fuse = trace(fixture, action, "fuse");
+        let rpc = trace(fixture, action, "rpc");
+        let access = trace_access(fuse.get(before..).unwrap(), &rpc);
+        let calls = rpc.get(rpc_before..).unwrap().lines().count();
+        eprintln!(
+            "{} {probe}: {access} ACCESS requests, {calls} RPCs",
+            path.display()
+        );
+    }
+}
+
+fn working_directory(fixture: &Fixture, action: &str) {
+    let script = r#"
+import errno, os, pathlib, sys
+
+root, signals = sys.argv[1:]
+target = root + "/many"
+denial = pathlib.Path(signals) / "deny-many-lookup"
+
+def refused(operation, message):
+    try:
+        operation()
+    except OSError as failure:
+        assert failure.errno == errno.EACCES, (message, failure)
+    else:
+        raise AssertionError(message)
+
+fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.chdir(target)
+    assert os.getcwd() == target, "ordinary chdir did not enter the directory"
+    os.chdir("..")
+    assert os.getcwd() == root, "ordinary ascent did not reach the parent"
+    os.fchdir(fd)
+    assert os.getcwd() == target, "ordinary fchdir did not enter the directory"
+    os.chdir("..")
+    denial.touch()
+    refused(lambda: os.chdir(target), "chdir admitted without lookup permission")
+    assert os.getcwd() == root
+    denial.unlink()
+    os.fchdir(fd)
+    denial.touch()
+    refused(lambda: os.fchdir(fd), "fchdir admitted without lookup permission")
+    assert os.getcwd() == target, "denial moved the working directory"
+    refused(lambda: os.lstat("entry-0767-abcdefghijklmnopqrstuvwxyz"),
+            "relative lookup admitted after revocation")
+    assert os.getcwd() == target
+finally:
+    os.close(fd)
+    if denial.exists():
+        denial.unlink()
+"#;
+    let before = trace(fixture, action, "fuse").len();
+    assert_success(&client(
+        "/usr/bin/python3",
+        &[
+            OsStr::new("-c"),
+            OsStr::new(script),
+            fixture.mount.as_os_str(),
+            fixture.signals.as_os_str(),
+        ],
+    ));
+    let fuse = trace(fixture, action, "fuse");
+    assert!(trace_access(fuse.get(before..).unwrap(), &trace(fixture, action, "rpc")) > 0);
+    trace_probes(fixture, action, &fixture.mount.join("many"));
 }
 
 const DIGESTS: [(&str, u64, &str); 6] = [

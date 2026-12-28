@@ -6,7 +6,7 @@
 use core::net::SocketAddr;
 
 use ironafs_proto::{
-    DataVersion, Decision, FileId, Operation, Procedure,
+    Decision, FileId, Operation, Procedure,
     fs::{FetchPlan, StatusRecord},
 };
 use ironafs_rx::{Peer, machine::CallId};
@@ -151,12 +151,6 @@ impl FileObservation {
             contents: None,
         }
     }
-
-    fn usable_extent(&self) -> Option<(u64, DataVersion)> {
-        (self.agreement == Some(Ok(())))
-            .then(|| self.record.extent())
-            .flatten()
-    }
 }
 
 pub(crate) struct FetchProof {
@@ -191,6 +185,7 @@ pub(crate) struct Ledger {
     pub(crate) checked: bool,
     pub(super) finished: bool,
     operation: Option<(usize, FileId)>,
+    search_status: Option<StatusRecord>,
     pub(in crate::owner::listing) kind: Option<CrossingOperation>,
 }
 
@@ -215,6 +210,7 @@ impl Ledger {
             checked: false,
             finished: false,
             operation: None,
+            search_status: None,
             kind: None,
         }
     }
@@ -252,6 +248,11 @@ impl Ledger {
     ) -> Result<(), ListingError> {
         let agreement = compare.then(|| agreement(&self.observations, &observation));
         observation.agreement = agreement;
+        if self.kind == Some(CrossingOperation::Search)
+            && self.operation == Some((self.observations.len(), observation.fid))
+        {
+            self.search_status = Some(observation.record);
+        }
         self.push(ticket, Evidence::File(observation));
         agreement.unwrap_or(Ok(()))
     }
@@ -481,14 +482,33 @@ fn agreement(earlier: &[Observation], current: &FileObservation) -> Result<(), L
     for previous in earlier {
         if let Evidence::File(file) = &previous.evidence
             && file.fid == current.fid
-            && file
-                .usable_extent()
-                .is_some_and(|extent| Some(extent) != current.record.extent())
+            && file.agreement == Some(Ok(()))
+            && (file.record.extent() != current.record.extent()
+                || !same_kind(file.record, current.record))
         {
             return Err(ListingError::VolumeMismatch);
         }
     }
     Ok(())
+}
+
+fn same_kind(first: StatusRecord, second: StatusRecord) -> bool {
+    match (first, second) {
+        (StatusRecord::Known(first), StatusRecord::Known(second)) => {
+            first.status.kind() == second.status.kind()
+                && first.status.link_kind(None) == second.status.link_kind(None)
+        }
+        (
+            StatusRecord::UnknownKind {
+                raw_kind: first, ..
+            },
+            StatusRecord::UnknownKind {
+                raw_kind: second, ..
+            },
+        ) => first == second,
+        (StatusRecord::Known(_), StatusRecord::UnknownKind { .. })
+        | (StatusRecord::UnknownKind { .. }, StatusRecord::Known(_)) => false,
+    }
 }
 
 fn require_grant(

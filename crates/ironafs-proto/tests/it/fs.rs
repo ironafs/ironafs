@@ -113,7 +113,7 @@ fn status_reads_only_qualified_fields_and_hands_on_records() {
     );
     assert_eq!(
         value.grants().decision(Operation::Search),
-        Decision::Undecided
+        Decision::Granted
     );
     assert!(value.rights_report().unwrap().letters().eq(['r', 'l']));
     assert_eq!(response.callback, wire[84..96]);
@@ -166,7 +166,14 @@ fn status_rejects_bad_extent_or_kind_at_the_correct_boundary() {
             let refusal = request.decode(&bytes).unwrap_err();
             assert_eq!(refusal.kind, ErrorKind::UnknownFileType);
             let record = request.decode_record(&bytes).unwrap();
-            assert_eq!(record, StatusRecord::UnknownKind { extent, refusal });
+            assert_eq!(
+                record,
+                StatusRecord::UnknownKind {
+                    raw_kind: kind,
+                    extent,
+                    refusal
+                }
+            );
             assert_eq!(
                 record.extent(),
                 extent,

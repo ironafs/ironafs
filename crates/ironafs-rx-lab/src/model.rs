@@ -297,6 +297,8 @@ pub struct Models {
     calls: Option<std::fs::File>,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     crossing: kernel::CrossingControls,
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    deny_many_lookup: bool,
 }
 
 impl Models {
@@ -324,6 +326,8 @@ impl Models {
             calls: None,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             crossing: kernel::CrossingControls::default(),
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            deny_many_lookup: false,
         })
     }
 
@@ -495,7 +499,8 @@ impl Models {
                 .filter(|second| second.id == volume)?
                 .tree
         };
-        let object = tree.get(&word(body, 8)?)?;
+        let vnode = word(body, 8)?;
+        let object = tree.get(&vnode)?;
         // The request words and lengths are defined in vl-fs-read.md.
         let data = match (word(body, 0)?, body.len()) {
             (132, 16) => None,
@@ -530,6 +535,8 @@ impl Models {
                 write_word(&mut status, offset, 8)?;
             }
         }
+        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+        self.apply_directory_rights(volume, vnode, &mut status)?;
         Some(match data {
             Some(data) => fetch_body(&data, &status),
             None => status,
@@ -551,6 +558,7 @@ fn word(body: &[u8], offset: usize) -> Option<u32> {
 #[derive(Debug, Default)]
 pub(crate) struct KernelActions {
     pub(crate) change: bool,
+    pub(crate) deny_many_lookup: Option<bool>,
     pub(crate) silence: bool,
     pub(crate) crossing: Option<String>,
 }
@@ -681,6 +689,9 @@ impl Datagram for ModelLink {
                 return Io::WouldBlock;
             };
             let actions = std::mem::take(&mut *ironafs_test_support::lock(actions));
+            if let Some(deny) = actions.deny_many_lookup {
+                models.deny_many_lookup = deny;
+            }
             if let Some(condition) = actions.crossing {
                 models.set_crossing_condition(condition);
             }

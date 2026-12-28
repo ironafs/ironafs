@@ -39,11 +39,15 @@ fn accepted_ticket(owner: &mut Owner<'_, Socket>, call: Call<'_>) -> Ticket {
 }
 
 fn directory_status(fid: FileId, mask: u8) -> Status {
+    directory_version(fid, mask, 22)
+}
+
+fn directory_version(fid: FileId, mask: u8, version: u8) -> Status {
     let mut bytes = [0; 120];
     bytes[3] = 1; // Status format.
     bytes[7] = 2; // Directory.
     bytes[14] = 8; // One 2048-byte page.
-    bytes[19] = 22; // Data version.
+    bytes[19] = version; // Data version.
     bytes[31] = mask;
     bytes[35] = mask;
     FetchStatus::new(fid)
@@ -128,6 +132,7 @@ fn with_grant_check(
         location,
         publication: ReadPublication {
             end,
+            access: None,
             authority: Some((grant, (location.root, status), Decision::Granted)),
         },
     };
@@ -150,6 +155,30 @@ fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant, Dea
             }),
         );
     });
+}
+
+#[test]
+fn publication_binds_whole_status_without_comparing_separate_observations() {
+    for end in [PublicationEnd::Status, PublicationEnd::Data] {
+        with_grant_check(end, |owner, check, _| {
+            assert_eq!(owner.check_read(check), Ok(()));
+        });
+        refuses_grant(end, |grant, _| {
+            let mut bytes = [0; 120];
+            bytes[3] = 1;
+            bytes[7] = 2;
+            bytes[14] = 8;
+            bytes[19] = 22;
+            bytes[31] = 9;
+            bytes[35] = 9;
+            bytes[39] = 1; // Only mode differs; extent and grant are unchanged.
+            grant.status = FetchStatus::new(grant.fid)
+                .unwrap()
+                .decode(&bytes)
+                .unwrap()
+                .status;
+        });
+    }
 }
 
 #[test]
@@ -243,28 +272,28 @@ fn root_refuses_grant_for_another_location_volume() {
 #[test]
 fn root_refuses_grant_for_another_data_version() {
     refuses_grant(PublicationEnd::Data, |grant, _| {
-        grant.version = Some(DataVersion(21));
+        grant.status = directory_version(grant.fid, 8, 21);
     });
 }
 
 #[test]
 fn root_refuses_grant_without_listing_rights() {
     refuses_grant(PublicationEnd::Data, |grant, _| {
-        grant.rights = directory_status(grant.fid, 1).grants();
+        grant.status = directory_status(grant.fid, 1);
     });
 }
 
 #[test]
 fn root_refuses_grant_for_an_ungranted_operation() {
     refuses_grant(PublicationEnd::Data, |grant, _| {
-        grant.operation = Operation::Search;
+        grant.operation = Operation::Execute;
     });
 }
 
 #[test]
 fn status_publication_refuses_grant_without_listing_rights() {
     refuses_grant(PublicationEnd::Status, |grant, _| {
-        grant.rights = directory_status(grant.fid, 1).grants();
+        grant.status = directory_status(grant.fid, 1);
     });
 }
 

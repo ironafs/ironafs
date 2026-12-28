@@ -642,6 +642,41 @@ fn one_caller_record() {
         assert!(!mount.end());
     }
     assert_eq!(rig.calls(), [527, 533, 132]);
+
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let search: fn(&CallerCap) -> MountRequest<'_> = |caller| MountRequest::Access {
+        caller,
+        node: ROOT,
+        mask: AccessMask::from_bits(AccessMask::EXECUTE).unwrap(),
+    };
+    for rights in [8, 0, 8] {
+        let (env, caller) = rig.caller(&mut mount);
+        let status = status_body(&rig.frames, 2, 2048, [rights, rights]);
+        let before = rig.calls().len();
+        rig.queue(&[&status]);
+        let answer = mount.answer(&env, search(&caller));
+        if rights == 8 {
+            assert!(matches!(answer.outcome, Ok(Reply::Done)));
+        } else {
+            refused(answer, VfsError::Access);
+        }
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
+        for uid in [0, 1001] {
+            let _env = rig.arrive(&mut mount);
+            assert_eq!(
+                mount.attest(Attestation::FuseUid { uid }).unwrap_err(),
+                VfsError::Access
+            );
+            finish(&mut mount, HeldReply::Error, SettledReply::NotAccepted);
+        }
+        let env = rig.arrive(&mut mount);
+        refused(mount.answer(&env, search(&caller)), VfsError::Stale);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
+    }
 }
 
 #[test]
@@ -779,6 +814,7 @@ fn failed_open_draw_does_not_reserve_a_handle() {
         ),
         VfsError::Protocol,
     );
+    rig.script.read(suspect());
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     rig.cap_draw.set_failing(false);
     let handle = rig.open_directory(&mut mount);
