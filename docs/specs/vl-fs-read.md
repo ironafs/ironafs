@@ -292,7 +292,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
   `[V7: UNVERIFIED]`.
 - **Variant memo:** a bounded record, per context, server and catalogue
   entry, that a server refused an entry's preferred procedure (5.6,
-  point 2). No memo means "use the preferred procedure".
+  point 2). No memo means "use the preferred procedure". The same
+  table holds a distinct silence or skip record for listing kinds.
 - **Request cap, reply cap:** the byte caps of 5.2 for a message, which
   are also the Rx call's `rx.call.request_max` and `rx.call.reply_max`
   ([rx.md](rx.md), 5.7, point 1).
@@ -441,7 +442,7 @@ code that reads it merges.
    | w7, w8 | 9 in L7; L17 varies the two masks together | access masks; their order waits (Q7) |
    | w15 | group 1002 in L16 | group |
    | w16 to w20 | 0 in L7 and all 144 records of the later reduction (12.1, L16) | roles MISSING |
-   | other words | 0 or 1 in L7 | roles MISSING |
+   | w0, w5, w10 to w12 | 1 in the root records of L7. Values below the root await Q5 | roles MISSING |
 
    The comparisons cover procedures 132, 65536 and 65537. The
    deliberately varied owner, group, link count, client modification
@@ -970,19 +971,20 @@ rules below state when an unresolved value stops an operation.
     to *k*. Check the length and counts at offsets set by the request
     before reading any item (section 6, A13). Decode the full fixed
     records as for single status (points 3 to 8). Apply the following
-    success checks `[OWN]`. The rows cite the observed forms; they
-    give no meaning to a word whose role is unknown.
+    success checks `[OWN]`. The rows cite the tracked observations
+    that motivate them. Requiring this form beyond those observations,
+    including below the root and for larger batches, is a conservative
+    refusal rule pending Q5.
 
     | Record | Required words, numbered from its start | Evidence |
     |---|---|---|
-    | status | w0 = 1; w1 is 1, 2 or 3; w2 is nonzero | L16 for w0 and the counts across kinds, including two names for one file; L7 and L15 for the kind values |
+    | status | w0 = 1; w1 is 1, 2 or 3; w2 is nonzero | L7 for the root records, L15 for ordinary links and L16 for a file with a second link |
     | status | w16 through w20 are each zero | L7 and L16, including the 144-record reduction across procedures |
-    | callback | w0 = 1 and w2 = 2 | L8 and L16, including read/write, nested and multi-link cases |
-    | volume sync | w1 through w5 are each zero | L8 and L16, the recorded volume record form |
+    | callback | w0 = 1 and w2 = 2 | L8, the recorded root cases |
+    | volume sync | w1 through w5 are each zero | L8, the recorded root cases |
 
     Carry w5, w10 through w12 and w14 of status raw, as in a single
-    status. L16 shows w10 and w11 vary below the root. It assigns no
-    role or required value to those raw words. Keep the
+    status. These words have no required value here. Keep the
     single-status rules for ids, raw masks, mode and low version.
     Accept the variable callback w1 and volume sync w0 as raw words
     (L8). They decide no lifetime or incarnation here.
@@ -990,8 +992,8 @@ rules below state when an unresolved value stops an operation.
     A failed check in the table discards the whole reply. A failed
     item's encoding is unknown. Accept no short record, alternative
     form or per-item error arm. An unsupported kind in a complete
-    record is a qualification refusal; connection settlement is in
-    first-read-only-mount.md, 5.10, point 2.
+    record gives `UnknownFileType`, a decoded success-check refusal.
+    See first-read-only-mount.md, 5.10, point 2 for settlement.
 
     Only after all those checks pass, match status *i* to request id
     *i*. Map 1 to file, 2 to directory and 3 to unknown. Failure of
@@ -1158,19 +1160,26 @@ rules below state when an unresolved value stops an operation.
    Count a silence only after a handed kind call on an eligible
    connection times out as in first-read-only-mount.md, 5.10,
    point 2. The first silence records the event and allows the next
-   request to try. A second before the record expires, with no
-   complete kind reply in between, sets the skip memo. A complete
-   kind reply clears the first silence, even if a doubtful item
-   makes its kinds unusable. An unsent call or an ordinary abort
-   leaves the first silence as it was. A malformed frame, excess
-   reply, wrong count or undecodable kind reply sets the skip memo
-   at once, as does a matched, settled `Aborted` with raw code
-   −455. The code's meaning remains UNVERIFIED (5.9, R6). Other
-   outcomes set neither state.
+   request to try. A second before the record expires sets the
+   skip memo unless a page in between cleared the first silence.
+   Clear it only when every fitting batch on that page got a
+   complete, decodable reply without silence and at least one reply
+   was accepted at settlement and passed the whole success check.
+   A well-framed reply discarded solely for late settlement counts
+   as a completed batch for this rule. An unsent batch or an abort
+   leaves the page incomplete for this rule.
+
+   Each failure that defers kind-link retirement under
+   first-read-only-mount.md, 5.10, point 2, except silence, sets the
+   skip memo at once. This includes a malformed reply discarded at
+   late settlement. A matched, settled `Aborted` with raw code −455
+   also sets it. The code's meaning remains UNVERIFIED (5.9, R6).
+   An abort discarded at late settlement leaves the record as it
+   was. Other outcomes leave the record alone.
 
    A live skip memo suppresses kind calls until expiry or eviction.
    In particular a malformed reply costs one link before the skip
-   takes effect, and two consecutive silences can cost two links.
+   takes effect, and two silences under the rule above can cost two links.
    A whole reply with a doubtful item keeps the link and costs one
    call for its batch (the page and time bounds are in
    first-read-only-mount.md, 5.9 and section 6).
@@ -2180,15 +2189,6 @@ server and stock client used OpenAFS 1.8.16.1-1 packages. Tcpdump
 
    Each of w16 through w20 was zero in all 144 status records in the
    supplemental reduction, section 4. Their roles remain unknown.
-   An offline comparison of the same null-class client recordings
-   (002 to 004) found 47 status, 39 inline items and 58 fetch
-   records. All had status w0 = 1, a kind from 1 to 3, a positive
-   link count, callback w0 = 1 and w2 = 2, and five zero volume tail
-   words. This includes status for the 1,500,001-octet file and two
-   inline items for the file with two names. In 003, the 12 inline
-   items had w10 values 5 and 13 and w11 values 3 and 7. The directory
-   identifiers below the root are in P9; the status words' roles
-   remain unknown. Status w5 and w12 were 1 in this comparison.
    [Campaign evidence](../reviews/2026-12-25-65-read-gates.md#round-3)
 
 6. **L17. Rights and refusals (002–004).** Both status masks were
@@ -2330,13 +2330,13 @@ independent source or capture that would confirm the fact.
 | File id | three unsigned 32-bit values | D1, N38.2 (decision); B2 to B6, 12.1, including L13 | Q6 | OBSERVED: three 32-bit words, volume id, vnode, uniquifier, in that order; signedness at the 2³¹ boundary UNVERIFIED |
 | Status record | every field of 5.1.3, point 2 | L6, L7, L14 to L16, L17 | Q1, Q4, Q6, Q7 | OBSERVED: 21 words in L6; roles are limited by 5.1.3, point 2 |
 | Data version | 64-bit | D1, N38.1 (decision); L14; `[DES-057]` via claim record | Q4 | OBSERVED: low versions (L14); upper word UNVERIFIED |
-| Callback promise, volume sync | fixed-size records | 12.1, L6, L8 and L16 | Q1 | OBSERVED: 3 words and 6 words, with the fixed values named in 5.4, point 10. Meanings MISSING |
+| Callback promise, volume sync | fixed-size records | 12.1, L6 and L8 | Q1, Q5 | OBSERVED: 3 words and 6 words, with the fixed values named in 5.4, point 10 in the root records. Meanings MISSING |
 | VL entry | the roles of 5.1.3, point 5; a 0 id means no version | V7 vos_examine(1), E10; `[ADR-008]`; B4 and B5, 12.1, L3; B6, L12 | Q1, Q8 | OBSERVED: 262 words; the name, the count of sites, the site rows by identity, the flag words and the read/write and read-only ids at the offsets of 5.1.3, point 5. A nonzero id for a version that did not exist: OBSERVED, against the lead. The other words MISSING |
 | Site flags | combinations in 5.4, point 11 | L3, L12 | Q8 | OBSERVED as whole values; individual bit meanings wait |
 | Volume name | at most 22 characters for a read/write volume | V7 vos_create(1), E10 | not load-bearing: the cap is IronAFS's own | UNVERIFIED |
 | UUID | eleven XDR integers. The client zero-extended the eight octets and the servers sign-extended them | V4 §§4.1, 4.2, E8 (layout). B1, 12.1 (directions); B3, B4 and B5, 12.1, L4 (zero-extended requests with octets of 128 and more, answered) | Q8 | OBSERVED: eleven words, the stock client's form in `vl.get_addrs`, and a VL server's acceptance of it. A sign-extended request UNVERIFIED |
 | Address | four-octet IPv4 | `[DES-058]`, through the claim record only (a mailing-list post, rule 13; not re-read for this version, so no register row); B3, B4 and B5, 12.1, L4 | Q1 | OBSERVED for two servers' addresses: one word, most significant octet first |
-| Inline bulk status | number, count, file ids; two counted lists and a volume sync record | B4 and B5, 12.1, L6 to L9; L16 for varied status words | Q5 | OBSERVED: the requests and successful reply layouts for 3 and 20 ids (L9), with the status words qualified in 5.1.3. Sending up to 32 for listing kinds and the refusal checks are OWN (Q1, row 10) |
+| Inline bulk status | number, count, file ids; two counted lists and a volume sync record | B4 and B5, 12.1, L6 to L9 | Q5 | OBSERVED: the requests and successful root reply layouts for 3 and 20 ids (L9), with the status words qualified in 5.1.3. Sending up to 32 for listing kinds and the refusal checks are OWN (Q1, row 10) |
 | Bulk errors and plain bulk status | failure encoding and position; plain request and reply | V1, E7; `[DES-076]`; V5, E12 | Q5, Q10 | MISSING: a failed inline item and its effect on order. The plain layout and the meaning of −455 here remain UNVERIFIED; plain bulk is unsent under Q1 |
 | Rights letters | the meanings of `r l i d w k a`, and `A` to `H` | V6 fs_setacl(1), E10; `[DES-052]` | Q7 | OBSERVED: anonymous standard-right masks (L17); other bits and wider rights semantics wait |
 | Mode rule | owner bits only; read needs `r`, `l` and the owner read bit | V8 HDRWQ580, E11; `[ADR-017]` | Q7 | UNVERIFIED |
@@ -2437,7 +2437,9 @@ The observation lab (#51) supplies the evidence these questions name.
   call and its failure behaviour remain UNVERIFIED. The server's
   maximum and support across the matrix also wait. These questions
   still gate status-bearing bulk use. The first mount asks for kinds
-  under Q1, row 10. It needs no failed-item observation: it discards
+  under Q1, row 10. Check the success words and record the raw status
+  words for a nested directory and a full batch of 32 in the approved
+  run (first-read-only-mount.md, 10.5). The kinds use discards
   every doubtful reply, and a kind decides no operation.
 - **Q6. Signedness of ids.** Volume ids and vnodes of 2³¹ and above (a
   volume created with a chosen id; a vnode number past 2³¹ may not be

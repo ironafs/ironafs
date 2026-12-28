@@ -1220,15 +1220,17 @@ encoding is the simulator's specification's.
 
    For the mount's optional kind call, apply the half-interval check
    of first-read-only-mount.md, 5.9, at first request hand-off. The
-   owner knows then that the page is held. When it detects a failure
-   covered by the mount's 5.10, point 2, end the call and apply deferred
-   retirement before any further send, including a queued completion ACK or
-   incoming reply. If the mount detects the bad reply on decoding after
-   `take()`, apply the rule before any further owner send. The actual
-   Rx verdict stands. The hold does not enter admission Closing. The
-   publication row still requires Open and checks the original live
-   connections and tickets. The last drain runs the before-drop fence
-   and sends nothing.
+   owner knows then that the page is held. For a completed Rx reply,
+   `take()` drains the allowed ACKs, including the completion ACK,
+   before the owner checks the exact length and both counts, then
+   decodes the reply (vl-fs-read.md, 5.4, point 10). Use this order
+   also for a completed reply discarded at settlement. For a transport
+   failure covered by the mount's 5.10, point 2, decide deferred
+   retirement when the failure is detected. For a bad completed reply,
+   decide it at the failed length, count or decoding check. After the
+   decision apply the send stop in the mount's 5.10, point 2. The actual
+   Rx verdict stands. The publication row still requires Open and
+   checks the original live connections and tickets.
 
    **Rpc owner.** The `rx` loop owns every call's
    state and alone changes it, one transition at a time [OWN: one owner
