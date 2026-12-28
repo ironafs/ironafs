@@ -1151,7 +1151,7 @@ function, the rights report (point 4), which reads only `caller_access`.
    | `search` (an `X_OK` access answer on a directory) | directory | `l` | as above |
    | `read` (an `R_OK` answer, open for reading, read cached data) | file | `r` and `l`, and the owner read bit | `[V8 HDRWQ580: UNVERIFIED]` `[ADR-017]` |
    | `execute` (an `X_OK` answer) | file | as `read`, and the owner execute bit | `[V8 HDRWQ580: UNVERIFIED]` |
-   | `read_link` (read a symbolic link's target) | symbolic link | `l` | `[B8, 12.1: OBSERVED]`: lookup alone sufficed and read alone was refused. The first anonymous read still uses the caller's fresh fetch (point 7) |
+   | `read_link` (read a symbolic link's target) | symbolic link | `l` | `[B8, 12.1: OBSERVED]`: lookup alone sufficed. The standard client refused with read alone before asking for the entry or its text. The server's answer with read alone is unobserved. The first anonymous read still uses the caller's fresh fetch (point 7) |
 
    **Answers that are not mask operations** (not the evaluator's output,
    and not counted by G1):
@@ -2089,9 +2089,9 @@ recordings agree. [Completed reads (Rx SR2)](rx.md#121-observed-behaviour)
 #### B8 (EXECUTED)
 
 On 2026-12-27, #80 compared anonymous access to nine entries in the
-isolated lab. The standard client and the one server that answered both
-ran the OpenAFS 1.8.16.1-1 packages on Debian 13 amd64 with kernel
-6.12.122+deb13-amd64. Tcpdump 4.99.5-2 recorded both ends. No capture
+isolated lab, each in its own directory. The standard client and the one
+server that answered both ran the OpenAFS 1.8.16.1-1 packages on Debian
+13 amd64 with kernel 6.12.122+deb13-amd64. Tcpdump 4.99.5-2 recorded both ends. No capture
 dropped a packet and all digests were checked. The lab's second server
 saw no packet. Each entry was examined with an empty cache in three
 rights windows: read and lookup together, lookup alone, and read alone.
@@ -2102,10 +2102,12 @@ with the wire kind, mode, target fetch and volume lookup.
 |---|---|---|
 | Three mount points, created with umasks `000`, `022` and `077` | kind 3, mode `0644` | Fetched the text before answering `lstat`; then looked up the volume. The entries appeared as directories and could be entered. |
 | Four symbolic links with exactly a mount point's text, created with umasks `000`, `022`, `077` and `133` | kind 3, mode `0644` | The same fetch, volume lookup and directory result. |
-| One link to an ordinary path and one with mount-point text without the final dot | kind 3, mode `0755` | The entries appeared as links. The client answered `lstat` without fetching the text. |
+| One link to an ordinary path of the same length as a mount point's text and one with mount-point text without the final dot | kind 3, mode `0755` | The entries appeared as links. The client answered `lstat` without fetching the text. `readlink` fetched each target and returned its bytes verbatim, with both rights and with lookup alone. |
 
 The first two windows agreed. With read alone, every access to an entry
-was refused, including listing it by name. Only `0644` and `0755` occurred.
+was refused, including listing it by name. The client refused after fetching
+the status of the entry's directory, before asking the server for the entry
+or its text. Only `0644` and `0755` occurred.
 
 ### 12.2 Every procedure and field, with its source
 

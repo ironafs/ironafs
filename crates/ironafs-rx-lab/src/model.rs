@@ -549,8 +549,9 @@ impl Datagram for ModelLink {
             {
                 return Io::Error(error.kind());
             }
-            // Keep the drain within its receive budget until the process mark.
-            crate::Source::sleep(&crate::OsTime, std::time::Duration::from_millis(10));
+            // At 15 ms per receive, the 1,024-receive budget lasts at least
+            // 15.36 s, between the 14 s model mark and the 20 s request limit.
+            crate::Source::sleep(&crate::OsTime, std::time::Duration::from_millis(15));
             let [_, file] = ENDPOINTS;
             return Io::Accepted(Received {
                 len: 0,

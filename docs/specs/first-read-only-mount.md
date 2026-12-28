@@ -932,7 +932,8 @@ is planted `[OWN]`. The lab cases follow F55.
    on the network path may be absolute, lead outside the mount through `..`,
    or point somewhere different on the next request. Linux follows the target
    with the requesting program's rights and limits the number of hops. The
-   mount's read-only, `nosuid` and `nodev` options protect the mount itself.
+   mount uses `nosuid` and `nodev`. The refusals in 5.12 prevent changes to
+   the mount's contents.
    Each request has its own deadline (5.3), and the lab cutoff bounds the run
    (5.11, point 5). A program can still reach or modify files outside the
    mount if its rights allow it. The lab uses isolated accounts and synthetic

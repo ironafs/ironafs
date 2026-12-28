@@ -154,6 +154,49 @@ fn access_and_readlink_share_the_length_bound_for_a_link() {
         assert_eq!(attrs.kind, NodeKind::SymbolicLink);
         assert_eq!(attrs.size.bytes(), length as u64);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+        if matches!(length, 0 | 4096) {
+            let answer = rig.lookup_with_status(&mut mount, b"small.txt", 21, &status);
+            let Reply::Entry(attrs) = answer.outcome.unwrap() else {
+                panic!("expected a link entry");
+            };
+            assert_eq!(attrs.kind, NodeKind::SymbolicLink);
+            assert_eq!(attrs.size.bytes(), length as u64);
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        }
+    }
+}
+
+#[test]
+fn no_execute_link_refusals_are_checked() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let node = rig.add_file(&mut mount);
+    let status = link_status(&rig, 0o644, 4, 8);
+    let operations: [fn(&CallerCap, NodeId) -> MountRequest<'_>; 2] = [
+        |caller, node| MountRequest::GetAttributes { caller, node },
+        |caller, node| MountRequest::Access {
+            caller,
+            node,
+            mask: AccessMask::from_bits(0).unwrap(),
+        },
+    ];
+    for broken in [false, true] {
+        refused(
+            rig.lookup_with_status(&mut mount, b"small.txt", 21, &status),
+            VfsError::NotSupported,
+        );
+        verdicts::check_refusal(&rig, &mut mount, broken);
+        for operation in operations {
+            rig.queue(&[&status]);
+            let (env, caller) = rig.caller(&mut mount);
+            refused(
+                mount.answer(&env, operation(&caller, node)),
+                VfsError::NotSupported,
+            );
+            verdicts::check_refusal(&rig, &mut mount, broken);
+        }
     }
 }
 

@@ -297,19 +297,6 @@ fn kinds_change() {
     let link = status_body(&rig.frames, 3, 4, [8, 8]);
     let mut no_execute = link.clone();
     patch(&mut no_execute, 36, 0o644);
-    rig.queue(&[&no_execute]);
-    let (env, caller) = rig.caller(&mut mount);
-    refused(
-        mount.answer(
-            &env,
-            MountRequest::GetAttributes {
-                caller: &caller,
-                node,
-            },
-        ),
-        VfsError::NotSupported,
-    );
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
     for status in [&link, &no_execute, &rig.frames.replies[2]] {
         rig.queue(&[status]);
         refused(rig.read(&mut mount, &file, node, 0, 1), VfsError::Stale);

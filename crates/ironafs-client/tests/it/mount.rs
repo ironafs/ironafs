@@ -205,10 +205,19 @@ impl Rig {
     }
 
     fn lookup(&self, mount: &mut Runner<'_, '_>, name: &[u8], version: u32) -> Completion {
+        self.lookup_with_status(mount, name, version, &self.file_status(4))
+    }
+
+    fn lookup_with_status(
+        &self,
+        mount: &mut Runner<'_, '_>,
+        name: &[u8],
+        version: u32,
+        child: &[u8],
+    ) -> Completion {
         let (env, caller) = self.caller(mount);
         let (parent, data) = self.directory(version);
-        let file = self.file_status(4);
-        self.queue(&[&parent, &data, &file]);
+        self.queue(&[&parent, &data, child]);
         mount.answer(
             &env,
             MountRequest::Lookup {
