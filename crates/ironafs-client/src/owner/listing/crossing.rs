@@ -370,6 +370,7 @@ pub(crate) enum CrossingOperation {
     Lookup,
     Status,
     Access,
+    Search,
     Information(ObjectKind),
     OpenDirectory,
     ReadDirectory(Option<(DataVersion, usize)>),
@@ -390,6 +391,17 @@ impl CrossingOperation {
                     .map(|_| ())
                     .map_err(ListingError::Plan)
             }
+            Self::Search => match status.status.kind() {
+                ObjectKind::Directory => Ok(()),
+                ObjectKind::Link
+                    if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) =>
+                {
+                    Err(ListingError::LinkOrMount)
+                }
+                ObjectKind::File | ObjectKind::Link => {
+                    Err(ListingError::Denied(Procedure::FetchStatus))
+                }
+            },
             Self::Access if status.status.kind() == ObjectKind::Link => {
                 if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
                     return Err(ListingError::LinkOrMount);
@@ -400,7 +412,27 @@ impl CrossingOperation {
             Self::Access => FetchPlan::from_status(status, 0)
                 .map(|_| ())
                 .map_err(ListingError::Plan),
-            _ => Err(ListingError::VolumeMismatch),
+            Self::Information(_)
+            | Self::Lookup
+            | Self::ReadDirectory(_)
+            | Self::Read { .. }
+            | Self::Link => Err(ListingError::VolumeMismatch),
+        }
+    }
+
+    pub(super) fn status_grant(self, kind: ObjectKind) -> Option<Operation> {
+        match self {
+            Self::Search if kind == ObjectKind::Directory => Some(Operation::Search),
+            Self::OpenDirectory if kind == ObjectKind::Directory => Some(Operation::ReadDirectory),
+            Self::Lookup
+            | Self::Status
+            | Self::Access
+            | Self::Search
+            | Self::Information(_)
+            | Self::OpenDirectory
+            | Self::ReadDirectory(_)
+            | Self::Read { .. }
+            | Self::Link => None,
         }
     }
 

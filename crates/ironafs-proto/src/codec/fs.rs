@@ -243,6 +243,8 @@ pub enum StatusRecord {
     Known(StatusReply),
     /// An unsupported kind.
     UnknownKind {
+        /// The wire kind value.
+        raw_kind: u32,
         /// The independently qualified extent, if any.
         extent: Option<(u64, DataVersion)>,
         /// The refusal for a caller that needs known status.
@@ -385,8 +387,9 @@ fn status_reply(
         1 => ObjectKind::File,
         2 => ObjectKind::Directory,
         3 => ObjectKind::Link,
-        _ => {
+        raw_kind => {
             return Ok(StatusRecord::UnknownKind {
+                raw_kind,
                 extent,
                 refusal: procedure.error(ErrorKind::UnknownFileType, "status.kind"),
             });

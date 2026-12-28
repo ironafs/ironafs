@@ -9,7 +9,7 @@ use ironafs_proto::{
     fs::{FetchStatus, LinkKind},
 };
 
-fn link_status(rig: &Rig, mode: u32, length: usize, mask: u32) -> Vec<u8> {
+pub(super) fn link_status(rig: &Rig, mode: u32, length: usize, mask: u32) -> Vec<u8> {
     let mut status = status_body(&rig.frames, 3, u32::try_from(length).unwrap(), [mask; 2]);
     patch(&mut status, 36, mode);
     status
@@ -174,12 +174,17 @@ fn no_execute_link_refusals_are_checked() {
     let mut mount = rig.mount(&mut owner);
     let node = rig.add_file(&mut mount);
     let status = link_status(&rig, 0o644, 4, 8);
-    let operations: [fn(&CallerCap, NodeId) -> MountRequest<'_>; 2] = [
+    let operations: [fn(&CallerCap, NodeId) -> MountRequest<'_>; 3] = [
         |caller, node| MountRequest::GetAttributes { caller, node },
         |caller, node| MountRequest::Access {
             caller,
             node,
             mask: AccessMask::from_bits(0).unwrap(),
+        },
+        |caller, node| MountRequest::Access {
+            caller,
+            node,
+            mask: AccessMask::from_bits(AccessMask::EXECUTE).unwrap(),
         },
     ];
     for broken in [false, true] {
@@ -189,6 +194,7 @@ fn no_execute_link_refusals_are_checked() {
         );
         verdicts::check_refusal(&rig, &mut mount, broken);
         for operation in operations {
+            let before = rig.calls().len();
             rig.queue(&[&status]);
             let (env, caller) = rig.caller(&mut mount);
             refused(
@@ -196,6 +202,7 @@ fn no_execute_link_refusals_are_checked() {
                 VfsError::NotSupported,
             );
             verdicts::check_refusal(&rig, &mut mount, broken);
+            assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
         }
     }
 }

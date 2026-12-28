@@ -50,6 +50,10 @@ struct Fixture {
     outside: OsString,
 }
 
+fn trace(fixture: &Fixture, action: &str, kind: &str) -> String {
+    fs::read_to_string(fixture.signals.join(format!("{action}-{kind}.log"))).unwrap()
+}
+
 impl Fixture {
     fn paths() -> Self {
         let root = PathBuf::from(env::var_os(DIR).expect("fixture directory"))

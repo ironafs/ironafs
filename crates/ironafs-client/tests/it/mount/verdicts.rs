@@ -11,33 +11,142 @@ fn access_answers() {
     let mut owner = rig.owner();
     let mut mount = rig.mount(&mut owner);
     let file = rig.add_file(&mut mount);
-    for (node, kind, size) in [(ROOT, 2, 2048), (file, 1, 4)] {
+    let link_status = super::links::link_status(&rig, 0o755, 4, 8);
+    let link = entry(rig.lookup_with_status(&mut mount, b"small.txt", 21, &link_status));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    for (node, kind, size, mode) in [(ROOT, 2, 2048, 0), (file, 1, 4, 0o777), (link, 3, 4, 0o755)] {
+        let mut status = status_body(&rig.frames, kind, size, [127, 127]);
+        patch(&mut status, 36, mode);
         for bits in 0..=7 {
-            let before = rig.calls().len();
-            let mask = AccessMask::from_bits(bits).unwrap();
-            let (env, caller) = rig.caller(&mut mount);
-            if bits == 0 {
-                let mut status = status_body(&rig.frames, kind, size, [127, 127]);
-                patch(&mut status, 36, 0o777);
-                rig.queue(&[&status]);
-            }
-            let answer = mount.answer(
-                &env,
-                MountRequest::Access {
-                    caller: &caller,
-                    node,
-                    mask,
-                },
-            );
-            match bits {
-                0 => assert!(matches!(answer.outcome, Ok(Reply::Done))),
-                2 | 3 | 6 | 7 => refused(answer, VfsError::ReadOnly),
-                _ => refused(answer, VfsError::Access),
-            }
-            assert_eq!(rig.calls().len() - before, if bits == 0 { 3 } else { 0 });
-            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            let (body, expected) = match bits {
+                0 => (Some(status.as_slice()), Ok(())),
+                AccessMask::EXECUTE if kind == 2 => (Some(status.as_slice()), Ok(())),
+                AccessMask::EXECUTE => (Some(status.as_slice()), Err(VfsError::Access)),
+                2 | 3 | 6 | 7 => (None, Err(VfsError::ReadOnly)),
+                _ => (None, Err(VfsError::Access)),
+            };
+            access_case(&rig, &mut mount, node, bits, body, expected, false);
         }
     }
+    for broken in [false, true] {
+        for (masks, expected) in [
+            ([8, 8], Ok(())),
+            ([0, 0], Err(VfsError::Access)),
+            ([7, 7], Err(VfsError::Access)),
+            ([8, 9], Err(VfsError::Access)),
+            ([9, 9], Ok(())),
+        ] {
+            let mut status = status_body(&rig.frames, 2, 2048, masks);
+            patch(&mut status, 36, 0o777);
+            access_case(
+                &rig,
+                &mut mount,
+                ROOT,
+                AccessMask::EXECUTE,
+                Some(&status),
+                expected,
+                broken,
+            );
+        }
+    }
+
+    let before = rig.calls().len();
+    rig.queue(&[]);
+    rig.abort(-1);
+    let (env, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &env,
+            MountRequest::Access {
+                caller: &caller,
+                node: ROOT,
+                mask: AccessMask::from_bits(AccessMask::EXECUTE).unwrap(),
+            },
+        ),
+        VfsError::Protocol,
+    );
+    rig.script.read(suspect());
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
+
+    // ACCESS publishes no reference to an existing node.
+    mount.forget(file, 2);
+    let before = rig.calls();
+    let (env, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &env,
+            MountRequest::Access {
+                caller: &caller,
+                node: file,
+                mask: AccessMask::from_bits(AccessMask::EXECUTE).unwrap(),
+            },
+        ),
+        VfsError::Stale,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.calls(), before);
+    let handle = rig.open_directory(&mut mount);
+    assert_eq!(handle.handle().0, 1);
+}
+
+fn search_kind_refusals(rig: &Rig, mount: &mut Runner<'_, '_>, file: NodeId, broken: bool) {
+    for (kind, error) in [
+        (1, VfsError::Access),
+        (3, VfsError::Access),
+        (9, VfsError::NotSupported),
+    ] {
+        let mut status = status_body(&rig.frames, kind, 4, [8, 8]);
+        patch(&mut status, 36, 0o755);
+        access_case(
+            rig,
+            mount,
+            file,
+            AccessMask::EXECUTE,
+            Some(&status),
+            Err(error),
+            broken,
+        );
+    }
+}
+
+#[track_caller]
+fn access_case(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    node: NodeId,
+    bits: u32,
+    status: Option<&[u8]>,
+    expected: Result<(), VfsError>,
+    broken: bool,
+) {
+    let before = rig.calls().len();
+    if let Some(status) = status {
+        rig.queue(&[status]);
+    }
+    let (env, caller) = rig.caller(mount);
+    let result = mount
+        .answer(
+            &env,
+            MountRequest::Access {
+                caller: &caller,
+                node,
+                mask: AccessMask::from_bits(bits).unwrap(),
+            },
+        )
+        .outcome
+        .map(|reply| assert!(matches!(reply, Reply::Done)));
+    assert_eq!(result, expected, "access mask {bits}, node {node:?}");
+    check_refusal(rig, mount, broken);
+    let calls = rig.calls();
+    assert_eq!(
+        &calls[before..],
+        if status.is_some() {
+            &[527, 533, 132][..]
+        } else {
+            &[]
+        }
+    );
 }
 
 #[test]
@@ -80,6 +189,7 @@ fn refusals_are_checked() {
             refused(mount.answer(&env, request), error);
             check_refusal(&rig, &mut mount, broken);
         }
+        search_kind_refusals(&rig, &mut mount, file, broken);
         let (status, data) = rig.directory(21);
         rig.queue(&[&status, &data]);
         let (env, caller) = rig.caller(&mut mount);
@@ -285,6 +395,106 @@ fn lengths_not_served() {
         VfsError::Protocol,
     );
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
+fn empty_and_search_access_ignore_attribute_time_in_both_modes() {
+    for crossed in [false, true] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        let mut mount = if crossed {
+            super::crossings::qualified_start(&rig);
+            super::crossings::start(&rig, &mut owner).unwrap()
+        } else {
+            rig.mount(&mut owner)
+        };
+        let file = rig.add_file(&mut mount);
+        let link_status = super::links::link_status(&rig, 0o755, 4, 8);
+        let link = entry(rig.lookup_with_status(&mut mount, b"small.txt", 21, &link_status));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        for (node, kind, size, expected) in [
+            (file, 1, 4, Ok(())),
+            (ROOT, 2, 2048, Ok(())),
+            (link, 3, 4, Ok(())),
+            (file, 1, 2_147_221_505, Err(VfsError::NotSupported)),
+        ] {
+            let mut status = status_body(&rig.frames, kind, size, [8, 8]);
+            patch(&mut status, 36, 0o755);
+            patch(&mut status, 52, 1 << 31);
+            access_case(&rig, &mut mount, node, 0, Some(&status), expected, false);
+            access_case(
+                &rig,
+                &mut mount,
+                node,
+                AccessMask::EXECUTE,
+                Some(&status),
+                if kind == 2 {
+                    Ok(())
+                } else {
+                    Err(VfsError::Access)
+                },
+                false,
+            );
+        }
+    }
+}
+
+#[test]
+fn access_lengths_not_served() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let file = rig.add_file(&mut mount);
+    for broken in [false, true] {
+        for bits in [0, AccessMask::EXECUTE] {
+            for (kind, node, masks) in [(1, file, [8, 8]), (2, ROOT, [8, 8]), (2, ROOT, [0, 0])] {
+                for (length, upper) in [(1 << 31, 0), (8, 1)] {
+                    let mut status = status_body(&rig.frames, kind, length, masks);
+                    patch(&mut status, 64, upper);
+                    access_case(
+                        &rig,
+                        &mut mount,
+                        node,
+                        bits,
+                        Some(&status),
+                        Err(VfsError::Protocol),
+                        broken,
+                    );
+                }
+            }
+            for (kind, node, length, empty, search) in [
+                (
+                    1,
+                    file,
+                    2_147_221_505,
+                    Err(VfsError::NotSupported),
+                    Err(VfsError::Access),
+                ),
+                (2, ROOT, 51_201, Err(VfsError::Protocol), Ok(())),
+                (3, file, 0, Err(VfsError::Protocol), Err(VfsError::Access)),
+                (
+                    3,
+                    file,
+                    4096,
+                    Err(VfsError::Protocol),
+                    Err(VfsError::Access),
+                ),
+            ] {
+                let mut status = status_body(&rig.frames, kind, length, [8, 8]);
+                patch(&mut status, 36, 0o755);
+                let expected = if bits == 0 { empty } else { search };
+                access_case(
+                    &rig,
+                    &mut mount,
+                    node,
+                    bits,
+                    Some(&status),
+                    expected,
+                    broken,
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -931,7 +1141,7 @@ fn unqualified_status_precedes_kind_and_rights() {
     assert_eq!(attrs.size.bytes(), 2_147_221_505);
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
 
-    for status in [&denied_with_no_length, &oversized_dir] {
+    for status in [&denied_with_no_length, &oversized_dir, &unqualified_kind] {
         let before = rig.calls().len();
         rig.queue(&[status]);
         let (env, caller) = rig.caller(&mut mount);

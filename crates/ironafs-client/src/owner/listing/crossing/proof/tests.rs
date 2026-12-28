@@ -3,6 +3,8 @@
 
 //! Individually live substitutions at the crossing claim boundary.
 
+use ironafs_proto::DataVersion;
+
 use super::*;
 use crate::owner::calls::tests::CancelOnSample;
 use crate::owner::listing::crossing::{
@@ -300,7 +302,7 @@ fn attribute_status_claim_refuses_no_execute_link_and_bad_mtime() {
                 opening: false,
                 handle: None,
             },
-            |owner, read| read.mount_status(owner, root, false),
+            |owner, read| read.mount_status(owner, root, CrossingOperation::Status),
         );
         let actual = outcome.answer.map(|_| ());
         let claim = owner.check_crossing(
@@ -418,27 +420,152 @@ fn each_location_relation_and_grant_binding_is_rechecked_at_claim() {
     }
 }
 
+// Keep the individually bound status call and remove the data call from the held operation.
+fn final_status(
+    check: &mut CrossingCheck,
+    fid: FileId,
+    operation: CrossingOperation,
+) -> &mut FileObservation {
+    check.tickets.pop().unwrap();
+    check.ledger.observations.pop().unwrap();
+    let index = check.ledger.observations.len() - 1;
+    check.ledger.operation = Some((index, fid));
+    check.ledger.kind = Some(operation);
+    let Evidence::File(file) = &mut check.ledger.observations[index].evidence else {
+        panic!("missing final file status");
+    };
+    assert!(file.data.is_none());
+    assert_eq!(file.agreement, Some(Ok(())));
+    file.fid = fid;
+    file.grant = None;
+    file
+}
+
+fn claim_status(
+    owner: &mut Owner<'_, Script>,
+    check: CrossingCheck,
+    file: FileId,
+    operation: CrossingOperation,
+    outcome: Result<(), ListingError>,
+) -> Result<(), PublishError> {
+    let deadline = check.deadline;
+    owner.check_crossing(
+        check,
+        deadline,
+        (b"vol.only1", b"vol.only2"),
+        fixture::FILE,
+        &CrossingClaim {
+            decision: CrossingDecision {
+                file,
+                operation,
+                outcome,
+                component: None,
+            },
+            opening: false,
+            handle: None,
+        },
+        || Ok(()),
+    )
+}
+
 #[test]
-fn claim_recomputes_repeated_file_extent_and_version_agreement() {
-    for version in [false, true] {
+fn claim_recomputes_repeated_file_kind_extent_and_version_agreement() {
+    for (offset, value) in [(4, 1), (12, 49_152), (16, 49)] {
         prepared(|owner, mut check| {
-            let Evidence::File(file) = &mut check.ledger.observations[164].evidence else {
-                panic!("file")
-            };
-            let StatusRecord::Known(ref mut record) = file.record else {
-                panic!("status")
-            };
+            let fid = check.binding_root;
+            let operation = CrossingOperation::Access;
+            let file = final_status(&mut check, fid, operation);
             let frames = Frames::new(0);
-            let mut bytes = status_body(&frames, 2, if version { 51_200 } else { 49_152 }, [8; 2]);
-            if version {
-                patch(&mut bytes, 16, 49);
-            }
-            *record = ironafs_proto::fs::FetchStatus::new(file.fid)
+            let (_, mut bytes) = fixture::crossing::full_holder(&frames);
+            patch(&mut bytes, offset, value);
+            file.record = ironafs_proto::fs::FetchStatus::new(fid)
                 .unwrap()
-                .decode(&bytes)
+                .decode_record(&bytes)
                 .unwrap();
-            assert_eq!(claim(owner, check), Err(PublishError::Stale));
+            assert_eq!(
+                claim_status(owner, check, fid, operation, Ok(())),
+                Err(PublishError::Stale),
+                "claim omitted agreement for status word at {offset}"
+            );
         });
+    }
+    prepared(|owner, mut check| {
+        let fid = check.replay[0].point;
+        let Evidence::File(earlier) = &check.ledger.observations[4].evidence else {
+            panic!("missing earlier entry status");
+        };
+        assert_eq!(earlier.fid, fid);
+        let StatusRecord::Known(earlier) = earlier.record else {
+            panic!("missing known kind");
+        };
+        assert_eq!(earlier.status.permissions(), 0o644);
+        let frames = Frames::new(0);
+        let mut bytes = status_body(&frames, 3, 11, [8, 8]);
+        patch(&mut bytes, 36, 0o755);
+        let record = ironafs_proto::fs::FetchStatus::new(fid)
+            .unwrap()
+            .decode_record(&bytes)
+            .unwrap();
+        assert_eq!(record.extent(), earlier.status.extent());
+        let operation = CrossingOperation::Access;
+        final_status(&mut check, fid, operation).record = record;
+        assert_eq!(
+            claim_status(owner, check, fid, operation, Ok(())),
+            Err(PublishError::Stale),
+            "claim omitted the kind-3 execute class"
+        );
+    });
+}
+
+#[test]
+fn claim_rejects_substituted_search_status_on_grant_and_denial() {
+    for masks in [[8, 8], [7, 7]] {
+        for substitute in [false, true] {
+            prepared(|owner, mut check| {
+                let fid = check.binding_root;
+                let operation = CrossingOperation::Search;
+                let file = final_status(&mut check, fid, operation);
+                let frames = Frames::new(0);
+                let (_, mut bytes) = fixture::crossing::full_holder(&frames);
+                patch(&mut bytes, 28, masks[0]);
+                patch(&mut bytes, 32, masks[1]);
+                let request = ironafs_proto::fs::FetchStatus::new(fid).unwrap();
+                let record = request.decode_record(&bytes).unwrap();
+                file.record = record;
+                check.ledger.search_status = Some(record);
+                let outcome = check.ledger.grant(Operation::Search, true);
+                assert_eq!(
+                    outcome,
+                    if masks[0] == 8 {
+                        Ok(())
+                    } else {
+                        Err(ListingError::Denied(Procedure::FetchStatus))
+                    }
+                );
+                if substitute {
+                    let Some(Observation {
+                        evidence: Evidence::File(file),
+                        ..
+                    }) = check.ledger.observations.last_mut()
+                    else {
+                        panic!("final status");
+                    };
+                    // Keep the same grant, extent and kind to isolate the status binding.
+                    patch(&mut bytes, 36, 0);
+                    file.record = request.decode_record(&bytes).unwrap();
+                    assert_ne!(file.record, record);
+                }
+                assert_eq!(
+                    claim_status(owner, check, fid, operation, outcome),
+                    if substitute {
+                        Err(PublishError::Stale)
+                    } else {
+                        Ok(())
+                    },
+                    "search masks {masks:?}, substitute={substitute}"
+                );
+            });
+        }
     }
 }
 
@@ -1132,7 +1259,8 @@ fn crossing_checks_reused_root_identity_and_new_root_time_before_returning() {
                 },
                 |owner, read| {
                     if replaying {
-                        read.mount_status(owner, root, false).map(|_| ())
+                        read.mount_status(owner, root, CrossingOperation::Status)
+                            .map(|_| ())
                     } else {
                         read.lookup_crossing(
                             owner,

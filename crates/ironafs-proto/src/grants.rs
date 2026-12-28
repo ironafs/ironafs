@@ -53,9 +53,9 @@ impl OperationGrants {
     #[must_use]
     pub const fn decision(self, operation: Operation) -> Decision {
         match operation {
-            Operation::Lookup | Operation::ReadDirectory => self.directory,
+            Operation::Lookup | Operation::ReadDirectory | Operation::Search => self.directory,
             Operation::ReadMountText => self.mount_text,
-            _ => Decision::Undecided,
+            Operation::Read | Operation::Execute | Operation::ReadLink => Decision::Undecided,
         }
     }
 }
