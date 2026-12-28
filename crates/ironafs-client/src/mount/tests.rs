@@ -108,8 +108,11 @@ fn policy_or_veto_ends_mount() {
             },
         );
         assert_eq!(answer.outcome.unwrap_err(), VfsError::Stale, "{closing:?}");
+        assert!(mount.stop, "answer did not latch {closing:?}");
         assert_eq!(mount.check(HeldReply::Answer), Ok(()));
         mount.settle(SettledReply::Accepted { entries: 0 });
+        // Exercise end's check as if the refusal had first arrived at settlement.
+        mount.stop = false;
         assert!(mount.end(), "{closing:?}");
         assert_eq!(mount.arrive(RequestId(2)).unwrap_err(), VfsError::Stale);
     }

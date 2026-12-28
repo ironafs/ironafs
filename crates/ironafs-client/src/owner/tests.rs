@@ -119,6 +119,19 @@ pub(crate) fn exhaust_suspect_count<D>(owner: &mut Owner<'_, D>) {
 }
 
 #[test]
+fn callback_service_loss_retires_the_open_file_connection() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let file = open(&mut owner, Server::File);
+    let location = open(&mut owner, Server::Location);
+
+    owner.close(Close::ServiceLost);
+
+    assert!(!owner.links.contains_key(&file));
+    assert!(owner.links.contains_key(&location));
+}
+
+#[test]
 fn failed_closing_entry_retires_location_before_finish() {
     let site = Site::new();
     let mut owner = site.owner();
