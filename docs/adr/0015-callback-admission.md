@@ -132,7 +132,8 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 
 **Working.** Revisit if: the evidence program comes to keep anything or to reach
 a host outside the lab, or the lab mount comes to keep an answer, a grant or
-trust between requests, to serve another context, a login or a second volume,
+trust between requests, to serve another context, a login or a volume outside
+the lab mount's scope below,
 to show data that is not synthetic, to send to another server or port, to run
 longer than 120 seconds, or to reach a host outside the lab, or D and A supply
 the full evidence for rows 1, 1a and 2 (with G for rxkad and the host's FIPS
@@ -173,9 +174,14 @@ time between two requests, when nothing answers the fileserver, and every way
 the mount can end. A supplier that covers only what the lab mount does not have
 does not hold it back: cached entries, reusable grants, a reload of the
 configuration, the wider callback service, rxkad and the host's FIPS switch.
-The lab mount serves one anonymous context and one volume, with synthetic data.
-Between requests it keeps its connections and its tables of nodes and handles,
-and no answer, grant or trust. It runs only in the lab, cut off from all other
+The lab mount serves synthetic data to one anonymous context, from one
+read/write volume or from two distinct read/write volumes named at its start,
+in the same cell on the same fileserver. In the two-volume case, a mount point
+may cross within a volume or between the two. Each server-backed request that
+crosses or uses a crossed path checks its crossing chain and locations afresh.
+Between requests it keeps its connections, nodes, handles and crossing chains,
+and no answer, grant or trust.
+It runs only in the lab, cut off from all other
 hosts, with a host UUID thrown away after the run. It sends only to the one
 location server and the one fileserver named at its start, by address and port.
 A run ends at most 120 seconds after its start, by the boot clock. Each run

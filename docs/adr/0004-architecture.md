@@ -16,7 +16,8 @@ O23, for incoming connections only, as its "What it supersedes" states),
 2026-12-25, and by [ADR 0016](0016-uncached-mount-listings-and-times.md)
 (C20, point 1, and C22, point 7, as its "What it supersedes" states),
 2026-12-26, which also says how L1, point 2, and C46, point 4, read for two
-file times.
+file times. ADR 0016, point 3, partly supersedes C11, point 1, for the lab
+mount's crossing under ADR 0015 only.
 
 ## Context
 

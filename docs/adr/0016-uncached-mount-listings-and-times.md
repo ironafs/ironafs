@@ -11,6 +11,8 @@ Class S. Where nothing may be kept between requests, it partly supersedes C22,
 point 7 (Firm), and C20, point 1 (Working), of
 [ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,
 point 4 (Working), read for two file times; neither is superseded.
+For the lab mount's crossing under ADR 0015 only, it also partly supersedes
+C11, point 1 (Working).
 Numbers 0012 to 0014 are held by drafts that have not landed.
 
 ## Context
@@ -92,9 +94,10 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
    - A time that the server did send, that the reply at hand carries and that
      cannot be represented is still an error. A time the reply has no field
      for fails nothing.
-3. **What a node and a handle may keep.** **Working,** as an exception to C20,
-   point 1. Revisit if: the specification of such a mount shows that it needs
-   something else, or can do with less.
+3. **Crossing anchors and what a node and a handle may keep.** **Working,**
+   as an exception to C20, point 1, and, for the lab mount's crossing under
+   ADR 0015 only, to C11, point 1. Revisit if: the specification of such a
+   mount shows that it needs something else, or can do with less.
    - **A node** may keep its object's identity (C11, point 1) and what the check
      of an earlier lookup needs: which credential context, at which generation,
      looked it up on which binding (vfs-contract.md, 5.4, point 6, with its one
@@ -105,6 +108,13 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      directory, also the snapshot and the state of its cookies. All of it is
      bound to the handle's context and generation (C13, point 1). Its open mode
      and its binding are the client's own, and no data from a call.
+   - **For the lab mount's crossing under ADR 0015,** a node or handle may
+     also keep a bounded chain of holding directory and mount-point file ids,
+     component names, target volume names and root file ids. The chain has
+     its own identity and lifetime, independent of node ids. A handle may
+     keep its open's location evidence for each volume on that chain. Point 1's
+     comparison and refusal rules apply to each of them. A node keeps no
+     location evidence. The mount specification says how the chain is checked.
    - **The rights at open only narrow.** Current rights are fetched afresh for
      each operation. Where the layer can tell which open an operation belongs
      to, the operation gets no more than that open's rights and the current ones
@@ -136,6 +146,7 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
 |---|---|---|
 | C22, point 7 (Firm) | "the cookie is checked against the handle's own snapshot, not against the directory's live version." | point 1, only where nothing may be kept between requests |
 | C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | the same, but for the snapshot of point 1 and, with the merge of this record, for the closed lists of point 3 |
+| C11, point 1 (Working) | "A mount point anchor is the node id of that mount point, whose own key carries its own anchor, so the anchor names the whole chain of mounts." | for the lab mount's crossing under ADR 0015, point 3 gives the crossing chain its own identity |
 
 Read, not superseded:
 
