@@ -772,22 +772,30 @@ form informed the design. The design reviews by `gemini:gemini-4-neon-high`
 were round 1 FAIL 2/5/2, round 2 FAIL 0/2/2 and round 3 PASS 0/0/0, in
 blockers/majors/minors. The same seat's review of the ADR text was FAIL
 0/2/2. The repairs date the index and status pointers, add both Review
-entries and correct ADR 0016's reference to these prerequisites. The same seat's
-second reading was PASS 0/0/1, and that sentence was corrected. A fresh
-session of `claude-code:claude-opus-5-6` read the text as an extra: FAIL
-0/1/3, security PASS. Its major finding is that it cannot hold the second
-seat, because the same model wrote part of this ADR and of the amendment. Its
-three minor findings are repaired here and in the index. The
-second independent family's review is still to be entered. @@SECOND@@
+entries and correct ADR 0016's reference to these prerequisites. Gemini's
+second reading was PASS 0/0/1, for a sentence of ADR 0016's sweep, which was
+corrected. The second seat is a fresh session of
+`claude-code:claude-opus-5-6`. It is not independent: the same model wrote
+most of ADRs 0015 and 0016 and part of this amendment. No independent
+family was available, because the owner had asked to save GLM's quota, and
+the owner decided this exception on 2026-12-27. Its first reading was FAIL
+0/1/3, security PASS: the major was its own missing independence, before
+the exception. The three minors were repaired in both ADRs and the index.
+Both seats then read the text again. Gemini: PASS 0/0/2, security PASS.
+Claude: PASS 0/0/3, security PASS. These findings, all on this record's
+words, were repaired and nothing else changed.
 
 The repository sweep checked ADR 0015's old scope and kept-state wording,
 the ADR references and the crossing rules. It updated the ADR index and the
 summary of kept state in callbacks.md, 5.1.1. The one-volume scope, refusal
 and invocation in first-read-only-mount.md and first-mount.md describe the
-narrower current path. So does vfs-contract.md, 5.4, point 6, which does
-not check the rights on the directories above a node again: a crossed path
-needs its chain checked afresh. #594 updates them with the crossing
-specification and implementation, and says which rights that check covers. A crossing remains subject to fresh checks and the
+narrower current path. #594 updates them with the
+crossing specification and implementation. vfs-contract.md, 5.4, point 6,
+states the general rule for every binding: the rights on the directories
+above a node are not checked again. It stays. #594 adds an exception for
+the lab mount's crossing only and says which rights the fresh check of a
+chain covers, within ADR 0004's C22, point 6, and C13, point 2, both
+Firm. A crossing remains subject to fresh checks and the
 existing evidence and approval gates.
 
 The maintainer's session checks the evidence for the exact revision and

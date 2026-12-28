@@ -294,20 +294,27 @@ blockers/majors/minors. The same seat's review of the ADR text was FAIL
 entries. One sentence outside the wording decided in #606 changes too: in
 "Consequences", ADR 0015, "Prerequisites", "stays as it is" became "governs
 the gates, the evidence and the approval of each run", because #590 and #606
-amend that section. It takes effect with the owner's approval of the merge. Gemini's
-second reading was PASS 0/0/1, and that sentence was corrected. A fresh
-session of `claude-code:claude-opus-5-6` read the text as an extra: FAIL
-0/1/3, security PASS. Its major finding is that it cannot hold the second
-seat, because the same model wrote most of this ADR and part of the amendment. Its
-three minor findings are repaired here and in the index. The
-second independent family's review is still to be entered. @@SECOND@@
+amend that section. It takes effect with the owner's approval of the merge. Gemini's second
+reading was PASS 0/0/1, for a sentence of the sweep below, which was
+corrected. The second seat is a fresh session of
+`claude-code:claude-opus-5-6`. It is not independent: the same model wrote
+most of ADRs 0015 and 0016 and part of this amendment. No independent
+family was available, because the owner had asked to save GLM's quota, and
+the owner decided this exception on 2026-12-27. Its first reading was FAIL
+0/1/3, security PASS: the major was its own missing independence, before
+the exception. The three minors were repaired in both ADRs and the index.
+Both seats then read the text again. Gemini: PASS 0/0/2, security PASS.
+Claude: PASS 0/0/3, security PASS. These findings, all on this record's
+words, were repaired and nothing else changed.
 
 The repository sweep checked C11, point 1, the anchor and kept-state rules,
 and the ADR references. It updated ADR 0004's overview, core and the ADR
 index, and the summary in callbacks.md, 5.1.1. The location, node and handle
 rules in first-read-only-mount.md, and the notes on the uncached mount in
-vfs-contract.md (5.4, point 6; 5.5, point 3; Q11 and Q12) and volume-incarnation.md
-(section 1; 5.4, point 1), cover the narrower current one-volume path. #594 specifies the chain checks
+vfs-contract.md (5.5, point 3; Q11 and Q12) and volume-incarnation.md
+(section 1; 5.4, point 1), cover the narrower current one-volume path.
+vfs-contract.md, 5.4, point 6, is the general rule and stays; #594 adds an
+exception to it for the lab mount's crossing. #594 specifies the chain checks
 and per-volume comparison before crossing code can use the exception.
 
 The maintainer's session checks the evidence for chain lifetimes and the
