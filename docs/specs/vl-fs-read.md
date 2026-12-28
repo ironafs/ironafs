@@ -662,7 +662,7 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
    - Errors: 5.9, rows FS, and 5.8, F2 and F3, which say which failures
      lead to which fallback.
 6. **`fs.fetch_data64`, `fs.fetch_data`.**
-   - Arguments: one file id, an offset and a length. Every recorded
+   - Arguments: one file id, an offset and a length. In L10, every
      `fs.fetch_data64` request was 32 octets: the number, the file
      id, a zero word, the offset, a zero word and the most octets
      wanted (w7) `[B4, B5: OBSERVED (12.1, L10)]`. IronAFS sends one
@@ -681,16 +681,16 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      last `[OWN]`. A range with no octet of the file, because its length is
      0 or it starts at or after the end, sends the request for offset 0,
      since the server's answer is what permits the read (5.7, point 7).
-     Offsets of 4,194,304 and more are NOT YET OBSERVED on a real server
-     and are allowed only in the lab until the approved run in #592
-     (first-read-only-mount.md, 10.5). That a server answers a later
-     chunk without a request for the earlier ones is UNVERIFIED (Q3): in every
-     recorded read the chunks came in order from 0.
-     The offset word took
-     sixteen values up to 3,932,160, and the pieces it placed joined
-     into files with the digests the lab logged. That each zero word
-     is the upper half of the word after it is UNVERIFIED: no offset
-     or length of 2³² or more was recorded (Q3). In
+     L10 recorded sixteen offsets up to 3,932,160. B9 recorded correct
+     replies at every piece offset through 4,456,448, including 4,194,304.
+     The observed offsets may be used on the lab's real servers
+     (first-read-only-mount.md, 10.5). Higher offsets stay with
+     the models until an approved run reads the largest offset in that
+     profile. In B9 the tail read ran before the whole-file read. The
+     fetch counts give no request order. A later chunk answered without
+     a request for the earlier ones is still UNVERIFIED (Q3).
+     That each zero word is the upper half of the word after it is
+     UNVERIFIED. No offset or length of 2³² or more was recorded (Q3). In
      `fs.fetch_data64` both are 64-bit; in `fs.fetch_data` they are
      32-bit `[V2 §4: UNVERIFIED]`; their signedness is MISSING (Q3), so
      IronAFS sends in `fs.fetch_data` only offsets and lengths whose sum
@@ -1151,7 +1151,7 @@ function, the rights report (point 4), which reads only `caller_access`.
    | `search` (an `X_OK` access answer on a directory) | directory | `l` | as above |
    | `read` (an `R_OK` answer, open for reading, read cached data) | file | `r` and `l`, and the owner read bit | `[V8 HDRWQ580: UNVERIFIED]` `[ADR-017]` |
    | `execute` (an `X_OK` answer) | file | as `read`, and the owner execute bit | `[V8 HDRWQ580: UNVERIFIED]` |
-   | `read_link` (read a symbolic link's target) | symbolic link | `l` | `[B8, 12.1: OBSERVED]`: lookup alone sufficed. The standard client refused with read alone before asking for the entry or its text. The server's answer with read alone is unobserved. The first anonymous read still uses the caller's fresh fetch (point 7) |
+   | `read_link` (read a symbolic link's target) | symbolic link | `l` | `[B8, 12.1: OBSERVED]`: lookup alone sufficed. The standard client refused with read alone before asking for the entry or its text. The server's answer with read alone is unobserved. In B9 the lab mount returned the exact targets of three public links. The first anonymous read still uses the caller's fresh fetch (point 7) |
 
    **Answers that are not mask operations** (not the evaluator's output,
    and not counted by G1):
@@ -1677,6 +1677,7 @@ This specification's own choices are reopened if:
 | B6 | OBSERVED | The stock client's volume and file results on 2026-12-26 UTC, with the count and word comparisons reduced from the same recordings | 5.1, 12.1, 12.2, 13 |
 | B7 | OBSERVED | Server replies to the project's reader in the repeat of recording 001, in the same lab on 2026-12-26 UTC ([Rx SR2](rx.md#121-observed-behaviour), L19 below) | 5.1, 12.1, 12.2, 13 |
 | B8 | OBSERVED | #80, 2026-12-27, isolated lab comparison of links and mount points (12.1) | 5.7, 12.1, 13 |
+| B9 | OBSERVED | #592 and #593, 2026-12-28, isolated lab mount `mount-read-1`, scenario `read` (12.1) | 5.1.4, 5.7, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
@@ -2110,6 +2111,50 @@ refused after fetching the status of the entry's directory, before
 asking the server for the entry or its text. Only `0644` and `0755`
 occurred.
 
+#### B9 (EXECUTED)
+
+On 2026-12-28, the approved isolated lab mount recording `mount-read-1`
+ran scenario `read` for #592 and #593. The servers and standard client
+were the same machines and versions as in [B8](#b8-executed). The mount
+program was built from `320c4958aeffcf58366b208f91a2a8218d084cb7`.
+Its executable SHA-256
+was `53833497e9795f01a214cbb1152254c797d58c35ec2931531604d110d42951ad`.
+The run exited 0. The servers' own tools made the large file and three
+links, open to everyone. The listing showed exactly the 6 expected names
+`large.bin`, `link.file`, `link.long`, `link.none`, `p64k.bin` and `small.txt`.
+
+| Entry | Reported type | Octets | Mode | Link count | Target returned |
+|---|---|---:|---:|---:|---|
+| `large.bin` | regular file | 4,500,011 | `600` | 1 | — |
+| `link.file` | symbolic link | 9 | `755` | 1 | `small.txt` |
+| `link.none` | symbolic link | 12 | `755` | 1 | `no-such-name` |
+| `link.long` | symbolic link | 200 | `755` | 1 | `0001/0002/0003/0004/0005/0006/0007/0008/0009/0010/0011/0012/0013/0014/0015/0016/0017/0018/0019/0020/0021/0022/0023/0024/0025/0026/0027/0028/0029/0030/0031/0032/0033/0034/0035/0036/0037/0038/0039/00040` |
+
+The listing, all four stat steps and all three link reads exited 0.
+Each target was exact.
+
+| Read step | After the start | Exit | Octets read | Matching SHA-256 |
+|---|---:|---:|---|---|
+| `r1-tail-large.bin` | 0.46 s | 0 | 4,490,001 to 4,500,011 | `a06847d65d1c58ca731b4c0bc1d8ac26f58b0a1d7407d4d023bdbb280edf00e8` |
+| `r1-large.bin` | 2.18 s | 0 | 0 to 4,500,011 | `25fea0825d51ef8a1bc6b0a2cc21cb08d7194d5f308208302d8beab03cfc4a13` |
+
+The tail read began in the middle of a piece and ran before the whole-file
+read. At offset 0, all 6 requests returned 262,144 correct octets each. At
+each other piece offset through 4,194,304, both requests returned 262144
+correct octets each. At 4,456,448, the largest offset asked for, both returned
+43563 correct octets each. The table counts requests by offset and gives
+no order.
+
+Unmount exited 0 at 33.47 s. The mount was gone from the mount table.
+The program ended at 33.53 s and sent nothing after that. The cut was
+armed at -7.94 s. The clocks moved 0.001 s apart between readings, with
+an error of 1.507 s in all. The cut started at 105.00 s and was done by
+105.03 s, after the sending mark and before the end. Both recordings
+showed the same 8318 packets before the cut. The program sent 942 packets,
+all to the two lab servers. No packet crossed at or after the end. No
+packet crossed after the cut was done. The reduced table gives no raw
+clock samples or capture loss counts.
+
 ### 12.2 Every procedure and field, with its source
 
 The acceptance table #65 asks for. "Register" is the row in
@@ -2128,7 +2173,7 @@ independent source or capture that would confirm the fact.
 | Number | −455, "unknown procedure" | V1 errors.html, E7 | a stage C call of an unassigned number (Q10) | UNVERIFIED |
 | Abort codes | 363524 (missing volume), 106 (offline volume), 49733388 (lookup-only read) | B6, L17 | Q10 | OBSERVED in those situations |
 | Abort codes | catalogue meanings and other values in 5.9 | V1 errors.html and et/VL.html, E7; `[DES-055]` | Q10 | UNVERIFIED |
-| 64-bit fetch | the 64-bit fetch exists beside the 32-bit one, with 64-bit offsets | V1 rx/RXAFS.txt, E7; V2 §4, E9; L10, L14, L15, L18, L19 | stage C capture of both calls, past 2³² (Q3) | OBSERVED: the request's and the reply's layout for offsets up to 3,932,160 and counts up to 262,144, including short final counts and all four residues without fill. The upper halves, the signedness and the 32-bit fetch UNVERIFIED |
+| 64-bit fetch | the 64-bit fetch exists beside the 32-bit one, with 64-bit offsets | V1 rx/RXAFS.txt, E7; V2 §4, E9; L10, L14, L15, L18, L19; B9 | stage C capture of both calls, past 2³² (Q3) | OBSERVED: the request and reply layout through offset 3,932,160, with counts up to 262,144, short final counts and all four residues without fill. B9 recorded correct data through fetch offset 4,456,448. The upper halves, signedness and 32-bit fetch remain UNVERIFIED |
 | File id | three unsigned 32-bit values | D1, N38.2 (decision); B2 to B6, 12.1, including L13 | Q6 | OBSERVED: three 32-bit words, volume id, vnode, uniquifier, in that order; signedness at the 2³¹ boundary UNVERIFIED |
 | Status record | every field of 5.1.3, point 2 | L6, L7, L14 to L16, L17 | Q1, Q4, Q6, Q7 | OBSERVED: 21 words in L6; roles are limited by 5.1.3, point 2 |
 | Data version | 64-bit | D1, N38.1 (decision); L14; `[DES-057]` via claim record | Q4 | OBSERVED: low versions (L14); upper word UNVERIFIED |
@@ -2181,9 +2226,9 @@ The observation lab (#51) supplies the evidence these questions name.
   | 3 | Lookup by name (5.1.3, point 5 except flags; 5.1.4, point 1; 5.4, point 11's name, count and zero-id checks) | narrowed | L2, L3, L12 | Send the canonical XDR name including lengths 10 and 11. Require a zero name word within w0 through w64. Refuse a word above 127 before it or an id at or above 2³¹ for the version used. Ignore words after the zero and unused site rows (5.4, point 11) | High octets in volume names (Q8) and ids at or above 2³¹ (Q6) |
   | 4 | Select sites by the whole flag combinations in 5.4, point 11 | narrowed | L3, L12, [directory-format.md](directory-format.md), 12.1, P8 | Includes L3’s three-site case. Four or more sites, reordered rows, backup-bearing entries and combined RW/RO rows fail lookup with `offline`. Independent bit rules and freshness wait | Other site and release states (Q8) |
   | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1. A multi-address server’s reply makes that site unusable. Lookup returns `offline` if no usable site remains | A server with two addresses (Q8) |
-  | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20, such as a large file, fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Qualified lengths above the range fetch cap in row 7 can still be reported as attributes. Keep unknown words raw and apply the owner and group display rule of 5.4, point 4 | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
-  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or 262,144 for a link. For a regular file, send w7 = 262,144 for every request, with a short final reply where the length calls for it. To read a whole file into memory, start at offset 0 and advance by 262,144. For a range, use the pieces it touches and the empty-range rule in 5.1.4, point 6 | narrowed | L7, L10, L14, L15, L18, L19; directory Q1, row 5. No reply with count 0 for an empty file was recorded, and no other w7 was answered. Offsets of 4,194,304 and more are NOT YET OBSERVED on a real server | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. A range must match the planning length and version in every chunk; it is not a whole file. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. Offsets of 4,194,304 and more are allowed only in the lab until the approved run in #592. Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, and a first request for a later chunk (Q3) |
-  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and apply `l` only to anonymous directory lookup and listing when both masks agree (5.7, points 1, 2 and 4) | narrowed | L16, L17, B8 | File read, execute and `read_link` stay undecided. File and link reads, plus directory operations with unequal masks, use the caller’s fresh fetch. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The contract carries the two times only if they are there ([VFS 5.7](vfs-contract.md#57-values)) |
+  | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. B9 gives mount attributes for a 4,500,011-octet file and three links. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20 fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Qualified lengths above the range fetch cap in row 7 can still be reported as attributes. Keep unknown words raw and apply the owner and group display rule of 5.4, point 4 | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and namespace dispatch for other kind-3 cases (Q3, Q4, Q6, Q7; #80) |
+  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or 262,144 for a link. For a regular file, send w7 = 262,144 for every request, with a short final reply where the length calls for it. To read a whole file into memory, start at offset 0 and advance by 262,144. For a range, use the pieces it touches and the empty-range rule in 5.1.4, point 6 | narrowed | L7, L10, L14, L15, L18, L19; directory Q1, row 5. B9 gives correct data at piece offsets through 4,456,448 and exact targets for three ordinary links. No reply with count 0 for an empty file was recorded, and no other w7 was answered | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. A range must match the planning length and version in every chunk; it is not a whole file. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. Use observed offsets on the lab's real servers only. Higher offsets stay with the models until an approved run reads the largest offset in the profile (Q3). Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, and a later chunk requested first on the wire (Q3) |
+  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). Use the standard-right bit table and apply `l` only to anonymous directory lookup and listing when both masks agree (5.7, points 1, 2 and 4) | narrowed | L16, L17, B8. B9 gives exact link targets in the public lab case. | File read, execute and `read_link` stay undecided. File and link reads, plus directory operations with unequal masks, use the caller’s fresh fetch. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The contract carries the two times only if they are there ([VFS 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A status-bearing listing asks for each file's status on its own. The [evidence program](callbacks.md#511-framing-and-registration) emits names from the one checked directory object and makes no per-entry status call. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
 
@@ -2208,11 +2253,16 @@ The observation lab (#51) supplies the evidence these questions name.
   for all four residues; L18 gives the directory request length.
   To open assembly restart, record each reply's version and length
   across a store between two fetches and on the repeat from offset 0.
-  For a range (5.1.4, point 6): fetch the last of five chunks of a file
-  first, on a new connection, and compare its bytes with those of a whole
-  read. Until that is done, range reads run only against test servers in
-  a lab.
-  The upper words need
+  In B9 the tail read ran before the whole-file read and both digests
+  matched. The counts by offset give no request order. To tell whether a
+  server answers a later chunk without the earlier ones, fetch the last
+  of five chunks first on a new connection. Record the request order and
+  compare its bytes with a whole-file read (5.1.4, point 6). Until
+  that is done, range reads run only against test servers in a lab. The
+  observed offsets may be used there. Higher
+  offsets stay with the models until an approved run reads the largest
+  offset in the profile, just under 2,147,221,504. Files of 2 GiB and
+  more remain unobserved. The upper words need
   fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1 and 2³², of files across
   those sizes (O40, point 1's boundaries).
 - **Q4. The 64-bit data version on the wire.** Whether, and how, the
