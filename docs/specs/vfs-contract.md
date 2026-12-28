@@ -488,9 +488,10 @@ value (5.7, point 1).
    access [OWN]. `open_directory` takes a node from every layer. The rules
    below hold for both. How the binding's reference is checked at the claim
    is open (section 13, Q11), and so is how a lookup is recorded (Q12).
-   Until both are settled, `ironafs-client` opens no file or directory by
-   node. The scripted core of `ironafs-test-support` may, by the rules
-   below. It settles neither question.
+   Until both are settled, `ironafs-client` opens files and directories by
+   node only in the unpublished first mount, under the single-binding
+   exception in Q11 and Q12. The scripted core of `ironafs-test-support`
+   may open by node under the rules below. It settles neither question.
 
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
@@ -501,12 +502,18 @@ value (5.7, point 1).
    The id grants no rights. The caller's own credential context, at its
    current generation, must have looked the node up on this binding (C18,
    point 1; C19, point 1); otherwise the open is refused with `Stale`.
-   `open_directory` on the binding's root, below, is the one exception.
+   The first mount needs the same live reference and accepted lookup at
+   admission and claim. `open_directory` on the binding's root, below,
+   is the one exception to the prior lookup.
 
    The open uses the volume routing of that lookup (C11, point 9). The
    core checks the caller's effective AFS rights on the node and the
    node's kind. Rights on the directories above the node were checked at
-   the lookup and are not checked again.
+   the lookup and are not checked again. In the first mount's two-volume
+   lab case under ADR 0015, the looked-up identity includes the crossing
+   chain. Refresh the chain's locations and each crossing directory's
+   lookup grant at open, as in
+   [the mount specification](first-read-only-mount.md#58-operations).
 
    **The binding's root node.** A layer has no name to look the root up
    by. So attaching a binding tells the layer the id of its root, a
@@ -1848,8 +1855,10 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   The node table (issue #91) must settle these questions before
   `ironafs-client` can open a file or directory by node. **Excepted:** the
   mount of [first-read-only-mount.md](first-read-only-mount.md), which has one
-  context, generation and volume and says how its node table records a lookup
-  (its 5.7, points 2 and 3).
+  binding, context and generation. Its node table records the lookup and,
+  for the two volumes named in the ADR 0015 lab case, keeps the crossing
+  chain with that identity (its 5.7). Q11's one-thread settlement applies
+  in both cases.
 
 ## 14. Review
 

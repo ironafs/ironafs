@@ -58,14 +58,17 @@ purges, writes, other systems or layers in their own process.
 
 ## 2. Scope
 
-1. **Covered** `[OWN]`: a Linux mount of one volume, read-only and anonymous,
-   that keeps no answer between requests. It is the smallest mount in which a
-   program can list a directory and read a file.
+1. **Covered** `[OWN]`: a read-only, anonymous Linux mount that keeps no
+   answer between requests. It serves one read/write volume, or, in the
+   isolated models and the lab case of 5.11, two named read/write volumes
+   of one cell on one fileserver. Only the two-volume case crosses mount
+   points (5.8).
 2. **Left to other pages** `[OWN]`: FUSE messages, the RPCs with their caps and
    errors, directory contents, tickets and the suspect count, Rx (section 12).
-3. **Left out** `[OWN]`: a second worker, context, volume or credential
-   generation; any cache, purge or notification to the kernel; writing, locks
-   and share access; a layer in a process of its own.
+3. **Left out** `[OWN]`: a second worker, context or credential generation;
+   volumes outside the two named read/write volumes; any cache, purge or
+   notification to the kernel; writing, locks and share access; a layer in
+   a process of its own.
 
 ## 3. The design in short
 
@@ -93,19 +96,21 @@ purges, writes, other systems or layers in their own process.
   packet that may start a server's call, but for the one exact question that
   callbacks.md, 5.1.1, exempts.
 - **Accepted:** said of a reply that the kernel took whole (5.2, point 8).
-- **Finished:** said of a handle whose volume was seen to differ (5.6). Only a
-  release is left for it.
+- **Finished:** said of a handle with a known location difference in any
+  of its bound volumes (5.6). Only a release is left for it.
 - **Mark:** the number of one listing of one directory handle (5.9).
 
 ## 5. Specification
 
 ### 5.1 Limits
 
-1. **One of each** `[OWN]`: one serving process, mount, binding and volume
-   (named at the start, served from its read/write version), one permitted uid
-   and one credential context with one generation. The context has no token and
-   no way to get one `[ADR 0004 C19.1: Firm]`. Policy, configuration and server
-   list are fixed at the start.
+1. **One of each** `[OWN]`: one serving process, mount and binding, one
+   permitted uid and one credential context with one generation. The context
+   has no token and no way to get one `[ADR 0004 C19.1: Firm]`. Name the
+   volume, or both distinct base names in the two-volume case, at the
+   start. Both names in that case must fit the volume name grammar of 5.8,
+   point 5. The first name gives the binding root. Policy, configuration
+   and server list are fixed at the start.
 2. **Sizes** `[OWN]`, the decoders' own bounds: files up to 2,147,221,504 bytes
    for range reads (5.8, point 3), and directories up to 51,200 bytes.
    A larger object is an error, never a shorter answer.
@@ -120,6 +125,21 @@ purges, writes, other systems or layers in their own process.
 5. **Trust** `[ADR 0004 C24.7: Firm]`: callback trust stays at none, no
    keepalive is sent, and the promise fields of a status are dropped.
 6. **IPv4 only** `[OWN]`, as the owner is today.
+7. **Crossing limits** `[OWN]`. Depth is at most 32 (5.8). Allow up to
+   65,536 edge records and 32 MiB for their storage, including keys, names,
+   indexing and reservations. Count at most 132,096 chain users, including
+   reservations (section 6). Check room before reserving any record or
+   user. Exhaustion of room, counts or ids gives `Busy` (`EAGAIN`), and
+   is counted. Live records with users stay. The limits of point 3 still
+   apply.
+8. **Request evidence** `[OWN]`. In two-volume mode allow up to 170 tickets
+   and 170 KiB of held proof, including the ticket storage, decoded values,
+   names, grant bindings, plans, indexes and reservations (section 6).
+   Check room before starting work that needs it, and give `Busy` when it
+   cannot be reserved. No replay keeps whole
+   directory buffers or mount-text buffers for the last check. The checked
+   observations and their links to the calls suffice. Release the proof at
+   settlement. The read, directory and Rx buffer limits still apply.
 
 ### 5.2 One request, from the device to the device
 
@@ -146,7 +166,11 @@ purges, writes, other systems or layers in their own process.
       the empty list all the same;
    3. **a caller operation** on a node that is not in the table, or whose
       lookup record names another context, generation or binding: `Stale`. The
-      root is always there and has no such record;
+      binding root is always there and has no such record. In the
+      two-volume case an open of any other node needs a live reference
+      and its accepted lookup here and at claim (vfs-contract.md, 5.4,
+      point 6). The prior-lookup exception for opens serves only
+      `open_directory` on the binding root;
    4. **a handle operation** whose handle was opened under another context,
       generation or binding, or is finished, or belongs to another node than
       the request header names: `Stale`. That node need not be in the table any
@@ -156,10 +180,11 @@ purges, writes, other systems or layers in their own process.
    7. for an open, a full handle table: `Busy`.
 5. **Fetch** `[OWN]`. Drain the sockets (5.10, point 5). Then ask for the
    location (5.6), the status and the data (5.8), each by a call made for this
-   request.
+   request. Replay the chain before the final operation (5.8, point 10).
 6. **Prepare the reply** `[OWN]`. Build it. If it gives away a reference, a
-   handle or a listing's place, set aside all that recording it needs: the
-   room, the count's next value, the id, the random value of the capability.
+   handle or a listing's place, set aside all that recording it needs,
+   including any chain record and users (5.7). Reserve the room, the
+   count's next value, the id and the capability's random value.
    What cannot be had is `Busy`. Recording can then not fail. Then encode it,
    and hold it unfinished. If the codec refuses a value, what was set aside is
    dropped and an error takes the reply's place.
@@ -168,9 +193,12 @@ purges, writes, other systems or layers in their own process.
    errors too, needs point 7.2. **Every answer that says something about an
    object or a name** needs all five, also "no such name", a wrong kind, a
    link, an unknown kind, a file that is too large and a right that is missing.
-   (`Stale`, `TimedOut`, `Offline`, `Busy` and `Protocol` say no such thing.)
-   The driver says whether it holds the core's answer or an error in its
-   place. An error in its place needs only point 7.2.
+   In the two-volume case classify by the evidence used. An object-dependent
+   `Stale`, `Offline` or `Protocol` needs the same check as a success.
+   A broken frame or unmapped abort supplies only a call failure. Local
+   refusals and generic call failures need only point 7.2. The driver says
+   whether it holds the core's answer or an error in its place. An error in
+   its place needs only point 7.2.
 
    An object answer from the read path without a held check fails with
    `Protocol`. Refusals decided by admission before that path use point 7.2.
@@ -179,10 +207,29 @@ purges, writes, other systems or layers in their own process.
    2. **Claim the deadline** with a fresh sample. A failed sample, a doubt
       count above the deadline's, or a deadline reached: `TimedOut`.
    3. **Compare every ticket,** those of the location calls too (5.6): the same
-      owner, connection and permit; for a file server's also the same suspect
-      count and admission period.
+      owner, live connection and permit; for a file server's also the same suspect
+      count and admission period. A changed or mismatched ticket gives
+      `Stale`.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
+
+   **The two-volume check** also matches the request, caller or handle,
+   context, binding and generation. For an open compare the same live
+   reference and lookup again. Tie each file call to its own name slot,
+   qualified location pair, peer, file id and status or fetch plan. Check
+   the completed prefix and then the current edge or final operation, in
+   order, in the one claim. For each edge bind its holder status, contents
+   and `Lookup` decision, selected entry status, text plan and reply, and
+   target location and root status to that edge and to each other. Recheck
+   the selected component and target, recorded ids, depth, repeat and root
+   kind using that proof. On a refusal check the evidence through the
+   deciding observation. An explicit
+   denial or missing grant needs the status that supplied that decision.
+   A target-location refusal needs the current holder's `Lookup` grant and
+   the entry and text tickets, even if only the target entry or address
+   reply decides the refusal. Check the deciding location tickets and
+   relation (5.6, point 7), including for a handle comparison from 5.6,
+   point 5.
 
    If one fails, its error takes the place of the held reply, for the same
    request, and what was set aside is dropped. One reply is finished, once,
@@ -195,8 +242,8 @@ purges, writes, other systems or layers in their own process.
    the reply to a program that was killed meanwhile, that ends the mount too.
    This price is paid until Q1 is measured.
 9. **Record** `[OWN]`. Only now the tables change: one more reference, the new
-   handle, or the listing's state (5.9). A reserved id that was not used is
-   never given out again.
+   handle, the listing's state (5.9), or the chain records and users those
+   give away. A reserved id that was not used is never given out again.
 
 **Why points 7 and 8 are the one step that C16, point 3, asks for**
 `[ADR 0004 C16.3: Firm]`. Submission starts with the sample of point 7.2, which
@@ -211,6 +258,9 @@ reads no packet and no request. **What remains:**
   authority here has a lifetime of its own;
 - **a break may arrive and lie unread.** It is recorded before the next
   request's first call. C16 speaks of what is recorded.
+
+The chain and final operation share this fence. Their calls do not share
+a server snapshot.
 
 ### 5.3 Waiting
 
@@ -338,20 +388,37 @@ reads no packet and no request. **What remains:**
 1. **The start** `[OWN]`. The child asks for the volume's location and fetches
    the status of its root directory (vnode 1, uniquifier 1), which must be a
    directory. Only the root's `FileId` stays; its volume id is the entry's
-   read/write id.
+   read/write id. With two names, resolve both under the one startup
+   deadline (5.4). Require distinct read/write ids, the same qualified
+   server UUID and the same fixed peer before either root call. Check both
+   roots. Keep only the first root's `FileId` and the configured names.
+   Discard both location answers and the second root's identity. A qualified
+   replacement of the second volume before its first crossing can be entered.
 2. **Every request asks again** `[OWN]`, by the volume's name. The new entry
    alone chooses the server. If its read/write id is known (point 4) and is not
    the volume of the node or handle at hand, the name now stands for another
    volume: `Stale`, and no file server is called. A node is not changed by
-   this; for a handle point 5 holds.
+   this; for a handle point 5 holds. In the two-volume case, take one fresh
+   entry by exact configured name and one address lookup from that entry
+   for each volume used. Reuse the pair only within this request. Check its
+   read/write id against every recorded identity for that name in the
+   binding root, node or handle, and chain. For a handle use the entry order
+   in point 5. Obtain the address when first qualifying the name for file
+   contact. When both names take part, require distinct ids and a common
+   qualified UUID and fixed peer before file contact for the newly
+   qualified name. Before first file contact register callbacks and
+   record the peer as in callbacks.md, 5.1.1. Both send guards still apply
+   (5.10 and 5.11).
 3. **How C33, point 7, is read here** `[ADR 0004 C33.7: Working]`. The lifetime
    of a location is zero, so "moved" and "offline" never meet an old entry.
    **Nothing is tried again after a server's refusal,** also with time left:
    no abort code has an established meaning yet (vl-fs-read.md, Q1, row 9), and
    each new try would hold up all other programs.
 4. **An open notes three values** `[ADR 0004 C13.1: Firm; ADR 0016, point 1:
-   Firm]` from the entry of its own request, and fails without all three. A
-   value can be known only from a reply that the decoder accepted as a whole.
+   Firm]` from the entry of its own request, and fails without all three.
+   In the lab crossing it takes these from each distinct volume on the
+   chain, including the binding volume. A value can be known only from a
+   reply that the decoder accepted as a whole.
    It refuses one with a bad frame or name, a read/write id of 2³¹ or more, or
    a malformed identity in any row in use, whatever the site flags say. Of an
    accepted reply `[OWN]`:
@@ -369,7 +436,17 @@ reads no packet and no request. **What remains:**
    its cookies. This does not wait for the write, since it only takes away.
    Other handles and the node are not touched `[ADR 0004 C24.3: Firm]`, and the
    file can be opened anew. Another address of the same server is no
-   difference.
+   incarnation difference, but the two-volume case still needs the fixed
+   peer. In that case take the entries for all distinct names on the chain
+   in first-entrance order, binding name first. Compare each accepted entry
+   with this handle's own open values as it arrives, before using any route.
+   A known difference suffices even if the other name's evidence is missing
+   or its route is unusable. In the absence of a difference, continue to the
+   other name before reporting such a failure, subject to the deadline and
+   lasting closure. Keep the deciding entry ticket for the last check.
+   This comparison is an independent check of the open, even if no edge can
+   be replayed. A route failure used to refuse an edge still needs that
+   edge's proof (5.2, point 7).
 6. **Missing evidence** `[ADR 0016, point 1: Firm]` is neither a match nor a
    difference: a lookup that failed or was refused, a value that is not known,
    no usable site or address. It fails the operation and finishes nothing. The
@@ -384,6 +461,19 @@ reads no packet and no request. **What remains:**
    asked for. The last check also requires that
    - the entry's volume is that of the `FileId` used in every file server call;
    - every file server call went to the address that this request obtained.
+
+   For two volumes bind each entry ticket to the exact configured name,
+   decoded read/write id and UUID. Bind each address ticket to that name,
+   id, UUID, entry call and returned peer. Verify all applicable identity
+   matches from point 2 and recheck the two-name relation there. For a checked
+   refusal verify the mismatch, missing value or unusable route from the
+   accepted replies that decide it. Duplicate ids, different qualified UUIDs
+   for the two names or a mismatch with a recorded id give `Stale` (`ESTALE`).
+   An unavailable site or disallowed peer gives `Offline` (`ENETDOWN`).
+   The address reply supplies only the address. The fixed port comes from
+   configuration. A reply with a UUID other than the one its address call
+   asked for is invalid (vl-fs-read.md, 5.4, point 13). Malformed replies
+   and unmapped aborts use the generic call failure (5.8, point 9).
 8. **What is not seen** `[OWN]`: a move or restore between lookup and open; a
    restore in place under an open handle, which changes none of the three
    values; a move there and back between two uses; replies forged on the path.
@@ -396,17 +486,23 @@ reads no packet and no request. **What remains:**
    shown is 0. FORGET subtracts, and at zero the entry goes. To subtract more
    than is there also ends the entry and counts a fault; nothing wraps.
 2. **The root** `[OWN]` is node 1 from the start, held by the mount itself. Its
-   count starts at 0. A lookup that finds the root's `FileId` adds to it like
-   any other, and FORGET lowers it, but the root stays at zero. To forget more
-   than was added counts a fault.
+   count starts at 0. A lookup on the empty chain that finds the root's
+   `FileId` adds to it like any other, and FORGET lowers it, but the root stays
+   at zero. A crossing to the same `FileId` has its own node. To forget
+   more than was added counts a fault.
 3. **The record of a lookup** `[ADR 0016, point 3: Working]`: which context, at
    which generation, on which binding. It comes with the first reference and is
-   compared at each use. The root has none, because nobody looked it up.
+   compared at each use. The binding root has none, because nobody looked
+   it up. In the two-volume case the looked-up identity includes the chain
+   of point 7.
 4. **What a handle holds** `[ADR 0004 C13.1: Firm; ADR 0016, point 3:
    Working]`, and nothing else: context, generation and binding; its `FileId`,
    `NodeId` and kind; the open mode; the kept right; the location copy, and
    whether it is finished; for a directory the state of 5.9. It works on after
-   its node was forgotten, and still names that id.
+   its node was forgotten, and still names that id. In the two-volume case
+   it holds the chain and the open's per-volume values of 5.6. The saved
+   node id matches a handle operation or release only. It cannot stand for
+   a live node or admit a new open.
 5. **The kept right** `[ADR 0004 C13.2, C22.2: Firm]` is "list" or "read".
    - **For a directory,** the open's own status must grant listing.
    - **For a file,** a status does not decide reading (vl-fs-read.md, 5.7). The
@@ -425,6 +521,28 @@ reads no packet and no request. **What remains:**
    value: a fault is counted, and the answer is success, since the layer holds
    nothing. Otherwise the handle ends, a finished one too, before the reply is
    written: a release gives nothing away.
+7. **Crossing chains** `[ADR 0016, point 3: Working]`. The binding root
+   starts with an empty chain. Each crossing adds one record with its own
+   id, its prefix chain id, holding-directory file id, component name,
+   mount-point file id, target name and expected root file id. Reuse an
+   identical live record under the same prefix. In the two-volume case
+   the reverse node key is (chain id, file id). Each live node, usable
+   handle and child record holds one user of its nonempty chain or prefix.
+   Count a node once, whatever its lookup count. A reservation becomes a
+   user only on an accepted write. FORGET at zero removes the node and its
+   reverse entry at once and drops its user. A new lookup then gets a new
+   node id. Finishing or releasing a handle drops its user once. A finished
+   handle keeps only what release needs. The last user frees the record
+   and drops its prefix user, up to the empty chain. Chain ids are never
+   reissued within a run. A handle can replay by file id after FORGET of
+   its own node, the holder or the crossed root. FORGET, RELEASE and other
+   local refusals make no server calls.
+8. **Linux entrances** `[OWN]`. All entrances and their descendants share
+   one device. Use the node id as the attribute inode number. Distinct
+   live entrances of the same file have distinct ids and inode numbers.
+   Linux keeps the parent of each directory in its own name tree. The core
+   accepts no `..` lookup and follows neither stored dot entry. `find -xdev`
+   crosses. READDIR's display numbers have the rule of 5.9, point 9.
 
 ### 5.8 Operations
 
@@ -432,7 +550,7 @@ reads no packet and no request. **What remains:**
 
    | Operation | Fetched, in this order | Needed right | Answer |
    |---|---|---|---|
-   | `lookup` | the parent's status and whole contents; then the child's status | listing on the parent | the child's attributes and one reference; `NotFound` if the contents do not hold the name |
+   | `lookup` | the parent's status and whole contents; then the child's status; for a crossing, the rest of point 10 | listing on the parent, and point 10 for a crossing | the child's attributes and one reference, or the target root's under the new chain; `NotFound` if the contents do not hold the name |
    | `get_attributes`, `get_information`, on a node or a handle | the status | the server gave it to this caller | the attributes |
    | `access` | point 4 | point 4 | success, or an error |
    | `open` | the status, then the first piece | the server gave the data | one handle |
@@ -469,9 +587,12 @@ reads no packet and no request. **What remains:**
      `lookup` in one: `NotADirectory`.
    - Wire `file_type` 3 with any execute bit in `mode` is a symbolic link
      from status alone. Without execute bits, well-formed mount-point text
-     identifies a mount point. Other text identifies neither kind. Both
-     no-execute cases give `NotSupported` on this mount, without fetching or
-     showing the text. The name still shows in listings. `[OWN]`, with
+     identifies a mount point. Other text identifies neither kind. In the
+     one-volume case both no-execute cases give `NotSupported` without
+     fetching or showing the text. In the two-volume case a lookup can
+     inspect and follow one under point 10. Other direct uses of a node
+     that now has this kind still refuse it; a saved handle keeps its own
+     kind check below. The name still shows in listings. `[OWN]`, with
      `[B8, 12.1: OBSERVED]` from one standard client version. Only modes
      `0644` and `0755` occurred. The client's behaviour for modes with only
      one or two execute bits, no execute bits with other text, or execute
@@ -484,7 +605,7 @@ reads no packet and no request. **What remains:**
      config-syntax.md, 5.7. The volume name has 1 to 64 bytes (vl-fs-read.md,
      5.5, point 2 and Q1, row 3). This recognizer refuses bytes outside
      visible ASCII, `/`, and any extra `:` where the mount syntax is open
-     `[OWN]`. Crossing a mount point waits for #594.
+     `[OWN]`. Point 10 narrows the accepted form.
    - `read_link` fetches anew on every request. Its reply must identify the
      planned object, with the same length and data version, and still say
      symbolic link by the rule above. A changed kind is `Stale`. The whole
@@ -519,6 +640,14 @@ reads no packet and no request. **What remains:**
    | another length, for a directory, link or file of one piece; a length over 2,147,221,504 for any file; a NUL in a link target | `Protocol` | retired |
    | another length, for a file of several pieces; another version, for any object | `Stale` | kept |
 
+   Mount text uses the check order of vl-fs-read.md, 5.4, point 9. A
+   different execute class is a kind change. A different length or a NUL
+   gives `Protocol`. After the wire and version checks, check NUL, then
+   the text reply's access decision. Framing and count failures, a changed
+   kind or execute class, a changed length and NUL require retirement. A
+   version change alone keeps the link. See 5.10, point 2 for retirement
+   with a checked refusal.
+
 8. **Attributes** come from that request's status alone:
 
    | Field | Value |
@@ -535,13 +664,66 @@ reads no packet and no request. **What remains:**
    input/output error, until the codes are established `[OWN]`. From then a
    refusal that says something about an object passes the last check like any
    other answer.
+10. **Crossing and replay** `[OWN]`. In two-volume mode, after local checks
+    and the first drain, qualify locations as in 5.6. Replay the recorded
+    chain from its outermost edge to its innermost before the operation's
+    own fresh status, data and rights. Local calls do no replay. A LOOKUP
+    that finds a new crossing extends the chain after replay. Each edge
+    takes these steps:
+
+    1. Fetch the holding directory's status. Apply the ordinary directory
+       kind and extent checks and stop on explicit lookup denial. Fetch
+       and decode the whole directory with the qualified
+       root test of directory-format.md, 5.4. Use the component name only
+       under `Lookup` from that fetch's own status. A denial or missing
+       grant gives `Access` (`EACCES`). A missing name gives `NotFound`
+       (`ENOENT`) in a new lookup and `Stale` (`ESTALE`) in replay.
+    2. In replay compare the holding directory and entry file ids with
+       the record. A replacement gives `Stale` before asking for its
+       status. Fetch the selected entry's own status. In a new lookup an
+       ordinary file, directory or symbolic link keeps its usual path.
+       In replay a qualified status that no longer identifies a no-execute
+       kind-3 object gives `Stale`.
+    3. Check the entry's extent and rights, then fetch mount text by
+       vl-fs-read.md, 5.1.4, point 6, 5.4, point 9 and 5.7. A missing or
+       invalid planning length or NUL gives `Protocol` (`EIO`). An explicit
+       denial in the entry or text reply gives `Access`. Match the full
+       file id through the call and plan. When the request sees a file
+       again, require the observations of its extent and data version to
+       agree, including across different entrances to it. Keep point 7's
+       order for a plan and its own reply. A disagreement across separate
+       checked observations gives `Stale`.
+    4. Select only `%name.` where `name` exactly matches either configured
+       name. Use the grammar of point 5, without a cell prefix or any
+       `@sys` substitution. Other forms, including `#name.`, a malformed
+       string and an unconfigured name, give `NotSupported` (`EOPNOTSUPP`)
+       for a new crossing. In replay a text that no longer selects the
+       recorded name gives `Stale`. Count from zero at the binding root.
+       Refuse edge 33 or a repeated mount-point file id in the active
+       chain with `NotSupported`. Compare the full id in the cell, not the
+       node id or the entrance. Distinct edges may return to a volume or
+       enter their own volume. Refuse before following the edge.
+    5. Qualify the target's location (5.6), using this edge's proof at
+       claim even when the location is refused. Compare the expected root
+       file id in replay. Fetch that volume's root status at (1, 1) and
+       require a directory. A file at a new target root gives
+       `NotADirectory` (`ENOTDIR`); a link or unknown kind gives
+       `NotSupported`. A qualified non-directory root in replay gives
+       `Stale`. A new crossing returns this directory's own fresh
+       attributes as the lookup result, under the new chain. A replay adds
+       no reference. A failed edge alone does not finish a handle (5.6).
+
+    The kernel acceptance case checks `EINVAL` for `readlink(2)` on the
+    directory returned by a crossing. The core refuses direct READLINK on
+    a directory as in point 5.
 
 ### 5.9 Listing a directory
 
 ADR 0016, point 1 (Firm), sets the rule and names its cost. The mechanism is
 this page's `[OWN]` where no other tag stands.
 
-1. **Positions.** Each page fetches and decodes the whole directory. The
+1. **Positions.** Each page fetches and decodes the whole directory, after
+   replay if crossed. A page lists names without crossing them. The
    entries other than `.` and `..` are numbered from 1, without a gap, in the
    directory's order (directory-format.md, 5.6, point 2). The core hands out
    neither `.` nor `..` (fuse-codec.md, 12.1, FM7). The **count** that is
@@ -609,6 +791,20 @@ this page's `[OWN]` where no other tag stands.
    connection, also if the call is settled after it with `TimedOut`. If a
    server has given the connection up, requests go on failing until one gets no
    answer.
+
+   In two-volume mode qualify the newly resolved name fully (5.6) before
+   it can replace or retire the shared file connection. A refused second
+   location leaves the file connection alone. A broken frame still
+   requires immediate retirement of its own link, and any proof that
+   depended on that link is lost. A complete, well-framed reply can prove
+   a checked inconsistency with its plan or its own qualified status, or
+   invalid bounded text. If it also requires retirement, retain the link only
+   for the claim and device write. Send nothing after that decision. Retire
+   the link immediately after the write and before another request, also
+   if the last check changed the refusal. An uncertain write ends the mount
+   as in 5.2. A later eligible request may reconnect. A lost permit or
+   policy, admission loss, veto and cutoff keep their lasting-closure rules
+   and take precedence over deferred retirement.
 3. **Between requests nothing answers a server** `[OWN]`. Its calls are
    answered only while a call of ours can sponsor them (rx.md, 5.10, point 11).
    No reader here is harmed, as nothing is kept; another client's write may
@@ -766,10 +962,12 @@ this page's `[OWN]` where no other tag stands.
      run's record.
 6. **Lab limits** `[ADR 0015, "Prerequisites": Working]`. Keep the isolation
    of point 2. Run in the lab, cut off from all other hosts. Serve one
-   anonymous context and one volume, with synthetic data. Between requests
-   keep the connections and the node and handle tables. Keep no answer,
-   grant or trust. Use a host UUID for this run and throw it away after it.
-   No login, write or shipped build uses this path.
+   anonymous context with synthetic data. The invocation names one volume
+   or the two of 5.1, on the fixed fileserver and in the same cell. Between
+   requests keep the connections, node and handle tables and any bounded
+   crossing chains. Keep no answer, grant or trust. Use a host UUID for this
+   run and throw it away after it. No login, write or shipped build uses this
+   path.
 7. **What to show** `[OWN]`. Show again on the running revision any evidence
    taken from the evidence program. Cover each input, event, failure and
    server kind the mount can meet, including its start, last check before a
@@ -812,13 +1010,15 @@ For this mount alone; both stay open for every other `[OWN]`.
   together): one thread does all three. It adds nothing before the write (5.2),
   nobody else can take the room it set aside, and the tables go after the loop.
   Purges, share access, pins and subscriptions do not exist here.
-- **Q12** (how a lookup is recorded): 5.7, points 2 and 3.
+- **Q12** (how a lookup is recorded): 5.7, including the chain in point 7,
+  and the admission and claim in 5.2.
 
 ### 5.14 What the code lacks
 
 The runner and direct driver serve both model and lab mounts. The lab
 fixture still needs the independently timed network cut and the reviewed
-evidence of 5.11.
+evidence of 5.11. The two-volume crossing and its tests are specified here
+and still to be built.
 
 `ironafs-os` can mount, but neither make a mount namespace nor unmount. The
 fixture therefore starts the parent in a new namespace, and the parent runs the
@@ -835,8 +1035,26 @@ system's `umount`, as the driver's kernel tests do today `[OWN]`.
 | A5 | the next `NodeId`, handle id and mark | checked; exhausted is `Busy`, never a second use |
 | A6 | mark × 65,536 + position | cannot overflow for a mark below 2⁴⁷ and a position of at most 1,600; both are checked when made |
 | A7 | p + n | at most the count, since n is at most the number of entries the page held; a larger n from the driver records nothing and ends the mount |
+| A8 | chain records and bytes | at most 65,536 records, with 512 bytes per slot including 255 bytes for a component and up to 64 for a target name; 65,536 × 512 = 33,554,432 bytes. The rest covers fixed fields and index storage, with reserved slots charged too |
+| A9 | chain users | at most 65,536 node users + 1,024 handle users + one prefix user per record (65,536), or 132,096, including reservations within those limits. The empty chain needs no user |
+| A10 | tickets and proof for one crossing request | up to 2 × 2 location calls, 5 × 32 edge calls, and 1 status + 5 pieces for the final read = 170 tickets. A refused edge 33 can add at most 4 calls to the prefix; it has no root call. Budget 170 × 1,024 = 174,080 bytes of proof in all, including the relations checked at claim |
+| A11 | open location values | 2 volumes × (4 + 4 + 16) bytes for the two ids and UUID = 48 bytes of values per handle, at most 49,152 bytes of values within the existing 1,024 handles |
 
 `[OWN]` for every row (coding standards, rule 2).
+
+Each edge can use three statuses, a directory fetch and a text fetch.
+Startup uses six calls. A single crossing with both names costs up to nine
+calls. At nominal Rx packing (rx.md, 5.2), 1,416 payload bytes per packet
+give two DATA packets per one-page directory reply and 37 per full one
+(vl-fs-read.md, section 6, A12). With four location replies and four other
+replies per edge, count about 19 DATA datagrams for the first crossing with
+a one-page holder, and 360 at depth 32, or 1,480 with full holders. A full
+five-piece read adds six calls and 937 DATA datagrams. Count ACKs, smaller
+packets, fragments, repeats and callbacks separately. A walk of 32 crossing
+lookups can take 2,768 calls
+(the sum of `4 + 5h` for `h` from 1 to 32). Depth gives no extra time.
+Replay is the cost of keeping no reusable answer or grant. Qualify the
+shallow workload under the 90 s sending mark and 120 s detach bound.
 
 ## 7. Errors and failure
 
@@ -846,7 +1064,10 @@ tests come with the code. Unmarked: the runner's and the owner's, in
 `ironafs-client`. D: the driver's, in `ironafs-fuse`. L: the mount program's,
 in `ironafs-rx-lab`, with a short interval given to the helper in place of 30
 s. K: on a kernel with the mount program. Each must fail when a fault beside it
-is planted `[OWN]`. The lab cases follow F55.
+is planted `[OWN]`. F21, F27, F33 and F36 to F38 keep the one-volume checks
+of refusals and connections. F56 to F61 cover the lab limits. F62 to F70
+add the two-volume case. For those cases inspect sent packets, the reply
+and any table changes.
 
 | Id | Order of events | Result | Test | Planted fault |
 |---|---|---|---|---|
@@ -911,6 +1132,15 @@ is planted `[OWN]`. The lab cases follow F55.
 | F59 | mark during startup, idle receive, silent call, full drain or a held device reply, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | at cutoff no sender or device reply remains, no core dump is written, pending requests fail and the parent reports a failed run; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
 | F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |
 | F61 | delay the test host across the end or hold a datagram in egress | no packet crosses the external cut at or after the end | K external cut | drive the cut from the test host, or move it beyond the end |
+| F62 | qualify both roots at startup; duplicate ids, different UUIDs at the fixed peer, unavailable root, foreign address or port; replace the second volume before the first crossing, then change it again under a live node and handle | only the qualified start serves; the first crossing takes the qualified replacement; a later id mismatch or a duplicate on the first crossing refuses before target file contact | two-volume start and current identity | keep the second startup id; trust the endpoint alone; skip a root or either send guard |
+| F63 | vary the holder status and fetch grants independently; deny lookup at a later edge; read and list on the target with its own right lost | stop at explicit denial or missing fetch grant, with no entry or target call thereafter; check the whole prefix and the final operation's own right | crossing grants | borrow the planning grant or a grant from a different edge, volume, caller or request; use the holding grant on the target |
+| F64 | mount text of length 0 or 4,096, bounded text with NUL, changed reply kind, execute class, extent or version; unsupported syntax and selectors; file, link or unknown kind at the new root | no fetch for a bad planning length; the exact offset and w7 for a valid plan; no target file call for unsupported text; the checked refusals of 5.8 | mount text and root | use the link count word; ignore NUL or a mismatch; follow a cell-qualified, unconfigured or `#` target; return a non-directory root |
+| F65 | 32 distinct edges, edge 33, a repeated file id through aliases, a self-mount and a return by a different edge; remove, replace or retarget a live edge; change an extent or version between observations of the same file | only the allowed path is followed; replay refuses the changed edge or inconsistent observation | depth, repeat and replay | count from one; use node ids for repeats; forbid a return to a volume; trust the kept chain as an answer |
+| F66 | hold success and each object-dependent refusal through claim; break from either volume after planning, before data or while held; on a target-location refusal break the holder, at the first edge and after a prefix; swap the name slot, entry, address, UUID, peer, target file id or a whole pair from another request | check the deciding evidence, including missing name or lookup, unsupported text, wrong root kind, depth, repeat and invalid bounded text; no discarded proof gives away a node, handle or cookie | crossing claim | omit a prefix, the current holder grant, entry or text ticket; check one volume or the peer alone; claim a substituted location pair |
+| F67 | disqualified second site or peer, malformed location or file reply, unmapped abort, timeout, and a checked refusal that requires retirement; try an independent first-volume request afterwards | the second location cannot replace the file link; generic failures remain generic; the condemned link sends nothing further and retires as required; the next eligible request can reconnect | crossing link settlement | retire on an unqualified second location; retire a checked refusal before claim; send on the held link; stop the mount on any retirement |
+| F68 | at depth 32 read an unaligned 1 MiB with full holding directories; exceed each chain, proof or id bound; inject late time, policy or permit loss, veto, full idle backlog and an uncertain write with crossing work in flight | the bounds of 5.1 and section 6 hold; failed reservations or replies leak no users; local limits and lasting closure still apply | crossing budgets and stop rules | size for one volume; charge names or users only after write; relax the deadline with depth; send from idle input or continue after an uncertain write |
+| F69 | FORGET the holder, crossed root and open node to zero below file and directory handles; look up again, release siblings and the last user, release a finished handle, refuse an open or page during settlement | handles replay from their own chain; forgotten nodes cannot admit an operation or open; a new lookup gets a new id; release drops one user and frees unused prefixes; no RPC for FORGET or RELEASE | chain lifetimes | pin forgotten nodes for replay; use their ids at open; free a shared prefix early; keep a ghost user from a failed write |
+| F70 | change each of the three location values in either volume during file read, handle attributes or any directory page, including the empty last one; pair a known difference with a missing value or unusable address in either volume | the difference immediately finishes only that handle and all its cookies; missing evidence or lost rights alone allow recovery; a restore repeating all three values can pass | per-volume open comparison | compare only the target or current route; return the missing-evidence error before checking the other name; keep cookies or finish an independent handle |
 
 ## 8. Security
 
@@ -966,6 +1196,7 @@ Section 1 names the section that keeps each; these are the tests.
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48 |
 | ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, on the exact run revision |
+| ADR 0016, point 3, lab crossing | F62 to F70 and the crossing cases in 10.5 |
 
 ## 10. Tests
 
@@ -990,13 +1221,21 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 | `cat` of a file one byte over 2,147,221,504 | an error, no bytes |
 | a missing name; `touch`, `rm`, `mv` and a write | "No such file or directory"; the errors of 5.12, and no call that could change anything |
 | `cat` of the same file before and after a change at the server | the old bytes, then the new |
-| symbolic links | Linux follows a relative link, reports `ENOENT` on opening a dangling link and `ELOOP` on following a loop. `ls -l` shows the dangling link. `readlink` returns the exact octets, including when they have mount-point syntax. A mount point and an entry with no execute bits and other text both list by name, while `ls -ld` and `readlink` refuse them |
+| symbolic links | Linux follows a relative link, reports `ENOENT` on opening a dangling link and `ELOOP` on following a loop. `ls -l` shows the dangling link. `readlink` returns the exact octets, including when they have mount-point syntax. In the one-volume mount a mount point and an entry with no execute bits and other text both list by name, while `ls -ld` and `readlink` refuse them |
 | `set_uid_root_gains_nothing`: a file whose status says owner 0 and mode 4755 is started by the permitted user; the same with set-gid | the mode shown has no set-id bit, and a process so started has the user and group ids it had before. If the program does not start at all, the test fails |
 | `passed_descriptor_reads`: the permitted user hands an open file to a process of another test account | that process reads through it, and is refused when it opens the file itself |
 | two programs read while the server is silent, and one is interrupted | each ends within the time of 5.3, point 2 |
 | unmount during a slow read | the read fails, the mount is gone, both processes end |
 
 What the kernel asks for is recorded in each case, for Q2.
+
+On the same runner with two model volumes, add these cases. Show each
+failing with its planted fault, then passing with the intended behavior.
+
+| Case | Must be seen | Planted fault |
+|---|---|---|
+| list and read below a crossing | the target root is a directory, its names list and a file below it matches its digest; `readlink(2)` on the crossing gives `EINVAL`, `#name.` still gives `EOPNOTSUPP`, and the symbolic-link cases still work | expose mount text as a link, or accept the `#` selector |
+| `crossed_entrances_keep_linux_parents` | two holders, the same target, and matching vnode and uniquifier words in the two volumes. The entrances and same-file descendants share a device and differ in inode. A live entrance keeps its inode on repeated lookup. Each `..`, `openat(fd, "..")` and `fchdir(fd)` followed by `getcwd()` reaches the parent or path of its own entrance, also with both descriptors held, from a descendant and across a self-mount. Re-enter after ascent and check depth and repeat on the new path. With zero lifetimes and cache pressure, trace LOOKUP ids, names and replies; no LOOKUP for `..` | merge the two entrances or their descendant nodes |
 
 For the lab mode use the kernel and socket cases of 5.11, point 7 and
 section 7. Record the running revision, planted faults, venue and timing.
@@ -1010,12 +1249,30 @@ them only with the lab models until the approved run specified in #592
 revision under ADR 0015). That run checks the digest of a file over 4 MiB
 and reads the largest offset in this profile.
 
+Crossing on the kernel with models and crossing on a real server both need
+their own evidence. After the crossing lands and #591 is complete, renew the
+ADR 0015 evidence for the exact running revision and obtain separate approval
+for the isolated lab run.
+Qualify both locations and roots from a cold mount, cross, list the second
+root and verify a file below it by digest. Vary the holding directory's
+lookup and read rights independently of target access, and record the masks,
+entry, text and target calls and outcomes. Record the accepted location
+values across move, restore and replacement where the fixture permits.
+Measure startup, replay at depth 32 on models with full directories,
+silence and late breaks from either volume. In the shallow real-server run
+record time left at the sending mark and on detach, the 90 s send stop and
+120 s detach limit, and the existing external-cutoff, idle, silent-server
+and process-exit cases. Keep #594 open through the successful run.
+
 ## 11. Revisit if
 
 - What ADR 0004 names as the cause to revisit C20, C39 or L5 comes about.
 - The abort codes are established: 5.6, points 3 and 6; 5.8, point 9.
-- A second thread that serves, a second context or volume, or a cache is
-  wanted. The argument of 5.2 then no longer holds, and C39, point 2, binds.
+- A second thread that serves, a second context, a volume outside 5.1, or a
+  cache is wanted. Recheck the argument of 5.2 and C39, point 2.
+- Before enabling `#name.`, compare the same crossing from a read/write
+  source with and without a read-only copy of the target. Record the entry,
+  text, accepted locations and first root call or refusal (#80).
 - ADR 0016 changes: 5.6, 5.7, 5.8, point 8, and 5.9 rest on it.
 
 ## 12. Sources
