@@ -205,6 +205,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 if mask.bits() & AccessMask::READ != 0 {
                     return Err(VfsError::Access);
                 }
+                if mask.bits() == AccessMask::EXECUTE { return Err(VfsError::Access); }
                 let operation = if mask.bits() & AccessMask::EXECUTE != 0 {
                     CrossingOperation::Search
                 } else {
@@ -537,7 +538,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             handle: Some(handle.locations()?),
         };
         let outcome = self.owner.prepare_crossing(self.request, input, operation);
-        if outcome.finished && self.crossing.is_none() {
+        if outcome.finished {
             handle.finish();
         }
         self.crossing_answer(outcome, handle.file(), kind)

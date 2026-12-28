@@ -699,7 +699,7 @@ impl VolumeRead<'_> {
     ) -> Result<StatusReply, ListingError> {
         self.ledger()?.start_edge(holder, name, recorded)?;
         let (directory, _, _) = self.directory(owner, holder, Operation::Lookup, false)?;
-        let selected = directory.lookup(name)?.map(|entry| entry.id).or(recorded);
+        let selected = directory.lookup(name)?.map(|entry| entry.id);
         self.ledger()?.selected(selected);
         let Some(child) = selected else {
             return Err(if recorded.is_some() {
