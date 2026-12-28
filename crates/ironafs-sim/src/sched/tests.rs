@@ -1253,9 +1253,8 @@ fn an_overflowing_push_does_not_stop_a_release_of_the_same_poll() {
         ..push_to_zero(7)
     };
     // The expiry overflows, or the first arrival does.
-    let cases: [(Push, Option<fn(&State) -> bool>); 2] =
-        [(unending, None), (push_to_zero(7), Some(called))];
-    for (push, slow) in cases {
+    let latency: fn(&State) -> bool = called;
+    for (push, slow) in [(unending, None), (push_to_zero(7), Some(latency))] {
         let once = |replay| {
             let world = SharedWorld::new(0, Some(push.clone()));
             run_shared(&config, None, replay, slow, |setup| {
