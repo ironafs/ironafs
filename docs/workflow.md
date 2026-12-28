@@ -135,13 +135,12 @@ that wrote none of the change, nor of a design or contract it implements.
 The second goes to another independent family if one is available at its pin
 without using scarce quota. Otherwise a fresh Claude Code or Codex review
 session of a family other than the first seat's may take the second seat, if
-its family did not write most of the change, counting the design or contract
-it implements. For this fallback:
+its family did not write most of the change. For this fallback:
 
 - **Its family's own work.** An independent family decides findings about
-  that work, and verifies every repair to it or written by that family. The judgement and refutation rules
-  still apply. A ruling does not complete a required review or consistency
-  check.
+  that work, and verifies every repair to it or written by that family. The
+  judgement and refutation rules still apply. A ruling does not complete a
+  required review or consistency check.
 - **The first seat.** Its final verdict covers its required scope at landing.
 - **The record** says that the fallback was used, what its family wrote, if
   anything, and why no independent family could take the seat at its pin

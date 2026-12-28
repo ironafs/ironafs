@@ -150,10 +150,10 @@ Signed-off-by: Adrian Ana <adrian@adrianana.com>
 - `Assisted-by:` names a model whose writing remains in the change: code,
   tests, docs or the message. The id is the model that actually served the
   request. `Assisted-by: none` means no model wrote any of it.
-- `AI-Reviewed-by:` names an independent review whose final verdict covers the change as
-  it landed: what it reviewed, plus verified fixes or recorded fixes of its
-  own minor findings. Earlier rounds and same-family reviews are in the
-  review record.
+- `AI-Reviewed-by:` names an independent review whose final verdict covers
+  the change as it landed: what it reviewed, plus verified fixes, or fixes of
+  its own minor findings recorded under step 7 of `docs/workflow.md` §3.
+  Earlier rounds and same-family reviews are in the review record.
 - `Signed-off-by:` is the human's [Developer Certificate of
   Origin](https://developercertificate.org/) sign-off. The owner sees every
   merge's diff and exact message before it lands. Only after approving it
