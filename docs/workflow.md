@@ -84,7 +84,7 @@ not cover promoted implementation.
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | The first eligible family in the family order under "Seats by class" | Lanes: `codex-review` (GPT read-only), `gemini-review` (Gemini Neon via agy), Claude Code subagents, `glm-review`, `deepseek-review`. The model and effort come from §2, "Model routing". |
 | **Second family when the class needs two** | As "The second seat" under "Seats by class" says | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
-| **Design, rulings, research, refutations on work codex did not write** | GPT read-only on `gpt-6.2-sol` via `codex exec -s read-only -m gpt-6.2-sol - < brief.md` or `openai_lane.py`. For the strongest row (§2, "Model routing"), use `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` through the codex CLI only until the API route check above passes. | When a second view is needed, the next eligible family in the family order under "Seats by class", at the model and effort for that seat in §2, "Model routing". |
+| **Design, rulings, research, refutations on work codex did not write** | GPT read-only on `gpt-6.2-sol` via `codex exec -s read-only -m gpt-6.2-sol - < brief.md` or `openai_lane.py`. For the strongest row (§2, "Model routing"), use `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` through the codex CLI only until the API route check above passes. | When a second view is needed, the next eligible independent family in the family order under "Seats by class", at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work, except as "The second seat" ("Seats by class") allows. |
 
 **A same-family review** (for example `/code-review` on Claude-written work,
@@ -119,11 +119,11 @@ dispatches Claude Code subagents to implement when needed. GLM may implement
 only after the patch protocol issue (#282) lands.
 
 **Family order** (owner's decision, 2026-12-22). A required review goes to
-the first family in this order that is eligible under the rule above and
-available: GPT read-only, Gemini, a Claude seat, GLM, DeepSeek. This covers
-the first reviewer, the review of a contract or design before code, and the
-second family under "The second seat" below, which is the first such family
-other than the first reviewer's. A family that is to write the code does not
+the first available family in this order that wrote none of the change:
+GPT read-only, Gemini, a Claude seat, GLM, DeepSeek. This covers the first
+reviewer, the review of a contract or design before code, and the choice of
+an independent family for the second seat. The fallback for that seat is
+under "The second seat" below. A family that is to write the code does not
 review its contract or design, and one that has reviewed them does not then
 write the code unless another family reviews them first. So codex's work
 goes to Gemini first, and Claude's to GPT read-only. Security reviews and
@@ -142,9 +142,10 @@ change, counting the design or contract it implements. For this fallback:
   still apply. A ruling does not complete a required review or consistency
   check.
 - **The first seat.** Its final verdict covers its required scope at landing.
-- **The record** says that the seat is not independent, what its family
-  wrote, and why no independent family was available without using scarce
-  quota. The seat is not listed in `AI-Reviewed-by:` (ADR 0003, point 7).
+- **The record** says that the fallback was used, what its family wrote, if
+  anything, and why no independent family could take the seat at its pin
+  without using scarce quota. A same-family review is not listed in
+  `AI-Reviewed-by:` (ADR 0003, point 7).
 - **Where it applies.** The second code seat, the second review of an ADR or
   of its amendment, and the verifier of the consistency pass (§3, step 5).
   Every other seat stays independent: the review of a design or contract
@@ -361,7 +362,10 @@ skills.
   verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
   verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
   case (a) or (b) above. This holds wherever this file asks for the
-  finding seat's pin (the tail and split rules of §3).
+  finding seat's pin (the tail and split rules of §3). One exception: a
+  repair to the work of a fallback seat's own family ("The second seat") is
+  verified by an independent family at that family's pin, also when the
+  finding is minor.
 - **Research has two steps.** Gathering (web searches, reading sources,
   collecting facts) runs on a light or standard tier and ends in a dossier
   that gives, for each claim, its source, a short excerpt, its uncertainty
@@ -486,8 +490,9 @@ authoritative.
    - For I, the writer is the first eligible family in §2's family
      order, with its authorship check and fallback.
    - For P, S and R, exclude the controller's family from both seats,
-     except that a fresh Claude Code session may verify as the fallback
-     of "The second seat" (§2) when no other eligible family is available.
+     except that a fresh Claude Code session may verify under "The second
+     seat" (§2) when no other independent family can verify at its pin
+     without using scarce quota.
      Apply §2's authorship exclusions and embargo rule. In every class,
      use the §2 model routing row for the consistency pass for both seats,
      including verification.

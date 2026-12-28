@@ -104,7 +104,8 @@ contributor's agent follows its contributor's own approval, as in section 1
   failure). nextest exits 4 when it finds no tests; that is recorded as "no
   tests yet", not a failure. `reuse lint` and `cargo deny check` pass.
 - Every review seat has its record (in `docs/reviews/` or the ADR's Review
-  section). Every credited seat's verdict covers the substantive files at the
+  section), with what "The second seat" (`docs/workflow.md` §2) asks for
+  where its fallback was used. Every credited seat's verdict covers the substantive files at the
   revision being landed.
 - Check the consistency record against the final scoped change. Verify
   both seats and §2 consistency pass pins, the single verdict list and the
@@ -159,7 +160,7 @@ not apply to the scaffold.
   ```
   Class: <E|I|P|S|R>
   Assisted-by: <agent>:<served model id>        (one per model whose writing remains; or "none")
-  AI-Reviewed-by: <agent>:<served model id>     (only seats whose verdict covers this tree)
+  AI-Reviewed-by: <agent>:<served model id>     (only independent seats whose verdict covers this tree)
   Signed-off-by: <an outside contributor, if any, exactly as they wrote it>
   Signed-off-by: <the owner, written only after they approve this exact message>
   ```

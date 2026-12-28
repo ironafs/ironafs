@@ -33,7 +33,7 @@ Each record lists:
 
 - **every seat:** agent id, served model, effort and verdict, and for a
   GPT seat its route (the codex CLI or the API, `docs/workflow.md` §2);
-- **a second seat that is not independent**: what `docs/workflow.md` §2,
+- **a fallback second seat:** what `docs/workflow.md` §2,
   "The second seat", asks for;
 - **every finding:** what it was, its `origin:` (pre-existing, or
   introduced by fix round N) and `kind:` (correctness, contract,

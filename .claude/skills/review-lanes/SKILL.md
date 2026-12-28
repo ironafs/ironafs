@@ -35,8 +35,7 @@ Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 not write the change, as §2 defines it (any of its retained text or code,
 or the design or contract it was built from), counting outside
 contributors' declared tools. The one exception is "The second seat" in
-the same section. For that fallback, record what its family wrote and why
-no independent family was available without using scarce quota.
+the same section. Record what it asks for when its fallback is used.
 
 Security reviews go to GPT read-only, a
 Claude seat, GLM or Gemini (at `gemini-4-neon-high`, or
@@ -65,8 +64,7 @@ security-review preference (above). In short:
 | Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.6 | Opus 5.6 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
 
 - Light models never hold a required review seat. Fix verification uses the
-  pin of the seat whose finding it verifies (for Gemini, with the Carbon
-  fallback of `docs/workflow.md` §2).
+  pin that `docs/workflow.md` §2, "Fix verification", gives.
 - Research gathering stays light or standard; a load-bearing question's
   view is formed on the strongest tier, reading the gathered dossier
   inlined, without web access; any other view on the standard tier. Claude Code
@@ -340,13 +338,15 @@ a pass:
     introduced, and any drift in the kind of defect found;
   - for each fix round past the second: your request, your recommendation,
     and the owner's answer with its date;
+  - for a fallback second seat: what `docs/workflow.md` §2, "The second
+    seat", asks for;
   - for each fix round, each fix's acceptance evidence (`docs/workflow.md`
     §3, step 7);
   - for a whole-change read (step 8): its pins (target base, pull request
     head, candidate squash tree), the files read, the verdict, and any
     basis for carrying it forward to a later candidate.
-- Only seats whose final verdict covers the landed tree go into
-  `AI-Reviewed-by:` (ADR 0002).
+- Only independent seats whose final verdict covers the landed tree go into
+  `AI-Reviewed-by:` (ADR 0002; ADR 0003, point 7).
 - Stop rule: stop patching when no blocker or major remains open, every
   confirmed correctness or contract finding is resolved at any severity,
   and no judgement is pending or inconclusive. Before landing, apply step 8,
@@ -369,8 +369,8 @@ a pass:
   specification items; never into another full round. The judgement seat
   rules whether each major holds as a correctness or contract defect in
   what the change decides:
-  one that holds is fixed by a scoped fix verified at its seat's pin (a
-  fix round, under the stop rule above), or
+  one that holds is fixed by a scoped fix verified under §2, "Fix
+  verification" (a fix round, under the stop rule above), or
   the change is split, redesigned or its blocker recorded; one that does
   not hold is closed as ruled and recorded, and any mechanism it asks for
   becomes a specification item. Once the tail is closed, complete any
@@ -380,12 +380,12 @@ a pass:
   covered its files at a pinned sha and no finding in them is open. Split
   it from the latest sha every required seat's verdict covers for those
   files (a verdict covers a later sha only if every change to the files
-  since was a fix verified at its finding seat's pin), as a change of its
+  since was a fix verified under §2, "Fix verification"), as a change of its
   own, with its own class and merge; its record carries the part's
   findings and their dispositions. The rest keeps the change's fix-round
   count.
-- Apply both merge gates of `docs/workflow.md` §3, step 8: a required
-  seat's verdict that covers the landed tree, and, when triggered, the
+- Apply both merge gates of `docs/workflow.md` §3, step 8: an
+  independent required seat's verdict that covers the landed tree, and, when triggered, the
   whole-change read by an independent required seat in a fresh session. Check the record for its pins,
   files read and verdict, and that every fix verification concluded
   with its step 7 evidence. Credit follows ADR 0002.

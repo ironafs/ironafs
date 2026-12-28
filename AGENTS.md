@@ -120,7 +120,7 @@ Spec first: a new phase starts with an ADR or spec, not code.
   - `Class:`;
   - `Assisted-by: <agent>:<model id>` for each model whose writing remains,
     or `Assisted-by: none`;
-  - `AI-Reviewed-by:` for model reviews that cover the final change;
+  - `AI-Reviewed-by:` for independent model reviews that cover the final change;
   - each human's `Signed-off-by:`.
 
   `AI.md` explains each one.

@@ -70,7 +70,7 @@ the defaults above change, this table changes in the same commit.
 | Design, research, rulings (read-only) | OpenAI | `codex` |
 | First reviewer of implemented code it did not write | the first eligible family in the order of `docs/workflow.md` §2: OpenAI, Google, Anthropic, Zhipu, DeepSeek | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
 | Second review family where the class needs two | see "The second seat" in `docs/workflow.md` §2 | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
-| Claude review seats (never the only reviewer of Claude's work) | Anthropic | `claude-code` |
+| Claude review seats | Anthropic | `claude-code` |
 
 The accounts are flat-rate subscriptions or usage-billed, and not all of them
 report cost per run, so no cost is published per change.
@@ -150,9 +150,10 @@ Signed-off-by: Adrian Ana <adrian@adrianana.com>
 - `Assisted-by:` names a model whose writing remains in the change: code,
   tests, docs or the message. The id is the model that actually served the
   request. `Assisted-by: none` means no model wrote any of it.
-- `AI-Reviewed-by:` names a review whose final verdict covers the change as
+- `AI-Reviewed-by:` names an independent review whose final verdict covers the change as
   it landed: what it reviewed, plus verified fixes or recorded fixes of its
-  own minor findings. Earlier rounds are in the review record.
+  own minor findings. Earlier rounds and same-family reviews are in the
+  review record.
 - `Signed-off-by:` is the human's [Developer Certificate of
   Origin](https://developercertificate.org/) sign-off. The owner sees every
   merge's diff and exact message before it lands. Only after approving it
