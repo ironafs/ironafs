@@ -3,6 +3,8 @@
 
 //! Two-name qualification through the mount entry point.
 
+use std::rc::Rc;
+
 use super::*;
 use ironafs_client::SendCutoff;
 
@@ -195,6 +197,42 @@ fn first_root_repeat_keeps_the_startup_deadline() {
     assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::TimedOut);
     assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
     assert_eq!(rig.script.unread(), 1);
+}
+
+#[test]
+fn cancellation_stops_the_first_root_repeat() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let cancel = Arc::new(Flag::default());
+    let sent_at_cancel = Rc::new(Cell::new(None));
+    queue_start_locations(&rig);
+    rig.script.read(callback(2));
+    let (script, flag, sent) = (rig.script.clone(), cancel.clone(), sent_at_cancel.clone());
+    rig.script.after_queued_reads(move || {
+        let trace = script.clone();
+        script.after_next_send(move || {
+            let writes = trace.writes();
+            assert_eq!(writes.last().unwrap()[20], 2, "first root's final ACK");
+            sent.set(Some(writes.len()));
+            flag.fire();
+        });
+    });
+    for _ in 0..3 {
+        rig.fs(&rig.frames.replies[2]);
+    }
+
+    let result = MountRunner::start_two_volumes(
+        &mut owner,
+        rig.mount_config(&[FILE]),
+        SECOND,
+        Mint::new(),
+        &rig.cap_draw,
+        cancel,
+    );
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132]);
+    assert_eq!(sent_at_cancel.get(), Some(rig.script.writes().len()));
+    assert_eq!(rig.script.unread(), 2);
+    assert_eq!(result.unwrap_err(), VfsError::Interrupted);
 }
 
 #[test]
