@@ -278,6 +278,7 @@ fn lab_post_sample_stops_before_repeating_or_reading() {
             reason,
         );
         assert_eq!(owner.io.attempted.len(), 1);
+        assert_eq!(owner.hints, 0, "the cutoff precedes socket error handling");
         assert_eq!(
             owner.active.as_ref().unwrap().refusal,
             Some(rpc(NotSentCause::Deadline, result != Io::WouldBlock))
@@ -578,6 +579,53 @@ fn lab_idle_queue_is_counted_and_drained_before_a_call_can_sponsor_it() {
     assert!(owner.acceptor.ready().is_some());
     owner.turn();
     assert_eq!(&owner.io.attempted[1][28..], b"done");
+}
+
+#[test]
+fn lab_idle_data_cannot_answer_the_next_call_on_either_server() {
+    for (kind, endpoint, other) in [
+        (Server::Location, LOCATION, FILE),
+        (Server::File, FILE, LOCATION),
+    ] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        let id = begin(&mut owner, kind, endpoint);
+        owner.turn();
+        let mut reply = owner.io.attempted[0].clone();
+        reply[21] = 4;
+        let read = Received {
+            len: reply.len(),
+            local: owner.local,
+            peer: Peer(endpoint.into()),
+            cut: false,
+        };
+        owner.io.input.push_back((read, reply.clone()));
+        owner.turn();
+        assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"read");
+
+        let header = Header::decode(reply.first_chunk().unwrap()).unwrap();
+        let next = header.call + 1;
+        reply[8..12].copy_from_slice(&next.to_be_bytes());
+        owner.io.input.push_back((read, reply.clone()));
+        owner
+            .begin(site.read(id, kind, Duration::from_secs(20)))
+            .unwrap();
+        owner.turn();
+        assert!(owner.take().is_none(), "idle data answered the new call");
+
+        let mut wrong_source = read;
+        for source in [other, SocketAddrV4::new(*endpoint.ip(), 7012)] {
+            wrong_source.peer = Peer(source.into());
+            owner.io.input.push_back((wrong_source, reply.clone()));
+        }
+        owner.turn();
+        assert!(owner.take().is_none(), "another endpoint answered the call");
+
+        reply[28..].copy_from_slice(b"good");
+        owner.io.input.push_back((read, reply));
+        owner.turn();
+        assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"good");
+    }
 }
 
 #[test]

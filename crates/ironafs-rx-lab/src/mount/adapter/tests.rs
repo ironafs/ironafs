@@ -155,6 +155,30 @@ fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ende
 }
 
 #[test]
+fn closed_owner_cannot_start_another_binding() {
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    with_model_owner(
+        ModelLink::new(Models::new().unwrap()),
+        &clock,
+        &random,
+        |owner| {
+            assert_eq!(
+                start(owner, model_config(UID), &random).unwrap().root(),
+                NodeId(1)
+            );
+            crate::mount::close_owner(owner);
+            assert_eq!(
+                start(owner, model_config(UID), &random).err(),
+                Some(VfsError::Stale),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn model_link_attributes_and_readlink_keep_mount_points_out() {
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);

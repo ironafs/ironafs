@@ -121,6 +121,24 @@ fn mark_watcher_stops_after_a_suspend_crosses_the_mark() {
 }
 
 #[test]
+fn mark_watcher_continues_after_a_suspend_that_ends_before_the_mark() {
+    let clock = clock(0);
+    let steps = RefCell::new(Vec::new());
+    let mark = BootDeadline::at(BootInstant::from_nanos(100_000_000));
+    watch_mark(&clock, mark, |step| {
+        assert!(steps.borrow().len() < 2);
+        steps.borrow_mut().push(step);
+        if steps.borrow().len() == 1 {
+            clock.suspend(Duration::from_millis(97)).unwrap();
+        } else {
+            clock.advance(step).unwrap();
+        }
+    });
+    assert_eq!(steps.into_inner(), [10, 3].map(Duration::from_millis));
+    assert_eq!(clock.awake().unwrap().as_nanos(), 3_000_000);
+}
+
+#[test]
 fn mark_watcher_stops_on_a_failed_or_regressed_read() {
     for fail in [false, true] {
         let clock = clock(100);
