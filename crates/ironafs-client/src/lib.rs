@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Client-side ordering of requests, transport admission and verdicts.
+
+mod datagram;
+mod mount;
+mod mount_tables;
+mod owner;
+mod policy;
+pub mod time;
+
+pub use datagram::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusal};
+pub use mount::{HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
+pub use owner::{
+    Call, CallError, Close, Cutoff, ListingError, ListingRequest, Located, LocatedError,
+    LocationEvidence, Owner, PublishError, ReadCheck, ResultReply, SendLimit, Ticket,
+    UncheckedRead,
+};
+pub use policy::{Context, Policy, Server};

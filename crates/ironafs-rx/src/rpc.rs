@@ -12,6 +12,8 @@ use core::net::SocketAddr;
 
 use ironafs_time::{Deadline, Stamp, WatchRef};
 
+use crate::SecurityLevel;
+
 #[cfg(test)]
 mod tests;
 
@@ -81,11 +83,18 @@ pub trait Rpc: Send + Sync {
     fn respond(&self, call: Incoming, reply: Response<'_>) -> Result<(), RpcError>;
 }
 
-/// The security-class interface of Rx: a pure state machine (C3, point 1).
-/// Any credential work that needs I/O is done before [`Rpc::open`], by the
-/// driver that obtains the token. Its operations are the Rx
-/// specification's; until then it is the name `Rpc::open` takes.
-pub trait SecurityObject: Send {}
+/// The security-class interface of Rx. The driver obtains any credentials
+/// that require I/O before opening a connection.
+pub trait SecurityObject: Send {
+    /// Index stamped on packets of a connection using this class.
+    fn index(&self) -> u8;
+
+    /// Protection level of this class.
+    fn level(&self) -> SecurityLevel;
+
+    /// Maximum octets added when sealing DATA.
+    fn overhead(&self) -> usize;
+}
 
 /// The peer of a connection: its address and port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -119,7 +128,7 @@ pub struct Reply {
     /// The reply's bytes, at most the call's cap.
     pub bytes: Vec<u8>,
     /// When the request was first handed to the transport (C26, point 2),
-    /// a `Clock::sample` taken inside the hand-off. `None` if the sample
+    /// the `Clock::sample` taken just before acceptance. `None` if the sample
     /// failed: no lifetime is counted from it (C37, point 5).
     pub first_sent: Option<Stamp>,
     /// Where, on what and when the reply arrived.
@@ -139,6 +148,10 @@ pub struct ReplyEvidence {
     pub conn_id: u32,
     /// The call number.
     pub call_number: u32,
+    /// The security class bound to the connection.
+    pub security_index: u8,
+    /// The protection level of that class.
+    pub security_level: SecurityLevel,
     /// A `Clock::sample` the loop took when it read the datagram that
     /// completed the reply, before feeding it to the endpoint. `None` if
     /// the sample failed.
@@ -164,7 +177,7 @@ pub enum Response<'a> {
     /// Reply bytes.
     Reply(&'a [u8]),
     /// An abort code.
-    Abort(u32),
+    Abort(i32),
 }
 
 /// What the call owner knows about transmission: the seam's only error
@@ -181,7 +194,7 @@ pub enum RpcError {
     Aborted {
         /// The abort code, classified by the RPC and the server that
         /// returned it, never by its number alone (C46, point 3).
-        code: u32,
+        code: i32,
         /// Where and when the abort arrived.
         via: ReplyEvidence,
     },
@@ -194,9 +207,6 @@ pub enum NotSentCause {
     Deadline,
     /// The caller's cancel token fired.
     Cancelled,
-    /// The transport refused the first packet with an error a retry to the
-    /// same destination cannot clear.
-    Unreachable,
     /// A lane or the in-flight budget refused the call.
     Admission,
     /// The connection or the daemon was closed.
@@ -205,6 +215,8 @@ pub enum NotSentCause {
     ClockFailed,
     /// The security object refused to protect the request.
     Security(SecurityFailure),
+    /// The local packet encoder refused a send.
+    ProtocolViolation,
 }
 
 /// Why a call that may have been sent has no conclusive outcome.
@@ -226,6 +238,8 @@ pub enum NoReplyCause {
     ReplyTooLarge,
     /// The reply failed the security object's check.
     Security(SecurityFailure),
+    /// The local packet encoder refused a send.
+    ProtocolViolation,
 }
 
 /// A security object refused a request or a reply. Its detail is the Rx
@@ -260,11 +274,11 @@ const fn not_sent(cause: NotSentCause) -> &'static str {
     match cause {
         NotSentCause::Deadline => "deadline",
         NotSentCause::Cancelled => "cancelled",
-        NotSentCause::Unreachable => "unreachable",
         NotSentCause::Admission => "admission",
         NotSentCause::Closed => "closed",
         NotSentCause::ClockFailed => "clock failed",
         NotSentCause::Security(_) => "security",
+        NotSentCause::ProtocolViolation => "protocol violation",
     }
 }
 
@@ -278,5 +292,6 @@ const fn no_reply(cause: NoReplyCause) -> &'static str {
         NoReplyCause::ClockFailed => "clock failed",
         NoReplyCause::ReplyTooLarge => "reply too large",
         NoReplyCause::Security(_) => "security",
+        NoReplyCause::ProtocolViolation => "protocol violation",
     }
 }

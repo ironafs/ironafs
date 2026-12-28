@@ -1,0 +1,421 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Authority carried by answers prepared over scripted reads.
+
+use super::*;
+use crate as client;
+
+#[path = "../../../../tests/it/vl_fs.rs"]
+#[expect(
+    dead_code,
+    reason = "rule 15: the shared listing fixture also serves integration tests"
+)]
+mod fixture;
+#[path = "../../../../tests/it/script.rs"]
+#[expect(
+    dead_code,
+    reason = "rule 15: the shared transport also scripts low-level integration cases"
+)]
+mod script;
+
+use fixture::{Frames, STATUS_START, VOLUME, driver, endpoint, inputs, patch, queue_body};
+use script::{Draw, Script, Time, cell, owner_with_budget};
+
+#[derive(Clone, Copy, Debug)]
+enum DirectoryRead {
+    Child,
+    UnknownChild,
+    Absent,
+    PathAbsent,
+    List,
+    DeniedStatus,
+    DeniedData,
+    UndecidedData,
+}
+
+#[track_caller]
+fn with_prepared_directory(
+    read: DirectoryRead,
+    verify: impl FnOnce(&mut Owner<'_, Script>, ReadCheck),
+) {
+    let mut frames = Frames::new(0);
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
+    let root = FileId {
+        volume: VolumeId(VOLUME),
+        vnode: Vnode(1),
+        uniquifier: Uniquifier(1),
+    };
+    let child = FileId {
+        vnode: Vnode(2),
+        uniquifier: Uniquifier(2),
+        ..root
+    };
+    // Bind the planning status and contents to the same version. The
+    // mask words describe lookup and listing only when they agree.
+    patch(&mut frames.replies[2], 16, 22);
+    let (status_masks, data_masks, steps) = match read {
+        DirectoryRead::DeniedStatus => {
+            patch(&mut frames.replies[2], 12, 0x8000_0000);
+            ([1, 1], [9, 9], 3)
+        }
+        DirectoryRead::DeniedData => ([9, 9], [1, 1], 4),
+        DirectoryRead::UndecidedData => ([9, 9], [9, 1], 4),
+        _ => ([9, 9], [9, 9], 4),
+    };
+    for (offset, (status, data)) in [28, 32]
+        .into_iter()
+        .zip(status_masks.into_iter().zip(data_masks))
+    {
+        patch(&mut frames.replies[2], offset, status);
+        patch(&mut frames.replies[3], STATUS_START + offset, data);
+    }
+    for (step, call) in [1, 2, 1, 2].into_iter().enumerate().take(steps) {
+        frames.queue(&script, step, call);
+    }
+    let request = inputs(&time, &frames, Arc::new(Flag::default()));
+    let check = match read {
+        DirectoryRead::Child | DirectoryRead::UnknownChild | DirectoryRead::Absent => {
+            let unknown = matches!(read, DirectoryRead::UnknownChild);
+            let (name, expected) = if matches!(read, DirectoryRead::Absent) {
+                (b"missing".as_slice(), None)
+            } else {
+                let mut status = frames.replies[2].clone();
+                patch(&mut status, 4, if unknown { 9 } else { 1 });
+                patch(&mut status, 12, 40);
+                queue_body(&script, 3, endpoint(2), &status);
+                (b"small.txt".as_slice(), Some(child))
+            };
+            let read = if unknown {
+                owner.prepare_lookup(&request, root, name, true)
+            } else {
+                owner.prepare_lookup_by_id(&request, root, name)
+            };
+            let (answer, check) = read.unwrap().into_unchecked_parts();
+            if unknown {
+                assert!(matches!(
+                    answer.unwrap_err().error,
+                    ListingError::Protocol(Error {
+                        kind: ErrorKind::UnknownFileType,
+                        ..
+                    })
+                ));
+            } else {
+                assert_eq!(answer.unwrap().value.map(|(id, _)| id), expected);
+            }
+            check
+        }
+        DirectoryRead::PathAbsent => {
+            let (answer, check) = owner
+                .with_volume(&request, None, |owner, volume| {
+                    volume.resolve(owner, &[b"missing"])
+                })
+                .unwrap()
+                .into_unchecked_parts();
+            assert_eq!(answer.unwrap_err().error, ListingError::NameAbsent);
+            check
+        }
+        _ => {
+            let (answer, check) = owner
+                .prepare_list_by_id(&request, root)
+                .unwrap()
+                .into_unchecked_parts();
+            match read {
+                DirectoryRead::List => assert_eq!(answer.unwrap().value.0.entries().count(), 5),
+                DirectoryRead::DeniedStatus => assert_eq!(
+                    answer.unwrap_err().error,
+                    ListingError::Denied(Procedure::FetchStatus)
+                ),
+                DirectoryRead::DeniedData => assert_eq!(
+                    answer.unwrap_err().error,
+                    ListingError::Denied(Procedure::FetchData64)
+                ),
+                DirectoryRead::UndecidedData => {
+                    assert_eq!(answer.unwrap_err().error, ListingError::Undecided);
+                }
+                _ => panic!("expected a listing case, got {read:?}"),
+            }
+            check
+        }
+    };
+    verify(&mut owner, check);
+}
+
+#[test]
+fn prepared_directory_answers_carry_and_check_their_authority() {
+    for (read, operation, expected) in [
+        (DirectoryRead::Child, Operation::Lookup, Decision::Granted),
+        (
+            DirectoryRead::UnknownChild,
+            Operation::Lookup,
+            Decision::Granted,
+        ),
+        (DirectoryRead::Absent, Operation::Lookup, Decision::Granted),
+        (
+            DirectoryRead::PathAbsent,
+            Operation::Lookup,
+            Decision::Granted,
+        ),
+        (
+            DirectoryRead::List,
+            Operation::ReadDirectory,
+            Decision::Granted,
+        ),
+        (
+            DirectoryRead::DeniedStatus,
+            Operation::ReadDirectory,
+            Decision::Denied,
+        ),
+        (
+            DirectoryRead::DeniedData,
+            Operation::ReadDirectory,
+            Decision::Denied,
+        ),
+        (
+            DirectoryRead::UndecidedData,
+            Operation::ReadDirectory,
+            Decision::Undecided,
+        ),
+    ] {
+        for alter in [false, true] {
+            with_prepared_directory(read, |owner, mut check| {
+                let (grant, (id, status), decision) = check
+                    .publication
+                    .authority
+                    .as_mut()
+                    .unwrap_or_else(|| panic!("missing directory authority for {read:?}"));
+                assert_eq!(*decision, expected, "{read:?}");
+                assert_eq!(grant.operation, operation, "{read:?}");
+                assert_eq!(grant.fid, *id, "{read:?}");
+                assert_eq!(grant.rights.decision(operation), expected, "{read:?}");
+                if matches!(read, DirectoryRead::DeniedStatus) {
+                    assert_eq!(status.extent(), None);
+                    assert_eq!(grant.version, None);
+                }
+                let expected_check = if alter {
+                    *decision = if expected == Decision::Denied {
+                        Decision::Undecided
+                    } else {
+                        Decision::Denied
+                    };
+                    Err(LocatedError {
+                        error: ListingError::Publish(PublishError::Rights),
+                        evidence: Some(check.evidence),
+                    })
+                } else {
+                    Ok(())
+                };
+                assert_eq!(
+                    owner.check_read(check),
+                    expected_check,
+                    "{read:?}, alter={alter}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn unknown_kind_answers_follow_withdrawn_policy() {
+    use crate::Close;
+    use fixture::{data_body, status_body};
+
+    let withdrawn = PublishError::Refused(NotSentCause::Closed);
+    with_prepared_directory(DirectoryRead::UnknownChild, |owner, check| {
+        let evidence = Some(check.evidence);
+        owner.close(Close::Policy(None));
+        assert_eq!(
+            owner.check_read(check),
+            Err(LocatedError {
+                error: ListingError::Publish(withdrawn),
+                evidence,
+            })
+        );
+    });
+
+    for (directory, in_data) in [(false, false), (true, false), (false, true)] {
+        let frames = Frames::new(0);
+        let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
+        frames.queue(&script, 0, 1);
+        frames.queue(&script, 1, 2);
+        let fid = FileId {
+            volume: VolumeId(VOLUME),
+            vnode: Vnode(1),
+            uniquifier: Uniquifier(1),
+        };
+        let unknown = status_body(&frames, 9, 4, [8, 8]);
+        let request = inputs(&time, &frames, Arc::new(Flag::default()));
+        if in_data {
+            let file = status_body(&frames, 1, 4, [8, 8]);
+            queue_body(&script, 1, endpoint(2), &file);
+            queue_body(&script, 2, endpoint(2), &data_body(b"data", &unknown));
+            let refusal =
+                owner.prepare_range_with_location(&request, fid, (0, 4), true, |_| Ok(()));
+            owner.close(Close::Policy(None));
+            assert_eq!(
+                refusal.unwrap_err().error,
+                ListingError::Protocol(Error {
+                    kind: ErrorKind::FetchObjectMismatch,
+                    procedure: Procedure::FetchData64,
+                    field: "kind",
+                })
+            );
+            assert_eq!(owner.claim_deadline(request.deadline), Ok(()));
+        } else {
+            queue_body(&script, 1, endpoint(2), &unknown);
+            let (error, check) = if directory {
+                let (answer, check) = owner
+                    .prepare_list_with_location(&request, fid, true, |_| Ok(()))
+                    .unwrap()
+                    .into_unchecked_parts();
+                (answer.unwrap_err(), check)
+            } else {
+                let (answer, check) = owner
+                    .prepare_range_with_location(&request, fid, (0, 4), true, |_| Ok(()))
+                    .unwrap()
+                    .into_unchecked_parts();
+                (answer.unwrap_err(), check)
+            };
+            assert!(matches!(
+                error.error,
+                ListingError::Protocol(Error {
+                    kind: ErrorKind::UnknownFileType,
+                    ..
+                })
+            ));
+            owner.close(Close::Policy(None));
+            assert_eq!(
+                owner.check_read(check),
+                Err(LocatedError {
+                    error: ListingError::Publish(withdrawn),
+                    evidence: error.evidence,
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn held_check_refuses_after_a_low_level_publication() {
+    with_prepared_directory(DirectoryRead::List, |owner, check| {
+        let [_, _, plan, data] = check.tickets.as_slice() else {
+            panic!("expected location and file tickets")
+        };
+        assert_eq!(
+            owner.publish([plan, data], &Flag::default(), |_| true, 7),
+            Ok(7)
+        );
+        let evidence = Some(check.evidence);
+        assert_eq!(
+            owner.check_read(check),
+            Err(LocatedError {
+                error: ListingError::Publish(PublishError::Stale),
+                evidence,
+            }),
+        );
+    });
+}
+
+#[test]
+fn held_check_reports_a_crossed_ticket_before_a_lost_right() {
+    with_prepared_directory(DirectoryRead::List, |owner, mut check| {
+        // The status call that planned the data is left without its result.
+        check.tickets.pop().unwrap();
+        check.publication.authority.as_mut().unwrap().2 = Decision::Denied;
+        let evidence = Some(check.evidence);
+        assert_eq!(
+            owner.check_read(check),
+            Err(LocatedError {
+                error: ListingError::Publish(PublishError::Stale),
+                evidence,
+            }),
+        );
+    });
+}
+
+#[test]
+fn held_answer_and_live_call_stop_on_lasting_refusal() {
+    use crate::{Close, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
+    use fixture::{VL, requests_on_wire, status_body, suspect};
+    use ironafs_test_support::SeededRng;
+    use ironafs_vfs::{
+        Attestation, BindingId, ContextId, CredentialGeneration, Envelope, Extensions, Mint,
+        RequestId, VfsError,
+    };
+
+    for (during_call, unknown_kind) in [(false, false), (false, true), (true, false)] {
+        let frames = Frames::new(0);
+        let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
+        for (step, call) in [(0, 1), (1, 2), (2, 1)] {
+            frames.queue(&script, step, call);
+        }
+        let random = SeededRng::new(48);
+        let mut mount = MountRunner::start(
+            &mut owner,
+            MountConfig {
+                volume: frames.name,
+                location: VL,
+                location_loopback_only: false,
+                file_addresses: &[fixture::FILE],
+                binding: BindingId(5),
+                context: ContextId(6),
+                generation: CredentialGeneration(7),
+                permitted_uid: 1000,
+            },
+            Mint::new(),
+            &random,
+            Arc::new(Flag::default()),
+        )
+        .unwrap();
+
+        script.would_block();
+        frames.queue(&script, 0, 3);
+        frames.queue(&script, 1, 4);
+        if during_call {
+            crate::owner::exhaust_suspect_count(mount.test_owner());
+            script.read(suspect());
+        } else if unknown_kind {
+            let status = status_body(&frames, 9, 2048, [8, 8]);
+            queue_body(&script, 2, endpoint(2), &status);
+        } else {
+            frames.queue(&script, 2, 2);
+        }
+        let env = Envelope {
+            binding: BindingId(5),
+            ingress: mount.arrive(RequestId(1)).unwrap(),
+            extensions: Extensions::new(),
+        };
+        let caller = mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap();
+        let completion = mount.answer(
+            &env,
+            MountRequest::GetAttributes {
+                caller: &caller,
+                node: mount.root(),
+            },
+        );
+        if during_call {
+            assert_eq!(completion.outcome.unwrap_err(), VfsError::Stale);
+            assert_eq!(mount.test_owner().suspect_count(), u64::MAX);
+            assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+            mount.settle(SettledReply::Accepted { entries: 0 });
+        } else {
+            if unknown_kind {
+                assert_eq!(completion.outcome.unwrap_err(), VfsError::NotSupported);
+            } else {
+                assert!(matches!(
+                    completion.outcome,
+                    Ok(ironafs_vfs::Reply::Attributes(_))
+                ));
+            }
+            mount.test_owner().close(Close::Policy(None));
+            assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+            mount.settle(SettledReply::NotAccepted);
+        }
+        assert!(mount.end());
+        assert_eq!(mount.arrive(RequestId(2)).unwrap_err(), VfsError::Stale);
+        assert_eq!(requests_on_wire(&script).len(), 6);
+    }
+}

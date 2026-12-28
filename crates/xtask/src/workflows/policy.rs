@@ -16,17 +16,13 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "59106ec0a4deae4b31d301528e9540bf7644fb3e",
-    "7e5f65203b222088f95283f5875b214867c56588",
+    "a644dd90baec5f249ee439738d005fd2e95df467",
+    "70af06d093a16face46e5b0b24c6c7121291c084",
 ];
-// A manifest can use approved snapshots of both workflows without the
-// retries checks in the base, default and prior roles.
-const PR_BASE_BLOBS: &[&str] = &[
-    "03a1757f19f26a68fe45540eef60f99ab0e1bd45",
-    "6afcdbf51c63ac9d9fd4c670f302cca162aacbe0",
-];
-const MAIN_BLOB: &str = "9d1d0818135bd11b1d8ca4cbd9344884dc22d3e0";
-const MAIN_BASE_BLOB: &str = "a926e80edf3290a27a3dc2fa46f00e8857f15e09";
+// This snapshot is approved only in base, default and prior inventories.
+const PR_BASE_BLOBS: &[&str] = &["1a1ce7d4348c7dc1eb350c71c089f4e404af9ee3"];
+const MAIN_BLOB: &str = "40f51e56645017772248ff9cc00c0bace667400b";
+const MAIN_BASE_BLOB: &str = "d120d1249eeb65664204b497f3278f8edde123cd";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";

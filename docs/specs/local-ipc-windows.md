@@ -357,7 +357,7 @@ specification recommends Q4's option (a): an amendment of O23's row
 that states the scope (new connections on one endpoint), the
 repeatability, and a lifetime that depends on a completion whose
 timing is unverified, carried into the administrator's guide. Q4
-blocks marking the Windows parts `reviewed`.
+blocks merging code of the Windows parts, and marking them `reviewed`.
 
 ## 9. How the invariants are kept
 
@@ -488,8 +488,9 @@ None yet. To be recorded at the Windows gate (10.5).
   further operating-system site in ADR 0005 that gives the daemon a
   hint of the connecting process before any read, used for counting
   only, which would shrink the residual at the cost of a new unsafe
-  site and a value that proves nothing. Blocks: marking this
-  specification `reviewed` on its Windows parts, and the Windows gate.
+  site and a value that proves nothing. Blocks: merging code of
+  this specification's Windows parts, marking them `reviewed`, and the
+  Windows gate.
   No public issue yet.
 - **Q5. How long a cancelled pipe operation takes to complete** (5.6.2,
   point 3) is unverified. The Windows gate measures it

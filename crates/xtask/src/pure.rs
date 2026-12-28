@@ -8,7 +8,12 @@
 //! `alloc`, with `unsafe_code` forbidden on the command line. There `std`
 //! does not exist, so no file, socket, thread, clock or system randomness
 //! can be named, whatever text produced the code; and the lint stops
-//! foreign functions and assembly.
+//! foreign functions and assembly. Each build first removes the compiler
+//! and flags that the caller's environment names, and overrides what the
+//! environment or a cargo configuration sets for compiler wrappers, for the
+//! build directory, whose paths name each output's target and profile, and
+//! for how errors print. The sysroot and the lint flag are set after those,
+//! so none of them can remove either.
 //!
 //! Around the build, rules that need no compiler: the cargo configuration
 //! may not change the flags the build runs with, a pure crate's
@@ -51,7 +56,7 @@ use crate::files::read_if_exists;
 use crate::json;
 use crate::metadata::{self, Member, Package, Workspace};
 use crate::rust_source::{self, Token, TokenKind, ident, punct};
-use crate::{Command, Error};
+use crate::{Command, Error, bans, os};
 use matrix::{Built, Gap, Triple};
 
 #[cfg(test)]
@@ -145,7 +150,9 @@ const SYSROOT_LIBRARIES: &[&str] = &[
 ];
 
 /// Environment variables that would change the compiler or its flags behind
-/// this check's back; each is removed from the build's environment.
+/// this check's back. Each is removed from the build's environment; where a
+/// configured wrapper must not run either, `os::pin::without_wrappers` then
+/// sets the two wrapper variables to the empty string.
 pub(crate) const CLEARED_ENVIRONMENT: &[&str] = &[
     "RUSTFLAGS",
     "CARGO_BUILD_RUSTFLAGS",
@@ -1098,8 +1105,9 @@ pub(crate) struct Compiled {
 ///
 /// # Errors
 ///
-/// Returns an error if cargo cannot be started or a dependency-info file
-/// cannot be read for a reason other than its absence.
+/// Returns an error if `build_dir` holds `{` or `}` (`check_command`),
+/// cargo cannot be started, or a dependency-info file cannot be read for a
+/// reason other than its absence.
 pub(crate) fn build_violations(
     workspace: &Workspace,
     cargo: &Cargo<'_>,
@@ -1112,13 +1120,58 @@ pub(crate) fn build_violations(
     judge(workspace, compiled, expected)
 }
 
+/// The `cargo check` of the library `member` for `targets` in `profile`,
+/// run from `root`. First the compiler and flags that the caller's
+/// environment names are removed and any wrapper is overridden
+/// (`os::pin::without_wrappers`), and so are the settings, from the
+/// environment or a Cargo configuration, for how errors print, which
+/// `first_error` reads (`bans::plain_terminal`), and for where Cargo writes
+/// the metadata that `matrix::built` places by its path below `build_dir`
+/// (`bans::isolated_build`). The flags that hold the build to `sysroot`
+/// with `unsafe_code` forbidden are set last, so none of those steps can
+/// drop them.
+///
+/// # Errors
+///
+/// Returns an error naming `build_dir` if its path holds `{` or `}`
+/// (`bans::isolated_build`).
+fn check_command(
+    root: &Path,
+    cargo: &Cargo<'_>,
+    sysroot: &Path,
+    build_dir: &Path,
+    targets: &[String],
+    member: &str,
+    profile: &str,
+) -> Result<Command, Error> {
+    let mut flags = std::ffi::OsString::from("--sysroot=");
+    flags.push(sysroot);
+    flags.push("\u{1f}-Funsafe_code");
+    let mut command = cargo.command(root, "check");
+    command
+        .args(["--lib", "--quiet", "--package", member])
+        .args(["--message-format", "json-render-diagnostics"]);
+    os::pin::without_wrappers(&mut command);
+    bans::plain_terminal(&mut command);
+    bans::isolated_build(&mut command, build_dir)?;
+    command.env("CARGO_ENCODED_RUSTFLAGS", flags);
+    for target in targets {
+        command.args(["--target", target]);
+    }
+    if profile == "release" {
+        command.arg("--release");
+    }
+    Ok(command)
+}
+
 /// Builds each library of `plan` and collects what cargo reports. Builds go
 /// to `build_dir`, apart from the workspace's own, so the changed flags do
 /// not rebuild everything else.
 ///
 /// # Errors
 ///
-/// Returns an error if cargo cannot be started.
+/// Returns an error if `build_dir` holds `{` or `}` (`check_command`), or
+/// cargo cannot be started.
 pub(crate) fn compile(
     workspace: &Workspace,
     cargo: &Cargo<'_>,
@@ -1126,30 +1179,20 @@ pub(crate) fn compile(
     plan: &Plan<'_>,
     build_dir: &Path,
 ) -> Result<Compiled, Error> {
-    let mut flags = std::ffi::OsString::from("--sysroot=");
-    flags.push(sysroot);
-    flags.push("\u{1f}-Funsafe_code");
     let mut violations = Vec::new();
     let mut reported: Vec<Built> = Vec::new();
     let mut failed = Vec::new();
     for member in &plan.members {
         for profile in &plan.profiles {
-            let mut command = cargo.command(&workspace.root, "check");
-            command
-                .args(["--lib", "--quiet", "--package", &member.name])
-                .args(["--message-format", "json-render-diagnostics"])
-                .arg("--target-dir")
-                .arg(build_dir)
-                .env("CARGO_ENCODED_RUSTFLAGS", &flags);
-            for name in CLEARED_ENVIRONMENT {
-                command.env_remove(name);
-            }
-            for target in &plan.targets {
-                command.args(["--target", target]);
-            }
-            if *profile == "release" {
-                command.arg("--release");
-            }
+            let mut command = check_command(
+                &workspace.root,
+                cargo,
+                sysroot,
+                build_dir,
+                &plan.targets,
+                &member.name,
+                profile,
+            )?;
             let output = command.output().map_err(Error::io("cargo check"))?;
             let messages = String::from_utf8_lossy(&output.stdout);
             for line in messages.lines() {

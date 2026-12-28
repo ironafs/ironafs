@@ -3,7 +3,7 @@
 
 # 0004, part 4: Negotiation and formats
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30, and by ADR 0015 (N1, point 3; N7, points 1, 3 and 5), 2026-12-25.
 
 This part decides three things:
 
@@ -123,6 +123,10 @@ on them.
 ### N1. Profiles, and their order
 
 **Firm.**
+
+(Partly superseded by ADR 0015, for incoming connections only: its points
+3 and 4 decide when one is admitted. Point 3 stands for every connection
+the client opens.)
 
 1. A **security profile** is the security class and level actually used
    on a connection. Classes are ordered `rxkad` < `rxgk`. Levels are
@@ -371,6 +375,10 @@ If any of them could lower the profile, that person would choose it.
 ### N7. One choke point
 
 **Firm.**
+
+(Partly superseded by ADR 0015, for incoming connections only: they do
+not pass this function. Points 1, 3 and 5 stand for every connection the
+client opens.)
 
 1. Every connection is created through one pure function. Its inputs:
    the cell with its protocol identifier and configuration generation
@@ -1677,7 +1685,8 @@ wrong.
   - floors compare componentwise: (`rxgk`, `auth`) does not meet
     (`rxkad`, `crypt`) and the reverse; the effective floor is the
     componentwise maximum; ranking orders only candidates that pass;
-  - the predicate of N7, point 6: no connection below the configured
+  - the predicate of N7, point 6, for connections the client opens (ADR
+    0015 decides on incoming ones): no connection below the configured
     floor; below a pin only for an N12-attested fileserver with the
     companion credential; rxnull only with `anonymous = "allow"` and
     neither token nor marker; raising a pin closes lower connections and

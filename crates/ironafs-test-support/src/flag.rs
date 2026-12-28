@@ -24,6 +24,11 @@ impl Flag {
     pub fn set() -> Self {
         Self(AtomicBool::new(true))
     }
+
+    /// Sets the flag for subsequent observations.
+    pub fn fire(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Watch for Flag {

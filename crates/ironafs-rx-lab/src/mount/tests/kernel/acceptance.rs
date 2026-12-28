@@ -1,0 +1,809 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Kernel acceptance of the runner-backed model mount.
+
+use std::{
+    io::{Read as _, Write as _},
+    os::{
+        fd::{AsFd as _, OwnedFd},
+        unix::net::UnixStream,
+    },
+    process::{Child, Output},
+    sync::{Arc, Mutex},
+};
+
+use ironafs_fuse::init::Negotiated;
+use ironafs_test_support::lock;
+
+use super::*;
+use crate::{
+    OsTime, SystemClock,
+    model::{KernelActions, ModelLink, Models},
+    mount::linux::{mount_entries_at, serve_models},
+};
+
+pub(super) const MODEL_CHILD_TEST: &str = "mount::tests::kernel::acceptance::model_child";
+const IO_CHILD: &str = "mount::tests::kernel::acceptance::io_child";
+const IO_MODE: &str = "IRONAFS_MOUNT_TEST_IO";
+// A reader waits while both files are opened and the first read is witnessed.
+const GO_WAIT: Duration = Duration::from_secs(110);
+
+/// Logs the actual request and reply headers before any fixture intervention.
+struct ObservedDevice {
+    device: File,
+    fixture: Fixture,
+    trace: Mutex<File>,
+    actions: Arc<Mutex<KernelActions>>,
+}
+
+impl Device for ObservedDevice {
+    fn receive(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.device.receive(buf)?;
+        if count >= 40 {
+            let opcode = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+            let unique = u64::from_le_bytes(buf[8..16].try_into().unwrap());
+            let node = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+            let uid = u32::from_le_bytes(buf[24..28].try_into().unwrap());
+            writeln!(lock(&self.trace), "request {opcode} {unique} {node} {uid}")?;
+            if self.fixture.signals.join("change").exists()
+                && !self.fixture.signals.join("change-received").exists()
+            {
+                lock(&self.actions).change = true;
+                self.fixture.mark("change-received");
+            }
+            if opcode == 15
+                && self.fixture.signals.join("silence").exists()
+                && !self.fixture.signals.join("silent-read").exists()
+            {
+                lock(&self.actions).silence = true;
+                self.fixture.mark("silent-read");
+            }
+        }
+        Ok(count)
+    }
+
+    fn send(&self, bytes: &[u8]) -> io::Result<usize> {
+        let error = i32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        let unique = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+        writeln!(lock(&self.trace), "reply {unique} {error} {}", bytes.len())?;
+        let count = self.device.send(bytes)?;
+        writeln!(lock(&self.trace), "sent {unique}")?;
+        Ok(count)
+    }
+
+    fn protocol_settled(&self, _: Negotiated) {
+        self.fixture.mark("mounted");
+    }
+}
+
+#[test]
+fn model_child() {
+    let Ok(action) = env::var(ACTION) else { return };
+    if !action.starts_with("model-") {
+        return;
+    }
+    let fixture = Fixture::paths();
+    let device = serving_device(IDS).unwrap();
+    fs::write(
+        fixture.signals.join("child-pid"),
+        std::process::id().to_string(),
+    )
+    .unwrap();
+    let mut models = Models::new().unwrap();
+    if action == "model-links" {
+        models.add_link_fixtures().unwrap();
+    }
+    if let Some(mode) = match action.as_str() {
+        "model-setuid" => Some(0o4755),
+        "model-setgid" => Some(0o2755),
+        _ => None,
+    } {
+        // util-linux supplies a standalone executable that accepts --dump
+        // even when invoked at the model file's name.
+        let executable = fs::read("/usr/bin/setpriv").unwrap();
+        assert!(executable.len() <= 4_194_304);
+        models.set_executable(executable, mode).unwrap();
+    }
+    models.trace_calls(File::create(fixture.signals.join(format!("{action}-rpc.log"))).unwrap());
+    let mut link = ModelLink::new(models);
+    let actions = Arc::new(Mutex::new(KernelActions::default()));
+    link.actions = Some(actions.clone());
+    let device = ObservedDevice {
+        device,
+        trace: Mutex::new(
+            File::create(fixture.signals.join(format!("{action}-fuse.log"))).unwrap(),
+        ),
+        fixture,
+        actions,
+    };
+    let result = serve_models(device, IDS, link);
+    match result.unwrap() {}
+}
+
+fn boot(fixture: &Fixture, action: &str) -> Child {
+    let mut parent = Fixture::parent(action);
+    // A permitted operation on the mounted filesystem prompts deferred INIT.
+    fixture.wait_until_mounted();
+    let clock = SystemClock::new(OsTime);
+    let until = awake_until(&clock, INIT_WAIT);
+    assert_success(&output_until(fixture.stat(), &clock, until));
+    let signal = fixture.signals.join("mounted");
+    assert!(
+        poll_until(&clock, until, Duration::from_millis(5), || signal.exists()),
+        "missing INIT witness"
+    );
+    assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
+    parent
+}
+
+/// Every handle the kernel was given has had its release answered.
+///
+/// The kernel sends a release after the client has gone, so a forced unmount
+/// before its reply would end the serving child with an error.
+fn handles_released(trace: &str) -> bool {
+    // The last line can still be in writing.
+    let complete = trace.rsplit_once('\n').map_or("", |(lines, _)| lines);
+    let mut opcodes = std::collections::BTreeMap::new();
+    let (mut opened, mut released) = (0, 0);
+    for line in complete.lines() {
+        let words: Vec<_> = line.split_ascii_whitespace().collect();
+        match words.as_slice() {
+            ["request", opcode, id, ..] => {
+                opcodes.insert(*id, *opcode);
+            }
+            ["reply", id, "0", _] if matches!(opcodes.get(id), Some(&("14" | "27"))) => {
+                opened += 1;
+            }
+            ["sent", id] if matches!(opcodes.get(id), Some(&("18" | "29"))) => released += 1,
+            _ => {}
+        }
+    }
+    opened == released
+}
+
+#[test]
+fn handles_are_released_when_every_reply_is_sent() {
+    let opened = "request 14 2 1 7\nreply 2 0 32\nsent 2\nrequest 27 4 1 7\nreply 4 -13 16\n";
+    assert!(!handles_released(opened));
+    let answered = format!("{opened}sent 4\nrequest 18 6 1 0\nreply 6 0 16\n");
+    assert!(!handles_released(&answered));
+    assert!(!handles_released(&format!("{answered}sent 6")));
+    assert!(handles_released(&format!("{answered}sent 6\n")));
+}
+
+#[track_caller]
+fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
+    let trace = fixture.signals.join(format!("{action}-fuse.log"));
+    assert!(
+        poll_awake(WITNESS_WAIT, || handles_released(
+            &fs::read_to_string(&trace).unwrap()
+        )),
+        "a handle was not released"
+    );
+    fixture.unmount(&[]);
+    assert_eq!(parent_status(parent), 0);
+    assert!(!is_mounted(&fixture.mount).unwrap());
+}
+
+pub(super) fn launch(
+    uid: u32,
+    gid: u32,
+    program: impl AsRef<OsStr>,
+    arguments: &[&OsStr],
+) -> Child {
+    user_command(uid, gid)
+        .arg(program)
+        .args(arguments)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+pub(super) fn client(program: &str, arguments: &[&OsStr]) -> Output {
+    request_output(launch(UID, GID, program, arguments))
+}
+
+#[track_caller]
+pub(super) fn assert_success(output: &Output) {
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+}
+
+/// Match the kernel's reply rather than the utility's diagnostic or exit code.
+#[track_caller]
+fn refused_client(trace: &Path, program: &str, arguments: &[&OsStr], expected: &[(u32, i32)]) {
+    let start = usize::try_from(fs::metadata(trace).unwrap().len()).unwrap();
+    let output = client(program, arguments);
+    assert_client_failed(&output);
+    let trace = fs::read_to_string(trace).unwrap();
+    let requests = trace.get(start..).unwrap().lines();
+    let mut opcodes = std::collections::BTreeMap::new();
+    for line in requests {
+        let words: Vec<_> = line.split_ascii_whitespace().collect();
+        match words.as_slice() {
+            ["request", opcode, id, ..] => {
+                opcodes.insert(*id, opcode.parse::<u32>().unwrap());
+            }
+            ["reply", id, errno, _] => {
+                if let Some(&opcode) = opcodes.get(id)
+                    && expected.contains(&(opcode, errno.parse().unwrap()))
+                {
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("{program} had no expected FUSE refusal {expected:?}: {output:?}");
+}
+
+pub(super) fn names(fixture: &Fixture, path: &Path) -> Vec<String> {
+    // A full listing can exceed the capacity of a subprocess stdout pipe.
+    let listed = fixture.signals.join("listed");
+    let out = request_output(
+        user_command(UID, GID)
+            .args(["/usr/bin/ls", "-1U", "--"])
+            .arg(path)
+            .env("LC_ALL", "C")
+            .stdout(Stdio::from(File::create(&listed).unwrap()))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    assert_success(&out);
+    fs::read_to_string(listed)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn listings_keep_kernel_order() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-listings");
+    assert_eq!(
+        names(&fixture, &fixture.mount),
+        [
+            "empty",
+            "many",
+            "zero",
+            "one",
+            "piece",
+            "pieces",
+            "max",
+            "oversized",
+            "set-id",
+            "large"
+        ]
+    );
+    assert_eq!(
+        names(&fixture, &fixture.mount.join("empty")),
+        Vec::<String>::new()
+    );
+    let many: Vec<_> = (0..768)
+        .map(|i| format!("entry-{i:04}-abcdefghijklmnopqrstuvwxyz"))
+        .collect();
+    assert_eq!(names(&fixture, &fixture.mount.join("many")), many);
+    shutdown(&fixture, parent, "model-listings");
+    let trace = fs::read_to_string(fixture.signals.join("model-listings-fuse.log")).unwrap();
+    let mut pages = std::collections::BTreeMap::<&str, usize>::new();
+    let mut reads = std::collections::BTreeMap::new();
+    for event in trace.lines() {
+        let words: Vec<_> = event.split_ascii_whitespace().collect();
+        match words.as_slice() {
+            ["request", "28", id, node, _] => {
+                reads.insert(*id, *node);
+            }
+            ["reply", id, "0", bytes] if *bytes != "16" => {
+                if let Some(node) = reads.get(id) {
+                    *pages.entry(node).or_default() += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(pages.values().any(|count| *count > 1), "{pages:?}");
+}
+
+const DIGESTS: [(&str, u64, &str); 6] = [
+    (
+        "zero",
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "one",
+        1,
+        "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+    ),
+    (
+        "piece",
+        262_144,
+        "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be",
+    ),
+    (
+        "pieces",
+        786_441,
+        "834c608d7b9580cf45fa8671f206781247165d4f6200da8530d2c3fdbb94f179",
+    ),
+    (
+        "max",
+        4_194_304,
+        "a117210941a0b00dcb2d8577e680d84b6fa0eaf760d2afc654c953b9859d54fa",
+    ),
+    (
+        "large",
+        8_388_617,
+        "ca9836149f9ac77e629d9dffc5e68fa72313b0da881937fe8dc49d6ad411defd",
+    ),
+];
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn file_sizes_match_digests() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-sizes");
+    let copied = fixture.signals.join("copied");
+    for (name, length, digest) in DIGESTS {
+        let out = request_output(
+            user_command(UID, GID)
+                .arg("/usr/bin/cat")
+                .arg(fixture.mount.join(name))
+                .stdout(Stdio::from(File::create(&copied).unwrap()))
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert_success(&out);
+        assert_eq!(fs::metadata(&copied).unwrap().len(), length, "{name}");
+        let out = bounded_output(
+            Command::new("/usr/bin/sha256sum")
+                .arg(&copied)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert_success(&out);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .next(),
+            Some(digest),
+            "{name}"
+        );
+    }
+    shutdown(&fixture, parent, "model-sizes");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn middle_read_crosses_four_mib() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-middle");
+    let input = format!("if={}", fixture.mount.join("large").display());
+    let out = client(
+        "/usr/bin/dd",
+        &[
+            OsStr::new(&input),
+            OsStr::new("bs=32"),
+            OsStr::new("iflag=skip_bytes,fullblock"),
+            OsStr::new("skip=4194293"),
+            OsStr::new("count=1"),
+            OsStr::new("status=none"),
+        ],
+    );
+    assert_success(&out);
+    let expected: Vec<_> = (4_194_293..4_194_325)
+        .map(|offset| u8::try_from(offset % 251).unwrap())
+        .collect();
+    assert_eq!(out.stdout, expected);
+    shutdown(&fixture, parent, "model-middle");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn oversized_file_fails_without_bytes() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-oversized");
+    let trace = fixture.signals.join("model-oversized-fuse.log");
+    refused_client(
+        &trace,
+        "/usr/bin/cat",
+        &[fixture.mount.join("oversized").as_os_str()],
+        &[(1, -95), (3, -95), (14, -95), (52, -95)],
+    );
+    shutdown(&fixture, parent, "model-oversized");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn mutations_are_refused_without_model_calls() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-mutations");
+    let file = fixture.mount.join("one");
+    let missing = fixture.mount.join("missing");
+    let trace = fixture.signals.join("model-mutations-fuse.log");
+    refused_client(&trace, "/usr/bin/cat", &[missing.as_os_str()], &[(1, -2)]);
+    refused_client(
+        &trace,
+        "/usr/bin/touch",
+        &[missing.as_os_str()],
+        &[(4, -30), (8, -30), (14, -30), (35, -30)],
+    );
+    refused_client(&trace, "/usr/bin/rm", &[file.as_os_str()], &[(10, -30)]);
+    let output_path = format!("of={}", file.display());
+    refused_client(
+        &trace,
+        "/usr/bin/dd",
+        &[
+            OsStr::new("if=/dev/zero"),
+            OsStr::new("bs=1"),
+            OsStr::new("count=1"),
+            OsStr::new("conv=notrunc"),
+            OsStr::new(&output_path),
+        ],
+        &[(14, -30), (16, -30)],
+    );
+    refused_client(
+        &trace,
+        "/usr/bin/mv",
+        &[file.as_os_str(), missing.as_os_str()],
+        &[(12, -30), (45, -22)],
+    );
+    let out = client("/usr/bin/cat", &[file.as_os_str()]);
+    assert_success(&out);
+    assert_eq!(out.stdout, [0]);
+    shutdown(&fixture, parent, "model-mutations");
+    // The read-only operation words are from the recorded RPC requests.
+    let calls = fs::read_to_string(fixture.signals.join("model-mutations-rpc.log")).unwrap();
+    assert_ne!(calls, "");
+    for call in calls.lines() {
+        assert!(
+            matches!(call, "1 132" | "1 65537" | "52 527" | "52 533"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn later_read_sees_changed_model_bytes() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-change");
+    let file = fixture.mount.join("one");
+    let out = client("/usr/bin/cat", &[file.as_os_str()]);
+    assert_success(&out);
+    assert_eq!(out.stdout, [0]);
+    fixture.mark("change");
+    let out = client("/usr/bin/cat", &[file.as_os_str()]);
+    assert_success(&out);
+    assert_eq!(out.stdout, b"changed");
+    shutdown(&fixture, parent, "model-change");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn follows_a_relative_link() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    let link = fixture.mount.join("relative");
+    let out = client("/usr/bin/cat", &[link.as_os_str()]);
+    assert_success(&out);
+    assert_eq!(out.stdout, [0]);
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn dangling_link_is_listed_but_cannot_be_opened() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    let link = fixture.mount.join("dangling");
+    let out = client("/usr/bin/ls", &[OsStr::new("-ld"), link.as_os_str()]);
+    assert_success(&out);
+    assert!(out.stdout.starts_with(b"l"));
+    assert!(out.stdout.ends_with(b" -> absent\n"));
+    assert_success(&request_output(io_process("dangling", UID, GID, None)));
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn looping_link_gets_the_kernel_error() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    assert_success(&request_output(io_process("loop", UID, GID, None)));
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn readlink_returns_exact_model_octets() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    for (name, target) in [
+        ("relative", b"./one".as_slice()),
+        ("link-shaped-mount", b"#vol.only1."),
+    ] {
+        let link = fixture.mount.join(name);
+        let out = client("/usr/bin/readlink", &[OsStr::new("-n"), link.as_os_str()]);
+        assert_success(&out);
+        assert_eq!(out.stdout, target);
+    }
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn mount_point_is_refused_without_showing_a_link() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    let listed = names(&fixture, &fixture.mount);
+    let trace = fixture.signals.join("model-links-fuse.log");
+    for name in ["mount", "no-execute"] {
+        assert!(listed.iter().any(|entry| entry == name));
+        let path = fixture.mount.join(name);
+        refused_client(
+            &trace,
+            "/usr/bin/ls",
+            &[OsStr::new("-ld"), path.as_os_str()],
+            &[(1, -95)],
+        );
+        refused_client(
+            &trace,
+            "/usr/bin/readlink",
+            &[path.as_os_str()],
+            &[(1, -95)],
+        );
+    }
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn set_uid_root_gains_nothing() {
+    let fixture = Fixture::new();
+    for action in ["model-setuid", "model-setgid"] {
+        let _ = fs::remove_file(fixture.signals.join("mounted"));
+        let parent = boot(&fixture, action);
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        let mut entries = mount_entries_at(&table, &fixture.mount).unwrap();
+        let entry = entries.next().expect("missing fixture mountinfo entry");
+        assert_eq!(entries.next(), None, "stacked fixture mounts");
+        assert_eq!(entry.filesystem, b"fuse");
+        assert_eq!(entry.source, b"ironafs");
+        for flag in [b"nosuid".as_slice(), b"nodev"] {
+            assert!(
+                entry
+                    .options
+                    .split(|byte| *byte == b',')
+                    .any(|option| option == flag),
+                "missing mount option {} in {entry:?}",
+                String::from_utf8_lossy(flag)
+            );
+        }
+        let exe = fixture.mount.join("set-id");
+        let out = client(
+            "/usr/bin/stat",
+            &[OsStr::new("-c"), OsStr::new("%a"), exe.as_os_str()],
+        );
+        assert_success(&out);
+        assert_eq!(str::from_utf8(&out.stdout).unwrap().trim(), "755");
+        let out = request_output(launch(UID, GID, &exe, &[OsStr::new("--dump")]));
+        assert_success(&out);
+        assert_dump_ids(&out.stdout);
+        shutdown(&fixture, parent, action);
+    }
+}
+
+#[track_caller]
+fn assert_dump_ids(stdout: &[u8]) {
+    let dump = str::from_utf8(stdout).unwrap();
+    for (label, expected) in [("uid:", UID), ("euid:", UID), ("gid:", GID), ("egid:", GID)] {
+        let mut values = dump.lines().filter_map(|line| line.strip_prefix(label));
+        assert_eq!(
+            values.next().map(|value| value.trim().parse::<u32>()),
+            Some(Ok(expected)),
+            "missing or unexpected {label} in {dump:?}"
+        );
+        assert_eq!(values.next(), None, "duplicate {label} in {dump:?}");
+    }
+}
+
+fn io_process(mode: &str, uid: u32, gid: u32, stream: Option<UnixStream>) -> Child {
+    let mut command = user_command(uid, gid);
+    command
+        .arg(env::current_exe().unwrap())
+        .args(["--exact", IO_CHILD, "--nocapture"])
+        .env(IO_MODE, mode)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(stream) = stream {
+        command.stdin(Stdio::from(OwnedFd::from(stream)));
+    }
+    command.spawn().unwrap()
+}
+
+#[test]
+fn io_child() {
+    let Ok(mode) = env::var(IO_MODE) else { return };
+    let fixture = Fixture::paths();
+    match mode.as_str() {
+        "dangling" | "loop" => {
+            let errno = if mode == "dangling" { 2 } else { 40 };
+            assert_eq!(
+                File::open(fixture.mount.join(&mode))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(errno)
+            );
+        }
+        "fd-open" | "fd-read" => {
+            let stream = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
+            stream.set_read_timeout(Some(REQUEST_WAIT)).unwrap();
+            stream.set_write_timeout(Some(REQUEST_WAIT)).unwrap();
+            let path = fixture.mount.join("one");
+            if mode == "fd-open" {
+                let file = File::open(path).unwrap();
+                ironafs_os::send_fd(&stream, file.as_fd()).unwrap();
+            } else {
+                let mut file = File::from(ironafs_os::receive_fd(&stream).unwrap());
+                let mut byte = [255];
+                file.read_exact(&mut byte).unwrap();
+                assert_eq!(byte, [0]);
+                assert_eq!(File::open(path).unwrap_err().raw_os_error(), Some(13));
+            }
+        }
+        "first" | "second" | "unmount" => {
+            let mut file = File::open(fixture.mount.join("piece")).unwrap();
+            let task = fs::read_link("/proc/thread-self").unwrap();
+            fs::write(
+                fixture.signals.join(format!("{mode}-task")),
+                task.as_os_str().as_encoded_bytes(),
+            )
+            .unwrap();
+            fixture.mark(&format!("{mode}-open"));
+            fixture.wait_for_signal(&format!("{mode}-go"), GO_WAIT);
+            fixture.mark(&format!("{mode}-reading"));
+            let error = file.read(&mut [0]).unwrap_err();
+            eprintln!("read error: {error}");
+            std::process::exit(if error.raw_os_error() == Some(110) {
+                110
+            } else {
+                1
+            });
+        }
+        _ => panic!("unknown fixture I/O mode"),
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn passed_descriptor_reads() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-descriptor");
+    let (send, receive) = UnixStream::pair().unwrap();
+    let opener = io_process("fd-open", UID, GID, Some(send));
+    let reader = io_process("fd-read", UID + 1, GID + 1, Some(receive));
+    assert_success(&request_output(opener));
+    assert_success(&request_output(reader));
+    shutdown(&fixture, parent, "model-descriptor");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn busy_mount_detaches_lazily() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-busy-detach");
+    let (send, receive) = UnixStream::pair().unwrap();
+    receive.set_read_timeout(Some(REQUEST_WAIT)).unwrap();
+    let opener = io_process("fd-open", UID, GID, Some(send));
+    let held = ironafs_os::receive_fd(&receive).unwrap();
+    assert_success(&request_output(opener));
+
+    let ordinary = Command::new("/usr/bin/timeout")
+        .args([
+            "--signal=KILL",
+            "5s",
+            "/usr/bin/umount",
+            "--internal-only",
+            "--no-canonicalize",
+            "--",
+        ])
+        .arg(&fixture.mount)
+        .spawn()
+        .unwrap();
+    assert_eq!(bounded_output(ordinary).status.code(), Some(32));
+    assert!(is_mounted(&fixture.mount).unwrap());
+    kill_serving_process(&fixture);
+    assert_eq!(parent_status(parent), 137);
+    assert!(!is_mounted(&fixture.mount).unwrap());
+    drop(held);
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn silent_reads_and_interrupt_end_within_queue_bound() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-silent");
+    let mut first = io_process("first", UID, GID, None);
+    let mut second = io_process("second", UID, GID, None);
+    fixture.wait_for_signal("first-open", REQUEST_WAIT);
+    fixture.wait_for_signal("second-open", REQUEST_WAIT);
+    fixture.mark("silence");
+    let clock = SystemClock::new(OsTime);
+    let started = clock.awake().unwrap();
+    fixture.mark("first-go");
+    fixture.wait_for("silent-read");
+    fixture.mark("second-go");
+    fixture.wait_for("second-reading");
+    let task = fs::read_to_string(fixture.signals.join("second-task")).unwrap();
+    let waited = poll_awake(WITNESS_WAIT, || {
+        assert!(second.try_wait().unwrap().is_none());
+        fs::read_to_string(format!("/proc/{task}/status"))
+            .unwrap()
+            .lines()
+            .any(|line| line.starts_with("State:\tS") || line.starts_with("State:\tD"))
+    });
+    assert!(waited, "second reader did not queue");
+    assert!(
+        first.try_wait().unwrap().is_none(),
+        "first read ended before the interrupt"
+    );
+    assert_success(&bounded_output(
+        Command::new("/usr/bin/kill")
+            .args(["-INT", &second.id().to_string()])
+            .spawn()
+            .unwrap(),
+    ));
+    let first = within_queue_bound(first, &clock, started, Duration::from_secs(30));
+    assert_eq!(first.status.code(), Some(110), "{first:?}");
+    let second = within_queue_bound(second, &clock, started, Duration::from_secs(60));
+    assert_eq!(second.status.signal(), Some(2), "{second:?}");
+    fixture.outside_unmount();
+    // The kernel can decline a write to an interrupted request.
+    assert!(matches!(parent_status(parent), 0 | 1));
+}
+
+/// Reap a late reader too, while still asserting the request's awake-time bound.
+#[track_caller]
+fn within_queue_bound(
+    child: Child,
+    clock: &SystemClock<OsTime>,
+    started: ironafs_time::AwakeInstant,
+    bound: Duration,
+) -> Output {
+    let expected = started.checked_add(bound).unwrap();
+    let reap_until = expected.checked_add(REQUEST_WAIT).unwrap();
+    let output = output_until(child, clock, reap_until);
+    assert!(
+        clock.awake().unwrap() <= expected,
+        "reader exceeded its queue bound"
+    );
+    output
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn outside_unmount_ends_slow_read() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-unmount");
+    let reader = io_process("unmount", UID, GID, None);
+    fixture.wait_for_signal("unmount-open", REQUEST_WAIT);
+    fixture.mark("silence");
+    fixture.mark("unmount-go");
+    fixture.wait_for("silent-read");
+    fixture.outside_unmount();
+    let reader = request_output(reader);
+    assert!(matches!(reader.status.code(), Some(1 | 110)), "{reader:?}");
+    assert!(matches!(parent_status(parent), 0 | 1));
+    assert!(!is_mounted(&fixture.mount).unwrap());
+}

@@ -6,11 +6,13 @@
 //! Integration tests for `ironafs-test-support`, through its public API.
 
 mod bulk_bytes;
+mod contract;
 mod exhaustive;
 mod property;
 mod regressions;
 mod scripted;
 mod scripted_capabilities;
+mod scripted_operations;
 mod scripted_stream;
 mod seams;
 mod support;
