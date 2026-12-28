@@ -3,7 +3,7 @@
 
 # Contributing
 
-IronAFS is in its design phase, so the most useful contributions right now are
+IronAFS is in early development, and the most useful contributions right now are
 comments on the [decisions](docs/adr/README.md) and the
 [research](docs/research/). Open an issue for design feedback or questions;
 the maintainer routes any review it needs. Code contributions follow the
