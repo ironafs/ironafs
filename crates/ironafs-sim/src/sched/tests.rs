@@ -1245,26 +1245,30 @@ fn push_first_arrival_latency_overflow_fails_and_zero_attempts_needs_no_arrival(
 #[test]
 fn an_overflowing_push_does_not_stop_a_release_of_the_same_poll() {
     let config = Config::new("overflow-and-release", 3);
-    let push = Push {
+    let unending = Push {
         timeout: Duration::MAX,
         ..push_to_zero(7)
     };
-    let once = |replay| {
-        let world = SharedWorld::new(0, Some(push.clone()));
-        run_shared(&config, None, replay, None, |setup| {
-            caller_and_acceptor(setup, &world, b"push and release");
-        })
-    };
-    let (outcome, shared) = once(None);
-    assert_time_overflowed(&outcome);
-    assert!(
-        outcome.trace.contains(" world reply c0 6c617465\n"),
-        "{}",
-        outcome.trace
-    );
-    assert!(!outcome.trace.contains(" world push "), "{}", outcome.trace);
-    assert!(shared.lock().held.is_empty());
-    assert_replays(&outcome, |replay| once(replay).0);
+    // The expiry overflows, or the first arrival does.
+    let called: fn(&State) -> bool = |state| queued(state, EventKind::Delivery);
+    for (push, slow) in [(unending, None), (push_to_zero(7), Some(called))] {
+        let once = |replay| {
+            let world = SharedWorld::new(0, Some(push.clone()));
+            run_shared(&config, None, replay, slow, |setup| {
+                caller_and_acceptor(setup, &world, b"push and release");
+            })
+        };
+        let (outcome, shared) = once(None);
+        assert_time_overflowed(&outcome);
+        assert!(
+            outcome.trace.contains(" world reply c0 6c617465\n"),
+            "{}",
+            outcome.trace
+        );
+        assert!(!outcome.trace.contains(" world push "), "{}", outcome.trace);
+        assert!(shared.lock().held.is_empty());
+        assert_replays(&outcome, |replay| once(replay).0);
+    }
 }
 
 #[test]
