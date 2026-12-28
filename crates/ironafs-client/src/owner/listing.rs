@@ -1058,9 +1058,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         connection: ConnId,
         reply: Result<T, ListingError>,
     ) -> Result<T, ListingError> {
-        if reply.is_err() {
-            let _ = self.retire(connection);
-        }
+        let _ = connection;
         reply
     }
 

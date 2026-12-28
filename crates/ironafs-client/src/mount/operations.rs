@@ -537,7 +537,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             handle: Some(handle.locations()?),
         };
         let outcome = self.owner.prepare_crossing(self.request, input, operation);
-        if outcome.finished {
+        if outcome.finished && self.crossing.is_none() {
             handle.finish();
         }
         self.crossing_answer(outcome, handle.file(), kind)
