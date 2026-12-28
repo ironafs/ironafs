@@ -6,11 +6,14 @@
 Status: accepted (2026-12-26). The owner decided the first paragraphs of points
 1 and 2 on that day. The rest, point 3 with it, was proposed by the
 maintainer's controller session and takes effect with the owner's approval of
-this record's merge. Part of issue #90; it has no design issue of its own.
+this record's merge. The original decision was part of issue #90 and had no
+design issue of its own. The record was amended 2026-12-27 (#606).
 Class S. Where nothing may be kept between requests, it partly supersedes C22,
 point 7 (Firm), and C20, point 1 (Working), of
 [ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,
 point 4 (Working), read for two file times; neither is superseded.
+For the lab mount's crossing under ADR 0015 only, it also partly supersedes
+C11, point 1 (Working).
 Numbers 0012 to 0014 are held by drafts that have not landed.
 
 ## Context
@@ -92,9 +95,10 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
    - A time that the server did send, that the reply at hand carries and that
      cannot be represented is still an error. A time the reply has no field
      for fails nothing.
-3. **What a node and a handle may keep.** **Working,** as an exception to C20,
-   point 1. Revisit if: the specification of such a mount shows that it needs
-   something else, or can do with less.
+3. **Crossing anchors and what a node and a handle may keep.** **Working,**
+   as an exception to C20, point 1, and, for the lab mount's crossing under
+   ADR 0015 only, to C11, point 1. Revisit if: the specification of such a
+   mount shows that it needs something else, or can do with less.
    - **A node** may keep its object's identity (C11, point 1) and what the check
      of an earlier lookup needs: which credential context, at which generation,
      looked it up on which binding (vfs-contract.md, 5.4, point 6, with its one
@@ -105,6 +109,13 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      directory, also the snapshot and the state of its cookies. All of it is
      bound to the handle's context and generation (C13, point 1). Its open mode
      and its binding are the client's own, and no data from a call.
+   - **For the lab mount's crossing under ADR 0015,** a node or handle may
+     also keep a bounded chain of holding directory and mount-point file ids,
+     component names, target volume names and root file ids. The chain has
+     its own identity and lifetime, independent of node ids. A handle may
+     keep its open's location evidence for each volume on that chain. Point 1's
+     comparison and refusal rules apply to each of them. A node keeps no
+     location evidence. The mount specification says how the chain is checked.
    - **The rights at open only narrow.** Current rights are fetched afresh for
      each operation. Where the layer can tell which open an operation belongs
      to, the operation gets no more than that open's rights and the current ones
@@ -136,6 +147,7 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
 |---|---|---|
 | C22, point 7 (Firm) | "the cookie is checked against the handle's own snapshot, not against the directory's live version." | point 1, only where nothing may be kept between requests |
 | C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | the same, but for the snapshot of point 1 and, with the merge of this record, for the closed lists of point 3 |
+| C11, point 1 (Working) | "A mount point anchor is the node id of that mount point, whose own key carries its own anchor, so the anchor names the whole chain of mounts." | for the lab mount's crossing under ADR 0015, point 3 gives the crossing chain its own identity |
 
 Read, not superseded:
 
@@ -176,7 +188,8 @@ C22, point 6, and the last sentence of C22, point 7, are applied.
   both times, and `ironafs-fuse` sets every basic bit of the mask. Both change
   with the first code that serves attributes from a server. No core serves such
   a listing yet.
-- **Nothing here opens a gate.** ADR 0015, "Prerequisites", stays as it is.
+- **Nothing here opens a gate.** ADR 0015, "Prerequisites", governs the
+  gates, the evidence and the approval of each run.
 
 ## Alternatives considered
 
@@ -264,3 +277,48 @@ review records and research notes. Searched: "C22" with points 6 and 7, "C20",
 **For each actor:** the rules bind the client's code and its specifications.
 They ask nothing of the maintainer's session, of contributors and their agents,
 or of bots, so no instruction to any of them changes.
+
+**Amendment of 2026-12-27 (#606), point 3.** The owner decided the exact
+wording in #606, drafted by `codex:gpt-6.2-sol`. For the lab mount's crossing
+under ADR 0015, bounded chains have their own identity and lifetime under a
+limited exception to C11, point 1. Handles may keep their open's location
+evidence for each chain volume and apply point 1's comparison and refusal
+rules to each volume. A chain's lifetime is independent of node ids, not of
+its holders: it ends at the latest with the last node or handle that keeps it.
+
+The design uses the B8 and L11 observations of mount-point text and the
+explicit read/write form. Its reviews by `gemini:gemini-4-neon-high` were
+round 1 FAIL 2/5/2, round 2 FAIL 0/2/2 and round 3 PASS 0/0/0, in
+blockers/majors/minors. The same seat's review of the ADR text was FAIL
+0/2/2. The repairs date the index and status pointers and add both Review
+entries. One sentence outside the wording decided in #606 changes too: in
+"Consequences", ADR 0015, "Prerequisites", "stays as it is" became "governs
+the gates, the evidence and the approval of each run", because #590 and #606
+amend that section. It takes effect with the owner's approval of the merge. Gemini's second
+reading was PASS 0/0/1, for a sentence of the sweep below, which was
+corrected. The second seat is a fresh session of
+`claude-code:claude-opus-5-6`. It is not independent: the same model wrote
+most of ADRs 0015 and 0016 and part of this amendment. No independent
+family was available, because the owner had asked to save GLM's quota, and
+the owner decided this exception on 2026-12-27. Its first reading was FAIL
+0/1/3, security PASS: the major was its own missing independence, before
+the exception. The three minors were repaired in both ADRs and the index.
+Both seats then read the text again. Gemini: PASS 0/0/2, security PASS.
+Claude: PASS 0/0/3, security PASS. These findings, all on this record's
+words, were repaired and nothing else changed.
+
+The repository sweep checked C11, point 1, the anchor and kept-state rules,
+and the ADR references. It updated ADR 0004's overview, core and the ADR
+index, and the summary in callbacks.md, 5.1.1. The location, node and handle
+rules in first-read-only-mount.md, and the notes on the uncached mount in
+vfs-contract.md (5.5, point 3; Q11 and Q12) and volume-incarnation.md
+(section 1; 5.4, point 1), cover the narrower current one-volume path.
+vfs-contract.md, 5.4, point 6, is the general rule and stays; #594 adds an
+exception to it for the lab mount's crossing. #594 specifies the chain checks
+and per-volume comparison before crossing code can use the exception.
+
+The maintainer's session checks the evidence for chain lifetimes and the
+per-volume comparisons, and obtains separate owner approval for each run
+under ADR 0015. Contributors and their agents specify, implement, test or
+review those rules as their roles require. Bots run automated checks and
+report their results.
