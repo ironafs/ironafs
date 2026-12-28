@@ -1484,7 +1484,8 @@ real-server mount run is recorded in
 the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
 
 **B10. Changing directory.** EXECUTED with the model mount and kernel
-acceptance fixture at two revisions from PR #614 for #594. Each CI run
+acceptance fixture at two revisions from PR #614 for #594, then with the
+#616 directory-search changes below. Each CI run
 had one GitHub-hosted job for each combination of Ubuntu 24.04 and 26.04
 with x86-64 and Arm64.
 
@@ -1498,11 +1499,51 @@ with x86-64 and Arm64.
   an ordinary directory and a crossed entrance. The earlier `fchdir` and
   32-crossing `chdir` tests appear only in the first revision.
 
-The kernel releases were not recorded for either run. The FUSE messages
-from the first four jobs were not recorded.
-An ACCESS refusal is inferred from the mount's mask handling `[O1: INSPECTED]`.
-The per-command ACCESS masks and counts for lookup and `ls` are MISSING.
-The measurement is in 10.5.
+The kernel releases were not recorded for those two runs. The FUSE
+messages from the first four jobs were not recorded. For those revisions,
+an ACCESS refusal is inferred from the mount's mask handling `[O1: INSPECTED]`.
+
+CI run [52268114879](https://github.com/ironafs/ironafs/actions/runs/52268114879),
+revision `c20954ba11ecea83d6c9df9672eb6b725124d75f`, started 2026-12-28
+at about 09:43 UTC, recorded the five probes of 10.5 on all four systems.
+The fixture's `probes.log` extracts are retained in that run's job logs.
+Ubuntu 24.04 ran kernel `7.0.0-1020-azure`; Ubuntu 26.04 ran
+`7.0.0-1024-azure`. On each Ubuntu version, the x86-64 and Arm64 counts
+agreed. The first probe block used the crossed entrance `left/enter`;
+the second used the ordinary directory `many`, holding 768 files.
+ACCESS below gives the count and raw mask; zero means no ACCESS request
+was observed. The other columns count requests of the named opcode,
+with RPC calls alongside.
+
+| Ubuntu | Path | Probe | ACCESS (mask) | LOOKUP | GETATTR | OPENDIR | READDIR | RPC |
+|---|---|---|---|---|---|---|---|---|
+| 24.04 | `left/enter` | `access(X_OK)` | 1 (1) | 2 | 0 | 0 | 0 | 24 |
+| 24.04 | `left/enter` | pathname lookup | 0 | 2 | 1 | 0 | 0 | 24 |
+| 24.04 | `left/enter` | `ls` | 0 | 4 | 2 | 1 | 2 | 80 |
+| 24.04 | `left/enter` | `ls -l` | 0 | 23 | 7 | 1 | 2 | 295 |
+| 24.04 | `left/enter` | `ls -ld` | 0 | 6 | 1 | 0 | 0 | 52 |
+| 24.04 | `many` | `access(X_OK)` | 1 (1) | 1 | 0 | 0 | 0 | 8 |
+| 24.04 | `many` | pathname lookup | 0 | 1 | 1 | 0 | 0 | 8 |
+| 24.04 | `many` | `ls` | 0 | 2 | 2 | 1 | 3 | 31 |
+| 24.04 | `many` | `ls -l` | 0 | 1540 | 770 | 1 | 3 | 10025 |
+| 24.04 | `many` | `ls -ld` | 0 | 3 | 1 | 0 | 0 | 18 |
+| 26.04 | `left/enter` | `access(X_OK)` | 1 (1) | 2 | 0 | 0 | 0 | 24 |
+| 26.04 | `left/enter` | pathname lookup | 0 | 2 | 1 | 0 | 0 | 24 |
+| 26.04 | `left/enter` | `ls` | 0 | 15 | 2 | 1 | 2 | 269 |
+| 26.04 | `left/enter` | `ls -l` | 0 | 46 | 2 | 1 | 2 | 602 |
+| 26.04 | `left/enter` | `ls -ld` | 0 | 6 | 0 | 0 | 0 | 52 |
+| 26.04 | `many` | `access(X_OK)` | 1 (1) | 1 | 0 | 0 | 0 | 8 |
+| 26.04 | `many` | pathname lookup | 0 | 1 | 1 | 0 | 0 | 8 |
+| 26.04 | `many` | `ls` | 0 | 773 | 2 | 1 | 3 | 6199 |
+| 26.04 | `many` | `ls -l` | 0 | 4611 | 2 | 1 | 3 | 27687 |
+| 26.04 | `many` | `ls -ld` | 0 | 3 | 0 | 0 | 0 | 18 |
+
+This is what each kernel did in one run, with this model and these
+commands, not a rule for another run or kernel. Counts of other opcodes
+are omitted: an asynchronous handle release can fall under the next
+probe. MISSING: the kernel releases and first run's FUSE messages for the
+two earlier revisions, and the two-account cache measurements still
+required by Q2. These probes do not settle Q2.
 
 ## 13. Open questions
 

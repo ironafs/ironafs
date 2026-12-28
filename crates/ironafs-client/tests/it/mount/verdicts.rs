@@ -398,7 +398,7 @@ fn lengths_not_served() {
 }
 
 #[test]
-fn empty_access_ignores_attribute_time_in_both_modes() {
+fn empty_and_search_access_ignore_attribute_time_in_both_modes() {
     for crossed in [false, true] {
         let rig = Rig::new();
         let mut owner = rig.owner();
@@ -422,6 +422,19 @@ fn empty_access_ignores_attribute_time_in_both_modes() {
             patch(&mut status, 36, 0o755);
             patch(&mut status, 52, 1 << 31);
             access_case(&rig, &mut mount, node, 0, Some(&status), expected, false);
+            access_case(
+                &rig,
+                &mut mount,
+                node,
+                AccessMask::EXECUTE,
+                Some(&status),
+                if kind == 2 {
+                    Ok(())
+                } else {
+                    Err(VfsError::Access)
+                },
+                false,
+            );
         }
     }
 }

@@ -162,6 +162,7 @@ finally:
         &[],
     ));
     assert_success(&output);
+    super::acceptance::wait_for_releases(&fixture, MODEL);
     let fuse = trace(&fixture, MODEL, "fuse");
     assert_lookup_inodes(&fuse);
     assert!(super::acceptance::trace_access(&fuse, &trace(&fixture, MODEL, "rpc")) > 0);
