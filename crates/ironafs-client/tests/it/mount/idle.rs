@@ -3,27 +3,10 @@
 
 //! Idle input at the first drain of a send-limited mount request.
 
-use std::net::SocketAddrV4;
-
-use ironafs_client::SendLimit;
 use ironafs_rx::packet::DropReason;
-use ironafs_time::BootInstant;
 
 use super::*;
 use crate::script::{QUESTION, UnexpectedCutoff};
-
-fn limited_owner(rig: &Rig) -> Owner<'_, Script> {
-    let limit = SendLimit::new(
-        SocketAddrV4::new(VL, 7003),
-        SocketAddrV4::new(FILE, 7000),
-        BootInstant::from_nanos(5_000_000_000),
-        BootInstant::from_nanos(10_000_000_000),
-        rig.time.sample().unwrap(),
-        &UnexpectedCutoff,
-    )
-    .unwrap();
-    rig.owner().with_send_limit(limit)
-}
 
 fn root_attributes(rig: &Rig, mount: &mut Runner<'_, '_>) -> Completion {
     let (env, caller) = rig.caller(mount);
@@ -47,7 +30,7 @@ fn assert_idle_data_drain_writes_nothing(script: &Script) {
 #[test]
 fn limited_mount_cannot_use_idle_data_for_the_next_location_call() {
     let rig = Rig::new();
-    let mut owner = limited_owner(&rig);
+    let mut owner = rig.limited_owner(&UnexpectedCutoff);
     let mut mount = rig.mount(&mut owner);
     let mut idle = rig.frames.replies[0].clone();
     patch(&mut idle, 992, VOLUME + 2);
@@ -66,7 +49,7 @@ fn limited_mount_cannot_use_idle_data_for_the_next_location_call() {
 #[test]
 fn limited_mount_discards_matching_idle_file_data_on_the_kept_connection() {
     let rig = Rig::new();
-    let mut owner = limited_owner(&rig);
+    let mut owner = rig.limited_owner(&UnexpectedCutoff);
     let mut mount = rig.mount(&mut owner);
     let mut idle = rig.frames.replies[2].clone();
     patch(&mut idle, 12, 4096);
@@ -94,7 +77,7 @@ fn limited_mount_discards_matching_idle_file_data_on_the_kept_connection() {
 #[test]
 fn limited_mount_drops_idle_identity_and_counts_a_possible_break() {
     let rig = Rig::new();
-    let mut owner = limited_owner(&rig);
+    let mut owner = rig.limited_owner(&UnexpectedCutoff);
     let mut mount = rig.mount(&mut owner);
     let writes = rig.script.writes();
     let script = rig.script.clone();
@@ -132,7 +115,7 @@ fn limited_mount_drops_idle_identity_and_counts_a_possible_break() {
 #[test]
 fn limited_mount_refuses_a_full_idle_queue_without_sending() {
     let rig = Rig::new();
-    let mut owner = limited_owner(&rig);
+    let mut owner = rig.limited_owner(&UnexpectedCutoff);
     let mut mount = rig.mount(&mut owner);
     for _ in 0..1025 {
         rig.script.read(suspect());
