@@ -2122,11 +2122,12 @@ servers the OpenAFS 1.8.16.1-1 packages. The mount program was built from
 Tcpdump 4.99.5-2 recorded both sides of the cut. The maintainer keeps the
 evidence archive, SHA-256
 `121e62082791928e327c27dc443625f8a3ae9d109054cd0ae6a9fc49a699c792`.
-Versions and capture counts come from its logs, the build facts from the
-build's record, and the rest from the table made from the archive.
-The run exited 0. Before the mount started, the standard client on the
-first server had made the large file and three links with ordinary
-commands, open to everyone. The listing showed exactly the 6 expected names
+The date, the versions, the capture counts and how the files were made
+come from its logs, the build facts from the build's record, and the rest
+from the table made from the archive.
+The run exited 0. Before the mount started, the large file and three
+links had been made through the standard client on the first server, open
+to everyone. The listing showed exactly the 6 expected names
 `large.bin`, `link.file`, `link.long`, `link.none`, `p64k.bin` and `small.txt`.
 
 | Entry | Reported type | Octets | Mode | Link count | Target returned |
@@ -2146,9 +2147,9 @@ Each target was exact.
 
 The tail read began in the middle of a piece and ran before the whole-file
 read. At offset 0, all 6 requests returned 262,144 correct octets each. At
-each other piece offset through 4,194,304, both requests returned 262144
+each other piece offset through 4,194,304, both requests returned 262,144
 correct octets each. At 4,456,448, the largest offset asked for, both returned
-43563 correct octets each. The table counts requests by offset and gives
+43,563 correct octets each. The table counts requests by offset and gives
 no order.
 
 Unmount exited 0 at 33.47 s. The mount was gone from the mount table.
