@@ -1055,7 +1055,11 @@ this page's `[OWN]` where no other tag stands.
      of their own, and detach times that fit them; the lab mode has no way to
      change the bounds. Each deadline and wait in the child, including startup,
      requests, drains and calls, ends at the earlier of its own bound and the
-     mark.
+     mark. The owner's bounded 1 ms socket read wait (`Datagram::wait_read`)
+     runs only while the earliest due time, the mark included, is at least
+     10 ms away; nearer than 10 ms it uses `Clock::wait`, and every return
+     from the socket wait samples the boot clock and triggers the cutoff on a
+     mark, end or clock failure before any read or send.
    - **End the child.** A watcher separate from the awake-clock helper is never
      disarmed. It samples the boot clock with its own clock history and no
      shared lock. Sleep for at most 10 ms awake or the time left to the mark,

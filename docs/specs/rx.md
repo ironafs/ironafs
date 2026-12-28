@@ -4319,7 +4319,14 @@ fields and comparisons.
     oversized datagrams and preserves the header prefix needed by the
     before-drop fence. Force a real send `WouldBlock` under egress
     pressure and check at the peer that the refused datagram never
-    arrived. Use in-process loopback for effects it can show and
+    arrived. For the Linux IPv4 socket read wait (`set_read_timeout`,
+    blocking one-byte `peek_from`, restore non-blocking), also measure on
+    Linux: early wake on empty, normal and oversized datagrams without
+    consuming the payload; read-timeout overrun; how `peek_from` surfaces
+    or clears a pending asynchronous error and how the following receive
+    and send behave; and that a failed non-blocking restore leaves the
+    socket permanently refusing later sends and receives without blocking.
+    Use in-process loopback for effects it can show and
     isolated host measurements for the rest. A scripted socket error
     checks owner behaviour only. The rest of Q6 still blocks the other
     driver paths. The lab mount shows them on the exact revision that

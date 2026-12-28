@@ -216,7 +216,8 @@ if it is broken.
 
 1. **Covered:** the `Rpc` and `Disk` interfaces, with their crates,
    shapes, error sets and deadlines; the one blocking primitive,
-   `Clock::wait`, and the waiting primitives built on it; the scheduling
+   `Clock::wait`, and the waiting primitives built on it (with the direct
+   owner's bounded read wait of 5.4, point 5); the scheduling
    model under the simulator (tasks, yield points, the hand-off protocol,
    choosing, time, crash and restart, stuck detection, replay, trace
    rules); the crates that perform real RPC and real file I/O; the rule
@@ -262,7 +263,11 @@ if it is broken.
    one-shot slots, byte-bounded queues, locks) are concrete types in a
    small standard-library crate, `ironafs-sync`, whose only blocking step
    is `Clock::wait`. The native waiting lives in the `Clock`
-   implementation, never in the core.
+   implementation, never in the core. One exception sits outside the
+   four-seam `ironafsd` path: in the direct owner used by the evidence
+   program and lab mount (5.4, point 5), idle polling may call
+   `Datagram::wait_read` for 1 ms on Linux when the earliest due time is
+   at least 10 ms away, falling back to `Clock::wait` otherwise.
 3. **The core exposes loops; others run them.** The core's loops are
    ordinary functions. `ironafsd` spawns the threads that run them in
    production, `ironafs-sim` under test.
@@ -1427,8 +1432,19 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, poll through `Clock::wait` for at
-   most 1 ms, shortened to the next due time.
+   every latched refusal. When idle, if the pre-wait sample and tick used
+   up a due time or made work runnable, return to the turn without
+   waiting. Otherwise, when a handed call is live, no unprogressed early
+   wake is pending, and the earliest due time on either clock (the lab
+   sending mark included) is at least 10 ms away, the owner may call
+   `Datagram::wait_read` for 1 ms; an unsupported wait, a nearer due
+   time, an unhanded call or a pause after a wake without an accepted
+   datagram polls through `Clock::wait` for at most 1 ms, shortened to
+   the next due time. A ready return is a hint only, a non-interruption
+   peek error counts once as a socket hint, a broken socket mode latches
+   permanent refusal, and every return re-samples and arbitrates
+   cancellation, clock health, deadlines and due work before reading or
+   sending.
    ADR 0015's gates hold as written. The lab mount's sending mark ends
    the child even while its binding waits for work (first-read-only-mount.md,
    5.11).
