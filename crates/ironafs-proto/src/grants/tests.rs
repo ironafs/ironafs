@@ -41,7 +41,7 @@ fn only_equal_anonymous_lookup_bit_decides_directory_operations() {
                         (
                             ObjectKind::Directory,
                             true,
-                            Operation::Lookup | Operation::ReadDirectory,
+                            Operation::Lookup | Operation::ReadDirectory | Operation::Search,
                         ) => {
                             if a & 8 == 0 {
                                 Decision::Denied
@@ -91,6 +91,7 @@ fn directory_grants_ignore_every_mode_bit_and_require_raw_agreement() {
     for (a, b, expected) in [
         (8, 8, Decision::Granted),
         (0, 0, Decision::Denied),
+        (7, 7, Decision::Denied),
         (8 | unknown, 8 | unknown, Decision::Granted),
         (unknown, unknown, Decision::Denied),
         (8, 8 | unknown, Decision::Undecided),
@@ -99,7 +100,11 @@ fn directory_grants_ignore_every_mode_bit_and_require_raw_agreement() {
     ] {
         for mode in (0..=0o7777).chain((12..32).map(|bit| 1 << bit)) {
             let grants = grants_from_afs3(kind, Afs3Rights(a, b), mode);
-            for operation in [Operation::Lookup, Operation::ReadDirectory] {
+            for operation in [
+                Operation::Lookup,
+                Operation::ReadDirectory,
+                Operation::Search,
+            ] {
                 assert_eq!(
                     grants.decision(operation),
                     expected,

@@ -14,6 +14,7 @@ use std::{
 };
 
 use ironafs_fuse::init::Negotiated;
+use ironafs_fuse::opcode::Opcode;
 use ironafs_test_support::lock;
 
 use super::*;
@@ -38,6 +39,7 @@ struct ObservedDevice {
     crossing: bool,
     short_reply: std::sync::atomic::AtomicU64,
     local_call: Mutex<Option<(u32, u64)>>,
+    access: Mutex<Option<(u64, u64, u32, u64)>>,
     rpc_log: PathBuf,
 }
 
@@ -57,22 +59,25 @@ impl Device for ObservedDevice {
             let node = u64::from_le_bytes(buf[16..24].try_into().unwrap());
             let uid = u32::from_le_bytes(buf[24..28].try_into().unwrap());
             let mut trace = lock(&self.trace);
-            writeln!(trace, "request {opcode} {unique} {node} {uid}")?;
+            trace.write_all(format!("request {opcode} {unique} {node} {uid}\n").as_bytes())?;
+            if opcode == 34 && count >= 48 {
+                let mask = u32::from_le_bytes(buf[40..44].try_into().unwrap());
+                *lock(&self.access) = Some((unique, node, mask, self.rpc_bytes()?));
+            }
+            if opcode == 1 {
+                let name = buf[40..count].split(|&byte| byte == 0).next().unwrap();
+                trace.write_all(
+                    format!("lookup {unique} {node} {}\n", String::from_utf8_lossy(name))
+                        .as_bytes(),
+                )?;
+            }
             if self.crossing {
                 if matches!(opcode, 2 | 18 | 29 | 42) {
                     *lock(&self.local_call) = Some((opcode, self.rpc_bytes()?));
                 }
-                if opcode == 1 {
-                    let name = buf[40..count].split(|&byte| byte == 0).next().unwrap();
-                    writeln!(
-                        trace,
-                        "lookup {unique} {node} {}",
-                        String::from_utf8_lossy(name)
-                    )?;
-                }
                 if opcode == 28 && count >= 56 {
                     let cookie = u64::from_le_bytes(buf[48..56].try_into().unwrap());
-                    writeln!(trace, "page {unique} {cookie}")?;
+                    trace.write_all(format!("page {unique} {cookie}\n").as_bytes())?;
                 }
                 let condition =
                     fs::read_to_string(self.fixture.signals.join("crossing-condition"))?;
@@ -81,6 +86,13 @@ impl Device for ObservedDevice {
                         .store(unique, std::sync::atomic::Ordering::Relaxed);
                 }
                 lock(&self.actions).crossing = Some(condition);
+            }
+            if !self.crossing {
+                let mut actions = lock(&self.actions);
+                actions.deny_many_lookup =
+                    Some(self.fixture.signals.join("deny-many-lookup").exists());
+                actions.deny_many_fetch =
+                    Some(self.fixture.signals.join("deny-many-fetch").exists());
             }
             if self.fixture.signals.join("change").exists()
                 && !self.fixture.signals.join("change-received").exists()
@@ -102,12 +114,20 @@ impl Device for ObservedDevice {
     fn send(&self, bytes: &[u8]) -> io::Result<usize> {
         let error = i32::from_le_bytes(bytes[4..8].try_into().unwrap());
         let unique = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-        writeln!(lock(&self.trace), "reply {unique} {error} {}", bytes.len())?;
+        lock(&self.trace)
+            .write_all(format!("reply {unique} {error} {}\n", bytes.len()).as_bytes())?;
+        if let Some((request, node, mask, start)) = lock(&self.access).take() {
+            assert_eq!(unique, request);
+            let end = self.rpc_bytes()?;
+            lock(&self.trace).write_all(
+                format!("access {unique} {node} {mask} {error} {start} {end}\n").as_bytes(),
+            )?;
+        }
         if self.crossing && bytes.len() >= 24 && error == 0 {
             let value = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
-            writeln!(lock(&self.trace), "payload {unique} {value}")?;
+            lock(&self.trace).write_all(format!("payload {unique} {value}\n").as_bytes())?;
             if self.short_reply.load(std::sync::atomic::Ordering::Relaxed) == unique {
-                writeln!(lock(&self.trace), "short {unique}")?;
+                lock(&self.trace).write_all(format!("short {unique}\n").as_bytes())?;
                 self.fixture.mark("short-crossing-write");
                 return Ok(bytes.len() - 1);
             }
@@ -120,7 +140,7 @@ impl Device for ObservedDevice {
             self.fixture.wait_for("release-crossing-write");
         }
         let count = self.device.send(bytes)?;
-        writeln!(lock(&self.trace), "sent {unique}")?;
+        lock(&self.trace).write_all(format!("sent {unique}\n").as_bytes())?;
         Ok(count)
     }
 
@@ -191,6 +211,7 @@ fn model_child() {
         crossing,
         short_reply: 0.into(),
         local_call: Mutex::default(),
+        access: Mutex::default(),
         rpc_log,
     };
     let result = serve_models(device, IDS, link);
@@ -213,13 +234,20 @@ pub(super) fn boot(fixture: &Fixture, action: &str) -> Child {
     parent
 }
 
+/// Discard a line whose write has not finished yet.
+fn complete_lines(trace: &str) -> &str {
+    trace
+        .rfind('\n')
+        .and_then(|end| trace.get(..=end))
+        .unwrap_or("")
+}
+
 /// Every handle the kernel was given has had its release answered.
 ///
 /// The kernel sends a release after the client has gone, so a forced unmount
 /// before its reply would end the serving child with an error.
 fn handles_released(trace: &str) -> bool {
-    // The last line can still be in writing.
-    let complete = trace.rsplit_once('\n').map_or("", |(lines, _)| lines);
+    let complete = complete_lines(trace);
     let mut opcodes = std::collections::BTreeMap::new();
     let (mut opened, mut released) = (0, 0);
     for line in complete.lines() {
@@ -249,14 +277,18 @@ fn handles_are_released_when_every_reply_is_sent() {
 }
 
 #[track_caller]
-pub(super) fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
-    let trace = fixture.signals.join(format!("{action}-fuse.log"));
+pub(super) fn wait_for_releases(fixture: &Fixture, action: &str) {
     assert!(
-        poll_awake(WITNESS_WAIT, || handles_released(
-            &fs::read_to_string(&trace).unwrap()
-        )),
+        poll_awake(WITNESS_WAIT, || handles_released(&trace(
+            fixture, action, "fuse"
+        ))),
         "a handle was not released"
     );
+}
+
+#[track_caller]
+pub(super) fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
+    wait_for_releases(fixture, action);
     fixture.unmount(&[]);
     assert_eq!(parent_status(parent), 0);
     assert!(!is_mounted(&fixture.mount).unwrap());
@@ -368,6 +400,7 @@ fn listings_keep_kernel_order() {
         .map(|i| format!("entry-{i:04}-abcdefghijklmnopqrstuvwxyz"))
         .collect();
     assert_eq!(names(&fixture, &fixture.mount.join("many")), many);
+    working_directory(&fixture, "model-listings");
     shutdown(&fixture, parent, "model-listings");
     let trace = fs::read_to_string(fixture.signals.join("model-listings-fuse.log")).unwrap();
     let mut pages = std::collections::BTreeMap::<&str, usize>::new();
@@ -387,6 +420,301 @@ fn listings_keep_kernel_order() {
         }
     }
     assert!(pages.values().any(|count| *count > 1), "{pages:?}");
+}
+
+pub(super) fn trace_access(fuse: &str, rpc: &str) -> usize {
+    let mut count = 0;
+    for line in fuse.lines() {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if let ["access", _, _, _, _, start, end] = fields.as_slice() {
+            let start = start.parse::<usize>().unwrap();
+            let end = end.parse::<usize>().unwrap();
+            eprintln!("{line}\n{}", rpc.get(start..end).unwrap());
+            count += 1;
+        }
+    }
+    count
+}
+
+fn probes_log(fixture: &Fixture) -> File {
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(fixture.signals.join("probes.log"))
+        .unwrap();
+    if log.metadata().unwrap().len() == 0 {
+        let release = fixture.signals.join("kernel-release");
+        assert_success(&request_output(
+            user_command(UID, GID)
+                .args(["/usr/bin/uname", "-r"])
+                .stdout(Stdio::from(File::create(&release).unwrap()))
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
+        let release = fs::read_to_string(release).unwrap();
+        eprintln!("kernel {}", release.trim());
+        log.write_all(format!("kernel {}\n", release.trim()).as_bytes())
+            .unwrap();
+    }
+    log
+}
+
+fn request_name(number: u32) -> String {
+    Opcode::from_u32(number).map_or_else(
+        || format!("opcode-{number}"),
+        |opcode| format!("{opcode:?}").to_ascii_uppercase(),
+    )
+}
+
+fn probe_counts(events: &str) -> String {
+    let mut requests = std::collections::BTreeMap::<u32, usize>::new();
+    let mut masks = std::collections::BTreeMap::<u32, usize>::new();
+    for event in events.lines() {
+        let fields: Vec<_> = event.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["request", opcode, ..] => *requests.entry(opcode.parse().unwrap()).or_default() += 1,
+            ["access", _, _, mask, ..] => *masks.entry(mask.parse().unwrap()).or_default() += 1,
+            _ => (),
+        }
+    }
+    let mut counts = Vec::new();
+    for opcode in [34, 1, 3, 27, 28] {
+        counts.push(format!(
+            "{}={}",
+            request_name(opcode),
+            requests.remove(&opcode).unwrap_or_default()
+        ));
+    }
+    format!("{} masks={masks:?} other={requests:?}", counts.join(" "))
+}
+
+fn request_answers(events: &str) -> String {
+    let mut requests = Vec::new();
+    let mut answers = std::collections::BTreeMap::new();
+    for event in events.lines() {
+        let fields: Vec<_> = event.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["request", opcode, id, ..] => requests.push((opcode.parse::<u32>().unwrap(), *id)),
+            ["reply", id, error, bytes] => {
+                answers.insert(*id, format!("{error}/{bytes}"));
+            }
+            _ => (),
+        }
+    }
+    requests
+        .into_iter()
+        .map(|(opcode, id)| {
+            let missing = if Opcode::from_u32(opcode).is_some_and(|opcode| !opcode.needs_reply()) {
+                "no-reply"
+            } else {
+                "pending"
+            };
+            let answer = answers.get(id).map_or(missing, String::as_str);
+            format!("{}#{id}={answer}", request_name(opcode))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
+    wait_for_releases(fixture, action);
+    let mut log = probes_log(fixture);
+    for (probe, program, flags) in [
+        (
+            "access X_OK",
+            "/usr/bin/python3",
+            &[
+                "-c",
+                "import os, sys; assert os.access(sys.argv[1], os.X_OK)",
+            ][..],
+        ),
+        (
+            "pathname lookup",
+            "/usr/bin/python3",
+            &["-c", "import os, sys; os.lstat(sys.argv[1])"][..],
+        ),
+        ("ls", "/bin/ls", &[][..]),
+        ("ls -l", "/bin/ls", &["-l"][..]),
+        ("ls -ld", "/bin/ls", &["-ld"][..]),
+    ] {
+        let before = complete_lines(&trace(fixture, action, "fuse")).len();
+        let rpc_before = complete_lines(&trace(fixture, action, "rpc")).len();
+        let mut args: Vec<_> = flags.iter().map(OsStr::new).collect();
+        args.push(path.as_os_str());
+        assert_success(&request_output(
+            user_command(UID, GID)
+                .arg(program)
+                .args(&args)
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
+        wait_for_releases(fixture, action);
+        let fuse = trace(fixture, action, "fuse");
+        let events = complete_lines(&fuse).get(before..).unwrap();
+        let rpc = trace(fixture, action, "rpc");
+        let access = trace_access(events, &rpc);
+        let calls = complete_lines(&rpc)
+            .get(rpc_before..)
+            .unwrap()
+            .lines()
+            .count();
+        eprintln!(
+            "{} {probe}: {access} ACCESS requests, {calls} RPCs",
+            path.display()
+        );
+        log.write_all(format!("{probe}: {} RPC={calls}\n", probe_counts(events)).as_bytes())
+            .unwrap();
+    }
+}
+
+fn working_directory(fixture: &Fixture, action: &str) {
+    let script = r#"
+import errno, os, pathlib, sys
+
+root, signals = sys.argv[1:]
+target = root + "/many"
+denial = pathlib.Path(signals) / "deny-many-lookup"
+
+def refused(operation, message):
+    try:
+        operation()
+    except OSError as failure:
+        assert failure.errno == errno.EACCES, (message, failure)
+    else:
+        raise AssertionError(message)
+
+fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.chdir(target)
+    assert os.getcwd() == target, "ordinary chdir did not enter the directory"
+    os.chdir("..")
+    assert os.getcwd() == root, "ordinary ascent did not reach the parent"
+    os.fchdir(fd)
+    assert os.getcwd() == target, "ordinary fchdir did not enter the directory"
+    os.chdir("..")
+    denial.touch()
+    refused(lambda: os.chdir(target), "chdir admitted without lookup permission")
+    assert os.getcwd() == root
+    denial.unlink()
+    os.fchdir(fd)
+    denial.touch()
+    refused(lambda: os.fchdir(fd), "fchdir admitted without lookup permission")
+    assert os.getcwd() == target, "denial moved the working directory"
+    refused(lambda: os.lstat("entry-0767-abcdefghijklmnopqrstuvwxyz"),
+            "relative lookup admitted after revocation")
+    assert os.getcwd() == target
+finally:
+    os.close(fd)
+    if denial.exists():
+        denial.unlink()
+"#;
+    let before = complete_lines(&trace(fixture, action, "fuse")).len();
+    assert_success(&client(
+        "/usr/bin/python3",
+        &[
+            OsStr::new("-c"),
+            OsStr::new(script),
+            fixture.mount.as_os_str(),
+            fixture.signals.as_os_str(),
+        ],
+    ));
+    let fuse = trace(fixture, action, "fuse");
+    assert!(
+        trace_access(
+            complete_lines(&fuse).get(before..).unwrap(),
+            &trace(fixture, action, "rpc")
+        ) > 0
+    );
+    fresh_lookup(fixture, action);
+    trace_probes(fixture, action, &fixture.mount.join("many"));
+}
+
+fn fresh_lookup(fixture: &Fixture, action: &str) {
+    wait_for_releases(fixture, action);
+    let mut log = probes_log(fixture);
+    let script = r#"
+import errno, os, pathlib, sys
+
+root, signals = sys.argv[1:]
+os.chdir(root + "/many")
+denial = pathlib.Path(signals) / "deny-many-fetch"
+denial.touch()
+try:
+    assert os.access(".", os.X_OK), "status did not grant search"
+    try:
+        os.lstat("entry-0766-abcdefghijklmnopqrstuvwxyz")
+    except OSError as failure:
+        assert failure.errno == errno.EACCES, failure
+    else:
+        raise AssertionError("relative lookup reused an earlier grant")
+finally:
+    denial.unlink()
+"#;
+    let before = complete_lines(&trace(fixture, action, "fuse")).len();
+    assert_success(&client(
+        "/usr/bin/python3",
+        &[
+            OsStr::new("-c"),
+            OsStr::new(script),
+            fixture.mount.as_os_str(),
+            fixture.signals.as_os_str(),
+        ],
+    ));
+    let fuse = trace(fixture, action, "fuse");
+    let id = complete_lines(&fuse)
+        .get(before..)
+        .unwrap()
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let fields: Vec<_> = line.split_ascii_whitespace().collect();
+            match fields.as_slice() {
+                ["lookup", id, _, "entry-0766-abcdefghijklmnopqrstuvwxyz"] => Some(*id),
+                _ => None,
+            }
+        })
+        .expect("fresh LOOKUP was not reached");
+    let sent = format!("sent {id}");
+    assert!(
+        poll_awake(WITNESS_WAIT, || complete_lines(&trace(
+            fixture, action, "fuse"
+        ))
+        .lines()
+        .any(|line| line == sent)),
+        "fresh LOOKUP reply was not sent"
+    );
+    let fuse = trace(fixture, action, "fuse");
+    let events = complete_lines(&fuse).get(before..).unwrap();
+    eprintln!("fresh lookup trace:\n{events}");
+    log.write_all(format!("fresh lookup (errno/bytes): {}\n", request_answers(events)).as_bytes())
+        .unwrap();
+    let mut lookups = std::collections::BTreeMap::new();
+    let mut searched = std::collections::BTreeSet::new();
+    let mut refused = false;
+    for event in events.lines() {
+        let fields: Vec<_> = event.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["access", _, node, "1", "0", _, _] => {
+                searched.insert(*node);
+            }
+            ["lookup", id, node, "entry-0766-abcdefghijklmnopqrstuvwxyz"] => {
+                lookups.insert(*id, *node);
+            }
+            ["reply", id, error, bytes] if lookups.contains_key(id) => {
+                assert!(searched.contains(lookups[id]), "no search grant: {events}");
+                assert_eq!((*error, *bytes), ("-13", "16"), "{events}");
+                assert!(events.lines().any(|line| line == format!("sent {id}")));
+                refused = true;
+            }
+            _ => (),
+        }
+    }
+    assert!(refused, "no LOOKUP answered with EACCES: {events}");
 }
 
 const DIGESTS: [(&str, u64, &str); 6] = [

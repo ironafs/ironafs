@@ -5,7 +5,7 @@
 
 use ironafs_proto::{
     Error, ErrorKind, FileId, ObjectKind, Procedure,
-    fs::{FetchPlan, LinkKind, Status},
+    fs::{LinkKind, Status},
 };
 use ironafs_time::Rng;
 use ironafs_vfs::{
@@ -24,7 +24,7 @@ use crate::{
     },
     owner::{
         CrossingCheck, CrossingDecision, CrossingInput, CrossingOperation, CrossingOutcome,
-        FileRead, VolumeRead, check_attributes, check_mount_link_length,
+        FileRead, VolumeRead, check_attributes,
     },
 };
 
@@ -48,6 +48,7 @@ pub(super) struct Operations<'a, 'owner, D> {
 #[derive(Default)]
 pub(super) struct AnswerCheck {
     from_read: bool,
+    read_refusal: bool,
     read: Option<ReadFence>,
     crossing: bool,
 }
@@ -56,6 +57,7 @@ impl AnswerCheck {
     pub(super) const fn from_read() -> Self {
         Self {
             from_read: true,
+            read_refusal: false,
             read: None,
             crossing: false,
         }
@@ -78,6 +80,9 @@ impl AnswerCheck {
             if self.read.is_some() || outcome.is_err() {
                 return (outcome, self.read);
             }
+        } else if self.read_refusal && self.read.is_some() {
+            // The prepared refusal depends on a reply, even for Protocol.
+            return (outcome, self.read);
         } else if !needs_read_check(&outcome) || !self.from_read && outcome.is_err() {
             return (outcome, None);
         }
@@ -89,10 +94,6 @@ impl AnswerCheck {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "inline claim storage needs no allocation at hand-off"
-)]
 pub(super) enum ReadFence {
     Legacy(ReadCheck),
     Crossing(CrossingCheck, CrossingDecision, ClaimAuthority, bool),
@@ -201,26 +202,23 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 if mask.bits() & AccessMask::WRITE != 0 {
                     return Err(VfsError::ReadOnly);
                 }
-                if mask.bits() != 0 {
+                if mask.bits() & AccessMask::READ != 0 {
                     return Err(VfsError::Access);
                 }
-                if self.crossing.is_some() {
-                    self.read_node(
-                        tables,
-                        identity,
-                        CrossingOperation::Access,
-                        |owner, read| read.mount_status(owner, fid, false),
-                    )?;
-                    return Ok(Reply::Done);
-                }
-                let (_, status) = self.node_status(tables, identity)?;
-                let (length, _) = extent(status)?;
-                let plan = if node_kind(status)? == NodeKind::SymbolicLink {
-                    check_mount_link_length(length)
+                let operation = if mask.bits() & AccessMask::EXECUTE != 0 {
+                    CrossingOperation::Search
                 } else {
-                    FetchPlan::new(fid, status.kind(), length, 0).map(|_| ())
+                    CrossingOperation::Access
                 };
-                plan.map_err(|error| listing_error(ListingError::Plan(error)))?;
+                if self.crossing.is_some() {
+                    self.read_node(tables, identity, operation, |owner, read| {
+                        read.mount_status(owner, fid, operation)
+                    })?;
+                } else {
+                    self.read(false, |owner, request| {
+                        owner.prepare_mount_status(request, Some(fid), operation, |_| Ok(()))
+                    })?;
+                }
                 Ok(Reply::Done)
             }
             MountRequest::Open { open, .. } => self.open_file(tables, &open),
@@ -234,12 +232,19 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                         tables,
                         identity,
                         CrossingOperation::OpenDirectory,
-                        |owner, read| read.mount_status(owner, fid, true),
+                        |owner, read| {
+                            read.mount_status(owner, fid, CrossingOperation::OpenDirectory)
+                        },
                     )?;
                     (status, Locations::new(values)?)
                 } else {
                     let result = self.read(false, |owner, request| {
-                        owner.prepare_mount_status(request, Some(fid), true, require_location)
+                        owner.prepare_mount_status(
+                            request,
+                            Some(fid),
+                            CrossingOperation::OpenDirectory,
+                            require_location,
+                        )
                     })?;
                     (result.value.1, Locations::single(opened_location(&result))?)
                 };
@@ -377,13 +382,18 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     self.read_handle(
                         &mut handle,
                         CrossingOperation::Information(kind),
-                        |owner, read| read.mount_status(owner, fid, false),
+                        |owner, read| {
+                            read.mount_status(owner, fid, CrossingOperation::Information(kind))
+                        },
                     )?
                 } else {
                     self.read(true, |owner, request| {
-                        owner.prepare_mount_status(request, Some(fid), false, |evidence| {
-                            compare_location(&mut handle, evidence)
-                        })
+                        owner.prepare_mount_status(
+                            request,
+                            Some(fid),
+                            CrossingOperation::Status,
+                            |evidence| compare_location(&mut handle, evidence),
+                        )
                     })?
                     .value
                 };
@@ -472,12 +482,17 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 tables,
                 identity,
                 CrossingOperation::Status,
-                |owner, read| read.mount_status(owner, fid, false),
+                |owner, read| read.mount_status(owner, fid, CrossingOperation::Status),
             )
             .map(|(status, _)| status)
         } else {
             self.read(false, |owner, request| {
-                owner.prepare_mount_status(request, Some(fid), false, |_| Ok(()))
+                owner.prepare_mount_status(
+                    request,
+                    Some(fid),
+                    CrossingOperation::Status,
+                    |_| Ok(()),
+                )
             })
             .map(|located| located.value)
         }
@@ -579,6 +594,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         self.check = AnswerCheck::from_read();
         let verdict = prepare(self.owner, self.request).and_then(|read| {
             let (result, check) = read.into_unchecked_parts();
+            self.check.read_refusal = result.is_err();
             self.check.read = Some(ReadFence::Legacy(check));
             result
         });

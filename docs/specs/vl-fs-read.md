@@ -244,10 +244,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
 6. Rights come only from the caller's own status reply, item by item. A
    known bit grants the operations its letter allows; an unknown bit
    grants nothing. Mode bits only narrow a file's read and execute
-   grants. Where the mask and the mode bits cannot settle it, no grant is
-   minted and the server decides on a fresh fetch (C22, point 2).
-   For the first anonymous read only directory lookup and listing use
-   the mask to decide a grant (5.7, point 4; Q1, row 8).
+   grants. For Q1, row 8, the evaluator grants directory lookup, listing
+   and search on agreed masks with `l`, denies them on agreed masks
+   without `l` and leaves them undecided on unequal masks (5.7, point 4).
+   A fresh fetch can decide an undecided read (5.7, point 7; C22, point 2).
 7. Three optional procedures have catalogue fallbacks: the 64-bit fetch
    falls back to the 32-bit fetch inside its range, the inline bulk
    status to the bulk status, and either bulk status to one status call
@@ -1154,11 +1154,17 @@ function, the rights report (point 4), which reads only `caller_access`.
    met) is granted, any clear is denied. With any needed bit not yet in
    the known table, the operation is undecided.
 
-   In the first anonymous read, Q1, row 8 uses `lookup` and
-   `read_directory` from the mask table and the same evaluator's
-   denial rule for `read_mount_text`. `search`, `read`, `execute`
-   and `read_link` remain undecided regardless of mask or mode and
-   follow point 7. The other rows describe rules that await their gates.
+   Under Q1, row 8, the `ironafs-proto` evaluator decides `lookup`,
+   `read_directory` and `Operation::Search` on a directory by the same
+   rule: agreed masks with `l` grant, agreed masks without `l` deny, and
+   unequal masks leave the operation undecided. It also decides explicit
+   denial for `read_mount_text`. File `read` and `execute`, and
+   `read_link` on symbolic links, remain undecided (point 7).
+
+   The one-shot anonymous reader has no access question. The mount asks
+   for `search` on a directory in the execute-only access row
+   ([first-read-only-mount.md](first-read-only-mount.md#58-operations),
+   5.8, point 4).
 
    **Mask operations**, the evaluator's output:
 
@@ -1218,10 +1224,7 @@ function, the rights report (point 4), which reads only `caller_access`.
      entry status permits the fetch; an undecided fetch status leaves the
      use of the text to this caller's own successful, checked fetch;
    - `read_directory` and `lookup`: the reader's own fetch of the
-     directory object; a name is resolved from that fetch alone;
-   - `search` and `execute`: these are access answers, and no call can
-     decide them, so they are not granted (the closing paragraph of this
-     point).
+     directory object; a name is resolved from that fetch alone.
 
    The reply's status record is evaluated again. Data is delivered under
    a grant if that evaluation grants the operation; if it is still
@@ -1240,11 +1243,11 @@ function, the rights report (point 4), which reads only `caller_access`.
    caller's id, which the evaluator does not take. The full mask rule of
    point 4 would deny that read when the bits are known. In the first
    anonymous read the local decision stays undecided and the fetch
-   decides. An access answer
-   (`R_OK`, `X_OK`) is given only from a grant `[ADR 0004 N28.4: Firm]`,
-   so where this point applies the access answer is "not permitted",
-   even though a read may then succeed. Q7 must be settled before M2a's
-   acceptance, or every access answer on a real cell is "not permitted".
+   decides. A yes to a requested right (`R_OK`, `X_OK`) needs a grant
+   `[ADR 0004 N28.4: Firm]`. Undecided directory `search` and file
+   `execute` give "not permitted" without a data fetch. A successful
+   data fetch still leaves any undecided access right ungranted.
+   M2a acceptance still requires settling Q7.
 8. **What a grant binds.** The grant minted here carries, besides its
    operations, what C22, point 4, lists: the context and generation, the
    file id, the volume's incarnation (#78), the record's data version,
@@ -1612,11 +1615,14 @@ decoder and site selection, and the others in the simulator (#96).
   that caller, once. The listing is delivered only if the fetch's own status
   grants `read_directory`; if that leaves it undecided too, the page is
   refused with `Access`, and so is the empty last page (5.7, point 7; ADR
-  0016, point 1). An `X_OK` answer is "not permitted". In the first anonymous read, also
-  exercise `read_link` with equal masks containing only `l`, and a file
-  read with planning length zero. Each sends the reader's own data fetch
-  and returns any refusal from it. The empty-file request has w7 of
-  262,144 and a data cap of zero. (C22, point 2; 5.1.4, point 6.)
+  0016, point 1). On a directory, the evaluator's `search` decision agrees
+  with `lookup`: agreed masks with `l` grant, agreed masks without `l`
+  deny, and unequal masks leave it undecided. An undecided search gives
+  `Access` on the mount. File `execute` stays undecided. Also exercise
+  `read_link` with equal masks containing only `l`, and a file read with
+  planning length zero. Each sends the reader's own data fetch and returns
+  any refusal from it. The empty-file request has w7 of 262,144 and a data
+  cap of zero. (C22, point 2; 5.1.4, point 6.)
 - **Fetch request lengths.** A directory planned at 2,048 octets and a
   link planned at 5 octets each send one request at offset 0 with w7
   of 999,999,999 and 262,144 respectively. The data caps and the
@@ -2255,12 +2261,12 @@ re-read; it is a lead either way (rule 13). No contradiction with ADR
 
 The observation lab (#51) supplies the evidence these questions name.
 
-- **Q1. What the first anonymous read may rest on.** Open, narrowed and
-  waits mean what they mean in [rx.md](rx.md), section 13, Q1, and what
-  no row names waits. The wire claims rest on the stock client's
-  observations and the server replies in the repeat of 001 (12.1). B9 adds
-  the offsets, attributes and link targets that the mount read. It opens no
-  new wire layout. B1, B2 and B3 open nothing.
+- **Q1. Gates for the first anonymous read and read-only mount.** Open,
+  narrowed and waits mean what they mean in [rx.md](rx.md), section 13,
+  Q1, and what no row names waits. The wire claims rest on the stock client's
+  observations and the server replies in the repeat of 001 (12.1).
+  B9 adds the offsets, attributes and link targets that the mount read. It
+  opens no new wire layout. B1, B2 and B3 open nothing.
   - No code of `ironafs-proto` is written before the table of wire time
     fields ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6,
     point 3: Firm). So the rows say what that code may then hold.
@@ -2279,7 +2285,7 @@ The observation lab (#51) supplies the evidence these questions name.
   | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1. A multi-address server’s reply makes that site unusable. Lookup returns `offline` if no usable site remains | A server with two addresses (Q8) |
   | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. B9 gives mount attributes for a 4,500,011-octet file and three links. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20 fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Qualified lengths above the range fetch cap in row 7 can still be reported as attributes. Keep unknown words raw and apply the owner and group display rule of 5.4, point 4. Apply the first mount's kind-3 dispatch in the lab subset (section 2) | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and wider namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
   | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or lab mount text, or 262,144 for a symbolic link. For a regular file, send w7 = 262,144 for every request, with a short final reply where the length calls for it. To read a whole file into memory, start at offset 0 and advance by 262,144. For a range, use the pieces it touches and the empty-range rule in 5.1.4, point 6 | narrowed | L7, L10, L11, L14, L15, L18, L19; directory Q1, row 5. B9 gives correct data at piece offsets through 4,456,448 and exact targets for three ordinary links. No reply with count 0 for an empty file was recorded, and no other w7 was answered | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. Lab mount text also needs the kind, execute class and version checks of 5.4, point 9. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. A range must match the planning length and version in every chunk; it is not a whole file. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. On the lab's real servers use only the observed piece offsets, through 4,456,448. Higher offsets stay with the models until an approved run reads the largest offset in the profile (Q3). Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, and a later chunk requested first on the wire (Q3) |
-  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). When both masks agree, the evaluator applies `l` to anonymous directory lookup and listing and to explicit denial for lab mount text (5.7, points 1, 2, 4 and 7) | narrowed | L16, L17, B8. B9 gives exact link targets in the public lab case. | File read, execute and `read_link` stay undecided. File and ordinary link reads use the caller's fresh fetch. An undecided directory planning status permits a fresh fetch whose own grant decides. Lab mount-text inspection uses the caller's fresh fetch unless its own entry or fetch status explicitly denies it. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The contract carries the two times only if they are there ([VFS 5.7](vfs-contract.md#57-values)) |
+  | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). For directory `lookup`, `read_directory` and `search`, the evaluator grants on agreed masks with `l`, denies on agreed masks without it and leaves unequal masks undecided. For lab mount text it decides explicit denial (5.7, points 1, 2, 4 and 7) | narrowed | L16, L17, B8. B9 gives exact link targets in the public lab case. | File `read` and `execute`, and `read_link`, stay undecided (5.7, point 4). File and ordinary link reads use the caller's fresh fetch. An undecided directory planning status permits a fresh fetch whose own grant decides. Lab mount-text inspection uses the caller's fresh fetch unless its own entry or fetch status explicitly denies it. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The contract carries the two times only if they are there ([VFS 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A status-bearing listing asks for each file's status on its own. The [evidence program](callbacks.md#511-framing-and-registration) emits names from the one checked directory object and makes no per-entry status call. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
 

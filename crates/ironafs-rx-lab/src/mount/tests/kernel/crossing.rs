@@ -25,10 +25,6 @@ fn start(action: &str) -> (Fixture, Child) {
     (fixture, parent)
 }
 
-fn trace(fixture: &Fixture, action: &str, kind: &str) -> String {
-    fs::read_to_string(fixture.signals.join(format!("{action}-{kind}.log"))).unwrap()
-}
-
 fn python(fixture: &Fixture, script: &str, words: &[&str]) -> Child {
     let mut args = vec![
         OsStr::new("-c"),
@@ -140,13 +136,17 @@ try:
             os.close(fd)
     assert os.stat(root + "/self").st_ino != base.st_ino
     assert identity(os.stat("../enter", dir_fd=a)) == identity(first)
-    for directory in (left, root + "/left"):
-        try:
-            os.chdir(directory)
-        except OSError as failure:
-            assert failure.errno == errno.EACCES, (directory, failure)
-        else:
-            raise AssertionError(f"chdir admitted: {directory}")
+    for path, holder, fd in ((left, root + "/left", a), (right, root + "/right", b)):
+        os.chdir(path)
+        assert os.getcwd() == path, "crossed chdir did not reach its entrance"
+        os.chdir("..")
+        assert os.getcwd() == holder, "crossed chdir ascent reached the wrong holder"
+        os.fchdir(fd)
+        assert os.getcwd() == path, "crossed fchdir did not reach its entrance"
+        os.chdir("..")
+        assert os.getcwd() == holder, "crossed fchdir ascent reached the wrong holder"
+        os.chdir("enter")
+        assert os.getcwd() == path, "relative re-entry reached the wrong entrance"
     assert os.path.isdir(root + "/self/../self/left/enter")
     for path in (root + "/self/self", root + "/self/self-alias", left + "/back/left/enter"):
         try:
@@ -162,8 +162,11 @@ finally:
         &[],
     ));
     assert_success(&output);
+    super::acceptance::wait_for_releases(&fixture, MODEL);
     let fuse = trace(&fixture, MODEL, "fuse");
     assert_lookup_inodes(&fuse);
+    assert!(super::acceptance::trace_access(&fuse, &trace(&fixture, MODEL, "rpc")) > 0);
+    super::acceptance::trace_probes(&fixture, MODEL, &fixture.mount.join("left/enter"));
     shutdown(&fixture, parent, MODEL);
 }
 
@@ -422,6 +425,7 @@ fn crossing_rights_and_text_refuse_before_the_target() {
     }
     refused_mount_texts(&fixture);
     condition(&fixture, "target-denied");
+    target_search_is_refused(&fixture);
     probe(
         &fixture,
         "list",
@@ -432,6 +436,48 @@ fn crossing_rights_and_text_refuse_before_the_target() {
     condition(&fixture, "");
     probe(&fixture, "list", "left/enter", 0, "restored target rights");
     shutdown(&fixture, parent, MODEL);
+}
+
+fn target_search_is_refused(fixture: &Fixture) {
+    let before = trace(fixture, MODEL, "fuse").len();
+    assert_success(&request_output(python(
+        fixture,
+        r#"
+import errno, os, stat, sys
+
+path = sys.argv[1] + "/left/enter"
+assert stat.S_ISDIR(os.lstat(path).st_mode), "lookup did not return the target directory"
+try:
+    os.chdir(path)
+except OSError as failure:
+    assert failure.errno == errno.EACCES, failure
+else:
+    raise AssertionError("chdir admitted on target without lookup permission")
+"#,
+        &[],
+    )));
+    let fuse = trace(fixture, MODEL, "fuse");
+    let rpc = trace(fixture, MODEL, "rpc");
+    let new = fuse.get(before..).unwrap();
+    super::acceptance::trace_access(new, &rpc);
+    assert!(
+        new.lines().any(|line| {
+            let words: Vec<_> = line.split_ascii_whitespace().collect();
+            let ["access", _, _, "1", "-13", start, end] = words.as_slice() else {
+                return false;
+            };
+            let calls = rpc
+                .get(start.parse::<usize>().unwrap()..end.parse::<usize>().unwrap())
+                .unwrap();
+            calls
+                .lines()
+                .filter(|line| line.starts_with("status 2000000c 1 "))
+                .count()
+                == 2
+                && calls.contains("fetch 20000009 32 ")
+        }),
+        "target chdir lacked a checked ACCESS refusal: {new}"
+    );
 }
 
 fn refused_mount_texts(fixture: &Fixture) {
@@ -578,7 +624,13 @@ flags = os.O_RDONLY | os.O_DIRECTORY
 fd = os.open(deep, flags)
 try:
     assert os.readlink(f"/proc/self/fd/{fd}") == deep
+    os.chdir(deep)
+    assert os.getcwd() == deep, "chdir at depth 32 did not reach the directory"
     ascent = "/".join([".."] * 32)
+    os.chdir(ascent)
+    assert os.getcwd() == root, "chdir ascent at depth 32 did not reach the root"
+    os.fchdir(fd)
+    assert os.getcwd() == deep, "fchdir at depth 32 did not reach the directory"
     up = os.open(ascent, flags, dir_fd=fd)
     try:
         assert os.readlink(f"/proc/self/fd/{up}") == root

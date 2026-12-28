@@ -18,7 +18,7 @@ fn second_entry(rig: &Rig, volume: u32) -> Vec<u8> {
     crossing::second_entry(&rig.frames, volume)
 }
 
-fn start<'a, 'rig>(
+pub(super) fn start<'a, 'rig>(
     rig: &'rig Rig,
     owner: &'a mut Owner<'rig, Script>,
 ) -> Result<Runner<'a, 'rig>, VfsError> {
@@ -38,7 +38,7 @@ fn queue_start_locations(rig: &Rig) {
     rig.queue_location(&second_entry(rig, VOLUME + 2), Some(address));
 }
 
-fn qualified_start(rig: &Rig) {
+pub(super) fn qualified_start(rig: &Rig) {
     queue_start_locations(rig);
     rig.fs(&rig.frames.replies[2]);
     rig.fs(&rig.frames.replies[2]);
@@ -361,9 +361,7 @@ fn queue_selection(rig: &Rig) {
 }
 
 fn queue_edge(rig: &Rig, second: &[u8]) {
-    queue_selection(rig);
-    rig.queue_location(second, Some(&rig.frames.replies[1]));
-    rig.fs(&rig.directory(31).0);
+    queue_replay(rig, second, &rig.directory(31).0);
 }
 
 fn lookup(rig: &Rig, mount: &mut Runner<'_, '_>, parent: NodeId) -> Completion {
@@ -807,6 +805,219 @@ fn replay_rejects_a_changed_extent_on_the_same_root() {
     rig.fs(&rig.directory(31).0);
     let handle = rig.open_prepared_directory(&mut mount, node);
     assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
+}
+
+#[test]
+fn crossed_search_answers() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let second = second_entry(&rig, VOLUME + 2);
+    queue_edge(&rig, &second);
+    let entrance = entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    let root = |masks| {
+        let mut status = status_body(&rig.frames, 2, 2048, masks);
+        patch(&mut status, 16, 1);
+        status
+    };
+    let granted = root([8, 8]);
+    let denied = root([1, 1]);
+    let before = rig.calls().len();
+    for (replay, final_status, expected, broken) in [
+        (&denied, &granted, Ok(()), false),
+        (&granted, &denied, Err(VfsError::Access), false),
+        (&denied, &granted, Ok(()), true),
+    ] {
+        queue_replay(&rig, &second, replay);
+        rig.fs(final_status);
+        crossed_status(
+            &rig,
+            &mut mount,
+            entrance,
+            Some(AccessMask::EXECUTE),
+            expected,
+            broken,
+        );
+    }
+    for (offset, value) in [(4, 1), (12, 4096), (16, 2)] {
+        let mut final_status = granted.clone();
+        patch(&mut final_status, offset, value);
+        queue_replay(&rig, &second, &granted);
+        rig.fs(&final_status);
+        crossed_status(
+            &rig,
+            &mut mount,
+            entrance,
+            Some(AccessMask::EXECUTE),
+            Err(VfsError::Stale),
+            false,
+        );
+    }
+    assert_eq!(
+        &rig.calls()[before..],
+        [527, 533, 132, 65537, 132, 65537, 527, 533, 132, 132].repeat(6)
+    );
+
+    let before = rig.calls().len();
+    let denied_holder = status_body(&rig.frames, 2, 2048, [0, 0]);
+    rig.queue(&[&denied_holder]);
+    crossed_status(
+        &rig,
+        &mut mount,
+        entrance,
+        Some(AccessMask::EXECUTE),
+        Err(VfsError::Access),
+        true,
+    );
+    assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
+
+    below_entrance_search_answers(&rig, &mut mount, entrance, &second);
+}
+
+fn below_entrance_search_answers(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    entrance: NodeId,
+    second: &[u8],
+) {
+    let (target_root, contents) = rig.directory(31);
+    queue_replay(rig, second, &target_root);
+    let child = rig.file_status(4);
+    for body in [&target_root, &contents, &child] {
+        rig.fs(body);
+    }
+    let below = entry(lookup(rig, mount, entrance));
+    finish(mount, HeldReply::Answer, ACCEPTED);
+
+    for (kind, mode, masks, upper, expected) in [
+        (2, 0, [8, 8], 0, Ok(())),
+        (1, 0o777, [8, 8], 0, Err(VfsError::Access)),
+        (3, 0o755, [8, 8], 0, Err(VfsError::Access)),
+        (3, 0o644, [8, 8], 0, Err(VfsError::NotSupported)),
+        (91, 0o777, [8, 8], 0, Err(VfsError::NotSupported)),
+        (2, 0o777, [8, 9], 0, Err(VfsError::Access)),
+        (2, 0o777, [8, 8], 1, Err(VfsError::Protocol)),
+    ] {
+        let mut status = status_body(&rig.frames, kind, 4, masks);
+        patch(&mut status, 36, mode);
+        patch(&mut status, 64, upper);
+        for broken in [false, true] {
+            let before = rig.calls().len();
+            queue_replay(rig, second, &target_root);
+            rig.fs(&status);
+            crossed_status(
+                rig,
+                mount,
+                below,
+                Some(AccessMask::EXECUTE),
+                expected,
+                broken,
+            );
+            assert_eq!(
+                &rig.calls()[before..],
+                &[527, 533, 132, 65537, 132, 65537, 527, 533, 132, 132]
+            );
+        }
+    }
+
+    // The accepted lookup supplied the only reference.
+    mount.forget(below, 1);
+    let before = rig.calls().len();
+    crossed_status(
+        rig,
+        mount,
+        below,
+        Some(AccessMask::EXECUTE),
+        Err(VfsError::Stale),
+        false,
+    );
+    assert_eq!(rig.calls().len(), before);
+}
+
+#[test]
+fn repeated_crossed_root_kind_is_checked_for_each_status_operation() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let second = second_entry(&rig, VOLUME + 2);
+    queue_edge(&rig, &second);
+    let node = entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let root = rig.directory(31).0;
+    for mask in [None, Some(0), Some(AccessMask::EXECUTE)] {
+        for kind in [1, 3, 91] {
+            let mut changed = root.clone();
+            patch(&mut changed, 4, kind);
+            patch(&mut changed, 36, 0o644);
+
+            let before = rig.calls().len();
+            rig.queue(&[&changed]);
+            crossed_status(&rig, &mut mount, node, mask, Err(VfsError::Stale), false);
+            assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
+
+            let before = rig.calls().len();
+            queue_replay(&rig, &second, &changed);
+            crossed_status(&rig, &mut mount, node, mask, Err(VfsError::Stale), false);
+            assert_eq!(
+                &rig.calls()[before..],
+                &[527, 533, 132, 65537, 132, 65537, 527, 533, 132]
+            );
+
+            let before = rig.calls().len();
+            queue_replay(&rig, &second, &root);
+            rig.fs(&changed);
+            crossed_status(&rig, &mut mount, node, mask, Err(VfsError::Stale), false);
+            assert_eq!(
+                &rig.calls()[before..],
+                &[527, 533, 132, 65537, 132, 65537, 527, 533, 132, 132]
+            );
+        }
+    }
+}
+
+fn queue_replay(rig: &Rig, second: &[u8], root: &[u8]) {
+    queue_selection(rig);
+    rig.queue_location(second, Some(&rig.frames.replies[1]));
+    rig.fs(root);
+}
+
+#[track_caller]
+fn crossed_status(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    node: NodeId,
+    mask: Option<u32>,
+    expected: Result<(), VfsError>,
+    broken: bool,
+) {
+    let (env, caller) = rig.caller(mount);
+    let request = if let Some(bits) = mask {
+        MountRequest::Access {
+            caller: &caller,
+            node,
+            mask: AccessMask::from_bits(bits).unwrap(),
+        }
+    } else {
+        MountRequest::GetAttributes {
+            caller: &caller,
+            node,
+        }
+    };
+    assert_eq!(
+        mount.answer(&env, request).outcome.map(|reply| {
+            assert!(matches!(
+                (mask, reply),
+                (Some(_), Reply::Done) | (None, Reply::Attributes(_))
+            ));
+        }),
+        expected,
+        "crossed status mask {mask:?}"
+    );
+    super::verdicts::check_refusal(rig, mount, broken);
 }
 
 #[test]

@@ -231,8 +231,9 @@ purges, writes, other systems or layers in their own process.
    selected entry status, text plan and reply, and target location and root
    status to that edge and to each other. Recheck
    the selected component and target, recorded ids, depth, repeat and root
-   kind using that proof. Recheck extent and data-version agreement for each
-   full file id observed more than once, including in the final operation.
+   kind using that proof. Recheck kind, extent and data-version agreement for
+   each full file id observed more than once, including in the final operation.
+   Use the kind comparison of 5.8, point 10.
    Recheck the observations in the order used to decide the reply. On a
    refusal stop at the deciding observation and require it to support that
    refusal. A different decision from the held proof gives `Stale`.
@@ -627,12 +628,59 @@ a server snapshot.
    a file that the caller must be allowed to read. Two READs may see two
    versions, and the kernel may split one program's read into several READs
    `[OWN]`.
-4. **Access answers** `[ADR 0004 N28.4: Firm]`. No grant decides reading,
-   execution or searching yet (vl-fs-read.md, 5.7, points 4 and 7). So a mask
-   that names write gets `ReadOnly`; any other that names read or execute gets
-   `Access`, for a directory too. Both go out without a call. An empty mask
-   asks whether the node exists: its status is fetched and the last check made.
-   A program that asks before it acts may be refused although reading works.
+4. **Access answers** `[ADR 0004 N28.4, L1.1: Firm]`. After admission
+   (5.2, points 1 to 4), take the first matching row `[OWN]`:
+
+   | Mask | Check and answer |
+   |---|---|
+   | includes write | `ReadOnly` without a server call |
+   | includes read, with or without execute | `Access` without a server call |
+   | execute alone | fetch status. On a directory require the evaluator's `Operation::Search` grant (vl-fs-read.md, 5.7, point 4). Without a grant, give `Access`. A file or a symbolic link gives `Access` from status alone. A kind-3 object without execute bits gives the refusal of point 5 |
+   | empty | fetch status and apply the existence checks of points 5 and 6. Success answers only whether the node exists |
+
+   For both status rows, qualify the location (5.6), replay any crossing
+   prefix (point 10), and fetch the named object's own status for this caller.
+   The node record supplies identity, never a current kind or right (5.7).
+   Check the reply and its extent before using its kind, and apply point 10's
+   agreement check in two-volume mode. A crossed entrance whose qualified
+   target root is no longer a directory gives `Stale` in replay (point 10,
+   step 5). An unknown final kind gives the error of point 5. Execute alone
+   adds no data fetch after replay. A call failure keeps its own error
+   (point 9).
+
+   Use the read or crossing check of 5.2, point 7 for both successes and
+   object refusals. At its last step require the deciding status and
+   decision, including the directory grant on a yes. At an entrance the
+   status is the final status of the target root, fetched after replay.
+   The holder's grant serves the crossing alone.
+
+   A yes to search applies to that request. A working directory can stay
+   held by Linux for as long as the process uses it. The mount keeps no
+   grant, handle or reference from the access answer. Each later `lookup`
+   asks the server again (points 1 and 2). If the server takes away lookup
+   permission, a shell stays in its working directory and `pwd` may still
+   show its path. A fresh lookup there fails with `EACCES` when the server
+   no longer grants it `[OWN]`.
+
+   **Linux mask.** `access(2)` uses the real user and group ids. `F_OK`
+   tests existence. A mask of `R_OK`, `W_OK` and `X_OK` checks permissions.
+   Every directory in the path prefix must grant search (execute)
+   `[E82 DESCRIPTION: CONFIRMED]`. `chdir` gives `EACCES` if a path
+   component denies search, and `fchdir` gives it if the directory open on
+   the descriptor denies search `[E83 ERRORS: CONFIRMED]`. With the mount
+   options of 5.1, FUSE ACCESS carries the permission mask for an access
+   check `[E73 FUSE_ACCESS: CONFIRMED]`. The driver takes zero as the empty
+   mask, translates the three bits and refuses other bits with `EINVAL`
+   before admission `[OWN]`.
+
+   **Calls.** The directory-change tests returned `EACCES`
+   `[B10, 12.1: OBSERVED]`. Each execute-only ACCESS that reaches
+   the status call costs two location calls for the binding name and one
+   final file status call, plus five file calls per replayed edge and two
+   location calls on first use of the second name (5.6, point 2 and
+   point 10). This is separate from any LOOKUP, attributes or listing calls.
+   The empty mask already costs the same. The two local refusals add no
+   calls `[OWN]`.
 5. **Kinds** `[OWN]`, each from this request's status:
    - `open` of a directory: `IsADirectory`. `open_directory` of a file, or
      `lookup` in one: `NotADirectory`.
@@ -641,9 +689,13 @@ a server snapshot.
      identifies a mount point. Other text identifies neither kind. In the
      one-volume case both no-execute cases give `NotSupported` without
      fetching or showing the text. In the two-volume case a lookup can
-     inspect and follow one under point 10. Other direct uses of a node
-     that now has this kind still refuse it; a saved handle keeps its own
-     kind check below. The name still shows in listings. `[OWN]`, with
+     inspect and follow one under point 10. A crossed entrance whose
+     qualified target root is no longer a directory gives `Stale` in
+     replay, before this rule. On a node reached without that replay check,
+     both status-backed `access` masks give `NotSupported` for kind 3
+     without execute bits because status alone cannot identify the kind.
+     Other direct uses also refuse it. A saved handle keeps its own kind
+     check below. The name still shows in listings. `[OWN]`, with
      `[B8, 12.1: OBSERVED]` from one standard client version. Only modes
      `0644` and `0755` occurred. The client's behaviour for modes with only
      one or two execute bits, no execute bits with other text, or execute
@@ -675,7 +727,8 @@ a server snapshot.
      such a parent or child too;
    - **over the bound,** with a length: attributes are served. For operations
      that check the data bound, a file gives `NotSupported` and a directory
-     `Protocol`, a `lookup` in it too.
+     `Protocol`, a `lookup` in it too. Execute-only `access` takes no data
+     bound on the final object, including a symbolic link.
    - **symbolic links:** `lookup` of the link as a child and `get_attributes`
      report its qualified length, including zero or a length over 4,095.
      Empty-mask `access` and `read_link` require 1 to 4,095 bytes in the
@@ -780,17 +833,21 @@ a server snapshot.
        replay adds no reference. A failed edge alone does not finish a handle
        (5.6).
 
+    For the agreement checks below, a symbolic link and a kind-3 object
+    without execute bits are different kinds (points 5 and 7). Compare
+    unknown kinds by their raw values.
+
     For a status call, including in the final operation, first tie the
     decoded status to its planned file id and current ticket. Require a
-    qualified extent, then compare extent and data version with any earlier
-    observation of the same full file id, also across entrances. A
+    qualified extent, then compare kind, extent and data version with any
+    earlier observation of the same full file id, also across entrances. A
     disagreement gives `Stale` and keeps the link. Then check kind, any
     operation's size bound, and rights, in that order.
 
     For a fetch, apply point 7's framing and consistency checks against
     its planning status. An ordinary symbolic link checks NUL in point 7's
-    order. Then compare extent and data version against any other
-    observation of the same file before evaluating a grant or making
+    order. Then compare kind, extent and data version against any other
+    observation of the same full file id before evaluating a grant or making
     further use of the contents. For mount text this precedes the access
     decision and the NUL check in point 7.
 
@@ -1168,7 +1225,7 @@ in `ironafs-rx-lab`, with a short interval given to the helper in place of 30
 s. K: on a kernel with the mount program. Each must fail when a fault beside it
 is planted `[OWN]`. F21, F27, F33 and F36 to F38 keep the one-volume checks
 of refusals and connections. F32 uses the one-volume routing rule. F56 to
-F61 cover the lab limits. F62 to F70 and F72 add the two-volume case. For those cases
+F61 cover the lab limits. F62 to F72 add the two-volume case. For those cases
 inspect sent packets, the reply and any table changes.
 F34, F35 and F57 exercise the same send guards past qualification.
 
@@ -1189,18 +1246,18 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F13 | a release with a wrong random value, of the other kind, or naming another node; then a read through the handle | as 5.7, point 6; the handle lives and reads | `release_checks_first` | remove by handle id alone |
 | F14 | RELEASEDIR for a file handle; a release that the core refuses; then a READ | `ESTALE` each; the READ is served | D `refused_release_keeps_the_handle` | take the entry out of the map before the core's yes |
 | F15 | on each operation: a caller capability of the request before; one never minted; one of a caller and of a handle that is right but for its binding, the live records unchanged; a live record of a caller, a handle and a node that matches in all but its context, its generation or its binding | `Stale`, no call; the root works | `records_are_compared` | check at release only; do not look at the binding presented; leave one of the three out |
-| F16 | many requests that succeed, are refused, come from another uid or uid 0, or fail between `attest` and `answer` | `Access` for the other uids, nothing minted, no call; never more than one caller record, none after the end | `one_caller_record` | mint for every uid; empty the slot after a success only |
+| F16 | many requests that succeed, are refused, come from another uid or uid 0, or fail between `attest` and `answer`. Include a search of a directory whose status would grant it | `Access` for the other uids, nothing minted, no call; never more than one caller record, none after the end | `one_caller_record` | mint for every uid; let search bypass admission; empty the slot after a success only |
 | F17 | an unknown critical extension; an unknown other one, on a success and on a failure (the core called directly) | `NotSupported`; its tag is named both times | `extensions_are_walked` | skip the walk; name tags on success only |
 | F18 | a break waiting since before the request; between status and data; between the parent's contents and the child's status; in the socket at the last check | the count has risen before the first packet leaves, and the request succeeds; then `Stale` each, with no data call, no reference, no answer | `break_at_each_point` | skip either drain; send the data call without its planning ticket; compare the last ticket only |
 | F19 | in each drain: 1,023 receives, then "would block"; 1,024 datagrams, 1,024 errors, or a mixture; the deadline passes in the batch that reaches 1,024. A break behind 1,024 datagrams | goes on; `Stale` with no further receive, and no call if it was the first drain; `TimedOut`. The next request counts the break | `drains_are_bounded` | count datagrams only; read one more to look; look at the number first |
 | F20 | the file changes, its break lost: between two requests, two READs among them | the later one shows the new version whole | `next_request_next_version` | plan from the last request's status |
-| F21 | an absent name, a wrong kind, a link, an unknown kind and a file over the bound, each with a break before the last check, and without | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
+| F21 | an absent name, a wrong kind, a link, an unknown kind and a file over the bound, each with a break before the last check, and without. Include search on a file, link and unknown kind | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
 | F22 | listing denied, and undecided: at `open_directory`, and in the contents' status of a `lookup` of a present and an absent name, a page and the empty last page | `Access`, no handle, no name shown or denied | `names_need_grant` | let "undecided" pass |
 | F23 | each row of 5.8, point 7; a new version alone; another kind together with more bytes than planned, but within the cap | the error of that row, `Protocol` for the pair; no data; the next request uses the same connection or a new one, as the row says | `change_between_status_and_data` | compare lengths only, or versions only; look at the kind first; keep the connection after each |
 | F24 | the server refuses the data: for an open, a READ at the end and one of length 0 | the call's error; no handle, no empty answer | `read_right_is_asked` | open from the status; answer without a fetch |
-| F25 | each mask, alone and combined, on a file and a directory whose mode bits allow everything | as 5.8, point 4 | `access_answers` | answer from the mode bits |
-| F26 | a length of 2 GiB; a nonzero upper word; a file one byte over the bound; a directory over it | as 5.8, point 6 | `lengths_not_served` | use the low word as the length |
-| F27 | a known node is now a wire link without execute bits; a handle's object is now of another known kind, or a link | `NotSupported`; `Stale` for both | `no_execute_link_refusals_are_checked`, `kinds_change` | trust the kind of the lookup or the open; test for a link first |
+| F25 | all eight masks on a file, a directory and a symbolic link. Vary mode and use agreed masks with `l`, agreed zero and nonzero masks without `l`, and unequal masks. On one directory grant, revoke and restore `l` between requests. Queue a break after each deciding directory search status, on a grant and on each refusal | as 5.8, point 4. Check call order and count, no final data fetch and no new reference or handle. With the break, `Stale` | `access_answers` | answer from mode or an earlier status; treat any nonzero mask as `l`; let undecided pass; let read plus execute use the search rule; call before a local refusal; claim time alone |
+| F26 | a length of 2 GiB or a nonzero upper word. Test both status-backed access masks with an unqualified extent, on a directory with and without `l` and on a file. For both masks also try qualified lengths one octet over 51,200 on a directory with `l` and one over 2,147,221,504 on a file, and link lengths of 0 and 4,096 octets | as 5.8, point 6. Unqualified extent gives `Protocol`. For the qualified lengths, empty-mask access applies the data bounds. Execute-only access grants search on the directory and gives `Access` on the file and links, with no data fetch | `lengths_not_served` | use the low word as the length; decide search before qualifying the extent; enforce any final data bound on search |
+| F27 | a known node is now kind 3 without execute bits; a handle's object is now of another known kind, or a link. For the changed node also ask for search alone | `NotSupported` for direct node uses, including both access masks, with no text fetch. `Stale` for both handle uses | `no_execute_link_refusals_are_checked`, `kinds_change` | trust the kind of the lookup or the open; test for a link first; follow the new kind-3 status on search |
 | F28 | a handle that lists is asked to read, and the server would allow it; attributes through a handle whose right the server took away, with the status given and then refused | `Access`, no call; served, then the call's error, the handle stays | `kept_right_narrows` | ask the server only; require the kept right for attributes, or answer them from the open |
 | F29 | each of the three location values differs, alone; seen by a read, a first page, a page from the start after a listing, the last page and attributes; then the old value is back | `Stale`, and `Stale` again for the handle and its cookies; another handle, not used meanwhile, the node and a new open work | `location_difference_ends_handle` | leave one value out; compare again after a difference; do not finish the handle when a start sees it |
 | F30 | an id differs in an entry without a usable site; the read/write id is 0 in a qualified layout and the server differs; the server differs and has no address | `Stale`, finished | `known_difference_decides` | look at missing evidence first |
@@ -1238,12 +1295,13 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F62 | at startup present duplicate ids, different qualified UUIDs, a foreign address or port, and each root unavailable in turn; then a qualified start. Replace the second volume before the first crossing and again under a live node and handle. Pair a duplicate or recorded-id mismatch with an unusable site, and a different qualified UUID with an address call that would abort | the startup calls and root checks follow 5.6, with no root call until both locations pass. Accept the first qualified replacement. An entry-level mismatch gives `Stale` with no address call for that name | two-volume start and current identity | keep the second startup id; trust the endpoint alone; skip either root; try the address before checking entry identity |
 | F63 | vary holder status and fetch grants independently with valid framing and invalid contents, including denial after a completed prefix. In a holder fetch and a page after replay, pair a changed version with invalid contents, with and without a grant. Vary agreed masks lacking `l` and unequal masks separately in the entry and text statuses, with and without NUL. At claim substitute the holder grant from the plan, another edge, volume, caller or request. Lose the target's own read or list right | status denial gives `Access` without a fetch. Denied or missing fetch grant on a consistent reply gives `Access` before decoding or asking for the entry. Changed version gives `Stale` and keeps the link before the grant or decode. Entry denial stops the fetch. Text denial gives `Access` before NUL and keeps the link. Unequal masks leave the decision to the fresh fetch and its admitted contents must pass the checks. Claim refuses each substituted grant, and the holder cannot authorise the target | crossing grants | decode or inspect contents without their reply's authority; check the directory's grant or contents before the version; borrow a grant from the plan, another edge, volume, caller or request; use the holding grant on the target |
 | F64 | mount text of length 0 or 4,096, bounded text with NUL, changed reply kind, execute class, extent or version. Try malformed, cell-qualified, unconfigured and `#` targets, a file, link or unknown kind at the new root, and an ordinary execute-bit link containing `%name.` for a configured name | no fetch for a bad planning length. Use offset 0 and the mount-text w7 for a valid plan. No target contact for unsupported text. Check the refusals of 5.8, and ordinary link attributes and exact target without crossing | mount text and root | use the link count word for mount text; ignore NUL or a mismatch; follow a cell-qualified, unconfigured or `#` target; return a non-directory root; cross an execute-bit link |
-| F65 | 32 distinct edges, edge 33, a repeated file id through aliases, a self-mount and a return by a different edge. Remove, replace or retarget a live edge. Change holder or root kind, or extent or version between observations of the same full file id across edges or in the final operation | only the allowed path is followed. No target call follows a depth, repeat or retarget refusal. Replay gives `Stale` for the changed edge or inconsistent observation | depth, repeat and replay | count from one; use node ids for repeats; forbid a return to a volume; give a new lookup's kind error in replay; trust the kept chain as an answer; skip extent or version agreement between observations |
-| F66 | hold success and each checked refusal through claim. Break from either volume after planning, before data or while held. On a target-location refusal break the holder at the first edge and after a prefix. At claim substitute an individually live but unrelated ticket for a prefix observation, the current entry status and the current text fetch in turn. Call claim directly with two individually bound observations of the same file that disagree on extent or version. Swap a name slot, entry, address, UUID, peer, target file id or whole pair, including substitutions at the same peer | each changed proof gives `Stale` and gives away no node, handle or cookie. An unchanged checked refusal keeps its own result, including a missing name or grant, unsupported or invalid text, wrong root kind, depth, repeat or disqualified location | crossing claim | omit the prefix, current entry or text ticket check; skip a repeated object's comparison at claim; check one volume or the peer alone; claim a substituted location pair |
+| F65 | 32 distinct edges, edge 33, a repeated file id through aliases, a self-mount and a return by a different edge. Remove, replace or retarget a live edge. Change holder or root kind in replay. Vary kind, extent and version separately between observations of the same full file id across edges or in the final operation. In particular, change an entrance's target root from directory in replay to file or kind 3 in final status, holding extent and version fixed. Ask for both access masks and attributes | only the allowed path is followed. No target call follows a depth, repeat or retarget refusal. A changed edge or inconsistent observation gives `Stale` | depth, repeat and replay | count from one; use node ids for repeats; forbid a return to a volume; give a new lookup's kind error in replay; trust the kept chain as an answer; omit kind, extent or version from the agreement check |
+| F66 | hold success and each checked refusal through claim. Break from either volume after planning, before data or while held. On a target-location refusal break the holder at the first edge and after a prefix. At claim substitute an individually live but unrelated ticket for a prefix observation, the current entry status and the current text fetch in turn. Call claim directly with two individually bound observations of the same full file id that disagree on kind, extent or version. Include a kind-3 entry observed first with mode `0644` and again with mode `0755`, with equal extent and data version. Swap a name slot, entry, address, UUID, peer, target file id or whole pair, including substitutions at the same peer | each changed proof gives `Stale` and gives away no node, handle or cookie. An unchanged checked refusal keeps its own result, including a missing name or grant, unsupported or invalid text, wrong root kind, depth, repeat or disqualified location | crossing claim | omit the prefix, current entry or text ticket check; skip a repeated object's comparison at claim or compare only the wire kind; check one volume or the peer alone; claim a substituted location pair |
 | F67 | for a handle with a crossed chain, deny a holder before the second name, with a second entry that would be unusable, malformed, silent or an abort. Repeat with a granted edge. Disqualify the binding peer with only the binding volume in use, and the second site or peer after a granted edge. Exercise a broken file frame and a checked refusal requiring retirement, queue a send after deciding that retirement is needed, and separately inject a break at claim | denial sends no second entry or address call. A malformed reply gives `Protocol` and silence gives `TimedOut`, and each retires its own link. An unmapped abort gives `Protocol` and keeps the link. A generic failure keeps its result even if earlier tickets were lost. An unusable site or disallowed peer gives `Offline` with no file call for that name. A failed location leaves the file link alone. The checked refusal keeps its link through claim and write with no send. Retire as required even if claim changes the answer. A later eligible request can reconnect | crossing link settlement | look up the target before the selecting edge; leave the peer check to the send guard; retire the file link on a refused location; claim earlier tickets for a generic call failure; retire a checked refusal before claim; send on the held link; stop the mount on any retirement |
 | F68 | at depth 32 read an unaligned 1 MiB with full holding directories. Reach and then exceed each record, chain-byte, user, ticket, proof-byte and id bound. Reach the deadline on a later edge. Inject policy or permit loss and veto with crossing work in flight | the bounds of 5.1 and section 6 hold. Refuse before work that needs an exhausted reservation and release failed reservations. The deadline ends the sequence even at depth, and lasting closure ends the mount | crossing budgets and stop rules | size for one volume; reserve record bytes or user counts only after write; relax the deadline with depth; reopen after lasting closure |
 | F69 | FORGET the holder, crossed root and open node to zero under file and directory handles. Use and try to open the forgotten ids; then look up again. Release siblings in turn and use a surviving sibling. Release the last user and a finished handle. Refuse an open or page at settlement and repeat with an uncertain write | handles replay from their own chain. The old ids cannot admit a caller operation or open. A new lookup gets a new id. Release drops one user and frees only unused prefixes. No RPC for FORGET or RELEASE. No ghost user or cookie, and an uncertain write ends the mount | chain lifetimes | pin forgotten nodes for replay; admit an open by its saved node id; free a shared prefix early; drop a finished handle's user twice; keep a ghost user from a failed write |
 | F70 | change each location value in either volume on a read, handle attributes or directory page, including the empty last one. Pair a known difference with a missing value in the same accepted entry or a route that would fail. Separately make the binding route unusable with a difference waiting in the second entry. Restore both, try the handle and its cookies again, and use an independent handle and node. Also lose and restore rights alone | a difference in a reached entry gives `Stale` and immediately finishes only that handle and its cookies. A binding failure stops before the second entry and finishes nothing. Missing evidence or lost rights alone allow recovery, and a restore repeating all three values can pass | per-volume open comparison | compare only the target or current route; report missing evidence before a known difference in that entry; keep cookies after finishing; finish an independent handle |
+| F71 | search at an entrance and below it, with holder, replayed root and final rights varied independently. Refuse an earlier edge. For search at an entrance, replay its root as a directory with extent 2,048 and data version 1. Use that full file id in final status, with agreed masks containing `l`. In separate runs change only the final kind to file, only the final extent to 4,096, or only the final data version to 2, keeping the other two fields as in replay. Below an entrance, search on a file, a symbolic link, kind 3 without execute bits, an unknown kind, a directory with unequal masks and an object with unqualified extent. Repeat each of the six below-entrance refusals with a break on a replay ticket before the last check. Break a held success too, and substitute the deciding status at claim on a grant and a denial | as 5.8, point 4. The final status decides search after replay and agreement. Each disagreement on the same entrance root gives `Stale`. The six below-entrance refusals give `Access`, `Access`, `NotSupported`, `NotSupported`, `Access` and `Protocol`, respectively, without any final data or text fetch. A refused edge stops before final status. Each altered proof gives `Stale`. No grant is recorded | crossed search answers | use the holder or replayed root's grant for the final answer; skip replay, agreement or the crossing check; drop the proof on a refusal; follow a kind-3 node on search |
 | F72 | two-volume startup with first-contact 65538 and 213 before the binding root reply, including with the lab send limit. Cross the first root with 213 and give it a malformed reply, cross the repeat or the second root, or reach the sending mark during the first reply's final ACK | a valid crossed first reply repeats once on the same link within the original startup deadline, for seven calls total. The malformed crossed reply gives `Stale` after five calls. A crossed repeat or second root gives `Stale` after six. At the mark the lab cuts off after five calls | two-volume first contact | suppress the repeat, repeat a malformed reply or a later root, or send a repeat after the mark |
 
 ## 8. Security
@@ -1283,7 +1341,7 @@ Section 1 names the section that keeps each; these are the tests.
 | C13.1 | F9, F11, F12, F15, F29 to F32 |
 | C13.2 | F24, F28 |
 | C13.4 | K `passed_descriptor_reads` |
-| C16.1, C16.2 | F18, F19, F21, F39 |
+| C16.1, C16.2 | F18, F19, F21, F25, F39, F71 |
 | C16.3 | F2, F5 to F8, F18 |
 | C18.1, C18.7 | F15, F55 |
 | C19.1, C20.1 as ADR 0016, point 3, narrows it | F20; `nothing_is_reused`: each answer comes from its own request's calls |
@@ -1292,7 +1350,7 @@ Section 1 names the section that keeps each; these are the tests.
 | C24.3, C24.7 | F29, F39 |
 | C33.7 | F3, F31 |
 | C46.4, L1.2 | F23, F24, F26, F40, F44, F46; `absent_times_stay_absent` |
-| N28.4 | F25 |
+| N28.4 | F25, F71 |
 | N41.4, N41.9 | F17 |
 | L1.7 | F3, F19, F49 to F53 |
 | L3.1 to L3.3 | K `set_uid_root_gains_nothing` |
@@ -1300,7 +1358,7 @@ Section 1 names the section that keeps each; these are the tests.
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48 |
 | ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, on the exact run revision |
-| ADR 0016, point 3, lab crossing | F62 to F70, F72 and the crossing cases in 10.5 |
+| ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 
 ## 10. Tests
 
@@ -1333,13 +1391,25 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 
 What the kernel asks for is recorded in each case, for Q2.
 
+| Working directory case | Must be seen | Planted fault |
+|---|---|---|
+| `chdir` into an ordinary directory with lookup permission, then `chdir("..")`. Repeat entry with `fchdir` on an open descriptor | each succeeds. `getcwd` gives the directory's path, its actual parent's path after ascent, and the directory's path again after `fchdir` | refuse execute-only ACCESS in the core |
+| `chdir` into a directory lacking lookup permission. Also take away the right while a process stands in that directory with a descriptor open | `chdir` and `fchdir` give `EACCES` while the right is absent. The process stays there. A lookup of a relative name requiring a fresh LOOKUP gives `EACCES` | grant directory search from mode, or reuse the earlier grant for lookup |
+
 On the same runner with two model volumes, add these cases. Show each
 failing with its planted fault, then passing with the intended behavior.
 
 | Case | Must be seen | Planted fault |
 |---|---|---|
 | list and read below a crossing | the target root is a directory, its names list and a file below it matches its digest; `readlink(2)` on the crossing gives `EINVAL`, `#name.` still gives `EOPNOTSUPP`, and the symbolic-link cases still work | expose mount text as a link, or accept the `#` selector |
-| `crossed_entrances_keep_linux_parents` | two holders, the same target, and matching vnode and uniquifier words in the two volumes. The entrances and same-file descendants share a device and differ in inode. A live entrance keeps its inode on repeated lookup. Paths with `..` and `openat(fd, "..")` reach the parent of each entrance. `readlink("/proc/self/fd/N")` gives the path of each held descriptor, also from a descendant and across a self-mount. `chdir` into an entrance or an ordinary directory gives `EACCES` as in 5.8, point 4. Re-enter after ascent and check depth and repeat on the new path. With zero lifetimes and cache pressure, trace LOOKUP ids, names and replies; no LOOKUP for `..` | merge the two entrances or their descendant nodes |
+| `crossed_entrances_keep_linux_parents` | two holders, the same target, and matching vnode and uniquifier words in the two volumes. The entrances and same-file descendants share a device and differ in inode. A live entrance keeps its inode on repeated lookup. Paths with `..` and `openat(fd, "..")` reach the parent of each entrance. `readlink("/proc/self/fd/N")` gives the path of each held descriptor, also from a descendant and across a self-mount. `chdir` through each entrance and `fchdir` on its descriptor succeed with lookup permission. `getcwd` shows the entrance used and its holder after `chdir("..")`. Re-enter after ascent and check depth and repeat on the new path. With zero lifetimes and cache pressure, trace LOOKUP ids, names and replies. No LOOKUP for `..` | merge the two entrances or their descendant nodes, or refuse search on a crossed directory |
+| cross with lookup permission on the holder but absent on the target root | looking up the entrance returns a directory. `chdir` into it fails with `EACCES` at ACCESS. Trace the replay and the final status on the target root | let the holder's grant answer search on the target |
+
+For the working directory and crossing cases, trace ACCESS with request id,
+node, mask and outcome. Match each to the location and file calls it made.
+Take separate traces for `access(2)` with `X_OK`, a pathname lookup, plain
+`ls`, `ls -l` and `ls -ld`. Count ACCESS and RPCs per command on each
+tested kernel. Include a path through an entrance and an ordinary path.
 
 For the lab mode use the kernel and socket cases of 5.11, point 7 and
 section 7. Record the running revision, planted faults, venue and timing.
@@ -1407,7 +1477,11 @@ and process-exit cases. Keep #594 open through the successful run.
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
+| B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
+| E73 | DOCUMENTATION | `fuse(4)`, Linux man-pages 6.19, 2026-02-08, register row E73, FUSE_ACCESS | 5.8 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
+| E82 | DOCUMENTATION | `access(2)`, Linux man-pages 6.20, 2026-02-08, register row E82, DESCRIPTION | 5.8 |
+| E83 | DOCUMENTATION | `chdir(2)`, Linux man-pages 6.20, 2026-02-08, register row E83, ERRORS | 5.8 |
 | O1 | OWN | this project's owner, decoders, codec and driver, read on 2026-12-26 | 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.14 |
 
 ### 12.1 Observed behaviour
@@ -1417,6 +1491,70 @@ The #80 link and mount-point comparison is recorded in
 real-server mount run is recorded in
 [VL/FS observation B9](vl-fs-read.md#b9-executed). What one kernel did with
 the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
+
+**B10. Changing directory.** EXECUTED with the model mount and kernel
+acceptance fixture at two revisions from PR #614 for #594, then with the
+#616 directory-search changes below. Each CI run
+had one GitHub-hosted job for each combination of Ubuntu 24.04 and 26.04
+with x86-64 and Arm64.
+
+- Revision `ed3f07addb9261b3af519a6085a38f023ccb5430`, CI run `52246288379`,
+  started 2026-12-28 at 07:15 UTC. In all four jobs, `fchdir` on a crossed
+  entrance's descriptor and `chdir` by path to a directory below 32
+  crossings gave `EACCES`. This revision contains those tests.
+- Revision `6eed0a6f7aec36da71db3b515c54a5e4c55aa2c8`, CI run `52250870845`,
+  started 2026-12-28 at 07:47 UTC. In all four jobs,
+  `crossed_entrances_keep_linux_parents` asserted `EACCES` from `chdir` on
+  an ordinary directory and a crossed entrance. The earlier `fchdir` and
+  32-crossing `chdir` tests appear only in the first revision.
+
+The kernel releases were not recorded for those two runs. The FUSE
+messages from the first four jobs were not recorded. For those revisions,
+an ACCESS refusal is inferred from the mount's mask handling `[O1: INSPECTED]`.
+
+CI run [52268114879](https://github.com/ironafs/ironafs/actions/runs/52268114879),
+revision `c20954ba11ecea83d6c9df9672eb6b725124d75f`, started 2026-12-28
+at about 09:43 UTC, recorded the five probes of 10.5 on all four systems.
+The fixture's `probes.log` extracts are retained in that run's job logs.
+Ubuntu 24.04 ran kernel `7.0.0-1020-azure`; Ubuntu 26.04 ran
+`7.0.0-1024-azure`. On each Ubuntu version, the x86-64 and Arm64 counts
+agreed. The first probe block used the crossed entrance `left/enter`;
+the second used the ordinary directory `many`, holding 768 files.
+ACCESS below gives the count and raw mask; zero means no ACCESS request
+was observed. The other columns count requests of the named opcode,
+with RPC calls alongside.
+
+| Ubuntu | Path | Probe | ACCESS (mask) | LOOKUP | GETATTR | OPENDIR | READDIR | RPC |
+|---|---|---|---|---|---|---|---|---|
+| 24.04 | `left/enter` | `access(X_OK)` | 1 (1) | 2 | 0 | 0 | 0 | 24 |
+| 24.04 | `left/enter` | pathname lookup | 0 | 2 | 1 | 0 | 0 | 24 |
+| 24.04 | `left/enter` | `ls` | 0 | 4 | 2 | 1 | 2 | 80 |
+| 24.04 | `left/enter` | `ls -l` | 0 | 23 | 7 | 1 | 2 | 295 |
+| 24.04 | `left/enter` | `ls -ld` | 0 | 6 | 1 | 0 | 0 | 52 |
+| 24.04 | `many` | `access(X_OK)` | 1 (1) | 1 | 0 | 0 | 0 | 8 |
+| 24.04 | `many` | pathname lookup | 0 | 1 | 1 | 0 | 0 | 8 |
+| 24.04 | `many` | `ls` | 0 | 2 | 2 | 1 | 3 | 31 |
+| 24.04 | `many` | `ls -l` | 0 | 1540 | 770 | 1 | 3 | 10025 |
+| 24.04 | `many` | `ls -ld` | 0 | 3 | 1 | 0 | 0 | 18 |
+| 26.04 | `left/enter` | `access(X_OK)` | 1 (1) | 2 | 0 | 0 | 0 | 24 |
+| 26.04 | `left/enter` | pathname lookup | 0 | 2 | 1 | 0 | 0 | 24 |
+| 26.04 | `left/enter` | `ls` | 0 | 15 | 2 | 1 | 2 | 269 |
+| 26.04 | `left/enter` | `ls -l` | 0 | 46 | 2 | 1 | 2 | 602 |
+| 26.04 | `left/enter` | `ls -ld` | 0 | 6 | 0 | 0 | 0 | 52 |
+| 26.04 | `many` | `access(X_OK)` | 1 (1) | 1 | 0 | 0 | 0 | 8 |
+| 26.04 | `many` | pathname lookup | 0 | 1 | 1 | 0 | 0 | 8 |
+| 26.04 | `many` | `ls` | 0 | 773 | 2 | 1 | 3 | 6199 |
+| 26.04 | `many` | `ls -l` | 0 | 4611 | 2 | 1 | 3 | 27687 |
+| 26.04 | `many` | `ls -ld` | 0 | 3 | 0 | 0 | 0 | 18 |
+
+This is what each kernel did in one run, with this model and these
+commands, not a rule for another run or kernel. On 26.04, attribute
+requests also included STATX. The `ls`, `ls -l` and `ls -ld` probes sent
+8, 11 and 1 STATX requests for `left/enter` and 771, 1537 and 1 for `many`,
+respectively. The probes also recorded GETXATTR, LISTXATTR and RELEASEDIR.
+MISSING: the kernel releases and first run's FUSE messages for the
+two earlier revisions, and the two-account cache measurements still
+required by Q2. These probes do not settle Q2.
 
 ## 13. Open questions
 

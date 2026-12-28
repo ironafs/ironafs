@@ -7,8 +7,8 @@ use core::{fmt, net::Ipv4Addr, time::Duration};
 use std::sync::Arc;
 
 use ironafs_proto::{
-    DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, OperationGrants,
-    Procedure, ServerUuid, Uniquifier, Vnode, VolumeId,
+    DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, Procedure, ServerUuid,
+    Uniquifier, Vnode, VolumeId,
     directory::Directory,
     fs::{self, FetchPlan, FetchStatus, FileAssembly, LinkKind, Status, StatusRecord, StatusReply},
     vl::{self, GetAddrs, Lookup, LookupDiagnostics, Site},
@@ -194,6 +194,35 @@ impl fmt::Debug for ReadCheck {
 struct ReadPublication {
     end: PublicationEnd,
     authority: Option<(ListingGrant, (FileId, Status), Decision)>,
+    access: Option<AccessStatus>,
+}
+
+struct AccessStatus {
+    ticket: Ticket,
+    record: StatusRecord,
+    operation: crossing::CrossingOperation,
+    verdict: Result<(), ListingError>,
+}
+
+impl AccessStatus {
+    fn matches(&self, check: &ReadCheck) -> bool {
+        check
+            .tickets
+            .last()
+            .is_some_and(|ticket| self.ticket.binds(ticket))
+            && self.verdict == access_status_decision(self.operation, self.record).map(|_| ())
+    }
+}
+
+fn access_status_decision(
+    operation: crossing::CrossingOperation,
+    record: StatusRecord,
+) -> Result<StatusReply, ListingError> {
+    require_extent(record)?;
+    match record {
+        StatusRecord::Known(status) => operation.status_decision(status).map(|()| status),
+        StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+    }
 }
 
 /// Location qualified for this request and used as its local incarnation.
@@ -219,8 +248,7 @@ struct ListingGrant {
     peer: Peer,
     fid: FileId,
     location: Location,
-    version: Option<DataVersion>,
-    rights: OperationGrants,
+    status: Status,
     operation: Operation,
     expiry: Deadline,
 }
@@ -239,8 +267,7 @@ impl ListingGrant {
             peer: link.wire.peer,
             fid: status.fid,
             location,
-            version: status.status.extent().map(|(_, version)| version),
-            rights: status.status.grants(),
+            status: status.status,
             operation,
             expiry,
         }
@@ -260,8 +287,8 @@ impl ListingGrant {
             && self.peer == link.wire.peer
             && self.fid == fid
             && self.location == check.location
-            && self.version == status.extent().map(|(_, version)| version)
-            && self.rights.decision(self.operation) == decision
+            && self.status == status
+            && status.grants().decision(self.operation) == decision
             && check
                 .tickets
                 .last()
@@ -406,7 +433,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &mut self,
         request: &ListingRequest<'_>,
         fid: Option<FileId>,
-        open_directory: bool,
+        operation: crossing::CrossingOperation,
         compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
     ) -> Result<UncheckedRead<(FileId, Status)>, LocatedError> {
         self.pending_read = None;
@@ -418,9 +445,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             fid.map(|id| id.volume),
             true,
             compare,
-            |owner, read| {
-                read.mount_status(owner, fid.unwrap_or(read.location.root), open_directory)
-            },
+            |owner, read| read.mount_status(owner, fid.unwrap_or(read.location.root), operation),
         )
     }
 
@@ -551,7 +576,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
                             Err(ListingError::LinkOrMount)
                         }
                         StatusRecord::Known(status) => Ok(Some((status.fid, status.status))),
-                        StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+                        StatusRecord::UnknownKind { refusal, .. } => {
+                            Err(ListingError::from(refusal))
+                        }
                     };
                     (PublicationEnd::Status, answer)
                 } else {
@@ -706,6 +733,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
                         .is_none_or(|(grant, status, decision)| {
                             grant.matches(&check, *status, *decision, local, link)
                         })
+                        && check
+                            .publication
+                            .access
+                            .as_ref()
+                            .is_none_or(|access| access.matches(&check))
                 },
                 (),
             )
@@ -1274,7 +1306,11 @@ impl VolumeRead<'_> {
         authority: Option<(ListingGrant, (FileId, Status), Decision)>,
         answer: Result<T, ListingError>,
     ) -> Result<T, ListingError> {
-        self.publication = Some(ReadPublication { end, authority });
+        self.publication = Some(ReadPublication {
+            end,
+            authority,
+            access: None,
+        });
         answer
     }
 
@@ -1312,36 +1348,72 @@ impl VolumeRead<'_> {
         &mut self,
         owner: &mut Owner<'_, impl Datagram>,
         fid: FileId,
-        open_directory: bool,
+        operation: crossing::CrossingOperation,
     ) -> Result<(FileId, Status), ListingError> {
-        let (status, planning, link) = self.status(owner, fid)?;
+        use crossing::CrossingOperation;
+
+        let check_access = matches!(
+            operation,
+            CrossingOperation::Access | CrossingOperation::Search
+        );
+        let (record, planning, link) = self.status_record_with_extent(owner, fid, !check_access)?;
         if let Some(ledger) = &self.crossing {
-            let operation = ledger.kind.ok_or(ListingError::VolumeMismatch)?;
+            if ledger.kind != Some(operation) {
+                return Err(ListingError::VolumeMismatch);
+            }
+            let status = match record {
+                StatusRecord::Known(status) => status,
+                StatusRecord::UnknownKind { refusal, .. } => return Err(refusal.into()),
+            };
             operation.status_decision(status)?;
-            if open_directory {
-                self.observe_grant(Operation::ReadDirectory, true)?;
+            if let Some(grant) = operation.status_grant(status.status.kind()) {
+                self.observe_grant(grant, true)?;
             }
             return Ok((status.fid, status.status));
         }
-        let mut authority = None;
-        if open_directory {
-            self.mount_data_plan(status)?;
-        }
-        let answer = if open_directory && status.status.kind() == ObjectKind::Directory {
-            let operation = Operation::ReadDirectory;
-            let decision = status.status.grants().decision(operation);
-            let grant =
-                ListingGrant::new(link, self.location, status, operation, planning.deadline);
-            authority = Some((grant, (status.fid, status.status), decision));
-            match decision {
-                Decision::Granted => Ok((status.fid, status.status)),
-                Decision::Denied => Err(ListingError::Denied(Procedure::FetchStatus)),
-                Decision::Undecided => Err(ListingError::Undecided),
-            }
+
+        let (status, access) = if check_access {
+            let status = access_status_decision(operation, record);
+            let evidence = AccessStatus {
+                ticket: planning.clone(),
+                record,
+                operation,
+                verdict: status.map(|_| ()),
+            };
+            (status, Some(evidence))
         } else {
-            Ok((status.fid, status.status))
+            let status = match record {
+                StatusRecord::Known(status) => Ok(status),
+                StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+            };
+            if operation == CrossingOperation::OpenDirectory
+                && let Ok(status) = status
+            {
+                self.mount_data_plan(status)?;
+            }
+            (status, None)
         };
-        self.hold_answer(PublicationEnd::Status, authority, answer)
+        let mut authority = None;
+        let answer = status.and_then(|status| {
+            if let Some(operation) = operation.status_grant(status.status.kind()) {
+                let decision = status.status.grants().decision(operation);
+                let grant =
+                    ListingGrant::new(link, self.location, status, operation, planning.deadline);
+                authority = Some((grant, (status.fid, status.status), decision));
+                match decision {
+                    Decision::Granted => (),
+                    Decision::Denied => return Err(ListingError::Denied(Procedure::FetchStatus)),
+                    Decision::Undecided => return Err(ListingError::Undecided),
+                }
+            }
+            Ok((status.fid, status.status))
+        });
+        self.publication = Some(ReadPublication {
+            end: PublicationEnd::Status,
+            authority,
+            access,
+        });
+        answer
     }
 
     pub(crate) fn mount_directory(
@@ -1376,6 +1448,15 @@ impl VolumeRead<'_> {
         &mut self,
         owner: &mut Owner<'a, impl Datagram>,
         fid: FileId,
+    ) -> Result<(StatusRecord, Ticket, Connection<'a>), ListingError> {
+        self.status_record_with_extent(owner, fid, true)
+    }
+
+    fn status_record_with_extent<'a>(
+        &mut self,
+        owner: &mut Owner<'a, impl Datagram>,
+        fid: FileId,
+        qualify_extent: bool,
     ) -> Result<(StatusRecord, Ticket, Connection<'a>), ListingError> {
         self.reserve_ticket()?;
         let call = FetchStatus::new(fid)?;
@@ -1428,7 +1509,7 @@ impl VolumeRead<'_> {
             )?;
             return Ok((status, ticket, link));
         }
-        if mount {
+        if mount && qualify_extent {
             require_extent(status)?;
         }
         self.tickets.push(ticket.clone());

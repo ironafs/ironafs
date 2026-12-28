@@ -90,8 +90,10 @@ fn check_status_fields(reply: StatusReply, bytes: &[u8], kind: ObjectKind) {
     ] {
         let decision = if a != b
             || kind != ObjectKind::Directory
-            || !matches!(op, Operation::Lookup | Operation::ReadDirectory)
-        {
+            || !matches!(
+                op,
+                Operation::Lookup | Operation::ReadDirectory | Operation::Search
+            ) {
             Decision::Undecided
         } else if a & 8 != 0 {
             Decision::Granted

@@ -30,6 +30,24 @@ impl Models {
         self.crossing.condition = condition;
     }
 
+    pub(super) fn apply_directory_rights(
+        &self,
+        volume: VolumeId,
+        vnode: u32,
+        fetch: bool,
+        status: &mut [u8],
+    ) -> Option<()> {
+        if (self.deny_many_lookup || (fetch && self.deny_many_fetch))
+            && volume == VOLUME_ID
+            && vnode == tree::MANY
+        {
+            for offset in [28, 32] {
+                write_word(status, offset, 1)?;
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn full_crossing_directories(&mut self) -> io::Result<()> {
         tree::add_depth_edges(&mut self.tree, true)?;
         let second = self.second.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
