@@ -326,6 +326,104 @@ fn read_right_is_asked() {
 }
 
 #[test]
+fn file_data_refusal_or_timeout_cannot_become_a_handle_or_eof() {
+    for (length, open, offset, wanted) in [
+        (65_536, false, 8_192, 8_192),
+        (65_536, false, 65_536, 1),
+        (65_536, false, 65_537, 1),
+        (65_536, false, 5, 0),
+        (65_536, true, 0, 0),
+        (0, false, 0, 8_192),
+        (0, true, 0, 0),
+    ] {
+        for (state, error) in [
+            ("status", VfsError::Protocol),
+            ("data", VfsError::Protocol),
+            ("deadline", VfsError::TimedOut),
+        ] {
+            let rig = Rig::new();
+            let mut owner = rig.owner();
+            let mut mount = rig.mount(&mut owner);
+            let node = rig.add_file(&mut mount);
+            let handle = rig.open_file(&mut mount, node);
+            let status = rig.file_status(length);
+            let before = rig.calls().len();
+            let statuses = [status.as_slice()];
+            rig.queue(if state == "status" { &[] } else { &statuses });
+            if state == "deadline" {
+                let clock = rig.time.clone();
+                rig.script
+                    .after_queued_reads(move || clock.suspend(Duration::from_secs(20)));
+            } else {
+                rig.abort(13);
+            }
+            if open {
+                let (env, caller) = rig.caller(&mut mount);
+                refused(
+                    mount.answer(
+                        &env,
+                        MountRequest::Open {
+                            caller: &caller,
+                            open: regular_open(node),
+                        },
+                    ),
+                    error,
+                );
+            } else {
+                refused(rig.read(&mut mount, &handle, node, offset, wanted), error);
+            }
+            if state == "deadline" {
+                assert_eq!(mount.check(HeldReply::Answer), Err(error));
+                mount.settle(SettledReply::NotAccepted);
+            } else {
+                finish(&mut mount, HeldReply::Answer, ACCEPTED);
+                let expected = if state == "status" {
+                    Vec::new()
+                } else if offset == 8_192 {
+                    vec![(VOLUME, 8_192, 8_192)]
+                } else {
+                    vec![(VOLUME, 0, 1)]
+                };
+                assert_eq!(rig.data_requests(before), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn open_checks_attribute_time_after_the_proof_and_read_uses_only_extent() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let node = rig.add_file(&mut mount);
+    let handle = rig.open_file(&mut mount, node);
+    let mut status = rig.file_status(4);
+    patch(&mut status, 52, 1 << 31);
+    let before = rig.calls().len();
+    rig.queue(&[&status, &data_body(b"d", &status)]);
+    let (env, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &env,
+            MountRequest::Open {
+                caller: &caller,
+                open: regular_open(node),
+            },
+        ),
+        VfsError::Protocol,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.data_requests(before), [(VOLUME, 0, 1)]);
+
+    rig.queue(&[&status, &data_body(b"at", &status)]);
+    let Reply::Data(data) = rig.read(&mut mount, &handle, node, 1, 2).outcome.unwrap() else {
+        panic!("expected READ to use the qualified extent");
+    };
+    assert_eq!(data.as_bytes(), b"at");
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
 fn lengths_not_served() {
     let rig = Rig::new();
     let mut owner = rig.owner();
@@ -620,41 +718,49 @@ fn next_request_next_version() {
 }
 
 #[test]
-fn large_reads_clip_to_eof_and_only_fetch_intersecting_pieces() {
+fn mount_reads_exact_spans_and_requires_a_proof_at_eof() {
     let rig = Rig::new();
     let mut owner = rig.owner();
     let mut mount = rig.mount(&mut owner);
     let node = rig.add_file(&mut mount);
-    let full = vec![b'a'; 262_144];
 
-    for (length, final_len) in [(4_194_305, 1), (2_147_221_504, 262_144)] {
+    for (length, reads) in [
+        (
+            524_293,
+            &[
+                (17, 1, (17, 1), 1),
+                (8_192, 8_192, (8_192, 8_192), 8_192),
+                (17, 8_193, (17, 8_193), 8_193),
+                (262_143, 2, (262_143, 2), 2),
+                (524_290, 8_192, (524_290, 3), 3),
+                (524_293, 8_192, (0, 1), 0),
+                (524_294, 8_192, (0, 1), 0),
+                (8_192, 0, (0, 1), 0),
+            ][..],
+        ),
+        (65_536, &[(8_192, 8_192, (8_192, 8_192), 8_192)][..]),
+        (0, &[(0, 8_192, (0, 1), 0)][..]),
+        (
+            2_147_221_504,
+            &[
+                (2_147_221_502, 6, (2_147_221_502, 2), 2),
+                (2_147_221_503, 1, (2_147_221_503, 1), 1),
+                (1 << 31, 6, (0, 1), 0),
+            ][..],
+        ),
+    ] {
         let status = rig.file_status(length);
-        let handle = rig.open_file_with_status(&mut mount, node, &status, &full);
-        let first = data_body(&full, &status);
-        let last = data_body(&vec![b'z'; final_len], &status);
-        let last_offset = u64::from(length) - final_len as u64;
-        let eof = u64::from(length);
-        for (offset, wanted, pieces, expected, offsets) in [
-            (
-                last_offset - 1,
-                2,
-                &[&first, &last][..],
-                &b"az"[..],
-                &[last_offset - 262_144, last_offset][..],
-            ),
-            (eof - 1, 6, &[&last][..], &b"z"[..], &[last_offset][..]),
-            (eof, 6, &[&first][..], &b""[..], &[0][..]),
-            (eof + 1, 6, &[&first][..], &b""[..], &[0][..]),
-            (1 << 31, 6, &[&first][..], &b""[..], &[0][..]),
-        ] {
-            let before = rig.calls().len();
-            let bodies: Vec<_> = [status.as_slice()]
-                .into_iter()
-                .chain(pieces.iter().map(|piece| piece.as_slice()))
+        let proof = if length == 0 { &[][..] } else { &b"X"[..] };
+        let handle = rig.open_file_with_status(&mut mount, node, &status, proof);
+        for &(offset, requested, (start, wanted), delivered) in reads {
+            let expected: Vec<_> = (offset..offset + delivered)
+                .map(ironafs_test_support::pattern_byte)
                 .collect();
-            rig.queue(&bodies);
+            let payload = if delivered == 0 { proof } else { &expected };
+            let before = rig.calls().len();
+            rig.queue(&[&status, &data_body(payload, &status)]);
             let Reply::Data(data) = rig
-                .read(&mut mount, &handle, node, offset, wanted)
+                .read(&mut mount, &handle, node, offset, requested)
                 .outcome
                 .unwrap()
             else {
@@ -666,47 +772,103 @@ fn large_reads_clip_to_eof_and_only_fetch_intersecting_pieces() {
                 "offset {offset}, length {length}"
             );
             finish(&mut mount, HeldReply::Answer, ACCEPTED);
-            let requests = requests_on_wire(&rig.script);
-            let actual: Vec<_> = requests[before..]
-                .iter()
-                .filter(|(packet, _)| packet[28..32] == 65_537_u32.to_be_bytes())
-                .map(|(packet, _)| u64::from_be_bytes(packet[44..52].try_into().unwrap()))
-                .collect();
-            assert_eq!(actual, offsets);
+            assert_eq!(&rig.calls()[before..], &[527, 533, 132, 65_537]);
+            assert_eq!(rig.data_requests(before), [(VOLUME, start, wanted)]);
         }
+        assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
     }
 }
 
 #[test]
-fn a_changed_second_piece_refuses_the_whole_range() {
+fn unaligned_mount_mebibyte_uses_four_contiguous_fetches() {
     let rig = Rig::new();
     let mut owner = rig.owner();
     let mut mount = rig.mount(&mut owner);
     let node = rig.add_file(&mut mount);
-    let status = rig.file_status(4_194_305);
+    let status = rig.file_status(1_310_720);
+    let handle = rig.open_file_with_status(&mut mount, node, &status, b"X");
+    let bytes: Vec<_> = (17..1_048_593)
+        .map(ironafs_test_support::pattern_byte)
+        .collect();
+    let frames: Vec<_> = bytes
+        .as_chunks::<262_144>()
+        .0
+        .iter()
+        .map(|span| data_body(span, &status))
+        .collect();
+    let bodies: Vec<_> = std::iter::once(status.as_slice())
+        .chain(frames.iter().map(Vec::as_slice))
+        .collect();
+    let before = rig.calls().len();
+    rig.queue(&bodies);
+    let Reply::Data(data) = rig
+        .read(&mut mount, &handle, node, 17, 1_048_576)
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected an unaligned mebibyte");
+    };
+    assert_eq!(data.as_bytes(), bytes);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(
+        &rig.calls()[before..],
+        &[527, 533, 132, 65_537, 65_537, 65_537, 65_537]
+    );
+    assert_eq!(
+        rig.data_requests(before),
+        [
+            (VOLUME, 17, 262_144),
+            (VOLUME, 262_161, 262_144),
+            (VOLUME, 524_305, 262_144),
+            (VOLUME, 786_449, 262_144),
+        ]
+    );
+}
+
+#[test]
+fn a_changed_or_malformed_second_span_refuses_the_whole_range() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let node = rig.add_file(&mut mount);
+    let status = rig.file_status(524_293);
+    let handle = rig.open_file(&mut mount, node);
     let full = vec![b'a'; 262_144];
-    let handle = rig.open_file_with_status(&mut mount, node, &status, &full);
     let first = data_body(&full, &status);
     let mut changed = status.clone();
     patch(&mut changed, 16, 22);
-    rig.queue(&[&status, &first, &data_body(b"z", &changed)]);
-    let crossing = 4_194_303;
-    refused(
-        rig.read(&mut mount, &handle, node, crossing, 2),
-        VfsError::Stale,
-    );
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    for (tail, bytes, error, retire) in [
+        (&changed, &b"zz"[..], VfsError::Stale, false),
+        (&status, &b"z"[..], VfsError::Protocol, true),
+        (&status, &b"zzz"[..], VfsError::Protocol, true),
+    ] {
+        let before = rig.calls().len();
+        rig.queue(&[&status, &first, &data_body(bytes, tail)]);
+        refused(rig.read(&mut mount, &handle, node, 17, 262_146), error);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(
+            rig.data_requests(before),
+            [(VOLUME, 17, 262_144), (VOLUME, 262_161, 2)]
+        );
+        if retire {
+            rig.fs_connection.set(rig.fs_connection.get() + 4);
+            rig.fs_call.set(0);
+        }
+    }
+    assert_eq!(rig.wire_draw.calls(), 3);
 
-    rig.queue(&[&status, &first, &data_body(b"z", &status)]);
+    let first = data_body(&full, &changed);
+    rig.queue(&[&changed, &first, &data_body(b"xy", &changed)]);
     let Reply::Data(data) = rig
-        .read(&mut mount, &handle, node, crossing, 2)
+        .read(&mut mount, &handle, node, 17, 262_146)
         .outcome
         .unwrap()
     else {
         panic!("expected a complete range after the refusal");
     };
-    assert_eq!(data.as_bytes(), b"az");
+    assert_eq!(data.as_bytes(), [full.as_slice(), b"xy"].concat());
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.wire_draw.calls(), 4);
 }
 
 #[test]
@@ -715,26 +877,19 @@ fn change_between_status_and_data() {
     for (plan_kind, plan_length, kind, length, count, version, error, retired) in [
         (1, 4, 2, 5, 5, 21, VfsError::Protocol, true),
         (1, 4, 2, 4, 4, 21, VfsError::Stale, true),
-        (1, 4, 9, 5, 4, 21, VfsError::Protocol, true),
+        (1, 4, 9, 5, 4, 21, VfsError::Stale, true),
+        (1, 4, 9, 5, 3, 21, VfsError::Protocol, true),
         (1, 4, 9, 4, 4, 21, VfsError::Stale, true),
-        (1, 4, 1, 3, 3, 21, VfsError::Protocol, true),
+        (1, 4, 1, 3, 3, 21, VfsError::Stale, false),
+        (1, 4, 1, 5, 4, 21, VfsError::Stale, false),
         (1, 4, 1, 4, 4, 22, VfsError::Stale, false),
-        (
-            1,
-            PIECE + 4,
-            1,
-            PIECE + 5,
-            PIECE,
-            21,
-            VfsError::Stale,
-            false,
-        ),
+        (1, PIECE + 4, 1, PIECE + 5, 4, 21, VfsError::Stale, false),
         (
             1,
             PIECE + 4,
             1,
             2_147_221_505,
-            PIECE,
+            4,
             21,
             VfsError::Protocol,
             true,
@@ -759,7 +914,7 @@ fn change_between_status_and_data() {
             body[STATUS_START..].copy_from_slice(&fetched);
             body
         } else {
-            data_body(&vec![0; count as usize], &fetched)
+            data_body(&vec![0; usize::try_from(count).unwrap()], &fetched)
         };
         for broken in [false, true]
             .into_iter()
@@ -801,6 +956,137 @@ fn change_between_status_and_data() {
                 2
             }
         );
+    }
+}
+
+#[test]
+fn exact_read_checks_frame_count_extent_and_kind_before_publication() {
+    for (kind, length, count, fault, error, retire) in [
+        (1, 524_293, 2, "high count", VfsError::Protocol, true),
+        (1, 524_293, 2, "127 octets", VfsError::Protocol, true),
+        (1, 524_293, 2, "missing octet", VfsError::Protocol, true),
+        (1, 524_293, 2, "trailing octet", VfsError::Protocol, true),
+        (1, 524_293, 2, "padding", VfsError::Protocol, true),
+        (1, 524_293, 3, "", VfsError::Protocol, true),
+        (2, 524_293, 3, "", VfsError::Protocol, true),
+        (1, 524_293, 2, "rx cap", VfsError::Protocol, true),
+        (1, 524_293, 1, "", VfsError::Protocol, true),
+        (1, 262_144, 2, "", VfsError::Protocol, true),
+        (1, 262_144, 1, "", VfsError::Stale, false),
+        (1, 262_143, 0, "", VfsError::Stale, false),
+        (1, 524_293, 2, "upper length", VfsError::Protocol, true),
+        (2, 524_293, 2, "", VfsError::Stale, true),
+        (9, 524_293, 2, "", VfsError::Stale, true),
+        (1, 2_147_221_505, 2, "", VfsError::Protocol, true),
+    ] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        let mut mount = rig.mount(&mut owner);
+        let node = rig.add_file(&mut mount);
+        let handle = rig.open_file(&mut mount, node);
+        let plan = rig.file_status(524_293);
+        let mut status = status_body(&rig.frames, kind, length, [8, 8]);
+        if fault == "upper length" {
+            patch(&mut status, 64, 1);
+        }
+        let mut frame = data_body(&vec![42; count], &status);
+        match fault {
+            "high count" => patch(&mut frame, 0, 1),
+            "127 octets" => frame.truncate(127),
+            "missing octet" => frame.truncate(frame.len() - 1),
+            "trailing octet" => frame.push(0),
+            "padding" => {
+                frame.splice(10..10, [0, 0]);
+            }
+            "rx cap" => frame.resize(2051, 0),
+            _ => (),
+        }
+        let before = rig.calls().len();
+        rig.queue(&[&plan, &frame]);
+        refused(rig.read(&mut mount, &handle, node, 262_143, 2), error);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(rig.data_requests(before), [(VOLUME, 262_143, 2)], "{fault}");
+        if retire {
+            rig.fs_connection.set(rig.fs_connection.get() + 4);
+            rig.fs_call.set(0);
+        }
+        rig.queue(&[&plan, &data_body(b"ok", &plan)]);
+        let Reply::Data(data) = rig
+            .read(&mut mount, &handle, node, 262_143, 2)
+            .outcome
+            .unwrap()
+        else {
+            panic!("expected a fresh read after {fault}");
+        };
+        assert_eq!(data.as_bytes(), b"ok", "{fault}");
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(rig.wire_draw.calls(), if retire { 3 } else { 2 }, "{fault}");
+    }
+}
+
+#[test]
+fn proof_refusals_withhold_handles_and_empty_reads() {
+    for (length, kind, fetched, version, count, fault, error, retire) in [
+        (4, 1, 5, 21, 1, "", VfsError::Stale, false),
+        (524_293, 1, 524_292, 21, 1, "", VfsError::Stale, false),
+        (4, 1, 0, 21, 0, "", VfsError::Stale, false),
+        (4, 1, 4, 22, 1, "", VfsError::Stale, false),
+        (0, 1, 1, 21, 1, "", VfsError::Stale, false),
+        (0, 1, 0, 22, 0, "", VfsError::Stale, false),
+        (4, 1, 4, 21, 0, "", VfsError::Protocol, true),
+        (0, 1, 0, 21, 1, "", VfsError::Protocol, true),
+        (0, 1, 2, 21, 2, "", VfsError::Protocol, true),
+        (0, 2, 0, 21, 0, "", VfsError::Stale, true),
+        (0, 1, 0, 21, 0, "missing tail", VfsError::Protocol, true),
+        (0, 1, 0, 21, 0, "upper length", VfsError::Protocol, true),
+    ] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        let mut mount = rig.mount(&mut owner);
+        let node = rig.add_file(&mut mount);
+        let handle = rig.open_file(&mut mount, node);
+        let plan = rig.file_status(length);
+        let mut status = status_body(&rig.frames, kind, fetched, [8, 8]);
+        patch(&mut status, 16, version);
+        if fault == "upper length" {
+            patch(&mut status, 64, 1);
+        }
+        let mut frame = data_body(&vec![42; count], &status);
+        if fault == "missing tail" {
+            frame.pop();
+        }
+        for opening in [true, false] {
+            let before = rig.calls().len();
+            rig.queue(&[&plan, &frame]);
+            if opening {
+                let (env, caller) = rig.caller(&mut mount);
+                refused(
+                    mount.answer(
+                        &env,
+                        MountRequest::Open {
+                            caller: &caller,
+                            open: regular_open(node),
+                        },
+                    ),
+                    error,
+                );
+            } else {
+                refused(
+                    rig.read(&mut mount, &handle, node, u64::from(length), 1),
+                    error,
+                );
+            }
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            assert_eq!(rig.data_requests(before), [(VOLUME, 0, 1)]);
+            if retire {
+                rig.fs_connection.set(rig.fs_connection.get() + 4);
+                rig.fs_call.set(0);
+            }
+        }
+        let payload = if length == 0 { &[][..] } else { &b"X"[..] };
+        let next = rig.open_file_with_status(&mut mount, node, &plan, payload);
+        assert_eq!(next.handle().0, 2);
+        assert_eq!(rig.wire_draw.calls(), if retire { 4 } else { 2 }, "{fault}");
     }
 }
 

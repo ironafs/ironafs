@@ -325,7 +325,7 @@ fn driver_relays_requests_and_settles_delivered_entries() {
     assert_reply(&writes, 5, 0, &expected_open(1, 1));
     assert!(!writes.iter().any(|bytes| word64(bytes, 8) == 6));
     assert_attrs(&writes, 7, false, 2, 1, 0o100_644);
-    assert_reply(&writes, 8, 0, &[0]);
+    assert_reply(&writes, 8, 0, &[1]);
     assert_reply(&writes, 13, 0, &expected_open(2, 0));
     // Records follow the codec fixture: 24-byte prefix, then an aligned name.
     // The root's ten short names fit in two replies of 280 bytes.
@@ -393,7 +393,7 @@ fn handle_ranges_and_header_nodes_reach_the_runner() {
     for id in [4, 6, 8] {
         assert_reply(&writes, id, -116, &[]);
     }
-    assert_reply(&writes, 7, 0, &[249, 250, 0, 1]);
+    assert_reply(&writes, 7, 0, &[250, 251, 1, 2]);
 }
 
 #[test]
@@ -482,7 +482,7 @@ fn final_check_replaces_open_and_discards_its_handle() {
     assert_reply(&writes, 3, -110, &[]);
     assert_reply(&writes, 4, -116, &[]);
     assert_reply(&writes, 5, 0, &expected_open(2, 1));
-    assert_reply(&writes, 6, 0, &[0]);
+    assert_reply(&writes, 6, 0, &[1]);
 }
 
 #[test]

@@ -699,6 +699,9 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
 
      The lab restriction and offset qualifications are in Q3 and Q3a.
      Observations of these exact ranges and the proof are MISSING (Q3a).
+     Until an approved lab run from the exact revision observes the
+     reads of Q3a, the change cannot merge and these request shapes are
+     used only with models and in that run.
      That each zero word is the upper half of the word after it is
      UNVERIFIED. No offset or length of 2³² or more was recorded (Q3). In
      `fs.fetch_data64` both are 64-bit; in `fs.fetch_data` they are
@@ -1500,8 +1503,9 @@ properties of the qualified server release (Q3a):
 - **Authorization on these request forms.** Each server-backed OPEN
   and READ requires fresh status and a successful data call for that
   caller. A refusal of either refuses the operation. Whether any
-  server gives status and answers (0, 1) to a caller without read
-  permission is MISSING (Q3a). The client discards the proof payload,
+  server gives status and answers (0, 1) or a nonempty exact range
+  to a caller without read permission is MISSING (Q3a). The client
+  discards the proof payload,
   which can contain at most one octet. Delivering any file bytes
   requires another data call with its own fresh status (5.7, point 7).
 
@@ -2411,11 +2415,13 @@ The observation lab (#51) supplies the evidence these questions name.
   remain.
 
   SR1 in [rx.md](rx.md) records a lookup-only read refused on
-  FetchStatus. Whether a server gives status and answers (0, 1) to
-  a caller without read permission remains MISSING. Optionally
-  observe a file with read and lookup rights and the owner read bit
-  cleared (5.7, point 5, UNVERIFIED). Record which procedure refuses
-  the operation and its matched abort code, or record success.
+  FetchStatus. Whether a server gives status and answers (0, 1) or a
+  nonempty exact range to a caller without read permission remains
+  MISSING. Optionally observe a file with read and lookup rights and
+  the owner read bit cleared (5.7, point 5, UNVERIFIED). Also open a
+  readable file, clear the read right and read (8,192, 8,192) on the
+  same handle. Record which procedure refuses the operation and its
+  matched abort code, or record success.
 
   If a read on the readable fixture is refused or returns different
   bytes in the run, the rule is wrong and the client goes back to

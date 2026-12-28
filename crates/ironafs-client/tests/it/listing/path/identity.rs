@@ -47,12 +47,12 @@ fn located<T>(result: Located<T>) -> T {
     result.value
 }
 
-fn ranged(length: u32, pieces: &[(u32, u32)]) -> Tree {
+fn ranged(length: u32, spans: &[(u32, u32, u32)]) -> Tree {
     let mut tree = Tree::new();
     tree.status(ROOT_FILE, 1, length, [9, 9]);
     let status = tree.fs[0].reply.clone();
-    for &(offset, count) in pieces {
-        tree.piece(ROOT_FILE, offset, count, &status);
+    for &(offset, wanted, count) in spans {
+        tree.span(ROOT_FILE, offset, wanted, count, &status);
     }
     tree
 }
@@ -421,33 +421,37 @@ fn identity_requests_resolve_afresh_using_the_same_connections() {
     assert_eq!(draw.calls(), 2);
 }
 
-type RangeCase<'a> = (u32, u64, u64, u32, &'a [(u32, u32)]);
+type RangeCase<'a> = (u32, u64, u64, u32, &'a [(u32, u32, u32)]);
 
 #[test]
-fn identity_range_fetches_only_intersecting_pieces_and_clips_at_eof() {
-    let first = (0, CHUNK);
-    let second = (CHUNK, CHUNK);
-    let third = (2 * CHUNK, 5);
+fn identity_range_fetches_exact_spans_and_clips_at_eof() {
+    let proof = [(0, 1, 1)];
     let cases: &[RangeCase<'_>] = &[
-        (FILE_LENGTH, 10, 11, 11, &[first]),
-        (FILE_LENGTH, u64::from(CHUNK) + 1, 2, 2, &[second]),
-        (FILE_LENGTH, u64::from(CHUNK) - 1, 2, 2, &[first, second]),
+        (FILE_LENGTH, 17, 1, 1, &[(17, 1, 1)]),
+        (FILE_LENGTH, 8_192, 8_192, 8_192, &[(8_192, 8_192, 8_192)]),
+        (FILE_LENGTH, 17, 8_193, 8_193, &[(17, 8_193, 8_193)]),
+        (FILE_LENGTH, 262_143, 2, 2, &[(262_143, 2, 2)]),
+        (FILE_LENGTH, 524_290, 8_192, 3, &[(524_290, 3, 3)]),
+        (FILE_LENGTH, 524_293, 8_192, 0, &proof),
+        (FILE_LENGTH, 524_294, 8_192, 0, &proof),
+        (FILE_LENGTH, u64::MAX, 8_192, 0, &proof),
+        (FILE_LENGTH, 8_192, 0, 0, &proof),
+        (0, 0, 8_192, 0, &[(0, 1, 0)]),
+        (65_536, 8_192, 8_192, 8_192, &[(8_192, 8_192, 8_192)]),
         (
-            FILE_LENGTH,
-            u64::from(CHUNK) - 1,
-            u64::from(CHUNK) + 2,
-            CHUNK + 2,
-            &[first, second, third],
+            1_310_720,
+            17,
+            1_048_576,
+            1_048_576,
+            &[
+                (17, CHUNK, CHUNK),
+                (262_161, CHUNK, CHUNK),
+                (524_305, CHUNK, CHUNK),
+                (786_449, CHUNK, CHUNK),
+            ],
         ),
-        (FILE_LENGTH, u64::from(CHUNK) - 3, 3, 3, &[first]),
-        (FILE_LENGTH, u64::from(CHUNK), 3, 3, &[second]),
-        (FILE_LENGTH, u64::from(FILE_LENGTH) - 3, 2, 2, &[third]),
-        (FILE_LENGTH, u64::from(FILE_LENGTH) - 3, 3, 3, &[third]),
-        (FILE_LENGTH, u64::from(FILE_LENGTH) - 3, 9, 3, &[third]),
-        (FILE_LENGTH, u64::from(FILE_LENGTH), 2, 0, &[first]),
-        (FILE_LENGTH, u64::MAX, 2, 0, &[first]),
-        (FILE_LENGTH, u64::from(CHUNK), 0, 0, &[first]),
-        (0, 0, 9, 0, &[(0, 0)]),
+        (2_147_221_504, 2_147_221_502, 6, 2, &[(2_147_221_502, 2, 2)]),
+        (2_147_221_504, 2_147_221_503, 1, 1, &[(2_147_221_503, 1, 1)]),
     ];
     for &(length, offset, requested, returned, pieces) in cases {
         let tree = ranged(length, pieces);
@@ -457,7 +461,7 @@ fn identity_range_fetches_only_intersecting_pieces_and_clips_at_eof() {
                 .unwrap()
         }));
         let expected: Vec<_> = (0..returned)
-            .map(|index| ((offset + u64::from(index)) % 251) as u8)
+            .map(|index| u8::try_from(1 + (offset + u64::from(index)) % 251).unwrap())
             .collect();
         assert_eq!(
             bytes, expected,
@@ -488,7 +492,22 @@ fn identity_range_checks_both_size_caps_before_data() {
             })
         );
     }
-    let tree = ranged(40, &[(0, 40)]);
+    let mut unqualified = ranged(2_147_221_505, &[]);
+    patch(&mut unqualified.fs[0].reply, 64, 1);
+    assert_eq!(
+        run(&unqualified, 3, |owner, request| {
+            owner
+                .read_range_by_id(request, fid(ROOT_FILE), 0, 1)
+                .unwrap_err()
+                .error
+        }),
+        ListingError::Plan(Error {
+            procedure: Procedure::FetchData64,
+            kind: ErrorKind::ReplyInvalid,
+            field: "planning extent",
+        })
+    );
+    let tree = ranged(40, &[(0, 40, 40)]);
     assert_eq!(
         located(run(&tree, 4, |owner, request| {
             owner
@@ -502,12 +521,13 @@ fn identity_range_checks_both_size_caps_before_data() {
 }
 
 #[test]
-fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
-    const LENGTH: u32 = 4_194_305;
+fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_span() {
+    const LENGTH: u32 = FILE_LENGTH;
     for index in [1, 2] {
         for (word, value) in [(12, LENGTH + 1), (12, LENGTH - 1), (16, 22)] {
-            let mut tree = ranged(LENGTH, &[(0, CHUNK), (CHUNK, CHUNK)]);
-            patch(&mut tree.fs[index].reply, 8 + CHUNK as usize + word, value);
+            let mut tree = ranged(LENGTH, &[(17, CHUNK, CHUNK), (262_161, 2, 2)]);
+            let tail = tree.fs[index].reply.len() - 120;
+            patch(&mut tree.fs[index].reply, tail + word, value);
             let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
             let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
             tree.queue_location(&script, 0, 0);
@@ -517,7 +537,7 @@ fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
             let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
             assert_eq!(
                 owner
-                    .read_range_by_id(&request, fid(ROOT_FILE), u64::from(CHUNK) - 1, 2)
+                    .read_range_by_id(&request, fid(ROOT_FILE), 17, u64::from(CHUNK) + 2)
                     .unwrap_err()
                     .error,
                 ListingError::Protocol(Error {
@@ -542,8 +562,14 @@ fn identity_range_rejects_growth_shrinkage_and_version_change_at_each_piece() {
 
 #[test]
 fn identity_empty_range_still_reports_the_raw_data_refusal() {
-    let tree = ranged(40, &[(0, 40)]);
-    for (offset, length) in [(0, 0), (40, 1), (0, 1)] {
+    for (file, offset, length, count) in [
+        (40, 0, 0, 1),
+        (40, 40, 1, 1),
+        (40, 41, 1, 1),
+        (40, 0, 1, 1),
+        (0, 0, 1, 0),
+    ] {
+        let tree = ranged(file, &[(0, 1, count)]);
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
         tree.queue_location(&script, 0, 0);
@@ -597,7 +623,7 @@ impl Read {
                 tree.status(ROOT_FILE, 1, 40, [9, 9]);
                 tree
             }
-            Self::Range => ranged(FILE_LENGTH, &[(0, CHUNK), (CHUNK, CHUNK), (2 * CHUNK, 5)]),
+            Self::Range => ranged(FILE_LENGTH, &[(262_143, CHUNK, CHUNK), (524_287, 2, 2)]),
         }
     }
 

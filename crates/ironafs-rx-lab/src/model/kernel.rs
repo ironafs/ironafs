@@ -91,6 +91,27 @@ impl Models {
     }
 }
 
+/// Records the request geometry and the count in its model reply.
+pub(super) fn trace_data_reply(
+    mut calls: &std::fs::File,
+    request: &[u8],
+    answer: &[u8],
+) -> Option<()> {
+    if word(request, 0)? == 65_537 {
+        writeln!(
+            calls,
+            "data {:x} {} {} {} {}",
+            word(request, 4)?,
+            word(request, 8)?,
+            word(request, 20)?,
+            word(request, 28)?,
+            word(answer, 4)?,
+        )
+        .ok()?;
+    }
+    Some(())
+}
+
 impl CrossingControls {
     fn location_condition(&self, second: bool) -> Option<&str> {
         let prefix = if second { "second-" } else { "binding-" };

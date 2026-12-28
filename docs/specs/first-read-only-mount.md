@@ -1435,10 +1435,11 @@ The approved run on 2026-12-28 verified the tail and whole-file digests
 of a 4,500,011-octet file and returned three exact link targets. See
 [VL/FS observation B9](vl-fs-read.md#b9-executed).
 
-- **#592.** The observed piece offsets through 4,456,448 may be used on
-  the lab's real servers. The direct reads for exact ranges and the
-  proof are in Q8. Wider high offsets stay with the models until a lab
-  run reads the largest offset in the profile, just under 2,147,221,504.
+- **Exact ranges and the read proof.** Until an approved lab run from
+  the exact revision observes the reads of VL/FS Q3a, the change cannot
+  merge and these request shapes are used only with models and in that
+  run (Q8). Wider high offsets stay with the models until a lab run reads
+  the largest offset in the profile, just under 2,147,221,504 (#592).
 - **#593.** The run had no link with a mount point's text, because the
   standard client makes such a link into a mount point
   ([B8](vl-fs-read.md#b8-executed)). The maintainer decided on 2026-12-28

@@ -37,6 +37,8 @@ struct ObservedDevice {
     trace: Mutex<File>,
     actions: Arc<Mutex<KernelActions>>,
     crossing: bool,
+    trace_ranges: bool,
+    range_unique: Mutex<Option<u64>>,
     short_reply: std::sync::atomic::AtomicU64,
     local_call: Mutex<Option<(u32, u64)>>,
     access: Mutex<Option<(u64, u64, u32, u64)>>,
@@ -60,6 +62,18 @@ impl Device for ObservedDevice {
             let uid = u32::from_le_bytes(buf[24..28].try_into().unwrap());
             let mut trace = lock(&self.trace);
             trace.write_all(format!("request {opcode} {unique} {node} {uid}\n").as_bytes())?;
+            if self.trace_ranges {
+                let rpc = self.rpc_bytes()?;
+                if opcode == 14 {
+                    writeln!(trace, "range-open {unique} {rpc}")?;
+                    *lock(&self.range_unique) = Some(unique);
+                } else if opcode == 15 && count >= 60 {
+                    let offset = u64::from_le_bytes(buf[48..56].try_into().unwrap());
+                    let wanted = u32::from_le_bytes(buf[56..60].try_into().unwrap());
+                    writeln!(trace, "range-read {unique} {offset} {wanted} {rpc}")?;
+                    *lock(&self.range_unique) = Some(unique);
+                }
+            }
             if opcode == 34 && count >= 48 {
                 let mask = u32::from_le_bytes(buf[40..44].try_into().unwrap());
                 *lock(&self.access) = Some((unique, node, mask, self.rpc_bytes()?));
@@ -116,6 +130,15 @@ impl Device for ObservedDevice {
         let unique = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
         lock(&self.trace)
             .write_all(format!("reply {unique} {error} {}\n", bytes.len()).as_bytes())?;
+        if let Some(request) = lock(&self.range_unique).take() {
+            assert_eq!(unique, request);
+            let rpc = self.rpc_bytes()?;
+            writeln!(
+                lock(&self.trace),
+                "range-end {unique} {error} {} {rpc}",
+                bytes.len()
+            )?;
+        }
         if let Some((request, node, mask, start)) = lock(&self.access).take() {
             assert_eq!(unique, request);
             let end = self.rpc_bytes()?;
@@ -196,8 +219,17 @@ fn model_child() {
         assert!(executable.len() <= 4_194_304);
         models.set_executable(executable, mode).unwrap();
     }
+    let trace_ranges = matches!(
+        action.as_str(),
+        "model-small-reads" | "model-middle" | "model-crossing-depth"
+    );
+    if action == "model-small-reads" {
+        // Seed the fixture separately from the test's reference generator.
+        let bytes = (1_u8..=251).cycle().take(65_536).collect();
+        models.replace_file(16, bytes).unwrap();
+    }
     let rpc_log = fixture.signals.join(format!("{action}-rpc.log"));
-    models.trace_calls(File::create(&rpc_log).unwrap());
+    models.trace_calls(File::create(&rpc_log).unwrap(), trace_ranges);
     let mut link = ModelLink::new(models);
     let actions = Arc::new(Mutex::new(KernelActions::default()));
     link.actions = Some(actions.clone());
@@ -209,6 +241,8 @@ fn model_child() {
         fixture,
         actions,
         crossing,
+        trace_ranges,
+        range_unique: Mutex::default(),
         short_reply: 0.into(),
         local_call: Mutex::default(),
         access: Mutex::default(),
@@ -726,27 +760,27 @@ const DIGESTS: [(&str, u64, &str); 6] = [
     (
         "one",
         1,
-        "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+        "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
     ),
     (
         "piece",
         262_144,
-        "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be",
+        "15afa5c6835128d0e14dda2f54f45318eed5afa117de3b8ffc0f95649cdf3c12",
     ),
     (
         "pieces",
         786_441,
-        "834c608d7b9580cf45fa8671f206781247165d4f6200da8530d2c3fdbb94f179",
+        "fad9d50bacf826ecb666f660d89613c3130276505efad1b2ed1529a848b806b9",
     ),
     (
         "max",
         4_194_304,
-        "a117210941a0b00dcb2d8577e680d84b6fa0eaf760d2afc654c953b9859d54fa",
+        "7c92c49e2f87906a5af480e76f8c9f9a4c0e9637204d226983bf6398c862ac08",
     ),
     (
         "large",
         8_388_617,
-        "ca9836149f9ac77e629d9dffc5e68fa72313b0da881937fe8dc49d6ad411defd",
+        "74e58f5f58004029f905ad480b844f331666ea1c582bdd66015a8ae197a2753d",
     ),
 ];
 
@@ -787,6 +821,141 @@ fn file_sizes_match_digests() {
     shutdown(&fixture, parent, "model-sizes");
 }
 
+/// Checks each OPEN and READ against the target's model replies in its RPC window.
+pub(super) fn assert_range_trace(
+    fixture: &Fixture,
+    action: &str,
+    (volume, vnode): (&str, &str),
+    content: std::ops::Range<u64>,
+) {
+    let fuse = trace(fixture, action, "fuse");
+    let rpc = trace(fixture, action, "rpc");
+    let mut boundaries = fuse.lines().filter(|line| line.starts_with("range-"));
+    let mut position = content.start;
+    let mut opens = 0;
+    let mut eof_reads = 0;
+    let mut octets = 0;
+    while let Some(request) = boundaries.next() {
+        let words: Vec<_> = request.split_whitespace().collect();
+        let ["range-end", unique, "0", size, end] = boundaries
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("missing successful reply for {request}");
+        };
+        assert_eq!(unique, words[1]);
+        let size: u64 = size.parse().unwrap();
+        let start: usize = words.last().unwrap().parse().unwrap();
+        let end: usize = end.parse().unwrap();
+        let calls: Vec<(u64, u64, u64)> = rpc
+            .get(start..end)
+            .unwrap()
+            .lines()
+            .filter_map(
+                |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                    ["data", vol, node, offset, wanted, count]
+                        if (vol, node) == (volume, vnode) =>
+                    {
+                        Some((
+                            offset.parse().unwrap(),
+                            wanted.parse().unwrap(),
+                            count.parse().unwrap(),
+                        ))
+                    }
+                    _ => None,
+                },
+            )
+            .collect();
+        octets += calls.iter().map(|(_, _, count)| count).sum::<u64>();
+        match words[..] {
+            ["range-open", _, _] => {
+                assert_eq!(opens, 0);
+                assert_eq!(position, content.start);
+                opens += 1;
+                assert_eq!(calls, [(0, 1, 1)], "OPEN proof tuple");
+            }
+            ["range-read", _, offset, wanted, _] => {
+                assert_eq!(opens, 1);
+                let offset: u64 = offset.parse().unwrap();
+                let wanted: u64 = wanted.parse().unwrap();
+                assert_eq!(offset, position, "kernel READ coverage");
+                let delivered = wanted.min(content.end - position);
+                assert_eq!(size, 16 + delivered, "FUSE READ reply length");
+                if delivered == 0 {
+                    assert_eq!(position, content.end);
+                    eof_reads += 1;
+                    assert_eq!(calls, [(0, 1, 1)], "EOF proof tuple");
+                } else {
+                    let mut expected = Vec::new();
+                    let end = position + delivered;
+                    while position < end {
+                        let span = (end - position).min(262_144);
+                        expected.push((position, span, span));
+                        position += span;
+                    }
+                    assert_eq!(calls, expected, "READ exact fetch tuples");
+                }
+            }
+            _ => panic!("unexpected range trace: {request}"),
+        }
+    }
+    assert_eq!(opens, 1);
+    assert!(eof_reads <= 1);
+    assert_eq!(position, content.end);
+    let target = format!("data {volume} {vnode} ");
+    let total: u64 = rpc
+        .lines()
+        .filter(|line| line.starts_with(&target))
+        .map(|line| {
+            line.split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        })
+        .sum();
+    assert_eq!(total, octets, "target octets outside OPEN or READ");
+    assert_eq!(
+        octets,
+        content.end - content.start + 1 + eof_reads,
+        "counted model octets"
+    );
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn small_reads_fetch_each_content_octet_once() {
+    let fixture = Fixture::new();
+    let action = "model-small-reads";
+    let parent = boot(&fixture, action);
+    let out = client(
+        "/usr/bin/python3",
+        &[
+            OsStr::new("-c"),
+            OsStr::new(
+                r#"
+import hashlib, os, sys
+
+with open(sys.argv[1], "rb", buffering=0) as stream:
+    digest = hashlib.sha256()
+    for off in range(0, 65536, 8192):
+        block = stream.read(8192)
+        assert block == bytes(1 + i % 251 for i in range(off, off + 8192)), "small READ bytes"
+        digest.update(block)
+    assert stream.read(8192) == b"", "expected EOF"
+    assert digest.hexdigest() == "60620e0e50a37065b9aeaace3066dcfffbc570d37fe1a52d49fc7f2b9c8f0f82", "small READ digest"
+"#,
+            ),
+            fixture.mount.join("large").as_os_str(),
+        ],
+    );
+    assert_success(&out);
+    assert_range_trace(&fixture, action, ("20000009", "16"), 0..65_536);
+    shutdown(&fixture, parent, action);
+}
+
 #[test]
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn middle_read_crosses_four_mib() {
@@ -806,9 +975,15 @@ fn middle_read_crosses_four_mib() {
     );
     assert_success(&out);
     let expected: Vec<_> = (4_194_293..4_194_325)
-        .map(|offset| u8::try_from(offset % 251).unwrap())
+        .map(ironafs_test_support::pattern_byte)
         .collect();
     assert_eq!(out.stdout, expected);
+    assert_range_trace(
+        &fixture,
+        "model-middle",
+        ("20000009", "16"),
+        4_194_293..4_194_325,
+    );
     shutdown(&fixture, parent, "model-middle");
 }
 
@@ -864,7 +1039,7 @@ fn mutations_are_refused_without_model_calls() {
     );
     let out = client("/usr/bin/cat", &[file.as_os_str()]);
     assert_success(&out);
-    assert_eq!(out.stdout, [0]);
+    assert_eq!(out.stdout, [1]);
     shutdown(&fixture, parent, "model-mutations");
     // The read-only operation words are from the recorded RPC requests.
     let calls = fs::read_to_string(fixture.signals.join("model-mutations-rpc.log")).unwrap();
@@ -885,7 +1060,7 @@ fn later_read_sees_changed_model_bytes() {
     let file = fixture.mount.join("one");
     let out = client("/usr/bin/cat", &[file.as_os_str()]);
     assert_success(&out);
-    assert_eq!(out.stdout, [0]);
+    assert_eq!(out.stdout, [1]);
     fixture.mark("change");
     let out = client("/usr/bin/cat", &[file.as_os_str()]);
     assert_success(&out);
@@ -901,7 +1076,7 @@ fn follows_a_relative_link() {
     let link = fixture.mount.join("relative");
     let out = client("/usr/bin/cat", &[link.as_os_str()]);
     assert_success(&out);
-    assert_eq!(out.stdout, [0]);
+    assert_eq!(out.stdout, [1]);
     shutdown(&fixture, parent, "model-links");
 }
 
@@ -1062,7 +1237,7 @@ fn io_child() {
                 let mut file = File::from(ironafs_os::receive_fd(&stream).unwrap());
                 let mut byte = [255];
                 file.read_exact(&mut byte).unwrap();
-                assert_eq!(byte, [0]);
+                assert_eq!(byte, [1]);
                 assert_eq!(File::open(path).unwrap_err().raw_os_error(), Some(13));
             }
         }

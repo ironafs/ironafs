@@ -623,25 +623,16 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 /// Where the compatibility job starts in the PR workflow.
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
+pub(super) const SMALL_READ_CASE: &str =
+    "\n            acceptance::small_reads_fetch_each_content_octet_once\n";
 
-/// Removes the crossing cases to recover the pinned lab-mount base.
+/// Removes the small-read case to recover the pinned lab-mount base.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
-        "approved base without the crossing cases",
+        "approved base without the small-read case",
         source,
-        r"            lab::mount_lab_crosses_to_the_second_model_over_loopback
-            lab::sending_mark_ends_a_pending_crossing_and_detaches
-            crossing::crossed_model_lists_reads_and_keeps_links
-            crossing::crossed_entrances_keep_linux_parents
-            crossing::both_locations_precede_roots_and_replacements_are_requalified
-            crossing::crossing_rights_and_text_refuse_before_the_target
-            crossing::checked_refusals_and_call_failures_settle_their_own_links
-            crossing::full_holders_replay_thirty_two_edges_and_refuse_the_next
-            crossing::crossed_handles_replay_and_release_independently
-            crossing::an_uncertain_crossed_open_write_ends_the_mount
-            crossing::a_reached_incarnation_difference_finishes_only_its_handle
-",
-        "",
+        SMALL_READ_CASE,
+        "\n",
     )
 }
 

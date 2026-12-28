@@ -591,6 +591,7 @@ jobs:
             crossing::a_reached_incarnation_difference_finishes_only_its_handle
             acceptance::listings_keep_kernel_order
             acceptance::file_sizes_match_digests
+            acceptance::small_reads_fetch_each_content_octet_once
             acceptance::middle_read_crosses_four_mib
             acceptance::oversized_file_fails_without_bytes
             acceptance::mutations_are_refused_without_model_calls

@@ -289,7 +289,7 @@ fn crosses_lists_opens_and_reads_after_forget() {
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     queue_edge(&rig, &second);
     rig.fs(&file);
-    rig.fs(&data_body(b"data", &file));
+    rig.fs(&data_body(b"d", &file));
     let handle = rig.open_prepared_file(&mut mount, node);
 
     queue_edge(&rig, &second);
@@ -323,15 +323,94 @@ fn crosses_lists_opens_and_reads_after_forget() {
         Ok(())
     );
     assert_eq!(rig.calls(), before);
+    let before = rig.calls().len();
     queue_edge(&rig, &second);
     rig.fs(&file);
-    rig.fs(&data_body(b"data", &file));
+    rig.fs(&data_body(b"at", &file));
     let Reply::Data(data) = rig.read(&mut mount, &handle, node, 1, 2).outcome.unwrap() else {
         panic!("expected bytes after forget");
     };
     assert_eq!(data.as_bytes(), b"at");
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.data_requests(before).last(), Some(&(VOLUME + 4, 1, 2)));
+    let target = requests_on_wire(&rig.script).last().unwrap().0[36..44].to_vec();
+    crossed_read_refusals(&rig, &mut mount, &second, node, &handle, &file);
     assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
+    read_same_vnode_in_binding(&rig, &mut mount, &target);
+}
+
+fn read_same_vnode_in_binding(rig: &Rig, mount: &mut Runner<'_, '_>, target: &[u8]) {
+    let node = rig.add_file(mount);
+    let handle = rig.open_file(mount, node);
+    let before = rig.calls().len();
+    let status = rig.file_status(4);
+    rig.queue(&[&status, &data_body(b"bc", &status)]);
+    let Reply::Data(data) = rig.read(mount, &handle, node, 1, 2).outcome.unwrap() else {
+        panic!("expected bytes from the binding volume");
+    };
+    assert_eq!(data.as_bytes(), b"bc");
+    finish(mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.data_requests(before), [(VOLUME, 1, 2)]);
+    assert_eq!(
+        &requests_on_wire(&rig.script).last().unwrap().0[36..44],
+        target
+    );
+    assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
+}
+
+fn crossed_read_refusals(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    second: &[u8],
+    node: NodeId,
+    handle: &HandleCap,
+    file: &[u8],
+) {
+    let mut shrunk = file.to_vec();
+    patch(&mut shrunk, 12, 3);
+    let mut wrong_kind = file.to_vec();
+    patch(&mut wrong_kind, 4, 9);
+    let draws = rig.wire_draw.calls();
+    for (offset, response, error, retired) in [
+        (4, None, VfsError::Protocol, false),
+        (1, Some(data_body(b"at", &shrunk)), VfsError::Stale, false),
+        (
+            1,
+            Some(data_body(b"at", &wrong_kind)),
+            VfsError::Stale,
+            true,
+        ),
+    ] {
+        let before = rig.calls().len();
+        queue_edge(rig, second);
+        rig.fs(file);
+        if let Some(body) = response {
+            rig.fs(&body);
+        } else {
+            rig.abort(13);
+        }
+        refused(rig.read(mount, handle, node, offset, 2), error);
+        finish(mount, HeldReply::Answer, ACCEPTED);
+        let pair = if offset == 4 { (0, 1) } else { (1, 2) };
+        assert_eq!(
+            rig.data_requests(before).last(),
+            Some(&(VOLUME + 4, pair.0, pair.1))
+        );
+        assert_eq!(rig.wire_draw.calls(), draws);
+        if retired {
+            rig.fs_connection.set(rig.fs_connection.get() + 4);
+            rig.fs_call.set(0);
+        }
+    }
+    queue_edge(rig, second);
+    rig.fs(file);
+    rig.fs(&data_body(b"at", file));
+    let Reply::Data(data) = rig.read(mount, handle, node, 1, 2).outcome.unwrap() else {
+        panic!("expected bytes on the replacement connection");
+    };
+    assert_eq!(data.as_bytes(), b"at");
+    finish(mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.wire_draw.calls(), draws + 1);
 }
 
 #[test]

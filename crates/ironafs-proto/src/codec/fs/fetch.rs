@@ -40,12 +40,15 @@ pub struct FetchPlan {
     wanted: u32,
     data_cap: u64,
     reply_cap: u64,
-    whole_file: bool,
-    link: Option<LinkFetch>,
+    shape: FetchShape,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LinkFetch {
+enum FetchShape {
+    Object,
+    WholeFile,
+    Exact,
+    Proof,
     Symbolic,
     MountText(DataVersion),
 }
@@ -88,6 +91,24 @@ impl FetchPlan {
         } else {
             length
         };
+        Self::checked(
+            fid,
+            kind,
+            length,
+            (offset, wanted),
+            data_cap,
+            FetchShape::Object,
+        )
+    }
+
+    fn checked(
+        fid: FileId,
+        kind: ObjectKind,
+        length: u64,
+        (offset, wanted): (u32, u32),
+        data_cap: u64,
+        shape: FetchShape,
+    ) -> Result<Self, Error> {
         let reply_cap = data_cap
             .checked_add(REPLY_OVERHEAD)
             .filter(|cap| *cap <= REPLY_MAX)
@@ -100,9 +121,53 @@ impl FetchPlan {
             wanted,
             data_cap,
             reply_cap,
-            whole_file: false,
-            link: None,
+            shape,
         })
+    }
+
+    /// Plans one exact regular-file span.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid file status, a zero wanted count or a span outside
+    /// the checked file, piece size or wire offset bounds.
+    pub fn exact(reply: StatusReply, offset: u64, wanted: u32) -> Result<Self, Error> {
+        let length = FileAssembly::file_length(reply)?;
+        if wanted == 0 {
+            return Err(PROCEDURE.error(ErrorKind::RequestInvalid, "wanted count"));
+        }
+        let end = offset
+            .checked_add(u64::from(wanted))
+            .ok_or_else(|| PROCEDURE.error(ErrorKind::RequestInvalid, "offset + length"))?;
+        if wanted > CHUNK || end > length || end >= OFFSET_END_EXCLUSIVE {
+            return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "exact range"));
+        }
+        let offset = u32::try_from(offset)
+            .map_err(|_| PROCEDURE.error(ErrorKind::RangeNotSupported, "offset"))?;
+        Self::checked(
+            reply.fid,
+            ObjectKind::File,
+            length,
+            (offset, wanted),
+            u64::from(wanted),
+            FetchShape::Exact,
+        )
+    }
+
+    /// Plans the discarded one-octet read proof, including for an empty file.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid file status or a file outside the range fetch profile.
+    pub fn read_proof(reply: StatusReply) -> Result<Self, Error> {
+        Self::checked(
+            reply.fid,
+            ObjectKind::File,
+            FileAssembly::file_length(reply)?,
+            (0, 1),
+            1,
+            FetchShape::Proof,
+        )
     }
 
     /// Constructs a plan using this object's decoded status in the caller's context.
@@ -129,7 +194,7 @@ impl FetchPlan {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
         }
         let mut plan = Self::from_status(reply, 0)?;
-        plan.link = Some(LinkFetch::Symbolic);
+        plan.shape = FetchShape::Symbolic;
         Ok(plan)
     }
 
@@ -151,20 +216,26 @@ impl FetchPlan {
         };
         let mut plan = Self::from_status(reply, 0)?;
         plan.wanted = DIRECTORY_REQUEST;
-        plan.link = Some(LinkFetch::MountText(version));
+        plan.shape = FetchShape::MountText(version);
         Ok(plan)
     }
 
     /// Checks that this request uses the indicated planning status.
     #[must_use]
     pub fn matches_status(self, status: StatusReply) -> bool {
-        match self.link {
-            Some(LinkFetch::MountText(_)) => Self::for_mount_text(status) == Ok(self),
-            Some(LinkFetch::Symbolic) => Self::for_symbolic_link(status) == Ok(self),
-            None => Self::from_status(status, u64::from(self.offset)).is_ok_and(|mut plan| {
-                plan.whole_file = self.whole_file;
-                plan == self
-            }),
+        match self.shape {
+            FetchShape::MountText(_) => Self::for_mount_text(status) == Ok(self),
+            FetchShape::Symbolic => Self::for_symbolic_link(status) == Ok(self),
+            FetchShape::Exact => {
+                Self::exact(status, u64::from(self.offset), self.wanted) == Ok(self)
+            }
+            FetchShape::Proof => Self::read_proof(status) == Ok(self),
+            FetchShape::Object | FetchShape::WholeFile => {
+                Self::from_status(status, u64::from(self.offset)).is_ok_and(|mut plan| {
+                    plan.shape = self.shape;
+                    plan == self
+                })
+            }
         }
     }
 
@@ -180,7 +251,7 @@ impl FetchPlan {
         self.reply_cap
     }
 
-    /// Encodes the request with the observed offset and length forms.
+    /// Encodes the request with the checked wire offset and wanted count.
     ///
     /// # Errors
     ///
@@ -255,25 +326,27 @@ impl FetchPlan {
             StatusRecord::Known(reply) if reply.status.kind() == self.kind => reply,
             _ => return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "kind")),
         };
-        if self.link.is_some_and(|link| {
-            (link == LinkFetch::Symbolic)
+        if matches!(self.shape, FetchShape::Symbolic | FetchShape::MountText(_))
+            && (self.shape == FetchShape::Symbolic)
                 != (reply.status.link_kind(None) == Some(LinkKind::SymbolicLink))
-        }) {
+        {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
         }
         let whole = self.kind == ObjectKind::Directory
-            || (self.kind == ObjectKind::File && self.length <= u64::from(CHUNK));
+            || (self.kind == ObjectKind::File
+                && matches!(self.shape, FetchShape::Object | FetchShape::WholeFile)
+                && self.length <= u64::from(CHUNK));
         if whole && (count != self.length || count != length) {
             return Err(mismatch);
         }
         check_length(self.kind, length, ErrorKind::FetchLengthMismatch)?;
-        if self.whole_file && length > FileAssembly::WHOLE_FILE_MAX {
+        if self.shape == FetchShape::WholeFile && length > FileAssembly::WHOLE_FILE_MAX {
             return Err(PROCEDURE.error(ErrorKind::FetchLengthMismatch, "object length"));
         }
         if self.kind == ObjectKind::Link && (count != self.length || count != length) {
             return Err(mismatch);
         }
-        if let Some(LinkFetch::MountText(planned)) = self.link
+        if let FetchShape::MountText(planned) = self.shape
             && version != planned
         {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "mount text version"));
@@ -361,7 +434,7 @@ impl<'a> FetchReply<'a> {
 /// A whole regular file or a range assembled into a caller-supplied buffer.
 #[derive(Debug)]
 pub struct FileAssembly<'a> {
-    fid: FileId,
+    planning: StatusReply,
     length: u64,
     range: Range<u64>,
     planning_version: Option<DataVersion>,
@@ -400,11 +473,17 @@ impl<'a> FileAssembly<'a> {
     }
 
     fn file_length(reply: StatusReply) -> Result<u64, Error> {
-        let plan = FetchPlan::from_status(reply, 0)?;
-        if plan.kind != ObjectKind::File {
+        let (length, _) = reply
+            .status
+            .extent()
+            .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "planning extent"))?;
+        check_fid(reply.fid, PROCEDURE)?;
+        let kind = reply.status.kind();
+        check_length(kind, length, ErrorKind::RangeNotSupported)?;
+        if kind != ObjectKind::File {
             return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "kind"));
         }
-        Ok(plan.length)
+        Ok(length)
     }
 
     fn buffer_size(length: u64) -> Result<usize, Error> {
@@ -427,7 +506,7 @@ impl<'a> FileAssembly<'a> {
         )
     }
 
-    /// Plans the pieces for a range without reserving an assembly buffer.
+    /// Plans the exact spans or read proof without reserving an assembly buffer.
     ///
     /// # Errors
     ///
@@ -437,17 +516,34 @@ impl<'a> FileAssembly<'a> {
         offset: u64,
         length: u64,
     ) -> Result<impl Iterator<Item = Result<FetchPlan, Error>>, Error> {
-        let length_on_disk = Self::file_length(reply)?;
-        let range = Self::clip(length_on_disk, offset, length)?;
-        let first = Self::first_piece(range.start);
-        let end = range.end.max(1);
-        Ok((first..end)
-            .step_by(CHUNK as usize)
-            .map(move |offset| FetchPlan::new(reply.fid, ObjectKind::File, length_on_disk, offset)))
+        let range = Self::clip(Self::file_length(reply)?, offset, length)?;
+        let mut next = Some(range.start);
+        Ok(core::iter::from_fn(move || {
+            let offset = next.take()?;
+            Some(
+                Self::range_fetch(reply, offset, range.end).and_then(|plan| {
+                    next = Self::next_offset(plan, range.end)?;
+                    Ok(plan)
+                }),
+            )
+        }))
     }
 
-    fn first_piece(start: u64) -> u64 {
-        start - start % u64::from(CHUNK)
+    fn range_fetch(planning: StatusReply, offset: u64, end: u64) -> Result<FetchPlan, Error> {
+        if end == 0 {
+            return FetchPlan::read_proof(planning);
+        }
+        let remaining = end.checked_sub(offset).ok_or_else(Self::incomplete)?;
+        let wanted =
+            u32::try_from(remaining.min(u64::from(CHUNK))).map_err(|_| Self::incomplete())?;
+        FetchPlan::exact(planning, offset, wanted)
+    }
+
+    fn next_offset(plan: FetchPlan, end: u64) -> Result<Option<u64>, Error> {
+        let next = u64::from(plan.offset)
+            .checked_add(plan.data_cap)
+            .ok_or_else(Self::incomplete)?;
+        Ok((next < end).then_some(next))
     }
 
     /// Checks the planning status and an exactly sized destination.
@@ -458,10 +554,10 @@ impl<'a> FileAssembly<'a> {
     /// a destination with the wrong length.
     pub fn new(reply: StatusReply, buffer: &'a mut [u8]) -> Result<Self, Error> {
         let length = Self::whole_file_length(reply)?;
-        Self::with_range(reply.fid, length, 0..length, None, buffer)
+        Self::with_range(reply, length, 0..length, None, buffer)
     }
 
-    /// Plans the pieces intersecting a range, or the first piece for an empty result.
+    /// Plans contiguous exact spans of a range, or a proof for an empty result.
     ///
     /// # Errors
     ///
@@ -476,7 +572,7 @@ impl<'a> FileAssembly<'a> {
         let file_length = Self::file_length(reply)?;
         let (_, version) = reply.status.extent().ok_or_else(Self::incomplete)?;
         let range = Self::clip(file_length, offset, length)?;
-        Self::with_range(reply.fid, file_length, range, Some(version), buffer)
+        Self::with_range(reply, file_length, range, Some(version), buffer)
     }
 
     fn clip(file_length: u64, offset: u64, length: u64) -> Result<Range<u64>, Error> {
@@ -494,7 +590,7 @@ impl<'a> FileAssembly<'a> {
     }
 
     fn with_range(
-        fid: FileId,
+        planning: StatusReply,
         length: u64,
         range: Range<u64>,
         planning_version: Option<DataVersion>,
@@ -507,9 +603,9 @@ impl<'a> FileAssembly<'a> {
         if buffer.len() != Self::buffer_size(size)? {
             return Err(PROCEDURE.error(ErrorKind::RequestInvalid, "assembly buffer"));
         }
-        let first = Self::first_piece(range.start);
+        let first = range.start;
         Ok(Self {
-            fid,
+            planning,
             length,
             range,
             planning_version,
@@ -533,8 +629,12 @@ impl<'a> FileAssembly<'a> {
         progress
             .next
             .map(|offset| {
-                let mut plan = FetchPlan::new(self.fid, ObjectKind::File, self.length, offset)?;
-                plan.whole_file = self.planning_version.is_none();
+                if self.planning_version.is_some() {
+                    return Self::range_fetch(self.planning, offset, self.range.end);
+                }
+                let mut plan =
+                    FetchPlan::new(self.planning.fid, ObjectKind::File, self.length, offset)?;
+                plan.shape = FetchShape::WholeFile;
                 Ok(plan)
             })
             .transpose()
@@ -562,42 +662,26 @@ impl<'a> FileAssembly<'a> {
         }) {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "assembly extent"));
         }
-        let count = u64::try_from(reply.data.len()).map_err(|_| Self::incomplete())?;
-        if count != plan.data_cap {
-            return Err(Self::incomplete());
-        }
-        let offset = u64::from(plan.offset);
-        let chunk_end = offset.checked_add(count).ok_or_else(Self::incomplete)?;
-        let first = self
-            .range
-            .start
-            .max(offset)
-            .checked_sub(offset)
-            .ok_or_else(Self::incomplete)?;
-        let end = self
-            .range
-            .end
-            .min(chunk_end)
-            .checked_sub(offset)
-            .ok_or_else(Self::incomplete)?;
-        let data = reply
-            .data
-            .get(Self::buffer_size(first)?..Self::buffer_size(end)?)
-            .ok_or_else(Self::incomplete)?;
-        let written = progress
-            .written
-            .checked_add(end.checked_sub(first).ok_or_else(Self::incomplete)?)
-            .ok_or_else(Self::incomplete)?;
-        let start = usize::try_from(progress.written).map_err(|_| Self::incomplete())?;
-        let end = usize::try_from(written).map_err(|_| Self::incomplete())?;
+        let data = if plan.shape == FetchShape::Proof {
+            &[][..]
+        } else {
+            let count = u64::try_from(reply.data.len()).map_err(|_| Self::incomplete())?;
+            let expected_offset = self.range.start.checked_add(progress.written);
+            if count != plan.data_cap || expected_offset != Some(u64::from(plan.offset)) {
+                return Err(Self::incomplete());
+            }
+            reply.data
+        };
+        let start = Self::buffer_size(progress.written)?;
+        let end = start.checked_add(data.len()).ok_or_else(Self::incomplete)?;
         let destination = self
             .buffer
             .get_mut(start..end)
-            .ok_or_else(|| PROCEDURE.error(ErrorKind::FetchLengthMismatch, "assembly extent"))?;
+            .ok_or_else(Self::incomplete)?;
         destination.copy_from_slice(data);
         self.progress = Some(Progress {
-            next: (chunk_end < self.range.end).then_some(chunk_end),
-            written,
+            next: Self::next_offset(plan, self.range.end)?,
+            written: u64::try_from(end).map_err(|_| Self::incomplete())?,
             version: Some(reply.version),
             agreed_length: reply.length,
         });
