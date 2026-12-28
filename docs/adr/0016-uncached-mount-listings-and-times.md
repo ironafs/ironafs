@@ -6,7 +6,8 @@
 Status: accepted (2026-12-26). The owner decided the first paragraphs of points
 1 and 2 on that day. The rest, point 3 with it, was proposed by the
 maintainer's controller session and takes effect with the owner's approval of
-this record's merge. Part of issue #90; it has no design issue of its own.
+this record's merge. The original decision was part of issue #90 and had no
+design issue of its own. The record was amended 2026-12-27 (#606).
 Class S. Where nothing may be kept between requests, it partly supersedes C22,
 point 7 (Firm), and C20, point 1 (Working), of
 [ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,
@@ -187,7 +188,8 @@ C22, point 6, and the last sentence of C22, point 7, are applied.
   both times, and `ironafs-fuse` sets every basic bit of the mask. Both change
   with the first code that serves attributes from a server. No core serves such
   a listing yet.
-- **Nothing here opens a gate.** ADR 0015, "Prerequisites", stays as it is.
+- **Nothing here opens a gate.** ADR 0015, "Prerequisites", governs the
+  gates, the evidence and the approval of each run.
 
 ## Alternatives considered
 
@@ -275,3 +277,34 @@ review records and research notes. Searched: "C22" with points 6 and 7, "C20",
 **For each actor:** the rules bind the client's code and its specifications.
 They ask nothing of the maintainer's session, of contributors and their agents,
 or of bots, so no instruction to any of them changes.
+
+**Amendment of 2026-12-27 (#606), point 3.** The owner decided the exact
+wording in #606, drafted by `codex:gpt-6.2-sol`. For the lab mount's crossing
+under ADR 0015, bounded chains have their own identity and lifetime under a
+limited exception to C11, point 1. Handles may keep their open's location
+evidence for each chain volume and apply point 1's comparison and refusal
+rules to each volume.
+
+The design uses the B8 and L11 observations of mount-point text and the
+explicit read/write form. Its reviews by `gemini:gemini-4-neon-high` were
+round 1 FAIL 2/5/2, round 2 FAIL 0/2/2 and round 3 PASS 0/0/0, in
+blockers/majors/minors. The same seat's review of the ADR text was FAIL
+0/2/2. The repairs date the index and status pointers and add both Review
+entries. One sentence outside the wording decided in #606 changes too: in
+"Consequences", ADR 0015, "Prerequisites", "stays as it is" became "governs
+the gates, the evidence and the approval of each run", because #590 and #606
+amend that section. It takes effect with the owner's approval of the merge. The second independent family's review is still to be
+entered. @@SECOND@@
+
+The repository sweep checked C11, point 1, the anchor and kept-state rules,
+and the ADR references. It updated ADR 0004's overview, core and the ADR
+index, and the summary in callbacks.md, 5.1.1. The location, node and handle
+rules in first-read-only-mount.md, vfs-contract.md and volume-incarnation.md
+cover the narrower current one-volume path. #594 specifies the chain checks
+and per-volume comparison before crossing code can use the exception.
+
+The maintainer's session checks the evidence for chain lifetimes and the
+per-volume comparisons, and obtains separate owner approval for each run
+under ADR 0015. Contributors and their agents specify, implement, test or
+review those rules as their roles require. Bots run automated checks and
+report their results.

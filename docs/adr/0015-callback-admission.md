@@ -4,7 +4,8 @@
 # 0015: When the client answers a fileserver's callbacks
 
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
-below; amended 2026-12-26 (#568) and 2026-12-27 (#590), under "Prerequisites" only.
+below; amended 2026-12-26 (#568) and 2026-12-27 (#590);
+amended 2026-12-27 (#606). All three amendments are under "Prerequisites".
 The original decision was in pull request #492. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
@@ -758,3 +759,31 @@ exact revision's evidence and planted faults, as their roles require.
 The operator uses only the approved revision and follows the lab
 limits. Bots run local and CI checks. Approval for lab runs belongs to
 the owner.
+
+**Amendment of 2026-12-27 (#606), "Prerequisites".** The owner decided the
+exact wording in #606, drafted by `codex:gpt-6.2-sol`. The lab exception now
+permits crossings in the two-volume case, keeps bounded crossing chains as
+ADR 0016, point 3, allows, and requires fresh checks of chains and locations
+on each server-backed request that crosses or uses a crossed path. The
+"Revisit if" trigger follows the new scope.
+
+The B8 and L11 observations of mount-point text and the explicit read/write
+form informed the design. The design reviews by `gemini:gemini-4-neon-high`
+were round 1 FAIL 2/5/2, round 2 FAIL 0/2/2 and round 3 PASS 0/0/0, in
+blockers/majors/minors. The same seat's review of the ADR text was FAIL
+0/2/2. The repairs date the index and status pointers, add both Review
+entries and correct ADR 0016's reference to these prerequisites. The
+second independent family's review is still to be entered. @@SECOND@@
+
+The repository sweep checked ADR 0015's old scope and kept-state wording,
+the ADR references and the crossing rules. It updated the ADR index and the
+summary of kept state in callbacks.md, 5.1.1. The one-volume scope, refusal
+and invocation in first-read-only-mount.md and first-mount.md describe the
+narrower current path. #594 updates them with the crossing specification
+and implementation. A crossing remains subject to fresh checks and the
+existing evidence and approval gates.
+
+The maintainer's session checks the evidence for the exact revision and
+obtains the owner's separate approval for each run. Contributors and their
+agents specify, implement, test or review the limits and fresh checks as
+their roles require. Bots run automated checks and report their results.
