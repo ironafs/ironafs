@@ -58,6 +58,26 @@ fn unqualified(cap: usize) -> JournaldEncoder {
 }
 
 #[test]
+fn cutting_text_marks_both_message_and_field() {
+    let event = volume_offline(Some(b"server message"));
+    let whole = unqualified(JOURNALD_MAX_DATAGRAM).encode(&event).unwrap();
+    let encoded = unqualified(whole.bytes().len() - 1).encode(&event).unwrap();
+    assert!(encoded.truncated());
+    let text = alloc::string::String::from_utf8(encoded.into_bytes()).unwrap();
+    let marker = crate::field::TRUNCATION_MARKER;
+    assert!(
+        text.starts_with(&alloc::format!(
+            "MESSAGE=volume [omitted] offline: {marker}\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&alloc::format!("\nIRONAFS_F_MESSAGE={marker}\n")),
+        "{text}"
+    );
+}
+
+#[test]
 fn optional_fields_are_dropped_when_cutting_text_is_not_enough() {
     let without = unqualified(JOURNALD_MAX_DATAGRAM)
         .encode(&volume_offline(None))

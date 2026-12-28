@@ -206,23 +206,32 @@ fn workflow_lint_names_no_file_clean_when_a_later_one_is_not_proved_clean() {
 
 #[test]
 fn workflow_lint_reports_a_finding_and_a_tool_failure_in_either_order() {
-    let failure = |name| Answer {
-        status: 2,
+    let failure = |name, status| Answer {
+        status,
         stderr: "planted failure\n".to_owned(),
         ..clean(name)
     };
-    for (case, answers, failed, found) in [
+    for (case, answers, failed, found, code) in [
         (
             "lint-finding-first",
-            [finding("first.yml"), failure("second.yaml")],
+            [finding("first.yml"), failure("second.yaml", 2)],
             "second.yaml",
             "first.yml",
+            2,
         ),
         (
             "lint-failure-first",
-            [failure("first.yml"), finding("second.yaml")],
+            [failure("first.yml", 2), finding("second.yaml")],
             "first.yml",
             "second.yaml",
+            2,
+        ),
+        (
+            "lint-empty-finding",
+            [failure("first.yml", 1), finding("second.yaml")],
+            "first.yml",
+            "second.yaml",
+            1,
         ),
     ] {
         let (result, written) = lint(case, &answers);
@@ -230,7 +239,11 @@ fn workflow_lint_reports_a_finding_and_a_tool_failure_in_either_order() {
         let Err(Error::Failed { command, status }) = result else {
             panic!("{case}: expected the tool's failure: {result:?}");
         };
-        assert_eq!((command, status.code()), ("actionlint", Some(2)), "{case}");
+        assert_eq!(
+            (command, status.code()),
+            ("actionlint", Some(code)),
+            "{case}"
+        );
         assert_eq!(
             written,
             format!(

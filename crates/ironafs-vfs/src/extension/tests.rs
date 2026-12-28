@@ -114,6 +114,8 @@ fn ignored_tags_names_unknown_plain_extensions_and_no_critical_one() {
     let mut list = plain([5, 6, 7]);
     list.push(8, true, &[]).unwrap();
     assert_eq!(list.ignored_tags(&[6]).collect::<Vec<_>>(), vec![5, 7]);
+    list.push(9, false, &[]).unwrap();
+    assert_eq!(list.ignored_tags(&[5, 6]).collect::<Vec<_>>(), vec![7, 9]);
 }
 
 #[test]

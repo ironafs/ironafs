@@ -39,6 +39,29 @@ fn deadline_check_passes_the_control() {
 }
 
 #[test]
+fn deadline_check_refuses_the_same_sampling_function_in_another_crate() {
+    let other = fixtures::core("other-crate", CONTROL).unwrap();
+    let found = check(&[core_file(CONTROL), other], SAMPLING);
+
+    assert!(
+        matches!(
+            found.as_slice(),
+            [
+                Violation::Allowance {
+                    on: "another function",
+                    ..
+                },
+                Violation::Outside {
+                    name: "boot_after",
+                    ..
+                }
+            ]
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn deadline_check_refuses_a_constructor_outside_the_sampling_function() {
     let source = format!(
         "{CONTROL}\npub fn other(now: &Stamp, from: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{ Deadline::awake_after(now, from, d) }}\n"
@@ -1457,6 +1480,25 @@ fn bad_from_on_the_call() -> Vec<Violation> {
         file: PathBuf::from("src/time.rs"),
         line: 7,
     }]
+}
+
+#[test]
+fn deadline_check_refuses_bare_names_and_expressions_in_place_of_a_recorded_stamp() {
+    for from in [
+        "&arrival",
+        "first_sent.as_ref()?",
+        "&request.arrival()",
+        "reply.first_sent.as_ref().unwrap_or(&fallback)",
+        "reply.first_sent.as_ref().ok_or(E)",
+        "reply.first_sent.as_ref()?.other",
+        "reply.first_sent.as_ref().ok_or(E)?.other",
+    ] {
+        assert_eq!(
+            deadline_check(FOUR, &format!("clock, x, {from}, d")),
+            bad_from_on_the_call(),
+            "{from}"
+        );
+    }
 }
 
 #[test]

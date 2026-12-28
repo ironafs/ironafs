@@ -1606,6 +1606,7 @@ fn arrays_require_each_element_to_charge_positive_whole_units() {
     enum Element {
         Leaf(WordReport),
         EmptyStructure,
+        WordThenVoid,
         IgnoreInnerRefusal(Result<(), Error>),
     }
     impl Classified for Element {
@@ -1617,6 +1618,10 @@ fn arrays_require_each_element_to_charge_positive_whole_units() {
             match self {
                 Self::Leaf(leaf) => sizer.put(leaf),
                 Self::EmptyStructure => Ok(()),
+                Self::WordThenVoid => {
+                    sizer.put(&1_u32)?;
+                    sizer.put(&())
+                }
                 Self::IgnoreInnerRefusal(result) => {
                     let leaf = WordReport {
                         bytes: 8,
@@ -1659,17 +1664,13 @@ fn arrays_require_each_element_to_charge_positive_whole_units() {
         }
     }
 
-    for element in [
+    let leaf = |bytes| {
         Element::Leaf(WordReport {
-            bytes: 0,
+            bytes,
             write_result: Ok(()),
-        }),
-        Element::Leaf(WordReport {
-            bytes: 1,
-            write_result: Ok(()),
-        }),
-        Element::EmptyStructure,
-    ] {
+        })
+    };
+    for element in [leaf(0), leaf(1), Element::EmptyStructure] {
         let variable = Width([element]);
         assert_eq!(super::encoded_len(&variable), Err(INVALID_VISIT));
         let error = Error::new(ErrorKind::MessageTooLarge)
@@ -1688,22 +1689,21 @@ fn arrays_require_each_element_to_charge_positive_whole_units() {
         assert_layout_refusal(&Width([Element::IgnoreInnerRefusal(result)]), CAP_ERROR);
     }
 
-    let variable = Width([Element::Leaf(WordReport {
-        bytes: 4,
-        write_result: Ok(()),
-    })]);
-    assert_eq!(super::encoded_len(&variable), Ok(8));
-    let bytes = super::encode(&variable).unwrap();
-    assert_eq!(bytes, [0, 0, 0, 1, 0, 0, 0, 1]);
-    let mut out = Vec::new();
-    super::encode_into(&variable, &mut out).unwrap();
-    assert_eq!(out, bytes);
+    for element in [leaf(4), Element::WordThenVoid] {
+        let variable = Width([element]);
+        assert_eq!(super::encoded_len(&variable), Ok(8));
+        let bytes = super::encode(&variable).unwrap();
+        assert_eq!(bytes, [0, 0, 0, 1, 0, 0, 0, 1]);
+        let mut out = Vec::new();
+        super::encode_into(&variable, &mut out).unwrap();
+        assert_eq!(out, bytes);
 
-    let fixed = FixedWidth(variable.0);
-    assert_eq!(super::encoded_len(&fixed), Ok(4));
-    let bytes = super::encode(&fixed).unwrap();
-    assert_eq!(bytes, [0, 0, 0, 1]);
-    super::encode_into(&fixed, &mut out).unwrap();
-    assert_eq!(out, bytes);
+        let fixed = FixedWidth(variable.0);
+        assert_eq!(super::encoded_len(&fixed), Ok(4));
+        let bytes = super::encode(&fixed).unwrap();
+        assert_eq!(bytes, [0, 0, 0, 1]);
+        super::encode_into(&fixed, &mut out).unwrap();
+        assert_eq!(out, bytes);
+    }
     assert_eq!(super::encoded_len(&()), Ok(0));
 }

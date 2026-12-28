@@ -306,6 +306,25 @@ fn r28_r29_registration_asks_again_only_while_the_list_is_empty_or_the_question_
     let right = measured(89);
     let late = [ok(b""), failed(1, b"no quorum\n"), right.clone()];
     assert_eq!(registration(&late), (Ok(()), 3));
+    let step = "fileserver's registration";
+    let warning = Ran {
+        stderr: b"warning\n".to_vec(),
+        ..right.clone()
+    };
+    assert_eq!(
+        registration(&[warning]),
+        (
+            Err(Failure::Stderr {
+                step,
+                line: "warning".into()
+            }),
+            1
+        )
+    );
+    assert_eq!(
+        registration(&[ok(b"\xff")]),
+        (Err(Failure::UnexpectedOutput { step, line: 1 }), 1)
+    );
     assert_eq!(
         registration(&[ok(b""), ok(b"")]),
         (Err(Failure::Deadline("wait for the registration")), 2)

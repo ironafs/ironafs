@@ -51,6 +51,15 @@ pub(in crate::linux_fdpass) enum Plan {
     Fail(c_int),
 }
 
+/// Replaces the data byte of the next queued message on this thread.
+pub(in crate::linux_fdpass) fn replace_byte(byte: u8) {
+    QUEUE.with(|queue| {
+        if let Some((queued, _)) = queue.borrow_mut().front_mut() {
+            *queued = byte;
+        }
+    });
+}
+
 /// Plans the next calls' answer on this thread.
 pub(in crate::linux_fdpass) fn plan(next: Plan) {
     PLAN.with(|plan| plan.set(next));

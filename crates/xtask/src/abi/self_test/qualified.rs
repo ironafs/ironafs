@@ -56,6 +56,21 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let gnu = format!("{BASE}{AARCH64}{GLIBC}{CONTROLS}");
     gnu_lanes(&row, code.clone(), &header, &gnu, dir)?;
     baseline_controls(&row, code.clone(), &header, &gnu, dir, output)?;
+    // With no qualified name there is no preliminary header probe.
+    let ordinary = Row {
+        number: "1".to_owned(),
+        id: "fixture".to_owned(),
+        ..row.clone()
+    };
+    let mut plain = code.clone();
+    plain.qualified.clear();
+    fixture::write_file(&header, &format!("{BASE}{X86_64}{GLIBC}{CONTROLS}{NAME}"))?;
+    refused(
+        "wrong architecture without a qualified name",
+        &prove_gnu(&ordinary, &plain, dir, DECLARATIONS, Mode::Complete)?,
+        "wrong architecture",
+    )?;
+
     row.code = Some(code);
     musl_lane(&mut row, &header, dir)?;
     report(

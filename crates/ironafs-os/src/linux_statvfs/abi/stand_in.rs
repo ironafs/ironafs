@@ -95,7 +95,7 @@ pub(in crate::linux_statvfs) unsafe fn fstatvfs(fd: c_int, buf: *mut statvfs) ->
         return -1;
     }
     let figures = statvfs {
-        f_bsize: 4096,
+        f_bsize: 8192,
         f_frsize: FRAGMENT,
         f_blocks: 2000,
         f_bfree: 1100,

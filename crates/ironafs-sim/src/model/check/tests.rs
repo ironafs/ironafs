@@ -51,6 +51,12 @@ fn a_reply_submitted_after_its_break_is_effective_breaks_the_order() {
         assert_eq!(order.check(), Ok(()), "{binding:?}");
         order.submitted(binding, small(), 1);
         assert_eq!(order.check(), Err(BREAK_ORDER), "{binding:?}");
+
+        let mut order = BreakOrder::default();
+        order.effective(binding, small(), 3);
+        order.effective(binding, small(), 1);
+        order.submitted(binding, small(), 2);
+        assert_eq!(order.check(), Err(BREAK_ORDER), "{binding:?}");
     }
 }
 

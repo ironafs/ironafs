@@ -134,8 +134,8 @@ fn parse_ignores_comments_and_blank_lines() {
 #[test]
 fn parse_crlf_line_ends_match_lf() {
     assert_eq!(
-        accepted("a = 1\r\n[t]\r\nb = \"x\"\r\n"),
-        accepted("a = 1\n[t]\nb = \"x\"\n")
+        accepted("a = 1\r\n\r\n[t]\r\nb = \"x\"\r\n"),
+        accepted("a = 1\n\n[t]\nb = \"x\"\n")
     );
 }
 
@@ -758,6 +758,10 @@ fn parse_arrays_of_each_scalar_type() {
 #[test]
 fn parse_refuses_mixed_and_nested_arrays() {
     assert_eq!(
+        refused_str("a = [1, 2, \"x\"]"),
+        unsupported(Feature::MixedArray, 1, 12)
+    );
+    assert_eq!(
         refused_str("a = [1, \"x\"]"),
         unsupported(Feature::MixedArray, 1, 9)
     );
@@ -827,6 +831,10 @@ fn parse_file_cap_at_and_above() {
 
 #[test]
 fn parse_line_cap_at_and_above() {
+    assert_eq!(
+        refused_str(&"\t".repeat(MAX_LINE_BYTES + 1)),
+        (SyntaxErrorKind::LineTooLong, 1, 1)
+    );
     let at_cap = format!("#{}", "x".repeat(MAX_LINE_BYTES - 1));
     accepted(&at_cap);
     accepted(&format!("{at_cap}\r\n"));
@@ -843,6 +851,10 @@ fn parse_line_cap_at_and_above() {
 
 #[test]
 fn parse_key_cap_at_and_above() {
+    assert_eq!(
+        refused_str(&format!("\"{}\u{e9}\" = 1", "k".repeat(MAX_KEY_BYTES - 1))),
+        (SyntaxErrorKind::KeyTooLong, 1, 1)
+    );
     let at_cap = "k".repeat(MAX_KEY_BYTES);
     accepted(&format!("{at_cap} = 1"));
     accepted(&format!("\"{at_cap}\" = 1"));
@@ -865,6 +877,13 @@ fn parse_key_cap_at_and_above() {
 
 #[test]
 fn parse_string_cap_at_and_above() {
+    assert_eq!(
+        refused_str(&format!(
+            "a = \"{}\u{e9}\"",
+            "s".repeat(MAX_STRING_BYTES - 1)
+        )),
+        (SyntaxErrorKind::StringTooLong, 1, 5)
+    );
     let at_cap = "s".repeat(MAX_STRING_BYTES);
     assert_eq!(value_of(&format!("\"{at_cap}\"")), string(&at_cap));
     assert_eq!(
@@ -949,11 +968,12 @@ fn parse_definitions_cap_at_and_above() {
         writeln!(text, "k{index} = 1").unwrap();
     }
     assert_eq!(accepted(&text).entries().count(), MAX_DEFINITIONS);
-    let over = format!("{text}last = 1\n");
-    assert_eq!(
-        refused_str(&over),
-        (SyntaxErrorKind::TooManyDefinitions, MAX_DEFINITIONS + 1, 1)
-    );
+    for value in ["1\n", "\"unterminated"] {
+        assert_eq!(
+            refused_str(&format!("{text}last = {value}")),
+            (SyntaxErrorKind::TooManyDefinitions, MAX_DEFINITIONS + 1, 1)
+        );
+    }
 }
 
 #[test]

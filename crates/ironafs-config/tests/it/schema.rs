@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use ironafs_config::{
-    CellName, DirectoryFailure, FileOutcome, KnownValue, LocalLayer, LocalOutcomes, LocalRefusal,
-    PolicyKeys, Position, SchemaErrorKind, Scope, SecurityKey, SourceName, SyntaxReason,
-    default_value, has_value, is_known, is_restart, validate_local, validate_policy_source,
+    CellName, DirectoryFailure, DnsScope, Families, FileOutcome, KnownValue, LocalLayer,
+    LocalOutcomes, LocalRefusal, PolicyKeys, Position, SchemaErrorKind, Scope, SecurityKey,
+    SourceName, SyntaxReason, default_value, has_value, is_known, is_restart, validate_local,
+    validate_policy_source,
 };
 
 use super::schema_invariants::read;
@@ -333,6 +334,36 @@ fn local_duplicate_names_both_origins() {
 }
 
 #[test]
+fn failed_drop_in_refuses_local_but_keeps_later_rules() {
+    let label = SourceName::new(Arc::from(b"first".as_slice()));
+    let later = FileOutcome::Read(read(b"later", b"[security]\nfips = \"\"\n"));
+    for (failure, kind) in [
+        (
+            FileOutcome::Untrusted(label.clone()),
+            SchemaErrorKind::Untrusted,
+        ),
+        (
+            FileOutcome::Unreadable(label.clone()),
+            SchemaErrorKind::Unreadable,
+        ),
+    ] {
+        let refused = validate_local(LocalOutcomes {
+            main: None,
+            directory: None,
+            failure: None,
+            drop_ins: &[failure, later.clone()],
+        })
+        .unwrap_err();
+        assert_eq!(refused.first().kind(), &kind);
+        assert_eq!(refused.first().source_name(), &label);
+        assert_eq!(
+            refused.rules().iter().next().unwrap().key,
+            SecurityKey::Fips
+        );
+    }
+}
+
+#[test]
 fn untrusted_main_file_is_refused_beside_a_healthy_directory() {
     let refused = validate_local(LocalOutcomes {
         main: Some(FileOutcome::Untrusted(SourceName::new(Arc::from(
@@ -421,21 +452,26 @@ fn local_outcomes_are_bounded_and_atomic() {
     assert_eq!(refused.first().kind(), &SchemaErrorKind::Untrusted);
     assert_eq!(refused.first().position(), None);
     assert_eq!(refused.rules().iter().count(), 1);
+    drops[0] = FileOutcome::Read(read(b"bad", b"unknown = 1\n"));
     for (failure, kind) in [
+        (None, SchemaErrorKind::TooMany),
         (
-            DirectoryFailure::Unreadable(label.clone()),
+            Some(DirectoryFailure::Unreadable(label.clone())),
             SchemaErrorKind::Unreadable,
         ),
         (
-            DirectoryFailure::Untrusted(label.clone()),
+            Some(DirectoryFailure::Untrusted(label.clone())),
             SchemaErrorKind::Untrusted,
         ),
-        (DirectoryFailure::TooMany(label), SchemaErrorKind::TooMany),
+        (
+            Some(DirectoryFailure::TooMany(label.clone())),
+            SchemaErrorKind::TooMany,
+        ),
     ] {
         let refused = validate_local(LocalOutcomes {
             main: None,
-            directory: None,
-            failure: Some(failure),
+            directory: Some(label.clone()),
+            failure,
             drop_ins: &drops,
         })
         .unwrap_err();
@@ -464,7 +500,7 @@ fn policy_min_class_refuses_only_its_cell() {
             column: 13
         }
     );
-    let machine = policy("[security]\nmin_class = \"\"\n");
+    let machine = policy("[cells.first]\n[security]\nmin_class = \"\"\n");
     let rule = machine.rules().iter().next().unwrap();
     assert_eq!(rule.scope, Scope::All);
     assert!(rule.covers(&CellName::new(b"unconfigured").unwrap()));
@@ -486,10 +522,14 @@ fn local_min_class_refuses_only_its_cell() {
             column: 13
         }
     );
-    let machine = local("[security]\nfips = \"\"\n").unwrap();
+    let machine = local("[cells.first]\n[security]\nfips = \"\"\n").unwrap();
     let rule = machine.rules().iter().next().unwrap();
     assert_eq!(rule.scope, Scope::All);
     assert!(rule.covers(&CellName::new(b"unconfigured").unwrap()));
+
+    let refused = local("[cells.first]\nunknown = 1\n[security]\nfips = \"\"\n").unwrap_err();
+    assert_eq!(refused.first().kind(), &SchemaErrorKind::UnknownKey);
+    assert_eq!(refused.rules().iter().next().unwrap().scope, Scope::All);
 }
 
 #[test]
@@ -667,6 +707,38 @@ fn address_lists_compare_decoded_endpoints() {
         assert_eq!(
             local(&document).unwrap_err().first().kind(),
             &SchemaErrorKind::InvalidAddress
+        );
+    }
+}
+
+#[test]
+fn network_and_dns_values_keep_their_variants() {
+    for (input, expected) in [
+        (
+            "[network]\nfamilies = \"dual\"",
+            KnownValue::Families(Families::Dual),
+        ),
+        (
+            "[network]\nfamilies = \"ipv4\"",
+            KnownValue::Families(Families::Ipv4),
+        ),
+        (
+            "[network]\nfamilies = \"ipv6\"",
+            KnownValue::Families(Families::Ipv6),
+        ),
+        (
+            "[cells.x]\ndns_scope = \"host\"",
+            KnownValue::DnsScope(DnsScope::Host),
+        ),
+        (
+            "[cells.x]\ndns_scope = \"servers\"",
+            KnownValue::DnsScope(DnsScope::Servers),
+        ),
+    ] {
+        assert_eq!(local(input).unwrap().settings()[0].value, expected);
+        assert_eq!(
+            policy(input).values().unwrap().settings()[0].value,
+            expected
         );
     }
 }
@@ -880,6 +952,41 @@ fn policy_unknowns_are_bounded_and_value_free() {
     let debug = format!("{escaped:?}");
     assert!(debug.contains(&path), "{debug}");
     assert!(!debug.contains("ignored-sentinel"));
+}
+
+#[test]
+fn accepted_policy_debug_hides_source_and_values() {
+    let source = read(b"policy", b"[security]\nfips = \"sentinel\"\n");
+    assert_eq!(format!("{source:?}"), format!("{:?}", read(b"policy", b"")));
+    let keys = validate_policy_source(source);
+    let value = &keys.values().unwrap().settings()[0].value;
+    let KnownValue::Security(_, text) = value else {
+        panic!("expected security text")
+    };
+    assert!(!format!("{text:?}").contains("sentinel"));
+    assert!(!format!("{keys:?}").contains("sentinel"));
+    assert!(!format!("{:?}", KnownValue::DnsInterface("sentinel".into())).contains("sentinel"));
+}
+
+#[test]
+fn cell_refusal_names_the_scoped_key_and_value_site() {
+    let cell = CellName::new(b"First.").unwrap();
+    for (table, key, path, column) in [
+        ("cells.first", "min_class", "cells.*.min_class", 13),
+        ("security", "min_class", "security.min_class", 13),
+        ("security", "fips", "security.fips", 8),
+    ] {
+        let input = format!("[{table}]\n{key} = \"sentinel\"\n");
+        let keys = validate_policy_source(read(b"src\xff", input.as_bytes()));
+        let mut out = String::new();
+        ironafs_config::render_cell_refusal(&cell, keys.rules().iter().next().unwrap(), &mut out)
+            .unwrap();
+        assert!(out.contains("first"), "{out}");
+        assert!(out.contains(path), "{out}");
+        assert!(out.contains("\"src\\xff\""), "{out}");
+        assert!(out.contains(&format!("line 2, column {column}")), "{out}");
+        assert!(!out.contains("sentinel"));
+    }
 }
 
 #[test]
