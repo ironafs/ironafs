@@ -1218,10 +1218,11 @@ encoding is the simulator's specification's.
      including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
      row 2 for a handed failure.
 
-   For the mount's optional kind call, the owner knows before hand-off
-   that the page is held. When it detects a failure covered by the
-   mount's 5.10, point 2, end the call and apply its deferred retirement
-   before any further send, including a queued completion ACK or
+   For the mount's optional kind call, apply the half-interval check
+   of first-read-only-mount.md, 5.9, at first request hand-off. The
+   owner knows then that the page is held. When it detects a failure
+   covered by the mount's 5.10, point 2, end the call and apply deferred
+   retirement before any further send, including a queued completion ACK or
    incoming reply. If the mount detects the bad reply on decoding after
    `take()`, apply the rule before any further owner send. The actual
    Rx verdict stands. The hold does not enter admission Closing. The

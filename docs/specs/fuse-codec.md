@@ -636,9 +636,13 @@ In this order; the first failure is the result.
       asked for [vfs-contract 5.5, point 3]. The entries after it are not
       lost: after replies that held only some of the entries, the kernel
       asked for the rest [OBSERVED: 12.1, FM2, where the server chose how
-      many to send]. On the first mount the driver supplies this
-      fitting prefix length before the core asks for kinds
-      (first-read-only-mount.md, 5.9, point 9).
+      many to send]. The first mount borrows the READDIR token to find
+      the prefix length before asking for kinds (first-read-only-mount.md,
+      5.5, point 2). Walk the entries in order and add each checked record
+      length (24 plus the name, rounded up to 8) against the token's
+      payload limit. Stop before the first that does not fit. Use the
+      same size and empty-reply rules as the encoder. This walk writes
+      no bytes and leaves the token available for the one encoding.
     - **Every entry's cookie is a place to resume, not only the last
       one's.** When a program's buffer takes only part of a reply, the
       next READDIR carries the cookie of the last entry the program took,
