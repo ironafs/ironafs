@@ -58,10 +58,13 @@ fn catch_quietly_names_non_string_payload() {
 
 #[test]
 fn catch_quietly_nested_restores_outer_state() {
+    let line = line!() + 4;
     let outer = catch_quietly(|| {
         let inner = message(|| -> () { panic!("inner") });
         assert_eq!(inner, "inner");
         panic!("outer");
     });
-    assert_eq!(outer.unwrap_err().message, "outer");
+    let caught = outer.unwrap_err();
+    assert_eq!(caught.message, "outer");
+    assert_eq!(caught.location, Some(format!("{}:{line}:9", file!())));
 }

@@ -121,6 +121,15 @@ fn purpose_fixture() -> Fixture {
     fixture
 }
 
+fn algorithm_with_child(fixture: &mut Fixture) {
+    fixture.file(
+        CRYPTO,
+        ALGORITHM_SOURCE,
+        Some("#[path = \"child.rs\"] mod child;"),
+    );
+    fixture.file(CRYPTO, "src/child.rs", Some(""));
+}
+
 struct PurposePlant {
     case: &'static str,
     rule: Option<&'static str>,
@@ -862,17 +871,21 @@ const PURPOSE_PLANTS: &[PurposePlant] = &[
         case: "c54/library-child",
         rule: Some("N5"),
         plant: |f| {
-            f.file(
-                CRYPTO,
-                ALGORITHM_SOURCE,
-                Some("#[path = \"child.rs\"] mod child;"),
-            );
-            f.file(CRYPTO, "src/child.rs", Some(""));
+            algorithm_with_child(f);
             f.file(
                 CRYPTO,
                 "tests/extra.rs",
                 Some("#[path = \"../src/child.rs\"] mod child;"),
             );
+        },
+    },
+    PurposePlant {
+        case: "c54/same-target-child",
+        rule: Some("N5"),
+        plant: |f| {
+            algorithm_with_child(f);
+            let exposed = format!("{LIBRARY}#[path = \"child.rs\"] pub mod leaked;\n");
+            f.file(CRYPTO, "src/lib.rs", Some(&exposed));
         },
     },
     PurposePlant {
@@ -1344,6 +1357,7 @@ fn run_purpose_fixtures(dir: &Path, output: &mut dyn Write) -> Result<(), Error>
                 ("E8", "crates/ironafs-config/src/left-path.rs"),
                 ("E8", "crates/ironafs-config/src/right-path.rs"),
             ],
+            "c54/same-target-child" => &[("N5", "crates/ironafs-crypto/src/child.rs")],
             "c80" => &[("Z1", "crates/ironafs-crypto/src/fixture_algorithm.rs")],
             _ => &[],
         };

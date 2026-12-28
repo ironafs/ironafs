@@ -27,6 +27,12 @@ fn planned(next: Plan) -> Result<crate::PeerCredentials, PeerError> {
 }
 
 #[test]
+fn peer_credentials_keep_user_and_group_ids_distinct() {
+    let peer = planned(Plan::Credentials).unwrap();
+    assert_eq!((peer.uid(), peer.gid()), (0, 1));
+}
+
+#[test]
 fn a_short_and_an_over_long_length_from_the_call_are_refused() {
     for length in [8, 16] {
         let _ = credential_room();

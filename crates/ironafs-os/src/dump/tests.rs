@@ -61,11 +61,13 @@ fn disable_with_fails_on_any_read_back_but_zero() {
 
 #[test]
 fn disable_with_takes_every_step_after_a_failed_limit_and_reports_the_limit() {
-    let (result, taken) = run(Err(errno(EPERM)), Ok(()), Ok(0));
-    assert_eq!(taken, ["limit", "set", "read"]);
-    match result {
-        Err(DumpError::Limit(error)) => assert_eq!(error.raw_os_error(), Some(EPERM)),
-        other => panic!("{other:?}"),
+    for (set, read) in [(Ok(()), Ok(0)), (Err(errno(EINVAL)), Ok(1))] {
+        let (result, taken) = run(Err(errno(EPERM)), set, read);
+        assert_eq!(taken, ["limit", "set", "read"]);
+        match result {
+            Err(DumpError::Limit(error)) => assert_eq!(error.raw_os_error(), Some(EPERM)),
+            other => panic!("{other:?}"),
+        }
     }
 }
 

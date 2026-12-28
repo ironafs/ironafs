@@ -20,14 +20,9 @@ fn app_name_refuses_empty_long_and_unprintable_names() {
         AppName::new(&"a".repeat(49)),
         Err(OriginError::AppNameTooLong)
     );
-    assert_eq!(
-        AppName::new("iron afs"),
-        Err(OriginError::AppNameNotPrintable)
-    );
-    assert_eq!(
-        AppName::new("ironafs\u{e9}"),
-        Err(OriginError::AppNameNotPrintable)
-    );
+    for bad in ["iron afs", "iron\nafs", "ironafs\x7f", "ironafs\u{e9}"] {
+        assert_eq!(AppName::new(bad), Err(OriginError::AppNameNotPrintable));
+    }
     assert_eq!(
         AppName::new(&"a".repeat(48)).map(|name| name.as_str().len()),
         Ok(48)
@@ -41,6 +36,7 @@ fn a_host_name_outside_the_rules_is_the_nil_value() {
         String::new(),
         "a".repeat(HOSTNAME_MAX + 1),
         String::from("host name"),
+        String::from("host\x7f"),
     ] {
         assert_eq!(
             Origin::new(&bad, app.clone(), None).hostname,
@@ -72,6 +68,15 @@ fn unqualified(cap: usize) -> SyslogEncoder {
 }
 
 #[test]
+fn zero_procid_is_written_as_a_single_zero() {
+    let mut encoder = unqualified(SYSLOG_FALLBACK_MAX);
+    encoder.origin.procid = Some(0);
+    let message = encoder.encode(&volume_offline(None)).unwrap();
+    let header = String::from_utf8_lossy(message.bytes());
+    assert_eq!(header.split(' ').nth(4), Some("0"));
+}
+
+#[test]
 fn server_text_is_left_out_whole_to_fit_and_marked() {
     let event = volume_offline(Some(b"server message"));
     let whole = unqualified(SYSLOG_FALLBACK_MAX).encode(&event).unwrap();
@@ -84,6 +89,22 @@ fn server_text_is_left_out_whole_to_fit_and_marked() {
              subsystem=volume audience=operational truncated=1 \
              f_message=\"{TRUNCATION_MARKER}\" msg=\"volume [omitted] offline: {TRUNCATION_MARKER}\""
         )
+    );
+}
+
+#[test]
+fn optional_fields_are_dropped_when_cutting_text_is_not_enough() {
+    let without = unqualified(SYSLOG_FALLBACK_MAX)
+        .encode(&volume_offline(None))
+        .unwrap();
+    let cap = without.bytes().len() + b" truncated=1".len();
+    let encoded = unqualified(cap)
+        .encode(&volume_offline(Some(b"server message")))
+        .unwrap();
+    assert!(encoded.truncated());
+    assert_eq!(
+        String::from_utf8_lossy(encoded.bytes()),
+        String::from_utf8_lossy(without.bytes()).replace(" msg=", " truncated=1 msg=")
     );
 }
 

@@ -215,13 +215,12 @@ fn new_refuses_other_octets() {
             octet: b' '
         }
     );
-    assert_eq!(
-        refused(b"a/b"),
-        CellNameError::InvalidOctet {
-            offset: 1,
-            octet: b'/'
-        }
-    );
+    for &octet in b"/:[`{" {
+        assert_eq!(
+            refused(&[b'a', octet, b'b']),
+            CellNameError::InvalidOctet { offset: 1, octet }
+        );
+    }
     assert_eq!(
         refused(b"ab\0"),
         CellNameError::InvalidOctet {

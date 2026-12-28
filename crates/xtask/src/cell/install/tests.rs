@@ -112,6 +112,26 @@ fn sizes_reads_each_pin_from_the_signed_index() {
     );
 }
 
+fn architecture_independent_pin(definition: &Definition) -> &PackagePin {
+    definition
+        .packages_for(Arch::Amd64)
+        .find(|pin| pin.name == "krb5-config")
+        .unwrap()
+}
+
+#[test]
+fn sizes_looks_up_an_architecture_independent_pin_as_all() {
+    let definition = committed_definition();
+    let pin = architecture_independent_pin(&definition);
+    let record = format!(
+        "Package: {}\nVersion: {}\nArchitecture: all\nFilename: {}\nSize: 123\nSHA256: {}\n",
+        pin.name, pin.version, pin.filename, pin.sha256
+    );
+    let index = parse_packages(record.as_bytes()).unwrap();
+
+    assert_eq!(sizes(&[pin], &index), Ok(vec![(pin, 123)]));
+}
+
 #[test]
 fn sizes_pin_not_in_the_signed_index_is_reported() {
     let definition = fixture_definition();
@@ -431,8 +451,7 @@ fn install_absent_pin_returns_no_image() {
 #[test]
 fn compare_installed_wants_an_architecture_independent_pin_as_all() {
     let definition = committed_definition();
-    let pins = amd64(&definition);
-    let config = pins.iter().find(|pin| pin.name == "krb5-config").unwrap();
+    let config = architecture_independent_pin(&definition);
     let (all, native) = (
         "krb5-config 2.7 all install ok installed",
         "krb5-config 2.7 amd64 install ok installed",
