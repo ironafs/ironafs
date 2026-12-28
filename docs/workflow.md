@@ -138,7 +138,7 @@ session may take the second seat, if its family did not write most of the
 change, counting the design or contract it implements. For this fallback:
 
 - **Its family's own work.** An independent family decides findings about
-  that work and verifies their repairs. The judgement and refutation rules
+  that work, and verifies every repair to it or written by that family. The judgement and refutation rules
   still apply. A ruling does not complete a required review or consistency
   check.
 - **The first seat.** Its final verdict covers its required scope at landing.
@@ -362,10 +362,10 @@ skills.
   verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
   verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
   case (a) or (b) above. This holds wherever this file asks for the
-  finding seat's pin (the tail and split rules of §3). One exception: a
-  repair to the work of a fallback seat's own family ("The second seat") is
-  verified by an independent family at that family's pin, also when the
-  finding is minor.
+  finding seat's pin (the tail and split rules of §3). One exception: if
+  a fallback seat ("The second seat") raised the finding, and it concerns
+  that seat's own family's work or that family wrote the fix, an independent
+  family verifies the fix at its own pin, also when the finding is minor.
 - **Research has two steps.** Gathering (web searches, reading sources,
   collecting facts) runs on a light or standard tier and ends in a dossier
   that gives, for each claim, its source, a short excerpt, its uncertainty
@@ -612,7 +612,7 @@ authoritative.
    specification item stays open in its issue), no judgement is pending or
    inconclusive (one recorded as moot is closed), every fix round past the
    second has the owner's permission in the review record, and, for class
-   I and above, at least one required seat's final verdict covers the
+   I and above, at least one independent required seat's final verdict covers the
    landed tree under ADR 0002's `AI-Reviewed-by:` rule (if none does, a
    verification round on the final diff comes first).
 
@@ -632,7 +632,8 @@ authoritative.
    candidate, including any review-only bookkeeping allowed by ADR 0002.
    Splitting off a converged part does not clear a read already required
    for that part. Its findings follow step 7, including its closure and
-   owner-permission rules. Trailer credit stays governed by ADR 0002.
+   owner-permission rules. Trailer credit stays governed by ADR 0002
+   and ADR 0003, point 7.
 
    After any merge of `main` into the branch, step 3's re-check is repeated
    on the merged tree before the next substantive review or before landing,
