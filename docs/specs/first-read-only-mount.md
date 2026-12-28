@@ -1015,9 +1015,13 @@ of a 4,500,011-octet file and returned three exact link targets. See
   until an approved run reads the largest offset in the profile, just
   under 2,147,221,504. The run still needs reviewed evidence for its exact
   revision under ADR 0015 (Q6).
-- **#593.** The link case with mount-point text is still open.
-  The run had none because the standard client makes such a link into a
-  mount point ([B8](vl-fs-read.md#b8-executed)).
+- **#593.** The run had no link with a mount point's text, because the
+  standard client makes such a link into a mount point
+  ([B8](vl-fs-read.md#b8-executed)). The maintainer decided on 2026-12-28
+  that the kernel tests on the models are enough for that case:
+  `readlink_returns_exact_model_octets` and
+  `mount_point_is_refused_without_showing_a_link`. The refusal of a mount
+  point was not tried on a real server either.
 
 ## 11. Revisit if
 
