@@ -5,7 +5,7 @@
 
 use ironafs_proto::{
     Error, ErrorKind, ObjectKind, Procedure,
-    fs::{FetchPlan, Status},
+    fs::{FetchPlan, LinkKind, Status},
 };
 use ironafs_time::Rng;
 use ironafs_vfs::{
@@ -20,6 +20,7 @@ use crate::{
         MountTables,
         handles::{HandleUse, KeptRight},
     },
+    owner::check_mount_link_length,
 };
 
 use super::{
@@ -153,9 +154,12 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     })?
                     .value;
                 let (length, _) = extent(status)?;
-                node_kind(status)?;
-                FetchPlan::new(fid, status.kind(), length, 0)
-                    .map_err(|error| listing_error(ListingError::Plan(error)))?;
+                let plan = if node_kind(status)? == NodeKind::SymbolicLink {
+                    check_mount_link_length(length)
+                } else {
+                    FetchPlan::new(fid, status.kind(), length, 0).map(|_| ())
+                };
+                plan.map_err(|error| listing_error(ListingError::Plan(error)))?;
                 Ok(Reply::Done)
             }
             MountRequest::Open { open, .. } => {
@@ -204,8 +208,11 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 Ok(Reply::DirectoryOpened(handle))
             }
             MountRequest::ReadLink { node, .. } => {
-                tables.node(node)?;
-                Err(VfsError::NotSupported)
+                let fid = tables.node(node)?;
+                let target = self.read(false, |owner, request| {
+                    owner.prepare_mount_link(request, fid)
+                })?;
+                Ok(Reply::LinkTarget(target.value))
             }
             MountRequest::GetInformation { .. }
             | MountRequest::Read { .. }
@@ -379,6 +386,9 @@ fn node_kind(status: Status) -> Result<NodeKind, VfsError> {
     match status.kind() {
         ObjectKind::File => Ok(NodeKind::File),
         ObjectKind::Directory => Ok(NodeKind::Directory),
+        ObjectKind::Link if status.link_kind(None) == Some(LinkKind::SymbolicLink) => {
+            Ok(NodeKind::SymbolicLink)
+        }
         ObjectKind::Link => Err(VfsError::NotSupported),
     }
 }

@@ -219,11 +219,12 @@ struct Object {
 }
 
 impl Object {
-    /// Serves only the directory and regular-file requests of the lab profile.
+    /// Serves only the data requests of the lab profile.
     fn fetch(&self, offset: usize, wanted: usize) -> Option<Cow<'_, [u8]>> {
         let length = self.data.len();
         let count = match self.kind {
             ObjectKind::Directory if offset == 0 && wanted == 999_999_999 => length,
+            ObjectKind::Link if offset == 0 && wanted == PIECE => length,
             ObjectKind::File
                 if wanted == PIECE
                     && length <= RANGE_FILE_MAX
@@ -315,6 +316,36 @@ impl Models {
         )
     }
 
+    /// Installs the link fixtures and their regular target in the test root.
+    #[cfg(test)]
+    pub(crate) fn add_link_fixtures(&mut self) -> io::Result<()> {
+        let links: [(_, _, _, &[u8]); 6] = [
+            ("relative", 18, 0o755, b"./one"),
+            ("dangling", 20, 0o755, b"absent"),
+            ("loop", 22, 0o755, b"loop"),
+            ("link-shaped-mount", 24, 0o641, b"#vol.only1."),
+            ("mount", 26, 0o644, b"#vol.only1."),
+            ("no-execute", 28, 0o644, b"./one"),
+        ];
+        let entries: Vec<_> = [("one", 4)]
+            .into_iter()
+            .chain(links.iter().map(|&(name, vnode, ..)| (name, vnode)))
+            .collect();
+        self.replace_directory(1, &entries)?;
+        for (_, vnode, mode, target) in links {
+            self.tree.insert(
+                vnode,
+                Object {
+                    kind: ObjectKind::Link,
+                    mode,
+                    version: 21,
+                    data: Contents::Stored(target.to_vec()),
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn replace(
         &mut self,
         vnode: u32,
@@ -402,10 +433,10 @@ impl Models {
         };
         let length = u32::try_from(object.data.len()).ok()?;
         let mut status = self.status.clone();
-        let (kind, links) = if object.kind == ObjectKind::Directory {
-            (2_u32, 2_u32)
-        } else {
-            (1, 1)
+        let (kind, links) = match object.kind {
+            ObjectKind::File => (1_u32, 1_u32),
+            ObjectKind::Directory => (2, 2),
+            ObjectKind::Link => (3, 1),
         };
         for (offset, value) in [
             (4, kind),
@@ -419,6 +450,14 @@ impl Models {
             status
                 .get_mut(offset..offset + 4)?
                 .copy_from_slice(&value.to_be_bytes());
+        }
+        if object.kind == ObjectKind::Link {
+            // Both unordered access words say lookup alone.
+            for offset in [28, 32] {
+                status
+                    .get_mut(offset..offset + 4)?
+                    .copy_from_slice(&8_u32.to_be_bytes());
+            }
         }
         Some(match data {
             Some(data) => fetch_body(&data, &status),

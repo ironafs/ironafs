@@ -597,6 +597,11 @@ jobs:
             acceptance::oversized_file_fails_without_bytes
             acceptance::mutations_are_refused_without_model_calls
             acceptance::later_read_sees_changed_model_bytes
+            acceptance::follows_a_relative_link
+            acceptance::dangling_link_is_listed_but_cannot_be_opened
+            acceptance::looping_link_gets_the_kernel_error
+            acceptance::readlink_returns_exact_model_octets
+            acceptance::mount_point_is_refused_without_showing_a_link
             acceptance::set_uid_root_gains_nothing
             acceptance::passed_descriptor_reads
             acceptance::silent_reads_and_interrupt_end_within_queue_bound

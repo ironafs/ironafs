@@ -166,7 +166,7 @@ fn check_start_refusal(status: &[u8], broken: bool) {
 }
 
 #[track_caller]
-fn check_refusal(rig: &Rig, mount: &mut Runner<'_, '_>, broken: bool) {
+pub(super) fn check_refusal(rig: &Rig, mount: &mut Runner<'_, '_>, broken: bool) {
     if broken {
         rig.script.read(suspect());
         assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
@@ -295,20 +295,9 @@ fn kinds_change() {
     let node = rig.add_file(&mut mount);
     let file = rig.open_file(&mut mount, node);
     let link = status_body(&rig.frames, 3, 4, [8, 8]);
-    rig.queue(&[&link]);
-    let (env, caller) = rig.caller(&mut mount);
-    refused(
-        mount.answer(
-            &env,
-            MountRequest::GetAttributes {
-                caller: &caller,
-                node,
-            },
-        ),
-        VfsError::NotSupported,
-    );
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
-    for status in [&link, &rig.frames.replies[2]] {
+    let mut no_execute = link.clone();
+    patch(&mut no_execute, 36, 0o644);
+    for status in [&link, &no_execute, &rig.frames.replies[2]] {
         rig.queue(&[status]);
         refused(rig.read(&mut mount, &file, node, 0, 1), VfsError::Stale);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
@@ -327,6 +316,21 @@ fn kinds_change() {
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
     }
     assert_eq!(mount.release(HandleKind::File, node, &file), Ok(()));
+    let directory = rig.open_directory(&mut mount);
+    for status in [&link, &no_execute] {
+        rig.queue(&[status]);
+        let before = rig.calls().len();
+        refused(
+            rig.page(&mut mount, &directory, ROOT, Cookie::START),
+            VfsError::Stale,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], &[527, 533, 132]);
+    }
+    assert_eq!(
+        mount.release(HandleKind::Directory, ROOT, &directory),
+        Ok(())
+    );
     let root_open = rig.open_file(&mut mount, ROOT);
     assert_eq!(mount.release(HandleKind::File, ROOT, &root_open), Ok(()));
 }

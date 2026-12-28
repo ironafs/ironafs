@@ -14,9 +14,11 @@ use crate::{
     RightsReport, TimeOutOfRange,
 };
 
-use super::{encode_words, fixed_reply};
+use super::{encode_words, fixed_reply, vl::valid_volume_name};
 
 mod fetch;
+#[cfg(test)]
+mod tests;
 
 pub use fetch::{FetchPlan, FetchReply, FileAssembly, REPLY_MAX};
 
@@ -53,6 +55,17 @@ impl DisplayId {
     }
 }
 
+/// Classification of an object with the wire link kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    /// An entry with at least one execute bit in its mode.
+    SymbolicLink,
+    /// An entry without execute bits whose contents identify a mount point.
+    MountPoint,
+    /// An entry without execute bits whose contents do not identify a mount point.
+    Unrecognized,
+}
+
 /// Status from one anonymous file-service reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -72,6 +85,25 @@ impl Status {
     #[must_use]
     pub const fn kind(self) -> ObjectKind {
         self.kind
+    }
+
+    /// Classifies the wire link kind. Returns none for other wire kinds or
+    /// when the mode requires text and none was supplied.
+    #[must_use]
+    pub fn link_kind(self, text: Option<&[u8]>) -> Option<LinkKind> {
+        if self.kind != ObjectKind::Link {
+            return None;
+        }
+        if self.permissions() & 0o111 != 0 {
+            return Some(LinkKind::SymbolicLink);
+        }
+        text.map(|bytes| {
+            if is_mount_point(bytes) {
+                LinkKind::MountPoint
+            } else {
+                LinkKind::Unrecognized
+            }
+        })
     }
 
     /// The number of links reported by the file service.
@@ -132,6 +164,44 @@ impl Status {
         let [first, second] = self.masks;
         rights_report(Afs3Rights(first, second))
     }
+}
+
+/// Recognizes a mount point's marker, optional cell, volume and final dot.
+fn is_mount_point(text: &[u8]) -> bool {
+    let Some((b'#' | b'%', body)) = text.split_first() else {
+        return false;
+    };
+    let Some(body) = body.strip_suffix(b".") else {
+        return false;
+    };
+    let mut fields = body.splitn(2, |&byte| byte == b':');
+    let Some(first) = fields.next() else {
+        return false;
+    };
+    let volume = match fields.next() {
+        Some(volume) if valid_mount_cell(first) => volume,
+        Some(_) => return false,
+        None => first,
+    };
+    valid_volume_name(volume)
+        && volume
+            .iter()
+            .all(|byte| byte.is_ascii_graphic() && *byte != b':')
+}
+
+/// Checks the cell-name grammar without constructing a canonical name.
+fn valid_mount_cell(cell: &[u8]) -> bool {
+    let cell = cell.strip_suffix(b".").unwrap_or(cell);
+    cell.len() <= 253
+        && cell.split(|&byte| byte == b'.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with(b"-")
+                && !label.ends_with(b"-")
+                && label
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        })
 }
 
 /// Status and the uninterpreted records that accompany it.

@@ -91,6 +91,9 @@ fn model_child() {
     )
     .unwrap();
     let mut models = Models::new().unwrap();
+    if action == "model-links" {
+        models.add_link_fixtures().unwrap();
+    }
     if let Some(mode) = match action.as_str() {
         "model-setuid" => Some(0o4755),
         "model-setgid" => Some(0o2755),
@@ -488,6 +491,84 @@ fn later_read_sees_changed_model_bytes() {
 
 #[test]
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn follows_a_relative_link() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    let link = fixture.mount.join("relative");
+    let out = client("/usr/bin/cat", &[link.as_os_str()]);
+    assert_success(&out);
+    assert_eq!(out.stdout, [0]);
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn dangling_link_is_listed_but_cannot_be_opened() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    let link = fixture.mount.join("dangling");
+    let out = client("/usr/bin/ls", &[OsStr::new("-ld"), link.as_os_str()]);
+    assert_success(&out);
+    assert!(out.stdout.starts_with(b"l"));
+    assert!(out.stdout.ends_with(b" -> absent\n"));
+    assert_success(&request_output(io_process("dangling", UID, GID, None)));
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn looping_link_gets_the_kernel_error() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    assert_success(&request_output(io_process("loop", UID, GID, None)));
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn readlink_returns_exact_model_octets() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    for (name, target) in [
+        ("relative", b"./one".as_slice()),
+        ("link-shaped-mount", b"#vol.only1."),
+    ] {
+        let link = fixture.mount.join(name);
+        let out = client("/usr/bin/readlink", &[OsStr::new("-n"), link.as_os_str()]);
+        assert_success(&out);
+        assert_eq!(out.stdout, target);
+    }
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn mount_point_is_refused_without_showing_a_link() {
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, "model-links");
+    let listed = names(&fixture, &fixture.mount);
+    let trace = fixture.signals.join("model-links-fuse.log");
+    for name in ["mount", "no-execute"] {
+        assert!(listed.iter().any(|entry| entry == name));
+        let path = fixture.mount.join(name);
+        refused_client(
+            &trace,
+            "/usr/bin/ls",
+            &[OsStr::new("-ld"), path.as_os_str()],
+            &[(1, -95)],
+        );
+        refused_client(
+            &trace,
+            "/usr/bin/readlink",
+            &[path.as_os_str()],
+            &[(1, -95)],
+        );
+    }
+    shutdown(&fixture, parent, "model-links");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn set_uid_root_gains_nothing() {
     let fixture = Fixture::new();
     for action in ["model-setuid", "model-setgid"] {
@@ -556,6 +637,15 @@ fn io_child() {
     let Ok(mode) = env::var(IO_MODE) else { return };
     let fixture = Fixture::paths();
     match mode.as_str() {
+        "dangling" | "loop" => {
+            let errno = if mode == "dangling" { 2 } else { 40 };
+            assert_eq!(
+                File::open(fixture.mount.join(&mode))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(errno)
+            );
+        }
         "fd-open" | "fd-read" => {
             let stream = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
             stream.set_read_timeout(Some(REQUEST_WAIT)).unwrap();

@@ -36,16 +36,17 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_lab_cases_and_executables() {
+fn approved_base_removes_only_link_cases() {
     for source in [
         include_str!("../../../../.github/workflows/ci.yml"),
         include_str!("../../../../.github/workflows/ci-main.yml"),
     ] {
         let base = self_test::approved_base(source).unwrap();
-        assert!(!base.contains("cutoff::"));
-        assert!(!base.contains("mount_program"));
-        assert!(!base.contains("lab::"));
-        assert!(!base.contains("socket_child"));
+        assert!(base.contains("cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies"));
+        assert!(base.contains("lab::lab_notice_follows_validation\n"));
+        assert!(base.contains(r#"install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount""#));
+        assert!(base.contains(r#"install -m 0755 "$socket_child" "$fixture/mount-socket-child""#));
+        assert!(!base.contains("acceptance::follows_a_relative_link"));
         assert!(base.contains("acceptance::middle_read_crosses_four_mib"));
         assert!(base.contains(r#"install -m 0755 "$binary" "$fixture/lab-tests""#));
 

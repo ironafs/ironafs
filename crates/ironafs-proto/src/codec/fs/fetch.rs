@@ -9,8 +9,8 @@ use core::ops::Range;
 use crate::directory::layout::valid_object_length;
 
 use super::{
-    DataVersion, Error, ErrorKind, FileId, ObjectKind, Procedure, REQUEST_CAP, StatusRecord,
-    StatusReply, TAIL_SIZE, check_fid, encode_words, fixed_reply, status_reply,
+    DataVersion, Error, ErrorKind, FileId, LinkKind, ObjectKind, Procedure, REQUEST_CAP,
+    StatusRecord, StatusReply, TAIL_SIZE, check_fid, encode_words, fixed_reply, status_reply,
 };
 
 const PROCEDURE: Procedure = Procedure::FetchData64;
@@ -41,6 +41,7 @@ pub struct FetchPlan {
     data_cap: u64,
     reply_cap: u64,
     whole_file: bool,
+    symbolic_link: bool,
 }
 
 impl FetchPlan {
@@ -94,6 +95,7 @@ impl FetchPlan {
             data_cap,
             reply_cap,
             whole_file: false,
+            symbolic_link: false,
         })
     }
 
@@ -109,6 +111,20 @@ impl FetchPlan {
             .extent()
             .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "planning extent"))?;
         Self::new(reply.fid, reply.status.kind(), length, offset)
+    }
+
+    /// Plans a whole symbolic link and requires execute bits in its data status.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a non-symbolic-link status or an invalid planning extent.
+    pub fn for_symbolic_link(reply: StatusReply) -> Result<Self, Error> {
+        if reply.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
+        }
+        let mut plan = Self::from_status(reply, 0)?;
+        plan.symbolic_link = true;
+        Ok(plan)
     }
 
     /// The cap on counted octets for this call.
@@ -195,6 +211,9 @@ impl FetchPlan {
             StatusRecord::Known(reply) if reply.status.kind() == self.kind => reply,
             _ => return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "kind")),
         };
+        if self.symbolic_link && reply.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
+        }
         let whole = self.kind == ObjectKind::Directory
             || (self.kind == ObjectKind::File && self.length <= u64::from(CHUNK));
         if whole && (count != self.length || count != length) {

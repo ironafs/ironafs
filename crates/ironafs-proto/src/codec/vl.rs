@@ -80,12 +80,7 @@ impl<'a> Lookup<'a> {
     /// Returns a name error if either name falls outside the supported profile.
     pub fn new(name: &'a [u8], base: &'a [u8], version: Version) -> Result<Self, Error> {
         for value in [name, base] {
-            if value.is_empty()
-                || u32::try_from(value.len()).map_or(true, |len| len > NAME_CAP.bytes)
-                || value
-                    .iter()
-                    .any(|byte| matches!(byte, 0 | b'/' | 128..=255))
-            {
+            if !valid_volume_name(value) {
                 return Err(ENTRY.error(ErrorKind::NameInvalid, "name"));
             }
         }
@@ -223,6 +218,13 @@ impl<'a> Lookup<'a> {
         }
         Ok((read_write_server, sites))
     }
+}
+
+/// Accepts a volume name in the qualified VL name profile.
+pub(super) fn valid_volume_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && u32::try_from(name.len()).is_ok_and(|len| len <= NAME_CAP.bytes)
+        && !name.iter().any(|byte| matches!(byte, 0 | b'/' | 128..=255))
 }
 
 impl Classified for Lookup<'_> {

@@ -624,50 +624,17 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// Removes the lab cutoff cases and executable steps from the baseline fixture.
+/// Removes the link cases to recover the pinned lab-mount base.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
-    let without_build = replace(
-        "approved base without the lab executable builds",
-        source,
-        r#"          mount_program=$(cargo build --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount --target "$TARGET" --locked --message-format json \
-            | python3 -c 'import json, sys
-          for line in sys.stdin:
-              item = json.loads(line)
-              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount" and item.get("executable"):
-                  print(item["executable"])')
-          test -x "$mount_program"
-          socket_child=$(cargo build --offline -j 3 -p ironafs-rx-lab --example mount-socket-child --target "$TARGET" --locked --message-format json \
-            | python3 -c 'import json, sys
-          for line in sys.stdin:
-              item = json.loads(line)
-              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "mount-socket-child" and item.get("executable"):
-                  print(item["executable"])')
-          test -x "$socket_child"
-"#,
-        "",
-    )?;
-    let without_cases = replace(
-        "approved base without the lab cutoff cases",
-        &without_build,
-        r"            cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run
-            cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core
-            cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies
-            cutoff::destroy_reply_is_subject_to_the_mark
-            cutoff::outside_unmount_observes_the_last_request_and_run_verdict
-            cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive
-            lab::lab_notice_follows_validation
-            lab::mount_lab_lists_stats_reads_without_answering_an_idle_call
-            lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches
-            lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount
-",
-        "",
-    )?;
     replace(
-        "approved base without the lab executable installs",
-        &without_cases,
-        r#"            install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
-            install -m 0755 "$socket_child" "$fixture/mount-socket-child"
-"#,
+        "approved base without the link cases",
+        source,
+        r"            acceptance::follows_a_relative_link
+            acceptance::dangling_link_is_listed_but_cannot_be_opened
+            acceptance::looping_link_gets_the_kernel_error
+            acceptance::readlink_returns_exact_model_octets
+            acceptance::mount_point_is_refused_without_showing_a_link
+",
         "",
     )
 }
@@ -681,16 +648,20 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
     let (base_without_ci_ok, _) = base
         .split_once(COMPATIBILITY)
         .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
-    for (contents, positive, refusal) in [
+    for (contents, name, reason, class, refusal) in [
         (
             base.as_str(),
-            "approved PR base without the cutoff cases",
+            "pinned PR base in the baseline inventories",
+            None,
+            Classification::Pr,
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base without the cutoff cases or ci-ok",
-            "approved PR base without ci-ok as a candidate",
+            "modified PR base in the baseline inventories",
+            Some("base refs/heads/main:ci.yml: unreviewed workflow definition"),
+            Classification::Refused,
+            "modified PR base as a candidate",
         ),
     ] {
         let mut sources = admission_inventories(dest, &SPLIT)?;
@@ -699,13 +670,7 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
                 source.files = inventory(source.role, &[("ci.yml", contents), base_main])?.files;
             }
         }
-        check(
-            output,
-            positive,
-            &evaluate(Some(dest), &sources),
-            None,
-            Classification::Pr,
-        )?;
+        check(output, name, &evaluate(Some(dest), &sources), reason, class)?;
         check(
             output,
             refusal,

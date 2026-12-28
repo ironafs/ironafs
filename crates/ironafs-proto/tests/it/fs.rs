@@ -407,6 +407,35 @@ fn fetch_framing_checks_minimum_prefix_count_and_exact_size_in_order() {
 }
 
 #[test]
+fn symbolic_link_plan_checks_status_and_prefers_kind_over_length() {
+    let request = FetchStatus::new(FID).unwrap();
+    for (kind, mode, length) in [(1, 0o755, 4), (2, 0o755, 2048), (3, 0o644, 4)] {
+        let mut wire = status(kind, length, 3);
+        put_word(&mut wire, 9, mode);
+        let reply = request.decode(&wire).unwrap();
+        assert_eq!(
+            FetchPlan::for_symbolic_link(reply).unwrap_err().kind,
+            ErrorKind::FetchObjectMismatch,
+            "wire kind {kind}, mode {mode:o}"
+        );
+    }
+
+    let mut wire = status(3, 4, 3);
+    put_word(&mut wire, 9, 0o755);
+    let plan = FetchPlan::for_symbolic_link(request.decode(&wire).unwrap()).unwrap();
+    let reply = encode_fetch(b"path", &wire);
+    assert_eq!(plan.decode(&reply).unwrap().data(), b"path");
+
+    put_word(&mut wire, 3, 3);
+    put_word(&mut wire, 9, 0o644);
+    let reply = encode_fetch(b"pat", &wire);
+    assert_eq!(
+        plan.decode(&reply).unwrap_err().kind,
+        ErrorKind::FetchObjectMismatch
+    );
+}
+
+#[test]
 fn fetch_checks_reply_status_before_serving_any_data() {
     for (planned_kind, planned, reported_kind, length, count, error) in [
         (

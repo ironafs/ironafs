@@ -319,10 +319,10 @@ reads no packet and no request. **What remains:**
    }
    ```
 
-   `Direct` has one variant for each operation of 5.8, and one for `read_link`,
-   which the core refuses (5.12). Those on a handle carry the capability and
-   the node of the request header. `Settled` is "accepted, with n entries" (n
-   counts for a page only, and is the number of records encoded) or "not
+   `Direct` has one variant for each operation of 5.8. Those on a handle
+   carry the capability and the node of the request header. `Settled` is
+   "accepted, with n entries" (n counts for a page only, and is the number
+   of records encoded) or "not
    accepted". What the driver answers without `answer` is not settled.
    The lab cutoff is outside this entry point and trait (5.11).
 3. **The driver's own handle map** (handle number to kind and capability)
@@ -438,6 +438,7 @@ reads no packet and no request. **What remains:**
    | `open` | the status, then the first piece | the server gave the data | one handle |
    | `open_directory` | the status | listing | one handle |
    | `read` | the status, then the pieces that the range touches | the server gave the data | the bytes |
+   | `read_link` | the status, then the whole target | lookup (`l`), decided by this caller's fresh fetch (vl-fs-read.md, 5.7) | the exact target octets |
    | `read_directory` | the status, then the whole contents | listing | one page (5.9) |
 
 2. **Listing is granted or it is not** `[ADR 0004 C22.6: Firm]`. A status that
@@ -466,10 +467,30 @@ reads no packet and no request. **What remains:**
 5. **Kinds** `[OWN]`, each from this request's status:
    - `open` of a directory: `IsADirectory`. `open_directory` of a file, or
      `lookup` in one: `NotADirectory`.
-   - What the server calls a link may be a symbolic link or a mount point
-     (vl-fs-read.md, Q6). Every caller operation on a node that is one gives
-     `NotSupported`, also if it was no link before. Its name still shows in
-     listings.
+   - Wire `file_type` 3 with any execute bit in `mode` is a symbolic link
+     from status alone. Without execute bits, well-formed mount-point text
+     identifies a mount point. Other text identifies neither kind. Both
+     no-execute cases give `NotSupported` on this mount, without fetching or
+     showing the text. The name still shows in listings. `[OWN]`, with
+     `[B8, 12.1: OBSERVED]` from one standard client version. Only modes
+     `0644` and `0755` occurred. The client's behaviour for modes with only
+     one or two execute bits, no execute bits with other text, or execute
+     bits with mount-point text is MISSING.
+   - `open` or `open_directory` of a symbolic link, `lookup` with a symbolic
+     link as the parent, and `read_link` of a file or directory give
+     `NotSupported` from status alone.
+   - Mount-point text is `#` or `%`, an optional cell followed by `:`, a
+     volume name, and a final `.` (vl-fs-read.md, L11). The cell follows
+     config-syntax.md, 5.7. The volume name has 1 to 64 bytes (vl-fs-read.md,
+     5.5, point 2 and Q1, row 3). This recognizer refuses bytes outside
+     visible ASCII, `/`, and any extra `:` where the mount syntax is open
+     `[OWN]`. Crossing a mount point waits for #594.
+   - `read_link` fetches anew on every request. Its reply must identify the
+     planned object, with the same length and data version, and still say
+     symbolic link by the rule above. A changed kind is `Stale`. The whole
+     target must be 1 to 4,095 bytes without NUL (vfs-contract.md, 5.2 and
+     fuse-codec.md, 5.5). A target outside these bounds gives `Protocol`.
+     Linux follows the octets with its own hop limit.
    - A known kind that differs from the open handle's kind: `Stale`, also if
      it is a link now.
    - A well-framed status with a qualified extent and an unknown kind gives
@@ -480,8 +501,13 @@ reads no packet and no request. **What remains:**
    - **no length** (the decoder's `extent()` is `None`, as for 2 GiB or more):
      `Protocol` for every operation that needs this status, a `lookup` with
      such a parent or child too;
-   - **over the bound,** with a length: attributes are served. Else a file
-     gives `NotSupported` and a directory `Protocol`, a `lookup` in it too.
+   - **over the bound,** with a length: attributes are served. For operations
+     that check the data bound, a file gives `NotSupported` and a directory
+     `Protocol`, a `lookup` in it too.
+   - **symbolic links:** `lookup` of the link as a child and `get_attributes`
+     report its qualified length, including zero or a length over 4,095.
+     Empty-mask `access` and `read_link` require 1 to 4,095 bytes in the
+     status. An out-of-bounds length gives `Protocol` before any data fetch.
 7. **A change between the status and the data** `[OWN]` gives what the fetch
    code gives, which cannot tell a changed length from a malformed reply. The
    first check that fails decides; no bytes and no names go out:
@@ -489,8 +515,8 @@ reads no packet and no request. **What remains:**
    | What the data's reply shows, in this order | Answer | Connection (5.10) |
    |---|---|---|
    | invalid framing, more bytes than the transport's cap or than planned, an unqualified extent, or a count that the reply's own extent and range do not give | `Protocol` | retired |
-   | another kind, including an unknown kind | `Stale` | retired |
-   | another length, for a directory or a file of one piece; a length over 2,147,221,504 for any file | `Protocol` | retired |
+   | another kind, including an unknown kind or a link whose execute bits were cleared | `Stale` | retired |
+   | another length, for a directory, link or file of one piece; a length over 2,147,221,504 for any file; a NUL in a link target | `Protocol` | retired |
    | another length, for a file of several pieces; another version, for any object | `Stale` | kept |
 
 8. **Attributes** come from that request's status alone:
@@ -769,7 +795,6 @@ something do arrive.
 | an OPEN or OPENDIR that decoded, by its flags in this order: access mode for writing; an access mode that does not exist; truncate, append or an unnamed file; create and exclusive together | `EROFS`; `EINVAL`; `EROFS`; `EEXIST` | driver |
 | a READDIR below 280 bytes | `EINVAL` | driver |
 | a handle number that the driver does not know | `ESTALE`; a release of one: success | driver, as today |
-| `read_link`, after the checks of 5.2, points 3 and 4 | `NotSupported` | core |
 | an open by name, a named stream, a share access other than `ALL`, any operation that 5.8 does not list | `NotSupported` | core |
 
 **An open that asks to create but not to write** (`O_RDONLY` with `O_CREAT`) of
@@ -851,7 +876,7 @@ is planted `[OWN]`. The lab cases follow F55.
 | F24 | the server refuses the data: for an open, a READ at the end and one of length 0 | the call's error; no handle, no empty answer | `read_right_is_asked` | open from the status; answer without a fetch |
 | F25 | each mask, alone and combined, on a file and a directory whose mode bits allow everything | as 5.8, point 4 | `access_answers` | answer from the mode bits |
 | F26 | a length of 2 GiB; a nonzero upper word; a file one byte over the bound; a directory over it | as 5.8, point 6 | `lengths_not_served` | use the low word as the length |
-| F27 | a known node is now a link; a handle's object is now of another known kind, or a link | `NotSupported`; `Stale` for both | `kinds_change` | trust the kind of the lookup or the open; test for a link first |
+| F27 | a known node is now a wire link without execute bits; a handle's object is now of another known kind, or a link | `NotSupported`; `Stale` for both | `no_execute_link_refusals_are_checked`, `kinds_change` | trust the kind of the lookup or the open; test for a link first |
 | F28 | a handle that lists is asked to read, and the server would allow it; attributes through a handle whose right the server took away, with the status given and then refused | `Access`, no call; served, then the call's error, the handle stays | `kept_right_narrows` | ask the server only; require the kept right for attributes, or answer them from the open |
 | F29 | each of the three location values differs, alone; seen by a read, a first page, a page from the start after a listing, the last page and attributes; then the old value is back | `Stale`, and `Stale` again for the handle and its cookies; another handle, not used meanwhile, the node and a new open work | `location_difference_ends_handle` | leave one value out; compare again after a difference; do not finish the handle when a start sees it |
 | F30 | an id differs in an entry without a usable site; the read/write id is 0 in a qualified layout and the server differs; the server differs and has no address | `Stale`, finished | `known_difference_decides` | look at missing evidence first |
@@ -903,6 +928,16 @@ is planted `[OWN]`. The lab cases follow F55.
 5. **The kernel's requests** are untrusted: node ids, handle numbers, cookies,
    offsets and counts are looked up or checked, never used as an index. The
    process that reads them has no privilege (5.4).
+6. **Symbolic links** from a hostile fileserver, another cell user or someone
+   on the network path may be absolute, lead outside the mount through `..`,
+   or point somewhere different on the next request. Linux follows the target
+   with the requesting program's rights and limits the number of hops. The
+   mount uses `nosuid` and `nodev`. The refusals in 5.12 prevent changes to
+   the mount's contents.
+   Each request has its own deadline (5.3), and the lab cutoff bounds the run
+   (5.11, point 5). A program can still reach or modify files outside the
+   mount if its rights allow it. The lab uses isolated accounts and synthetic
+   data (5.11, points 2 and 6).
 
 ## 9. How the invariants are kept
 
@@ -955,6 +990,7 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 | `cat` of a file one byte over 2,147,221,504 | an error, no bytes |
 | a missing name; `touch`, `rm`, `mv` and a write | "No such file or directory"; the errors of 5.12, and no call that could change anything |
 | `cat` of the same file before and after a change at the server | the old bytes, then the new |
+| symbolic links | Linux follows a relative link, reports `ENOENT` on opening a dangling link and `ELOOP` on following a loop. `ls -l` shows the dangling link. `readlink` returns the exact octets, including when they have mount-point syntax. A mount point and an entry with no execute bits and other text both list by name, while `ls -ld` and `readlink` refuse them |
 | `set_uid_root_gains_nothing`: a file whose status says owner 0 and mode 4755 is started by the permitted user; the same with set-gid | the mode shown has no set-id bit, and a process so started has the user and group ids it had before. If the program does not start at all, the test fails |
 | `passed_descriptor_reads`: the permitted user hands an open file to a process of another test account | that process reads through it, and is refused when it opens the file itself |
 | two programs read while the server is silent, and one is interrupted | each ends within the time of 5.3, point 2 |
@@ -990,19 +1026,22 @@ and reads the largest offset in this profile.
 | D2 | DECISION | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 and "Prerequisites" | 5.4, 5.10, 5.11 |
 | D3 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 to 3 | 5.6 to 5.9, 5.11 |
 | D4 | DECISION | [callbacks.md](callbacks.md), 5.1.1, and [rx.md](rx.md), 5.2, 5.6, point 2, 5.7, point 14, and 5.10, point 11 | 5.2, 5.3, 5.10 |
-| D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.7, 5.9, 7 and Q1 | 5.6, 5.8 |
+| D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.5, 5.7, 5.9, 7 and Q1 | 5.6, 5.8 |
 | D6 | DECISION | [volume-incarnation.md](volume-incarnation.md), 5.1.1 and 5.4 | 5.6 |
 | D7 | DECISION | [directory-format.md](directory-format.md), 5.2 and 5.6 | 5.9 |
 | D8 | DECISION | [fuse-codec.md](fuse-codec.md), 5.4 to 5.7 and 12.1 | 5.2, 5.3, 5.5, 5.8, 5.9, 5.11, 5.12 |
 | D9 | DECISION | [vfs-contract.md](vfs-contract.md), 5.1 to 5.8 and 5.12 | all |
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
+| D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
+| B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | O1 | OWN | this project's owner, decoders, codec and driver, read on 2026-12-26 | 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.14 |
 
 ### 12.1 Observed behaviour
 
-None of its own. What one kernel did with these messages is in fuse-codec.md,
-12.1.
+The #80 link and mount-point comparison is recorded in
+[VL/FS observation B8](vl-fs-read.md#b8-executed). What one kernel did with
+the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
 
 ## 13. Open questions
 

@@ -154,6 +154,39 @@ fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ende
     .unwrap()
 }
 
+#[test]
+fn model_link_attributes_and_readlink_keep_mount_points_out() {
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    let mut models = Models::new().unwrap();
+    models.add_link_fixtures().unwrap();
+    let script = Script::new([
+        frame(1, 2, 1, b"relative\0"),
+        frame(3, 3, 2, &[0; 16]),
+        frame(5, 4, 2, &[]),
+        frame(1, 5, 1, b"link-shaped-mount\0"),
+        frame(5, 6, 3, &[]),
+        frame(1, 7, 1, b"mount\0"),
+        frame(1, 8, 1, b"no-execute\0"),
+        frame_for(5, 9, 2, UID + 1, &[]),
+    ]);
+    with_model_owner(ModelLink::new(models), &clock, &random, |owner| {
+        let mut runner = start(owner, model_config(UID), &random).unwrap();
+        assert_eq!(run(&script, &mut runner).unwrap().reason, EndReason::Eof);
+        Ok(())
+    })
+    .unwrap();
+    let writes = lock(&script.writes);
+    assert_attrs(&writes, 2, true, 2, 5, 0o120_755);
+    assert_attrs(&writes, 3, false, 2, 5, 0o120_755);
+    assert_reply(&writes, 4, 0, b"./one");
+    assert_attrs(&writes, 5, true, 3, 11, 0o120_641);
+    assert_reply(&writes, 6, 0, b"#vol.only1.");
+    assert_reply(&writes, 7, -95, &[]);
+    assert_reply(&writes, 8, -95, &[]);
+    assert_reply(&writes, 9, -13, &[]);
+}
+
 /// Suppresses replies only after the driver receives the lookup frame.
 struct SilentPeers<'a> {
     link: ModelLink,
