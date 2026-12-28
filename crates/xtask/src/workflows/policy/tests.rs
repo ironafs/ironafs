@@ -4,7 +4,7 @@
 //! Direct checks of workflow policy and reviewed blob matching.
 
 use super::{
-    Classification, MAIN_BASE_BLOB, MAIN_BLOB, Node, PR_BASE_BLOBS, PR_BLOBS, Role, check_content,
+    Classification, MAIN_BASE_BLOBS, MAIN_BLOB, Node, PR_BASE_BLOBS, PR_BLOBS, Role, check_content,
     check_data, reviewed_blob, yaml,
 };
 
@@ -36,22 +36,24 @@ fn reviewed_blob_accepts_base_only_pr_blobs_only_in_baseline_roles() {
 
 #[test]
 fn reviewed_blob_refuses_the_base_only_main_blob_for_candidate_and_merge() {
-    assert_ne!(MAIN_BASE_BLOB, MAIN_BLOB);
-    for (role, reviewed) in [
-        (Role::Prior, true),
-        (Role::Base, true),
-        (Role::Default, true),
-        (Role::Candidate, false),
-        (Role::Merge, false),
-        (Role::Other, false),
-    ] {
-        assert_eq!(
-            reviewed_blob(Classification::Main, role, MAIN_BASE_BLOB),
-            reviewed,
-            "{}",
-            role.name()
-        );
-        assert!(!reviewed_blob(Classification::Pr, role, MAIN_BASE_BLOB));
+    for &oid in MAIN_BASE_BLOBS {
+        assert_ne!(oid, MAIN_BLOB);
+        for (role, reviewed) in [
+            (Role::Prior, true),
+            (Role::Base, true),
+            (Role::Default, true),
+            (Role::Candidate, false),
+            (Role::Merge, false),
+            (Role::Other, false),
+        ] {
+            assert_eq!(
+                reviewed_blob(Classification::Main, role, oid),
+                reviewed,
+                "{}",
+                role.name()
+            );
+            assert!(!reviewed_blob(Classification::Pr, role, oid));
+        }
     }
 }
 

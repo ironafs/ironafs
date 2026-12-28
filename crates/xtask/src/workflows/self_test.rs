@@ -624,9 +624,9 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// Removes the crossing cases to recover the pinned lab-mount base.
+/// Recovers the pinned lab-mount base from the current split workflows.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
-    replace(
+    let source = replace(
         "approved base without the crossing cases",
         source,
         r"            lab::mount_lab_crosses_to_the_second_model_over_loopback
@@ -642,7 +642,47 @@ pub(super) fn approved_base(source: &str) -> Result<String, Error> {
             crossing::a_reached_incarnation_difference_finishes_only_its_handle
 ",
         "",
-    )
+    )?;
+    let name = "approved base without the listing probes";
+    let (before, cases) = source
+        .split_once("          listing_cases=(\n")
+        .ok_or_else(|| Error::self_test(CHECK, name, Vec::new()))?;
+    let (_, after) = cases
+        .split_once("          cases=(\n")
+        .ok_or_else(|| Error::self_test(CHECK, name, Vec::new()))?;
+    let mut source = format!("{before}          cases=(\n{after}");
+    let listing_loop =
+        r#"          for case in "${listing_cases[@]}"; do run_lab_mount_test "$case" 65s; done"#;
+    let pr_loop = format!(
+        "          # Give the listing experiment the mount test step on this branch.\n{listing_loop}"
+    );
+    let main_loop = format!(
+        "{listing_loop}\n{}",
+        r#"          for case in "${cases[@]}"; do run_lab_mount_test "$case" 600s; done"#
+    );
+    let loop_to_replace = if source.contains(&pr_loop) {
+        &pr_loop
+    } else {
+        &main_loop
+    };
+    for (current, base) in [
+        (
+            r#""${listing_cases[@]}" "${cases[@]}" | sort"#,
+            r#""${cases[@]}" | sort"#,
+        ),
+        (r#"limit="$2" status=0 output"#, "status=0 output"),
+        (
+            r#"timeout --signal=KILL "$limit" unshare --mount"#,
+            "timeout --signal=KILL 600s unshare --mount",
+        ),
+        (
+            loop_to_replace.as_str(),
+            r#"          for case in "${cases[@]}"; do run_lab_mount_test "$case"; done"#,
+        ),
+    ] {
+        source = replace(name, &source, current, base)?;
+    }
+    Ok(source)
 }
 
 /// Approved base workflows pass in base and default inventories and are refused as candidates.

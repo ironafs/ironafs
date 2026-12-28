@@ -36,7 +36,7 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_only_crossing_cases() {
+fn approved_base_removes_crossing_and_listing_probe_cases() {
     for source in [
         include_str!("../../../../.github/workflows/ci.yml"),
         include_str!("../../../../.github/workflows/ci-main.yml"),
@@ -50,6 +50,7 @@ fn approved_base_removes_only_crossing_cases() {
         assert!(!base.contains("            crossing::"));
         assert!(!base.contains("lab::mount_lab_crosses_to_the_second_model_over_loopback"));
         assert!(!base.contains("lab::sending_mark_ends_a_pending_crossing_and_detaches"));
+        assert!(!base.contains("listing_cases"));
         assert!(base.contains("acceptance::middle_read_crosses_four_mib"));
         assert!(base.contains(r#"install -m 0755 "$binary" "$fixture/lab-tests""#));
 

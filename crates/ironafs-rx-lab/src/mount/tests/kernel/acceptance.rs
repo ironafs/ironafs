@@ -185,6 +185,15 @@ fn model_child() {
     if action == "model-links" {
         models.add_link_fixtures().unwrap();
     }
+    let listing_arm = super::listing::Arm::from_action(&action);
+    if listing_arm.is_some() {
+        models
+            .listing_probe(
+                &super::listing::fixture_names(),
+                File::create(fixture.signals.join(format!("{action}-payloads.log"))).unwrap(),
+            )
+            .unwrap();
+    }
     if let Some(mode) = match action.as_str() {
         "model-setuid" => Some(0o4755),
         "model-setgid" => Some(0o2755),
@@ -201,6 +210,7 @@ fn model_child() {
     let mut link = ModelLink::new(models);
     let actions = Arc::new(Mutex::new(KernelActions::default()));
     link.actions = Some(actions.clone());
+    let listing_trace = fixture.signals.join(format!("{action}-listing.log"));
     let device = ObservedDevice {
         device,
         trace: Mutex::new(
@@ -214,7 +224,15 @@ fn model_child() {
         access: Mutex::default(),
         rpc_log,
     };
-    let result = serve_models(device, IDS, link);
+    let result = if let Some(arm) = listing_arm {
+        serve_models(
+            super::listing::ListingDevice::new(device, arm, File::create(listing_trace).unwrap()),
+            IDS,
+            link,
+        )
+    } else {
+        serve_models(device, IDS, link)
+    };
     match result.unwrap() {}
 }
 

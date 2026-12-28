@@ -296,6 +296,8 @@ pub struct Models {
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     calls: Option<std::fs::File>,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    listing_payloads: Option<std::fs::File>,
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     crossing: kernel::CrossingControls,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     deny_many_lookup: bool,
@@ -326,6 +328,8 @@ impl Models {
             second: None,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             calls: None,
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            listing_payloads: None,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             crossing: kernel::CrossingControls::default(),
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -450,6 +454,10 @@ impl Models {
         if let Some(calls) = self.calls.as_ref() {
             self.trace_request(calls, head, body)?;
         }
+        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+        if let Some(payloads) = self.listing_payloads.as_ref() {
+            kernel::trace_payload(payloads, "request", head, body.len())?;
+        }
         if self.silent == Some(endpoint) {
             return None;
         }
@@ -474,6 +482,10 @@ impl Models {
         #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
         if self.second.is_some() {
             return self.crossing.answer(endpoint, key, body, answer);
+        }
+        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+        if let Some(payloads) = self.listing_payloads.as_ref() {
+            kernel::trace_payload(payloads, "reply", head, answer.len())?;
         }
         reply(key, &answer).ok()
     }

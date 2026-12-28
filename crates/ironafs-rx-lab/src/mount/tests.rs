@@ -29,6 +29,11 @@ use ironafs_fuse::driver::serve_direct;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(super) mod kernel;
 
+#[path = "tests/kernel/listing/results.rs"]
+mod listing_results;
+#[path = "tests/kernel/listing/wire.rs"]
+mod listing_wire;
+
 #[expect(
     clippy::disallowed_types,
     reason = "rule 7: re-exec exercises process exits"

@@ -16,13 +16,18 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
+    "d53097f31f084b7f9194749a864eaf24803a7757",
+    "ed533716fcda45501d97c67cd38f1f62a050b29e",
     "23a89e470466a2e40a7683da6846a9d3511ceb15",
     "c2770e3a911ffbda4e7d57200525d6f44cca7105",
 ];
 // This snapshot is approved only in base, default and prior inventories.
 const PR_BASE_BLOBS: &[&str] = &["a644dd90baec5f249ee439738d005fd2e95df467"];
-const MAIN_BLOB: &str = "d4b5008ccb74c548b1511aadd54989f98e99feed";
-const MAIN_BASE_BLOB: &str = "40f51e56645017772248ff9cc00c0bace667400b";
+const MAIN_BLOB: &str = "9d59d0bb60ede86e95eb586b5845b62504e16261";
+const MAIN_BASE_BLOBS: &[&str] = &[
+    "d4b5008ccb74c548b1511aadd54989f98e99feed",
+    "40f51e56645017772248ff9cc00c0bace667400b",
+];
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";
@@ -176,7 +181,7 @@ fn reviewed_blob(class: Classification, role: Role, oid: &str) -> bool {
     let base = matches!(role, Role::Base | Role::Default | Role::Prior);
     match class {
         Classification::Pr => PR_BLOBS.contains(&oid) || (base && PR_BASE_BLOBS.contains(&oid)),
-        Classification::Main => oid == MAIN_BLOB || (base && oid == MAIN_BASE_BLOB),
+        Classification::Main => oid == MAIN_BLOB || (base && MAIN_BASE_BLOBS.contains(&oid)),
         _ => false,
     }
 }

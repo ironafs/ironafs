@@ -558,6 +558,13 @@ jobs:
                   print(item["executable"])')
           test -x "$socket_child"
           outside=$(readlink /proc/self/ns/mnt)
+          listing_cases=(
+            listing::listing_baseline
+            listing::listing_known_types
+            listing::listing_plus
+            listing::listing_plus_adaptive
+            listing::listing_plus_lifetime_control
+          )
           cases=(
             helper_ends_self_open
             outside_unmount
@@ -608,7 +615,7 @@ jobs:
           )
           listed=$(timeout --signal=KILL 10s "$binary" --list --ignored)
           actual=$(awk '/^mount::tests::kernel::.*: test$/' <<< "$listed" | sort)
-          expected=$(printf 'mount::tests::kernel::%s: test\n' "${cases[@]}" | sort)
+          expected=$(printf 'mount::tests::kernel::%s: test\n' "${listing_cases[@]}" "${cases[@]}" | sort)
           diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
 
           fixture=
@@ -621,14 +628,14 @@ jobs:
           trap cleanup_lab_mount_fixture EXIT
           failed=()
           run_lab_mount_test() {
-            local test_name="mount::tests::kernel::$1" status=0 output
+            local test_name="mount::tests::kernel::$1" limit="$2" status=0 output
             printf '\n%s\n' "$test_name"
             fixture=$(mktemp -d /tmp/ironafs-mount.XXXXXXXXXX)
             chmod 0755 "$fixture"
             install -m 0755 "$binary" "$fixture/lab-tests"
             install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
             install -m 0755 "$socket_child" "$fixture/mount-socket-child"
-            output=$(sudo -n timeout --signal=KILL 600s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
+            output=$(sudo -n timeout --signal=KILL "$limit" unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
               setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill \
               --no-new-privs --inh-caps=-all --ambient-caps=-all -- \
               env -u IRONAFS_MOUNT_TEST_ACTION -u IRONAFS_MOUNT_TEST_IO -u IRONAFS_MOUNT_PROCESS_CASE \
@@ -644,7 +651,8 @@ jobs:
             fi
             cleanup_lab_mount_fixture
           }
-          for case in "${cases[@]}"; do run_lab_mount_test "$case"; done
+          for case in "${listing_cases[@]}"; do run_lab_mount_test "$case" 65s; done
+          for case in "${cases[@]}"; do run_lab_mount_test "$case" 600s; done
           if [ "${#failed[@]}" -ne 0 ]; then
             printf 'failed mount case: %s\n' "${failed[@]}"
             exit 1

@@ -19,6 +19,18 @@ pub(super) struct CrossingControls {
 }
 
 impl Models {
+    pub(crate) fn listing_probe(
+        &mut self,
+        names: &[String],
+        payloads: std::fs::File,
+    ) -> io::Result<()> {
+        // Match the root's "one" entry so one LOOKUP gives the aliases' attributes.
+        let entries: Vec<_> = names.iter().map(|name| (name.as_str(), 4)).collect();
+        self.replace_directory(tree::MANY, &entries)?;
+        self.listing_payloads = Some(payloads);
+        Ok(())
+    }
+
     pub(crate) fn set_crossing_condition(&mut self, condition: String) {
         if let Some(second) = self.second.as_mut() {
             second.id = if condition == "second-replaced" {
@@ -89,6 +101,20 @@ impl Models {
         }
         .ok()
     }
+}
+
+pub(super) fn trace_payload(
+    mut trace: &std::fs::File,
+    direction: &str,
+    head: Header,
+    octets: usize,
+) -> Option<()> {
+    writeln!(
+        trace,
+        "{direction} {}:{}:{}:{} {octets}",
+        head.service.0, head.epoch, head.connection, head.call,
+    )
+    .ok()
 }
 
 impl CrossingControls {
