@@ -83,8 +83,8 @@ purges, writes, other systems or layers in their own process.
 ## 4. Terms
 
 - **Owner:** the object in `ironafs-client` that holds the sockets, the
-  connections, the policy checks and the tickets. **Runner:** the part still to
-  be written there that serves the contract's operations for this mount.
+  connections, the policy checks and the tickets. **Runner:** the part
+  there that serves the contract's operations for this mount.
   **Mount program:** the unpublished program that runs as two processes, a
   **parent** that mounts and unmounts and a **child** that serves (5.4).
 - **Ticket:** what the owner notes when it hands a call to the transport, and
@@ -816,9 +816,10 @@ For this mount alone; both stay open for every other `[OWN]`.
 
 ### 5.14 What the code lacks
 
-The runner and direct driver serve both model and lab mounts. The lab
-fixture still needs the independently timed network cut and the reviewed
-evidence of 5.11.
+The runner and direct driver serve both model and lab mounts. The
+independently timed network cut and the reviewed evidence of 5.11 were in
+place for the first run (Q6). A changed program needs its evidence renewed
+(5.11).
 
 `ironafs-os` can mount, but neither make a mount namespace nor unmount. The
 fixture therefore starts the parent in a new namespace, and the parent runs the
@@ -1080,9 +1081,12 @@ the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behavio
   mount was ended from outside after 22 seconds, so the program's own limits
   were not reached.
   What a real server does with a connection that stays idle for longer, or
-  with unanswered calls, is unknown. Blocks any further mount run against a
-  real server: reviewed evidence for rows 1, 1a and 2 on its exact revision,
-  and the owner's approval for the run (section 10).
+  with unanswered calls, is unknown. Each further mount run against a real
+  server needs all conditions of 5.11 and of
+  [ADR 0015](../adr/0015-callback-admission.md) for the lab mount, with
+  reviewed evidence for rows 1, 1a and 2 on its exact revision and the
+  owner's approval for the run. Rows 3 to 7 stay closed for any use beyond
+  the lab.
 - **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
 

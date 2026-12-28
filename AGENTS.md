@@ -74,7 +74,7 @@ Spec first: a new phase starts with an ADR or spec, not code.
     internal identifiers of the kernel's FUSE implementation and
     libfuse's implementation files are named in no brief and no other
     IronAFS text either.
-  - Work from published specifications, observed behaviour and `docs/specs/` (planned).
+  - Work from published specifications, observed behaviour and `docs/specs/`.
   - Permissive third-party material keeps its notices and gets a
     `docs/provenance.md` row in the same commit.
 - **Names.** Never use "OpenAFS" or "AuriStor" in a product, crate or package

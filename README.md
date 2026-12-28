@@ -171,38 +171,41 @@ O50). A plan, with no dates:
 ## What is here today
 
 The specifications the code is written from are in
-[docs/specs/](docs/specs/README.md). Each one's status line still says
-`draft`, including those whose code has landed.
+[docs/specs/](docs/specs/README.md). All but one, the test cell's, still have
+the status `draft`, including those whose code has landed.
 
 The client crates, under `crates/`, and what each holds now:
 
 - `ironafs-xdr`: the XDR codec, with a size cap on every variable-length item,
   one memory budget per message, and a strict decoder.
 - `ironafs-fuse`: the Linux layer's own codec for the FUSE protocol. It
-  decodes the requests it handles and encodes the replies; it does no I/O.
+  decodes the requests it handles and encodes the replies, and does no I/O.
+  An optional feature, for tests and the lab mount, adds a driver that reads
+  and writes `/dev/fuse`.
 - `ironafs-os`: the operating-system bindings, the few calls that need
   `unsafe`, behind safe interfaces. It builds only for x86_64 and aarch64
   Linux (glibc and musl), aarch64 macOS and x86_64 and aarch64 Windows (MSVC),
   each by its exact Rust target.
-- `ironafs-config`: the parser for IronAFS's strict subset of TOML, and the
-  canonical cell name.
-- `ironafs-crypto`: the cryptography interface, and the random generator built
-  only from the entropy source it is given.
+- `ironafs-config`: the parser for IronAFS's strict subset of TOML, the checks
+  of the local and policy configuration, and the canonical cell name.
+- `ironafs-crypto`: the cryptography interface, the random generator built
+  only from the entropy source it is given, and SHA-256 and HMAC-SHA-256 for
+  the control schema's digest and for opaque references.
 - `ironafs-time`: the clock and randomness interfaces and the 64-bit time
   types. Interfaces and types only.
 - `ironafs-vfs`: the contract between the core and the platform layers: its
   values (capabilities, names, attributes, errors, extensions and
   invalidations) and the operations of the read-only milestone. The
   operations that change a volume are not there yet.
-- `ironafs-rx`: Rx's packet codec, its call machine for calls without
-  authentication, and the `Rpc` interface.
+- `ironafs-rx`: Rx's packet codec, the outgoing calls and the answers to a
+  server's own calls, both without authentication, and the `Rpc` interface.
 - `ironafs-net`: the UDP sockets under Rx, IPv4 only so far.
 - `ironafs-proto`: the requests and replies for finding a volume and reading
   from a file server, and the directory format.
 - `ironafs-client`: the calls and checks that turn those into the read-only
   mount's answers.
 - `ironafs-events`: the event catalogue, with redaction, rate limits, metrics
-  and health.
+  and health, and the encodings for journald and syslog.
 - `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
   so far.
 - `ironafs-cli`: the `afs` command line, a placeholder that prints its
@@ -214,7 +217,8 @@ Tools for building and testing it, not part of the client:
   it runs).
 - `ironafs-rx-lab`: the listing and mount programs for the isolated lab, and
   the model servers they are tested with.
-- `ironafs-sim`: the deterministic simulator that tests run in.
+- `ironafs-sim`: the deterministic simulator: its scheduler, trace, replay and
+  models of the servers' procedures. No client crate runs in it yet.
 - `ironafs-test-support`: the seeded generators, clocks and random bytes
   the tests use, and a scripted core for the layers' tests.
 - `ironafs-bans-canary`: planted calls to every banned item, which prove
