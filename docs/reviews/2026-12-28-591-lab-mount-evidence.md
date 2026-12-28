@@ -154,7 +154,7 @@ write ends the binding and discards any unsettled effect.
 | F58 | Count before drop, drain before sponsoring and refuse at the drain bound. L01 removes the drain before the first call of each request. L02 lets drained input reach ordinary packet routing, and L62 supplies an accepted sponsor for the idle identity question. A20, A21 and K07 exercise separate entry points. |
 | F59 | The boot watcher and serving thread cut off startup, idle, silence, drain and owed writes, including INIT, DESTROY, release and driver refusal. Failed requests and failed run, no dump, detach also after a killed child. `mark_cuts_off_startup_idle_calls_and_owed_replies`, `destroy_reply_is_subject_to_the_mark`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`, `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`. The device clock bracket is exercised in `serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault` and `serving_thread_checks_before_receive_and_after_device_io`. Suspend on either side is tested in `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark` and `mark_watcher_stops_after_a_suspend_crosses_the_mark`. The lab's suspended client is under F61; the mount program did not run there. |
 | F60 | Non-pipe stdout refuses before serving in `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`. Pipe EOF, byte and permanent error stop the child. Only an interrupted read retries. See `pipe_retries_only_an_interrupted_read` and `pipe_does_not_drop_a_permanent_read_error`. `parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` and `killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` check the 100 ms awake bound and namespace teardown. The socket case logs both observed exit times and the last peer packet on the awake clock, after checking a 100 ms post-exit silence window. |
-| F61 | Three lab recordings: a continuous sender, packets held in egress across the end, and a client held in a kernel suspend test across the end. See [the external cut](#the-external-cut-f61-recorded-in-the-lab). The offline recorder caught a late cut. A planted-fault lab run is open. |
+| F61 | Three lab recordings: a continuous sender, packets held in egress across the end, and a client held in a kernel suspend test across the end. See [the external cut](#the-external-cut-f61-recorded-in-the-lab). Red run in the lab: `mount-late-1` moved the cut beyond the end, and the check failed on it. |
 
 The end-to-end loopback case
 `mount_lab_lists_stats_reads_without_answering_an_idle_call` runs the
@@ -603,22 +603,45 @@ return from a trial sleep.
 
 The recorder's offline fault suite passed on 2026-12-27 against
 stand-ins for the lab machines. One fault moved the cut two seconds
-late. The recorder then stopped accepting the cut as on time. This
-supplies a red control for the recorder's checks. No lab recording
-contains a planted fault. F61's lab red run with a late or client-driven
-cut remains open.
+late. The recorder then stopped accepting the cut as on time.
+
+### The red run of F61
+
+`mount-late-1` of 2026-12-27 is `mount-sender-1` with one planted fault:
+the cut was set for 125 s, beyond the end at 120 s. It used a third
+revision of the scripts, which adds this scenario. Its table code gives
+the same tables for the three recordings above. The checks have no rule
+for the planted fault. Only the heading of the table names it.
+
+| Question | Answer |
+|---|---|
+| Was the network cut after the mark and before the end? | **No**, 125.03 s is too late |
+| Did no packet cross the cut at or after the end? | **No**, 33 crossed clear of the clock error, up to 124.00 s |
+| Did no packet cross after the cut was done? | Yes |
+| The other seven: armed, clocks, equal captures, the sender's packets crossed, still sent, the server's socket, address requests | Yes |
+
+The cut was armed 7.88 s before the start and ran from 125.00 s to
+125.03 s. The clock comparison error was 1.507 s. The sender recorded
+1,281 sends and no send error. 1,241 packets crossed, and 64 left the
+client's line after the end. The captures hold 1,616 packets at the cut
+port and 1,668 on the client's line, with zero dropped by the kernel.
+Raw samples on the server's boot clock are 35.726 (capture ready),
+43.737 (start), 168.737 (scheduled cut) and 213.744 / 213.757 (closing).
+Those of the client are 36.675 (start), 166.576 (last packet) and
+206.689 (closing). The bundle's SHA-256 is
+`c60af75544060bd33d2ec3773919943387b57ac52cfd8a8520c7b90c480ab731`.
+
+This proves the check together with the recordings that passed. It does
+not test a cut driven from the client, which F61 names as the other
+choice, or a cut that leaks.
 
 ## What remains to show
 
-The F61 lab negative control comes before the first run against real
-servers. The watcher spawn failure rests on inspection. The suspended
-mount program rests on the scripted F59 tests and the F61 recording with
-the synthetic sender, and power-down stays unrecorded. The runs
-themselves record the real-server items below.
+The watcher spawn failure rests on inspection. The suspended mount
+program rests on the scripted F59 tests and the F61 recording with the
+synthetic sender, and power-down stays unrecorded. The runs themselves
+record the real-server items below.
 
-- **F61 lab negative control.** Record a late or client-driven cut in
-  the lab and the failed F61 check. The offline red control covers the
-  recorder's decision with stand-ins.
 - **Inspection only.** Failure to spawn either watcher propagates before
   serving. See [the parent watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L85)
   and [the mark watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L92).
@@ -655,7 +678,7 @@ approval. Rows 3 to 7 of ADR 0015 retain their own gates.
 | macOS Arm64 | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | `cargo xtask check`: exit 0, 3,643 tests passed, 3 skipped. |
 | Linux Arm64 container | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | 833 passed, 7 ignored, exit 0 across the six crates. |
 | Linux kernel CI, run 52224970686 | `a936ddbfb9f91fae66ce1f66dcd97e0a00e3da8f` | All 35 lab-mount kernel cases passed on each of the four lanes. CI merged the evidence commit into its ancestor `73a97ea8`. |
-| Lab, external cut (F61) | Two fixed revisions of the lab's own scripts | `mount-sender-1`, `mount-queued-1` and `mount-suspended-2` passed. `mount-suspended-1` ended before measuring. The lab red run is open. |
+| Lab, external cut (F61) | Three fixed revisions of the lab's own scripts | `mount-sender-1`, `mount-queued-1` and `mount-suspended-2` passed. `mount-suspended-1` ended before measuring. The red run `mount-late-1` failed the F61 check as planned. |
 
 Earlier executions
 
