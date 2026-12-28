@@ -111,7 +111,7 @@ pub type ProcessLimit = limit::ProcessLimit<SystemClock<OsTime>>;
 impl ProcessLimit {
     /// Ends all serving threads and closes all process descriptors.
     pub fn cutoff() -> ! {
-        std::process::exit(1)
+        std::process::abort()
     }
 }
 

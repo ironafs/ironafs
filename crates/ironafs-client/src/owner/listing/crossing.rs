@@ -334,7 +334,7 @@ impl EntryContext {
             let (flags, site) = entry.site?;
             if self
                 .binding
-                .is_some_and(|binding| binding.site.server != site.server) && self.opening
+                .is_some_and(|binding| binding.site.server != site.server)
             {
                 return Err(ListingError::VolumeMismatch);
             }
@@ -586,10 +586,8 @@ impl<D: Datagram> Owner<'_, D> {
         claim: &CrossingClaim,
         admission: impl FnOnce() -> Result<(), PublishError>,
     ) -> Result<(), PublishError> {
-        let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
         let current = self.pending_read == Some(check.sequence);
         self.claim_deadline(deadline)?;
-        drained?;
         if !current || !Arc::ptr_eq(&check.owner, &self.identity) || check.deadline != deadline {
             return Err(PublishError::Stale);
         }

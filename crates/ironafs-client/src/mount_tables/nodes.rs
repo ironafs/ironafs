@@ -149,7 +149,7 @@ impl Nodes {
 /// Orders the full file identity for the reverse index.
 fn node_key(identity: Identity) -> (ChainId, u32, u32, u32) {
     let (volume, vnode, uniquifier) = file_key(identity.file);
-    (identity.chain, volume, vnode, uniquifier)
+    (ChainId::EMPTY, volume, vnode, uniquifier)
 }
 
 /// A new node or the next reference balance of a node already held.
