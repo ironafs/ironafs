@@ -644,7 +644,8 @@ fn a_real_sleep_past_the_watchdog_is_an_unconfirmed_lost_baton() {
 /// A world for the push tests: a call `push` starts one push to endpoint
 /// 0; a call `hold` starts one and holds the call until the push
 /// settles, then releases it with `late` if the push was answered, or
-/// drops it; any other call is answered `ok`. Attempts up to `lose` are
+/// drops it; a call `push and release` starts one and releases the held
+/// call with `late` in the same poll; any other call is answered `ok`. Attempts up to `lose` are
 /// lost.
 #[derive(Default)]
 struct PushWorld {
@@ -700,6 +701,12 @@ impl World for SharedWorld {
             b"hold" => {
                 world.pushes.push(push_to_zero(8));
                 world.held = Some(call);
+                Served::Hold
+            }
+            b"push and release" => {
+                let push = world.push.clone().unwrap_or_else(|| push_to_zero(7));
+                world.pushes.push(push);
+                world.releases.push((call, Some(b"late".to_vec())));
                 Served::Hold
             }
             _ => Served::Reply(b"ok".to_vec()),
@@ -1233,6 +1240,31 @@ fn push_first_arrival_latency_overflow_fails_and_zero_attempts_needs_no_arrival(
     let (outcome, _, world) = run_push(&config, 0, &push, Some(called));
     assert_push_only_expired(&outcome, &world);
     assert!(!outcome.trace.contains(" world lose "));
+}
+
+#[test]
+fn an_overflowing_push_does_not_stop_a_release_of_the_same_poll() {
+    let config = Config::new("overflow-and-release", 3);
+    let push = Push {
+        timeout: Duration::MAX,
+        ..push_to_zero(7)
+    };
+    let once = |replay| {
+        let world = SharedWorld::new(0, Some(push.clone()));
+        run_shared(&config, None, replay, None, |setup| {
+            caller_and_acceptor(setup, &world, b"push and release");
+        })
+    };
+    let (outcome, shared) = once(None);
+    assert_time_overflowed(&outcome);
+    assert!(
+        outcome.trace.contains(" world reply c0 6c617465\n"),
+        "{}",
+        outcome.trace
+    );
+    assert!(!outcome.trace.contains(" world push "), "{}", outcome.trace);
+    assert!(shared.lock().held.is_empty());
+    assert_replays(&outcome, |replay| once(replay).0);
 }
 
 #[test]
