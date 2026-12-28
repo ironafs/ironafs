@@ -92,7 +92,7 @@ Spec first: a new phase starts with an ADR or spec, not code.
   and expected and observed behaviour at every caller, including unchanged
   callers. The controller checks this against each commit. CI refuses
   `[new]` at a top score of 100 or more. Before finalising the record, the
-  controller has a second non-author family check every label and reason
+  controller has a second eligible family check every label and reason
   against the pinned diff, code and full candidate report, including rows
   without hits. Follow `docs/workflow.md` §2, §3 step 5 and §3a for both
   seats, manual comparisons and the embargo rule.
@@ -120,7 +120,7 @@ Spec first: a new phase starts with an ADR or spec, not code.
   - `Class:`;
   - `Assisted-by: <agent>:<model id>` for each model whose writing remains,
     or `Assisted-by: none`;
-  - `AI-Reviewed-by:` for model reviews that cover the final change;
+  - `AI-Reviewed-by:` for independent model reviews that cover the final change;
   - each human's `Signed-off-by:`.
 
   `AI.md` explains each one.

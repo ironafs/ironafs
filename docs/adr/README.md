@@ -79,11 +79,10 @@ it is amended by a pull request:
   ([docs/workflow.md](../workflow.md) §3c). A task that finds the
   contradiction stops and points to that issue; it does not work around
   the decision.
-- **Same class, same review.** The amendment is reviewed as its ADR was:
-  the same class and the same required seats from families that wrote
-  neither the amendment nor the decision, at the tier
-  [docs/workflow.md](../workflow.md) §2 ("Model routing") sets for that
-  ADR. An amendment to an architecture ADR, or one touching security, is
+- **Same class, same review.** The amendment keeps the ADR's class, its required
+  seats and its review tier under [docs/workflow.md](../workflow.md) §2.
+  Count as authors those of the amendment and those of the decision. A
+  required second reviewer is chosen under "The second seat" there. An amendment to an architecture ADR, or one touching security, is
   reviewed on the strongest row, as the ADR was.
 - **The text changes in place.** The decision is rewritten to say what now
   holds, with a new "Revisit if" trigger. The ADR's status line gains

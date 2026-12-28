@@ -3,7 +3,7 @@
 
 # Errata: commit messages on `main`
 
-The messages of the squash merges on `main` were audited on 2026-11-21, from the root commit to the merge of #89; two later merges are added below. History is not rewritten to correct them: the commits are cited by their ids in review records, issues and pull requests, each message carries the owner's sign-off for that exact text, and ADR 0002 and ADR 0003 forbid rewriting pushed commits. This record states what is missing instead.
+The messages of the squash merges on `main` were audited on 2026-11-21, from the root commit to the merge of #89; later merges are added below. History is not rewritten to correct them: the commits are cited by their ids in review records, issues and pull requests, each message carries the owner's sign-off for that exact text, and ADR 0002 and ADR 0003 forbid rewriting pushed commits. This record states what is missing instead.
 
 ## The disclosure line
 
@@ -31,6 +31,17 @@ Two squash merges made on 2026-11-21 carry the owner's `Signed-off-by:` trailer 
 | `86c78e4` | #105 | xtask: cell pinned definition, engine runner, teardown and verified install |
 
 Each message file was built from the pull request description, which ended in a newline, and the sign-off was appended after it; the read-back compared each commit with that same file. The words are the text the owner approved, plus the sign-off; the blank line is the only difference from the message shown for approval. `cargo xtask trailers main` reads the newest commit on `main` and failed on the push of each. The sign-off is now appended by a step that strips trailing blank lines and refuses a message whose final paragraph does not hold `Class:`, `Assisted-by:` and the sign-off together. Each pull request carries a comment that corrects its approval log.
+
+## A same-family review in `AI-Reviewed-by:`
+
+ADR 0003, point 7, keeps same-family checks in the review record and out of the trailers. Two squash merges made on 2026-12-27 list `claude-code:claude-opus-5-6` in `AI-Reviewed-by:` although Claude had written part of the change or of a design it implements:
+
+| Commit | Pull request | Subject |
+|---|---|---|
+| `79adf6c2` | #602 | rx-lab: mount the lab's real servers, within hard limits |
+| `3a95430d` | #603 | client: symbolic links on the read-only mount |
+
+The review took place as the records say, and the records name what Claude had written. They do not say that the workflow's rule at the time, "every required seat comes from a family that did not write the change", therefore excluded Claude from the second seat it filled. The records name no text of either change as Gemini's, the other reviewer. Workflow §2, "The second seat" (#351), now has a rule for such a seat.
 
 ## Wrapping
 
