@@ -27,15 +27,18 @@ Class S. The evidence page is [2026-12-28-591-lab-mount-evidence.md](2026-12-28-
 | 5 | Claude | `ab45551f` | PASS 0/0/2; security PASS |
 | 5 | Gemini | `ab45551f` | PASS 0/0/1; security PASS |
 | 6 | Gemini | `84001c41` | PASS 0/0/1; security PASS |
+| 7 | Gemini | `6a1f2377` | PASS 0/0/1; security PASS |
+| 7 | Claude | `6a1f2377` | PASS 0/0/1; security PASS |
 
 These verdicts are uncalibrated on IronAFS for reviews of evidence.
 
 - **Round 1.** Many cited tests had no red run. Each was planted, or marked as supporting with the plant that proves the same property.
 - **Round 2.** Texts only.
 - **Round 3.** The tests for calls that arrive while the mount is idle went through entry points that only tests use. New tests go through the mount's own path, and fail when its drain is removed.
-- **Round 4.** Two kernel plants broke the test fixture, not the program: two more, in the program, were run and caught. The page did not say that the lab has no recording with a cut made late on purpose: it does now, as an open item. Three faults had passed the test chosen for them, which the page now says. For two of them another test was named or added; the third already had one.
-- **Round 5.** One consistency note called a run pending that had been made. The page now says that the lab run with a late cut comes before the first run against real servers. The number of pings in the third recording was made exact.
+- **Round 4.** Two kernel plants broke the test fixture, not the program: two more, in the program, were run and caught. The page did not say that the lab has no recording with a cut made late on purpose: it then did, as an open item. Three faults had passed the test chosen for them, which the page now says. For two of them another test was named or added; the third already had one.
+- **Round 5.** One consistency note called a run pending that had been made. The page then said that the lab run with a late cut comes before the first run against real servers. The number of pings in the third recording was made exact.
 - **Round 6.** A short check of the three repairs of round 5. All three hold. The page now also says what the open item about a suspended mount program rests on, in the words that Gemini asked for.
+- **Round 7.** The lab run with a late cut was made after round 6, and closes the item that round 5 had put before the first run against real servers. A short check of its section. Gemini asked for the late packets by kind, in place of a time that the table does not give for all of them: done in its words. Claude asked for the exit statuses and releases of this run: added by the controller from the console logs, and not read again.
 
 The owner allowed more than two rounds of repair where they are needed (2026-12-27).
 
@@ -45,9 +48,9 @@ The runs are in the page's section "Review and validity". The planted kernel fau
 
 ## Consistency pass
 
-Commit: 650c35434feb2a93c4c25dc35d610b1687a87a4b
+Commit: e27a04f6ee4df0e6d49d97d6d74f100d8f9dd764
 
-`cargo xtask reuse-report dc29a00a1edfb67ca8f46d599861c10b6a57feae..650c35434feb2a93c4c25dc35d610b1687a87a4b`, floor 40, cap 5: 35 definitions, one line for each. `codex:gpt-6.2-sol` wrote 34 of the notes and the controller one. Gemini checked them against the code, the diff and the report.
+`cargo xtask reuse-report dc29a00a1edfb67ca8f46d599861c10b6a57feae..e27a04f6ee4df0e6d49d97d6d74f100d8f9dd764`, floor 40, cap 5: 35 definitions, one line for each. `codex:gpt-6.2-sol` wrote 34 of the notes and the controller one. Gemini checked them against the code, the diff and the report.
 
 The report also has three rows without a verdict. The stop fixture moved from the limited listing in `crates/ironafs-client/tests/it/listing.rs` to `crates/ironafs-client/tests/it/script.rs` (one row removed, one moved): both callers and the cutoff behaviour were checked. `crates/ironafs-client/tests/it/mount.rs` declares the new sibling `idle` and was compared by hand.
 
