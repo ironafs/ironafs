@@ -93,7 +93,6 @@ fn start_watchers(
         .name("mount-mark".into())
         .spawn(move || {
             watch_mark(&watcher_clock, times.mark(), |step| OsTime.sleep(step));
-            ProcessLimit::cutoff();
         })?;
     let limit = ProcessLimit {
         times,

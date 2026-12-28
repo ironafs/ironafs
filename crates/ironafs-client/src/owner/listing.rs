@@ -1187,8 +1187,8 @@ impl VolumeRead<'_> {
             plan.decode(&result.reply.bytes)
                 .and_then(|reply| {
                     let status = reply.status_reply();
-                    let target =
-                        LinkTarget::new(reply.data()).map_err(|_| invalid_link_target())?;
+                    let (_, target) = reply.data().split_last().ok_or_else(invalid_link_target)?;
+                    let target = LinkTarget::new(target).map_err(|_| invalid_link_target())?;
                     Ok((status, target))
                 })
                 .map_err(ListingError::from),
