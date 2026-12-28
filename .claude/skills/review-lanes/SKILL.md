@@ -310,9 +310,8 @@ a pass:
   the finding asks for mechanism the change need not decide. A
   disputed claim about what code does at run time goes to a seat that runs
   it; reading alone never settles it.
-- For a fallback seat's finding about its own family's work, an independent
-  family decides it and verifies any repair, minor ones included
-  (`docs/workflow.md` §2, "The second seat").
+- When a fallback seat was used, apply `docs/workflow.md` §2, "The second
+  seat", to finding decisions and fix verification, including minors.
 - Write the record: in the ADR's Review section for an ADR, otherwise in
   `docs/reviews/YYYY-MM-DD-<slug>.md`. Give the seat, served model, effort,
   verdict (and a GPT seat's route: codex CLI or API), and each finding with its disposition. Redact paths outside the

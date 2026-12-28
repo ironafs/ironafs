@@ -134,8 +134,9 @@ pass needs two families, the first seat goes to an independent one: a family
 that wrote none of the change, nor of a design or contract it implements.
 The second goes to another independent family if one is available at its pin
 without using scarce quota. Otherwise a fresh Claude Code or Codex review
-session may take the second seat, if its family did not write most of the
-change, counting the design or contract it implements. For this fallback:
+session of a family other than the first seat's may take the second seat, if
+its family did not write most of the change, counting the design or contract
+it implements. For this fallback:
 
 - **Its family's own work.** An independent family decides findings about
   that work, and verifies every repair to it or written by that family. The judgement and refutation rules
@@ -362,10 +363,11 @@ skills.
   verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
   verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
   case (a) or (b) above. This holds wherever this file asks for the
-  finding seat's pin (the tail and split rules of §3). One exception: if
-  a fallback seat ("The second seat") raised the finding, and it concerns
-  that seat's own family's work or that family wrote the fix, an independent
-  family verifies the fix at its own pin, also when the finding is minor.
+  finding seat's pin (the tail and split rules of §3). Under
+  "The second seat", every repair to the fallback family's work or written
+  by that family requires independent verification, including minor fixes.
+  Use the finding seat's pin if that seat is independent. Otherwise an
+  independent family verifies at its own pin.
 - **Research has two steps.** Gathering (web searches, reading sources,
   collecting facts) runs on a light or standard tier and ends in a dossier
   that gives, for each claim, its source, a short excerpt, its uncertainty
@@ -527,7 +529,9 @@ authoritative.
    the acceptance evidence below. In the ordinary sequence, review round 3
    completes the second fix round. A verification counts even if it covers
    only minor fixes. A fix handled only by recording the disposition of the
-   seat's own minor finding (ADR 0002) has no verification round to count.
+   seat's own minor finding (ADR 0002) has no verification round to count; this
+   route is available only where §2 does not require independent
+   verification of the fix.
    The split and redesign rules below govern inherited counts. Step 8's
    whole-change read is not itself a fix round.
 
