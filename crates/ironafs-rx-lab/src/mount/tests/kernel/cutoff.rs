@@ -139,7 +139,7 @@ fn timed_child(
     action: &str,
     times: [String; 3],
     device: Stdio,
-    reader: io::PipeReader,
+    parent_pipe: Stdio,
 ) -> Child {
     user_command(UID, GID)
         .arg(fixture.mount.parent().unwrap().join(PROGRAM))
@@ -149,7 +149,7 @@ fn timed_child(
         .arg(action)
         .args(times)
         .stdin(device)
-        .stdout(Stdio::from(reader))
+        .stdout(parent_pipe)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap()
@@ -160,6 +160,21 @@ fn timed_child(
 fn refuses_invalid_handoffs_before_start_and_aborts_without_a_core() {
     let fixture = Fixture::new();
     let clock = SystemClock::new(OsTime);
+    let times = crate::mount::RunTimes::new(&clock, crate::mount::RunMode::Models).unwrap();
+    let output = output_for(
+        timed_child(
+            &fixture,
+            "startup",
+            times.arguments(),
+            Stdio::null(),
+            Stdio::null(),
+        ),
+        WITNESS_WAIT,
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing parent pipe"));
+    assert!(!fixture.signals.join("child-pid").exists());
+
     for (start, mark, end, valid) in [
         (20, 23, 25, false), // Child boot time is earlier than start.
         (-2, -1, 3, false),  // Mark already passed.
@@ -175,7 +190,7 @@ fn refuses_invalid_handoffs_before_start_and_aborts_without_a_core() {
             "startup",
             [start, mark, end].map(|offset| (now + offset * 1_000_000_000).to_string()),
             Stdio::null(),
-            reader,
+            Stdio::from(reader),
         );
         if valid {
             fixture.wait_for("held");
@@ -289,7 +304,7 @@ fn destroy_reply_is_subject_to_the_mark() {
         "destroy",
         [0, 14, 16].map(|seconds| (now + seconds * 1_000_000_000).to_string()),
         Stdio::from(OwnedFd::from(device)),
-        reader,
+        Stdio::from(reader),
     );
     test.send(&init(7, 23)).unwrap();
     let mut reply = [0; 128];
@@ -401,7 +416,7 @@ fn parent_loss_inside_namespace() {
     if let Some(pid) = helper {
         assert!(!process_ended(pid), "{action}: helper already ended");
     }
-    let timely = assert_parent_loss(&fixture, &mut parent, pid, &action);
+    let (timely, ..) = assert_parent_loss(&fixture, &mut parent, pid, &action);
     if let Some(pid) = helper {
         assert!(!process_ended(pid));
         let kill = Command::new("/usr/bin/kill")
@@ -426,7 +441,7 @@ pub(super) fn assert_parent_loss(
     parent: &mut Child,
     pid: u32,
     action: &str,
-) -> bool {
+) -> (bool, AwakeInstant, AwakeInstant, AwakeInstant) {
     let clock = SystemClock::new(OsTime);
     assert!(!process_ended(pid));
     let kill_started = clock.awake().unwrap();
@@ -470,7 +485,12 @@ pub(super) fn assert_parent_loss(
     if !before_mark {
         println!("{action}: child exit could not be attributed to parent loss before the mark");
     }
-    before_mark && maximum <= PARENT_DEATH
+    (
+        before_mark && maximum <= PARENT_DEATH,
+        kill_started,
+        parent_exit,
+        child_exit,
+    )
 }
 
 /// Repeats only an observation whose bounds straddled the required interval.

@@ -35,6 +35,7 @@ const QUIET_FENCE: &[u8] = b"after quiet window";
 #[derive(Debug)]
 struct Packet {
     received_by: BootInstant,
+    awake_received_by: AwakeInstant,
     header: Header,
     port: u16,
 }
@@ -175,7 +176,8 @@ impl Peers {
             lock(&self.trace)
                 .packets
                 .iter()
-                .all(|packet| packet.header.from_initiator())
+                .all(|packet| packet.header.from_initiator()),
+            "a peer received an idle callback answer"
         );
     }
 
@@ -202,7 +204,7 @@ impl Peers {
         }
     }
 
-    pub(super) fn assert_quiet(&self, mark: Option<BootInstant>) {
+    pub(super) fn assert_quiet(&self, mark: Option<BootInstant>) -> AwakeInstant {
         // Each loopback socket consumes queued traffic before its own fence.
         // This makes the quiet window independent of when the readers ran.
         for socket in &self.sockets {
@@ -253,6 +255,12 @@ impl Peers {
             }
         }
         let _rebound = UdpSocket::bind(CLIENT).unwrap();
+        trace
+            .packets
+            .iter()
+            .map(|packet| packet.awake_received_by)
+            .max()
+            .unwrap()
     }
 }
 
@@ -298,6 +306,7 @@ fn record(
             Err(error) => panic!("peer receive failed: {error}"),
         };
         let received_by = clock.boot().unwrap();
+        let awake_received_by = clock.awake().unwrap();
         if source == address {
             let mut trace = lock(trace);
             let fence = (port, trace.packets.len());
@@ -313,6 +322,7 @@ fn record(
         let header = Header::decode(bytes[..HEADER_SIZE].try_into().unwrap()).unwrap();
         lock(trace).packets.push(Packet {
             received_by,
+            awake_received_by,
             header,
             port,
         });

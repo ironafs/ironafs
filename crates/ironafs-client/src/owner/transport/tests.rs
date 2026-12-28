@@ -214,6 +214,22 @@ fn staged_reply_and_publication_check_current_generation() {
 }
 
 #[test]
+fn publication_fences_the_ticket_period_even_with_the_same_count_and_link() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(20)))
+        .unwrap();
+    owner.turn();
+    let ticket = owner.active.as_ref().unwrap().ticket.clone().unwrap();
+    assert_eq!(owner.fence_ticket(&ticket), Ok(()));
+
+    owner.period += 1;
+    assert_eq!(owner.fence_ticket(&ticket), Err(crate::PublishError::Stale));
+}
+
+#[test]
 fn closing_counts_cut_prefixes_until_admission_is_closed() {
     let site = Site::new();
     let mut owner = site.owner();

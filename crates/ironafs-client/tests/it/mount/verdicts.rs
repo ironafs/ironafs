@@ -468,6 +468,38 @@ fn large_reads_clip_to_eof_and_only_fetch_intersecting_pieces() {
 }
 
 #[test]
+fn a_changed_second_piece_refuses_the_whole_range() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    let mut mount = rig.mount(&mut owner);
+    let node = rig.add_file(&mut mount);
+    let status = rig.file_status(4_194_305);
+    let full = vec![b'a'; 262_144];
+    let handle = rig.open_file_with_status(&mut mount, node, &status, &full);
+    let first = data_body(&full, &status);
+    let mut changed = status.clone();
+    patch(&mut changed, 16, 22);
+    rig.queue(&[&status, &first, &data_body(b"z", &changed)]);
+    let crossing = 4_194_303;
+    refused(
+        rig.read(&mut mount, &handle, node, crossing, 2),
+        VfsError::Stale,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    rig.queue(&[&status, &first, &data_body(b"z", &status)]);
+    let Reply::Data(data) = rig
+        .read(&mut mount, &handle, node, crossing, 2)
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected a complete range after the refusal");
+    };
+    assert_eq!(data.as_bytes(), b"az");
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
 fn change_between_status_and_data() {
     const PIECE: u32 = 262_144;
     for (plan_kind, plan_length, kind, length, count, version, error, retired) in [

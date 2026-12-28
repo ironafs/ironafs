@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod crossings;
+mod idle;
 mod links;
 mod listings;
 mod location;

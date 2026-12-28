@@ -6,7 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use ironafs_test_support::SeededClock;
@@ -121,6 +121,24 @@ fn mark_watcher_stops_after_a_suspend_crosses_the_mark() {
 }
 
 #[test]
+fn mark_watcher_continues_after_a_suspend_that_ends_before_the_mark() {
+    let clock = clock(0);
+    let steps = RefCell::new(Vec::new());
+    let mark = BootDeadline::at(BootInstant::from_nanos(100_000_000));
+    watch_mark(&clock, mark, |step| {
+        assert!(steps.borrow().len() < 2);
+        steps.borrow_mut().push(step);
+        if steps.borrow().len() == 1 {
+            clock.suspend(Duration::from_millis(97)).unwrap();
+        } else {
+            clock.advance(step).unwrap();
+        }
+    });
+    assert_eq!(steps.into_inner(), [10, 3].map(Duration::from_millis));
+    assert_eq!(clock.awake().unwrap().as_nanos(), 3_000_000);
+}
+
+#[test]
 fn mark_watcher_stops_on_a_failed_or_regressed_read() {
     for fail in [false, true] {
         let clock = clock(100);
@@ -199,15 +217,20 @@ fn dump_suppression_failure_refuses_to_start() {
     assert!(!started.get());
 }
 
-struct ReplyProbe<'a>(&'a AtomicUsize);
+struct ReplyProbe<'a> {
+    writes: &'a AtomicUsize,
+    during_io: &'a (dyn Fn() + Send + Sync),
+}
 
 impl Device for ReplyProbe<'_> {
     fn receive(&self, _: &mut [u8]) -> io::Result<usize> {
+        (self.during_io)();
         Ok(0)
     }
 
     fn send(&self, reply: &[u8]) -> io::Result<usize> {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        (self.during_io)();
         Ok(reply.len())
     }
 }
@@ -225,7 +248,10 @@ fn serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault() {
             cutoff: || resume_unwind(Box::new("cut off")),
         };
         let device = TimedDevice {
-            device: ReplyProbe(&writes),
+            device: ReplyProbe {
+                writes: &writes,
+                during_io: &|| {},
+            },
             limit: &limit,
         };
         let clock = &limit.clock;
@@ -245,6 +271,55 @@ fn serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault() {
             1,
             "owed reply escaped on {fault}"
         );
+    }
+}
+
+#[test]
+fn serving_thread_checks_before_receive_and_after_device_io() {
+    for (operation, already_at_mark) in [("receive", true), ("receive", false), ("send", false)] {
+        let clock = clock(100);
+        let limit = ProcessLimit {
+            times: RunTimes::from_nanos(100, 101, 102),
+            #[cfg(target_os = "linux")]
+            handoff: clock.sample().unwrap(),
+            clock,
+            cutoff: || resume_unwind(Box::new("cut off")),
+        };
+        let entered = AtomicBool::new(false);
+        let writes = AtomicUsize::new(0);
+        let device = TimedDevice {
+            device: ReplyProbe {
+                writes: &writes,
+                during_io: &|| {
+                    entered.store(true, Ordering::Relaxed);
+                    limit.clock.advance(Duration::from_nanos(1)).unwrap();
+                },
+            },
+            limit: &limit,
+        };
+        if already_at_mark {
+            limit.clock.advance(Duration::from_nanos(1)).unwrap();
+        }
+        let verdict = catch_unwind(AssertUnwindSafe(|| {
+            if operation == "receive" {
+                device.receive(&mut []).unwrap()
+            } else {
+                device.send(b"owed").unwrap()
+            }
+        }));
+        assert_eq!(
+            entered.load(Ordering::Relaxed),
+            !already_at_mark,
+            "{operation} entered the device at the mark"
+        );
+        assert_eq!(
+            writes.load(Ordering::Relaxed),
+            usize::from(operation == "send")
+        );
+        let cutoff = verdict
+            .err()
+            .unwrap_or_else(|| panic!("{operation} returned to the driver at the mark"));
+        assert_eq!(cutoff.downcast_ref::<&str>(), Some(&"cut off"));
     }
 }
 

@@ -10,9 +10,7 @@ use std::{
     time::Duration,
 };
 
-use ironafs_client::{
-    Close, Cutoff, ListingError, ListingRequest, PublishError, SendCutoff, SendLimit, Server,
-};
+use ironafs_client::{Close, ListingError, ListingRequest, PublishError, SendLimit, Server};
 
 use ironafs_proto::{
     Error, ErrorKind, Procedure,
@@ -23,7 +21,8 @@ use ironafs_test_support::Flag;
 use ironafs_time::{BootInstant, Clock};
 
 use super::script::{
-    Draw, LOCAL, Script, Time, answer, call, callback, cell, open, owner, packet, policy, reply,
+    Draw, LOCAL, Script, Time, UnexpectedCutoff, answer, call, callback, cell, open, owner, packet,
+    policy, reply,
 };
 
 use crate::vl_fs as fixture;
@@ -126,13 +125,6 @@ fn root_lists_each_read_write_site_shape_in_record_order() {
 
 #[test]
 fn limited_root_listing_uses_the_named_ports_and_refuses_a_foreign_site_before_open() {
-    struct Stop;
-    impl Cutoff for Stop {
-        fn stop(&self, reason: SendCutoff) -> ! {
-            panic!("unexpected cutoff: {reason:?}")
-        }
-    }
-
     let location = SocketAddrV4::new(VL, 7011);
     let file = SocketAddrV4::new(FILE, 7010);
     let foreign = Ipv4Addr::new(192, 0, 2, 18);
@@ -144,7 +136,7 @@ fn limited_root_listing_uses_the_named_ports_and_refuses_a_foreign_site_before_o
             BootInstant::from_nanos(5_000_000_000),
             BootInstant::from_nanos(10_000_000_000),
             time.sample().unwrap(),
-            &Stop,
+            &UnexpectedCutoff,
         )
         .unwrap();
         let endpoints = [Peer(location.into()), Peer(file.into())];
