@@ -373,13 +373,7 @@ impl<'a> Claim<'a> {
         if recorded.is_some_and(|record| record.target != target) {
             return Err(ListingError::VolumeMismatch.into());
         }
-        if depth >= MAX_DEPTH
-            || self.ledger.edges.iter().take(depth).any(|earlier| {
-                earlier
-                    .completed
-                    .is_some_and(|(earlier, _, _)| earlier == point)
-            })
-        {
+        if depth >= MAX_DEPTH || self.ledger.repeated(point, depth) {
             return Err(ListingError::LinkOrMount.into());
         }
         let location = match *target.get(&self.locations) {

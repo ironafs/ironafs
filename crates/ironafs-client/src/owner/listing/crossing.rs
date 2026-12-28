@@ -726,7 +726,7 @@ impl VolumeRead<'_> {
         if recorded.is_some_and(|edge| edge.target != target) {
             return Err(ListingError::VolumeMismatch);
         }
-        if depth >= MAX_DEPTH || self.ledger()?.repeated(child.fid) {
+        if depth >= MAX_DEPTH || self.ledger()?.repeated(child.fid, depth) {
             return Err(ListingError::LinkOrMount);
         }
         let location = if let Some(location) = self.ledger()?.qualified(target) {
