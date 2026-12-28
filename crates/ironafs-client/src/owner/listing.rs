@@ -294,7 +294,7 @@ impl ListingGrant {
             && self.fid == fid
             && self.location == check.location
             && self.status == status
-            && (self.operation == Operation::Lookup || status.grants().decision(self.operation) == decision)
+            && status.grants().decision(self.operation) == decision
             && check
                 .tickets
                 .last()
@@ -1772,7 +1772,7 @@ impl VolumeRead<'_> {
             plan.decode(&result.reply.bytes).map_err(ListingError::from),
         )?;
         let fetched_status = fetched.status_reply();
-        let rights = if operation == Operation::Lookup { status.status.grants() } else { fetched_status.status.grants() };
+        let rights = fetched_status.status.grants();
         let decision = rights.decision(operation);
         let directory = match decision {
             Decision::Granted => owner.checked_reply(self.connection, decode_body(fetched)),
