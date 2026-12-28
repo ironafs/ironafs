@@ -334,7 +334,7 @@ impl EntryContext {
             let (flags, site) = entry.site?;
             if self
                 .binding
-                .is_some_and(|binding| binding.site.server != site.server)
+                .is_some_and(|binding| binding.site.server != site.server) && self.opening
             {
                 return Err(ListingError::VolumeMismatch);
             }
