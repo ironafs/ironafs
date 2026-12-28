@@ -164,8 +164,8 @@ impl FetchPlan {
             reply.fid,
             ObjectKind::File,
             FileAssembly::file_length(reply)?,
-            (0, CHUNK),
-            FileAssembly::file_length(reply)?.min(u64::from(CHUNK)),
+            (0, 1),
+            1,
             FetchShape::Proof,
         )
     }
@@ -511,7 +511,7 @@ impl<'a> FileAssembly<'a> {
         length: u64,
     ) -> Result<impl Iterator<Item = Result<FetchPlan, Error>>, Error> {
         let range = Self::clip(Self::file_length(reply)?, offset, length)?;
-        let mut next = Some(range.start);
+        let mut next = Some(range.start - range.start % u64::from(CHUNK));
         Ok(core::iter::from_fn(move || {
             let offset = next.take()?;
             Some(
@@ -527,10 +527,7 @@ impl<'a> FileAssembly<'a> {
         if end == 0 {
             return FetchPlan::read_proof(planning);
         }
-        let remaining = end.checked_sub(offset).ok_or_else(Self::incomplete)?;
-        let wanted =
-            u32::try_from(remaining.min(u64::from(CHUNK))).map_err(|_| Self::incomplete())?;
-        FetchPlan::exact(planning, offset, wanted)
+        FetchPlan::from_status(planning, offset)
     }
 
     fn next_offset(plan: FetchPlan, end: u64) -> Result<Option<u64>, Error> {
@@ -597,7 +594,7 @@ impl<'a> FileAssembly<'a> {
         if buffer.len() != Self::buffer_size(size)? {
             return Err(PROCEDURE.error(ErrorKind::RequestInvalid, "assembly buffer"));
         }
-        let first = range.start;
+        let first = range.start - range.start % u64::from(CHUNK);
         Ok(Self {
             planning,
             length,
@@ -660,11 +657,14 @@ impl<'a> FileAssembly<'a> {
             &[][..]
         } else {
             let count = u64::try_from(reply.data.len()).map_err(|_| Self::incomplete())?;
-            let expected_offset = self.range.start.checked_add(progress.written);
-            if count != plan.data_cap || expected_offset != Some(u64::from(plan.offset)) {
+            if count != plan.data_cap {
                 return Err(Self::incomplete());
             }
-            reply.data
+            let offset = u64::from(plan.offset);
+            let end = offset.checked_add(count).ok_or_else(Self::incomplete)?;
+            let first = self.range.start.saturating_sub(offset);
+            let last = end.min(self.range.end).checked_sub(offset).ok_or_else(Self::incomplete)?;
+            reply.data.get(Self::buffer_size(first)?..Self::buffer_size(last)?).ok_or_else(Self::incomplete)?
         };
         let start = Self::buffer_size(progress.written)?;
         let end = start.checked_add(data.len()).ok_or_else(Self::incomplete)?;
