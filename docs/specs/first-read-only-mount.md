@@ -878,12 +878,13 @@ this page's `[OWN]` where no other tag stands.
    In two-volume mode settle each call in the direct owner's order
    (seams-and-scheduling.md, 5.4, point 4), including any allowed final
    ACK, before using the reply. A failed call ends the request without
-   a retry, except for the first root status at startup. In all four
+   a retry, except for one crossed first root status at startup. In all four
    answered first contacts ([rx.md](rx.md), 12.1, SR5), the server sent
    65538 and then 213 before its opening reply. The reset makes that
    reply suspect. Repeat the first root status once if its decoded reply
-   is stale at settlement, under the original deadline, cancel mark,
-   location tickets and send guards. A crossed repeat refuses startup.
+   is stale at settlement, under the original deadline and with the same
+   cancellation watch, location tickets and send guards. A crossed repeat
+   refuses startup.
    An abort keeps its link under the rules above. Retire the
    call's own link immediately on detecting a broken frame, a reply over
    the transport cap, an undecodable status or invalid location reply,
@@ -1143,8 +1144,9 @@ system's `umount`, as the driver's kernel tests do today `[OWN]`.
 `[OWN]` for every row (coding standards, rule 2).
 
 Each edge can use three statuses, a directory fetch and a text fetch.
-Startup uses six calls. A single crossing with both names costs up to nine
-calls. At nominal Rx packing (rx.md, 5.2), 1,416 payload bytes per packet
+Startup uses six calls, or seven when the first root status is repeated.
+A single crossing with both names costs up to nine calls. At nominal Rx
+packing (rx.md, 5.2), 1,416 payload bytes per packet
 give two DATA packets per one-page directory reply and 37 per full one
 (vl-fs-read.md, section 6, A12). With four location replies and four other
 replies per edge, count about 19 DATA datagrams for the first crossing with
@@ -1166,7 +1168,7 @@ in `ironafs-rx-lab`, with a short interval given to the helper in place of 30
 s. K: on a kernel with the mount program. Each must fail when a fault beside it
 is planted `[OWN]`. F21, F27, F33 and F36 to F38 keep the one-volume checks
 of refusals and connections. F32 uses the one-volume routing rule. F56 to
-F61 cover the lab limits. F62 to F70 add the two-volume case. For those cases
+F61 cover the lab limits. F62 to F70 and F72 add the two-volume case. For those cases
 inspect sent packets, the reply and any table changes.
 F34, F35 and F57 exercise the same send guards past qualification.
 
@@ -1242,6 +1244,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F68 | at depth 32 read an unaligned 1 MiB with full holding directories. Reach and then exceed each record, chain-byte, user, ticket, proof-byte and id bound. Reach the deadline on a later edge. Inject policy or permit loss and veto with crossing work in flight | the bounds of 5.1 and section 6 hold. Refuse before work that needs an exhausted reservation and release failed reservations. The deadline ends the sequence even at depth, and lasting closure ends the mount | crossing budgets and stop rules | size for one volume; reserve record bytes or user counts only after write; relax the deadline with depth; reopen after lasting closure |
 | F69 | FORGET the holder, crossed root and open node to zero under file and directory handles. Use and try to open the forgotten ids; then look up again. Release siblings in turn and use a surviving sibling. Release the last user and a finished handle. Refuse an open or page at settlement and repeat with an uncertain write | handles replay from their own chain. The old ids cannot admit a caller operation or open. A new lookup gets a new id. Release drops one user and frees only unused prefixes. No RPC for FORGET or RELEASE. No ghost user or cookie, and an uncertain write ends the mount | chain lifetimes | pin forgotten nodes for replay; admit an open by its saved node id; free a shared prefix early; drop a finished handle's user twice; keep a ghost user from a failed write |
 | F70 | change each location value in either volume on a read, handle attributes or directory page, including the empty last one. Pair a known difference with a missing value in the same accepted entry or a route that would fail. Separately make the binding route unusable with a difference waiting in the second entry. Restore both, try the handle and its cookies again, and use an independent handle and node. Also lose and restore rights alone | a difference in a reached entry gives `Stale` and immediately finishes only that handle and its cookies. A binding failure stops before the second entry and finishes nothing. Missing evidence or lost rights alone allow recovery, and a restore repeating all three values can pass | per-volume open comparison | compare only the target or current route; report missing evidence before a known difference in that entry; keep cookies after finishing; finish an independent handle |
+| F72 | two-volume startup with first-contact 65538 and 213 before the binding root reply, including with the lab send limit. Cross the first root with 213 and give it a malformed reply, cross the repeat or the second root, or reach the sending mark during the first reply's final ACK | a valid crossed first reply repeats once on the same link within the original startup deadline, for seven calls total. The malformed crossed reply gives `Stale` after five calls. A crossed repeat or second root gives `Stale` after six. At the mark the lab cuts off after five calls | two-volume first contact | suppress the repeat, repeat a malformed reply or a later root, or send a repeat after the mark |
 
 ## 8. Security
 
@@ -1297,7 +1300,7 @@ Section 1 names the section that keeps each; these are the tests.
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48 |
 | ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, on the exact run revision |
-| ADR 0016, point 3, lab crossing | F62 to F70 and the crossing cases in 10.5 |
+| ADR 0016, point 3, lab crossing | F62 to F70, F72 and the crossing cases in 10.5 |
 
 ## 10. Tests
 

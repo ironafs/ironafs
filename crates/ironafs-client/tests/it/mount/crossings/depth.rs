@@ -198,14 +198,6 @@ fn cancellation_while_a_deep_prefix_is_live_refuses_publication() {
     assert!(!mount.end());
 }
 
-struct Stop;
-
-impl ironafs_client::Cutoff for Stop {
-    fn stop(&self, reason: ironafs_client::SendCutoff) -> ! {
-        std::panic::panic_any(reason)
-    }
-}
-
 #[test]
 fn process_cutoff_wins_while_a_deep_prefix_is_live() {
     use ironafs_time::BootInstant;
