@@ -526,7 +526,7 @@ fn receive_frame<'a>(
             ))
         }),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(Received::Interrupted),
-        Err(error) if is_enodev(&error) => Err(DriverError::Receive(error)),
+        Err(error) if is_enodev(&error) => Ok(Received::End(EndReason::DeviceGone)),
         Err(error) => Err(DriverError::Receive(error)),
     }
 }
