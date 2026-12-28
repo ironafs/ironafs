@@ -1539,9 +1539,11 @@ with RPC calls alongside.
 | 26.04 | `many` | `ls -ld` | 0 | 3 | 0 | 0 | 0 | 18 |
 
 This is what each kernel did in one run, with this model and these
-commands, not a rule for another run or kernel. Counts of other opcodes
-are omitted: an asynchronous handle release can fall under the next
-probe. MISSING: the kernel releases and first run's FUSE messages for the
+commands, not a rule for another run or kernel. On 26.04, attribute
+requests also included STATX. The `ls`, `ls -l` and `ls -ld` probes sent
+8, 11 and 1 STATX requests for `left/enter` and 771, 1537 and 1 for `many`,
+respectively. The probes also recorded GETXATTR, LISTXATTR and RELEASEDIR.
+MISSING: the kernel releases and first run's FUSE messages for the
 two earlier revisions, and the two-account cache measurements still
 required by Q2. These probes do not settle Q2.
 
