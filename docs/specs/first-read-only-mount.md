@@ -618,9 +618,10 @@ a server snapshot.
 3. **Reading** `[ADR 0004 C46.4: Working]`. The pieces are 262,144 bytes at
    multiples of that, and a fetch may start at any of them within the lab
    profile. Files up to 2,147,221,504 octets fit that profile. Each fetch
-   offset and its sum with the requested length are below 2³¹. Offsets of
-   4,194,304 and more are NOT YET OBSERVED on a real server and are allowed
-   only in the lab until the approved run in 10.5. All of one READ
+   offset and its sum with the requested length are below 2³¹. The offsets
+   observed through 4,456,448 may be used on the lab's real
+   servers (10.5). Higher offsets stay with the models until an approved
+   run reads the largest offset in the profile. All of one READ
    belong to the version and length of its status. The answer is the range, or
    less only where the file ends. A READ of length 0, or one that starts at or
    after the end, still fetches the first piece: "no bytes" is an answer about
@@ -673,7 +674,7 @@ a server snapshot.
    before admission `[OWN]`.
 
    **Calls.** The directory-change tests returned `EACCES`
-   `[B9, 12.1: OBSERVED]`. Each execute-only ACCESS that reaches
+   `[B10, 12.1: OBSERVED]`. Each execute-only ACCESS that reaches
    the status call costs two location calls for the binding name and one
    final file status call, plus five file calls per replayed edge and two
    location calls on first use of the second name (5.6, point 2 and
@@ -1074,14 +1075,15 @@ this page's `[OWN]` where no other tag stands.
      the two named endpoints and checks the mark again. Only the owner checks
      kind. A location reply cannot change either endpoint. This covers the
      first send, every retry, the same-hold repeat, a repeat after an
-     interrupted system call, the final ACK and an answer to a server. For that
-     answer, the owner checks before preparing it and again before attempting
-     the send.
+     interrupted system call, every outgoing ACK and an answer to a server.
+     The outgoing ACK count and byte bounds are in [rx.md](rx.md),
+     section 6, points 10 and 11. For an incoming answer, the owner checks
+     before preparing it and again before attempting the send.
    - **Refusals.** At either layer a destination or clock refusal is `refused,
      not handed over`, distinct from `WouldBlock` and an OS send error. On
      refusal, end as `NotSent` if there has been no possible hand-off, or as
      `NoReply` if the call was handed over or may have been. There is no
-     repeat, including a crossed-read retry. Discard a refused final ACK. A
+     repeat, including a crossed-read retry. Discard a refused outgoing ACK. A
      refused server answer commits no identity, watermark, serial cursor or
      quota. A refusal for the mark, including doubt about time, fixes a live
      call's cause at `Deadline` and starts process cutoff. An invalid clock
@@ -1277,7 +1279,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F54 | the parent is started as it should be; with a shared mount in its namespace, or in the outer namespace; and so that it starts the child with a privilege left | the child makes its first call under the uid and gid meant for it; nothing is mounted; the child ends before its first call, and the mount is gone | K `isolation_is_checked` | mount all the same; start the child as the parent's user; leave the child's check out |
 | F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
 | F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
-| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, final ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
+| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
 | F58 | full receive queue, late input and refused calls around the idle drain | account for the input before dropping it; no old input supplies an answer, a reply or a ticket for the next request | L idle input | let a new call sponsor or use the backlog |
 | F59 | mark during startup, idle receive, silent call, full drain or a held device reply, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | at cutoff no sender or device reply remains, no core dump is written, pending requests fail and the parent reports a failed run; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
 | F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |
@@ -1402,15 +1404,26 @@ tested kernel. Include a path through an entrance and an ordinary path.
 
 For the lab mode use the kernel and socket cases of 5.11, point 7 and
 section 7. Record the running revision, planted faults, venue and timing.
-The separately approved real-server run checks the names, attributes and
-file digests twice with a pause, and records traffic during the pause and
-how the run ended (Q6).
+The first approved real-server mount run checked the names, attributes
+and file digests twice with a pause. It recorded traffic during the pause
+and how the run ended (Q6).
 
-Offsets of 4,194,304 and more are NOT YET OBSERVED on a real server. Use
-them only with the lab models until the approved run specified in #592
-(after #591, with the evidence page renewed and reviewed for the running
-revision under ADR 0015). That run checks the digest of a file over 4 MiB
-and reads the largest offset in this profile.
+The approved run on 2026-12-28 verified the tail and whole-file digests
+of a 4,500,011-octet file and returned three exact link targets. See
+[VL/FS observation B9](vl-fs-read.md#b9-executed).
+
+- **#592.** The observed offsets, through 4,456,448, may be used on the
+  lab's real servers. Higher offsets stay with the models
+  until an approved run reads the largest offset in the profile, just
+  under 2,147,221,504. The run still needs reviewed evidence for its exact
+  revision under ADR 0015 (Q6).
+- **#593.** The run had no link with a mount point's text, because the
+  standard client makes such a link into a mount point
+  ([B8](vl-fs-read.md#b8-executed)). The maintainer decided on 2026-12-28
+  that the kernel tests on the models are enough for that case:
+  `readlink_returns_exact_model_octets` and
+  `mount_point_is_refused_without_showing_a_link`. The refusal of a mount
+  point was not tried on a real server either.
 
 Crossing on the kernel with models and crossing on a real server both need
 their own evidence. After the crossing lands and #591 is complete, renew the
@@ -1454,7 +1467,8 @@ and process-exit cases. Keep #594 open through the successful run.
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
-| B9 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
+| B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
+| B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
 | E73 | DOCUMENTATION | `fuse(4)`, Linux man-pages 6.19, 2026-02-08, register row E73, FUSE_ACCESS | 5.8 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | E82 | DOCUMENTATION | `access(2)`, Linux man-pages 6.20, 2026-02-08, register row E82, DESCRIPTION | 5.8 |
@@ -1464,10 +1478,12 @@ and process-exit cases. Keep #594 open through the successful run.
 ### 12.1 Observed behaviour
 
 The #80 link and mount-point comparison is recorded in
-[VL/FS observation B8](vl-fs-read.md#b8-executed). What one kernel did with
+[VL/FS observation B8](vl-fs-read.md#b8-executed). The #592 and #593
+real-server mount run is recorded in
+[VL/FS observation B9](vl-fs-read.md#b9-executed). What one kernel did with
 the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
 
-**B9. Changing directory.** EXECUTED with the model mount and kernel
+**B10. Changing directory.** EXECUTED with the model mount and kernel
 acceptance fixture at two revisions from PR #614 for #594. Each CI run
 had one GitHub-hosted job for each combination of Ubuntu 24.04 and 26.04
 with x86-64 and Arm64.
