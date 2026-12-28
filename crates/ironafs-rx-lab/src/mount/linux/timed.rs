@@ -93,7 +93,6 @@ fn start_watchers(
         .name("mount-mark".into())
         .spawn(move || {
             watch_mark(&watcher_clock, times.mark(), |step| OsTime.sleep(step));
-            ProcessLimit::cutoff();
         })?;
     let limit = ProcessLimit {
         times,
@@ -280,7 +279,7 @@ pub(in crate::mount) fn timed_detach(
         }
     }
     detach(target, mount_id)?;
-    Ok(false)
+    Ok(true)
 }
 
 /// Runs one umount directly so that killing it leaves no wrapper or inner process.
