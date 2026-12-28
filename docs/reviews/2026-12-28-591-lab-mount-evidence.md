@@ -386,10 +386,12 @@ that branch with a scripted device.
 
 The kernel plants ran on the four glibc lanes with a mount (Ubuntu 24.04
 and 26.04, x86-64 and Arm64), on a branch that is never merged, and
-failed alike on all four. Some shared a build, chosen so that each names
-its own test: K02 with K08 and K12, K05 with K10. A first build with K01
-and K05 together did not show K05's own failure, so K05 ran again without
-K01. K06, K07 and K11 each ran alone in the Linux container; one test
+failed alike on all four. They shared builds, chosen so that each breaks
+its own test: K01 with K04; K02 with K08 and K12; K03 with K09; K05 with
+K10; and K13 with K10. The first build held K05 with K01 and K04. K01
+alone could explain the failure seen there, so K05 ran again without it. K10's result
+is from the build with K05, because K13 ends the job before K10's test.
+K06, K07 and K11 each ran alone in the Linux container; one test
 failed and 54 passed each time.
 
 ## What remains to show
