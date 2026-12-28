@@ -1069,6 +1069,40 @@ fn earlier_tickets_are_checked_before_call_and_fetch_decoding() {
 }
 
 #[test]
+fn checked_call_reports_expiry_before_an_earlier_stale_ticket() {
+    prepared(|owner, check| {
+        let frames = Frames::new(0);
+        let time = Time::new();
+        let mut request = inputs(&time, &frames, Arc::new(Flag::default()));
+        let stamp = owner.clock.sample().unwrap();
+        request.deadline = crate::time::deadline_after(
+            owner.clock,
+            ironafs_time::ClockKind::Boot,
+            &stamp,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        owner.period += 1;
+        let writes = owner.io.writes();
+        let result = owner.listing_call(
+            &request,
+            (check.tickets[2].connection(), Procedure::FetchStatus),
+            &[0; 16],
+            (16, 128),
+            (None, |_| true),
+            super::super::super::ListingFence::Checked(&check.tickets),
+        );
+        assert_eq!(
+            result.err(),
+            Some(ListingError::Publish(PublishError::Refused(
+                NotSentCause::Deadline
+            )))
+        );
+        assert_eq!(owner.io.writes(), writes);
+    });
+}
+
+#[test]
 fn crossing_checks_reused_root_identity_and_new_root_time_before_returning() {
     for replaying in [false, true] {
         prepared(|owner, check| {

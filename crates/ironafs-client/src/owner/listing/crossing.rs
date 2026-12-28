@@ -12,7 +12,7 @@ use ironafs_proto::{
     vl::{self, Lookup},
 };
 use ironafs_rx::Peer;
-use ironafs_time::{Deadline, Watch, WatchRef};
+use ironafs_time::{Deadline, WatchRef};
 use ironafs_vfs::Name;
 
 use super::{
@@ -71,8 +71,15 @@ impl<D: Datagram> Owner<'_, D> {
             location.address,
             Some(location.site.server),
         )?;
-        let mut read = VolumeRead::new(request, ReadMode::Startup, location, connection, tickets);
+        let mut read = VolumeRead::new(
+            request,
+            ReadMode::Startup(VolumeSlot::Binding),
+            location,
+            connection,
+            tickets,
+        );
         read.crossing_root(self, location, false)?;
+        read.mode = ReadMode::Startup(VolumeSlot::Second);
         read.crossing_root(self, target, false)?;
         self.claim_crossing(request, &read.tickets)?;
         Ok(location.root)
@@ -167,19 +174,6 @@ impl<D: Datagram> Owner<'_, D> {
             site,
             address: fixed_address,
         })
-    }
-
-    pub(super) fn crossing_fence(
-        &self,
-        tickets: &[Ticket],
-        cancel: &dyn Watch,
-    ) -> Result<(), ListingError> {
-        for ticket in tickets {
-            self.fence_ticket(ticket).map_err(ListingError::Publish)?;
-        }
-        self.publication_fence(tickets, cancel, false)
-            .map_err(ListingError::Publish)?;
-        Ok(())
     }
 
     fn claim_crossing(
@@ -593,11 +587,7 @@ impl<D: Datagram> Owner<'_, D> {
         {
             return Err(PublishError::Stale);
         }
-        self.crossing_fence(&check.tickets, check.cancel.as_ref())
-            .map_err(|error| match error {
-                ListingError::Publish(error) => error,
-                _ => PublishError::Stale,
-            })?;
+        self.crossing_fence(&check.tickets, check.cancel.as_ref())?;
         self.check(Server::File, None, false)
             .map_err(PublishError::Refused)?;
         let fixed = self.server_peer(Server::File, address);
