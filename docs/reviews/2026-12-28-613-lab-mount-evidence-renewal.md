@@ -134,7 +134,7 @@ with mount-point text.
 | Venue | Result |
 |---|---|
 | Local checks | `cargo xtask check` on macOS Arm64 at the evidence commit: exit 0, 3,753 tests passed, 3 skipped. |
-| Linux | @@LINUX@@ |
+| Linux | Linux Arm64 container at the evidence commit: 1,092 passed, 23 ignored, exit 0 across the seven crates. |
 | Linux kernel cases and red runs | @@KERNEL@@ |
 | Reviews | @@REVIEW@@ |
 
