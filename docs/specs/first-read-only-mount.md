@@ -449,9 +449,10 @@ reads no packet and no request. **What remains:**
 3. **Reading** `[ADR 0004 C46.4: Working]`. The pieces are 262,144 bytes at
    multiples of that, and a fetch may start at any of them within the lab
    profile. Files up to 2,147,221,504 octets fit that profile. Each fetch
-   offset and its sum with the requested length are below 2³¹. Offsets of
-   4,194,304 and more are NOT YET OBSERVED on a real server and are allowed
-   only in the lab until the approved run in 10.5. All of one READ
+   offset and its sum with the requested length are below 2³¹. The offsets
+   observed through 4,456,448 may be used on the lab's real
+   servers (10.5). Higher offsets stay with the models until an approved
+   run reads the largest offset in the profile. All of one READ
    belong to the version and length of its status. The answer is the range, or
    less only where the file ends. A READ of length 0, or one that starts at or
    after the end, still fetches the first piece: "no bytes" is an answer about
@@ -1002,15 +1003,26 @@ What the kernel asks for is recorded in each case, for Q2.
 
 For the lab mode use the kernel and socket cases of 5.11, point 7 and
 section 7. Record the running revision, planted faults, venue and timing.
-The separately approved real-server run checks the names, attributes and
-file digests twice with a pause, and records traffic during the pause and
-how the run ended (Q6).
+The first approved real-server mount run checked the names, attributes
+and file digests twice with a pause. It recorded traffic during the pause
+and how the run ended (Q6).
 
-Offsets of 4,194,304 and more are NOT YET OBSERVED on a real server. Use
-them only with the lab models until the approved run specified in #592
-(after #591, with the evidence page renewed and reviewed for the running
-revision under ADR 0015). That run checks the digest of a file over 4 MiB
-and reads the largest offset in this profile.
+The approved run on 2026-12-28 verified the tail and whole-file digests
+of a 4,500,011-octet file and returned three exact link targets. See
+[VL/FS observation B9](vl-fs-read.md#b9-executed).
+
+- **#592.** The observed offsets, through 4,456,448, may be used on the
+  lab's real servers. Higher offsets stay with the models
+  until an approved run reads the largest offset in the profile, just
+  under 2,147,221,504. The run still needs reviewed evidence for its exact
+  revision under ADR 0015 (Q6).
+- **#593.** The run had no link with a mount point's text, because the
+  standard client makes such a link into a mount point
+  ([B8](vl-fs-read.md#b8-executed)). The maintainer decided on 2026-12-28
+  that the kernel tests on the models are enough for that case:
+  `readlink_returns_exact_model_octets` and
+  `mount_point_is_refused_without_showing_a_link`. The refusal of a mount
+  point was not tried on a real server either.
 
 ## 11. Revisit if
 
@@ -1036,13 +1048,16 @@ and reads the largest offset in this profile.
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
+| B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | O1 | OWN | this project's owner, decoders, codec and driver, read on 2026-12-26 | 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.14 |
 
 ### 12.1 Observed behaviour
 
 The #80 link and mount-point comparison is recorded in
-[VL/FS observation B8](vl-fs-read.md#b8-executed). What one kernel did with
+[VL/FS observation B8](vl-fs-read.md#b8-executed). The #592 and #593
+real-server mount run is recorded in
+[VL/FS observation B9](vl-fs-read.md#b9-executed). What one kernel did with
 the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
 
 ## 13. Open questions
