@@ -4,12 +4,13 @@
 //! Two-name qualification through the mount entry point.
 
 use super::*;
+use ironafs_client::SendCutoff;
 
 mod depth;
 mod matrix;
 
 use crate::{
-    script::callback,
+    script::{UnexpectedCutoff, answer, callback},
     vl_fs::crossing::{self, SECOND},
 };
 
@@ -78,6 +79,84 @@ fn two_volume_start_refuses_a_break_during_the_repeat() {
     assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Stale);
     assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
     assert_eq!(rig.script.unread(), 2);
+}
+
+#[test]
+fn two_volume_start_does_not_repeat_a_malformed_crossed_root() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    queue_start_locations(&rig);
+    rig.script.read(callback(2));
+    let status = &rig.frames.replies[2];
+    rig.fs(&status[..status.len() - 4]);
+    rig.fs(status);
+    rig.fs(status);
+
+    assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Stale);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132]);
+    assert_eq!(rig.script.unread(), 2);
+}
+
+#[test]
+fn limited_two_volume_start_survives_first_contact() {
+    let rig = Rig::new();
+    let mut owner = rig.limited_owner(&UnexpectedCutoff);
+    queue_start_locations(&rig);
+    rig.script.read(callback(1));
+    rig.script.read(callback(2));
+    for _ in 0..3 {
+        rig.fs(&rig.frames.replies[2]);
+    }
+
+    assert_eq!(start(&rig, &mut owner).unwrap().root(), ROOT);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132, 132]);
+    assert_eq!(
+        rig.script
+            .writes()
+            .into_iter()
+            .filter(|packet| packet[21] & 1 == 0)
+            .collect::<Vec<_>>(),
+        [answer(1), answer(2)]
+    );
+    assert_eq!(rig.script.unread(), 0);
+}
+
+struct Stop;
+
+impl Cutoff for Stop {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        std::panic::panic_any(reason)
+    }
+}
+
+#[test]
+fn sending_mark_cuts_off_the_first_root_repeat() {
+    let rig = Rig::new();
+    let mut owner = rig.limited_owner(&Stop);
+    queue_start_locations(&rig);
+    rig.script.read(callback(2));
+    let (clock, script) = (rig.time.clone(), rig.script.clone());
+    rig.script.after_queued_reads(move || {
+        // Cross the sending mark during the first reply's final ACK.
+        script.during_next_send(move || {
+            clock.suspend(
+                LIMITED_MARK
+                    .checked_duration_since(clock.boot().unwrap())
+                    .unwrap(),
+            );
+        });
+    });
+    rig.fs(&rig.frames.replies[2]);
+    rig.fs(&rig.frames.replies[2]);
+
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = start(&rig, &mut owner);
+    }))
+    .expect_err("sending mark did not cut off startup");
+    assert_eq!(*stopped.downcast::<SendCutoff>().unwrap(), SendCutoff::Mark);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132]);
+    assert_eq!(rig.script.writes().last().unwrap()[20], 2, "final ACK");
+    assert_eq!(rig.script.unread(), 1);
 }
 
 #[test]
