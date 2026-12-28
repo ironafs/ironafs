@@ -14,6 +14,7 @@ use std::{
 };
 
 use ironafs_fuse::init::Negotiated;
+use ironafs_fuse::opcode::Opcode;
 use ironafs_test_support::lock;
 
 use super::*;
@@ -425,17 +426,88 @@ pub(super) fn trace_access(fuse: &str, rpc: &str) -> usize {
     count
 }
 
+fn probes_log(fixture: &Fixture) -> File {
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(fixture.signals.join("probes.log"))
+        .unwrap();
+    if log.metadata().unwrap().len() == 0 {
+        let release = fixture.signals.join("kernel-release");
+        assert_success(&request_output(
+            user_command(UID, GID)
+                .args(["/usr/bin/uname", "-r"])
+                .stdout(Stdio::from(File::create(&release).unwrap()))
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
+        let release = fs::read_to_string(release).unwrap();
+        eprintln!("kernel {}", release.trim());
+        writeln!(log, "kernel {}", release.trim()).unwrap();
+    }
+    log
+}
+
+fn request_name(number: u32) -> String {
+    Opcode::from_u32(number).map_or_else(
+        || format!("opcode-{number}"),
+        |opcode| format!("{opcode:?}").to_ascii_uppercase(),
+    )
+}
+
+fn probe_counts(events: &str) -> String {
+    let mut requests = std::collections::BTreeMap::<u32, usize>::new();
+    let mut masks = std::collections::BTreeMap::<u32, usize>::new();
+    for event in events.lines() {
+        let fields: Vec<_> = event.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["request", opcode, ..] => *requests.entry(opcode.parse().unwrap()).or_default() += 1,
+            ["access", _, _, mask, ..] => *masks.entry(mask.parse().unwrap()).or_default() += 1,
+            _ => (),
+        }
+    }
+    let mut counts = Vec::new();
+    for opcode in [34, 1, 3, 27, 28] {
+        counts.push(format!(
+            "{}={}",
+            request_name(opcode),
+            requests.remove(&opcode).unwrap_or_default()
+        ));
+    }
+    format!("{} masks={masks:?} other={requests:?}", counts.join(" "))
+}
+
+fn request_answers(events: &str) -> String {
+    let mut requests = Vec::new();
+    let mut answers = std::collections::BTreeMap::new();
+    for event in events.lines() {
+        let fields: Vec<_> = event.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["request", opcode, id, ..] => requests.push((opcode.parse::<u32>().unwrap(), *id)),
+            ["reply", id, error, bytes] => {
+                answers.insert(*id, format!("{error}/{bytes}"));
+            }
+            _ => (),
+        }
+    }
+    requests
+        .into_iter()
+        .map(|(opcode, id)| {
+            let missing = if Opcode::from_u32(opcode).is_some_and(|opcode| !opcode.needs_reply()) {
+                "no-reply"
+            } else {
+                "pending"
+            };
+            let answer = answers.get(id).map_or(missing, String::as_str);
+            format!("{}#{id}={answer}", request_name(opcode))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
-    let release = fixture.signals.join("kernel-release");
-    assert_success(&request_output(
-        user_command(UID, GID)
-            .args(["/usr/bin/uname", "-r"])
-            .stdout(Stdio::from(File::create(&release).unwrap()))
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    ));
-    eprintln!("kernel {}", fs::read_to_string(release).unwrap().trim());
+    let mut log = probes_log(fixture);
     for (probe, program, flags) in [
         (
             "access X_OK",
@@ -477,6 +549,12 @@ pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
             "{} {probe}: {access} ACCESS requests, {calls} RPCs",
             path.display()
         );
+        writeln!(
+            log,
+            "{probe}: {} RPC={calls}",
+            probe_counts(fuse.get(before..).unwrap())
+        )
+        .unwrap();
     }
 }
 
@@ -538,6 +616,7 @@ finally:
 }
 
 fn fresh_lookup(fixture: &Fixture, action: &str) {
+    let mut log = probes_log(fixture);
     let script = r#"
 import errno, os, pathlib, sys
 
@@ -569,6 +648,12 @@ finally:
     let fuse = trace(fixture, action, "fuse");
     let events = fuse.get(before..).unwrap();
     eprintln!("fresh lookup trace:\n{events}");
+    writeln!(
+        log,
+        "fresh lookup (errno/bytes): {}",
+        request_answers(events)
+    )
+    .unwrap();
     let mut lookups = std::collections::BTreeMap::new();
     let mut searched = std::collections::BTreeSet::new();
     let mut refused = false;
