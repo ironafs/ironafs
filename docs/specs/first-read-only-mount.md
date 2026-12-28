@@ -1610,7 +1610,9 @@ required by Q2. These probes do not settle Q2.
   ([mount program record](../reviews/2026-12-27-90-mount-program.md)).
   The [first mount run](https://github.com/ironafs/ironafs/issues/591#issuecomment-8141336560)
   on real servers was on 2026-12-27, with the program built at `320c4958`
-  and the [lab mount evidence](../reviews/2026-12-28-591-lab-mount-evidence.md).
+  and its [lab mount evidence](../reviews/2026-12-28-591-lab-mount-evidence.md),
+  which the [renewal](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md)
+  extends for the next build.
   The names, attributes and digests of two files were right twice, with a
   pause of over ten seconds between. No packet arrived in the pause. The
   mount was ended from outside after 22 seconds, so the program's own limits
