@@ -955,7 +955,13 @@ this page's `[OWN]` where no other tag stands.
    In two-volume mode settle each call in the direct owner's order
    (seams-and-scheduling.md, 5.4, point 4), including any allowed final
    ACK, before using the reply. A failed call ends the request without
-   a retry. An abort keeps its link under the rules above. Retire the
+   a retry, except for the first root status at startup. In all four
+   answered first contacts ([rx.md](rx.md), 12.1, SR5), the server sent
+   65538 and then 213 before its opening reply. The reset makes that
+   reply suspect. Repeat the first root status once if its decoded reply
+   is stale at settlement, under the original deadline, cancel mark,
+   location tickets and send guards. A crossed repeat refuses startup.
+   An abort keeps its link under the rules above. Retire the
    call's own link immediately on detecting a broken frame, a reply over
    the transport cap, an undecodable status or invalid location reply,
    or a handed-off call with no reply or abort. These generic failures
