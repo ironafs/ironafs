@@ -459,14 +459,7 @@ fn target_location_refusal_needs_the_holder_at_claim() {
         rig.queue_location(&second, Some(&foreign));
         let before = rig.calls().len();
         refused(lookup(&rig, &mut mount, ROOT), VfsError::Offline);
-        if break_after_answer {
-            rig.script.read(suspect());
-            assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
-            mount.settle(SettledReply::NotAccepted);
-            assert!(!mount.end());
-        } else {
-            finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        }
+        verdicts::check_refusal(&rig, &mut mount, break_after_answer);
         assert_eq!(
             &rig.calls()[before..],
             [527, 533, 132, 65537, 132, 65537, 527, 533]
