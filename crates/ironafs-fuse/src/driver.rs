@@ -534,7 +534,11 @@ fn receive_frame<'a>(
 /// Performs one write and preserves its error for the serving loop to interpret.
 fn write_reply(device: &(impl Device + ?Sized), bytes: &[u8]) -> Result<(), DriverError> {
     match device.send(bytes) {
-        Ok(_) => Ok(()),
+        Ok(written) if written == bytes.len() => Ok(()),
+        Ok(written) => Err(DriverError::ShortSend {
+            expected: bytes.len(),
+            written,
+        }),
         Err(error) => Err(DriverError::Send(error)),
     }
 }
