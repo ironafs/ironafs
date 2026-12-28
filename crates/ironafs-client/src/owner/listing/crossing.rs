@@ -391,6 +391,7 @@ impl CrossingOperation {
                     .map(|_| ())
                     .map_err(ListingError::Plan)
             }
+            Self::Search => { return Err(ListingError::Denied(Procedure::FetchStatus)); },
             Self::Search => match status.status.kind() {
                 ObjectKind::Directory => Ok(()),
                 ObjectKind::Link
