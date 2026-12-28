@@ -5,8 +5,8 @@
 
 Class S. This is part (c) of #591. The evidence is for
 `ironafs-rx-mount mount-lab`. The original tested program revision was
-`6bb770b3f93ddc2593a97ec3cd9f7bf6035896a7`. The lab build records its actual
-commit in @@REVISION@@ and uses the identity check below.
+`6bb770b3f93ddc2593a97ec3cd9f7bf6035896a7`. The record of a lab run names
+the commit it was built from, and uses the identity check below.
 
 The [ADR](../adr/0015-callback-admission.md) calls for reviewed evidence
 for rows 1, 1a and 2 on the running revision. The
@@ -154,7 +154,7 @@ write ends the binding and discards any unsettled effect.
 | F58 | Count before drop, drain before sponsoring and refuse at the drain bound. L01 removes the drain before the first call of each request. L02 lets drained input reach ordinary packet routing, and L62 supplies an accepted sponsor for the idle identity question. A20, A21 and K07 exercise separate entry points. |
 | F59 | The boot watcher and serving thread cut off startup, idle, silence, drain and owed writes, including INIT, DESTROY, release and driver refusal. Failed requests and failed run, no dump, detach also after a killed child. `mark_cuts_off_startup_idle_calls_and_owed_replies`, `destroy_reply_is_subject_to_the_mark`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`, `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`. The device clock bracket is exercised in `serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault` and `serving_thread_checks_before_receive_and_after_device_io`. Suspend on either side is tested in `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark` and `mark_watcher_stops_after_a_suspend_crosses_the_mark`. The actual suspended machine is pending. |
 | F60 | Non-pipe stdout refuses before serving in `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`. Pipe EOF, byte and permanent error stop the child. Only an interrupted read retries. See `pipe_retries_only_an_interrupted_read` and `pipe_does_not_drop_a_permanent_read_error`. `parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` and `killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` check the 100 ms awake bound and namespace teardown. The socket case logs both observed exit times and the last peer packet on the awake clock, after checking a 100 ms post-exit silence window. |
-| F61 | Pending external-cut recordings. See the result slots below. |
+| F61 | Two lab recordings: a continuous sender, and packets held in egress across the end. See [the external cut](#the-external-cut-f61-recorded-in-the-lab). The client that sleeps across the end is pending. |
 
 The end-to-end loopback case
 `mount_lab_lists_stats_reads_without_answering_an_idle_call` runs the
@@ -466,7 +466,7 @@ test targets.
 | K10 | [timed.rs:79](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L79) | Let stdout on /dev/null stand in for the parent pipe | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Caught in kernel CI at `cutoff.rs:174`, by another symptom than planned: the child ended by signal 6 instead of exit 1 with the missing-pipe message |
 | K11 | [linux.rs:82](../../crates/ironafs-rx-lab/src/mount/linux.rs#L82) | Allow the outer namespace | `lab::mount_lab_refuses_outer_namespace_before_announcing_servers` | Caught in the container at `lab.rs:30` |
 | K12 | [linux.rs:92](../../crates/ironafs-rx-lab/src/mount/linux.rs#L92) | Allow shared mount propagation | `mount::tests::kernel::isolation_is_checked` | Caught in kernel CI at `kernel.rs:550`: the shared mount was accepted |
-| K13 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Make ENODEV a receive failure | `ironafs-fuse`: `driver::mount_tests::mount_serves_scripted_tree_and_enforces_read_only_rules` | Caught in kernel CI at `mount_tests.rs:768`. It was planned for `mount::tests::kernel::outside_unmount`, which did not run in that build. K17 is pending |
+| K13 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Make ENODEV a receive failure | `ironafs-fuse`: `driver::mount_tests::mount_serves_scripted_tree_and_enforces_read_only_rules` | Caught in kernel CI at `mount_tests.rs:768`. It was planned for `mount::tests::kernel::outside_unmount`, which did not run in that build. K17 covers that test |
 
 K13 depends on the kernel delivering ENODEV during receive. J16 forces
 that branch with a scripted device.
@@ -483,7 +483,7 @@ is from the build with K05, because K13 ends the job before K10's test.
 K06, K07 and K11 each ran alone in the Linux container; one test
 failed and 54 passed each time.
 
-### Pending Linux plants
+### Further Linux plants
 
 K08 checks the clean verdict. K18 supplies a responder datagram to the
 peer recorder after clean detach and makes the callback-silence assertion
@@ -491,48 +491,51 @@ itself fail.
 
 | Plant | File and line | Expected deciding result | Test | Outcome |
 |---|---|---|---|---|
-| K14 | [helper.rs:82](../../crates/ironafs-rx-lab/src/mount/helper.rs#L82) | Self-open outlasted the helper witness bound. | `mount::tests::kernel::helper_ends_self_open` | Pending kernel red run |
-| K15 | [kernel.rs:598](../../crates/ironafs-rx-lab/src/mount/tests/kernel.rs#L598) | Session ended before detach, session subprocess sees mount still present. | `mount::tests::kernel::mount_ends_before_accounts` | Pending kernel red run |
-| K16 | [linux.rs:252](../../crates/ironafs-rx-lab/src/mount/linux.rs#L252) | Killed parent case finds the mount still present and exits 101 instead of 137. Spawn-failure parent case finds the mount still present. | `mount::tests::kernel::dead_child_leaves_no_mount`, `mount::tests::kernel::child_spawn_failure_detaches_mount` | Pending kernel red run |
-| K17 | [mount.rs:50](../../crates/ironafs-rx-lab/src/mount.rs#L50) | Idle parent status 1 instead of 0 after outside unmount (DESTROY or ENODEV). | `mount::tests::kernel::outside_unmount` | Pending kernel red run |
-| K18 | [lab.rs:178](../../crates/ironafs-rx-lab/src/mount/tests/kernel/lab.rs#L178) | A peer received an idle callback answer, after successful verdict and detach. | `mount::tests::kernel::lab::mount_lab_lists_stats_reads_without_answering_an_idle_call` | Pending kernel red run |
-| K19 | [fetch.rs:492](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L492) | Large has the wrong digest at the expected length. The 32 bytes across the boundary differ. | `mount::tests::kernel::acceptance::file_sizes_match_digests`, `mount::tests::kernel::acceptance::middle_read_crosses_four_mib` | Pending kernel red run |
-| K20 | [model.rs:320](../../crates/ironafs-rx-lab/src/model.rs#L320) | Cat cannot open the wrong relative target. Listing no longer ends with -> absent. Open yields ENOENT instead of ELOOP. Output ./bad differs from ./one. | `mount::tests::kernel::acceptance::follows_a_relative_link`, `mount::tests::kernel::acceptance::dangling_link_is_listed_but_cannot_be_opened`, `mount::tests::kernel::acceptance::looping_link_gets_the_kernel_error`, `mount::tests::kernel::acceptance::readlink_returns_exact_model_octets` | Pending kernel red run |
-| K21 | [operations.rs:5](../../crates/ironafs-client/src/mount/operations.rs#L5) | Mount-point trace lacks the expected refused lookup. | `mount::tests::kernel::acceptance::mount_point_is_refused_without_showing_a_link` | Pending kernel red run |
-| K22 | [timed.rs:87](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L87) | Model child exceeds the parent-loss bound or its exit is not observed. | `mount::tests::kernel::cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` | Pending kernel red run |
-| K23 | [fetch.rs:19](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L19) | Client gets bytes or the expected refusal from the kernel trace is missing. | `mount::tests::kernel::acceptance::oversized_file_fails_without_bytes` | Pending kernel red run |
-| K24 | [mount.rs:50](../../crates/ironafs-rx-lab/src/mount.rs#L50) | Parent incorrectly exits 124 after the reader ends. | `mount::tests::kernel::acceptance::outside_unmount_ends_slow_read` | Pending kernel red run |
-| K25 | [timed.rs:246](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L246) | Wrong verdict for the recorded last request, either missing cut off diagnostic or failed clean exit. | `mount::tests::kernel::cutoff::outside_unmount_observes_the_last_request_and_run_verdict` | Pending kernel red run |
-| K27 | [linux.rs:268](../../crates/ironafs-rx-lab/src/mount/linux.rs#L268) | Occupied target fails to return AlreadyExists. | `mount::tests::kernel::already_mounted_target_is_refused` | Pending kernel red run |
-| K28 | [fixture.rs:140](../../crates/ironafs-rx-lab/src/bin/ironafs-rx-mount/linux/fixture.rs#L140) | Held DESTROY returns and child exits without signal 6. | `mount::tests::kernel::cutoff::destroy_reply_is_subject_to_the_mark` | Pending kernel red run |
-| K29 | [linux.rs:180](../../crates/ironafs-rx-lab/src/mount/linux.rs#L180) | Retained capability field returned success. | `mount::linux::tests::child_status_refuses_any_retained_privilege` | Pending container red run |
-| K30 | [udp4.rs:157](../../crates/ironafs-net/src/udp4.rs#L157) | Accepted datagram zero is in receiver trace but absent from taken list. | `linux::a_datagram_refused_for_room_never_arrives` | Pending kernel red run |
-| K31 | [linux.rs:269](../../crates/ironafs-rx-lab/src/mount/linux.rs#L269) | Occupied target announces endpoints before validation. | `mount::tests::kernel::lab::lab_notice_follows_validation` | Pending kernel red run |
+| K14 | [helper.rs:82](../../crates/ironafs-rx-lab/src/mount/helper.rs#L82) | Self-open outlasted the helper witness bound. | `mount::tests::kernel::helper_ends_self_open` | Caught in kernel CI at `kernel.rs:470`, as expected |
+| K15 | [kernel.rs:598](../../crates/ironafs-rx-lab/src/mount/tests/kernel.rs#L598) | Session ended before detach, session subprocess sees mount still present. | `mount::tests::kernel::mount_ends_before_accounts` | Caught in kernel CI at `kernel.rs:603`, as expected |
+| K16 | [linux.rs:252](../../crates/ironafs-rx-lab/src/mount/linux.rs#L252) | Killed parent case finds the mount still present and exits 101 instead of 137. Spawn-failure parent case finds the mount still present. | `mount::tests::kernel::dead_child_leaves_no_mount`, `mount::tests::kernel::child_spawn_failure_detaches_mount` | Caught in kernel CI at `kernel.rs:530` and `kernel.rs:645`, as expected. The case for the teardown order fails too (`kernel.rs:603`) |
+| K17 | [mount.rs:50](../../crates/ironafs-rx-lab/src/mount.rs#L50) | Idle parent status 1 instead of 0 after outside unmount (DESTROY or ENODEV). | `mount::tests::kernel::outside_unmount` | Caught in kernel CI at `kernel.rs:494`, as expected |
+| K18 | [lab.rs:178](../../crates/ironafs-rx-lab/src/mount/tests/kernel/lab.rs#L178) | A peer received an idle callback answer, after successful verdict and detach. | `mount::tests::kernel::lab::mount_lab_lists_stats_reads_without_answering_an_idle_call` | Caught in kernel CI at `peers.rs:175`, as expected |
+| K19 | [fetch.rs:492](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L492) | Large has the wrong digest at the expected length. The 32 bytes across the boundary differ. | `mount::tests::kernel::acceptance::file_sizes_match_digests`, `mount::tests::kernel::acceptance::middle_read_crosses_four_mib` | Caught in kernel CI at `acceptance.rs:375` and `acceptance.rs:407`, as expected |
+| K20 | [model.rs:320](../../crates/ironafs-rx-lab/src/model.rs#L320) | Cat cannot open the wrong relative target. Listing no longer ends with -> absent. Open yields ENOENT instead of ELOOP. Output ./bad differs from ./one. | `mount::tests::kernel::acceptance::follows_a_relative_link`, `mount::tests::kernel::acceptance::dangling_link_is_listed_but_cannot_be_opened`, `mount::tests::kernel::acceptance::looping_link_gets_the_kernel_error`, `mount::tests::kernel::acceptance::readlink_returns_exact_model_octets` | Caught in kernel CI at `acceptance.rs:499`, `513`, `523` and `539`, as expected |
+| K21 | [operations.rs:5](../../crates/ironafs-client/src/mount/operations.rs#L5) | Mount-point trace lacks the expected refused lookup. | `mount::tests::kernel::acceptance::mount_point_is_refused_without_showing_a_link` | Caught in kernel CI at `acceptance.rs:554`: the listing shows the mount point as a link |
+| K22 | [timed.rs:87](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L87) | Model child exceeds the parent-loss bound or its exit is not observed. | `mount::tests::kernel::cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` | Caught in kernel CI at `cutoff.rs:453`: no exit observed. The socket case fails there too |
+| K23 | [fetch.rs:19](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L19) | Client gets bytes or the expected refusal from the kernel trace is missing. | `mount::tests::kernel::acceptance::oversized_file_fails_without_bytes` | Caught in kernel CI at `acceptance.rs:417`: the read times out instead of the refusal |
+| K24 | [mount.rs:50](../../crates/ironafs-rx-lab/src/mount.rs#L50) | Parent incorrectly exits 124 after the reader ends. | `mount::tests::kernel::acceptance::outside_unmount_ends_slow_read` | Caught in kernel CI at `acceptance.rs:807`, as expected |
+| K25 | [timed.rs:246](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L246) | Wrong verdict for the recorded last request, either missing cut off diagnostic or failed clean exit. | `mount::tests::kernel::cutoff::outside_unmount_observes_the_last_request_and_run_verdict` | Caught in kernel CI at `cutoff.rs:353`: a clean run is reported as failed |
+| K27 | [linux.rs:268](../../crates/ironafs-rx-lab/src/mount/linux.rs#L268) | Occupied target fails to return AlreadyExists. | `mount::tests::kernel::already_mounted_target_is_refused` | Caught in kernel CI at `kernel.rs:661`: another error than AlreadyExists |
+| K28 | [fixture.rs:140](../../crates/ironafs-rx-lab/src/bin/ironafs-rx-mount/linux/fixture.rs#L140) | Held DESTROY returns and child exits without signal 6. | `mount::tests::kernel::cutoff::destroy_reply_is_subject_to_the_mark` | Caught in kernel CI at `cutoff.rs:319`: the child ended without a signal |
+| K29 | [linux.rs:180](../../crates/ironafs-rx-lab/src/mount/linux.rs#L180) | Retained capability field returned success. | `mount::linux::tests::child_status_refuses_any_retained_privilege` | Caught in the Linux container at `linux/tests.rs:33`, as expected |
+| K30 | [udp4.rs:157](../../crates/ironafs-net/src/udp4.rs#L157) | Accepted datagram zero is in receiver trace but absent from taken list. | `linux::a_datagram_refused_for_room_never_arrives` | Caught in the Linux container with a slowed loopback at `linux.rs:72` of the test, as expected. Without the fault the test passed there (388 taken, 2,612 refused) |
+| K31 | [linux.rs:269](../../crates/ironafs-rx-lab/src/mount/linux.rs#L269) | Occupied target announces endpoints before validation. | `mount::tests::kernel::lab::lab_notice_follows_validation` | Caught in kernel CI at `lab.rs:57`: the endpoints come before the refusal |
+
+## The external cut (F61), recorded in the lab
+
+Two recordings of 2026-12-27 on the isolated lab machines, with synthetic
+packets from a sender written for them. Our mount program did not run. Times
+count from the start of the client's work. The first server drove the cut.
+
+| Question | Continuous sender | Queued egress |
+|---|---|---|
+| The cut was armed before the start | yes, 7.91 s before it, for 105.00 s | yes, the same |
+| Error of the clock comparison between both machines | 1.506 s | 1.506 s |
+| Cut started and finished | 105.00 s, 105.02 s | 105.00 s, 105.02 s |
+| Packets of the sender that crossed before the cut | 1,041 | 950 |
+| Packets that crossed after the cut, either direction | none | none |
+| Packets on the client's own line after the end | 83 | 331, of them 91 sent before the cut and held back |
+| Address requests and broadcasts | 105 answers and 105 broadcasts before the cut, none after it | not recorded |
+
+A packet that the client still sends, or held back, does not cross after the
+cut. A client that sleeps across the end is not shown; see below.
 
 ## What remains to show
 
-The following properties are open until their missing red runs or
-recordings exist.
-
-- **Pending Linux red runs.** K14 through K31 cover self-open,
-  outside unmount, cleanup, teardown order, privilege isolation,
-  idle callback silence, held DESTROY, parent loss, large reads,
-  symbolic links and socket send-buffer pressure. The table gives
-  the existing case and the deciding assertion for each patch.
-
-Other open observations
+The following properties are open until their recordings exist.
 
 - **Inspection only.** Failure to spawn either watcher propagates before
   serving. See [the parent watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L85)
   and [the mark watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L92).
   The watcher spawn failure has no runtime test.
-- **F61 external cut, continuous sender.** Pending. Record the cut
-  armed before start, time correlation and error budget, pre-cut traffic
-  and whether every traffic class stops in both directions. Compare with
-  a deliberately late or client-driven cut in the separate cut fixture.
-- **F61 external cut, queued egress.** Pending. Record numbered input
-  delayed across the cut, the cut time and whether any held packet
-  reaches the far side at or after the end.
 - **Suspended client.** Pending. Record whether the machine slept across
   the end and whether packets reached the far side on waking. Record
   inconclusive if sleep, capture or clock correlation fails. The scripted
@@ -566,9 +569,9 @@ Fill in the final runs with the built commit and result for each venue.
 | Venue | Built commit | Result |
 |---|---|---|
 | macOS Arm64 | pending | @@RESULTS@@ |
-| Linux container | pending | pending |
-| Linux kernel CI | pending | pending |
-| Lab recordings | pending | pending |
+| Linux Arm64 container | `67c817fc5bfcc94c696716de9c0201b0f22e2ccb` | The tests of the six crates of the program: none failed |
+| Linux kernel CI, run 52218714805 | `67c817fc5bfcc94c696716de9c0201b0f22e2ccb` | Every kernel case of the lab mount passed on each of the four lanes |
+| Lab, external cut (F61) | scripts of the lab, no program of ours | Two recordings clean. The sleeping client is pending |
 
 Earlier executions
 
@@ -583,8 +586,8 @@ first observation of each exit. It also logs the last peer receive sample
 on the same awake clock and checks 100 ms of silence after the exit fences.
 The clock values are printed in nanoseconds. The exit poll sleeps up to 1 ms
 between passes, with system call and scheduling delay in the measurements.
-Record the minimum and maximum observed elapsed times for each exit across
-the new CI runs in @@F60@@.
+In kernel CI run 52218714805, across its four lanes, the parent had ended
+1.12 to 1.18 ms after SIGKILL and the child 1.14 to 1.22 ms after it.
 
 Each lab run records the executable digest, built commit, complete build
 command, resolved toolchain and target, kernel, fixture and exit statuses.
