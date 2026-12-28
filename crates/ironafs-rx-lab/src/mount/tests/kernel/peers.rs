@@ -40,6 +40,10 @@ const FIRST_CONTACT: SendHeader = SendHeader {
     serial: 1,
     service: ServiceId(1),
 };
+const IDLE_QUESTION: SendHeader = SendHeader {
+    connection: 8,
+    ..FIRST_CONTACT
+};
 
 enum FirstContact {
     Opening,
@@ -128,12 +132,55 @@ struct Packet {
     second_entry: bool,
 }
 
+impl Packet {
+    fn first_contact_answer(&self, file_port: u16) -> Option<u32> {
+        let header = self.header;
+        (self.port == file_port
+            && header.epoch == FIRST_CONTACT.epoch
+            && header.connection == FIRST_CONTACT.connection
+            && header.service == FIRST_CONTACT.service
+            && header.packet_type == 1
+            && header.sequence == 1
+            && header.flags == 4
+            && matches!(header.call, 1 | 2))
+        .then_some(header.call)
+    }
+}
+
 #[derive(Default)]
 struct Trace {
     packets: Vec<Packet>,
     mark_fences: Vec<(u16, usize)>,
     exit_fences: Vec<(u16, usize)>,
     quiet_fences: usize,
+}
+
+impl Trace {
+    fn identity_allowance_ready(&self, file_port: u16) -> BootDeadline {
+        let identity_received_by = self
+            .packets
+            .iter()
+            .find(|packet| packet.first_contact_answer(file_port) == Some(1))
+            .expect("missing first-contact identity answer")
+            .received_by;
+        // The address-wide allowance ages out one boot-clock second after sending.
+        BootDeadline::after(identity_received_by, Duration::from_millis(1010)).unwrap()
+    }
+
+    fn assert_no_callback_answers(&self, file_port: u16) {
+        let answers: Vec<_> = self
+            .packets
+            .iter()
+            .filter(|packet| !packet.header.from_initiator())
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .map(|packet| packet.first_contact_answer(file_port))
+                .eq([Some(1), Some(2)]),
+            "expected exactly the two first-contact answers, received {answers:?}"
+        );
+    }
 }
 
 pub(super) struct Peers {
@@ -279,34 +326,25 @@ impl Peers {
     }
 
     pub(super) fn queue_idle(&self) {
+        let file_port = self.sockets[1].local_addr().unwrap().port();
+        let ready = lock(&self.trace).identity_allowance_ready(file_port);
+        let clock = SystemClock::new(OsTime);
+        loop {
+            let left = ready.remaining(clock.boot().unwrap());
+            if left.is_zero() {
+                break;
+            }
+            thread::sleep(left.min(Duration::from_millis(100)));
+        }
+
         let mut bytes = [0; PACKET_MAX];
-        let len = encode_request(
-            SendHeader {
-                epoch: 700,
-                connection: 8,
-                call: 1,
-                serial: 1,
-                service: ServiceId(1),
-            },
-            &IDENTITY_QUESTION,
-            &mut bytes,
-        )
-        .unwrap();
+        let len = encode_request(IDLE_QUESTION, &IDENTITY_QUESTION, &mut bytes).unwrap();
         assert_eq!(self.sockets[1].send_to(&bytes[..len], CLIENT).unwrap(), len);
     }
 
     pub(super) fn assert_no_callback_answers(&self) {
-        assert!(
-            lock(&self.trace).packets.iter().all(|packet| {
-                let header = packet.header;
-                header.from_initiator()
-                    || (header.epoch == FIRST_CONTACT.epoch
-                        && header.connection == FIRST_CONTACT.connection
-                        && header.service == FIRST_CONTACT.service
-                        && matches!(header.call, 1 | 2))
-            }),
-            "a peer received an idle callback answer"
-        );
+        let file_port = self.sockets[1].local_addr().unwrap().port();
+        lock(&self.trace).assert_no_callback_answers(file_port);
     }
 
     pub(super) fn fence_before_mark(&mut self, mark: BootInstant) {
