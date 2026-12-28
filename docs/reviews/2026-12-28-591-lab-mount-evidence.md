@@ -585,9 +585,10 @@ In `mount-suspended-2` the client ran the kernel's suspend test at its
 `devices` level. It freezes every process and suspends the devices, then
 undoes both. It does not power the machine down. No program ran on the
 client from 97.00 s to 129.99 s after the start, so it stood still
-across both the cut and the end. Its network card answered 3 pings
-before. Five came while it stood still and before the cut, and none was
-answered. On waking it sent 99 more packets, and none crossed. An
+across both the cut and the end. The first server sent it 18 pings
+before the cut, and it answered 6. The table counts only those clear of
+the clock error: 3 answered before it stood still, and 5 unanswered
+while it did. On waking it sent 99 more packets, and none crossed. An
 earlier try, `mount-suspended-1`, measured nothing: the client did not
 return from a trial sleep.
 
@@ -608,6 +609,10 @@ contains a planted fault. F61's lab red run with a late or client-driven
 cut remains open.
 
 ## What remains to show
+
+The F61 lab negative control comes before the first run against real
+servers. The watcher spawn failure rests on inspection. The runs
+themselves record the real-server items below.
 
 - **F61 lab negative control.** Record a late or client-driven cut in
   the lab and the failed F61 check. The offline red control covers the
