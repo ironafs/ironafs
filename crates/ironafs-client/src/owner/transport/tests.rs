@@ -17,6 +17,8 @@ use crate::{
     owner::tests::{Site, open},
 };
 
+mod send_limit;
+
 #[test]
 fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
     for matched in [true, false] {
@@ -252,11 +254,7 @@ fn closing_counts_cut_prefixes_until_admission_is_closed() {
 }
 
 #[track_caller]
-fn queue_candidate(
-    owner: &mut Owner<'_, crate::owner::tests::Socket>,
-    now: Stamp,
-    sponsor: Sponsor,
-) {
+fn queue_candidate(owner: &mut Owner<'_, impl Datagram>, now: Stamp, sponsor: Sponsor) {
     use ironafs_rx::acceptor::{Acceptor, Procedure, Request};
 
     const PROCEDURES: &[Procedure<'_>] = &[Procedure {

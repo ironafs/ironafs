@@ -14,7 +14,7 @@ mod service;
 #[cfg(target_os = "linux")]
 pub use clock::OsTime;
 pub use clock::{Source, SystemClock};
-pub use link::{LINK_ENDPOINT, Link};
+pub use link::{CALLBACK_PORT, LINK_ENDPOINT, Link};
 pub use listing::{BadArgument, Counts, Plan, RunError, run};
 #[cfg(target_os = "linux")]
 pub use service::SystemRandom;

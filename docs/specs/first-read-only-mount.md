@@ -791,16 +791,9 @@ For this mount alone; both stay open for every other `[OWN]`.
 
 ### 5.14 What the code lacks
 
-INSPECTED, 2026-12-27. The program wires the runner and direct driver to
-the models. The following are needed for the lab mount.
-
-| In | Missing |
-|---|---|
-| `ironafs-client` | endpoints by server kind, the lab deadline cap, idle input fence and refusal outcomes (5.10 and 5.11) |
-| `ironafs-rx`, acceptor | defer committing a prepared answer until the outcome distinguishes a socket-layer refusal from an OS attempt (5.11) |
-| Datagram seam and IPv4 socket | a local send refusal distinct from a system error, checks and sampling at each attempt, with interruption returned to the owner for rechecking (5.11) |
-| `ironafs-rx-lab` | real-server mode with fixed IPv4 endpoints and ports, absolute time and descriptor handoff, watchers and parent supervision (5.11) |
-| Lab fixture | the independently timed network cut and the evidence of 5.11 |
+The runner and direct driver serve both model and lab mounts. The lab
+fixture still needs the independently timed network cut and the reviewed
+evidence of 5.11.
 
 `ironafs-os` can mount, but neither make a mount namespace nor unmount. The
 fixture therefore starts the parent in a new namespace, and the parent runs the

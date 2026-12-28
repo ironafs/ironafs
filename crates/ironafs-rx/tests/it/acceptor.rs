@@ -890,3 +890,30 @@ fn a_high_number_is_stale_only_as_a_start_or_on_a_known_identity() {
     read(&mut rx, site, now, &high(4, 2));
     assert_eq!(counted(&rx), (3, 2));
 }
+
+#[test]
+fn refused_preparation_leaves_identity_watermark_serial_and_quota_uncommitted() {
+    let site = Site::new(1, 1);
+    let now = clock(0);
+    let mut rx = machine();
+    let request = question(0, 1, true);
+    for _ in 0..5 {
+        read(&mut rx, site, now, &request);
+        let ready = rx.ready().unwrap();
+        let mut out = [0; 468];
+        assert_eq!(
+            rx.prepare(
+                ready.id,
+                now,
+                Some(sponsor_at(ready.sponsor, now)),
+                &mut out
+            ),
+            Ok(Some(468))
+        );
+        assert!(rx.refuse_prepared(ready.id));
+        assert_eq!(rx.ready(), None);
+    }
+    assert_eq!(rx.acceptor_reply_refused(), 5);
+    read(&mut rx, site, now, &request);
+    assert_eq!(send(&mut rx, now, true), wire(0, 1, 1, 4, 1, 1, &IDENTITY));
+}

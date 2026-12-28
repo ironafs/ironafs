@@ -5,9 +5,12 @@
 
 use std::{io::ErrorKind, net::Ipv4Addr};
 
-use ironafs_client::{Datagram, Io, Received};
+use ironafs_client::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusal};
 use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error};
 use ironafs_rx::{AddrFamily, EndpointGeneration, Peer, machine::Local};
+
+/// The callback port convention of callbacks.md, 5.1.1, point 2.
+pub const CALLBACK_PORT: u16 = 7001;
 
 /// The one local endpoint of a run. It is never opened again.
 pub const LINK_ENDPOINT: Local = (AddrFamily::V4, EndpointGeneration(1));
@@ -61,10 +64,34 @@ impl Datagram for Link {
         if local != LINK_ENDPOINT {
             return Io::Error(ErrorKind::InvalidInput);
         }
-        match self.socket.send(peer, bytes) {
-            Ok(true) => Io::Accepted(()),
-            Ok(false) => Io::WouldBlock,
-            Err(error) => Io::Error(error.kind()),
+        send_result(self.socket.send(peer, bytes))
+    }
+
+    fn send_checked(
+        &mut self,
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Io<()>> {
+        if local != LINK_ENDPOINT {
+            return CheckedSend::Refused(SendRefusal::Destination);
         }
+        match self.socket.send_checked(peer, bytes, endpoints, time) {
+            CheckedSend::Refused(refusal) => CheckedSend::Refused(refusal),
+            CheckedSend::Attempted { result, cutoff } => CheckedSend::Attempted {
+                result: send_result(result),
+                cutoff,
+            },
+        }
+    }
+}
+
+fn send_result(result: Result<bool, Udp4Error>) -> Io<()> {
+    match result {
+        Ok(true) => Io::Accepted(()),
+        Ok(false) => Io::WouldBlock,
+        Err(error) => Io::Error(error.kind()),
     }
 }

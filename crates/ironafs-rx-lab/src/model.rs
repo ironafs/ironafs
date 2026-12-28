@@ -267,10 +267,14 @@ impl Models {
     ///
     /// Returns invalid data if a built-in fixture or directory is malformed.
     pub fn new() -> io::Result<Self> {
+        Self::with_file_address(FILE)
+    }
+
+    pub(crate) fn with_file_address(address: Ipv4Addr) -> io::Result<Self> {
         let Listing {
             requests: [lookup, address, ..],
             replies: [entry, addresses, status, ..],
-        } = Listing::new(FILE)?;
+        } = Listing::new(address)?;
         Ok(Self {
             location: [(lookup, entry), (address, addresses)],
             status,
@@ -346,7 +350,7 @@ impl Models {
         Ok(())
     }
 
-    fn exchange(&self, endpoint: Peer, bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    pub(crate) fn exchange(&self, endpoint: Peer, bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
         let frame = Frame::decode(bytes, endpoint).ok()?;
         let head = frame.header();
         if !head.starts_incoming() || head.security_index != 0 {
@@ -435,12 +439,27 @@ pub(crate) struct KernelActions {
     pub(crate) silence: bool,
 }
 
+/// Input conditions that the kernel fixture can introduce during a model read.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+pub enum ModelPressure {
+    /// The fileserver accepts a send and supplies no answer.
+    SilentFile,
+    /// Malformed datagrams continue to arrive during the drain.
+    FullDrain {
+        /// A witness written on the first receive that supplies drain pressure.
+        witness: Option<std::path::PathBuf>,
+    },
+}
+
 /// Delivers datagrams only to the two in-process models, with a bounded queue.
 #[derive(Debug)]
 pub struct ModelLink {
     models: Rc<RefCell<Models>>,
     replies: VecDeque<(Peer, Vec<u8>)>,
     queued: usize,
+    #[cfg(target_os = "linux")]
+    pressure: Option<(ModelPressure, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     pub(crate) actions: Option<std::sync::Arc<std::sync::Mutex<KernelActions>>>,
 }
@@ -453,9 +472,23 @@ impl ModelLink {
             models: Rc::new(RefCell::new(models)),
             replies: VecDeque::new(),
             queued: 0,
+            #[cfg(target_os = "linux")]
+            pressure: None,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             actions: None,
         }
+    }
+
+    /// Introduces the selected pressure when the fixture's device sees a read.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn with_read_pressure(
+        mut self,
+        pressure: ModelPressure,
+        reading: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.pressure = Some((pressure, reading));
+        self
     }
 
     /// Shares the model with a fixture on the serving thread. Change it
@@ -468,6 +501,26 @@ impl ModelLink {
 
 impl Datagram for ModelLink {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        #[cfg(target_os = "linux")]
+        if let Some((ModelPressure::FullDrain { witness }, reading)) = &mut self.pressure
+            && reading.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Some(path) = witness.take()
+                && let Err(error) = std::fs::write(path, b"")
+            {
+                return Io::Error(error.kind());
+            }
+            // At 15 ms per receive, the 1,024-receive budget lasts at least
+            // 15.36 s, between the 14 s model mark and the 20 s request limit.
+            crate::Source::sleep(&crate::OsTime, std::time::Duration::from_millis(15));
+            let [_, file] = ENDPOINTS;
+            return Io::Accepted(Received {
+                len: 0,
+                cut: false,
+                local: LINK_ENDPOINT,
+                peer: file,
+            });
+        }
         let Some((peer, packet)) = self.replies.pop_front() else {
             return Io::WouldBlock;
         };
@@ -487,6 +540,15 @@ impl Datagram for ModelLink {
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
         if local != LINK_ENDPOINT || !ENDPOINTS.contains(&peer) {
             return Io::Error(io::ErrorKind::InvalidInput);
+        }
+        #[cfg(target_os = "linux")]
+        let [_, file] = ENDPOINTS;
+        #[cfg(target_os = "linux")]
+        if let Some((ModelPressure::SilentFile, reading)) = &self.pressure
+            && reading.load(std::sync::atomic::Ordering::Relaxed)
+            && peer == file
+        {
+            return Io::Accepted(());
         }
         #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
         if let Some(actions) = &self.actions {

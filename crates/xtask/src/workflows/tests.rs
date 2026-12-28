@@ -36,15 +36,18 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_only_the_middle_read_case() {
-    let case = "            acceptance::middle_read_crosses_four_mib\n";
+fn approved_base_removes_lab_cases_and_executables() {
     for source in [
         include_str!("../../../../.github/workflows/ci.yml"),
         include_str!("../../../../.github/workflows/ci-main.yml"),
     ] {
-        let (before, after) = source.split_once(case).unwrap();
         let base = self_test::approved_base(source).unwrap();
-        assert_eq!(base, format!("{before}{after}"));
+        assert!(!base.contains("cutoff::"));
+        assert!(!base.contains("mount_program"));
+        assert!(!base.contains("lab::"));
+        assert!(!base.contains("socket_child"));
+        assert!(base.contains("acceptance::middle_read_crosses_four_mib"));
+        assert!(base.contains(r#"install -m 0755 "$binary" "$fixture/lab-tests""#));
 
         let found = self_test::approved_base(&base);
         assert!(

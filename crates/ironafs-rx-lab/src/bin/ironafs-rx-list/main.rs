@@ -20,9 +20,8 @@ use std::io;
 #[cfg(any(target_os = "linux", test))]
 use std::{error::Error, io::Write};
 
-/// The callback port convention of callbacks.md, 5.1.1, point 2.
 #[cfg(any(target_os = "linux", test))]
-const PORT: u16 = 7001;
+use ironafs_rx_lab::CALLBACK_PORT as PORT;
 
 /// Reports why a run failed, if it did, and what it counted. A cause is in
 /// the client's or the system's own words, with nothing that a peer sent.

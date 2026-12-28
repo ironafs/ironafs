@@ -7,11 +7,17 @@ use std::{
     collections::VecDeque,
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
-use ironafs_fuse::driver::EndReason;
+use ironafs_client::{Io, Received};
+use ironafs_fuse::{Opcode, driver::EndReason};
+use ironafs_rx::{
+    Peer,
+    machine::Local,
+    packet::{HEADER_SIZE, Header},
+};
 use ironafs_test_support::{SeededClock, SeededRng, lock};
 use ironafs_time::{ClockKind, RngError};
 
@@ -137,12 +143,83 @@ fn assert_attrs(writes: &[Vec<u8>], id: u64, lookup: bool, node: u64, length: u6
 
 fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ended, DriverError> {
     let link = ModelLink::new(Models::new().unwrap());
-    with_owner(link, clock, random, |owner| {
-        let result = run(device, &mut start(owner, UID, random).unwrap());
+    with_model_owner(link, clock, random, |owner| {
+        let result = run(
+            device,
+            &mut start(owner, model_config(UID), random).unwrap(),
+        );
         crate::mount::close_owner(owner);
         Ok(result)
     })
     .unwrap()
+}
+
+/// Suppresses replies only after the driver receives the lookup frame.
+struct SilentPeers<'a> {
+    link: ModelLink,
+    started: &'a AtomicBool,
+    silent: &'a [Peer],
+    calls: &'a Mutex<Vec<Peer>>,
+}
+
+impl Datagram for SilentPeers<'_> {
+    fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        if self.started.load(Ordering::Relaxed) {
+            let header: &[u8; HEADER_SIZE] = bytes.first_chunk().unwrap();
+            if Header::decode(header).unwrap().starts_incoming() {
+                lock(self.calls).push(peer);
+            }
+            if self.silent.contains(&peer) {
+                return Io::Accepted(());
+            }
+        }
+        self.link.send(local, peer, bytes)
+    }
+
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        self.link.receive(bytes)
+    }
+}
+
+#[test]
+fn unlisted_lookup_needs_location_replies_to_reach_a_silent_fileserver() {
+    let [location, file] = ENDPOINTS;
+    for (silent, reaches_file) in [(&[location, file][..], false), (&[file][..], true)] {
+        let started = Arc::new(AtomicBool::new(false));
+        let on_lookup = started.clone();
+        let mut device = Script::new([
+            frame(Opcode::Getattr as u32, 2, 1, &[0; 16]),
+            frame(Opcode::Lookup as u32, 3, 1, b"one\0"),
+        ]);
+        device.on_receive = Some((
+            3,
+            Box::new(move || on_lookup.store(true, Ordering::Relaxed)),
+        ));
+        let calls = Mutex::new(Vec::new());
+        let link = SilentPeers {
+            link: ModelLink::new(Models::new().unwrap()),
+            started: &started,
+            silent,
+            calls: &calls,
+        };
+        let clock = SeededClock::from_seed(4);
+        let random = SeededRng::new(9);
+        let cell = CellName::new(b"model.invalid").unwrap();
+        with_owner(link, &cell, &clock, &random, |mut owner| {
+            let mut runner = start(&mut owner, model_config(UID), &random).unwrap();
+            run(&device, &mut runner).unwrap();
+            crate::mount::close_owner(&mut owner);
+            Ok(())
+        })
+        .unwrap();
+        let writes = lock(&device.writes);
+        let stat = writes.iter().find(|bytes| word64(bytes, 8) == 2).unwrap();
+        assert_eq!(&stat[4..8], &0_i32.to_le_bytes(), "root stat failed");
+        let calls = lock(&calls);
+        assert_eq!(calls.first(), Some(&location), "{silent:?}: {calls:?}");
+        assert_eq!(calls.contains(&file), reaches_file, "{silent:?}: {calls:?}");
+        assert_reply(&writes, 3, -110, &[]);
+    }
 }
 
 #[test]
@@ -356,12 +433,12 @@ fn short_write_rejects_original_and_stops_the_runner() {
     let witness = Script::new([frame(3, 9, 1, &[0; 16])]);
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
-    with_owner(
+    with_model_owner(
         ModelLink::new(Models::new().unwrap()),
         &clock,
         &random,
         |owner| {
-            let mut runner = start(owner, UID, &random).unwrap();
+            let mut runner = start(owner, model_config(UID), &random).unwrap();
             assert!(matches!(
                 run(&script, &mut runner),
                 Err(DriverError::ShortSend {
@@ -390,9 +467,12 @@ fn silent_start_uses_the_runners_boot_budget() {
     let random = SeededRng::new(9);
     let mut models = Models::new().unwrap();
     models.set_silent(Some(ENDPOINTS[1]));
-    with_owner(ModelLink::new(models), &clock, &random, |owner| {
+    with_model_owner(ModelLink::new(models), &clock, &random, |owner| {
         let before = clock.boot().unwrap();
-        assert_eq!(start(owner, UID, &random).err(), Some(VfsError::TimedOut));
+        assert_eq!(
+            start(owner, model_config(UID), &random).err(),
+            Some(VfsError::TimedOut)
+        );
         assert_eq!(
             clock.boot().unwrap().checked_duration_since(before),
             Some(Duration::from_secs(20))
@@ -407,12 +487,12 @@ fn silent_start_uses_the_runners_boot_budget() {
 fn adapter_preserves_ingress_and_extensions() {
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
-    with_owner(
+    with_model_owner(
         ModelLink::new(Models::new().unwrap()),
         &clock,
         &random,
         |owner| {
-            let mut core = start(owner, UID, &random).unwrap();
+            let mut core = start(owner, model_config(UID), &random).unwrap();
             assert_eq!(core.root(), NodeId(1));
             let id = RequestId(0x1234_5678_9abc_def0);
             let ingress = core.arrive(id).unwrap();
@@ -457,7 +537,7 @@ fn model_owner_refuses_a_foreign_destination_before_transport() {
     let start = clock.sample().unwrap();
     let deadline =
         deadline_after(&clock, ClockKind::Boot, &start, Duration::from_secs(20)).unwrap();
-    with_owner(
+    with_model_owner(
         ModelLink::new(Models::new().unwrap()),
         &clock,
         &random,

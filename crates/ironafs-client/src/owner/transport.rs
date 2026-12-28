@@ -19,7 +19,7 @@ use super::{
     Admission, Owner,
     calls::{CallError, Ticket, check_time, check_times, rpc},
 };
-use crate::{Datagram, Io, Received};
+use crate::{CheckedSend, Datagram, Io, Received, SendRefusal, Server};
 
 impl<D: Datagram> Owner<'_, D> {
     /// Runs due work, sends and a bounded receive turn.
@@ -86,7 +86,10 @@ impl<D: Datagram> Owner<'_, D> {
         let (boot, awake) = self.machine.due();
         let (incoming_boot, incoming_awake) = self.acceptor.due();
         (
-            boot.into_iter().chain(incoming_boot).min(),
+            boot.into_iter()
+                .chain(incoming_boot)
+                .chain(self.send_limit.as_ref().map(|limit| limit.mark))
+                .min(),
             awake.into_iter().chain(incoming_awake).min(),
         )
     }
@@ -111,10 +114,16 @@ impl<D: Datagram> Owner<'_, D> {
         let mut refusal = None;
         let mut pre = None;
         let mut post = None;
-        let result = match self.pre_send(action, &mut pre) {
-            Ok(()) => {
-                let sent = self.attempt(action, bytes);
-                post = self.clock.sample().ok();
+        let attempted = self
+            .pre_send(action, &mut pre)
+            .map_err(|(error, missing)| (Some(error), missing))
+            .and_then(|()| {
+                self.attempt(action, bytes)
+                    .map_err(|()| (Some(self.destination_refusal()), false))
+            });
+        let result = match attempted {
+            Ok(sent) => {
+                post = self.sample_clock().ok();
                 let bracket = Bracket { pre, post };
                 fault = post.is_none()
                     || self
@@ -157,7 +166,7 @@ impl<D: Datagram> Owner<'_, D> {
             }
             Err((error, missing)) => {
                 fault = missing;
-                refusal = Some(error);
+                refusal = error;
                 match action.kind {
                     SendKind::Request => SendResult::Request(RequestResult::Refused),
                     SendKind::Ack => SendResult::Ack(AckResult::Refused),
@@ -224,10 +233,15 @@ impl<D: Datagram> Owner<'_, D> {
         if call.cancel.is_set() {
             return Err(error(NotSentCause::Cancelled));
         }
-        let now = self
-            .clock
-            .sample()
-            .map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
+        let sampled = self.clock.sample();
+        if let Some(limit) = &mut self.send_limit
+            && let Err(reason) = limit.check_time(sampled)
+        {
+            let refusal = error(NotSentCause::Deadline);
+            self.stop(reason);
+            return Err(refusal);
+        }
+        let now = sampled.map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
         *pre = Some(now);
         let margin = if action.kind == SendKind::Request {
             self.margin
@@ -246,18 +260,77 @@ impl<D: Datagram> Owner<'_, D> {
         Ok(())
     }
 
-    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Io<()> {
-        let mut result = self.io.send(action.local, action.peer, bytes);
+    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
+        let mut result = self.outgoing_attempt(action, bytes)?;
         if let Io::Error(kind) = result {
             self.hint(kind);
-            result = self.io.send(action.local, action.peer, bytes);
+            result = self.outgoing_attempt(action, bytes)?;
             match result {
                 Io::Accepted(()) => {}
                 Io::Error(kind) => self.hint(kind),
                 Io::WouldBlock => result = Io::Error(kind),
             }
         }
-        result
+        Ok(result)
+    }
+
+    fn outgoing_attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
+        let kind = self.active.as_ref().ok_or(())?.link.kind;
+        match self.send_once(kind, action.local, action.peer, bytes) {
+            CheckedSend::Refused(refusal) => {
+                if let SendRefusal::Cutoff(reason) = refusal {
+                    self.stop(reason);
+                }
+                Err(())
+            }
+            CheckedSend::Attempted { result, cutoff } => {
+                if self.send_limit.is_some()
+                    && action.kind == SendKind::Request
+                    && result != Io::WouldBlock
+                    && let Some(call) = &mut self.active
+                {
+                    // Even an interrupted attempt may have handed over DATA.
+                    call.handed = true;
+                }
+                if let Some(reason) = cutoff {
+                    self.stop(reason);
+                }
+                Ok(result)
+            }
+        }
+    }
+
+    /// The only attempt path in lab mode, including same-hold repeats.
+    fn send_once(
+        &mut self,
+        kind: Server,
+        local: ironafs_rx::machine::Local,
+        peer: Peer,
+        bytes: &[u8],
+    ) -> CheckedSend<Io<()>> {
+        if let Err(refusal) = self.check_lab_send(kind, peer) {
+            return CheckedSend::Refused(refusal);
+        }
+        if let Some(limit) = &mut self.send_limit {
+            let clock = self.clock;
+            self.io
+                .send_checked(local, peer, bytes, limit.endpoints(), &mut || {
+                    limit.check_time(clock.sample())
+                })
+        } else {
+            CheckedSend::Attempted {
+                result: self.io.send(local, peer, bytes),
+                cutoff: None,
+            }
+        }
+    }
+
+    fn destination_refusal(&self) -> CallError {
+        let handed = self
+            .active
+            .as_ref()
+            .is_some_and(|call| call.handed || call.retried);
+        rpc(NotSentCause::Admission, handed)
     }
 
     fn hint(&mut self, _kind: std::io::ErrorKind) {
@@ -298,22 +371,49 @@ impl<D: Datagram> Owner<'_, D> {
             let _ = self.acceptor.refuse(ready.id);
             return;
         };
+        if let Err(refusal) = self.check_lab_send(Server::File, sponsor.key.peer) {
+            let _ = self.acceptor.refuse(ready.id);
+            self.refuse_answer(refusal, now);
+            return;
+        }
         let mut bytes = [0; PACKET_MAX];
         if let Ok(Some(len)) = self
             .acceptor
             .prepare(ready.id, now, Some(sponsor), &mut bytes)
         {
-            let result = self.io.send(
+            let result = self.send_once(
+                Server::File,
                 sponsor.key.local,
                 sponsor.key.peer,
                 bytes.get(..len).unwrap_or_default(),
             );
-            if let Io::Error(kind) = result {
-                self.hint(kind);
+            match result {
+                CheckedSend::Refused(refusal) => {
+                    self.veto |= !self.acceptor.refuse_prepared(ready.id);
+                    self.refuse_answer(refusal, now);
+                }
+                CheckedSend::Attempted { result, cutoff } => {
+                    if let Io::Error(kind) = result {
+                        self.hint(kind);
+                    }
+                    self.veto |= !self.acceptor.sent(ready.id, result == Io::Accepted(()));
+                    if let Some(reason) = cutoff {
+                        self.stop(reason);
+                    }
+                }
             }
-            if !self.acceptor.sent(ready.id, result == Io::Accepted(())) {
-                self.veto = true;
-            }
+        }
+    }
+
+    fn refuse_answer(&mut self, refusal: SendRefusal, now: Stamp) {
+        if let SendRefusal::Cutoff(reason) = refusal {
+            self.stop(reason);
+        }
+        let error = self.destination_refusal();
+        if let Some(call) = &mut self.active {
+            call.refusal = Some(error);
+            let id = call.id;
+            self.step_machine(Input::Cancel(id), Some(now));
         }
     }
 
@@ -338,8 +438,16 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let cut = read.cut || read.len > PACKET_MAX;
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
-        let now = self.clock.sample().ok();
-        let exhausted = self.before_drop(bytes, cut, now);
+        let sampled = self.clock.sample();
+        let cutoff = self
+            .send_limit
+            .as_mut()
+            .and_then(|limit| limit.check_time(sampled).err());
+        let now = sampled.ok();
+        let exhausted = self.before_drop(bytes, cut, now.filter(|_| cutoff.is_none()));
+        if let Some(reason) = cutoff {
+            self.stop(reason);
+        }
         // Account for this read's sample before closing can take another. A
         // call that it ends is `Closed` by the veto of an exhausted count.
         let result = self.route_read(read, bytes, cut, now, drained.is_some() || exhausted);

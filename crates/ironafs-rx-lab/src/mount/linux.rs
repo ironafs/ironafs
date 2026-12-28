@@ -13,11 +13,18 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
+use ironafs_client::{Datagram, MountConfig, Owner};
 use ironafs_fuse::driver::Device;
 
 use crate::{OsTime, SystemClock, SystemRandom, model::ModelLink};
 
-use super::{HELPER_INTERVAL, adapter, close_owner, serve};
+use super::{DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner, number, serve};
+
+mod timed;
+
+#[cfg(all(test, target_env = "gnu"))]
+pub(super) use timed::timed_detach;
+pub use timed::{ProcessLimit, run_timed_parent, serve_lab, serve_timed_models, start_timed_child};
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +45,18 @@ pub struct ChildIds {
 }
 
 impl ChildIds {
+    /// Parses the numeric UID and GID arguments.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a word outside the unsigned numeric ID range.
+    pub fn parse(uid: &OsStr, gid: &OsStr) -> io::Result<Self> {
+        Ok(Self {
+            uid: number(uid)?,
+            gid: number(gid)?,
+        })
+    }
+
     fn check(self) -> io::Result<()> {
         if self.uid == 0 || self.gid == 0 {
             return Err(io::Error::new(
@@ -100,20 +119,43 @@ pub fn serving_device(ids: ChildIds) -> io::Result<File> {
 /// Returns an error if the model owner cannot be constructed. Once the process
 /// watchdog starts, the serving lifecycle exits the process after shutdown.
 pub fn serve_models(device: impl Device, ids: ChildIds, link: ModelLink) -> io::Result<Infallible> {
-    let clock = SystemClock::new(OsTime);
-    adapter::with_owner(link, &clock, &SystemRandom, |owner| {
-        serve(
-            device,
-            HELPER_INTERVAL,
-            owner,
-            |owner, device| {
-                let mut runner =
-                    adapter::start(owner, ids.uid, &SystemRandom).map_err(io::Error::other)?;
-                adapter::run(device, &mut runner).map_err(io::Error::other)
-            },
-            close_owner,
-        )
+    run_models(device, ids, link, &SystemClock::new(OsTime), || {})
+}
+
+fn run_models(
+    device: impl Device,
+    ids: ChildIds,
+    link: ModelLink,
+    clock: &SystemClock<OsTime>,
+    check: impl Fn(),
+) -> io::Result<Infallible> {
+    adapter::with_model_owner(link, clock, &SystemRandom, |owner| {
+        run_mount(device, owner, adapter::model_config(ids.uid), check)
     })
+}
+
+fn run_mount(
+    device: impl Device,
+    owner: &mut Owner<'_, impl Datagram>,
+    config: MountConfig<'_>,
+    check: impl Fn(),
+) -> io::Result<Infallible> {
+    serve(
+        device,
+        HELPER_INTERVAL,
+        owner,
+        |owner, device| {
+            check();
+            let mut runner =
+                adapter::start(owner, config, &SystemRandom).map_err(io::Error::other)?;
+            adapter::run(device, &mut runner).map_err(io::Error::other)
+        },
+        |owner| {
+            check();
+            close_owner(owner);
+            check();
+        },
+    )
 }
 
 fn check_child_status(status: &str, ids: ChildIds) -> io::Result<()> {
@@ -199,6 +241,30 @@ pub(super) fn mount_and_wait(
     ids: ChildIds,
     mut command: Command,
 ) -> io::Result<ExitStatus> {
+    with_mount(
+        target,
+        outside,
+        ids,
+        || Ok(()),
+        |target, mount_id, device| {
+            command.stdin(Stdio::from(device));
+            let child = command.spawn();
+            // Command owns the parent's device copy even after spawn returns.
+            drop(command);
+            let result = child.and_then(|mut child| child.wait());
+            detach(target, mount_id)?;
+            result
+        },
+    )
+}
+
+pub(super) fn with_mount<T>(
+    target: &Path,
+    outside: &OsStr,
+    ids: ChildIds,
+    before_mount: impl FnOnce() -> io::Result<()>,
+    run: impl FnOnce(&Path, u64, File) -> io::Result<T>,
+) -> io::Result<T> {
     check_namespace(outside)?;
     ids.check()?;
     let target = target.canonicalize()?;
@@ -212,6 +278,7 @@ pub(super) fn mount_and_wait(
         .read(true)
         .write(true)
         .open("/dev/fuse")?;
+    before_mount()?;
     writeln!(
         io::stderr().lock(),
         "warning: the contents shown by this lab mount are not authenticated"
@@ -221,13 +288,7 @@ pub(super) fn mount_and_wait(
         return Err(io::Error::other("could not identify the new mount"));
     };
 
-    command.stdin(Stdio::from(device));
-    let child = command.spawn();
-    // Command owns the parent's device copy even after spawn returns.
-    drop(command);
-    let result = child.and_then(|mut child| child.wait());
-    detach(&target, mount_id)?;
-    result
+    run(&target, mount_id, device)
 }
 
 /// Whether the target still has a mount in this namespace.
@@ -345,26 +406,41 @@ fn mount_entries(table: &[u8]) -> io::Result<impl Iterator<Item = MountEntry<'_>
 }
 
 fn detach(target: &Path, mount_id: u64) -> io::Result<()> {
+    let seconds = format!("{}s", DETACH_WAIT.as_secs());
+    detach_with(target, mount_id, |flags| {
+        let mut command = Command::new("/usr/bin/timeout");
+        command.args(["--signal=KILL", &seconds, "/usr/bin/umount"]);
+        let _ = detach_command(&mut command, target, flags).status();
+        true
+    })
+    .map(|_| ())
+}
+
+/// Returns false if the attempt was interrupted before detach could be proved.
+fn detach_with(
+    target: &Path,
+    mount_id: u64,
+    mut attempt: impl FnMut(&[&str]) -> bool,
+) -> io::Result<bool> {
     for flags in [&[][..], &["-l"][..]] {
         if !mount_at(target)?.may_detach(mount_id)? {
-            return Ok(());
+            return Ok(true);
         }
-        let _ = Command::new("/usr/bin/timeout")
-            .args([
-                "--signal=KILL",
-                "10s",
-                "/usr/bin/umount",
-                "--internal-only",
-                "--no-canonicalize",
-            ])
-            .args(flags)
-            .arg("--")
-            .arg(target)
-            .status();
+        if !attempt(flags) {
+            return Ok(false);
+        }
     }
     if mount_at(target)?.may_detach(mount_id)? {
         Err(io::Error::other("mount remains after detach"))
     } else {
-        Ok(())
+        Ok(true)
     }
+}
+
+fn detach_command<'a>(command: &'a mut Command, target: &Path, flags: &[&str]) -> &'a mut Command {
+    command
+        .args(["--internal-only", "--no-canonicalize"])
+        .args(flags)
+        .arg("--")
+        .arg(target)
 }

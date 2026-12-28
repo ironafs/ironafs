@@ -3,13 +3,9 @@
 
 # The first read-only mount
 
-The current mount uses model servers inside the serving process. The test
+The model mount uses servers inside the serving process. The test
 fixture runs it in isolation with test accounts, on a machine with no
 ordinary users or real data. The contents it shows are unauthenticated.
-
-A mount against real servers still needs the lab mode, reviewed evidence
-on the exact revision and the owner's approval for each run. See the
-[lab limits](specs/first-read-only-mount.md#511-where-it-may-run).
 
 The server does not supply access or change times. When a reply has either
 field, it holds the modification time instead. STATX marks both times as
@@ -26,3 +22,24 @@ if startup through INIT, one request, or shutdown takes 30 seconds of running
 time. Time spent asleep does not count against the helper. An interrupt is
 read and ignored after the request in progress has finished.
 The lab mode also has a separate process cutoff under the lab limits.
+
+
+## Real-server lab mode
+
+Run only in the isolated Linux lab with synthetic data, reviewed evidence on
+the exact revision, an independently timed network cut, and the owner's
+approval for the run. See the [lab limits](specs/first-read-only-mount.md#511-where-it-may-run).
+
+From the fixture's private mount namespace, use an existing mount point and
+supply the outer mount namespace and the serving account's nonzero UID and GID.
+
+```text
+ironafs-rx-mount mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT
+```
+
+Use a base read/write volume name and two individual IPv4 endpoints with
+nonzero ports. The serving child binds one IPv4 socket on callback port 7001.
+Standard error identifies the real endpoints and warns that the contents are
+unauthenticated. The sending mark is 90 seconds after the parent starts its
+boot-clock budget. The run's outer limit is 120 seconds, including detach.
+A cutoff is a failed run.

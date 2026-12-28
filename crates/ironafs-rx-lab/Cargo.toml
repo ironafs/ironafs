@@ -35,3 +35,8 @@ workspace = true
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+
+# The socket fixture has its own main so libtest cannot write to the lifetime pipe.
+[[example]]
+name = "mount-socket-child"
+path = "tests/fixtures/mount/socket_child.rs"

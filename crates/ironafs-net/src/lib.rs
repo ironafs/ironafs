@@ -3,8 +3,9 @@
 
 //! The sockets under the Rx machines.
 //!
-//! The crate moves datagrams and reports what the system said. Which datagram
-//! may be sent, and what a read one means, is decided by the caller.
+//! The crate moves datagrams and reports what the system said. The caller
+//! decides what a read means and can require a final destination and clock
+//! check at each send.
 
 mod udp4;
 
