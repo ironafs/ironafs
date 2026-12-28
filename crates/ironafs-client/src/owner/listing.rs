@@ -1,0 +1,1565 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Anonymous reads inside one read/write volume through the direct connection owner.
+
+use core::{fmt, net::Ipv4Addr, time::Duration};
+use std::sync::Arc;
+
+use ironafs_proto::{
+    DataVersion, Decision, Error, ErrorKind, FileId, ObjectKind, Operation, OperationGrants,
+    Procedure, ServerUuid, Uniquifier, Vnode, VolumeId,
+    directory::Directory,
+    fs::{self, FetchPlan, FetchStatus, FileAssembly, LinkKind, Status, StatusRecord, StatusReply},
+    vl::{self, GetAddrs, Lookup, LookupDiagnostics, Site},
+};
+use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
+use ironafs_time::{Deadline, WatchRef};
+use ironafs_vfs::{LinkTarget, MAX_LINK_TARGET_BYTES};
+
+use super::calls::{PublicationEnd, check_time};
+use super::{Call, Connection, OpenRefusal, Owner, PublishError, ResultReply, Server, Ticket};
+use crate::Datagram;
+
+mod error;
+#[cfg(test)]
+mod tests;
+
+pub use error::ListingError;
+
+const MAX_VOLUME_ID: u32 = i32::MAX as u32;
+const MAX_PATH_COMPONENTS: usize = 32;
+const MAX_READ_RANGE: u64 = 1_048_576;
+// Each ancestor uses status and data. The final status can plan sixteen
+// chunks (VL/FS Q1, row 7). Each status can also retry once inside the owner.
+const MAX_LOCATION_TICKETS: usize = 2;
+const MAX_TICKETS: usize = MAX_LOCATION_TICKETS + 2 * MAX_PATH_COMPONENTS + 1 + 16;
+
+struct VolumeRead<'r> {
+    request: &'r ListingRequest<'r>,
+    mount: bool,
+    location: Location,
+    connection: ConnId,
+    tickets: Vec<Ticket>,
+    directory_versions: Vec<(FileId, u64, DataVersion)>,
+    publication: Option<ReadPublication>,
+}
+
+#[derive(Clone, Copy)]
+enum FileRead {
+    Whole { limit: u64 },
+    Range { offset: u64, length: u64 },
+}
+
+/// Inputs shared by the anonymous reads of one explicit read/write volume.
+pub struct ListingRequest<'a> {
+    /// Validated as a base volume name before sending.
+    pub volume: &'a [u8],
+    /// The configured volume-location server selected by the caller.
+    pub location: Ipv4Addr,
+    /// Whether every configured volume-location server is on loopback.
+    pub location_loopback_only: bool,
+    /// File-service addresses that this request is permitted to use.
+    pub file_addresses: &'a [Ipv4Addr],
+    /// The original deadline for every call and delivery.
+    pub deadline: Deadline,
+    /// The caller's cancel flag.
+    pub cancel: WatchRef,
+}
+
+impl fmt::Debug for ListingRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListingRequest").finish_non_exhaustive()
+    }
+}
+
+/// Incarnation evidence from a wholly decoded, name-matched location entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocationEvidence {
+    /// The read/write volume ID, if present.
+    pub read_write_id: Option<VolumeId>,
+    /// The recorded read-only ID, when usable as evidence.
+    pub read_only_id: Option<VolumeId>,
+    /// The server identity from a qualified read/write layout.
+    pub server: Option<ServerUuid>,
+}
+
+/// A failed by-ID read, with incarnation evidence when an entry was accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocatedError {
+    /// The read's failure.
+    pub error: ListingError,
+    /// Values the caller may compare before applying the failure.
+    pub evidence: Option<LocationEvidence>,
+}
+
+impl From<ListingError> for LocatedError {
+    fn from(error: ListingError) -> Self {
+        Self {
+            error,
+            evidence: None,
+        }
+    }
+}
+
+impl From<Error> for LocatedError {
+    fn from(error: Error) -> Self {
+        ListingError::from(error).into()
+    }
+}
+
+impl fmt::Display for LocatedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for LocatedError {}
+
+/// A fresh result and the location that selected the fileserver called.
+#[derive(Debug)]
+pub struct Located<T> {
+    /// The read/write volume identifier from this request's location entry.
+    pub volume: VolumeId,
+    /// The recorded read-only ID, when usable as evidence.
+    pub read_only_id: Option<VolumeId>,
+    /// The identity of the called site as supplied by the location service.
+    pub server: ServerUuid,
+    /// The result from this request.
+    pub value: T,
+}
+
+/// A reply body or object-dependent refusal that still needs its final check.
+#[must_use]
+#[derive(Debug)]
+pub struct UncheckedRead<T> {
+    answer: Result<Located<T>, LocatedError>,
+    check: ReadCheck,
+}
+
+impl<T> UncheckedRead<T> {
+    /// Gives the caller the answer to encode and the check to hold beside it.
+    ///
+    /// Compare the location evidence with any required handle incarnation.
+    /// Pass the check to [`Owner::check_read`] before writing the encoded
+    /// answer, including an object-dependent refusal. If replaced with a
+    /// driver error, drop the check and use [`Owner::claim_deadline`].
+    pub fn into_unchecked_parts(self) -> (Result<Located<T>, LocatedError>, ReadCheck) {
+        (self.answer, self.check)
+    }
+}
+
+/// The owned authority for one unchecked answer.
+///
+/// The caller holds this with the encoded answer and consumes it using
+/// [`Owner::check_read`] immediately before submission on the same owner.
+/// Starting another operation or claiming the deadline for a replacement
+/// error invalidates the check. Closing leaves it subject to the live fence.
+///
+/// ```compile_fail
+/// use ironafs_client::{Datagram, Owner, ReadCheck};
+///
+/// fn reuse(owner: &mut Owner<'_, impl Datagram>, check: ReadCheck) {
+///     let _ = owner.check_read(check);
+///     let _ = owner.check_read(check);
+/// }
+/// ```
+#[must_use]
+pub struct ReadCheck {
+    owner: Arc<()>,
+    sequence: u64,
+    tickets: Vec<Ticket>,
+    cancel: WatchRef,
+    evidence: LocationEvidence,
+    location: Location,
+    publication: ReadPublication,
+}
+
+impl fmt::Debug for ReadCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadCheck").finish_non_exhaustive()
+    }
+}
+
+struct ReadPublication {
+    end: PublicationEnd,
+    authority: Option<(ListingGrant, (FileId, Status), Decision)>,
+}
+
+/// Location qualified for this request and used as its local incarnation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Location {
+    root: FileId,
+    flags: u32,
+    site: Site,
+    address: Ipv4Addr,
+}
+
+struct ListingGrant {
+    permit: u64,
+    local: Local,
+    peer: Peer,
+    fid: FileId,
+    location: Location,
+    version: Option<DataVersion>,
+    rights: OperationGrants,
+    operation: Operation,
+    expiry: Deadline,
+}
+
+impl ListingGrant {
+    fn new(
+        link: Connection<'_>,
+        location: Location,
+        status: StatusReply,
+        operation: Operation,
+        expiry: Deadline,
+    ) -> Self {
+        Self {
+            permit: link.wire.permit,
+            local: link.wire.local,
+            peer: link.wire.peer,
+            fid: status.fid,
+            location,
+            version: status.status.extent().map(|(_, version)| version),
+            rights: status.status.grants(),
+            operation,
+            expiry,
+        }
+    }
+
+    /// The live link's permit also binds its credential context and generation.
+    fn matches(
+        &self,
+        check: &ReadCheck,
+        (fid, status): (FileId, Status),
+        decision: Decision,
+        local: Local,
+        link: Connection<'_>,
+    ) -> bool {
+        self.permit == link.wire.permit
+            && self.local == local
+            && self.peer == link.wire.peer
+            && self.fid == fid
+            && self.location == check.location
+            && self.version == status.extent().map(|(_, version)| version)
+            && self.rights.decision(self.operation) == decision
+            && check
+                .tickets
+                .last()
+                .is_some_and(|ticket| self.expiry == ticket.deadline)
+    }
+}
+
+impl<'a, D: Datagram> Owner<'a, D> {
+    /// Lists one read/write volume root in record order using the owner's
+    /// current anonymous policy. Each name contains its original octets.
+    /// This entry point returns the whole snapshot at the data reply's version.
+    ///
+    /// Use the direct first-read profile in the callback specification.
+    /// The caller owns the callback descriptors and must retire the owner
+    /// if its network generation changes.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid input, unavailable location, failed calls, invalid
+    /// directory data or a listing that cannot pass the publication fence.
+    /// The owner retains usable connections. The caller closes the owner
+    /// when the bounded run ends.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before publication prevents delivery. No
+    /// request data or tickets are retained.
+    ///
+    /// ```
+    /// use ironafs_client::{Datagram, ListingError, ListingRequest, Owner};
+    ///
+    /// fn names(
+    ///     owner: &mut Owner<'_, impl Datagram>,
+    ///     request: &ListingRequest<'_>,
+    /// ) -> Result<Vec<Vec<u8>>, ListingError> {
+    ///     owner.list_root(request)
+    /// }
+    /// ```
+    pub fn list_root(
+        &mut self,
+        request: &ListingRequest<'_>,
+    ) -> Result<Vec<Vec<u8>>, ListingError> {
+        self.list_path(request, &[], true)
+    }
+
+    /// Lists a directory by raw path components from the read/write root.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid components, an unavailable or changed directory,
+    /// missing lookup or listing authority, or a failed call or fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and request cleanup of [`Self::list_root`].
+    pub fn list_directory(
+        &mut self,
+        request: &ListingRequest<'_>,
+        path: &[&[u8]],
+    ) -> Result<Vec<Vec<u8>>, ListingError> {
+        self.list_path(request, path, false)
+    }
+
+    /// Reads one whole regular file by raw path components, up to `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid paths, failed calls, files outside the size limits,
+    /// changed extents or a failed publication fence. Returns no partial data.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and request cleanup of [`Self::list_root`].
+    pub fn read_file(
+        &mut self,
+        request: &ListingRequest<'_>,
+        path: &[&[u8]],
+        limit: u64,
+    ) -> Result<Vec<u8>, ListingError> {
+        self.pending_read = None;
+        check_path(path)?;
+        let answer = self.with_volume(request, None, |owner, read| {
+            let fid = read.resolve(owner, path)?;
+            read.file(owner, fid, FileRead::Whole { limit })
+        });
+        self.finish_read(answer)
+            .map(|located| located.value.0)
+            .map_err(|failure| failure.error.without_abort_evidence())
+    }
+
+    /// Gets the status of an object in this request's read/write volume.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an invalid file id, a volume mismatch, failed or invalid replies
+    /// or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and request cleanup of [`Self::list_root`].
+    pub fn status_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<Located<(FileId, Status)>, LocatedError> {
+        let answer = self.prepare_status_by_id(request, fid);
+        self.finish_read(answer)
+    }
+
+    /// Prepares this request's object status.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_status_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<UncheckedRead<(FileId, Status)>, LocatedError> {
+        self.pending_read = None;
+        FetchStatus::new(fid)?;
+        self.with_volume(request, Some(fid.volume), |owner, read| {
+            let (status, _, _) = read.status(owner, fid)?;
+            read.hold_answer(
+                PublicationEnd::Status,
+                None,
+                Ok((status.fid, status.status)),
+            )
+        })
+    }
+
+    pub(crate) fn prepare_mount_status(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: Option<FileId>,
+        open_directory: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+    ) -> Result<UncheckedRead<(FileId, Status)>, LocatedError> {
+        self.pending_read = None;
+        if let Some(fid) = fid {
+            FetchStatus::new(fid)?;
+        }
+        self.with_volume_check(
+            request,
+            fid.map(|id| id.volume),
+            true,
+            compare,
+            |owner, read| {
+                let (status, planning, link) =
+                    read.status(owner, fid.unwrap_or(read.location.root))?;
+                let mut authority = None;
+                if open_directory {
+                    read.mount_data_plan(status)?;
+                }
+                let answer = if open_directory && status.status.kind() == ObjectKind::Directory {
+                    let operation = Operation::ReadDirectory;
+                    let decision = status.status.grants().decision(operation);
+                    let grant = ListingGrant::new(
+                        link,
+                        read.location,
+                        status,
+                        operation,
+                        planning.deadline,
+                    );
+                    authority = Some((grant, (status.fid, status.status), decision));
+                    match decision {
+                        Decision::Granted => Ok((status.fid, status.status)),
+                        Decision::Denied => Err(ListingError::Denied(Procedure::FetchStatus)),
+                        Decision::Undecided => Err(ListingError::Undecided),
+                    }
+                } else {
+                    Ok((status.fid, status.status))
+                };
+                read.hold_answer(PublicationEnd::Status, authority, answer)
+            },
+        )
+    }
+
+    /// Lists a directory in record order with the status from its data reply.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an invalid file id, a volume mismatch, a changed or invalid
+    /// directory, missing listing authority, a failed call or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and request cleanup of [`Self::list_root`].
+    pub fn list_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<Located<(Directory, Status)>, LocatedError> {
+        let answer = self.prepare_list_by_id(request, fid);
+        self.finish_read(answer)
+    }
+
+    /// Prepares a directory in record order and its data status.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_list_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<UncheckedRead<(Directory, Status)>, LocatedError> {
+        self.prepare_list_with_location(request, fid, false, |_| Ok(()))
+    }
+
+    pub(crate) fn prepare_list_with_location(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        mount: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+    ) -> Result<UncheckedRead<(Directory, Status)>, LocatedError> {
+        self.pending_read = None;
+        FetchStatus::new(fid)?;
+        self.with_volume_check(request, Some(fid.volume), mount, compare, |owner, read| {
+            read.list(owner, fid, false, |directory, status| {
+                Ok((directory, status.status))
+            })
+        })
+    }
+
+    /// Looks up one raw name in a directory, returning the child's status and id.
+    ///
+    /// The checked directory's absence of the name returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an invalid name component or parent id, a volume mismatch, a
+    /// link or mount point, a failed or invalid reply, missing lookup
+    /// authority or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and request cleanup of [`Self::list_root`].
+    pub fn lookup_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        parent: FileId,
+        name: &[u8],
+    ) -> Result<Located<Option<(FileId, Status)>>, LocatedError> {
+        let answer = self.prepare_lookup_by_id(request, parent, name);
+        self.finish_read(answer)
+    }
+
+    /// Prepares a child lookup, including a checked directory's absence of the name.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_lookup_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        parent: FileId,
+        name: &[u8],
+    ) -> Result<UncheckedRead<Option<(FileId, Status)>>, LocatedError> {
+        self.prepare_lookup(request, parent, name, false)
+    }
+
+    pub(crate) fn prepare_lookup(
+        &mut self,
+        request: &ListingRequest<'_>,
+        parent: FileId,
+        name: &[u8],
+        mount: bool,
+    ) -> Result<UncheckedRead<Option<(FileId, Status)>>, LocatedError> {
+        self.pending_read = None;
+        check_path(&[name])?;
+        FetchStatus::new(parent)?;
+        self.with_volume_check(
+            request,
+            Some(parent.volume),
+            mount,
+            |_| Ok(()),
+            |owner, read| {
+                let (child, grant, directory_status) = read.lookup_entry(owner, parent, name)?;
+                let (end, answer) = if let Some(child) = child {
+                    let (record, _, _) = read.status_record(owner, child)?;
+                    let answer = match record {
+                        StatusRecord::Known(status)
+                            if !mount && status.status.kind() == ObjectKind::Link =>
+                        {
+                            Err(ListingError::LinkOrMount)
+                        }
+                        StatusRecord::Known(status) => Ok(Some((status.fid, status.status))),
+                        StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+                    };
+                    (PublicationEnd::Status, answer)
+                } else {
+                    (PublicationEnd::Data, Ok(None))
+                };
+                read.hold_answer(
+                    end,
+                    Some((
+                        grant,
+                        (directory_status.fid, directory_status.status),
+                        Decision::Granted,
+                    )),
+                    answer,
+                )
+            },
+        )
+    }
+
+    /// Reads at most 1 MiB of one regular file with its planning status.
+    ///
+    /// The bytes are clipped at EOF. An empty result still needs a data reply.
+    /// The later-first-chunk case is limited to lab test servers under
+    /// the file-service read specification, Q3.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an oversized range, an invalid file id, a volume mismatch, an
+    /// unsupported or changed object, a failed call or a failed fence.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Uses the publication and request cleanup of [`Self::list_root`].
+    ///
+    /// ```
+    /// use ironafs_client::{Datagram, LocatedError, ListingRequest, Located, Owner};
+    /// use ironafs_proto::{FileId, fs::Status};
+    ///
+    /// fn header(
+    ///     owner: &mut Owner<'_, impl Datagram>,
+    ///     request: &ListingRequest<'_>,
+    ///     file: FileId,
+    /// ) -> Result<Located<(Vec<u8>, Status)>, LocatedError> {
+    ///     owner.read_range_by_id(request, file, 0, 512)
+    /// }
+    /// ```
+    pub fn read_range_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        offset: u64,
+        length: u64,
+    ) -> Result<Located<(Vec<u8>, Status)>, LocatedError> {
+        let answer = self.prepare_read_range_by_id(request, fid, offset, length);
+        self.finish_read(answer)
+    }
+
+    /// Prepares up to 1 MiB of a regular file with its planning status.
+    ///
+    /// Encode the held answer, then consume its check on this owner with
+    /// [`Self::check_read`] immediately before writing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns input, location or fetch failures directly. The caller must
+    /// use [`Self::claim_deadline`] before submitting those failures.
+    /// Object-dependent refusals are held with the check.
+    ///
+    /// # Cancellation safety
+    ///
+    /// Cancellation observed before the final check prevents answer delivery.
+    pub fn prepare_read_range_by_id(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        offset: u64,
+        length: u64,
+    ) -> Result<UncheckedRead<(Vec<u8>, Status)>, LocatedError> {
+        self.prepare_range_with_location(request, fid, (offset, length), false, |_| Ok(()))
+    }
+
+    pub(crate) fn prepare_range_with_location(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+        (offset, length): (u64, u64),
+        mount: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+    ) -> Result<UncheckedRead<(Vec<u8>, Status)>, LocatedError> {
+        self.pending_read = None;
+        if length > MAX_READ_RANGE {
+            return Err(ListingError::Plan(Error {
+                procedure: Procedure::FetchData64,
+                kind: ErrorKind::RangeNotSupported,
+                field: "range length",
+            })
+            .into());
+        }
+        FetchStatus::new(fid)?;
+        self.with_volume_check(request, Some(fid.volume), mount, compare, |owner, read| {
+            read.file(owner, fid, FileRead::Range { offset, length })
+        })
+    }
+
+    /// Prepares a mount link answer under the caller's own status and data tickets.
+    pub(crate) fn prepare_mount_link(
+        &mut self,
+        request: &ListingRequest<'_>,
+        fid: FileId,
+    ) -> Result<UncheckedRead<LinkTarget>, LocatedError> {
+        self.pending_read = None;
+        FetchStatus::new(fid)?;
+        self.with_volume_check(
+            request,
+            Some(fid.volume),
+            true,
+            |_| Ok(()),
+            |owner, read| read.link(owner, fid),
+        )
+    }
+
+    /// Applies the publication fence to a held answer.
+    ///
+    /// The caller must submit the answer immediately after success, within
+    /// the same serial step and without reading another request or packet.
+    /// This consumes the check, including on failure.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a check from a different owner or from a superseded request,
+    /// or one whose time, tickets, policy or authority no longer permit it.
+    /// The caller uses the error to replace the held answer.
+    pub fn check_read(&mut self, check: ReadCheck) -> Result<(), LocatedError> {
+        let failure = |error| LocatedError {
+            error: ListingError::Publish(error),
+            evidence: Some(check.evidence),
+        };
+        if !Arc::ptr_eq(&self.identity, &check.owner) || self.pending_read != Some(check.sequence) {
+            return Err(failure(PublishError::Stale));
+        }
+        self.pending_read = None;
+        let verdict = self
+            .publish_with(
+                &check.tickets,
+                check.cancel.as_ref(),
+                check.publication.end,
+                Some(check.location.root.volume),
+                |_, _, local, link| {
+                    check
+                        .publication
+                        .authority
+                        .as_ref()
+                        .is_none_or(|(grant, status, decision)| {
+                            grant.matches(&check, *status, *decision, local, link)
+                        })
+                },
+                (),
+            )
+            .map_err(failure);
+        drop(check);
+        verdict
+    }
+
+    /// Claims the request's deadline for a held error using a fresh sample.
+    ///
+    /// The caller supplies the original deadline and, on success, immediately
+    /// submits the error in the same serial step. This claim uses only time.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a failed or doubtful clock sample or a deadline that has passed.
+    pub fn claim_deadline(&mut self, deadline: Deadline) -> Result<(), PublishError> {
+        self.pending_read = None;
+        let now = self.sample().map_err(PublishError::Refused)?;
+        check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)
+    }
+
+    fn finish_read<T>(
+        &mut self,
+        read: Result<UncheckedRead<T>, LocatedError>,
+    ) -> Result<Located<T>, LocatedError> {
+        let (answer, check) = read?.into_unchecked_parts();
+        self.check_read(check)?;
+        answer
+    }
+
+    fn list_path(
+        &mut self,
+        request: &ListingRequest<'_>,
+        path: &[&[u8]],
+        legacy_root: bool,
+    ) -> Result<Vec<Vec<u8>>, ListingError> {
+        self.pending_read = None;
+        check_path(path)?;
+        let answer = self.with_volume(request, None, |owner, read| {
+            let fid = read.resolve(owner, path)?;
+            read.list(owner, fid, legacy_root, |directory, _| {
+                listing_names(&directory)
+            })
+        });
+        self.finish_read(answer)
+            .map(|located| located.value)
+            .map_err(|failure| failure.error.without_abort_evidence())
+    }
+
+    fn with_volume<T>(
+        &mut self,
+        request: &ListingRequest<'_>,
+        required_volume: Option<VolumeId>,
+        read: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
+    ) -> Result<UncheckedRead<T>, LocatedError> {
+        self.with_volume_check(request, required_volume, false, |_| Ok(()), read)
+    }
+
+    fn with_volume_check<T>(
+        &mut self,
+        request: &ListingRequest<'_>,
+        required_volume: Option<VolumeId>,
+        mount: bool,
+        compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
+        read: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
+    ) -> Result<UncheckedRead<T>, LocatedError> {
+        let lookup = Lookup::new(request.volume, request.volume, vl::Version::ReadWrite)?;
+        self.finish_close();
+        if self.active.is_some() {
+            return Err(
+                ListingError::NotSent(Procedure::GetEntryByName, NotSentCause::Admission).into(),
+            );
+        }
+        self.drain(&[], request.cancel.as_ref(), Some(request.deadline))
+            .map_err(|failure| match failure {
+                super::PublishError::Refused(cause) => {
+                    ListingError::NotSent(Procedure::GetEntryByName, cause)
+                }
+                other => ListingError::Publish(other),
+            })?;
+        let connection =
+            self.listing_connection(Procedure::GetEntryByName, request.location, None)?;
+        let (entry, _) = self.listing_call(
+            request,
+            connection,
+            Procedure::GetEntryByName,
+            &lookup.encode()?,
+            (Lookup::REQUEST_CAP as usize, Lookup::REPLY_CAP as usize),
+            (None, |bytes: &[u8]| decode_entry(lookup, bytes).is_ok()),
+        )?;
+        let located = self.checked_reply(
+            connection,
+            decode_entry(lookup, &entry.reply.bytes).map_err(ListingError::from),
+        )?;
+        let evidence = LocationEvidence {
+            read_write_id: (located.read_write_id.0 != 0).then_some(located.read_write_id),
+            read_only_id: (1..=MAX_VOLUME_ID)
+                .contains(&located.read_only_id)
+                .then_some(VolumeId(located.read_only_id)),
+            server: located.read_write_server,
+        };
+        let result = (|| {
+            // Apply a known difference even if retiring the old connection fails.
+            let comparison = compare(evidence);
+            let retirement = self
+                .file_connection
+                .filter(|(_, previous)| evidence.server.is_some_and(|server| server != *previous))
+                .map_or(Ok(()), |(id, _)| {
+                    self.retire(id)
+                        .map_err(|cause| ListingError::Close(Server::File, cause))
+                });
+            if !mount {
+                retirement?;
+            }
+            if required_volume
+                .zip(evidence.read_write_id)
+                .is_some_and(|(required, actual)| required != actual)
+            {
+                return Err(ListingError::VolumeMismatch);
+            }
+            comparison?;
+            retirement?;
+            let mut entry_ticket = entry
+                .ticket
+                .ok_or(ListingError::Stale(Procedure::GetEntryByName))?;
+            let entry = located.entry?;
+            entry_ticket.volume = Some(entry.volume);
+            let site = entry.sites().next().ok_or(Error {
+                procedure: Procedure::GetEntryByName,
+                kind: ErrorKind::Offline,
+                field: "site flags",
+            })?;
+            let (address, address_ticket) =
+                self.resolve_site(request, connection, site, &entry_ticket)?;
+            let file_connection =
+                self.listing_connection(Procedure::FetchStatus, address, Some(site.server))?;
+            let location = Location {
+                root: FileId {
+                    volume: entry.volume,
+                    vnode: Vnode(1),
+                    uniquifier: Uniquifier(1),
+                },
+                flags: entry.flags,
+                site,
+                address,
+            };
+            let mut tickets = Vec::new();
+            tickets
+                .try_reserve_exact(MAX_LOCATION_TICKETS)
+                .map_err(|_| ListingError::Allocation)?;
+            tickets.extend([entry_ticket, address_ticket]);
+            let mut volume = VolumeRead {
+                request,
+                mount,
+                location,
+                connection: file_connection,
+                tickets,
+                directory_versions: Vec::new(),
+                publication: None,
+            };
+            let answer = read(self, &mut volume);
+            volume.into_unchecked(self, evidence, answer)
+        })();
+        result.map_err(|error| LocatedError {
+            error,
+            evidence: Some(evidence),
+        })
+    }
+
+    fn listing_connection(
+        &mut self,
+        procedure: Procedure,
+        address: Ipv4Addr,
+        identity: Option<ServerUuid>,
+    ) -> Result<ConnId, ListingError> {
+        let server = procedure_server(procedure);
+        let (service, cached) = match server {
+            Server::Location => (
+                vl::SERVICE_ID,
+                self.location_connection.map(|id| (id, None)),
+            ),
+            Server::File => (
+                fs::SERVICE_ID,
+                self.file_connection.map(|(id, uuid)| (id, Some(uuid))),
+            ),
+        };
+        let peer = self.server_peer(server, address);
+        if let Some((id, previous)) = cached {
+            if let Some(link) = self.links.get(&id)
+                && link.wire.peer == peer
+                && previous == identity
+                && self.check(server, Some(link.wire), false).is_ok()
+                && self.machine.is_open(id)
+            {
+                return Ok(id);
+            }
+            self.retire(id)
+                .map_err(|cause| ListingError::Close(server, cause))?;
+        }
+        self.check_endpoint(peer)
+            .map_err(|cause| ListingError::NotSent(procedure, cause))?;
+        if self
+            .send_limit
+            .as_ref()
+            .is_some_and(|limit| peer != Peer(limit.endpoint(server).into()))
+        {
+            return Err(ListingError::NotSent(procedure, NotSentCause::Admission));
+        }
+        let connection = self
+            .open_link(server, peer, ServiceId(service), &NullClass)
+            .map_err(|error| match error {
+                OpenRefusal::Rpc(error) => {
+                    ListingError::call(procedure, &super::CallError::Rpc(error))
+                }
+                OpenRefusal::IdentityExhausted => ListingError::IdentityExhausted(procedure),
+            })?;
+        if let Some(uuid) = identity {
+            self.file_connection = Some((connection, uuid));
+        } else {
+            self.location_connection = Some(connection);
+        }
+        Ok(connection)
+    }
+
+    fn resolve_site(
+        &mut self,
+        request: &ListingRequest<'_>,
+        connection: ConnId,
+        site: Site,
+        entry_ticket: &Ticket,
+    ) -> Result<(Ipv4Addr, Ticket), ListingError> {
+        let addresses = GetAddrs::new(site.server);
+        let (result, _) = self.listing_call(
+            request,
+            connection,
+            Procedure::GetAddrs,
+            &addresses.encode()?,
+            (GetAddrs::REQUEST_CAP as usize, GetAddrs::REPLY_CAP as usize),
+            (Some(entry_ticket), |bytes: &[u8]| {
+                addresses.decode(bytes).is_ok()
+            }),
+        )?;
+        let addresses = self.checked_reply(
+            connection,
+            addresses
+                .decode(&result.reply.bytes)
+                .map_err(ListingError::Address),
+        )?;
+        let address = addresses
+            .usable(request.location_loopback_only && request.location.is_loopback())
+            .ok_or(ListingError::Address(Error {
+                procedure: Procedure::GetAddrs,
+                kind: ErrorKind::Offline,
+                field: "unusable site address",
+            }))?;
+        let peer = self.server_peer(Server::File, address);
+        if let Some((id, _)) = self.file_connection
+            && self
+                .links
+                .get(&id)
+                .is_some_and(|link| link.wire.peer != peer)
+        {
+            self.retire(id)
+                .map_err(|cause| ListingError::Close(Server::File, cause))?;
+        }
+        if !request.file_addresses.contains(&address) {
+            return Err(ListingError::Address(Error {
+                procedure: Procedure::GetAddrs,
+                kind: ErrorKind::Offline,
+                field: "site address outside allowed set",
+            }));
+        }
+        let mut ticket = result
+            .ticket
+            .ok_or(ListingError::Stale(Procedure::GetAddrs))?;
+        ticket.resolved = Some(peer);
+        Ok((address, ticket))
+    }
+
+    /// Retires a connection whose completed reply failed protocol validation.
+    fn checked_reply<T>(
+        &mut self,
+        connection: ConnId,
+        reply: Result<T, ListingError>,
+    ) -> Result<T, ListingError> {
+        if reply.is_err() {
+            let _ = self.retire(connection);
+        }
+        reply
+    }
+
+    fn listing_call(
+        &mut self,
+        request: &ListingRequest<'_>,
+        connection: ConnId,
+        procedure: Procedure,
+        bytes: &[u8],
+        caps: (usize, usize),
+        (planning, fits): (Option<&Ticket>, impl FnMut(&[u8]) -> bool),
+    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+        self.fetch_with_link(
+            Call {
+                connection,
+                server: procedure_server(procedure),
+                bytes,
+                request_cap: caps.0,
+                reply_cap: caps.1,
+                deadline: request.deadline,
+                cancel: request.cancel.clone(),
+                planning,
+            },
+            fits,
+        )
+        .map_err(|error| ListingError::call(procedure, &error))
+    }
+}
+
+impl VolumeRead<'_> {
+    fn into_unchecked<T>(
+        self,
+        owner: &mut Owner<'_, impl Datagram>,
+        evidence: LocationEvidence,
+        answer: Result<T, ListingError>,
+    ) -> Result<UncheckedRead<T>, ListingError> {
+        let Some(publication) = self.publication else {
+            return Err(answer
+                .err()
+                .unwrap_or(ListingError::Publish(PublishError::Stale)));
+        };
+        // An accepted call has advanced the owner's non-repeating sequence.
+        owner.pending_read = Some(owner.sequence);
+        Ok(UncheckedRead {
+            answer: answer
+                .map(|value| Located {
+                    volume: self.location.root.volume,
+                    read_only_id: evidence.read_only_id,
+                    server: self.location.site.server,
+                    value,
+                })
+                .map_err(|error| LocatedError {
+                    error,
+                    evidence: Some(evidence),
+                }),
+            check: ReadCheck {
+                owner: Arc::clone(&owner.identity),
+                sequence: owner.sequence,
+                tickets: self.tickets,
+                cancel: self.request.cancel.clone(),
+                evidence,
+                location: self.location,
+                publication,
+            },
+        })
+    }
+
+    fn list<T>(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+        legacy_root: bool,
+        prepare: impl FnOnce(Directory, StatusReply) -> Result<T, ListingError>,
+    ) -> Result<T, ListingError> {
+        let (directory, grant, status) =
+            self.directory(owner, fid, Operation::ReadDirectory, legacy_root)?;
+        let result = prepare(directory, status)?;
+        self.hold_answer(
+            PublicationEnd::Data,
+            Some((grant, (status.fid, status.status), Decision::Granted)),
+            Ok(result),
+        )
+    }
+
+    fn file(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+        read: FileRead,
+    ) -> Result<(Vec<u8>, Status), ListingError> {
+        let (status, planning, _) = self.status(owner, fid)?;
+        if status.status.kind() == ObjectKind::Directory {
+            self.mount_data_plan(status)?;
+        }
+        let answer = match status.status.kind() {
+            ObjectKind::Link => Some(ListingError::LinkOrMount),
+            ObjectKind::Directory => Some(ListingError::FileExpected),
+            ObjectKind::File
+                if matches!(read, FileRead::Whole { limit }
+                    if status.status.extent().is_some_and(|(length, _)| length > limit)) =>
+            {
+                Some(ListingError::FileTooLarge)
+            }
+            ObjectKind::File => None,
+        };
+        if let Some(answer) = answer {
+            return self.hold_answer(PublicationEnd::Status, None, Err(answer));
+        }
+        let size = match match read {
+            FileRead::Whole { .. } => FileAssembly::buffer_len(status),
+            FileRead::Range { offset, length } => {
+                FileAssembly::range_buffer_len(status, offset, length)
+            }
+        } {
+            Ok(size) => size,
+            Err(error) if error.kind == ErrorKind::RangeNotSupported => {
+                return self.hold_answer(
+                    PublicationEnd::Status,
+                    None,
+                    Err(ListingError::Plan(error)),
+                );
+            }
+            Err(error) => return Err(ListingError::Plan(error)),
+        };
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| ListingError::Allocation)?;
+        bytes.resize(size, 0);
+        let mut assembly = match read {
+            FileRead::Whole { .. } => FileAssembly::new(status, &mut bytes),
+            FileRead::Range { offset, length } => {
+                FileAssembly::new_range(status, offset, length, &mut bytes)
+            }
+        }?;
+        // In this profile the status mask never decides Read. Only
+        // the caller's own successful fetches can supply these bytes.
+        while let Some(plan) = assembly.next_fetch()? {
+            let (result, _) = self.data(owner, plan, &planning, |_| true)?;
+            let bytes = &result.reply.bytes;
+            let fetched = match assembly.push(bytes) {
+                Ok(fetched) => fetched,
+                Err(error) => {
+                    // The assembler also checks agreement between individually valid replies.
+                    owner.checked_reply(
+                        self.connection,
+                        plan.decode(bytes).map_err(ListingError::from),
+                    )?;
+                    return Err(error.into());
+                }
+            };
+            if matches!(read, FileRead::Whole { .. }) {
+                check_extent(status, fetched)?;
+            }
+            self.record_data(result.ticket, fetched.fid)?;
+        }
+        assembly.finish()?;
+        self.hold_answer(PublicationEnd::Data, None, Ok((bytes, status.status)))
+    }
+
+    /// Reads a whole target without using a grant or bytes from another request.
+    fn link(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+    ) -> Result<LinkTarget, ListingError> {
+        let (status, planning, _) = self.status(owner, fid)?;
+        if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+            return self.hold_answer(PublicationEnd::Status, None, Err(ListingError::LinkOrMount));
+        }
+        let (length, _) = status.status.extent().ok_or_else(invalid_link_target)?;
+        check_mount_link_length(length).map_err(ListingError::Plan)?;
+        let plan = FetchPlan::for_symbolic_link(status)?;
+        // The narrowed profile leaves ReadLink undecided. The caller's own
+        // successful fetch supplies the bytes under the server's lookup check.
+        let (result, _) = self.data(owner, plan, &planning, |reply| {
+            LinkTarget::check(reply.data()).is_ok()
+        })?;
+        let (fetched_status, target) = owner.checked_reply(
+            self.connection,
+            plan.decode(&result.reply.bytes)
+                .and_then(|reply| {
+                    let status = reply.status_reply();
+                    let target =
+                        LinkTarget::new(reply.data()).map_err(|_| invalid_link_target())?;
+                    Ok((status, target))
+                })
+                .map_err(ListingError::from),
+        )?;
+        check_extent(status, fetched_status)?;
+        self.record_data(result.ticket, fetched_status.fid)?;
+        self.hold_answer(PublicationEnd::Data, None, Ok(target))
+    }
+
+    /// Marks the terminal answer. Status or data tickets supply authority
+    /// for answers that do not depend on a directory's access mask.
+    fn hold_answer<T>(
+        &mut self,
+        end: PublicationEnd,
+        authority: Option<(ListingGrant, (FileId, Status), Decision)>,
+        answer: Result<T, ListingError>,
+    ) -> Result<T, ListingError> {
+        self.publication = Some(ReadPublication { end, authority });
+        answer
+    }
+
+    fn resolve(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        path: &[&[u8]],
+    ) -> Result<FileId, ListingError> {
+        let mut fid = self.location.root;
+        for component in path {
+            let (entry, grant, status) = self.lookup_entry(owner, fid, component)?;
+            let Some(child) = entry else {
+                return self.hold_answer(
+                    PublicationEnd::Data,
+                    Some((grant, (status.fid, status.status), Decision::Granted)),
+                    Err(ListingError::NameAbsent),
+                );
+            };
+            fid = child;
+        }
+        Ok(fid)
+    }
+
+    fn lookup_entry(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+        name: &[u8],
+    ) -> Result<(Option<FileId>, ListingGrant, StatusReply), ListingError> {
+        let (directory, grant, status) = self.directory(owner, fid, Operation::Lookup, false)?;
+        Ok((directory.lookup(name)?.map(|entry| entry.id), grant, status))
+    }
+
+    fn status<'a>(
+        &mut self,
+        owner: &mut Owner<'a, impl Datagram>,
+        fid: FileId,
+    ) -> Result<(StatusReply, Ticket, Connection<'a>), ListingError> {
+        let (record, ticket, link) = self.status_record(owner, fid)?;
+        match record {
+            StatusRecord::Known(status) => Ok((status, ticket, link)),
+            StatusRecord::UnknownKind { refusal, .. } => {
+                self.hold_answer(PublicationEnd::Status, None, Err(refusal.into()))
+            }
+        }
+    }
+
+    fn status_record<'a>(
+        &mut self,
+        owner: &mut Owner<'a, impl Datagram>,
+        fid: FileId,
+    ) -> Result<(StatusRecord, Ticket, Connection<'a>), ListingError> {
+        self.reserve_ticket()?;
+        let call = FetchStatus::new(fid)?;
+        let mount = self.mount;
+        let decode = |bytes: &[u8]| {
+            if mount {
+                call.decode_record(bytes)
+            } else {
+                call.decode(bytes).map(StatusRecord::Known)
+            }
+        };
+        let (result, link) = owner.listing_call(
+            self.request,
+            self.connection,
+            Procedure::FetchStatus,
+            &call.encode()?,
+            (
+                FetchStatus::REQUEST_CAP as usize,
+                FetchStatus::REPLY_CAP as usize,
+            ),
+            (None, |bytes: &[u8]| decode(bytes).is_ok()),
+        )?;
+        let mut ticket = result
+            .ticket
+            .ok_or(ListingError::Stale(Procedure::FetchStatus))?;
+        let status = owner.checked_reply(
+            self.connection,
+            decode(&result.reply.bytes).map_err(ListingError::from),
+        )?;
+        if self.mount {
+            require_extent(status)?;
+        }
+        ticket.volume = Some(fid.volume);
+        self.tickets.push(ticket.clone());
+        if let Err(error) = self.check_directory_version(fid, status) {
+            return self.hold_answer(PublicationEnd::Status, None, Err(error));
+        }
+        Ok((status, ticket, link))
+    }
+
+    fn data<'a>(
+        &mut self,
+        owner: &mut Owner<'a, impl Datagram>,
+        plan: FetchPlan,
+        planning: &Ticket,
+        fits: impl Fn(fs::FetchReply<'_>) -> bool,
+    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+        self.reserve_ticket()?;
+        let (result, link) = owner.listing_call(
+            self.request,
+            self.connection,
+            Procedure::FetchData64,
+            &plan.encode()?,
+            (
+                FetchPlan::REQUEST_CAP as usize,
+                usize::try_from(plan.reply_cap()).map_err(|_| Error {
+                    procedure: Procedure::FetchData64,
+                    kind: ErrorKind::RequestInvalid,
+                    field: "reply cap",
+                })?,
+            ),
+            (Some(planning), |bytes: &[u8]| {
+                plan.decode(bytes).is_ok_and(&fits)
+            }),
+        )?;
+        Ok((result, link))
+    }
+
+    fn record_data(&mut self, ticket: Option<Ticket>, fid: FileId) -> Result<(), ListingError> {
+        let mut ticket = ticket.ok_or(ListingError::Stale(Procedure::FetchData64))?;
+        ticket.volume = Some(fid.volume);
+        self.tickets.push(ticket);
+        Ok(())
+    }
+
+    fn reserve_ticket(&mut self) -> Result<(), ListingError> {
+        if self.tickets.len() == MAX_TICKETS {
+            return Err(ListingError::CallLimit);
+        }
+        self.tickets
+            .try_reserve_exact(1)
+            .map_err(|_| ListingError::Allocation)
+    }
+
+    /// Checks data size limits before the mount decides kind or rights.
+    fn mount_data_plan(&mut self, status: StatusReply) -> Result<Option<FetchPlan>, ListingError> {
+        if !self.mount || status.status.kind() == ObjectKind::Link {
+            return Ok(None);
+        }
+        match FetchPlan::from_status(status, 0) {
+            Ok(plan) => Ok(Some(plan)),
+            Err(error) if error.kind == ErrorKind::RangeNotSupported => {
+                self.hold_answer(PublicationEnd::Status, None, Err(ListingError::Plan(error)))
+            }
+            Err(error) => Err(ListingError::Plan(error)),
+        }
+    }
+
+    /// Checks the directory's own authority before exposing a name to lookup or listing.
+    fn directory(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+        operation: Operation,
+        legacy_root: bool,
+    ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
+        let (status, planning, link) = self.status(owner, fid)?;
+        let plan = self.mount_data_plan(status)?;
+        let answer = match status.status.kind() {
+            ObjectKind::Directory => (status.status.grants().decision(operation)
+                == Decision::Denied)
+                .then_some(ListingError::Denied(Procedure::FetchStatus)),
+            _ if legacy_root => Some(
+                Error {
+                    procedure: Procedure::FetchStatus,
+                    kind: ErrorKind::FetchObjectMismatch,
+                    field: "kind",
+                }
+                .into(),
+            ),
+            ObjectKind::Link => Some(ListingError::LinkOrMount),
+            ObjectKind::File => Some(ListingError::DirectoryExpected),
+        };
+        if let Some(answer) = answer {
+            let authority = matches!(answer, ListingError::Denied(_)).then(|| {
+                let grant =
+                    ListingGrant::new(link, self.location, status, operation, planning.deadline);
+                (grant, (status.fid, status.status), Decision::Denied)
+            });
+            return self.hold_answer(PublicationEnd::Status, authority, Err(answer));
+        }
+
+        let plan = match plan.map_or_else(|| FetchPlan::from_status(status, 0), Ok) {
+            Ok(plan) => plan,
+            Err(error) if error.kind == ErrorKind::BadLength => {
+                return self.hold_answer(
+                    PublicationEnd::Status,
+                    None,
+                    Err(ListingError::Plan(error)),
+                );
+            }
+            Err(error) => return Err(ListingError::Plan(error)),
+        };
+        let is_root = fid == self.location.root;
+        let decode_body = |reply: fs::FetchReply<'_>| {
+            Directory::decode(reply.data(), fid, is_root).map_err(ListingError::from)
+        };
+        let (mut result, link) = self.data(owner, plan, &planning, |reply| {
+            reply.status_reply().status.grants().decision(operation) != Decision::Granted
+                || decode_body(reply).is_ok()
+        })?;
+        let fetched = owner.checked_reply(
+            self.connection,
+            plan.decode(&result.reply.bytes).map_err(ListingError::from),
+        )?;
+        let fetched_status = fetched.status_reply();
+        let rights = fetched_status.status.grants();
+        let decision = rights.decision(operation);
+        let directory = match decision {
+            Decision::Granted => owner.checked_reply(self.connection, decode_body(fetched)),
+            Decision::Denied => Err(ListingError::Denied(Procedure::FetchData64)),
+            Decision::Undecided => Err(ListingError::Undecided),
+        };
+        // The root-only listing accepts one whole snapshot at the data reply's
+        // version (VL/FS 5.4, point 9). Path reads bind it to planning.
+        if !legacy_root {
+            check_extent(status, fetched_status)?;
+        }
+        self.record_data(result.ticket.take(), fetched_status.fid)?;
+        let grant = ListingGrant::new(
+            link,
+            self.location,
+            fetched_status,
+            operation,
+            planning.deadline,
+        );
+        let directory = match directory {
+            Err(error @ (ListingError::Denied(_) | ListingError::Undecided)) => {
+                return self.hold_answer(
+                    PublicationEnd::Data,
+                    Some((grant, (fetched_status.fid, fetched_status.status), decision)),
+                    Err(error),
+                );
+            }
+            result => result?,
+        };
+        if !legacy_root
+            && let Some((length, version)) = fetched_status.status.extent()
+            && !self
+                .directory_versions
+                .iter()
+                .any(|&(seen, _, _)| seen == fid)
+        {
+            self.directory_versions
+                .try_reserve_exact(1)
+                .map_err(|_| ListingError::Allocation)?;
+            self.directory_versions.push((fid, length, version));
+        }
+        Ok((directory, grant, fetched_status))
+    }
+
+    /// A later status must agree with the checked directory from the first visit.
+    fn check_directory_version(
+        &self,
+        file: FileId,
+        record: StatusRecord,
+    ) -> Result<(), ListingError> {
+        if let Some(&(_, earlier_length, earlier_version)) = self
+            .directory_versions
+            .iter()
+            .find(|&&(fid, _, _)| fid == file)
+            && !matches!(record, StatusRecord::Known(reply)
+                if reply.status.kind() == ObjectKind::Directory
+                    && reply.status.extent() == Some((earlier_length, earlier_version)))
+        {
+            return Err(Error {
+                procedure: Procedure::FetchStatus,
+                kind: ErrorKind::FetchObjectMismatch,
+                field: "directory extent",
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
+fn decode_entry<'a>(lookup: Lookup<'_>, bytes: &'a [u8]) -> Result<vl::LookupReply<'a>, Error> {
+    lookup.decode(bytes, &mut LookupDiagnostics::default())
+}
+
+fn require_extent(status: StatusRecord) -> Result<(), ListingError> {
+    status.extent().map(|_| ()).ok_or(ListingError::Plan(Error {
+        procedure: Procedure::FetchStatus,
+        kind: ErrorKind::ReplyInvalid,
+        field: "status extent",
+    }))
+}
+
+fn check_extent(planned: StatusReply, fetched: StatusReply) -> Result<(), ListingError> {
+    if planned.fid == fetched.fid && planned.status.extent() == fetched.status.extent() {
+        return Ok(());
+    }
+    Err(Error {
+        procedure: Procedure::FetchData64,
+        kind: ErrorKind::FetchObjectMismatch,
+        field: "planning extent",
+    }
+    .into())
+}
+
+/// Checks a symbolic link's advertised length against the mount's target bound.
+pub(crate) fn check_mount_link_length(length: u64) -> Result<(), Error> {
+    if !(1..=MAX_LINK_TARGET_BYTES as u64).contains(&length) {
+        return Err(invalid_link_target());
+    }
+    Ok(())
+}
+
+const fn invalid_link_target() -> Error {
+    Error {
+        procedure: Procedure::FetchData64,
+        kind: ErrorKind::ReplyInvalid,
+        field: "link target",
+    }
+}
+
+fn check_path(path: &[&[u8]]) -> Result<(), ListingError> {
+    if path.len() > MAX_PATH_COMPONENTS {
+        return Err(ListingError::PathTooDeep);
+    }
+    for &component in path {
+        match component {
+            b"" => return Err(ListingError::EmptyComponent),
+            b"." => return Err(ListingError::DotComponent),
+            b".." => return Err(ListingError::DotDotComponent),
+            _ if component.contains(&0) => return Err(ListingError::NulInComponent),
+            _ if component.contains(&b'/') => return Err(ListingError::SlashInComponent),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+const fn procedure_server(procedure: Procedure) -> Server {
+    match procedure {
+        Procedure::GetEntryByName | Procedure::GetAddrs => Server::Location,
+        Procedure::FetchStatus | Procedure::FetchData64 => Server::File,
+    }
+}
+
+fn listing_names(directory: &Directory) -> Result<Vec<Vec<u8>>, ListingError> {
+    // The decoder bounds the number of records and total octets in their names.
+    let mut names = Vec::new();
+    names
+        .try_reserve_exact(directory.entries().count())
+        .map_err(|_| ListingError::Allocation)?;
+    for entry in directory.entries() {
+        let mut name = Vec::new();
+        name.try_reserve_exact(entry.name.len())
+            .map_err(|_| ListingError::Allocation)?;
+        name.extend_from_slice(entry.name);
+        names.push(name);
+    }
+    Ok(names)
+}

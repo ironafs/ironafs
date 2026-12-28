@@ -128,6 +128,8 @@
 use core::fmt;
 use core::marker::PhantomData;
 
+use ironafs_vfs::{LinkTarget, Name};
+
 use crate::Errno;
 use crate::init::{
     InitConfig, InitOutcome, InitRefused, InitRequest, MAJOR, Negotiated, negotiate,
@@ -145,17 +147,33 @@ const INIT_OUT_SIZE: usize = 64;
 const FOPEN_DIRECT_IO: u32 = 1 << 0;
 /// The permission bits a mode may show: the owner, group and other bits
 /// and the sticky bit, never set-uid (`0o4000`) or set-gid (`0o2000`).
-const SHOWN_PERMISSIONS: u16 = 0o1777;
-/// `STATX_BASIC_STATS`: the fields of `stat`, which a reply always fills.
+pub(crate) const SHOWN_PERMISSIONS: u16 = 0o1777;
+/// `STATX_BASIC_STATS`: the fields of `stat`.
 const STATX_BASIC_STATS: u32 = 0x7ff;
+/// `STATX_ATIME`: the access time is supplied.
+pub(crate) const STATX_ATIME: u32 = 0x20;
+/// `STATX_CTIME`: the change time is supplied.
+pub(crate) const STATX_CTIME: u32 = 0x80;
 /// `STATX_BTIME`: the birth time is filled.
 const STATX_BTIME: u32 = 0x800;
 /// The size of STATX's reply body: `fuse_statx_out`.
 const STATX_OUT_SIZE: usize = 288;
-/// The longest symbolic-link target, in bytes (vfs-contract 5.2).
-const MAX_LINK_TARGET: usize = 4095;
+/// The size of a directory record before its name: `ino`, `off`, `namelen`
+/// and `type`.
+const DIRENT_HEAD_SIZE: usize = 24;
+/// Each directory record is padded to a multiple of this.
+const DIRENT_ALIGN: usize = 8;
 /// Linux's `NAME_MAX`, reported as `namelen`; [`ironafs_vfs::MAX_NAME_BYTES`].
 const NAME_MAX: u32 = 255;
+
+/// The largest record needs this much room in a READDIR reply.
+#[cfg(any(test, feature = "direct-mount"))]
+pub(crate) const MAX_DIRENT_SIZE: u32 = 280;
+#[cfg(any(test, feature = "direct-mount"))]
+const _: () = assert!(
+    MAX_DIRENT_SIZE as usize
+        == (DIRENT_HEAD_SIZE + NAME_MAX as usize).next_multiple_of(DIRENT_ALIGN)
+);
 
 const _: () = assert!(NAME_MAX as usize == ironafs_vfs::MAX_NAME_BYTES);
 
@@ -180,6 +198,15 @@ impl Kind {
             Self::Symlink => 0o120_000,
         }
     }
+
+    /// The kind's `type` in a directory record (fuse-codec.md 5.1, point 5).
+    const fn record_type(self) -> u32 {
+        match self {
+            Self::Directory => 4,
+            Self::File => 8,
+            Self::Symlink => 10,
+        }
+    }
 }
 
 /// A time as the kernel's attributes carry it: seconds since the epoch,
@@ -191,7 +218,7 @@ pub struct Timestamp {
 }
 
 impl Timestamp {
-    /// Zero seconds: what an absent time's field holds.
+    /// Zero seconds and nanoseconds for STATX's absent birth time.
     const EPOCH: Self = Self {
         seconds: 0,
         nanos: 0,
@@ -209,6 +236,9 @@ impl Timestamp {
 }
 
 /// A node's attributes.
+///
+/// Every reply shows the modification time for an absent access or change
+/// time, and STATX's mask says that it is absent (fuse-codec.md 5.5, point 8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attr {
     /// The inode number shown.
@@ -217,12 +247,12 @@ pub struct Attr {
     pub size: u64,
     /// The size in 512-byte blocks.
     pub blocks: u64,
-    /// The last access.
-    pub atime: Timestamp,
+    /// The last access, if supplied.
+    pub atime: Option<Timestamp>,
     /// The last change of data.
     pub mtime: Timestamp,
-    /// The last change of status.
-    pub ctime: Timestamp,
+    /// The last change of status, if supplied.
+    pub ctime: Option<Timestamp>,
     /// The node's type.
     pub kind: Kind,
     /// The permission bits. Only the low nine and the sticky bit are
@@ -257,20 +287,53 @@ pub struct StatFs {
     pub frsize: u32,
 }
 
+/// One entry of a directory listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirEntry<'a> {
+    /// The inode number shown.
+    pub ino: u64,
+    /// The layer's cookie for the position after this entry, sent as the
+    /// record's `off`. A later READDIR can carry any entry's cookie as its
+    /// offset, not only the last one's of a reply (fuse-codec.md 5.5,
+    /// point 12).
+    pub next: u64,
+    /// The node's type, or `None` when the directory does not give it
+    /// (encoded as `0`, unknown; fuse-codec.md 5.5, point 12). A program
+    /// may skip a LOOKUP on the strength of a known kind.
+    pub kind: Option<Kind>,
+    /// The name.
+    pub name: &'a Name,
+}
+
+/// Whether a directory listing is over after the entries at hand, as the
+/// core's `read_directory` reports it (vfs-contract 5.5, point 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Nothing follows the entries.
+    Ended,
+    /// More follows. With no entry at all, the next one did not fit the
+    /// core's budget.
+    Continues,
+}
+
 /// Why an encoder refused a value (fuse-codec.md 7, point 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeError {
-    /// Data over [`MAX_DATA`](crate::MAX_DATA).
+    /// Data over the size the request asks for.
     DataTooLong,
     /// A link target empty, over 4,095 bytes, or holding a NUL.
     LinkTarget,
+    /// A listing that has not ended, with no entry that fits the size asked
+    /// for.
+    DirectoryTooSmall,
 }
 
 impl core::fmt::Display for EncodeError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str(match self {
-            Self::DataTooLong => "reply data over the 1 MiB cap",
+            Self::DataTooLong => "reply data over the read size",
             Self::LinkTarget => "link target empty, over 4,095 bytes or holding a nul",
+            Self::DirectoryTooSmall => "the next directory entry does not fit the size asked for",
         })
     }
 }
@@ -287,6 +350,7 @@ pub struct Reply {
     /// For a successful INIT reply, what it settled.
     negotiated: Option<Negotiated>,
     bytes: Vec<u8>,
+    directory_entries: usize,
 }
 
 /// Shows the reply's id and length, never its bytes: they reach the
@@ -304,6 +368,19 @@ impl fmt::Debug for Reply {
 }
 
 impl Reply {
+    /// Replaces this unfinished reply with an error for the same request.
+    /// Finishing the replacement cannot settle INIT or deliver directory records.
+    #[must_use]
+    pub fn into_error(self, errno: Errno) -> Self {
+        encode_error(self.session, self.unique, errno)
+    }
+
+    /// The number of directory records encoded, zero for other replies.
+    #[must_use]
+    pub const fn directory_entries(&self) -> usize {
+        self.directory_entries
+    }
+
     pub(crate) const fn session(&self) -> u64 {
         self.session
     }
@@ -349,7 +426,7 @@ pub mod shape {
     /// READ: data, at most the size asked for.
     #[derive(Debug)]
     pub enum Data {}
-    /// READDIR: only an error until the directory records are specified.
+    /// READDIR: whole directory records, at most the size asked for.
     #[derive(Debug)]
     pub enum Readdir {}
     /// READLINK: a link target.
@@ -375,7 +452,8 @@ pub struct ReplyTo<S> {
     /// The session that issued it.
     session: u64,
     unique: u64,
-    /// For [`shape::Data`], the most bytes the request asked for.
+    /// For [`shape::Data`] and [`shape::Readdir`], the most bytes the
+    /// request asked for.
     limit: u32,
     shape: PhantomData<S>,
 }
@@ -399,10 +477,7 @@ impl<S> ReplyTo<S> {
     /// An error reply: the header alone, with the negative error number.
     #[must_use]
     pub fn error(self, errno: Errno) -> Reply {
-        // An `Errno` is positive and small, so its negation cannot
-        // overflow; the fallback is never taken.
-        let negative = errno.get().checked_neg().unwrap_or(-Errno::EIO.get());
-        encode(self.session, self.unique, negative, 0, |_| {})
+        encode_error(self.session, self.unique, errno)
     }
 }
 
@@ -436,6 +511,12 @@ pub struct Refused<S> {
     pub reply: ReplyTo<S>,
 }
 
+fn encode_error(session: u64, unique: u64, errno: Errno) -> Reply {
+    // An Errno is positive and small, so the fallback is unreachable.
+    let negative = errno.get().checked_neg().unwrap_or(-Errno::EIO.get());
+    encode(session, unique, negative, 0, |_| {})
+}
+
 /// A reply with this error and the payload `write` appends. `len` is
 /// filled in after the payload. Every payload is a fixed size or at most
 /// [`MAX_DATA`](crate::MAX_DATA), so the length fits a `u32`; were it not to, the reply
@@ -461,6 +542,7 @@ fn encode(
         unique,
         negotiated: None,
         bytes: out,
+        directory_entries: 0,
     }
 }
 
@@ -470,15 +552,16 @@ fn put_time(out: &mut Vec<u8>, time: Timestamp) {
 
 /// Appends `fuse_attr` (88 bytes).
 fn put_attr(out: &mut Vec<u8>, attr: &Attr) {
+    let (atime, ctime) = attr.shown_times();
     put_u64(out, attr.ino);
     put_u64(out, attr.size);
     put_u64(out, attr.blocks);
-    put_time(out, attr.atime);
+    put_time(out, atime);
     put_time(out, attr.mtime);
-    put_time(out, attr.ctime);
-    put_u32(out, attr.atime.nanos);
+    put_time(out, ctime);
+    put_u32(out, atime.nanos);
     put_u32(out, attr.mtime.nanos);
-    put_u32(out, attr.ctime.nanos);
+    put_u32(out, ctime.nanos);
     put_u32(out, u32::from(attr.mode()));
     put_u32(out, attr.nlink);
     put_u32(out, attr.uid);
@@ -493,6 +576,15 @@ impl Attr {
     /// fits 16 bits, as `struct fuse_statx` carries it.
     const fn mode(&self) -> u16 {
         self.kind.type_bits() | (self.permissions & SHOWN_PERMISSIONS)
+    }
+
+    /// The access and change times written, the modification time in place
+    /// of an absent one.
+    fn shown_times(&self) -> (Timestamp, Timestamp) {
+        (
+            self.atime.unwrap_or(self.mtime),
+            self.ctime.unwrap_or(self.mtime),
+        )
     }
 }
 
@@ -530,12 +622,21 @@ impl ReplyTo<shape::Statx> {
     /// STATX's reply (fuse-codec.md 5.1, point 5): the basic fields, and
     /// the birth time when there is one (ADR 0004, N47, point 6), with the
     /// timeout zero.
+    /// The mask lacks the bit of an absent access or change time. A kernel
+    /// passes that field on all the same (12.1, FM21).
     #[must_use]
     pub fn statx(self, attr: &Attr, birth: Option<Timestamp>) -> Reply {
-        let mask = match birth {
-            Some(_) => STATX_BASIC_STATS | STATX_BTIME,
-            None => STATX_BASIC_STATS,
-        };
+        let mut mask = STATX_BASIC_STATS;
+        if attr.atime.is_none() {
+            mask &= !STATX_ATIME;
+        }
+        if attr.ctime.is_none() {
+            mask &= !STATX_CTIME;
+        }
+        if birth.is_some() {
+            mask |= STATX_BTIME;
+        }
+        let (atime, ctime) = attr.shown_times();
         encode(self.session, self.unique, 0, STATX_OUT_SIZE, |out| {
             put_u64(out, 0); // attr_valid
             put_u32(out, 0); // attr_valid_nsec
@@ -553,9 +654,9 @@ impl ReplyTo<shape::Statx> {
             put_u64(out, attr.size);
             put_u64(out, attr.blocks);
             put_u64(out, 0); // attributes_mask
-            put_sx_time(out, attr.atime);
+            put_sx_time(out, atime);
             put_sx_time(out, birth.unwrap_or(Timestamp::EPOCH));
-            put_sx_time(out, attr.ctime);
+            put_sx_time(out, ctime);
             put_sx_time(out, attr.mtime);
             out.extend_from_slice(&[0; 16]); // rdev and dev: never a device
             out.extend_from_slice(&[0; 112]); // spare
@@ -616,6 +717,70 @@ impl ReplyTo<shape::Data> {
     }
 }
 
+impl ReplyTo<shape::Readdir> {
+    /// READDIR's reply: a record for each entry, in order, up to the first
+    /// that does not fit the size asked for (fuse-codec.md 5.5, point 12).
+    /// `listing` is the core's word on whether more follows. Only a listing
+    /// that has ended, with no entries, makes an empty reply, which a program
+    /// reads as the end.
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::DirectoryTooSmall`] if the reply would be empty though
+    /// the listing goes on: the first entry does not fit, or there is none
+    /// and `listing` is [`Listing::Continues`]. The layer answers
+    /// [`Errno::EINVAL`].
+    pub fn directory<'a>(
+        self,
+        entries: impl IntoIterator<Item = DirEntry<'a>>,
+        listing: Listing,
+    ) -> Result<Reply, Refused<shape::Readdir>> {
+        let mut records = Vec::new();
+        let mut rest = listing;
+        let mut count = 0;
+        for entry in entries {
+            if !put_dirent(&mut records, &entry, self.limit) {
+                rest = Listing::Continues;
+                break;
+            }
+            // Each counted entry occupies at least a record header in the bounded buffer.
+            count += 1;
+        }
+        if records.is_empty() && rest == Listing::Continues {
+            return Err(Refused {
+                error: EncodeError::DirectoryTooSmall,
+                reply: self,
+            });
+        }
+        let mut reply = encode(self.session, self.unique, 0, records.len(), |out| {
+            out.extend_from_slice(&records);
+        });
+        reply.directory_entries = count;
+        Ok(reply)
+    }
+}
+
+/// Appends an entry's record, zero-padded, if `out` then holds at most
+/// `limit` bytes. Otherwise it leaves `out` alone and returns `false`.
+fn put_dirent(out: &mut Vec<u8>, entry: &DirEntry<'_>, limit: u32) -> bool {
+    let name = entry.name.as_bytes();
+    let end = DIRENT_HEAD_SIZE
+        .checked_add(name.len())
+        .and_then(|size| size.checked_next_multiple_of(DIRENT_ALIGN))
+        .and_then(|size| size.checked_add(out.len()))
+        .filter(|end| u32::try_from(*end).is_ok_and(|end| end <= limit));
+    let (Some(end), Ok(namelen)) = (end, u32::try_from(name.len())) else {
+        return false;
+    };
+    put_u64(out, entry.ino);
+    put_u64(out, entry.next);
+    put_u32(out, namelen);
+    put_u32(out, entry.kind.map_or(0, Kind::record_type));
+    out.extend_from_slice(name);
+    out.resize(end, 0);
+    true
+}
+
 impl ReplyTo<shape::Readlink> {
     /// READLINK's reply: the target's bytes, with no NUL.
     ///
@@ -624,7 +789,7 @@ impl ReplyTo<shape::Readlink> {
     /// [`EncodeError::LinkTarget`] for an empty target, one over 4,095
     /// bytes, or one holding a NUL.
     pub fn readlink(self, target: &[u8]) -> Result<Reply, Refused<shape::Readlink>> {
-        if target.is_empty() || target.len() > MAX_LINK_TARGET || target.contains(&0) {
+        if LinkTarget::check(target).is_err() {
             return Err(Refused {
                 error: EncodeError::LinkTarget,
                 reply: self,

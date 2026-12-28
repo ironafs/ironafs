@@ -1,0 +1,328 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Timestamped loopback peers for the socket-backed mount.
+
+use std::{
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
+
+use ironafs_rx::{
+    ServiceId,
+    packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_request},
+};
+use ironafs_test_support::lock;
+use ironafs_time::BootInstant;
+
+use super::{cutoff::process_ended, *};
+use crate::{
+    CALLBACK_PORT, IDENTITY_QUESTION,
+    model::{ENDPOINTS, Models},
+};
+
+pub(super) const SOCKET_BYTES: &[u8] = b"served by the loopback socket fixture\n";
+
+const CLIENT: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, CALLBACK_PORT);
+const MARK_FENCE: &[u8] = b"before mark";
+const EXIT_FENCE: &[u8] = b"after exit";
+const QUIET_FENCE: &[u8] = b"after quiet window";
+
+#[derive(Debug)]
+struct Packet {
+    received_by: BootInstant,
+    header: Header,
+    port: u16,
+}
+
+#[derive(Default)]
+struct Trace {
+    packets: Vec<Packet>,
+    mark_fences: Vec<(u16, usize)>,
+    exit_fences: Vec<(u16, usize)>,
+    quiet_fences: usize,
+}
+
+pub(super) struct Peers {
+    sockets: [UdpSocket; 2],
+    trace: Arc<Mutex<Trace>>,
+    file_silent: Arc<AtomicBool>,
+    timely_fences: Vec<u16>,
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Peers {
+    pub(super) fn start() -> Self {
+        let sockets = [(); 2].map(|()| {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            socket
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let file_silent = Arc::new(AtomicBool::new(false));
+        let trace = Arc::new(Mutex::new(Trace::default()));
+        let mut models = Models::with_file_address(Ipv4Addr::LOCALHOST).unwrap();
+        models.replace_file(4, SOCKET_BYTES.to_vec()).unwrap();
+        let models = Arc::new(Mutex::new(models));
+        let threads = sockets
+            .iter()
+            .zip(ENDPOINTS)
+            .map(|(socket, endpoint)| {
+                let socket = socket.try_clone().unwrap();
+                let (stop, file_silent, trace, models) = (
+                    stop.clone(),
+                    file_silent.clone(),
+                    trace.clone(),
+                    models.clone(),
+                );
+                thread::spawn(move || {
+                    record(&socket, endpoint, &trace, &models, &stop, &file_silent);
+                })
+            })
+            .collect();
+        Self {
+            sockets,
+            trace,
+            file_silent,
+            timely_fences: Vec::new(),
+            stop,
+            threads,
+        }
+    }
+
+    pub(super) fn endpoints(&self) -> [String; 2] {
+        self.sockets
+            .each_ref()
+            .map(|socket| socket.local_addr().unwrap().to_string())
+    }
+
+    pub(super) fn silence_file(&self) -> usize {
+        let trace = lock(&self.trace);
+        self.file_silent.store(true, Ordering::Release);
+        trace.packets.len()
+    }
+
+    #[track_caller]
+    pub(super) fn wait_for_file_call(
+        &self,
+        fixture: &Fixture,
+        after: usize,
+        pid: u32,
+        mut request: Child,
+    ) -> Child {
+        let port = self.sockets[1].local_addr().unwrap().port();
+        if poll_awake(WITNESS_WAIT, || {
+            lock(&self.trace)
+                .packets
+                .iter()
+                .skip(after)
+                .any(|p| p.port == port && p.header.starts_incoming())
+        }) {
+            return request;
+        }
+        let serving = !process_ended(pid);
+        let status = request.try_wait();
+        eprintln!(
+            "no file request reached the silent peer, serving child {pid} running: {serving}, client status: {status:?}, {:?} left to mark",
+            fixture.mark_left(),
+        );
+        {
+            let trace = lock(&self.trace);
+            eprintln!(
+                "{} packets recorded since silence",
+                trace.packets.len() - after
+            );
+            for Packet { port, header, .. } in trace.packets.iter().skip(after) {
+                eprintln!(
+                    "port {port}, type {}, flags {:#04x}, sequence {}, call {}",
+                    header.packet_type, header.flags, header.sequence, header.call
+                );
+            }
+        }
+        if matches!(status, Ok(None)) {
+            let _ = request.kill();
+        }
+        let output = request_output(request);
+        panic!("no file request reached the silent peer, client output: {output:?}");
+    }
+
+    pub(super) fn queue_idle(&self) {
+        let mut bytes = [0; PACKET_MAX];
+        let len = encode_request(
+            SendHeader {
+                epoch: 700,
+                connection: 8,
+                call: 1,
+                serial: 1,
+                service: ServiceId(1),
+            },
+            &IDENTITY_QUESTION,
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(self.sockets[1].send_to(&bytes[..len], CLIENT).unwrap(), len);
+    }
+
+    pub(super) fn assert_no_callback_answers(&self) {
+        assert!(
+            lock(&self.trace)
+                .packets
+                .iter()
+                .all(|packet| packet.header.from_initiator())
+        );
+    }
+
+    pub(super) fn fence_before_mark(&mut self, mark: BootInstant) {
+        let clock = SystemClock::new(OsTime);
+        let fence_at = BootDeadline::at(mark);
+        let margin = Duration::from_millis(20);
+        loop {
+            let left = fence_at.remaining(clock.boot().unwrap());
+            let Some(until_fence) = left.checked_sub(margin).filter(|time| !time.is_zero()) else {
+                break;
+            };
+            thread::sleep(until_fence.min(Duration::from_millis(100)));
+        }
+        for socket in &self.sockets {
+            let address = socket.local_addr().unwrap();
+            assert_eq!(
+                socket.send_to(MARK_FENCE, address).unwrap(),
+                MARK_FENCE.len()
+            );
+            if clock.boot().unwrap() < mark {
+                self.timely_fences.push(address.port());
+            }
+        }
+    }
+
+    pub(super) fn assert_quiet(&self, mark: Option<BootInstant>) {
+        // Each loopback socket consumes queued traffic before its own fence.
+        // This makes the quiet window independent of when the readers ran.
+        for socket in &self.sockets {
+            assert_eq!(
+                socket
+                    .send_to(EXIT_FENCE, socket.local_addr().unwrap())
+                    .unwrap(),
+                EXIT_FENCE.len()
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
+        for socket in &self.sockets {
+            assert_eq!(
+                socket
+                    .send_to(QUIET_FENCE, socket.local_addr().unwrap())
+                    .unwrap(),
+                QUIET_FENCE.len()
+            );
+        }
+        assert!(poll_awake(WITNESS_WAIT, || lock(&self.trace).quiet_fences
+            == self.sockets.len()));
+        let trace = lock(&self.trace);
+        for socket in &self.sockets {
+            let port = socket.local_addr().unwrap().port();
+            let (_, exit) = trace.exit_fences.iter().find(|&&(p, _)| p == port).unwrap();
+            assert!(trace.packets.iter().any(|packet| packet.port == port));
+            assert!(
+                trace.packets[*exit..]
+                    .iter()
+                    .all(|packet| packet.port != port),
+                "packets arrived after the exit fence on port {port}"
+            );
+            if let Some(mark) = mark {
+                let before = trace
+                    .mark_fences
+                    .iter()
+                    .find(|&&(p, _)| p == port && self.timely_fences.contains(&p))
+                    .map_or(0, |&(_, index)| index);
+                for packet in trace.packets[before..]
+                    .iter()
+                    .filter(|packet| packet.port == port)
+                {
+                    assert!(
+                        packet.received_by < mark,
+                        "pre-mark arrival unproved at {mark:?}: {packet:?}"
+                    );
+                }
+            }
+        }
+        let _rebound = UdpSocket::bind(CLIENT).unwrap();
+    }
+}
+
+impl Drop for Peers {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        for reader in self.threads.drain(..) {
+            if let Err(error) = reader.join()
+                && !thread::panicking()
+            {
+                std::panic::resume_unwind(error);
+            }
+        }
+    }
+}
+
+fn record(
+    socket: &UdpSocket,
+    endpoint: ironafs_rx::Peer,
+    trace: &Mutex<Trace>,
+    models: &Mutex<Models>,
+    stop: &AtomicBool,
+    file_silent: &AtomicBool,
+) {
+    let clock = SystemClock::new(OsTime);
+    let mut bytes = [0; PACKET_MAX + 1];
+    let [_, file] = ENDPOINTS;
+    let address = socket.local_addr().unwrap();
+    let port = address.port();
+    while !stop.load(Ordering::Acquire) {
+        let (len, source) = match socket.recv_from(&mut bytes) {
+            Ok(read) => read,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => panic!("peer receive failed: {error}"),
+        };
+        let received_by = clock.boot().unwrap();
+        if source == address {
+            let mut trace = lock(trace);
+            let fence = (port, trace.packets.len());
+            match &bytes[..len] {
+                MARK_FENCE => trace.mark_fences.push(fence),
+                EXIT_FENCE => trace.exit_fences.push(fence),
+                QUIET_FENCE => trace.quiet_fences += 1,
+                _ => panic!("unexpected peer fence"),
+            }
+            continue;
+        }
+        assert_eq!(source, SocketAddr::from(CLIENT));
+        let header = Header::decode(bytes[..HEADER_SIZE].try_into().unwrap()).unwrap();
+        lock(trace).packets.push(Packet {
+            received_by,
+            header,
+            port,
+        });
+        // Every fresh lookup needs the location peer before it can call the file peer.
+        if (endpoint != file || !file_silent.load(Ordering::Acquire))
+            && let Some(replies) = lock(models).exchange(endpoint, &bytes[..len])
+        {
+            for reply in replies {
+                assert_eq!(socket.send_to(&reply, source).unwrap(), reply.len());
+            }
+        }
+    }
+}

@@ -18,6 +18,18 @@ name = "ironafs-cli"
 version = "0.0.0"
 
 [[package]]
+name = "ironafs-client"
+version = "0.0.0"
+dependencies = [
+ "ironafs-config",
+ "ironafs-proto",
+ "ironafs-rx",
+ "ironafs-test-support",
+ "ironafs-time",
+ "ironafs-vfs",
+]
+
+[[package]]
 name = "ironafs-config"
 version = "0.0.0"
 dependencies = [
@@ -45,8 +57,17 @@ dependencies = [
 name = "ironafs-fuse"
 version = "0.0.0"
 dependencies = [
+ "ironafs-os",
  "ironafs-test-support",
+ "ironafs-time",
  "ironafs-vfs",
+]
+
+[[package]]
+name = "ironafs-net"
+version = "0.0.0"
+dependencies = [
+ "ironafs-rx",
 ]
 
 [[package]]
@@ -54,10 +75,36 @@ name = "ironafs-os"
 version = "0.0.0"
 
 [[package]]
+name = "ironafs-proto"
+version = "0.0.0"
+dependencies = [
+ "ironafs-test-support",
+ "ironafs-time",
+ "ironafs-xdr",
+]
+
+[[package]]
 name = "ironafs-rx"
 version = "0.0.0"
 dependencies = [
+ "ironafs-test-support",
  "ironafs-time",
+]
+
+[[package]]
+name = "ironafs-rx-lab"
+version = "0.0.0"
+dependencies = [
+ "ironafs-client",
+ "ironafs-config",
+ "ironafs-fuse",
+ "ironafs-net",
+ "ironafs-os",
+ "ironafs-proto",
+ "ironafs-rx",
+ "ironafs-test-support",
+ "ironafs-time",
+ "ironafs-vfs",
 ]
 
 [[package]]

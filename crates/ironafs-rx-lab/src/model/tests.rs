@@ -1,0 +1,280 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Model transport and fixture checks.
+
+use ironafs_proto::{FileId, Uniquifier, Vnode, directory::Directory};
+use ironafs_rx::packet::{HEADER_SIZE, encode_request};
+
+use super::*;
+
+#[test]
+fn transport_guards_destination() {
+    let mut link = ModelLink::new(Models::new().unwrap());
+    let fixture = Listing::new(FILE).unwrap();
+    let request = &fixture.requests[0];
+    let mut bytes = [0; PACKET_MAX];
+    let key = SendHeader {
+        epoch: 1,
+        connection: 4,
+        call: 1,
+        serial: 1,
+        service: ServiceId(vl::SERVICE_ID),
+    };
+    let len = encode_request(key, request, &mut bytes).unwrap();
+    let peer = Peer(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(192, 0, 2, 99),
+        vl::PORT,
+    )));
+    assert_eq!(
+        link.send(LINK_ENDPOINT, peer, &bytes[..len]),
+        Io::Error(io::ErrorKind::InvalidInput)
+    );
+    assert!(matches!(link.receive(&mut bytes), Io::WouldBlock));
+
+    let mut request_packet = [0; PACKET_MAX];
+    let len = encode_request(key, request, &mut request_packet).unwrap();
+    assert_eq!(
+        link.send(LINK_ENDPOINT, ENDPOINTS[0], &request_packet[..len]),
+        Io::Accepted(())
+    );
+    let Io::Accepted(received) = link.receive(&mut bytes) else {
+        panic!("missing model location reply")
+    };
+    assert_eq!(received.peer, ENDPOINTS[0]);
+    assert_eq!(
+        &bytes[HEADER_SIZE..received.len],
+        ironafs_test_support::wire::fixture(include_str!(
+            "../../../ironafs-proto/tests/fixtures/vl/vl-entry-rw-only.reply.hex"
+        ))
+    );
+}
+
+#[test]
+fn model_tree_shapes_and_changes_decode() {
+    let mut models = Models::new().unwrap();
+    let fid = |vnode| FileId {
+        volume: VOLUME_ID,
+        vnode: Vnode(vnode),
+        uniquifier: Uniquifier(1),
+    };
+    for (node, count) in [(1, 12), (3, 2), (5, 770)] {
+        let object = &models.tree[&node];
+        let bytes = object.fetch(0, 999_999_999).unwrap();
+        let decoded = Directory::decode(&bytes, fid(node), node == 1).unwrap();
+        assert_eq!(decoded.entries().count(), count);
+    }
+    for (node, len) in [
+        (2, 0),
+        (4, 1),
+        (6, 262_144),
+        (8, 786_441),
+        (10, 4_194_304),
+        (12, 2_147_221_505),
+        (16, 8_388_617),
+    ] {
+        let request = fs::FetchStatus::new(fid(node)).unwrap();
+        let status = models.file_reply(&request.encode().unwrap()).unwrap();
+        assert_eq!(
+            request.decode(&status).unwrap().status.extent().unwrap().0,
+            len
+        );
+    }
+    let plan = fs::FetchPlan::new(fid(8), ObjectKind::File, 786_441, 786_432).unwrap();
+    let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
+    let reply = plan.decode(&reply).unwrap();
+    assert_eq!(reply.data(), [49, 50, 51, 52, 53, 54, 55, 56, 57]);
+
+    assert!(matches!(
+        models.tree[&16].data,
+        Contents::Pattern(8_388_617)
+    ));
+    for (offset, count) in [(4_194_304, 262_144), (8_388_608, 9)] {
+        let plan = fs::FetchPlan::new(fid(16), ObjectKind::File, 8_388_617, offset).unwrap();
+        let offset = usize::try_from(offset).unwrap();
+        let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
+        let bytes = plan.decode(&reply).unwrap().data();
+        assert_eq!(bytes.len(), count);
+        assert!(
+            bytes
+                .iter()
+                .copied()
+                .eq((offset..offset + count).map(|position| u8::try_from(position % 251).unwrap()))
+        );
+    }
+
+    models.replace_file(4, b"changed".to_vec()).unwrap();
+    let plan = fs::FetchPlan::new(fid(4), ObjectKind::File, 7, 0).unwrap();
+    let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
+    assert_eq!(plan.decode(&reply).unwrap().data(), b"changed");
+    models.replace_directory(3, &[("added", 4)]).unwrap();
+    let object = &models.tree[&3];
+    let bytes = object.fetch(0, 999_999_999).unwrap();
+    let decoded = Directory::decode(&bytes, fid(3), false).unwrap();
+    assert_eq!(decoded.lookup(b"added").unwrap().unwrap().name, b"added");
+}
+
+#[test]
+fn model_transport_delivers_a_piece_and_silence_through_the_owner() {
+    use ironafs_client::{Context, ListingRequest, Owner, Policy, Server, time::deadline_after};
+    use ironafs_config::{CellName, Protocol};
+    use ironafs_rx::{NotSentCause, NullClass, RpcError};
+    use ironafs_test_support::{Flag, SeededClock, SeededRng};
+    use ironafs_time::{Clock as _, ClockKind};
+    use std::{sync::Arc, time::Duration};
+
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    let identity = crate::Identity::draw(&random).unwrap();
+    let procedures = identity.procedures();
+    let cell = CellName::new(b"model.invalid").unwrap();
+    let policy = Policy::new(
+        Context {
+            cell: &cell,
+            protocol: Protocol::Afs3,
+            configuration: 1,
+            credential: (1, 1),
+        },
+        None,
+        None,
+        false,
+        false,
+    );
+    let file = FileId {
+        volume: VolumeId(0x2000_0009),
+        vnode: Vnode(6),
+        uniquifier: Uniquifier(1),
+    };
+
+    for silent in [false, true] {
+        let mut models = Models::new().unwrap();
+        if silent {
+            models.set_silent(Some(ENDPOINTS[1]));
+        }
+        let link = ModelLink::new(models);
+        let controls = link.models();
+        let mut owner = Owner::new(
+            link,
+            &clock,
+            &random,
+            LINK_ENDPOINT,
+            Some(policy),
+            (&procedures, &crate::IDENTITY_QUESTION),
+            (Duration::from_millis(50), 300_000),
+        )
+        .unwrap()
+        .with_allowed_endpoints(&ENDPOINTS);
+        let deadline = deadline_after(
+            &clock,
+            ClockKind::Boot,
+            &clock.sample().unwrap(),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        let request = ListingRequest {
+            volume: b"vol.only1",
+            location: LOCATION,
+            location_loopback_only: false,
+            file_addresses: &[FILE],
+            deadline,
+            cancel: Arc::new(Flag::default()),
+        };
+        let response = owner.read_range_by_id(&request, file, 0, 262_144);
+        if silent {
+            assert!(matches!(
+                response.unwrap_err().error,
+                ironafs_client::ListingError::NoReply(
+                    ironafs_proto::Procedure::FetchStatus,
+                    ironafs_rx::NoReplyCause::Deadline
+                )
+            ));
+        } else {
+            let (bytes, _) = response.unwrap().value;
+            assert_eq!(bytes.len(), 262_144);
+            assert!(bytes.iter().zip((0_u8..=250).cycle()).all(|(&a, b)| a == b));
+            controls
+                .borrow_mut()
+                .replace_file(6, b"changed".to_vec())
+                .unwrap();
+            let (updated, _) = owner
+                .read_range_by_id(&request, file, 0, 262_144)
+                .unwrap()
+                .value;
+            assert_eq!(updated, b"changed");
+        }
+        crate::mount::close_owner(&mut owner);
+        assert_eq!(
+            owner.open(
+                Server::Location,
+                ENDPOINTS[0],
+                ServiceId(vl::SERVICE_ID),
+                &NullClass
+            ),
+            Err(RpcError::NotSent(NotSentCause::Closed))
+        );
+    }
+}
+
+#[test]
+fn file_requests_match_independent_wire_words() {
+    let model = Models::new().unwrap();
+    let status = [132_u32, 0x2000_0009, 8, 1];
+    let fetch = [65_537_u32, 0x2000_0009, 8, 1, 0, 786_432, 0, 262_144];
+    let bytes = |words: &[u32]| {
+        words
+            .iter()
+            .flat_map(|word| word.to_be_bytes())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(model.file_reply(&bytes(&status)).unwrap().len(), 120);
+    let reply = model.file_reply(&bytes(&fetch)).unwrap();
+    assert_eq!(
+        &reply[..17],
+        &[0, 0, 0, 0, 0, 0, 0, 9, 49, 50, 51, 52, 53, 54, 55, 56, 57]
+    );
+    assert_eq!(reply.len(), 137);
+    for (node, wanted, count) in [(1, 999_999_999, 2048_u32), (2, 262_144, 0)] {
+        let fetch = [65_537, 0x2000_0009, node, 1, 0, 0, 0, wanted];
+        let reply = model.file_reply(&bytes(&fetch)).unwrap();
+        assert_eq!(word(&reply, 4), Some(count));
+    }
+    for (index, wrong) in [(0, 65_537), (1, 8), (2, 99), (3, 8)] {
+        let mut request = status;
+        request[index] = wrong;
+        assert_eq!(model.file_reply(&bytes(&request)), None, "{request:?}");
+    }
+    for (index, wrong) in [
+        (0, 132),
+        (1, 1),
+        (2, 99),
+        (3, 8),
+        (4, 1),
+        (5, 1),
+        (5, 1_048_576),
+        (6, 1),
+        (7, 9),
+        (7, 999_999_999),
+    ] {
+        let mut request = fetch;
+        request[index] = wrong;
+        assert_eq!(model.file_reply(&bytes(&request)), None, "{request:?}");
+    }
+    for request in [
+        [65_537, 0x2000_0009, 1, 1, 0, 0, 0, 262_144],
+        [65_537, 0x2000_0009, 1, 1, 0, 262_144, 0, 999_999_999],
+        [65_537, 0x2000_0009, 6, 1, 0, 262_144, 0, 262_144],
+        [65_537, 0x2000_0009, 12, 1, 0, 0, 0, 262_144],
+    ] {
+        assert_eq!(model.file_reply(&bytes(&request)), None, "{request:?}");
+    }
+    for request in [bytes(&status), bytes(&fetch)] {
+        for size in 0..request.len() {
+            assert_eq!(model.file_reply(&request[..size]), None, "{size}");
+        }
+        let mut trailing = request;
+        trailing.push(0);
+        assert_eq!(model.file_reply(&trailing), None);
+        trailing.extend([0; 3]);
+        assert_eq!(model.file_reply(&trailing), None);
+    }
+}

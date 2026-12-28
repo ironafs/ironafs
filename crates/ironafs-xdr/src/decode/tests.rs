@@ -329,17 +329,23 @@ fn opaque_owned_with_huge_length_reserves_nothing() {
     assert_eq!(seen, []);
 }
 
+#[track_caller]
+fn assert_opaque_owned_truncates_before_reserving(bytes: &[u8]) {
+    let (result, seen) = decode_with!(&MESSAGE, bytes, |decoder| { decoder.opaque_owned(&TITLE) });
+    let error = result.unwrap_err();
+    assert_error(&error, ErrorKind::Truncated, None, Some(0));
+    assert_eq!(error.extent(), Some(bytes.len()));
+    assert_eq!(seen, []);
+}
+
 #[test]
-fn opaque_owned_short_of_data_or_padding_is_truncated_before_reserving() {
-    let input = [0, 0, 0, 5, 1, 2, 3, 4, 5];
-    for bytes in [&input[..6], &input[..]] {
-        let (result, seen) =
-            decode_with!(&MESSAGE, bytes, |decoder| { decoder.opaque_owned(&TITLE) });
-        let error = result.unwrap_err();
-        assert_error(&error, ErrorKind::Truncated, None, Some(0));
-        assert_eq!(error.extent(), Some(bytes.len()));
-        assert_eq!(seen, []);
-    }
+fn opaque_owned_short_of_its_data_is_truncated_before_reserving() {
+    assert_opaque_owned_truncates_before_reserving(&[0, 0, 0, 5, 1, 2]);
+}
+
+#[test]
+fn opaque_owned_short_of_padding_is_truncated_before_reserving() {
+    assert_opaque_owned_truncates_before_reserving(&[0, 0, 0, 5, 1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -738,8 +744,21 @@ fn fixed_array_after_an_element_error_builds_no_element() {
     );
 }
 
+#[derive(Debug)]
+struct InnerLabels;
+impl<'a> super::Decode<'a> for InnerLabels {
+    const S_MIN: u64 = 4;
+    const DEPTH: u32 = 1;
+    const HEAP_RATIO: Option<u64> = Some(7);
+    const RESERVATIONS: Option<u64> = Some(1);
+
+    fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+        decoder.array::<Label>(&WIDE).map(|_| InnerLabels)
+    }
+}
+
 #[test]
-fn nested_array_child_element_obeys_the_tighter_limit() {
+fn nested_array_child_element_past_parent_limit_is_parent_cap_exceeded() {
     // The outer array (cap 8, limit 12) holds one inner array of labels
     // whose own cap (16, limit 24) is wider. The inner count of 1 needs 4
     // bytes from 8, within the outer limit; its label's length word at 8
@@ -749,21 +768,9 @@ fn nested_array_child_element_obeys_the_tighter_limit() {
         bound: None,
         bytes: 8,
     };
-    #[derive(Debug)]
-    struct Inner;
-    impl<'a> super::Decode<'a> for Inner {
-        const S_MIN: u64 = 4;
-        const DEPTH: u32 = 1;
-        const HEAP_RATIO: Option<u64> = Some(7);
-        const RESERVATIONS: Option<u64> = Some(1);
-
-        fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
-            decoder.array::<Label>(&WIDE).map(|_| Inner)
-        }
-    }
     let input = [&[0, 0, 0, 1][..], &[0, 0, 0, 1], &[0, 0, 0, 4], b"abcd"].concat();
     let (result, seen) = decode_with!(&MESSAGE, &input, |decoder| {
-        decoder.array::<Inner>(&OUTER).map(|v| v.len())
+        decoder.array::<InnerLabels>(&OUTER).map(|v| v.len())
     });
     assert_error(
         &result.unwrap_err(),
@@ -773,10 +780,14 @@ fn nested_array_child_element_obeys_the_tighter_limit() {
     );
     let names: Vec<&str> = seen.iter().map(|reservation| reservation.name).collect();
     assert_eq!(names, ["test.m.outer", "test.m.wide"]);
+}
 
-    // The inner limit at 24 now comes first. The second label ends at 28.
+#[test]
+fn nested_array_child_element_past_inner_limit_is_inner_cap_exceeded() {
+    // The inner limit at 24 comes first. The second label ends at 28.
     let input = b"\0\0\0\x01\0\0\0\x02\0\0\0\x04abcd\0\0\0\x08efghijkl";
-    let (result, _) = decode_with!(&MESSAGE, input, |decoder| decoder.array::<Inner>(&FEW));
+    let (result, _) = decode_with!(&MESSAGE, input, |decoder| decoder
+        .array::<InnerLabels>(&FEW));
     assert_error(
         &result.unwrap_err(),
         ErrorKind::CapExceeded,

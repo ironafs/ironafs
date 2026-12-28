@@ -1,0 +1,394 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The transport over real sockets of this host.
+
+use std::{
+    cell::Cell,
+    io::ErrorKind,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+
+use ironafs_client::{
+    Call, CheckedSend, Context, Cutoff, Datagram, Io, Owner, Policy, Received, SendCutoff,
+    SendLimit, Server, time::deadline_after,
+};
+use ironafs_config::{CellName, Protocol};
+use ironafs_rx::{
+    AddrFamily, ConnId, EndpointGeneration, NotSentCause, NullClass, Peer, RpcError, ServiceId,
+    acceptor::{Procedure, Request},
+    machine::Local,
+    packet::{PACKET_MAX, SendHeader, encode_request},
+};
+use ironafs_rx_lab::Link;
+use ironafs_test_support::{Flag, SeededClock, SeededRng};
+use ironafs_time::{AwakeInstant, BootInstant, Clock, ClockKind, Deadline, WallTime};
+
+const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(1));
+
+fn at(link: &Link) -> Peer {
+    Peer(SocketAddr::from((
+        Ipv4Addr::LOCALHOST,
+        link.port().unwrap(),
+    )))
+}
+
+fn next(link: &mut Link, bytes: &mut [u8]) -> Received {
+    for _ in 0..2_000 {
+        match link.receive(bytes) {
+            Io::Accepted(read) => return read,
+            Io::WouldBlock => thread::sleep(Duration::from_millis(1)),
+            Io::Error(kind) => panic!("{kind}"),
+        }
+    }
+    panic!("no datagram arrived");
+}
+
+#[test]
+fn a_datagram_arrives_with_the_endpoint_and_its_source() {
+    let (mut a, mut b) = (
+        Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap(),
+        Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap(),
+    );
+    let (at_a, at_b) = (at(&a), at(&b));
+    let mut bytes = [0; PACKET_MAX + 1];
+    assert_eq!(b.receive(&mut bytes).map_len(), Io::WouldBlock);
+    assert_eq!(a.send(LOCAL, at_b, b"question"), Io::Accepted(()));
+    let read = next(&mut b, &mut bytes);
+    assert_eq!(
+        (read.len, read.cut, read.local, read.peer),
+        (8, false, LOCAL, at_a)
+    );
+    assert_eq!(&bytes[..8], b"question");
+    assert_eq!(a.send(LOCAL, at_b, &[1; PACKET_MAX + 1]), Io::Accepted(()));
+    assert!(next(&mut b, &mut bytes).cut);
+}
+
+#[test]
+fn another_generation_and_a_small_buffer_are_refused() {
+    let mut a = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let to = at(&a);
+    let other = (AddrFamily::V4, EndpointGeneration(2));
+    let refused = Io::Error(ErrorKind::InvalidInput);
+    assert_eq!(a.send(other, to, b"x"), refused);
+    assert_eq!(
+        a.receive(&mut [0; PACKET_MAX]).map_len(),
+        Io::Error(ErrorKind::InvalidInput)
+    );
+}
+
+trait MapLen {
+    fn map_len(self) -> Io<usize>;
+}
+
+impl MapLen for Io<Received> {
+    fn map_len(self) -> Io<usize> {
+        match self {
+            Io::Accepted(read) => Io::Accepted(read.len),
+            Io::WouldBlock => Io::WouldBlock,
+            Io::Error(kind) => Io::Error(kind),
+        }
+    }
+}
+
+struct Stop;
+
+impl Cutoff for Stop {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        std::panic::resume_unwind(Box::new(reason))
+    }
+}
+
+fn lab_owner<'a, D: Datagram>(
+    client: D,
+    clock: &'a SeededClock,
+    random: &'a SeededRng,
+    cell: &'a CellName,
+    ports: (u16, u16),
+) -> Owner<'a, D> {
+    const PROCEDURES: &[Procedure<'_>] = &[Procedure {
+        request: Request::Exact(b"stop"),
+        reply: b"done",
+        identity: false,
+    }];
+    let context = Context {
+        cell,
+        protocol: Protocol::Afs3,
+        configuration: 1,
+        credential: (1, 1),
+    };
+    let mark = BootInstant::from_nanos(1_000_000_000);
+    let limit = SendLimit::new(
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, ports.0),
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, ports.1),
+        mark,
+        BootInstant::from_nanos(2_000_000_000),
+        clock.sample().unwrap(),
+        &Stop,
+    )
+    .unwrap();
+    Owner::new(
+        client,
+        clock,
+        random,
+        LOCAL,
+        Some(Policy::new(context, None, None, false, false)),
+        (PROCEDURES, b"uuid"),
+        (Duration::ZERO, 1024),
+    )
+    .unwrap()
+    .with_send_limit(limit)
+}
+
+/// Gives each required datagram time to reach the real socket before the
+/// owner acts on it. Other reads retain the socket's nonblocking behaviour.
+struct AwaitInput<'a> {
+    link: Link,
+    required: &'a Cell<Option<usize>>,
+    attempted: &'a Cell<usize>,
+}
+
+impl Datagram for AwaitInput<'_> {
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        let Some(len) = self.required.get() else {
+            return self.link.receive(bytes);
+        };
+        let read = next(&mut self.link, bytes);
+        if read.len == len {
+            self.required.set(None);
+        }
+        Io::Accepted(read)
+    }
+
+    fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        self.link.send(local, peer, bytes)
+    }
+
+    fn send_checked(
+        &mut self,
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Io<()>> {
+        let result = self.link.send_checked(local, peer, bytes, endpoints, time);
+        if matches!(result, CheckedSend::Attempted { .. }) {
+            self.attempted.set(self.attempted.get() + 1);
+        }
+        result
+    }
+}
+
+/// Queues a valid idle callback first. On Linux the following burst also
+/// overflows the receive queue; the caller verifies the loss against sends.
+fn queue_idle(file: &mut Link, client: Peer, callback: &[u8]) -> u64 {
+    assert_eq!(file.send(LOCAL, client, callback), Io::Accepted(()));
+    let mut sent = 1;
+    if cfg!(target_os = "linux") {
+        let mut large = [0; PACKET_MAX];
+        large[..callback.len()].copy_from_slice(callback);
+        for _ in 0..8_192 {
+            match file.send(LOCAL, client, &large) {
+                Io::Accepted(()) => sent += 1,
+                Io::WouldBlock => (),
+                Io::Error(kind) => panic!("idle flood failed: {kind}"),
+            }
+        }
+    }
+    sent
+}
+
+/// A full drain batch may refuse admission. Retry only after it accounted
+/// for the whole batch so no queued input can reach the incoming role.
+fn begin_after_idle(owner: &mut Owner<'_, impl Datagram>, connection: ConnId, deadline: Deadline) {
+    for _ in 0..9 {
+        let before = owner.suspect_count();
+        let result = owner.begin(Call {
+            connection,
+            server: Server::File,
+            bytes: b"read",
+            request_cap: 4,
+            reply_cap: 4,
+            deadline,
+            cancel: Arc::new(Flag::default()),
+            planning: None,
+        });
+        if result.is_ok() {
+            return;
+        }
+        assert_eq!(result, Err(RpcError::NotSent(NotSentCause::Admission)));
+        assert_eq!(owner.suspect_count() - before, 1_024);
+    }
+    panic!("idle input was not drained");
+}
+
+#[test]
+fn lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark() {
+    let mut file = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let location = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let peer = at(&file);
+    let client_address = at(&client);
+    let clock = SeededClock::starting_at(
+        BootInstant::from_nanos(0),
+        AwakeInstant::from_nanos(0),
+        WallTime::UNIX_EPOCH,
+    );
+    let random = SeededRng::new(7);
+    let cell = CellName::new(b"test.example").unwrap();
+    let arrival = clock.sample().unwrap();
+    let required = Cell::new(None);
+    let attempted = Cell::new(0);
+    let mut owner = lab_owner(
+        AwaitInput {
+            link: client,
+            required: &required,
+            attempted: &attempted,
+        },
+        &clock,
+        &random,
+        &cell,
+        (location.port().unwrap(), file.port().unwrap()),
+    );
+    let connection = owner
+        .open(Server::File, peer, ServiceId(1), &NullClass)
+        .unwrap();
+    let mut callback = [0; 32];
+    let len = encode_request(
+        SendHeader {
+            epoch: 7,
+            connection: 8,
+            call: 1,
+            serial: 1,
+            service: ServiceId(1),
+        },
+        b"stop",
+        &mut callback,
+    )
+    .unwrap();
+    let sent = queue_idle(&mut file, client_address, &callback[..len]);
+    let deadline =
+        deadline_after(&clock, ClockKind::Boot, &arrival, Duration::from_secs(5)).unwrap();
+    required.set(Some(len));
+    begin_after_idle(&mut owner, connection, deadline);
+    assert_eq!(required.get(), None);
+    let counted = owner.suspect_count();
+    if cfg!(target_os = "linux") {
+        assert!(
+            (1..sent).contains(&counted),
+            "sent {sent}, drained {counted}"
+        );
+    } else {
+        assert_eq!(counted, 1);
+    }
+    owner.turn();
+    let mut bytes = [0; PACKET_MAX + 1];
+    let data = next(&mut file, &mut bytes);
+    assert_eq!(data.peer, client_address);
+    let mut reply = bytes[..data.len].to_vec();
+    assert_eq!(attempted.get(), 1);
+
+    assert_eq!(
+        file.send(LOCAL, client_address, &callback[..len]),
+        Io::Accepted(())
+    );
+    required.set(Some(len));
+    owner.turn();
+    assert_eq!(required.get(), None);
+    owner.turn();
+    let answer = next(&mut file, &mut bytes);
+    assert_eq!(answer.peer, client_address);
+    assert_eq!(&bytes[28..answer.len], b"done");
+    assert_eq!(attempted.get(), 2);
+
+    reply[21] = 4;
+    assert_eq!(file.send(LOCAL, client_address, &reply), Io::Accepted(()));
+    required.set(Some(reply.len()));
+    owner.turn();
+    assert_eq!(required.get(), None);
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let reason = catch_unwind(AssertUnwindSafe(|| {
+        let _ = owner.take();
+    }))
+    .unwrap_err();
+    assert_eq!(
+        reason.downcast::<SendCutoff>().ok().map(|reason| *reason),
+        Some(SendCutoff::Mark)
+    );
+    assert_eq!(attempted.get(), 2);
+    assert_eq!(file.receive(&mut bytes).map_len(), Io::WouldBlock);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() {
+    use ironafs_client::{CheckedSend, SendRefusal};
+
+    let mut location = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut file = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut wrong_port = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let ports = (location.port().unwrap(), file.port().unwrap());
+    let endpoints = [at(&location), at(&file)];
+    let clock = SeededClock::starting_at(
+        BootInstant::from_nanos(0),
+        AwakeInstant::from_nanos(0),
+        WallTime::UNIX_EPOCH,
+    );
+    let random = SeededRng::new(7);
+    let cell = CellName::new(b"test.example").unwrap();
+    let deadline = deadline_after(
+        &clock,
+        ClockKind::Boot,
+        &clock.sample().unwrap(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let foreign = Ipv4Addr::new(127, 0, 0, 2);
+    let mut bytes = [0; PACKET_MAX + 1];
+    let mut owner_refuses = |server, peer, sink: &mut Link| {
+        let client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+        let mut owner = lab_owner(client, &clock, &random, &cell, ports);
+        let connection = owner.open(server, peer, ServiceId(1), &NullClass).unwrap();
+        owner
+            .begin(Call {
+                connection,
+                server,
+                bytes: b"read",
+                request_cap: 4,
+                reply_cap: 4,
+                deadline,
+                cancel: Arc::new(Flag::default()),
+                planning: None,
+            })
+            .unwrap();
+        owner.turn();
+        assert_eq!(sink.receive(&mut bytes).map_len(), Io::WouldBlock);
+        assert_eq!(
+            owner.take().map(Result::unwrap_err),
+            Some(ironafs_client::CallError::Rpc(RpcError::NotSent(
+                NotSentCause::Admission
+            )))
+        );
+    };
+    for (server, port) in [(Server::Location, ports.0), (Server::File, ports.1)] {
+        let mut wrong_address = Link::bind(foreign, port).unwrap();
+        for (peer, sink) in [
+            (Peer(SocketAddr::from((foreign, port))), &mut wrong_address),
+            (at(&wrong_port), &mut wrong_port),
+        ] {
+            let mut client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+            assert_eq!(
+                client.send_checked(LOCAL, peer, b"guard", endpoints, &mut || Ok(())),
+                CheckedSend::Refused(SendRefusal::Destination),
+            );
+            owner_refuses(server, peer, sink);
+        }
+    }
+    owner_refuses(Server::Location, endpoints[1], &mut file);
+    owner_refuses(Server::File, endpoints[0], &mut location);
+}

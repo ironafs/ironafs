@@ -5,7 +5,9 @@
 
 use ironafs_vfs::{NameError, VfsError};
 
-use super::{Errno, for_error, for_name_error, for_rename_with_flags};
+use super::{Errno, for_error, for_name_error, for_read_only_mount, for_rename_with_flags};
+use crate::NotDecodedOpcode;
+use crate::opcode::NOT_DECODED;
 
 /// Every contract value with the Linux name vfs-contract 5.12, point 2,
 /// gives it.
@@ -58,6 +60,17 @@ fn rename_flags_is_einval() {
         if error != VfsError::NotSupported {
             assert_eq!(for_rename_with_flags(error), expected, "{error:?}");
         }
+    }
+}
+
+#[test]
+fn a_read_only_mount_refuses_each_opcode_by_its_cause() {
+    for &opcode in NotDecodedOpcode::ALL {
+        let rows = NOT_DECODED
+            .iter()
+            .filter(|(_, opcodes)| opcodes.contains(&(opcode as u32)));
+        let expected: Vec<i32> = rows.map(|&(number, _)| number).collect();
+        assert_eq!([for_read_only_mount(opcode).get()], *expected, "{opcode:?}");
     }
 }
 

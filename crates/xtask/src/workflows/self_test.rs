@@ -378,7 +378,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
+pub(super) fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
     Ok(Inventory {
         role,
         reference: String::new(),
@@ -624,23 +624,22 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// An approved base workflow: `source` without the two retries checks.
+/// Removes the link cases to recover the pinned lab-mount base.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
-        "approved base without the retries checks",
+        "approved base without the link cases",
         source,
-        concat!(
-            "      - name: Check that no test is retried\n",
-            "        run: cargo --locked xtask check-retries\n",
-            "      - name: Prove the retries check catches planted retries\n",
-            "        run: cargo --locked xtask check-retries --self-test\n",
-        ),
+        r"            acceptance::follows_a_relative_link
+            acceptance::dangling_link_is_listed_but_cannot_be_opened
+            acceptance::looping_link_gets_the_kernel_error
+            acceptance::readlink_returns_exact_model_octets
+            acceptance::mount_point_is_refused_without_showing_a_link
+",
         "",
     )
 }
 
-/// Each approved base workflow passes in the base, as at the parent commit
-/// of the change that moved the pins, and is refused as a candidate.
+/// Approved base workflows pass in base and default inventories and are refused as candidates.
 fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
     let [pr, main] = SPLIT;
     let base = approved_base(PR)?;
@@ -649,16 +648,20 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
     let (base_without_ci_ok, _) = base
         .split_once(COMPATIBILITY)
         .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
-    for (contents, positive, refusal) in [
+    for (contents, name, reason, class, refusal) in [
         (
             base.as_str(),
-            "approved PR base without the retries checks",
+            "pinned PR base in the baseline inventories",
+            None,
+            Classification::Pr,
             "approved PR base as a candidate",
         ),
         (
             base_without_ci_ok,
-            "approved PR base without the retries checks or ci-ok",
-            "approved PR base without ci-ok as a candidate",
+            "modified PR base in the baseline inventories",
+            Some("base refs/heads/main:ci.yml: unreviewed workflow definition"),
+            Classification::Refused,
+            "modified PR base as a candidate",
         ),
     ] {
         let mut sources = admission_inventories(dest, &SPLIT)?;
@@ -667,13 +670,7 @@ fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(
                 source.files = inventory(source.role, &[("ci.yml", contents), base_main])?.files;
             }
         }
-        check(
-            output,
-            positive,
-            &evaluate(Some(dest), &sources),
-            None,
-            Classification::Pr,
-        )?;
+        check(output, name, &evaluate(Some(dest), &sources), reason, class)?;
         check(
             output,
             refusal,

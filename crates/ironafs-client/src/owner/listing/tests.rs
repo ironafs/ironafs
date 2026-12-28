@@ -1,0 +1,413 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Request-local grant mismatches at the shared owner publication fence.
+
+use std::{sync::Arc, time::Duration};
+
+use ironafs_proto::{
+    ServerUuid, VolumeId,
+    fs::{Status, StatusReply},
+};
+use ironafs_rx::{EndpointGeneration, RpcError, machine::Input};
+use ironafs_test_support::Flag;
+
+use super::*;
+use crate::{
+    PublishError,
+    owner::tests::{Site as TestSite, Socket, open},
+};
+
+mod prepared;
+
+fn accepted_ticket(owner: &mut Owner<'_, Socket>, call: Call<'_>) -> Ticket {
+    owner.begin(call).unwrap();
+    owner.turn();
+    let mut reply = owner.io.0.last().unwrap().clone();
+    reply[21] = 4; // Server DATA, last packet.
+    let link = owner.active.as_ref().unwrap().link.wire;
+    let now = owner.clock.sample().unwrap();
+    owner.step(
+        Input::Read {
+            local: link.local,
+            peer: link.peer,
+            bytes: &reply,
+        },
+        Some(now),
+    );
+    owner.take().unwrap().unwrap().ticket.unwrap()
+}
+
+fn directory_status(fid: FileId, mask: u8) -> Status {
+    let mut bytes = [0; 120];
+    bytes[3] = 1; // Status format.
+    bytes[7] = 2; // Directory.
+    bytes[14] = 8; // One 2048-byte page.
+    bytes[19] = 22; // Data version.
+    bytes[31] = mask;
+    bytes[35] = mask;
+    FetchStatus::new(fid)
+        .unwrap()
+        .decode(&bytes)
+        .unwrap()
+        .status
+}
+
+fn with_grant_check(
+    end: PublicationEnd,
+    assert: impl FnOnce(&mut Owner<'_, Socket>, ReadCheck, Deadline),
+) {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    let length = Duration::from_secs(120);
+    let volume = VolumeId(900);
+    let vl = open(&mut owner, Server::Location);
+    let mut entry = accepted_ticket(&mut owner, site.read(vl, Server::Location, length));
+    entry.volume = Some(volume);
+    let mut call = site.read(vl, Server::Location, length);
+    call.planning = Some(&entry);
+    let mut address = accepted_ticket(&mut owner, call);
+    let fs = open(&mut owner, Server::File);
+    address.resolved = Some(owner.links[&fs].wire.peer);
+    let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
+    let mut call = site.read(fs, Server::File, length);
+    call.planning = Some(&plan);
+    let result = accepted_ticket(&mut owner, call);
+    let deadline = result.deadline;
+    let mut tickets = vec![entry, address, plan, result];
+    if end == PublicationEnd::Status {
+        tickets.push(accepted_ticket(
+            &mut owner,
+            site.read(fs, Server::File, length),
+        ));
+    }
+    for ticket in &mut tickets[2..] {
+        ticket.volume = Some(volume);
+    }
+    let link = owner.links[&fs];
+    let location = Location {
+        root: FileId {
+            volume,
+            vnode: Vnode(1),
+            uniquifier: Uniquifier(1),
+        },
+        flags: 0x1000,
+        site: Site {
+            server: ServerUuid([1; 16]),
+            flags: 0x14,
+        },
+        address: Ipv4Addr::LOCALHOST,
+    };
+    let status = directory_status(location.root, 9);
+    let grant = ListingGrant::new(
+        link,
+        location,
+        StatusReply {
+            fid: location.root,
+            status,
+            callback: [0; 12],
+            volume_sync: [0; 24],
+        },
+        Operation::ReadDirectory,
+        deadline,
+    );
+    let other_expiry = site
+        .read(fs, Server::File, Duration::from_secs(60))
+        .deadline;
+    owner.pending_read = Some(owner.sequence);
+    let check = ReadCheck {
+        owner: Arc::clone(&owner.identity),
+        sequence: owner.sequence,
+        cancel: Arc::new(Flag::default()),
+        tickets,
+        evidence: LocationEvidence {
+            read_write_id: Some(volume),
+            read_only_id: None,
+            server: Some(location.site.server),
+        },
+        location,
+        publication: ReadPublication {
+            end,
+            authority: Some((grant, (location.root, status), Decision::Granted)),
+        },
+    };
+    assert(&mut owner, check, other_expiry);
+}
+
+#[track_caller]
+fn refuses_grant(end: PublicationEnd, change: impl FnOnce(&mut ListingGrant, Deadline)) {
+    with_grant_check(end, |owner, mut check, other_expiry| {
+        change(
+            &mut check.publication.authority.as_mut().unwrap().0,
+            other_expiry,
+        );
+        let evidence = Some(check.evidence);
+        assert_eq!(
+            owner.check_read(check),
+            Err(LocatedError {
+                error: ListingError::Publish(PublishError::Rights),
+                evidence,
+            }),
+        );
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_another_permit() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.permit += 1;
+    });
+}
+
+#[test]
+fn held_read_checks_the_current_permit_of_each_server() {
+    for server in [Server::Location, Server::File] {
+        with_grant_check(PublicationEnd::Data, |owner, check, _| {
+            // A different effective context on exactly one of the links.
+            // Public policy replacement retires these links before returning.
+            let link = owner
+                .links
+                .values_mut()
+                .find(|link| link.kind == server)
+                .unwrap();
+            link.context.credential.1 += 1;
+            let evidence = Some(check.evidence);
+            assert_eq!(
+                owner.check_read(check),
+                Err(LocatedError {
+                    error: ListingError::Publish(PublishError::Refused(NotSentCause::Closed)),
+                    evidence,
+                }),
+                "{server:?}",
+            );
+        });
+    }
+}
+
+#[test]
+fn root_refuses_grant_for_another_endpoint_generation() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.local.1 = EndpointGeneration(8);
+    });
+}
+
+#[test]
+fn root_refuses_grant_from_another_peer() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.peer = Peer((Ipv4Addr::new(127, 0, 0, 2), 7000).into());
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_another_file_id() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.fid.uniquifier = Uniquifier(2);
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_another_entry_shape() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.flags = 0x3000;
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_another_site_identity() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.site.server = ServerUuid([2; 16]);
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_other_site_flags() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.site.flags = 0x12;
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_another_location_address() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.address = Ipv4Addr::new(127, 0, 0, 2);
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_another_location_volume() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.location.root.volume = VolumeId(901);
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_another_data_version() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.version = Some(DataVersion(21));
+    });
+}
+
+#[test]
+fn root_refuses_grant_without_listing_rights() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.rights = directory_status(grant.fid, 1).grants();
+    });
+}
+
+#[test]
+fn root_refuses_grant_for_an_ungranted_operation() {
+    refuses_grant(PublicationEnd::Data, |grant, _| {
+        grant.operation = Operation::Search;
+    });
+}
+
+#[test]
+fn status_publication_refuses_grant_without_listing_rights() {
+    refuses_grant(PublicationEnd::Status, |grant, _| {
+        grant.rights = directory_status(grant.fid, 1).grants();
+    });
+}
+
+#[test]
+fn root_refuses_grant_with_a_different_expiry() {
+    refuses_grant(PublicationEnd::Data, |grant, other_expiry| {
+        grant.expiry = other_expiry;
+    });
+}
+
+#[test]
+fn full_ticket_store_refuses_another_call() {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let ticket = accepted_ticket(
+        &mut owner,
+        site.read(fs, Server::File, Duration::from_secs(120)),
+    );
+    let location = Location {
+        root: FileId {
+            volume: VolumeId(900),
+            vnode: Vnode(1),
+            uniquifier: Uniquifier(1),
+        },
+        flags: 0x1000,
+        site: Site {
+            server: ServerUuid([1; 16]),
+            flags: 0x14,
+        },
+        address: Ipv4Addr::LOCALHOST,
+    };
+    let request = ListingRequest {
+        volume: b"root",
+        location: location.address,
+        location_loopback_only: true,
+        file_addresses: &[location.address],
+        deadline: ticket.deadline,
+        cancel: Arc::new(Flag::default()),
+    };
+    // The legal maximum path and file size fill this store at the last
+    // fetch. Seed it directly to exercise an attempted extra call.
+    let mut read = VolumeRead {
+        mount: false,
+        request: &request,
+        location,
+        connection: fs,
+        tickets: vec![ticket; 83],
+        directory_versions: Vec::new(),
+        publication: None,
+    };
+    assert_eq!(read.reserve_ticket(), Err(ListingError::CallLimit));
+}
+
+#[test]
+fn read_failures_identify_the_failed_step() {
+    let plan = Error {
+        procedure: Procedure::FetchData64,
+        kind: ErrorKind::RangeNotSupported,
+        field: "object length",
+    };
+    for (error, expected) in [
+        (
+            ListingError::Plan(plan),
+            format!("cannot plan fetch ({plan})"),
+        ),
+        (
+            ListingError::Denied(Procedure::FetchStatus),
+            "fs.fetch_status denied directory access".to_owned(),
+        ),
+        (
+            ListingError::Undecided,
+            "fs.fetch_data64 left directory access undecided".to_owned(),
+        ),
+        (
+            ListingError::Allocation,
+            "could not allocate read storage".to_owned(),
+        ),
+        (
+            ListingError::Publish(PublishError::Stale),
+            format!("could not publish read result ({})", PublishError::Stale),
+        ),
+    ] {
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
+#[test]
+fn unusable_identity_draws_report_identity_exhaustion() {
+    struct ZeroDraw;
+
+    impl ironafs_time::Rng for ZeroDraw {
+        fn fill(&self, bytes: &mut [u8]) -> Result<(), ironafs_time::RngError> {
+            bytes.fill(0);
+            Ok(())
+        }
+    }
+
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    owner.random = &ZeroDraw;
+    let request = ListingRequest {
+        volume: b"root",
+        location: Ipv4Addr::LOCALHOST,
+        location_loopback_only: true,
+        file_addresses: &[],
+        deadline: site
+            .read(ConnId(1), Server::Location, Duration::from_secs(1))
+            .deadline,
+        cancel: Arc::new(Flag::default()),
+    };
+    assert_eq!(
+        owner.list_root(&request),
+        Err(ListingError::IdentityExhausted(Procedure::GetEntryByName))
+    );
+    // The direct entry point has no name of its own for it.
+    assert_eq!(
+        owner.open(
+            Server::Location,
+            Peer((Ipv4Addr::LOCALHOST, 7003).into()),
+            ServiceId(52),
+            &NullClass,
+        ),
+        Err(RpcError::NotSent(NotSentCause::Admission))
+    );
+    assert_eq!(owner.io.0, [] as [Vec<u8>; 0]);
+}
+
+/// The protocol machine can end a connection that the owner still keeps.
+#[test]
+fn a_connection_that_the_machine_ended_is_replaced() {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    let connect = |owner: &mut Owner<'_, Socket>| {
+        owner
+            .listing_connection(Procedure::GetEntryByName, Ipv4Addr::LOCALHOST, None)
+            .unwrap()
+    };
+    let first = connect(&mut owner);
+    assert_eq!(connect(&mut owner), first);
+    owner.step(Input::Close(first), None);
+    let second = connect(&mut owner);
+    assert_ne!(second, first);
+    assert!(owner.machine.is_open(second));
+    assert!(!owner.links.contains_key(&first));
+}

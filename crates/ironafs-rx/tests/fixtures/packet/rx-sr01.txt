@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A server's ABORTs on live calls: refused reads, and the end of a call whose server got
+# no answer to its own calls (SR1, SR4).
+#
+# Fixture provenance: black-box observation of released software by IronAFS's
+# contributors. EXECUTED 2026-12-26 UTC, third campaign of docs/specs/rx.md
+# 12.1: a closed lab of three virtual machines with a synthetic cell, on
+# Debian 13 (Linux 6.12.122-1). The servers ran OpenAFS 1.8.16.1-1 from
+# Debian. Recordings 002 and 004: the client was the same release. Repeat of
+# recording 001 (last line): the client was IronAFS's unshipped prototype.
+# tcpdump 4.99.5-2, no protocol analyser; null security class. The recordings
+# are kept in the maintainer's private evidence.
+# As observed: call numbers, sequences, serials, types, flags, ABORT bodies and
+# lengths. Each line is a connection of its own. Synthetic: its epoch word (bit 31
+# kept) and connection word (low two bits kept), different on every line; nonzero
+# octets 24-25 are a5 a5.
+# Each line: record, sender, what it is, then the UDP payload in hex.
+002 volume server call 12 packet 2 server | ABORT body 00058c04 | 80101111200000000000000c000000000000000c040000000000003400058c04
+002 fileserver 1 call 43 packet 2 server | ABORT body 0000006a | 80102222200001000000002b000000000000003304000000000000010000006a
+004 fileserver 1 call 103 packet 2 server | ABORT body 02f6df0c | 80103333200002000000006700000000000004c5040000000000000102f6df0c
+001 fileserver 1 call 1 packet 26 server | ABORT body ffffffff | 801044442000030000000001000000000000000d04000000a5a50001ffffffff

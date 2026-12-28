@@ -8,8 +8,8 @@ Status: draft (YYYY-MM-DD). Raised in issue #NNN.
 Kind: protocol, format, behaviour or procedure. Class: the letter, and one
 sentence saying why ([README](README.md), "Review class per kind").
 
-Sections keep their numbers once the specification is reviewed. A section
-that does not apply stays, with one line saying why.
+Sections keep their numbers once the specification is reviewed or merged
+code cites them. A section that does not apply stays, with one line saying why.
 
 ## 1. What this implements
 

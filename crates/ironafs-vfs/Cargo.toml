@@ -6,7 +6,7 @@
 # Test helpers arrive only as a dev-dependency.
 [package]
 name = "ironafs-vfs"
-description = "The values of IronAFS's contract between the core and the layers"
+description = "IronAFS's contract between the core and the layers: its values and operations"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

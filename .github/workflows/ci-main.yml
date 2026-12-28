@@ -133,6 +133,8 @@ jobs:
         run: cargo --locked xtask check-os
       - name: Prove the site inventory catches planted changes
         run: cargo --locked xtask check-os --self-test
+      - name: Prove the reuse report catches planted cases and historical pairs
+        run: cargo --locked xtask reuse-report --self-test
 
   test:
     name: test
@@ -500,6 +502,142 @@ jobs:
           run_mount_test the_mount_without_cap_sys_admin_returns_eperm \
             setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             --bounding-set=-all --inh-caps=-all --ambient-caps=-all
+
+          fuse_binary=$(cargo test -p ironafs-fuse --lib --target "$TARGET" --locked --no-run --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
+                  print(item["executable"])')
+          test -x "$fuse_binary"
+          run_fuse_mount_test() {
+            test_name="driver::mount_tests::$1"
+            shift
+            if ! output=$(sudo -n timeout --signal=KILL 20s unshare --mount --propagation private --pid --fork --kill-child -- \
+              "$@" env "IRONAFS_FUSE_TEST_OUTSIDE_MNT_NS=$outside" "IRONAFS_FUSE_TEST_MOUNT_DIR=$test_dir" \
+              "$fuse_binary" --ignored --exact "$test_name" 2>&1); then
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            printf '%s\n' "$output"
+            grep -Fx "test $test_name ... ok" <<< "$output"
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"
+          }
+          run_fuse_mount_test mount_serves_scripted_tree_and_enforces_read_only_rules \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+          run_fuse_mount_test show_a_listing \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+      - name: Run the kernel tests of the first read-only mount
+        # Each case gets its own directory and its own mount and PID
+        # namespaces. The directory must be searchable by the test accounts.
+        # The C library makes no difference here, so one build is enough.
+        if: matrix.cc != 'musl-gcc'
+        timeout-minutes: 12
+        run: |
+          binary=$(cargo test --offline -j 3 -p ironafs-rx-lab --lib --target "$TARGET" --locked --no-run --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
+                  print(item["executable"])')
+          test -x "$binary"
+          mount_program=$(cargo build --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$mount_program"
+          socket_child=$(cargo build --offline -j 3 -p ironafs-rx-lab --example mount-socket-child --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "mount-socket-child" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$socket_child"
+          outside=$(readlink /proc/self/ns/mnt)
+          cases=(
+            helper_ends_self_open
+            outside_unmount
+            dead_child_leaves_no_mount
+            isolation_is_checked
+            mount_ends_before_accounts
+            mount_warning_is_required
+            child_spawn_failure_detaches_mount
+            already_mounted_target_is_refused
+            replacement_mount_is_left_alone
+            cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run
+            cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core
+            cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies
+            cutoff::destroy_reply_is_subject_to_the_mark
+            cutoff::outside_unmount_observes_the_last_request_and_run_verdict
+            cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive
+            lab::lab_notice_follows_validation
+            lab::mount_lab_lists_stats_reads_without_answering_an_idle_call
+            lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches
+            lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount
+            acceptance::listings_keep_kernel_order
+            acceptance::file_sizes_match_digests
+            acceptance::middle_read_crosses_four_mib
+            acceptance::oversized_file_fails_without_bytes
+            acceptance::mutations_are_refused_without_model_calls
+            acceptance::later_read_sees_changed_model_bytes
+            acceptance::follows_a_relative_link
+            acceptance::dangling_link_is_listed_but_cannot_be_opened
+            acceptance::looping_link_gets_the_kernel_error
+            acceptance::readlink_returns_exact_model_octets
+            acceptance::mount_point_is_refused_without_showing_a_link
+            acceptance::set_uid_root_gains_nothing
+            acceptance::passed_descriptor_reads
+            acceptance::silent_reads_and_interrupt_end_within_queue_bound
+            acceptance::outside_unmount_ends_slow_read
+            acceptance::busy_mount_detaches_lazily
+          )
+          listed=$(timeout --signal=KILL 10s "$binary" --list --ignored)
+          actual=$(awk '/^mount::tests::kernel::.*: test$/' <<< "$listed" | sort)
+          expected=$(printf 'mount::tests::kernel::%s: test\n' "${cases[@]}" | sort)
+          diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
+
+          fixture=
+          cleanup_lab_mount_fixture() {
+            if [ -n "$fixture" ]; then
+              sudo -n rm -rf --one-file-system -- "$fixture"
+              fixture=
+            fi
+          }
+          trap cleanup_lab_mount_fixture EXIT
+          failed=()
+          run_lab_mount_test() {
+            local test_name="mount::tests::kernel::$1" status=0 output
+            printf '\n%s\n' "$test_name"
+            fixture=$(mktemp -d /tmp/ironafs-mount.XXXXXXXXXX)
+            chmod 0755 "$fixture"
+            install -m 0755 "$binary" "$fixture/lab-tests"
+            install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
+            install -m 0755 "$socket_child" "$fixture/mount-socket-child"
+            output=$(sudo -n timeout --signal=KILL 600s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
+              setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill \
+              --no-new-privs --inh-caps=-all --ambient-caps=-all -- \
+              env -u IRONAFS_MOUNT_TEST_ACTION -u IRONAFS_MOUNT_TEST_IO -u IRONAFS_MOUNT_PROCESS_CASE \
+              "IRONAFS_MOUNT_TEST_OUTSIDE=$outside" "IRONAFS_MOUNT_TEST_DIR=$fixture" \
+              "$fixture/lab-tests" --ignored --exact "$test_name" --color never 2>&1) || status=$?
+            printf '%s\n' "$output"
+            sudo -n find "$fixture" -xdev -type f -name '*.log' -print -exec tail -n 60 -- {} \;
+            # A subprocess can write into libtest's per-case status line.
+            if [ "$status" -ne 0 ] \
+              || ! grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"; then
+              printf 'mount case failed (exit %s): %s\n' "$status" "$test_name"
+              failed+=("$test_name")
+            fi
+            cleanup_lab_mount_fixture
+          }
+          for case in "${cases[@]}"; do run_lab_mount_test "$case"; done
+          if [ "${#failed[@]}" -ne 0 ]; then
+            printf 'failed mount case: %s\n' "${failed[@]}"
+            exit 1
+          fi
       - name: Run the filesystem tests of linux-statvfs on filesystems made for them
         # A tmpfs of one mebibyte, and an ext4 that reserves 5% for its
         # superuser (so a query of the wrong field is caught).

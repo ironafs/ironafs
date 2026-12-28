@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C20, point 1; C22, point 7), 2026-12-26.
 
 ## Context
 
@@ -1167,6 +1167,10 @@ C19.
 
 1. Data from an unauthenticated call lives only in that request's buffers:
    no cache entry, no shared fetch, no reuse.
+   (Partly superseded by ADR 0016, where nothing may be kept between
+   requests: by its point 1 for a listing's snapshot, and by its point 3, in
+   effect with the owner's approval of that record's merge, for what names a
+   node and what binds an open handle.)
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
@@ -1248,6 +1252,9 @@ active context caches its own copy. That cost is accepted (Consequences).
    own snapshot, not against the directory's live version. A cookie
    handed to the operating system is an index into snapshot state the
    daemon holds, never the bound values themselves.
+   (Partly superseded by ADR 0016, point 1, only where nothing may be kept
+   between requests: there the snapshot is the directory's version and entry
+   count, and each page after the first is compared with it.)
 8. **A shared fetch shares data, never authority,** and only inside one
    context and generation. Identical requests already authorised there may
    share one RPC. A reader in another context never joins a fetch.
@@ -1939,6 +1946,10 @@ that needs a reboot is avoided. Byte limits are coding standards rule 3.
 
 **Firm.**
 
+(Partly superseded by ADR 0015, for incoming connections only: they have
+no credential context. Points 1 and 7 stand for every connection the
+client opens.)
+
 1. Tokens, Rx connections, caller capabilities, grants and cache
    namespaces are keyed by one daemon-issued **credential context** id.
    What must outlive the context id (journal and recovery records, and
@@ -2292,7 +2303,8 @@ error without losing what the user needs to act on it.
 3. **An AFS abort code is classified by the RPC and the server that
    returned it, never by its number alone.**
 4. **A failure never looks like success:** never an empty or short
-   listing, zero bytes or a made-up attribute.
+   listing, zero bytes or a made-up attribute. (ADR 0016, point 2, says how
+   this reads for access and change times that the server does not supply.)
 
 Why: the volume error codes collide with errno values on many platforms
 and must be told apart by context `[DES-055]`. Point 4 is the "silent wrong answer" anti-goal

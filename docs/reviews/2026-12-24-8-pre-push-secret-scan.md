@@ -130,6 +130,10 @@ A Claude model wrote the change, so the first reviewer is GPT. "Sol" is `codex:g
 | 24, fix round 16, four verdict lines and the whole change | Sol, xhigh, fresh session | `4cd2d318` | FAIL 0/2/6 |
 | 25, fix round 17 | Sol, xhigh, fresh session | `5bfb4ae7` | FAIL 0/2/7, in this record and on the reviewer lines of the pull request text |
 | 26, the whole change, the line of `judge` | Neon, fresh session | `ffa955e0` | FAIL 0/2/3, in this record and the pull request text |
+| 27, the last check | Neon, fresh session | `9305ef2b` | PASS 0/0/0 |
+| 27, the last check | Sol, xhigh, fresh session | `9305ef2b` | FAIL 0/0/2, in this record |
+| 28, the two sentences of round 27 | Neon, fresh session | `7ff32668` | PASS 0/0/0 on the whole change |
+| 28, the two sentences of round 27 | Sol, xhigh, fresh session | `7ff32668` | PASS 0/0/0 on the whole change |
 
 Sol's round 5 names no open blocker or major. Its two minors were fixed in `80aababf` in the way it proposed.
 
@@ -316,6 +320,12 @@ Sol accepts the ruling on the hook that can be lost, and found no defect in the 
 
 Neon found no defect in the code. Its two majors and three minors: the pins and the state of the reviews in this record were a round behind; two line numbers in reasons were old; one entry of round 20 spoke of the lines as they stood then; the convergence note ended at round 23. All are corrected. A last check of these corrections, and of the clause in `judge`, is made by both families on the final head. A pull request text credits a family as reviewer only if that check passes.
 
+### Rounds 27 and 28, the last check
+
+This is the check that round 26 asks for. Both families read the corrections, the clause in `judge` and the whole change at `9305ef2b`. Neon passed it. Sol found the clause right and two sentences of this record inexact: the scope of round 25's findings, and what `blobs` requires of a status field. `7ff32668` corrects both and changes nothing else. Both families then passed the whole change at `7ff32668`, the head that landed.
+
+Rounds 27 and 28 were added to this record on 2026-12-27, from the kept answers of the two families. The record had landed without them.
+
 ## Fix rounds
 
 - **Fix round 1**, `c69e3ddf` and `2932c585`. EXECUTED: 1364 tests of `xtask`, the test against the real gitleaks, and `clippy` for three systems passed. Six fixes had a new test that failed on the old code. Three points had none there (the ref name and the two test gaps), so the final code was broken on purpose for them, and the tests failed.
@@ -398,7 +408,7 @@ Required, because the change has more than two fix rounds. Astra did it first, a
 - **Pins:** target base `830cdbddd734a4130e94c8966c8e820f8850c7cc`; head `ffa955e0b84bb53c4d8dce7c69fbd8ac1a2f4660`; squash tree `b20fff4966e45063d3fc5595ec51a3b4366cb303`.
 - **Read:** the complete diff and every changed file. It ran nothing.
 - **Verdict:** FAIL 0/2/3: no defect in the code, the comments or the documentation; all five points are in this record and the pull request text.
-- **Carried to the candidate:** the commits after `ffa955e0` change only this record. The approval request and the comment on the pull request name the final head and tree.
+- **Carried to the candidate:** the commits after `ffa955e0` change only this record. Both families passed the whole change at the final head, `7ff32668ec80d5890d3c3e7541cc97dbb4d42483`, in round 28. The approval request and the comment on the pull request name the final head and tree.
 
 ## Consistency pass
 
@@ -407,7 +417,7 @@ Commit: 52819243f97f49a6c087dba03f6f3927741d7b2d
 The list covers the code of `52819243`, against `830cdbdd`.
 
 - **Writer:** `gemini:gemini-4-neon-high`, through the Antigravity CLI, with the repository. It wrote all 132 lines of round 20 in four conversations, wrote 27 anew in round 21 and the four of fix round 16 in round 23. Six of the lines then took Sol's own wording in round 22, and one of those six, `judge`, was written anew by Neon in round 23. In rounds 24 and 25 `judge` took Sol's wording for `lint_file`. So six lines hold words of Sol's: `command_in`, `has_commit`, `found`, `commit_large_message`, `Planted::new` and `judge`. The author copied the lines, moved the positions by script and wrote none.
-- **Verifier:** the family that did not write a line checked it. `codex:gpt-6.2-sol` at xhigh, through the codex CLI, read-only, checked all 132 lines in round 20, the 27 and ten others in round 22, and the four in round 24, with `parse` once more. Neon checked Sol's five in round 23 and found one word missing, `-q`, which is added. Round 24 found one reason inexact, in `judge`, and one stale line number, in the test helper `incomplete`; both are corrected. Round 25, by Sol, found the line number right and the clause in `judge` still inexact; it stands now in Sol's words, which Neon checks on the final head.
+- **Verifier:** the family that did not write a line checked it. `codex:gpt-6.2-sol` at xhigh, through the codex CLI, read-only, checked all 132 lines in round 20, the 27 and ten others in round 22, and the four in round 24, with `parse` once more. Neon checked Sol's five in round 23 and found one word missing, `-q`, which is added. Round 24 found one reason inexact, in `judge`, and one stale line number, in the test helper `incomplete`; both are corrected. Round 25, by Sol, found the line number right and the clause in `judge` still inexact; it stands now in Sol's words. Round 26, by Neon, found two old line numbers in reasons, which are corrected, and nothing wrong in that clause. In round 27 both families found the clause right.
 - **What the new list replaces, and why.** Codex, `codex:gpt-6.2-sol`, wrote most lines of the first list at high effort, though the workflow (§2, "Model routing") pins the seat at xhigh, and the author, `claude-code:claude-opus-5-6`, wrote 13 after the joins, though the workflow keeps the author's family out of both seats. Neon had verified the first list at `daf00a07`: lines 1 to 66 FAIL 0/5/7, lines 67 to 131 PASS 0/0/1, all 13 points about a label or a reason. No line of the first list stands now.
 - **Report:** `cargo xtask reuse-report 830cdbdd..52819243`, floor 40, cap 5: 111 added and 24 changed definitions. 34 have no candidate. The highest score is 106, for `is_zero_id`.
 - **Cut by the cap:** 127 for `impl(fmt,::,Display,for,UsageError) fmt`; 93 for `planted::impl(Planted) new`; 66 for `impl(Gitleaks,<,'_,>) run`; 65 for `is_zero_id`; 60 for `run`; 59 for `is_empty`; 55 for `parse`; 36 for `scan`; 32 for `hook_text`, `planted new_ref`; 30 for `planted::impl(Drop,for,Planted) drop`; 27 for `made_up_secret`; 21 for `parse`; 17 for `planted::scan_refuses_a_secret_in_a_commit_whatever_the_git_configuration read`; 12 for `CHECK`; 11 for `install_adds_commit_msg_alongside_an_existing_managed_pre_push`, `install_and_uninstall_treat_an_edited_managed_hook_as_foreign`; 10 for `foreign_hook_blocks_install_and_uninstall_without_overwriting_either_hook`, `forced_install_moves_both_foreign_hooks_and_refuses_an_existing_backup`, `forced_install_reports_a_failed_backup_report_and_leaves_nothing_staged`; 6 for `install_brings_a_managed_hook_with_old_contents_up_to_date`; 4 for `uninstall_removes_only_the_exact_text_of_a_version`, `planted scan_refuses_a_secret_only_in_a_message`, `planted scan_reads_every_update_and_skips_a_deletion`; 3 for `executable`, `uninstall_in`, `forced_install_succeeds_when_a_directory_then_holds_its_staged_name`, `FOUND`, `scan_then_check`, `id`, `refusal`, `messages_refuse_a_log_that_is_not_of_the_listed_commits`, `planted::impl(Planted) id`, `planted::impl(Planted) scan`, `planted clean`, `planted in_the`; 2 for `planted script`, `planted git_failed`; 1 for `installed_command`, `planted scan_shows_nothing_of_git_and_takes_no_caller_settings`, `planted installed_gitleaks_passes_a_clean_push_and_refuses_each_secret`; none for the rest.

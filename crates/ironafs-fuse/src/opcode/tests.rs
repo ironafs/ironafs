@@ -61,6 +61,20 @@ const TABLE: &[(u32, Opcode)] = &[
     (53, Opcode::CopyFileRange64),
 ];
 
+/// The opcodes that are not decoded, by E70's numbers, under the Linux error
+/// a read-only mount answers each with (fuse-codec.md 5.4, point 12):
+/// `EROFS`, `EINVAL` and `EOPNOTSUPP`.
+pub(crate) const NOT_DECODED: [(i32, &[u32]); 3] = [
+    (30, &[4, 6, 8, 9, 10, 11, 12, 13, 16, 35]),
+    (22, &[45]),
+    (
+        95,
+        &[
+            20, 21, 22, 23, 24, 30, 31, 32, 33, 37, 39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 53,
+        ],
+    ),
+];
+
 #[test]
 fn from_u32_knows_every_documented_opcode() {
     for &(number, opcode) in TABLE {
@@ -79,11 +93,11 @@ fn unknown_numbers_are_none() {
 }
 
 #[test]
-fn no_reply_for_forgets_and_interrupt() {
+fn no_reply_for_forgets_interrupt_and_notify_reply() {
     for &(_, opcode) in TABLE {
         let silent = matches!(
             opcode,
-            Opcode::Forget | Opcode::BatchForget | Opcode::Interrupt
+            Opcode::Forget | Opcode::BatchForget | Opcode::Interrupt | Opcode::NotifyReply
         );
         assert_eq!(opcode.needs_reply(), !silent, "{opcode:?}");
     }
