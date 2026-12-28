@@ -554,6 +554,9 @@ is broken.
    stays at none and the program sends no keepalive. ADR 0015's gates
    hold as written.
 
+   For the owner's outgoing ACK bounds see [rx.md](rx.md), section 6,
+   points 10 and 11. Incoming answers use its 5.10, point 11.
+
    Fetch the directory containing each component afresh and look up the
    component under that directory's own `lookup` grant. Follow neither
    links nor mount points. For a file, the reader's own fresh fetches

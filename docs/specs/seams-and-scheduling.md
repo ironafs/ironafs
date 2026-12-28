@@ -1154,8 +1154,9 @@ encoding is the simulator's specification's.
    of the call guard and send lock below. The caller runs `close`
    between turns (point 5). The lab mount applies its deadline cap and
    checks every send attempt, including a same-hold retry, interrupted
-   send or final ACK ([first-read-only-mount.md](first-read-only-mount.md#511-where-it-may-run),
-   5.11).
+   send or outgoing ACK ([first-read-only-mount.md](first-read-only-mount.md#511-where-it-may-run),
+   5.11). Drain the outgoing ACK queue in order under [rx.md](rx.md),
+   5.7, point 16 and section 6, point 11.
 
    Each row gives the refusals for that action. FS means fileserver
    only. The lasting veto covers failed closing (point 5) and exhausted
@@ -1173,7 +1174,7 @@ encoding is the simulator's specification's.
    | Open | Yes | Yes | FS | FS | N7 now | — |
    | Outgoing DATA hand-off | Yes | Yes | FS | FS | Yes | Yes |
    | ACK for request-ack (reason 1) | Yes | Yes | FS | FS | Yes | Yes |
-   | Delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
+   | Pace or delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | PING response ACK (reason 7) | Yes | Yes | FS | FS | Yes | Yes |
    | Completion ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | Incoming reply | Yes | Yes | Requires Open | Yes | Sponsor | Yes |
@@ -1188,7 +1189,8 @@ encoding is the simulator's specification's.
      Always register that server's addresses there before returning.
    - For outgoing DATA, ACKs and staged replies or ABORTs, apply the
      row, then check cancel, a fresh sample, doubt and deadline.
-     Completion ACKs skip the call's cancel and clock checks. Any failed
+     Only the completion ACK of reason 8 skips the call's cancel and
+     clock checks. The mount's send checks still apply. Any failed
      sample in these checks gives both machines ClockFault before any later
      action, including pre, post and blocked-send samples. Check the
      planning ticket before hand-off and the fileserver fence on
