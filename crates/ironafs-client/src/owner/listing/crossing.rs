@@ -689,7 +689,7 @@ impl VolumeRead<'_> {
     ) -> Result<StatusReply, ListingError> {
         self.ledger()?.start_edge(holder, name, recorded)?;
         let (directory, _, _) = self.directory(owner, holder, Operation::Lookup, false)?;
-        let selected = directory.lookup(name)?.map(|entry| entry.id);
+        let selected = directory.lookup(name)?.map(|entry| entry.id).or(recorded);
         self.ledger()?.selected(selected);
         let Some(child) = selected else {
             return Err(if recorded.is_some() {
@@ -723,7 +723,7 @@ impl VolumeRead<'_> {
             return Err(ListingError::VolumeMismatch);
         }
         let plan = FetchPlan::for_mount_text(child).map_err(ListingError::Plan)?;
-        let _ = self.observe_grant(Operation::ReadMountText, false);
+        self.observe_grant(Operation::ReadMountText, false)?;
         let planning = self
             .tickets
             .last()
@@ -748,7 +748,7 @@ impl VolumeRead<'_> {
         if recorded.is_some_and(|edge| edge.target != target) {
             return Err(ListingError::VolumeMismatch);
         }
-        if depth + 1 >= MAX_DEPTH || self.ledger()?.repeated(child.fid, depth) {
+        if depth >= MAX_DEPTH || self.ledger()?.repeated(child.fid, depth) {
             return Err(ListingError::LinkOrMount);
         }
         let location = if let Some(location) = self.ledger()?.qualified(target) {
