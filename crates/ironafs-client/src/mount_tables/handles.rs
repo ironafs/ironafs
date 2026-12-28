@@ -132,6 +132,11 @@ pub(super) struct HandleRecord {
 }
 
 impl HandleRecord {
+    fn chain(&self) -> ChainId {
+        self.identity
+            .map_or(ChainId::EMPTY, |identity| identity.chain)
+    }
+
     fn matches(&self, binding: BindingId, cap: &HandleCap) -> bool {
         self.authority.binding == binding && cap.binding() == binding && cap.handle() == self.id
     }
@@ -254,9 +259,7 @@ impl Handles {
             if record.state.kind() != kind || record.node != node {
                 return Err(VfsError::Stale);
             }
-            let chain = record
-                .identity
-                .map_or(ChainId::EMPTY, |identity| identity.chain);
+            let chain = record.chain();
             self.records.remove(&nonce);
             return Ok(chain);
         }
@@ -299,9 +302,7 @@ pub(super) struct HandleUpdate {
 
 impl HandleUpdate {
     pub(super) fn chain(&self) -> ChainId {
-        self.record
-            .identity
-            .map_or(ChainId::EMPTY, |identity| identity.chain)
+        self.record.chain()
     }
 }
 

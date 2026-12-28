@@ -38,7 +38,7 @@ impl Route {
         for index in 0..depth {
             self.selection(rig, index);
             if index == 0 {
-                second_location(rig, &self.second, Some(&rig.frames.replies[1]));
+                rig.queue_location(&self.second, Some(&rig.frames.replies[1]));
             }
             rig.fs(&self.holder);
         }
@@ -321,7 +321,7 @@ fn replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
         assert_eq!(rig.calls().len() - before, 9 + deciding_calls);
         route.prefix(&rig, 32);
         rig.fs(&route.holder);
-        let handle = open_directory(&rig, &mut mount, node);
+        let handle = rig.open_prepared_directory(&mut mount, node);
         assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
     }
 }
@@ -352,7 +352,7 @@ fn replay_compares_the_binding_root_across_edges() {
     }
     route.prefix(&rig, DEPTH);
     rig.fs(&route.holder);
-    let handle = open_directory(&rig, &mut mount, node);
+    let handle = rig.open_prepared_directory(&mut mount, node);
     assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
 }
 
@@ -376,7 +376,7 @@ fn handles_replay_after_forgetting_the_non_root_holder_and_open_nodes() {
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     route.prefix(&rig, 2);
     rig.fs(&route.holder);
-    let directory = open_directory(&rig, &mut mount, crossed);
+    let directory = rig.open_prepared_directory(&mut mount, crossed);
     let status = rig.file_status(4);
     route.prefix(&rig, 2);
     for body in [&route.holder, &route.directory, &status] {
@@ -550,7 +550,7 @@ fn target_refusal_after_self_prefix(broken: bool) {
     route.selection(&rig, 0);
     let mut foreign = rig.frames.replies[1].clone();
     foreign[56..60].copy_from_slice(&NEXT_ADDRESS.octets());
-    second_location(&rig, &route.second, Some(&foreign));
+    rig.queue_location(&route.second, Some(&foreign));
     let before = rig.calls().len();
     refused(
         lookup_name(&rig, &mut mount, node, component(1).as_bytes()),

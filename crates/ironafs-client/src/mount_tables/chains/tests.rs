@@ -99,10 +99,17 @@ fn user_reservations_include_a_new_prefix_and_recover_on_release() {
 #[test]
 fn chain_ids_never_wrap_or_return_after_abandonment_or_release() {
     let mut chains = Chains {
-        last_id: u64::MAX - 1,
+        last_id: u64::MAX - 2,
         ..Chains::default()
     };
-    let update = chains.reserve_edge(ChainId::EMPTY, &edge(2)).unwrap();
+    let target = edge(2);
+    // Drop the reservation without recording the edge.
+    let abandoned = chains.reserve_edge(ChainId::EMPTY, &target).unwrap().id;
+    assert_eq!(abandoned, ChainId(u64::MAX - 1));
+    assert_eq!(chains.replay(abandoned), Err(VfsError::Stale));
+    assert_eq!(chains.by_edge, []);
+
+    let update = chains.reserve_edge(ChainId::EMPTY, &target).unwrap();
     assert_eq!(update.id, ChainId(u64::MAX));
     chains.record_edge(update);
     chains.add_user(ChainId(u64::MAX));
@@ -112,12 +119,12 @@ fn chain_ids_never_wrap_or_return_after_abandonment_or_release() {
     );
     // An existing record needs no new id, even at the high-water mark.
     assert_eq!(
-        chains.reserve_edge(ChainId::EMPTY, &edge(2)).unwrap().id,
+        chains.reserve_edge(ChainId::EMPTY, &target).unwrap().id,
         ChainId(u64::MAX)
     );
     chains.drop_user(ChainId(u64::MAX));
     assert_eq!(
-        chains.reserve_edge(ChainId::EMPTY, &edge(2)).err(),
+        chains.reserve_edge(ChainId::EMPTY, &target).err(),
         Some(VfsError::Busy)
     );
     assert_eq!(chains.full, 2);

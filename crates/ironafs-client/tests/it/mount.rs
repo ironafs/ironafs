@@ -134,6 +134,10 @@ impl Rig {
 
     fn location(&self, entry: &[u8], address: Option<&[u8]>) {
         self.script.would_block();
+        self.queue_location(entry, address);
+    }
+
+    fn queue_location(&self, entry: &[u8], address: Option<&[u8]>) {
         let call = self.vl_call.get() + 1;
         let (peer, service, _) = endpoint(0);
         let route = (peer, service, self.vl_connection.get());
@@ -281,12 +285,16 @@ impl Rig {
     fn open_directory(&self, mount: &mut Runner<'_, '_>) -> HandleCap {
         let (status, _) = self.directory(21);
         self.queue(&[&status]);
+        self.open_prepared_directory(mount, ROOT)
+    }
+
+    fn open_prepared_directory(&self, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
         let (env, caller) = self.caller(mount);
         let completion = mount.answer(
             &env,
             MountRequest::OpenDirectory {
                 caller: &caller,
-                node: ROOT,
+                node,
             },
         );
         let Reply::DirectoryOpened(handle) = completion.outcome.unwrap() else {
