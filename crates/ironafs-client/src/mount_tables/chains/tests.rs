@@ -122,3 +122,44 @@ fn chain_ids_never_wrap_or_return_after_abandonment_or_release() {
     );
     assert_eq!(chains.full, 2);
 }
+
+#[test]
+fn live_chain_key_distinguishes_component_and_recorded_root() {
+    for changed_root in [false, true] {
+        let mut chains = Chains::default();
+        let first = edge(2);
+        let mut second = if changed_root {
+            first
+        } else {
+            Edge::new(
+                first.holder,
+                b"alias",
+                first.point,
+                first.target,
+                first.root,
+            )
+            .unwrap()
+        };
+        if changed_root {
+            second.root.volume.0 += 1;
+        }
+        let update = chains.reserve_edge(ChainId::EMPTY, &first).unwrap();
+        let old = update.id;
+        chains.record_edge(update);
+        chains.add_user(old);
+        assert_eq!(chains.reserve_edge(ChainId::EMPTY, &first).unwrap().id, old);
+        let update = chains.reserve_edge(ChainId::EMPTY, &second).unwrap();
+        let new = update.id;
+        assert_ne!(old, new);
+        chains.record_edge(update);
+        chains.add_user(new);
+        assert_eq!(chains.replay(old).unwrap(), [first]);
+        assert_eq!(chains.replay(new).unwrap(), [second]);
+        chains.drop_user(old);
+        assert_eq!(chains.replay(old), Err(VfsError::Stale));
+        assert_eq!(chains.replay(new).unwrap(), [second]);
+        chains.drop_user(new);
+        assert_eq!(chains.records.len(), 0);
+        assert_eq!(chains.users, 0);
+    }
+}

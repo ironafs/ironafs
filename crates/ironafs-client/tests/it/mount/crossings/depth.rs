@@ -250,6 +250,7 @@ fn replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
         (4, 1, 5),
         (4, 3, 5),
         (4, 9, 5),
+        (5, 9, 3),
     ] {
         let rig = Rig::new();
         let mut owner = rig.owner();
@@ -295,6 +296,13 @@ fn replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
             }
             3 => {
                 let mut wrong = route.holder.clone();
+                patch(&mut wrong, 4, kind);
+                rig.fs(&wrong);
+            }
+            5 => {
+                rig.fs(&route.holder);
+                rig.fs(&directory);
+                let mut wrong = route.text.clone();
                 patch(&mut wrong, 4, kind);
                 rig.fs(&wrong);
             }

@@ -659,3 +659,167 @@ fn assert_finished(
     }
     assert_eq!(rig.calls(), before);
 }
+
+#[test]
+fn crossed_opens_stop_at_each_missing_entry_value() {
+    for second_slot in [false, true] {
+        for missing in [992, 996, 1008] {
+            let rig = Rig::new();
+            let mut owner = rig.owner();
+            qualified_start(&rig);
+            let mut mount = start(&rig, &mut owner).unwrap();
+            let node = crossed(&rig, &mut mount);
+            let mut entry = if second_slot {
+                second_entry(&rig, VOLUME + 2)
+            } else {
+                rig.frames.replies[0].clone()
+            };
+            patch(
+                &mut entry,
+                missing,
+                if missing == 1008 { 0x5000 } else { 0 },
+            );
+            if second_slot {
+                queue_selection(&rig);
+                second_location(&rig, &entry, None);
+            } else {
+                rig.location(&entry, None);
+            }
+            let before = rig.calls().len();
+            let (env, caller) = rig.caller(&mut mount);
+            refused(
+                mount.answer(
+                    &env,
+                    MountRequest::OpenDirectory {
+                        caller: &caller,
+                        node,
+                    },
+                ),
+                VfsError::Offline,
+            );
+            assert_eq!(rig.calls().len() - before, if second_slot { 7 } else { 1 });
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        }
+    }
+}
+
+#[test]
+fn earlier_tickets_outrank_target_entry_and_address_refusals() {
+    for address in [false, true] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        queue_selection(&rig);
+        let mut target = second_entry(&rig, VOLUME + 2);
+        let mut foreign = rig.frames.replies[1].clone();
+        foreign[56..60].copy_from_slice(&NEXT_ADDRESS.octets());
+        if address {
+            second_location(&rig, &target, None);
+            rig.script.read(suspect());
+            let (peer, service, _) = endpoint(0);
+            let call = rig.vl_call.get() + 1;
+            queue_body(
+                &rig.script,
+                call,
+                (peer, service, rig.vl_connection.get()),
+                &foreign,
+            );
+            rig.vl_call.set(call);
+        } else {
+            patch(&mut target, 1008, 0x5000);
+            rig.script.read(suspect());
+            second_location(&rig, &target, None);
+        }
+        let before = rig.calls().len();
+        refused(lookup(&rig, &mut mount, ROOT), VfsError::Stale);
+        assert_eq!(rig.calls().len() - before, if address { 8 } else { 7 });
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn broken_prefix_stops_before_target_root_contact() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    queue_selection(&rig);
+    rig.script.read(suspect());
+    second_location(
+        &rig,
+        &second_entry(&rig, VOLUME + 2),
+        Some(&rig.frames.replies[1]),
+    );
+    rig.fs(&rig.directory(31).0);
+    let before = rig.calls().len();
+    refused(lookup(&rig, &mut mount, ROOT), VfsError::Stale);
+    assert_eq!(rig.calls().len() - before, 7);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
+fn a_break_during_each_later_file_call_stops_at_that_call() {
+    for broken_call in 0..5 {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        let (holder, directory) = rig.directory(21);
+        let text = text_status(&rig, TARGET, [8; 2]);
+        rig.queue(&[]);
+        for (index, body) in [&holder, &directory, &text, &data_body(TARGET, &text)]
+            .into_iter()
+            .enumerate()
+        {
+            if index == broken_call {
+                rig.script.read(suspect());
+            }
+            rig.fs(body);
+        }
+        second_location(
+            &rig,
+            &second_entry(&rig, VOLUME + 2),
+            Some(&rig.frames.replies[1]),
+        );
+        if broken_call == 4 {
+            rig.script.read(suspect());
+        }
+        rig.fs(&rig.directory(31).0);
+        let before = rig.calls().len();
+        refused(lookup(&rig, &mut mount, ROOT), VfsError::Stale);
+        assert_eq!(
+            rig.calls().len() - before,
+            if broken_call == 4 { 9 } else { 3 + broken_call }
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn a_broken_prefix_cannot_finish_a_handle_on_the_target_entry() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let node = crossed(&rig, &mut mount);
+    let handle = directory_open(&rig, &mut mount, node);
+    queue_selection(&rig);
+    rig.script.read(suspect());
+    second_location(&rig, &second_entry(&rig, VOLUME + 4), None);
+    let before = rig.calls().len();
+    refused(
+        information(&rig, &mut mount, &handle, node),
+        VfsError::Stale,
+    );
+    assert_eq!(rig.calls().len() - before, 7);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+    rig.fs(&rig.directory(31).0);
+    assert!(matches!(
+        information(&rig, &mut mount, &handle, node).outcome,
+        Ok(Reply::Attributes(_))
+    ));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
+}
