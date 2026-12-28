@@ -512,7 +512,7 @@ fn graph_violations_keep_layers_and_drivers_to_their_lists_and_the_core_off_driv
 }
 
 #[test]
-fn graph_violations_refuse_a_layer_on_ironafs_time_but_not_through_ironafs_vfs() {
+fn graph_violations_refuse_a_layer_on_ironafs_time_but_not_through_vfs_or_crypto() {
     let direct = workspace(&[("ironafs-fuse", &["ironafs-time"]), ("ironafs-time", &[])]);
     let found = graph_violations_of(&direct);
     assert_eq!(
@@ -529,12 +529,14 @@ fn graph_violations_refuse_a_layer_on_ironafs_time_but_not_through_ironafs_vfs()
                     operating-system bindings, ironafs-os (ADR 0004, C4, point 4, and L1)";
     assert_eq!(finding_lines(&found), [expected]);
 
-    let through_vfs = workspace(&[
-        ("ironafs-fuse", &["ironafs-vfs"]),
-        ("ironafs-vfs", &["ironafs-time"]),
-        ("ironafs-time", &[]),
-    ]);
-    assert_eq!(graph_violations_of(&through_vfs), []);
+    for allowed in ["ironafs-vfs", "ironafs-crypto"] {
+        let through_allowed = workspace(&[
+            ("ironafs-fuse", &[allowed]),
+            (allowed, &["ironafs-time"]),
+            ("ironafs-time", &[]),
+        ]);
+        assert_eq!(graph_violations_of(&through_allowed), [], "{allowed}");
+    }
 }
 
 #[test]
