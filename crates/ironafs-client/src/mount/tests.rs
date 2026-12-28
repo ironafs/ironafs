@@ -85,6 +85,7 @@ fn policy_or_veto_ends_mount() {
         let mut mount = MountRunner {
             owner: &mut owner,
             config,
+            second_volume: None,
             mint: Mint::new(),
             random: &random,
             cancel: Arc::new(Flag::default()),

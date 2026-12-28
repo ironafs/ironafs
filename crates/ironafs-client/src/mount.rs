@@ -112,6 +112,7 @@ pub struct MountConfig<'a> {
 pub struct MountRunner<'a, 'owner, D> {
     owner: &'a mut Owner<'owner, D>,
     config: MountConfig<'a>,
+    second_volume: Option<&'a [u8]>,
     mint: Mint,
     random: &'a dyn Rng,
     cancel: WatchRef,
@@ -155,16 +156,79 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         random: &'a dyn Rng,
         cancel: WatchRef,
     ) -> Result<Self, VfsError> {
+        Self::start_mount(owner, config, None, mint, random, cancel)
+    }
+
+    /// Qualifies two read/write volumes under one startup deadline and attaches
+    /// the root of the first. Supply a single allowed file-service address.
+    ///
+    /// The runner keeps both names and the binding root's file id. As with
+    /// [`Self::start`], drop the runner after serving and close the owner.
+    ///
+    /// # Errors
+    ///
+    /// Refuses bad names, disqualified locations, unavailable or wrong-kind
+    /// roots, call failures and failed startup fences.
+    pub fn start_two_volumes(
+        owner: &'a mut Owner<'owner, D>,
+        config: MountConfig<'a>,
+        second: &'a [u8],
+        mint: Mint,
+        random: &'a dyn Rng,
+        cancel: WatchRef,
+    ) -> Result<Self, VfsError> {
+        Self::start_mount(owner, config, Some(second), mint, random, cancel)
+    }
+
+    fn start_mount(
+        owner: &'a mut Owner<'owner, D>,
+        config: MountConfig<'a>,
+        second_volume: Option<&'a [u8]>,
+        mint: Mint,
+        random: &'a dyn Rng,
+        cancel: WatchRef,
+    ) -> Result<Self, VfsError> {
         let (ingress, deadline) = owner
             .mount_ingress(RequestId(0), cancel.clone(), REQUEST_TIME)
             .map_err(error::not_sent)?;
         let request = config.listing_request(deadline, ingress.cancel);
-        let read = owner.prepare_mount_status(&request, None, false, |_| Ok(()));
+        let root = if let Some(second) = second_volume {
+            owner
+                .start_crossing(&request, second)
+                .map_err(listing_error)?
+        } else {
+            Self::start_single(owner, &request)?
+        };
+        let tables = MountTables::attach(
+            config.binding,
+            config.context,
+            config.generation,
+            root,
+            config.permitted_uid,
+        );
+        Ok(Self {
+            owner,
+            config,
+            second_volume,
+            mint,
+            random,
+            cancel,
+            tables,
+            request: None,
+            stop: false,
+        })
+    }
+
+    fn start_single(
+        owner: &mut Owner<'_, D>,
+        request: &ListingRequest<'_>,
+    ) -> Result<FileId, VfsError> {
+        let read = owner.prepare_mount_status(request, None, false, |_| Ok(()));
         let (answer, check) = match read {
             Ok(read) => read.into_unchecked_parts(),
             Err(error) => {
                 owner
-                    .claim_deadline(deadline)
+                    .claim_deadline(request.deadline)
                     .map_err(error::publish_error)?;
                 return Err(listing_error(error.error));
             }
@@ -176,23 +240,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         if root.1.kind() != ObjectKind::Directory {
             return Err(operations::wrong_directory_kind(root.1.kind()));
         }
-        let tables = MountTables::attach(
-            config.binding,
-            config.context,
-            config.generation,
-            root.0,
-            config.permitted_uid,
-        );
-        Ok(Self {
-            owner,
-            config,
-            mint,
-            random,
-            cancel,
-            tables,
-            request: None,
-            stop: false,
-        })
+        Ok(root.0)
     }
 
     /// Returns the node held by the mount itself.
@@ -381,6 +429,7 @@ impl<D> fmt::Debug for MountRunner<'_, '_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MountRunner")
             .field("binding", &self.config.binding)
+            .field("two_volumes", &self.second_volume.is_some())
             .field("stopped", &self.stop)
             .finish_non_exhaustive()
     }
@@ -393,30 +442,6 @@ impl fmt::Debug for MountConfig<'_> {
 }
 
 impl MountConfig<'_> {
-    /// Verifies both read/write locations and roots under one startup deadline.
-    ///
-    /// Returns the binding root identity. The second volume must be qualified
-    /// afresh when a request first selects it.
-    ///
-    /// # Errors
-    ///
-    /// Refuses bad names, disqualified locations, unavailable or wrong-kind
-    /// roots and failed startup fences.
-    pub fn qualify_volume_pair(
-        &self,
-        owner: &mut Owner<'_, impl Datagram>,
-        second: &[u8],
-        cancel: WatchRef,
-    ) -> Result<FileId, VfsError> {
-        let (ingress, deadline) = owner
-            .mount_ingress(RequestId(0), cancel, REQUEST_TIME)
-            .map_err(error::not_sent)?;
-        let request = self.listing_request(deadline, ingress.cancel);
-        owner
-            .start_crossing(&request, second)
-            .map_err(listing_error)
-    }
-
     fn listing_request(&self, deadline: Deadline, cancel: WatchRef) -> ListingRequest<'_> {
         ListingRequest {
             volume: self.volume,

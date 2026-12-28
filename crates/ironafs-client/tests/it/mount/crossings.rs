@@ -28,35 +28,35 @@ fn second_location(rig: &Rig, entry: &[u8], address: Option<&[u8]>) {
     }
 }
 
-fn start(rig: &Rig, owner: &mut Owner<'_, Script>) -> Result<ironafs_proto::FileId, VfsError> {
-    MountConfig {
-        volume: rig.frames.name,
-        location: VL,
-        location_loopback_only: false,
-        file_addresses: &[FILE],
-        binding: BINDING,
-        context: ContextId(6),
-        generation: CredentialGeneration(7),
-        permitted_uid: 1000,
-    }
-    .qualify_volume_pair(owner, SECOND, Arc::new(Flag::default()))
+fn start<'a, 'rig>(
+    rig: &'rig Rig,
+    owner: &'a mut Owner<'rig, Script>,
+) -> Result<Runner<'a, 'rig>, VfsError> {
+    MountRunner::start_two_volumes(
+        owner,
+        rig.mount_config(&[FILE]),
+        SECOND,
+        Mint::new(),
+        &rig.cap_draw,
+        Arc::new(Flag::default()),
+    )
+}
+
+fn qualified_start(rig: &Rig) {
+    let address = &rig.frames.replies[1];
+    rig.location(&rig.frames.replies[0], Some(address));
+    second_location(rig, &second_entry(rig, VOLUME + 2), Some(address));
+    rig.fs(&rig.frames.replies[2]);
+    rig.fs(&rig.frames.replies[2]);
 }
 
 #[test]
 fn startup_qualifies_both_names_before_either_root() {
     let rig = Rig::new();
     let mut owner = rig.owner();
-    let second = second_entry(&rig, VOLUME + 2);
-    let address = &rig.frames.replies[1];
-    rig.location(&rig.frames.replies[0], Some(address));
-    second_location(&rig, &second, Some(address));
-    rig.fs(&rig.frames.replies[2]);
-    rig.fs(&rig.frames.replies[2]);
-    let binding = start(&rig, &mut owner).unwrap();
-    assert_eq!(
-        (binding.volume.0, binding.vnode.0, binding.uniquifier.0),
-        (VOLUME, 1, 1)
-    );
+    qualified_start(&rig);
+    let mount = start(&rig, &mut owner).unwrap();
+    assert_eq!(mount.root(), ROOT);
     assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
     let sends = requests_on_wire(&rig.script);
     for ((packet, _), volume) in sends[4..].iter().zip([VOLUME, VOLUME + 2]) {
@@ -64,6 +64,36 @@ fn startup_qualifies_both_names_before_either_root() {
         assert_eq!(&packet[36..40], &1_u32.to_be_bytes());
         assert_eq!(&packet[40..44], &1_u32.to_be_bytes());
     }
+}
+
+#[test]
+fn two_volume_start_attaches_the_binding_identity() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    rig.queue(&[&rig.frames.replies[2]]);
+    let (envelope, caller) = rig.caller(&mut mount);
+    let root = mount.root();
+    let answer = mount.answer(
+        &envelope,
+        MountRequest::GetAttributes {
+            caller: &caller,
+            node: root,
+        },
+    );
+    let Reply::Attributes(attributes) = answer.outcome.unwrap() else {
+        panic!("expected binding root attributes");
+    };
+    assert_eq!(attributes.node, root);
+    assert_eq!(attributes.kind, NodeKind::Directory);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132, 527, 533, 132]);
+    let sends = requests_on_wire(&rig.script);
+    let (packet, _) = sends.last().unwrap();
+    assert_eq!(&packet[32..36], &VOLUME.to_be_bytes());
+    assert_eq!(&packet[36..40], &1_u32.to_be_bytes());
+    assert_eq!(&packet[40..44], &1_u32.to_be_bytes());
 }
 
 #[test]
@@ -136,14 +166,21 @@ fn startup_rejects_disallowed_file_port_before_either_root() {
 fn startup_checks_the_binding_ticket_after_the_second_root() {
     let rig = Rig::new();
     let mut owner = rig.owner();
-    let second = second_entry(&rig, VOLUME + 2);
-    let address = &rig.frames.replies[1];
-    rig.location(&rig.frames.replies[0], Some(address));
-    second_location(&rig, &second, Some(address));
-    rig.fs(&rig.frames.replies[2]);
-    rig.fs(&rig.frames.replies[2]);
+    qualified_start(&rig);
     rig.script.read(suspect());
     assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Stale);
+    assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
+}
+
+#[test]
+fn startup_refuses_expiry_while_draining_after_both_roots() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let clock = rig.time.clone();
+    rig.script
+        .after_queued_reads(move || clock.suspend(Duration::from_secs(20)));
+    assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::TimedOut);
     assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132]);
 }
 

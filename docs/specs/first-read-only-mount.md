@@ -404,8 +404,9 @@ a server snapshot.
    then the second name under the one startup deadline (5.4), in the order
    of point 2. Only then fetch the binding root's status and then the second
    root's status. Use step 5 of 5.8, point 10 for the new-root status
-   checks. Stop at the first refusal. Keep only the first root's
-   `FileId` and the configured names.
+   checks. Stop at the first refusal. Before attaching, drain and claim the
+   startup deadline with both locations' and both roots' tickets still held.
+   Keep only the first root's `FileId` and the configured names.
    Discard both location answers and the second root's identity. A qualified
    replacement of the second volume before its first crossing can be entered.
 2. **Every server-backed request asks again** `[OWN]`. In the one-volume
@@ -434,7 +435,9 @@ a server snapshot.
    4. Look up the address using the entry's site and UUID. A failed call
       ends qualification with its settled error (point 6). Check the
       fixed peer from the accepted reply and configured port. No usable
-      address or a disallowed peer gives `Offline`.
+      address or a disallowed peer gives `Offline`. In the two-volume case
+      configure exactly one file-service address and one port and qualify both
+      names against that peer.
 
    Before first file contact register callbacks and record the peer as in
    callbacks.md, 5.1.1. Both send guards still apply (5.10 and 5.11).

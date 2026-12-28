@@ -96,20 +96,24 @@ impl Rig {
     ) -> Result<Runner<'a, 'rig>, VfsError> {
         MountRunner::start(
             owner,
-            MountConfig {
-                volume: self.frames.name,
-                location: VL,
-                location_loopback_only: false,
-                file_addresses: &FILE_ADDRESSES,
-                binding: BINDING,
-                context: ContextId(6),
-                generation: CredentialGeneration(7),
-                permitted_uid: 1000,
-            },
+            self.mount_config(&FILE_ADDRESSES),
             Mint::new(),
             draw,
             Arc::new(Flag::default()),
         )
+    }
+
+    fn mount_config<'a>(&'a self, file_addresses: &'a [std::net::Ipv4Addr]) -> MountConfig<'a> {
+        MountConfig {
+            volume: self.frames.name,
+            location: VL,
+            location_loopback_only: false,
+            file_addresses,
+            binding: BINDING,
+            context: ContextId(6),
+            generation: CredentialGeneration(7),
+            permitted_uid: 1000,
+        }
     }
 
     fn mount<'a, 'rig: 'a>(&'rig self, owner: &'a mut Owner<'rig, Script>) -> Runner<'a, 'rig> {
