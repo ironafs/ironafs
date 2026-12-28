@@ -611,7 +611,9 @@ cut remains open.
 ## What remains to show
 
 The F61 lab negative control comes before the first run against real
-servers. The watcher spawn failure rests on inspection. The runs
+servers. The watcher spawn failure rests on inspection. The suspended
+mount program rests on the scripted F59 tests and the F61 recording with
+the synthetic sender, and power-down stays unrecorded. The runs
 themselves record the real-server items below.
 
 - **F61 lab negative control.** Record a late or client-driven cut in
