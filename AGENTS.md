@@ -8,9 +8,11 @@ codex, Antigravity, or any other), and to the people directing them.
 
 IronAFS is a modern AFS client in Rust: one shared core with thin per-OS
 layers (Linux FUSE, macOS FSKit, and on Windows a local SMB server reached
-through Windows' own SMB client, planned) and one `afs` command line. It is meant to work with existing AFS cells. OpenAFS servers are the
-first intended test target, and nothing is tested yet. It has no kernel
-extensions or drivers of its own.
+through Windows' own SMB client, planned) and one `afs` command line. It is
+meant to work with existing AFS cells. OpenAFS servers are the first test
+target. So far one read-only test mount on Linux has read two small files
+from real servers in an isolated lab (#591). There is no client for use yet.
+It has no kernel extensions or drivers of its own.
 
 ## Start here
 
@@ -72,7 +74,7 @@ Spec first: a new phase starts with an ADR or spec, not code.
     internal identifiers of the kernel's FUSE implementation and
     libfuse's implementation files are named in no brief and no other
     IronAFS text either.
-  - Work from published specifications, observed behaviour and `docs/specs/` (planned).
+  - Work from published specifications, observed behaviour and `docs/specs/`.
   - Permissive third-party material keeps its notices and gets a
     `docs/provenance.md` row in the same commit.
 - **Names.** Never use "OpenAFS" or "AuriStor" in a product, crate or package
