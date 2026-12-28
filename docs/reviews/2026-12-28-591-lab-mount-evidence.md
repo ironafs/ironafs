@@ -143,7 +143,7 @@ write ends the binding and discards any unsettled effect.
 | F49 | The awake helper covers startup, hung writes and hung close, and starts a new interval for close. `helper_ends_what_hangs`, `helper_stays_armed_after_major_only_init_reply`. |
 | F50 | Idle waits after ordinary and no-reply requests disarm the awake helper. `helper_rests_while_idle`. The independent boot watcher stays armed under F59. |
 | F51 | Opening under the mount from the serving thread ends on the helper bound. `helper_ends_self_open`. |
-| F52 | Outside unmount during an idle receive or active request ends the child and parent. `outside_unmount`, `outside_unmount_ends_slow_read`, `outside_unmount_observes_the_last_request_and_run_verdict`. |
+| F52 | Outside unmount during an idle receive or active request ends the child and parent. `outside_unmount`, `outside_unmount_ends_slow_read`, `outside_unmount_observes_the_last_request_and_run_verdict`. In `ironafs-fuse`: `mount_serves_scripted_tree_and_enforces_read_only_rules`. |
 | F53 | A killed or hung child and a failed start leave a failed wait, no parent device copy and no mount. `dead_child_leaves_no_mount`, `child_spawn_failure_detaches_mount`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`. |
 | F54 | Private namespace, non-root UID and GID and no retained privilege. Refuse outer namespace, shared mount and occupied target. `isolation_is_checked`, `lab_notice_follows_validation`, `mount_lab_refuses_outer_namespace_before_announcing_servers`, `child_status_refuses_any_retained_privilege`, `already_mounted_target_is_refused`. |
 | F55 | The fixture observes the mount gone before ending sessions and accounts. `mount_ends_before_accounts`. |
@@ -196,7 +196,7 @@ same 13 bind failures. Its portable selection passed 804 and filtered 14.
 Linux-only code was excluded by the macOS target. In a Linux Arm64
 container at `a10372f0`, all plain and socket tests of `ironafs-client`,
 `ironafs-rx-lab`, `ironafs-net`, `ironafs-rx` and `ironafs-proto` passed.
-The kernel cases and CI runs are pending.
+Later runs are in "Review and validity".
 
 The first macOS round recorded 107 red plants. The rows for A04, A17,
 E04 and H08 now show the reruns. Each red run below selected one test
@@ -379,7 +379,7 @@ test targets.
 | K10 | [timed.rs:79](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L79) | Let stdout on /dev/null stand in for the parent pipe | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Caught in kernel CI at `cutoff.rs:174`, by another symptom than planned: the child ended by signal 6 instead of exit 1 with the missing-pipe message |
 | K11 | [linux.rs:82](../../crates/ironafs-rx-lab/src/mount/linux.rs#L82) | Allow the outer namespace | `lab::mount_lab_refuses_outer_namespace_before_announcing_servers` | Caught in the container at `lab.rs:30` |
 | K12 | [linux.rs:92](../../crates/ironafs-rx-lab/src/mount/linux.rs#L92) | Allow shared mount propagation | `mount::tests::kernel::isolation_is_checked` | Caught in kernel CI at `kernel.rs:550`: the shared mount was accepted |
-| K13 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Make ENODEV a receive failure | `mount::tests::kernel::outside_unmount` | Caught in kernel CI by another test, `ironafs-fuse`'s `driver::mount_tests::mount_serves_scripted_tree_and_enforces_read_only_rules` at `mount_tests.rs:768`, which fails first. The named test did not run in that build |
+| K13 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Make ENODEV a receive failure | `ironafs-fuse`: `driver::mount_tests::mount_serves_scripted_tree_and_enforces_read_only_rules` | Caught in kernel CI at `mount_tests.rs:768`. It was planned for `mount::tests::kernel::outside_unmount`, which did not run in that build and has no red run of its own |
 
 K13 depends on the kernel delivering ENODEV during receive. J16 forces
 that branch with a scripted device.
@@ -388,8 +388,8 @@ The kernel plants ran on the four glibc lanes with a mount (Ubuntu 24.04
 and 26.04, x86-64 and Arm64), on a branch that is never merged, and
 failed alike on all four. They shared builds, chosen so that each breaks
 its own test: K01 with K04; K02 with K08 and K12; K03 with K09; K05 with
-K10; and K13 with K10. The first build held K05 with K01 and K04. K01
-alone could explain the failure seen there, so K05 ran again without it. K10's result
+K10; and K13 with K10. The first build held K05 with K01 and K04.
+K05 ran again without them and failed the same way. K10's result
 is from the build with K05, because K13 ends the job before K10's test.
 K06, K07 and K11 each ran alone in the Linux container; one test
 failed and 54 passed each time.
@@ -440,7 +440,7 @@ program, its dependencies or its tests.
 |---|---|---|
 | macOS Arm64 | `287a7316b5802871b9d51b32627e0e795710a505`, the revision joined with `main` | `cargo xtask check`: exit 0, 3,602 tests passed, 2 skipped |
 | Linux Arm64 container | the revision | The tests of the six crates of the program: none failed, 7 ignored (they need a mount or the venue) |
-| Linux kernel CI, run 52202389749 | the revision | All 36 kernel tests of the lab mount passed on each of the four lanes |
+| Linux kernel CI, run 52202389749 | the revision | All 35 kernel cases of the lab mount passed on each of the four lanes |
 
 The parent-death case of F60 logged these times on the awake clock. Both
 peers were silent after the exit.
