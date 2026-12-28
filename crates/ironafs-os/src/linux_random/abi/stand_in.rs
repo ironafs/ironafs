@@ -7,19 +7,19 @@
 //! them: given `SYS_getrandom`, a buffer address, a length of 1 to 256 and
 //! flags 0, it writes that many bytes at the address and returns the
 //! length; anything else returns -1 and writes nothing. The bytes are one
-//! value per call, never zero, different from the last call's. So Miri
-//! checks the wrapper's address, its pairing with the length, and the
+//! value per call, never zero, different from the last on this thread.
+//! Miri checks the wrapper's address, its pairing with the length, and the
 //! classification of the result.
 
 use core::ffi::c_long;
-use core::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
 
 use crate::linux_random::number::SYS_getrandom;
 
-/// How many calls wrote bytes before this one. The byte a call writes is
-/// this count's remainder by 255, plus one: never zero, and never the
-/// last call's (a wrapping byte counter would repeat 1 after 255).
-static CALLS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Each thread cycles independently through the nonzero bytes.
+    static LAST: Cell<u8> = const { Cell::new(0) };
+}
 
 /// Fills the buffer at `address` as `getrandom` would.
 ///
@@ -47,8 +47,11 @@ pub(in crate::linux_random) unsafe fn syscall(
     if !shape {
         return -1;
     }
-    let calls = CALLS.fetch_add(1, Ordering::Relaxed);
-    let value = u8::try_from(calls % 255 + 1).unwrap_or(1);
+    let value = LAST.with(|last| {
+        let next = last.get().checked_add(1).unwrap_or(1);
+        last.set(next);
+        next
+    });
     let pointer: *mut u8 =
         core::ptr::with_exposed_provenance_mut(usize::from_ne_bytes(address.to_ne_bytes()));
     #[expect(unsafe_code, reason = "linux-random: Miri stand-in")]

@@ -516,6 +516,11 @@ fn the_front_end_applies_an_advance_on_its_own_step() {
         let outcome = front_run(seed, true, false);
         assert_eq!(outcome.failure, None, "seed {seed}: {}", outcome.trace);
         assert_eq!(outcome.trace, front_run(seed, true, false).trace);
+        assert!(
+            !outcome.trace.contains(" t1 waited deadline-passed\n"),
+            "seed {seed}: {}",
+            outcome.trace
+        );
         let steps: Vec<(String, String, u64, u64)> = ops(&outcome.trace)
             .into_iter()
             .filter(|op| op.label.starts_with("front-") || op.label == "daemon-advance")

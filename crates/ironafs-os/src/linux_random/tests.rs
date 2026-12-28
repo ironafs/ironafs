@@ -17,12 +17,20 @@ use crate::random::{Piece, RandomError};
 #[test]
 fn fill_random_fills_buffers_of_each_size_the_sheet_names() {
     for length in [0_usize, 1, 256, 257, 4096] {
-        // Zero, then a fill: a 1-byte buffer can draw zero honestly, so
-        // only the larger ones are checked for content.
         let mut buffer = vec![0_u8; length];
         fill_random(&mut buffer).unwrap();
-        if length >= 256 {
-            assert!(buffer.iter().any(|byte| *byte != 0), "{length}");
+        // A single byte can be zero. A full block is all zero with
+        // probability 2^-2048.
+        let (blocks, _) = buffer.as_chunks::<256>();
+        for (index, block) in blocks.iter().enumerate() {
+            assert!(
+                block.iter().any(|byte| *byte != 0),
+                "{length}, block {index}"
+            );
+        }
+        if cfg!(miri) {
+            // The stand-in writes a nonzero byte at every position.
+            assert!(buffer.iter().all(|byte| *byte != 0), "{length}");
         }
     }
 }
@@ -32,6 +40,15 @@ fn fill_random_draws_different_bytes_each_time() {
     let mut first = [0_u8; 64];
     let mut second = [0_u8; 64];
     fill_random(&mut first).unwrap();
+    // A sibling thread can make the other 254 calls of a full cycle.
+    #[cfg(miri)]
+    std::thread::spawn(|| {
+        for _ in 0..254 {
+            fill_random(&mut [0]).unwrap();
+        }
+    })
+    .join()
+    .unwrap();
     fill_random(&mut second).unwrap();
     assert_ne!(first, second);
 }
@@ -57,6 +74,22 @@ fn stand_in_never_repeats_the_last_call_s_byte_or_writes_zero() {
 fn getrandom_reports_a_full_piece_of_at_most_256_bytes() {
     let mut piece = [0_u8; 256];
     assert!(matches!(getrandom(&mut piece), Piece::Filled(256)));
+}
+
+// The stand-in refuses an empty piece without setting errno. A fresh
+// thread keeps an earlier call's errno out of the classification.
+#[cfg(miri)]
+#[test]
+fn getrandom_captures_the_os_error_on_a_negative_return() {
+    std::thread::spawn(|| {
+        let expected = io::Error::last_os_error().raw_os_error();
+        let Piece::Failed(error) = getrandom(&mut []) else {
+            panic!("expected a failed call");
+        };
+        assert_eq!(error.raw_os_error(), expected);
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]

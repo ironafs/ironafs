@@ -57,6 +57,15 @@ const TWO: [u8; 12] = [0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 8];
 const THREE: [u8; 16] = [0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 8, 0, 0, 0, 9];
 
 #[test]
+fn a_flag_slot_rounds_up_to_one_byte_per_wire_byte() {
+    use crate::types::Flag;
+    use ironafs_xdr::{fixed_array_heap_ratio, out_of_line_heap_ratio};
+    assert_eq!(array_heap_ratio::<Flag>(), Some(1));
+    assert_eq!(fixed_array_heap_ratio::<Flag, 1>(), Some(1));
+    assert_eq!(out_of_line_heap_ratio::<Flag>(), Some(1));
+}
+
+#[test]
 fn decode_takes_the_cap_from_the_type() {
     assert_eq!(decode::<Plain>(&TWO), Ok(Tight(vec![7, 8])));
     let error = decode::<Plain>(&THREE).unwrap_err();

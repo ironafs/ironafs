@@ -356,22 +356,30 @@ fn reoffer_folded_before_its_delivery_ends_with_the_overflow_ack() {
 
 #[test]
 fn delivery_older_than_the_reoffer_does_not_carry_it() {
-    let (core, first, _) = core(64);
-    core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
-    let older = node_event(&core, first);
-    core.break_node(OTHER, Evidence::Weak, Scope::Object, &DATA);
-    let swept = overflow_event(&core, first);
-    // The re-offer takes the slot, then folds while the older delivery is
-    // still unanswered.
-    overflow_node_failed(&core, first, FILE, swept.revision);
-    core.break_node(OTHER, Evidence::Weak, Scope::Object, &DATA);
-    ack_node(&core, first, FILE, older.revision);
-    ack_overflow(&core, first, swept.revision);
-    assert!(core.node_stale(FILE));
-    let reoffer = overflow_event(&core, first);
-    ack_overflow(&core, first, reoffer.revision);
-    assert!(!core.node_stale(FILE));
-    assert_eq!(core.layer_faults(first), 0);
+    for node in [OTHER, FILE] {
+        let (core, first, _) = core(64);
+        core.break_node(FILE, Evidence::Weak, Scope::Object, &DATA);
+        let older = node_event(&core, first);
+        core.break_node(OTHER, Evidence::Weak, Scope::Object, &DATA);
+        let swept = overflow_event(&core, first);
+        // Fold the re-offer into an overflow or merge another break into
+        // its slot, while the older delivery is still unanswered.
+        overflow_node_failed(&core, first, FILE, swept.revision);
+        core.break_node(node, Evidence::Weak, Scope::Object, &DATA);
+        ack_node(&core, first, FILE, older.revision);
+        ack_overflow(&core, first, swept.revision);
+        assert!(core.node_stale(FILE), "{node:?}");
+        if node == OTHER {
+            let reoffer = overflow_event(&core, first);
+            ack_overflow(&core, first, reoffer.revision);
+        } else {
+            let reoffer = node_event(&core, first);
+            assert_eq!(reoffer.node, FILE);
+            ack_node(&core, first, FILE, reoffer.revision);
+        }
+        assert!(!core.node_stale(FILE), "{node:?}");
+        assert_eq!(core.layer_faults(first), 0, "{node:?}");
+    }
 }
 
 #[test]
