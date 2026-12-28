@@ -18,7 +18,7 @@ operating system and no kernel code of its own.
 Website: <https://www.ironafs.org>
 
 > [!IMPORTANT]
-> **Early development: not ready for use.** There is no working client and
+> **Early development: not ready for use.** There is no client for use and
 > no release yet. This repository holds the decisions, the rules, the draft
 > specifications and the first crates ([below](#what-is-here-today)). The
 > current work is the
@@ -194,8 +194,15 @@ The client crates, under `crates/`, and what each holds now:
   values (capabilities, names, attributes, errors, extensions and
   invalidations) and the operations of the read-only milestone. The
   operations that change a volume are not there yet.
-- `ironafs-rx`: the `Rpc` interface only, so far; Rx itself comes with its
-  specification.
+- `ironafs-rx`: Rx's packet codec, its call machine for calls without
+  authentication, and the `Rpc` interface.
+- `ironafs-net`: the UDP sockets under Rx, IPv4 only so far.
+- `ironafs-proto`: the requests and replies for finding a volume and reading
+  from a file server, and the directory format.
+- `ironafs-client`: the calls and checks that turn those into the read-only
+  mount's answers.
+- `ironafs-events`: the event catalogue, with redaction, rate limits, metrics
+  and health.
 - `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
   so far.
 - `ironafs-cli`: the `afs` command line, a placeholder that prints its
@@ -205,6 +212,9 @@ Tools for building and testing it, not part of the client:
 
 - `xtask`: the repository's automation (`cargo xtask check` and the checks
   it runs).
+- `ironafs-rx-lab`: the listing and mount programs for the isolated lab, and
+  the model servers they are tested with.
+- `ironafs-sim`: the deterministic simulator that tests run in.
 - `ironafs-test-support`: the seeded generators, clocks and random bytes
   the tests use, and a scripted core for the layers' tests.
 - `ironafs-bans-canary`: planted calls to every banned item, which prove
@@ -215,9 +225,13 @@ Tools for building and testing it, not part of the client:
 ## Compatibility
 
 IronAFS is being designed to speak the AFS-3 protocol family (Rx, with its
-security classes) and to work with existing AFS cells. No build of IronAFS has
-been tested against a server yet. The first target is the maintained OpenAFS
-1.8 line ([ADR 0004, part 3](docs/adr/0004-architecture-3-operations.md), O39,
+security classes) and to work with existing AFS cells. It does not support any
+server yet. In an isolated lab, on 2026-12-27, its test mount listed one
+volume of OpenAFS servers and read two small files correctly, without
+authentication
+([#591](https://github.com/ironafs/ironafs/issues/591#issuecomment-8141336560)).
+The first target is the maintained OpenAFS 1.8 line
+([ADR 0004, part 3](docs/adr/0004-architecture-3-operations.md), O39,
 which also names what is excluded). Other AFS-3 servers, AuriStor included,
 are a goal, and each is listed as supported only once it passes the
 interoperability suite.

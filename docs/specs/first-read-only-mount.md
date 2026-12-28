@@ -1072,10 +1072,17 @@ the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behavio
   record for the two file reads are MISSING here. The mount's kernel tests
   passed with model servers on Ubuntu glibc CI at `60911ae1`
   ([mount program record](../reviews/2026-12-27-90-mount-program.md)).
-  What a real server does with an idle connection
-  or unanswered calls is unknown. Blocks any mount run against a real
-  server: the real-server mode, reviewed evidence for rows 1, 1a and 2 on
-  its exact revision, and the owner's approval for the run (section 10, #591).
+  The [first mount run](https://github.com/ironafs/ironafs/issues/591#issuecomment-8141336560)
+  on real servers was on 2026-12-27, with the program built at `320c4958`
+  and the [lab mount evidence](../reviews/2026-12-28-591-lab-mount-evidence.md).
+  The names, attributes and digests of two files were right twice, with a
+  pause of over ten seconds between. No packet arrived in the pause. The
+  mount was ended from outside after 22 seconds, so the program's own limits
+  were not reached.
+  What a real server does with a connection that stays idle for longer, or
+  with unanswered calls, is unknown. Blocks any further mount run against a
+  real server: reviewed evidence for rows 1, 1a and 2 on its exact revision,
+  and the owner's approval for the run (section 10).
 - **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
 

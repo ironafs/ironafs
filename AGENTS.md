@@ -8,9 +8,11 @@ codex, Antigravity, or any other), and to the people directing them.
 
 IronAFS is a modern AFS client in Rust: one shared core with thin per-OS
 layers (Linux FUSE, macOS FSKit, and on Windows a local SMB server reached
-through Windows' own SMB client, planned) and one `afs` command line. It is meant to work with existing AFS cells. OpenAFS servers are the
-first intended test target, and nothing is tested yet. It has no kernel
-extensions or drivers of its own.
+through Windows' own SMB client, planned) and one `afs` command line. It is
+meant to work with existing AFS cells. OpenAFS servers are the first test
+target. So far one read-only test mount on Linux has read two small files
+from real servers in an isolated lab (#591). There is no client for use yet.
+It has no kernel extensions or drivers of its own.
 
 ## Start here
 
