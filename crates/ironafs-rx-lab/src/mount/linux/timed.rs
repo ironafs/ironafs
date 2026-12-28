@@ -11,7 +11,7 @@ use std::{
     net::Ipv4Addr,
     os::{
         fd::AsFd as _,
-        unix::{fs::FileTypeExt as _, process::ExitStatusExt as _},
+        unix::process::ExitStatusExt as _,
     },
     path::Path,
     process::{Child, Stdio},
@@ -57,7 +57,7 @@ pub fn start_timed_child(
     times: RunTimes,
 ) -> io::Result<(File, ProcessLimit)> {
     with_dumps_disabled(
-        || Ok(()),
+        || ironafs_os::disable_dumps().map_err(io::Error::other),
         || start_watchers(ids, mode, times),
     )
 }
@@ -77,12 +77,6 @@ fn start_watchers(
         .validate(&serve_clock, mode)
         .map_err(SampleFault::into_io)?;
     let mut parent_pipe = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    if !parent_pipe.metadata()?.file_type().is_fifo() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "missing parent pipe",
-        ));
-    }
     thread::Builder::new()
         .name("mount-parent".into())
         .spawn(move || {
@@ -219,7 +213,6 @@ pub fn run_timed_parent(
         Ok(())
     };
     with_mount(target, outside, ids, notice, |target, mount_id, device| {
-        let _held = device.try_clone()?;
         command.stdin(Stdio::from(device));
         let child = command.spawn();
         drop(command);
