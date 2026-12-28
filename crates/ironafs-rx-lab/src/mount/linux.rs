@@ -90,7 +90,7 @@ pub fn check_namespace(outside: &OsStr) -> io::Result<()> {
 
     let table = fs::read("/proc/self/mountinfo")?;
     for entry in mount_entries(&table)? {
-        if false && entry.has_optional_fields {
+        if entry.has_optional_fields {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "mount namespace must have private propagation",

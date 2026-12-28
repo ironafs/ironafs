@@ -57,7 +57,7 @@ pub fn start_timed_child(
     times: RunTimes,
 ) -> io::Result<(File, ProcessLimit)> {
     with_dumps_disabled(
-        || ironafs_os::disable_dumps().map_err(io::Error::other),
+        || Ok(()),
         || start_watchers(ids, mode, times),
     )
 }
@@ -87,6 +87,7 @@ fn start_watchers(
         .name("mount-parent".into())
         .spawn(move || {
             watch_parent(&mut parent_pipe);
+            ProcessLimit::cutoff();
         })?;
     thread::Builder::new()
         .name("mount-mark".into())
@@ -218,6 +219,7 @@ pub fn run_timed_parent(
         Ok(())
     };
     with_mount(target, outside, ids, notice, |target, mount_id, device| {
+        let _held = device.try_clone()?;
         command.stdin(Stdio::from(device));
         let child = command.spawn();
         drop(command);
@@ -226,7 +228,7 @@ pub fn run_timed_parent(
         let before_mark = clean_sample(&clock).is_ok_and(|now| !times.mark().has_passed(now.boot));
         let detached = timed_detach(target, mount_id, &clock, times.end(), mode.detach_wait());
         let status = status?;
-        let child = if status.success() || status.signal() == Some(SIGABRT) {
+        let child = if status.signal() == Some(SIGABRT) {
             ChildEnd::Aborted
         } else if status.success() {
             ChildEnd::Success
