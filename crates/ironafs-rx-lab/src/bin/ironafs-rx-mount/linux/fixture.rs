@@ -140,10 +140,6 @@ impl Device for FixtureDevice<'_> {
             _ => false,
         };
         if held {
-            if self.action == "destroy" {
-                fs::write(self.signals.join("held"), b"")?;
-                return self.device.send(reply);
-            }
             if self.action == "direct" {
                 fs::write(self.signals.join("held"), b"")?;
                 loop {

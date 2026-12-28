@@ -598,6 +598,12 @@ fn mount_ends_before_accounts() {
         fixture.wait_for("session-live");
         assert!(is_mounted(&fixture.mount).unwrap());
         assert!(session.try_wait().unwrap().is_none());
+        fixture.mark("end-session");
+        let output = bounded_output(session);
+        assert!(
+            output.status.success(),
+            "session ended before detach: {output:?}"
+        );
         if action == "killed" {
             kill_serving_process(&fixture);
             assert_eq!(parent_status(parent), 137);
@@ -606,12 +612,6 @@ fn mount_ends_before_accounts() {
             assert_eq!(parent_status(parent), 0);
         }
         assert!(!is_mounted(&fixture.mount).unwrap());
-        fixture.mark("end-session");
-        let output = bounded_output(session);
-        assert!(
-            output.status.success(),
-            "session ended before detach: {output:?}"
-        );
         fixture.wait_for("session-ended");
     }
 }

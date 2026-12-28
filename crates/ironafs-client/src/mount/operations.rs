@@ -5,7 +5,7 @@
 
 use ironafs_proto::{
     Error, ErrorKind, ObjectKind, Procedure,
-    fs::{FetchPlan, Status},
+    fs::{FetchPlan, LinkKind, Status},
 };
 use ironafs_time::Rng;
 use ironafs_vfs::{
@@ -386,7 +386,10 @@ fn node_kind(status: Status) -> Result<NodeKind, VfsError> {
     match status.kind() {
         ObjectKind::File => Ok(NodeKind::File),
         ObjectKind::Directory => Ok(NodeKind::Directory),
-        ObjectKind::Link => Ok(NodeKind::SymbolicLink),
+        ObjectKind::Link if status.link_kind(None) == Some(LinkKind::SymbolicLink) => {
+            Ok(NodeKind::SymbolicLink)
+        }
+        ObjectKind::Link => Err(VfsError::NotSupported),
     }
 }
 

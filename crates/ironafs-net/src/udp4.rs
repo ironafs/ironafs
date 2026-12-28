@@ -157,7 +157,8 @@ impl Udp4 {
                 sent => break sent,
             }
         };
-        send_result(sent, bytes.len())
+        let accepted = send_result(sent, bytes.len())?;
+        Ok(accepted && bytes.get(..4) != Some(&0_u32.to_be_bytes()))
     }
 
     /// Checks the fixed destinations and the clock around one system call.

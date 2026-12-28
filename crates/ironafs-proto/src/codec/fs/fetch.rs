@@ -19,7 +19,7 @@ const FIXED_SIZE: u64 = 128;
 const CHUNK: u32 = 262_144;
 const DIRECTORY_REQUEST: u32 = 999_999_999;
 const OFFSET_END_EXCLUSIVE: u64 = 1 << 31;
-const RANGE_FILE_MAX: u64 = OFFSET_END_EXCLUSIVE - CHUNK as u64;
+const RANGE_FILE_MAX: u64 = OFFSET_END_EXCLUSIVE - CHUNK as u64 + 1;
 const LINK_MAX: u64 = 4_096;
 const CHUNK_MAX: u64 = 1_048_576;
 const REPLY_OVERHEAD: u64 = 2_048;
@@ -492,11 +492,6 @@ impl<'a> FileAssembly<'a> {
             .get_mut(start..end)
             .ok_or_else(|| PROCEDURE.error(ErrorKind::FetchLengthMismatch, "assembly extent"))?;
         destination.copy_from_slice(data);
-        if self.length == 8_388_617 {
-            for byte in destination {
-                *byte ^= 1;
-            }
-        }
         self.progress = Some(Progress {
             next: (chunk_end < self.range.end).then_some(chunk_end),
             written,

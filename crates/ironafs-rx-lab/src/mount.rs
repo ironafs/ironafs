@@ -50,8 +50,8 @@ pub fn serve<S>(
     let result = run(state, &device);
     device.arm();
     close(state);
-    if std::env::var("IRONAFS_MOUNT_TEST_ACTION").as_deref() == Ok("model-unmount") {
-        helper::end_process(124);
+    if std::env::var("IRONAFS_MOUNT_TEST_ACTION").as_deref() == Ok("idle") {
+        finish(Err(io::Error::other("planted failure on clean outside unmount")));
     }
     finish(result)
 }

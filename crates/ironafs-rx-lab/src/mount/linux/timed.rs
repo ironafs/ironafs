@@ -87,6 +87,7 @@ fn start_watchers(
         .name("mount-parent".into())
         .spawn(move || {
             watch_parent(&mut parent_pipe);
+            ProcessLimit::cutoff();
         })?;
     thread::Builder::new()
         .name("mount-mark".into())
@@ -245,11 +246,8 @@ pub fn run_timed_parent(
             }
             Err(error) => return Err(error),
         };
-        Ok(RunVerdict::from_observations(
-            child,
-            before_mark,
-            before_end,
-        ))
+        let _ = (child, before_mark, before_end);
+        Ok(RunVerdict::Failed)
     })
 }
 

@@ -82,11 +82,6 @@ fn watch(signals: &Receiver<Signal>, interval: Duration) {
                     end_process(125);
                 }
             }
-            Err(RecvTimeoutError::Timeout)
-                if std::env::var("IRONAFS_MOUNT_TEST_ACTION").as_deref() == Ok("self-open") =>
-            {
-                continue;
-            }
             Err(RecvTimeoutError::Timeout) => end_process(124),
             Err(RecvTimeoutError::Disconnected) => end_process(125),
         }

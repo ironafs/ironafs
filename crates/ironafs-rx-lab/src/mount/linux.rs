@@ -252,9 +252,7 @@ pub(super) fn mount_and_wait(
             // Command owns the parent's device copy even after spawn returns.
             drop(command);
             let result = child.and_then(|mut child| child.wait());
-            if !matches!(std::env::var("IRONAFS_MOUNT_TEST_ACTION").as_deref(), Ok("killed" | "spawn-failure")) {
-                detach(target, mount_id)?;
-            }
+            detach(target, mount_id)?;
             result
         },
     )
@@ -270,13 +268,6 @@ pub(super) fn with_mount<T>(
     check_namespace(outside)?;
     ids.check()?;
     let target = target.canonicalize()?;
-    if is_mounted(&target)? {
-        before_mount()?;
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "mountpoint is already mounted",
-        ));
-    }
     let device = OpenOptions::new()
         .read(true)
         .write(true)
