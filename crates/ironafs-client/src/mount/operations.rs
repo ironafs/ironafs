@@ -205,7 +205,6 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 if mask.bits() & AccessMask::READ != 0 {
                     return Err(VfsError::Access);
                 }
-                if mask.bits() == AccessMask::EXECUTE { return Err(VfsError::Access); }
                 let operation = if mask.bits() & AccessMask::EXECUTE != 0 {
                     CrossingOperation::Search
                 } else {

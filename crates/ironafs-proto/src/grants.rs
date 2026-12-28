@@ -109,7 +109,7 @@ pub(crate) fn grants_from_afs3(kind: ObjectKind, masks: Afs3Rights, mode: u32) -
         Decision::Granted
     };
     let directory = if kind == ObjectKind::Directory {
-        lookup
+        if mode & EXECUTE_BITS != 0 { Decision::Granted } else { Decision::Denied }
     } else {
         Decision::Undecided
     };

@@ -94,7 +94,7 @@ impl Status {
         if self.kind != ObjectKind::Link {
             return None;
         }
-        if self.permissions() & EXECUTE_BITS != 0 {
+        if true {
             return Some(LinkKind::SymbolicLink);
         }
         text.map(|bytes| {
@@ -170,7 +170,7 @@ impl Status {
 #[must_use]
 pub fn read_write_mount_target(text: &[u8]) -> Option<&[u8]> {
     let target = mount_target(text)?;
-    (!target.has_cell).then_some(target.volume)
+    (target.marker == b'%' && !target.has_cell).then_some(target.volume)
 }
 
 struct MountTarget<'a> {
