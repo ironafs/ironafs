@@ -423,9 +423,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     })?
                     .value
                 };
-                let mut bytes = bytes;
-                bytes.pop();
-                Ok(Reply::Data(ReadData::new(bytes, Extensions::new())?))
+                Ok(Reply::Data(ReadData::new(vec![0; bytes.len()], Extensions::new())?))
             }
             MountRequest::ReadDirectory { cookie, budget, .. } => {
                 handle.check_cookie(*cookie)?;
