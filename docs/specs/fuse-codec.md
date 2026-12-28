@@ -636,7 +636,9 @@ In this order; the first failure is the result.
       asked for [vfs-contract 5.5, point 3]. The entries after it are not
       lost: after replies that held only some of the entries, the kernel
       asked for the rest [OBSERVED: 12.1, FM2, where the server chose how
-      many to send].
+      many to send]. On the first mount the driver supplies this
+      fitting prefix length before the core asks for kinds
+      (first-read-only-mount.md, 5.9, point 9).
     - **Every entry's cookie is a place to resume, not only the last
       one's.** When a program's buffer takes only part of a reply, the
       next READDIR carries the cookie of the last entry the program took,
@@ -664,9 +666,8 @@ In this order; the first failure is the result.
       node: `find -type d`, of GNU findutils 4.9.0, looked up the
       entries sent as 0 and 4, and not those sent as 8 and 10 [OBSERVED:
       12.1, FM6]. So a wrong kind can be a false answer, while 0 asks a
-      program that cares to look the node up. Where the directory does not
-      give the kind (vfs-contract 5.5, point 9), the encoder writes 0
-      rather than inventing one [OWN].
+      program that cares to look the node up. The encoder writes 0
+      for an absent kind (vfs-contract 5.5, point 9) [OWN].
     - `.` and `..` are never written: a `Name` cannot hold them
       [vfs-contract 5.2], and the layer leaves those of a listing out
       [OWN]. The kernel adds none, so a program that lists the

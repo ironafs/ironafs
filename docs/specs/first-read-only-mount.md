@@ -189,7 +189,8 @@ purges, writes, other systems or layers in their own process.
    count's next value, the id and the capability's random value.
    What cannot be had is `Busy`. Recording can then not fail. Then encode it,
    and hold it unfinished. If the codec refuses a value, what was set aside is
-   dropped and an error takes the reply's place.
+   dropped and an error takes the reply's place. For a page, 5.9 sets
+   when the driver fixes the records and the core may ask for kinds.
 7. **The last check** `[ADR 0004 C16.2, C16.3, C22.6: Firm]`. **Every
    completion** of a request that was given a deadline, `Busy` and the other
    errors too, needs point 7.2. **Every answer that says something about an
@@ -197,9 +198,10 @@ purges, writes, other systems or layers in their own process.
    link, an unknown kind, a file that is too large and a right that is missing.
    In the two-volume case classify by the evidence used. An object-dependent
    `Stale`, `Offline` or `Protocol` needs the same check as a success.
-   A broken frame or unmapped abort supplies only a call failure. In the
-   two-volume case this holds even if that failure retires a link used by
-   earlier calls. Local refusals and generic call failures need only point
+   A broken frame or unmapped abort on a required call supplies only
+   a call failure. In the two-volume case this holds even if that failure
+   retires a link used by earlier calls. An optional kind failure under
+   5.10 leaves the page held for the full check. Local refusals and generic call failures need only point
    7.2. The driver says whether it holds the core's answer or an error in
    its place. An error in its place needs only point 7.2.
 
@@ -212,7 +214,8 @@ purges, writes, other systems or layers in their own process.
    3. **Compare every ticket,** those of the location calls too (5.6): the same
       owner, live connection and permit; for a file server's also the same suspect
       count and admission period. A changed or mismatched ticket gives
-      `Stale`.
+      `Stale`. A link held for deferred retirement (5.10, point 2) is
+      still checked for liveness and permission here.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
 
@@ -387,7 +390,9 @@ a server snapshot.
    "accepted, with n entries" (n counts for a page only, and is the number
    of records encoded) or "not
    accepted". What the driver answers without `answer` is not settled.
-   The lab cutoff is outside this entry point and trait (5.11).
+   For a page, the driver returns the fitting prefix length to the core
+   of that same request before the last check (5.9). The lab cutoff is
+   outside this entry point and trait (5.11).
 3. **The driver's own handle map** (handle number to kind and capability)
    follows 5.2: room before the write, the entry after it, and out again only
    when `release` said yes. A release of the other kind gets `ESTALE`, and
@@ -598,7 +603,7 @@ a server snapshot.
    | `open_directory` | the status | listing | one handle |
    | `read` | the status, then the pieces that the range touches | the server gave the data | the bytes |
    | `read_link` | the status, then the whole target | lookup (`l`), decided by this caller's fresh fetch (vl-fs-read.md, 5.7) | the exact target octets |
-   | `read_directory` | the status, then the whole contents | listing | one page (5.9) |
+   | `read_directory` | the status, then the whole contents; optional kinds for the page (5.9) | listing | one page (5.9) |
 
 2. **Listing is granted or it is not** `[ADR 0004 C22.6: Firm]`. A status that
    denies it ends the request with `Access`, and no data call is sent. One that
@@ -768,14 +773,15 @@ a server snapshot.
    | accessed, changed, created | absent `[ADR 0016, point 2: Firm]`. How each reply shows that is in fuse-codec.md, 5.5, point 8 |
 
 9. **Errors of a call** are those of vl-fs-read.md, section 7 and Q1. Every
-   server abort is `Protocol` today, so a file that may not be read shows as an
-   input/output error, until the codes are established `[OWN]`. From then a
-   refusal that says something about an object passes the last check like any
-   other answer.
+   server abort on a required call is `Protocol` today, so a file that may
+   not be read shows as an input/output error, until the codes are established
+   `[OWN]`. From then a refusal that says something about an object passes
+   the last check like any other answer. An optional kind failure leaves
+   the original page for the last check under 5.10, point 2.
 10. **Crossing and replay** `[OWN]`. In two-volume mode, before each call
     check the deadline, then the earlier tickets against what the owner
-    has recorded. For a completed reply, apply the checks for immediate
-    retirement in 5.10, point 2, then check the earlier tickets before
+    has recorded. For a completed required reply, apply the checks for
+    immediate retirement in 5.10, point 2, then check the earlier tickets before
     using the accepted reply. A failed deadline or ticket check ends with
     `TimedOut` or `Stale`, respectively, without an object answer. The
     hand-off still checks policy and the send guards. The drains are
@@ -880,8 +886,8 @@ this page's `[OWN]` where no other tag stands.
 5. **A page from the start** draws a new mark and compares nothing. **A page
    from a cookie** needs the state's version and count again, both, else
    `Stale`, and gives the entries after the cookie's position.
-6. **What is recorded** when a page with n entries was accepted; the driver may
-   have cut it at the first that did not fit.
+6. **What is recorded** when a page with n entries was accepted. Count
+   only the records that fit (point 9).
    - After a start: the new mark, this fetch's version and count, and furthest
      = n. An accepted empty reply gives furthest 0, and so no good cookie.
    - After a page from position p: furthest = p + n if that is higher. Nothing
@@ -902,9 +908,62 @@ this page's `[OWN]` where no other tag stands.
    `[E81 seekdir, rewinddir, DESCRIPTION: CONFIRMED]`. If two programs share an
    open directory and one starts again, the other gets `ESTALE`.
 9. **An entry** has its name, its cookie, the object's vnode number as display
-   number, and no kind, since the contents do not say it. That number need not
-   be the inode number of a later `lookup`. A name that the contract cannot
-   carry fails the page with `Protocol` `[ADR 0004 C46.4: Working]`.
+   number, and an optional kind. The display number need not be the inode
+   number of a later `lookup`. A name that the contract cannot carry fails
+   the page with `Protocol` `[ADR 0004 C46.4: Working]`.
+
+   **Fit the page first.** Build it under the VFS budget (vfs-contract.md,
+   5.5, point 3), with unknown kinds. The driver applies the exact READDIR
+   record sizes and padding (fuse-codec.md, 5.5, point 12) and gives the
+   core the number of records that will fit. The core uses only that
+   prefix of the prepared page. Do this after the page's checks and
+   reservations and before any call for kinds. The fit, and the reply if
+   nothing fits, are the same as without kinds. Filling a fixed-width
+   kind field cannot change which records fit. A program can still take
+   fewer records and resume at one of their cookies.
+
+   **Ask on the page's own file connection,** in its request and context.
+   Take the full file ids from the checked entries, with the directory's
+   volume id and each entry's vnode and uniquifier. Send consecutive
+   batches of at most `fs.bulk.fids_max` to `fs.inline_bulk_status`, once
+   per batch, in page order. Do not cross a name, sort, deduplicate or
+   ask for entries outside the fitting prefix. No kind call is made
+   for an empty page. Take each batch from the checked directory before
+   dropping that directory. Hold one batch and its reply at a time,
+   within vl-fs-read.md, 5.2. Open no connection for kinds and make
+   no retry. See that specification's 5.4, point 10 and 5.6, point 2
+   for acceptance and skipping by memo, and 5.8 for the fallback rule.
+
+   **Leave time for the page.** Use one boot-clock deadline for all
+   optional work. After the fit take a fresh sample. End the kind work
+   at the earlier of 1 s from that sample and 1 s before the request's
+   effective deadline (5.2, point 2). Use checked arithmetic. Skip the
+   calls if the arithmetic fails, there is no such time left or the
+   owner's hand-off margin cannot be met. Pass that deadline to every
+   call and check it before starting a batch and before using its kinds.
+   Check the page's tickets before each batch. Settle each call in the
+   owner's order under 5.10, point 2. At the bound leave remaining kinds
+   unknown and proceed to the usual last check under the request's
+   original deadline. The usual clock, cancel
+   and process checks still apply throughout.
+
+   **Use only the kinds.** Each absent, refused or discarded result
+   leaves its batch unknown. An earlier checked batch can still supply
+   its own kinds. The page goes to its ordinary last check (5.10, point 2).
+   Names, cookies, snapshot, end and the directory's grant come from
+   the listing alone. The last check uses the original listing proof
+   and tickets. A kind supplies no grant, attribute, promise or fence
+   and decides no later request. Nothing from the reply is kept
+   beyond this request. Later lookups, attribute calls and crossings
+   use their own replies. Callbacks received during kind work go
+   through the normal owner and may invalidate a page ticket.
+
+   **A complete, clean permutation is invisible.** The reply echoes
+   no file ids. A wrong kind can make `find -type f` include or miss a
+   name, or make a walk miss a subtree. It can make `ls` show a wrong
+   type indicator, skip a lookup or miss a directory in a recursive
+   listing. This is accepted for a listing hint. The mount still checks
+   every actual descent, lookup and access under its own grant.
 10. **The end** `[ADR 0016, point 1: Firm]`. A page after the last entry is
     fetched, compared and granted like any other, and is then empty. The saved
     count alone never ends a listing.
@@ -932,18 +991,18 @@ this page's `[OWN]` where no other tag stands.
    server has given the connection up, requests go on failing until one gets no
    answer.
 
-   In two-volume mode settle each call in the direct owner's order
-   (seams-and-scheduling.md, 5.4, point 4), including any allowed final
-   ACK, before using the reply. A failed call ends the request without
-   a retry, except for one crossed first root status at startup. In all four
-   answered first contacts ([rx.md](rx.md), 12.1, SR5), the server sent
+   Settle each call in the direct owner's order (seams-and-scheduling.md,
+   5.4, point 4), including any allowed final ACK, before using the reply.
+   In two-volume mode a failed required call ends the request
+   without a retry, except for one crossed first root status at startup.
+   In all four answered first contacts ([rx.md](rx.md), 12.1, SR5), the server sent
    65538 and then 213 before its opening reply. The reset makes that
    reply suspect. Repeat the first root status once if its decoded reply
    is stale at settlement, under the original deadline and with the same
    cancellation watch, location tickets and send guards. A crossed repeat
    refuses startup.
-   An abort keeps its link under the rules above. Retire the
-   call's own link immediately on detecting a broken frame, a reply over
+   An abort keeps its link under the rules above. For a required call,
+   retire its own link immediately on detecting a broken frame, a reply over
    the transport cap, an undecodable status or invalid location reply,
    or a handed-off call with no reply or abort. These generic failures
    use 5.2, point 7.2. A failed location qualification leaves the shared
@@ -954,14 +1013,46 @@ this page's `[OWN]` where no other tag stands.
 
    Once file framing and status decoding pass, apply the ordered checks of
    5.8. A failure that requires retirement under 5.8, points 2 or 7 is
-   a checked refusal. Retain the link only for the claim and device write.
-   Suppress all further sends from that decision, including queued ACKs
-   and callback replies. Retire the link immediately after the write and
-   before another request, also if the last check changed the refusal.
-   An uncertain write ends the mount as in 5.2. A later eligible request
-   may reconnect. A lost permit or policy, admission loss, veto and cutoff
-   keep their lasting-closure rules and take precedence over deferred
-   retirement.
+   a checked refusal and uses deferred retirement below.
+
+   **A call for kinds** uses the same rules in both modes. Defer retirement
+   after a malformed frame, excess reply, wrong count or undecodable reply
+   to the kind call, or after it was handed off and timed out without a
+   complete reply or matched abort. This includes silence at the kind
+   deadline. Set the skip memo (vl-fs-read.md, 5.6, point 2) and end kind
+   work for the page. This batch and all later batches stay unknown.
+   The original page goes to the full last check. If the transport has
+   already closed the link, the ordinary failure stands. A local cancel,
+   clock fault or closure alone is not a timeout under this rule.
+
+   An unsent call, an abort or a reply that fits and decodes but fails a
+   kind qualification check keeps a still-permitted link. The batch gives
+   no kinds. A complete reply or matched abort in before the kind deadline
+   does not count as silence when settlement runs later. Check a discarded
+   reply's framing and counts as required for retirement.
+
+   Silence and a malformed answer to the kind call can show that the
+   call failed. Neither establishes a break or reset of the directory's
+   promise. This mount drops that promise and keeps callback trust at
+   none (5.1, point 5). The directory's own fetch, grant and tickets are
+   already held. Any received packet that can be a break or reset still
+   goes through the before-drop fence (callbacks.md, 5.1.1, point 2),
+   including during the last drain.
+
+   **Deferred retirement.** Keep the same live link only for the claim
+   and device write. The owner suppresses all further sends from the
+   decision, including queued ACKs and callback replies. Start no more
+   calls. This hold does not close admission or change any ticket.
+   Retire the link immediately after the write and before another
+   request, even if the last check changed the answer. If the request
+   ends without a write, retire at settlement or close at process exit.
+   An uncertain write ends the mount as in 5.2.
+
+   The ordinary last check still applies. A break or reset that crossed
+   a ticket gives `Stale`. Cancel, clock or deadline failure, policy
+   or permit loss, admission loss, veto, cutoff and a link that has
+   already closed keep their usual effects. Any closure they require
+   takes precedence over deferred retirement.
 3. **Between requests nothing answers a server** `[OWN]`. Its calls are
    answered only while a call of ours can sponsor them (rx.md, 5.10, point 11).
    No reader here is harmed, as nothing is kept; another client's write may
@@ -1197,6 +1288,7 @@ system's `umount`, as the driver's kernel tests do today `[OWN]`.
 | A9 | chain users | at most 65,536 node users + 1,024 handle users + one prefix user per record (65,536), or 132,096, including reservations within those limits. The empty chain needs no user |
 | A10 | tickets and proof for one crossing request | up to 2 × 2 location calls, 5 × 32 edge calls, and 1 status + 5 pieces for the final read = 170 tickets. A refused edge 33 can add at most 4 calls to the prefix; it has no root call. Budget 170 × 1,024 = 174,080 bytes of proof in all, including the relations checked at claim |
 | A11 | open location values | 2 volumes × (4 + 4 + 16) bytes for the two ids and UUID = 48 bytes of values per handle, at most 49,152 bytes of values within the existing 1,024 handles |
+| A12 | kind calls for a page (5.9, point 9) | at most 51 + 24 × 63 = 1,563 entry slots (directory-format.md, 5.1, points 5 and 7); at most 49 batches. A 4,096-byte READDIR fits at most 128 records of at least 32 bytes each, so at most 4 batches |
 
 `[OWN]` for every row (coding standards, rule 2).
 
@@ -1215,6 +1307,14 @@ lookups can take 2,768 calls
 Replay is the cost of keeping no reusable answer or grant. Qualify the
 shallow workload under the 90 s sending mark and 120 s detach bound.
 
+At full batches, 128 names need 4 kind calls and the largest directory
+needs 49. Page cuts can split batches. For a walk without repeats,
+divide each page's name count by 32, round up, then add these counts.
+The sum is at most one call per name. Empty end pages add none. A single request makes at most
+49 extra calls; with crossing replay a page has at most 4 location, 160
+replay, 2 required directory and 49 kind calls, 215 in all. Kind calls
+add no held tickets to A10.
+
 ## 7. Errors and failure
 
 Each refusal leaves the tables as they were, except that a known difference
@@ -1225,8 +1325,8 @@ in `ironafs-rx-lab`, with a short interval given to the helper in place of 30
 s. K: on a kernel with the mount program. Each must fail when a fault beside it
 is planted `[OWN]`. F21, F27, F33 and F36 to F38 keep the one-volume checks
 of refusals and connections. F32 uses the one-volume routing rule. F56 to
-F61 cover the lab limits. F62 to F72 add the two-volume case. For those cases
-inspect sent packets, the reply and any table changes.
+F61 cover the lab limits. F62 to F72 add the two-volume case. F73 to F80
+cover listing kinds. Inspect sent packets, the reply and any table changes.
 F34, F35 and F57 exercise the same send guards past qualification.
 
 | Id | Order of events | Result | Test | Planted fault |
@@ -1267,7 +1367,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F34 | a call to a foreign peer is put directly before the owner's hand-off, past the check of the location's address | at once "not sent"; the transport was not asked; the next request works | `foreign_destination_not_sent` | leave it to the transport |
 | F35 | the transport is given a foreign destination directly | nothing leaves | L `transport_guards_destination` | send it |
 | F36 | the policy stops permitting the file server during a call, or the location server before the last check; the suspect count is used up | `Stale`, the connection ends, nothing more is sent, the mount ends | `policy_or_veto_ends_mount` | ask the policy for the file server only; go on with the next request; start the count again at 0 |
-| F37 | a call ends in each way of 5.10, point 2, but for the policy (F36); aborts with the codes −1 and −5 among them, and an abort that is in before the deadline and settled after it | the next request uses the same connection, or a new one, as it says; the late abort gives `TimedOut` and keeps it | `connection_after_each_end` | retire after a crossed result or an abort; retire by the error of the request; keep after a malformed reply; give a late abort another error |
+| F37 | a required call ends in each way of 5.10, point 2, but for the policy (F36); aborts with the codes −1 and −5 among them, and an abort that is in before the deadline and settled after it | the next request uses the same connection, or a new one, as it says; the late abort gives `TimedOut` and keeps it | `connection_after_each_end` | retire after a crossed result or an abort; retire by the error of the request; keep after a malformed reply; give a late abort another error |
 | F38 | 5,000 good requests; then, with the bound set low, requests that each lose their connection | two identities used; then one more each, and at the bound `Busy` and its counter | `connections_are_kept` | open for each request; leave out the bound |
 | F39 | a server's call comes again in a later request, and late after the connection was replaced | the count is raised each time; `Stale` or one more empty answer, never the crossed result | `server_repeat_only_refuses` | look at the call number before counting |
 | F40 | between two pages the version changes; only the count differs; either before the empty last page | `Stale` each | `later_page_is_compared` | compare one of the two; end by the saved count |
@@ -1303,6 +1403,14 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F70 | change each location value in either volume on a read, handle attributes or directory page, including the empty last one. Pair a known difference with a missing value in the same accepted entry or a route that would fail. Separately make the binding route unusable with a difference waiting in the second entry. Restore both, try the handle and its cookies again, and use an independent handle and node. Also lose and restore rights alone | a difference in a reached entry gives `Stale` and immediately finishes only that handle and its cookies. A binding failure stops before the second entry and finishes nothing. Missing evidence or lost rights alone allow recovery, and a restore repeating all three values can pass | per-volume open comparison | compare only the target or current route; report missing evidence before a known difference in that entry; keep cookies after finishing; finish an independent handle |
 | F71 | search at an entrance and below it, with holder, replayed root and final rights varied independently. Refuse an earlier edge. For search at an entrance, replay its root as a directory with extent 2,048 and data version 1. Use that full file id in final status, with agreed masks containing `l`. In separate runs change only the final kind to file, only the final extent to 4,096, or only the final data version to 2, keeping the other two fields as in replay. Below an entrance, search on a file, a symbolic link, kind 3 without execute bits, an unknown kind, a directory with unequal masks and an object with unqualified extent. Repeat each of the six below-entrance refusals with a break on a replay ticket before the last check. Break a held success too, and substitute the deciding status at claim on a grant and a denial | as 5.8, point 4. The final status decides search after replay and agreement. Each disagreement on the same entrance root gives `Stale`. The six below-entrance refusals give `Access`, `Access`, `NotSupported`, `NotSupported`, `Access` and `Protocol`, respectively, without any final data or text fetch. A refused edge stops before final status. Each altered proof gives `Stale`. No grant is recorded | crossed search answers | use the holder or replayed root's grant for the final answer; skip replay, agreement or the crossing check; drop the proof on a refusal; follow a kind-3 node on search |
 | F72 | two-volume startup with first-contact 65538 and 213 before the binding root reply, including with the lab send limit. Cross the first root with 213 and give it a malformed reply, cross the repeat or the second root, or reach the sending mark during the first reply's final ACK | a valid crossed first reply repeats once on the same link within the original startup deadline, for seven calls total. The malformed crossed reply gives `Stale` after five calls. A crossed repeat or second root gives `Stale` after six. At the mark the lab cuts off after five calls | two-volume first contact | suppress the repeat, repeat a malformed reply or a later root, or send a repeat after the mark |
+| F73 | list mixed files and directories. Include two names for one file id, distinct uniquifiers, a nonzero cookie and a prefix that fits the VFS budget but is cut by FUSE padding. Repeat on the crossed volume and on an empty end page | the sent vectors contain exactly the fitting names' ids in order and in their own volume, at most 32 per call. Every clean status goes to its own name. The reply and accepted cookie range have the same cut as without kinds; no call at the empty end | page and item pairing; D fitting prefix; K crossed page | use the binding volume or the display number as identity; sort the ids, deduplicate them, shift the reply by one or ask before fitting the records |
+| F74 | vary each count independently with the right frame length. Truncate a record, add a trailing octet or exceed the cap. With sends queued, repeat in a page with another batch left. Separately give a well-framed reply with a doubtful item | all kinds in the discarded batch are unknown. A frame, count or decode failure suppresses all further sends, sets the memo and retires the link after claim and write. The page and cookies go out if the original proof passes. A decoded item refusal keeps the link and sets no memo | bulk framing and whole-batch refusal | check only one count; publish good items from a rejected reply; retire before claim; send a queued ACK or callback reply after the decision |
+| F75 | return kind 3 for an ordinary link and a mount point, with and without execute bits, beside clean file and directory items; repeat with an undecided kind in its own batch | each kind-3 entry is unknown without a text fetch or a crossing. An undecided kind is unknown under F74. The file and directory in the clean batch get their kinds | K entry types | infer a link or a directory from kind 3, mode or text; default an undecided kind to file |
+| F76 | put distinctive rights, mode, times, version, promise and volume words into a clean batch. Follow the page with lookup, attributes and access, with different answers or a denial | only the kinds reach READDIR. Later calls go to the server and give their own answers. There is no retained grant, attribute, proof or trust from the batch | kinds stay in the page | mint or reuse a grant, keep attributes, install a callback promise or consult the reply at claim |
+| F77 | abort with −455 or give each frame, cap, count, decode or handed-timeout failure of 5.10. Ask for the next page before expiry, after reopening the file connection where required. Try at expiry and with a different key. Use a doubtful item, an unsent call and an unmatched −455 followed by an ordinary matched abort as controls | the memo suppresses calls on the next page even on a fresh link. At expiry the call is tried again. The controls set no memo. Pages with live proof keep their names and cookies. No F2 or F3 call is sent | optional call and memo | ask again on the next page; key the memo by connection; reuse it across keys; memoise a doubtful item or unmatched abort; send a fallback |
+| F78 | reach the kind deadline with an unsent batch, during a silent handed call, and after an on-time reply or abort. Queue an ACK and callback reply for the silent case. Between decision and claim, separately inject a break or reset, cancellation, cutoff, clock fault, permit or policy loss, admission loss and actual link closure | the optional wait leaves time for claim. On silence, the kinds stay unknown and the page is written if its proof passes. No send follows the decision. The live link retires after the write, even a substituted error, and before the next request. A real closure or failed check still prevents the page; cutoff prevents the write | optional time and settlement; L cutoff | spend the page's deadline on kinds; retire before claim; send after the decision; skip the last drain; publish after a crossed ticket or a real closure |
+| F79 | send a complete reply with two individually clean items reversed | each is taken at its position. Only the hints can be wrong. Later object requests get their own answers | positional residual | use a hint as an identity, a grant or the basis for skipping a later fetch |
+| F80 | run the 128-name kernel workload below | correct command results and call counts within the fixed bounds | K listing calls | erase the known kinds; reuse attributes and omit a required fresh status; ask for another batch at end |
 
 ## 8. Security
 
@@ -1449,6 +1557,28 @@ record time left at the sending mark and on detach, the 90 s send stop and
 120 s detach limit, and the existing external-cutoff, idle, silent-server
 and process-exit cases. Keep #594 open through the successful run.
 
+**Listing kinds (#625).** For F80 use cold, single-volume kernel mounts
+with 128 regular files whose names fit in a 4,096-byte READDIR. Check
+the names and command results. Count logical VL and file calls from each
+command, excluding mount startup and counting the kind calls. With clean
+model replies there are exactly four kind calls per command. Also check
+that attribute requests still fetch fresh status, and that the driver
+does not negotiate READDIRPLUS. These are acceptance bounds, derived
+from the counts reported in #625 with four kind calls added.
+
+| Command | Ubuntu 24.04, at most | Ubuntu 26.04, at most |
+|---|---:|---:|
+| plain `ls`, GNU 9.4 on 24.04 and uutils 0.10.0 on 26.04 | 31 | 55 |
+| GNU 9.4 `ls -l` | 1,060 | 1,060 |
+| `find -type f`, GNU findutils 4.9.0 | 39 | 39 |
+
+Use the named versions on both kernels for the latter two commands.
+The bounds on 26.04 for those two are targets, not observations.
+After the model and kernel cases pass, renew the ADR 0015 evidence for
+the exact revision and obtain approval for a real-server run. Record
+the command results, the kind call counts and which batches yield
+kinds or stay unknown. The run needs no induced failed item.
+
 ## 11. Revisit if
 
 - What ADR 0004 names as the cause to revisit C20, C39 or L5 comes about.
@@ -1468,7 +1598,7 @@ and process-exit cases. Keep #594 open through the successful run.
 | D2 | DECISION | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 and "Prerequisites" | 5.4, 5.10, 5.11 |
 | D3 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 to 3 | 5.6 to 5.9, 5.11 |
 | D4 | DECISION | [callbacks.md](callbacks.md), 5.1.1, and [rx.md](rx.md), 5.2, 5.6, point 2, 5.7, point 14, and 5.10, point 11 | 5.2, 5.3, 5.10 |
-| D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.5, 5.7, 5.9, 7 and Q1 | 5.6, 5.8 |
+| D5 | DECISION | [vl-fs-read.md](vl-fs-read.md), 5.1, 5.4 to 5.9, 7 and Q1 | 5.6, 5.8 to 5.10 |
 | D6 | DECISION | [volume-incarnation.md](volume-incarnation.md), 5.1.1 and 5.4 | 5.6 |
 | D7 | DECISION | [directory-format.md](directory-format.md), 5.2 and 5.6 | 5.9 |
 | D8 | DECISION | [fuse-codec.md](fuse-codec.md), 5.4 to 5.7 and 12.1 | 5.2, 5.3, 5.5, 5.8, 5.9, 5.11, 5.12 |
@@ -1478,6 +1608,7 @@ and process-exit cases. Keep #594 open through the successful run.
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
+| O2 | OWN | #625, command counts used to set the kernel test bounds | 10.5 |
 | E73 | DOCUMENTATION | `fuse(4)`, Linux man-pages 6.19, 2026-02-08, register row E73, FUSE_ACCESS | 5.8 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | E82 | DOCUMENTATION | `access(2)`, Linux man-pages 6.20, 2026-02-08, register row E82, DESCRIPTION | 5.8 |
