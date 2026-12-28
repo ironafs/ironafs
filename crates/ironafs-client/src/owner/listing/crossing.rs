@@ -422,7 +422,7 @@ impl CrossingOperation {
 
     pub(super) fn status_grant(self, kind: ObjectKind) -> Option<Operation> {
         match self {
-            Self::Search if kind == ObjectKind::Directory => None,
+            Self::Search if kind == ObjectKind::Directory => Some(Operation::Search),
             Self::OpenDirectory if kind == ObjectKind::Directory => Some(Operation::ReadDirectory),
             Self::Lookup
             | Self::Status
