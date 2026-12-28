@@ -200,9 +200,7 @@ fn queue_selection(rig: &Rig) {
 }
 
 fn queue_edge(rig: &Rig, second: &[u8]) {
-    queue_selection(rig);
-    rig.queue_location(second, Some(&rig.frames.replies[1]));
-    rig.fs(&rig.directory(31).0);
+    queue_replay(rig, second, &rig.directory(31).0);
 }
 
 fn lookup(rig: &Rig, mount: &mut Runner<'_, '_>, parent: NodeId) -> Completion {
