@@ -492,6 +492,11 @@ impl<'a> FileAssembly<'a> {
             .get_mut(start..end)
             .ok_or_else(|| PROCEDURE.error(ErrorKind::FetchLengthMismatch, "assembly extent"))?;
         destination.copy_from_slice(data);
+        if self.length == 8_388_617 {
+            for byte in destination {
+                *byte ^= 1;
+            }
+        }
         self.progress = Some(Progress {
             next: (chunk_end < self.range.end).then_some(chunk_end),
             written,

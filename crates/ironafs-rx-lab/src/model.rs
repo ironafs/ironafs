@@ -320,9 +320,9 @@ impl Models {
     #[cfg(test)]
     pub(crate) fn add_link_fixtures(&mut self) -> io::Result<()> {
         let links: [(_, _, _, &[u8]); 6] = [
-            ("relative", 18, 0o755, b"./one"),
-            ("dangling", 20, 0o755, b"absent"),
-            ("loop", 22, 0o755, b"loop"),
+            ("relative", 18, 0o755, b"./bad"),
+            ("dangling", 20, 0o755, b"./one"),
+            ("loop", 22, 0o755, b"gone"),
             ("link-shaped-mount", 24, 0o641, b"#vol.only1."),
             ("mount", 26, 0o644, b"#vol.only1."),
             ("no-execute", 28, 0o644, b"./one"),

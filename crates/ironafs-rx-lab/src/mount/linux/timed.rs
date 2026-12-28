@@ -87,7 +87,6 @@ fn start_watchers(
         .name("mount-parent".into())
         .spawn(move || {
             watch_parent(&mut parent_pipe);
-            ProcessLimit::cutoff();
         })?;
     thread::Builder::new()
         .name("mount-mark".into())

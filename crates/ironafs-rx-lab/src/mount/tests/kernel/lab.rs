@@ -178,6 +178,27 @@ fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
     )));
     assert!(diagnostic.contains("not authenticated"));
     assert!(!is_mounted(&fixture.mount).unwrap());
+    // Supply a negative control to the real peer recorder after the clean
+    // unmount. Both exit fences follow this recorded responder DATA.
+    {
+        let source = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, crate::CALLBACK_PORT))
+            .unwrap();
+        let mut bytes = [0; 32];
+        let len = ironafs_rx::packet::encode_request(
+            ironafs_rx::packet::SendHeader {
+                epoch: 700,
+                connection: 8,
+                call: 1,
+                serial: 1,
+                service: ironafs_rx::ServiceId(1),
+            },
+            b"test",
+            &mut bytes,
+        )
+        .unwrap();
+        bytes[21] = 4;
+        assert_eq!(source.send_to(&bytes[..len], file).unwrap(), len);
+    }
     peers.assert_quiet(None);
     peers.assert_no_callback_answers();
 }
