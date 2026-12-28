@@ -1085,8 +1085,7 @@ the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behavio
   server needs all conditions of 5.11 and of
   [ADR 0015](../adr/0015-callback-admission.md) for the lab mount, with
   reviewed evidence for rows 1, 1a and 2 on its exact revision and the
-  owner's approval for the run. Rows 3 to 7 stay closed for any use beyond
-  the lab.
+  owner's approval for the run. Rows 3 to 7 hold as written.
 - **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
 

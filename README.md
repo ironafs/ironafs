@@ -19,7 +19,7 @@ Website: <https://www.ironafs.org>
 
 > [!IMPORTANT]
 > **Early development: not ready for use.** There is no client for use and
-> no release yet. This repository holds the decisions, the rules, the draft
+> no release yet. This repository holds the decisions, the rules, the
 > specifications and the first crates ([below](#what-is-here-today)). The
 > current work is the
 > [M2a milestone](https://github.com/ironafs/ironafs/milestone/3), the core
@@ -202,8 +202,8 @@ The client crates, under `crates/`, and what each holds now:
 - `ironafs-net`: the UDP sockets under Rx, IPv4 only so far.
 - `ironafs-proto`: the requests and replies for finding a volume and reading
   from a file server, and the directory format.
-- `ironafs-client`: the calls and checks that turn those into the read-only
-  mount's answers.
+- `ironafs-client`: the calls and checks that turn those into the lab's
+  listings, file reads and read-only mount answers.
 - `ironafs-events`: the event catalogue, with redaction, rate limits, metrics
   and health, and the encodings for journald and syslog.
 - `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
