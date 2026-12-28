@@ -159,7 +159,7 @@ pub fn serve_lab(
             TimedDevice { device, limit },
             &mut owner.with_send_limit(send_limit),
             config,
-            None,
+            lab.second_volume(),
             || limit.check(),
         )
     })
