@@ -94,7 +94,7 @@ impl Status {
         if self.kind != ObjectKind::Link {
             return None;
         }
-        if true {
+        if self.permissions() & EXECUTE_BITS != 0 {
             return Some(LinkKind::SymbolicLink);
         }
         text.map(|bytes| {
