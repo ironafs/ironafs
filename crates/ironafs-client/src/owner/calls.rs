@@ -22,7 +22,7 @@ use crate::{Context, Datagram, Io, Server};
 const DRAIN_LIMIT: usize = 1_024;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// An encoded read and its request-local bounds.
 pub struct Call<'a> {
