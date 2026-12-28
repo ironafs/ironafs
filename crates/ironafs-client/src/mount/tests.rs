@@ -85,6 +85,7 @@ fn policy_or_veto_ends_mount() {
         let mut mount = MountRunner {
             owner: &mut owner,
             config,
+            second_volume: None,
             mint: Mint::new(),
             random: &random,
             cancel: Arc::new(Flag::default()),
@@ -122,4 +123,79 @@ impl<'owner, D> MountRunner<'_, 'owner, D> {
     pub(crate) fn test_owner(&mut self) -> &mut Owner<'owner, D> {
         self.owner
     }
+
+    pub(crate) fn test_last_ids(&self) -> (u64, u64, u64) {
+        self.tables.test_last_ids()
+    }
+}
+
+#[test]
+fn crossing_claim_rechecks_caller_live_open_reference_and_handle() {
+    use crate::{LocationEvidence, PublishError};
+    use operations::ClaimAuthority;
+    let fid = FileId {
+        volume: VolumeId(4),
+        vnode: Vnode(1),
+        uniquifier: Uniquifier(1),
+    };
+    let mint = Mint::new();
+    let mut tables = MountTables::attach(
+        BindingId(5),
+        ContextId(6),
+        CredentialGeneration(7),
+        fid,
+        1000,
+    );
+    let who = Attestation::FuseUid { uid: 1000 };
+    let caller = tables.attest(&mint, who, || Ok(1)).unwrap();
+    assert_eq!(
+        ClaimAuthority::Caller(caller.clone(), None).check(&tables, false),
+        Ok(())
+    );
+    tables.end_request();
+    let current = tables.attest(&mint, who, || Ok(2)).unwrap();
+    assert_eq!(
+        ClaimAuthority::Caller(caller, None).check(&tables, false),
+        Err(PublishError::Stale)
+    );
+    // The binding root remains present at zero references, but cannot admit a file open.
+    let root = MountTables::root();
+    let identity = tables.identity(root).unwrap();
+    assert_eq!(
+        ClaimAuthority::Caller(current.clone(), Some((root, identity, HandleKind::File)))
+            .check(&tables, false),
+        Err(PublishError::Stale)
+    );
+    assert_eq!(
+        ClaimAuthority::Caller(current, Some((root, identity, HandleKind::Directory)))
+            .check(&tables, false),
+        Ok(())
+    );
+    let location = LocationEvidence {
+        read_write_id: Some(fid.volume),
+        read_only_id: Some(VolumeId(8)),
+        server: Some(ironafs_proto::ServerUuid([3; 16])),
+    };
+    let cap = tables
+        .prepare_handle(&mint, root, HandleKind::Directory, location, 3)
+        .unwrap();
+    tables.settle(Some(0)).unwrap();
+    let claim = tables
+        .check_handle(&cap)
+        .unwrap()
+        .for_node(root)
+        .unwrap()
+        .claim();
+    assert_eq!(ClaimAuthority::Handle(claim).check(&tables, false), Ok(()));
+    let claim = tables
+        .check_handle(&cap)
+        .unwrap()
+        .for_node(root)
+        .unwrap()
+        .claim();
+    tables.release(HandleKind::Directory, root, &cap).unwrap();
+    assert_eq!(
+        ClaimAuthority::Handle(claim).check(&tables, false),
+        Err(PublishError::Stale)
+    );
 }

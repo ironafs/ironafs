@@ -41,7 +41,13 @@ pub struct FetchPlan {
     data_cap: u64,
     reply_cap: u64,
     whole_file: bool,
-    symbolic_link: bool,
+    link: Option<LinkFetch>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkFetch {
+    Symbolic,
+    MountText(DataVersion),
 }
 
 impl FetchPlan {
@@ -95,7 +101,7 @@ impl FetchPlan {
             data_cap,
             reply_cap,
             whole_file: false,
-            symbolic_link: false,
+            link: None,
         })
     }
 
@@ -123,8 +129,43 @@ impl FetchPlan {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
         }
         let mut plan = Self::from_status(reply, 0)?;
-        plan.symbolic_link = true;
+        plan.link = Some(LinkFetch::Symbolic);
         Ok(plan)
+    }
+
+    /// Plans one whole fetch of a no-execute link.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the wrong kind or a length outside the mount profile.
+    pub fn for_mount_text(reply: StatusReply) -> Result<Self, Error> {
+        if reply.status.kind() != ObjectKind::Link || reply.status.link_kind(None).is_some() {
+            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "mount text kind"));
+        }
+        let Some((_, version)) = reply
+            .status
+            .extent()
+            .filter(|(length, _)| (1..LINK_MAX).contains(length))
+        else {
+            return Err(PROCEDURE.error(ErrorKind::ReplyInvalid, "mount text length"));
+        };
+        let mut plan = Self::from_status(reply, 0)?;
+        plan.wanted = DIRECTORY_REQUEST;
+        plan.link = Some(LinkFetch::MountText(version));
+        Ok(plan)
+    }
+
+    /// Checks that this request uses the indicated planning status.
+    #[must_use]
+    pub fn matches_status(self, status: StatusReply) -> bool {
+        match self.link {
+            Some(LinkFetch::MountText(_)) => Self::for_mount_text(status) == Ok(self),
+            Some(LinkFetch::Symbolic) => Self::for_symbolic_link(status) == Ok(self),
+            None => Self::from_status(status, u64::from(self.offset)).is_ok_and(|mut plan| {
+                plan.whole_file = self.whole_file;
+                plan == self
+            }),
+        }
     }
 
     /// The cap on counted octets for this call.
@@ -171,32 +212,35 @@ impl FetchPlan {
     ///
     /// Returns the first framing or consistency refusal.
     pub fn decode(self, bytes: &[u8]) -> Result<FetchReply<'_>, Error> {
-        let invalid = PROCEDURE.error(ErrorKind::ReplyInvalid, "reply");
-        let size = u64::try_from(bytes.len()).map_err(|_| invalid)?;
-        if size < FIXED_SIZE {
-            return Err(invalid);
-        }
-        let (first, rest) = bytes.split_first_chunk::<4>().ok_or(invalid)?;
-        if *first != [0; 4] {
-            return Err(PROCEDURE.error(ErrorKind::ReplyInvalid, "count prefix"));
-        }
-        let (count, rest) = rest.split_first_chunk::<4>().ok_or(invalid)?;
-        let count = u64::from(u32::from_be_bytes(*count));
+        let (data, record) = self.decode_frame(bytes, true)?;
+        let count = u64::try_from(data.len())
+            .map_err(|_| PROCEDURE.error(ErrorKind::ReplyInvalid, "count"))?;
+        let reply = self.check_record(record, count)?;
+        let (length, version) = reply
+            .status
+            .extent()
+            .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "status extent"))?;
+        Ok(FetchReply {
+            data,
+            reply,
+            version,
+            length,
+        })
+    }
+
+    /// Rechecks the consistency of a framed reply using only its count and status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first consistency refusal for this fetch plan.
+    pub fn check_record(self, record: StatusRecord, count: u64) -> Result<StatusReply, Error> {
         if count > self.data_cap {
             return Err(PROCEDURE.error(ErrorKind::FetchLengthMismatch, "data cap"));
         }
-        if FIXED_SIZE.checked_add(count) != Some(size) || size > self.reply_cap {
-            return Err(invalid);
-        }
-
-        let (data, tail) = rest
-            .split_at_checked(usize::try_from(count).map_err(|_| invalid)?)
-            .ok_or(invalid)?;
-        let tail = fixed_reply::<TAIL_SIZE, 128>(tail, PROCEDURE)?;
-        let record = status_reply(tail, self.fid, PROCEDURE)?;
         let (length, version) = record
             .extent()
             .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "status extent"))?;
+        let invalid = PROCEDURE.error(ErrorKind::ReplyInvalid, "reply");
         let offset = u64::from(self.offset);
         let remaining = if offset < length {
             length.checked_sub(offset).ok_or(invalid)?
@@ -211,7 +255,10 @@ impl FetchPlan {
             StatusRecord::Known(reply) if reply.status.kind() == self.kind => reply,
             _ => return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "kind")),
         };
-        if self.symbolic_link && reply.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+        if self.link.is_some_and(|link| {
+            (link == LinkFetch::Symbolic)
+                != (reply.status.link_kind(None) == Some(LinkKind::SymbolicLink))
+        }) {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
         }
         let whole = self.kind == ObjectKind::Directory
@@ -226,12 +273,48 @@ impl FetchPlan {
         if self.kind == ObjectKind::Link && (count != self.length || count != length) {
             return Err(mismatch);
         }
-        Ok(FetchReply {
-            data,
-            reply,
-            version,
-            length,
-        })
+        if let Some(LinkFetch::MountText(planned)) = self.link
+            && version != planned
+        {
+            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "mount text version"));
+        }
+        Ok(reply)
+    }
+
+    /// Reads framing and the status independently of the fetch consistency checks.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an invalid count encoding, reply size or undecodable status.
+    pub fn frame(self, bytes: &[u8]) -> Result<(&[u8], StatusRecord), Error> {
+        self.decode_frame(bytes, false)
+    }
+
+    fn decode_frame(self, bytes: &[u8], check_cap: bool) -> Result<(&[u8], StatusRecord), Error> {
+        let invalid = PROCEDURE.error(ErrorKind::ReplyInvalid, "reply");
+        let size = u64::try_from(bytes.len()).map_err(|_| invalid)?;
+        if size < FIXED_SIZE {
+            return Err(invalid);
+        }
+        let (first, rest) = bytes.split_first_chunk::<4>().ok_or(invalid)?;
+        if *first != [0; 4] {
+            return Err(PROCEDURE.error(ErrorKind::ReplyInvalid, "count prefix"));
+        }
+        let (count, rest) = rest.split_first_chunk::<4>().ok_or(invalid)?;
+        let count = u64::from(u32::from_be_bytes(*count));
+        if check_cap && count > self.data_cap {
+            return Err(PROCEDURE.error(ErrorKind::FetchLengthMismatch, "data cap"));
+        }
+        if FIXED_SIZE.checked_add(count) != Some(size) || size > self.reply_cap {
+            return Err(invalid);
+        }
+
+        let (data, tail) = rest
+            .split_at_checked(usize::try_from(count).map_err(|_| invalid)?)
+            .ok_or(invalid)?;
+        let tail = fixed_reply::<TAIL_SIZE, 128>(tail, PROCEDURE)?;
+        let record = status_reply(tail, self.fid, PROCEDURE)?;
+        Ok((data, record))
     }
 }
 
@@ -344,6 +427,29 @@ impl<'a> FileAssembly<'a> {
         )
     }
 
+    /// Plans the pieces for a range without reserving an assembly buffer.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid file status or a file outside the range fetch profile.
+    pub fn range_plans(
+        reply: StatusReply,
+        offset: u64,
+        length: u64,
+    ) -> Result<impl Iterator<Item = Result<FetchPlan, Error>>, Error> {
+        let length_on_disk = Self::file_length(reply)?;
+        let range = Self::clip(length_on_disk, offset, length)?;
+        let first = Self::first_piece(range.start);
+        let end = range.end.max(1);
+        Ok((first..end)
+            .step_by(CHUNK as usize)
+            .map(move |offset| FetchPlan::new(reply.fid, ObjectKind::File, length_on_disk, offset)))
+    }
+
+    fn first_piece(start: u64) -> u64 {
+        start - start % u64::from(CHUNK)
+    }
+
     /// Checks the planning status and an exactly sized destination.
     ///
     /// # Errors
@@ -401,10 +507,7 @@ impl<'a> FileAssembly<'a> {
         if buffer.len() != Self::buffer_size(size)? {
             return Err(PROCEDURE.error(ErrorKind::RequestInvalid, "assembly buffer"));
         }
-        let first = range
-            .start
-            .checked_sub(range.start % u64::from(CHUNK))
-            .ok_or_else(Self::incomplete)?;
+        let first = Self::first_piece(range.start);
         Ok(Self {
             fid,
             length,

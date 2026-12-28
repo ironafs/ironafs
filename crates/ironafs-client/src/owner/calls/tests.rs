@@ -4,6 +4,7 @@
 //! Independent ticket failures that cannot be isolated on the wire.
 
 use core::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ironafs_proto::VolumeId;
 use ironafs_rx::{NotSentCause, Peer, machine::CallId};
@@ -112,7 +113,12 @@ fn publication_checks_every_ticket_including_the_middle() {
     }
 
     // Isolate cancel during the sample in one publication check.
-    let clock = CancelOnSample(owner.clock, &cancel);
+    let remaining = AtomicUsize::new(1);
+    let clock = CancelOnSample {
+        clock: owner.clock,
+        cancel: &cancel,
+        remaining: &remaining,
+    };
     owner.clock = &clock;
     assert!(matches!(
         owner.publication(&tickets, &cancel, PublicationEnd::Data, None),
@@ -120,29 +126,42 @@ fn publication_checks_every_ticket_including_the_middle() {
     ));
 }
 
-struct CancelOnSample<'a>(&'a dyn Clock, &'a Flag);
+pub(in crate::owner) struct CancelOnSample<'a> {
+    pub(in crate::owner) clock: &'a dyn Clock,
+    pub(in crate::owner) cancel: &'a Flag,
+    /// Successful samples before firing, or zero while disarmed.
+    pub(in crate::owner) remaining: &'a AtomicUsize,
+}
 
 impl Clock for CancelOnSample<'_> {
     fn boot(&self) -> Result<BootInstant, ClockError> {
-        self.0.boot()
+        self.clock.boot()
     }
 
     fn awake(&self) -> Result<AwakeInstant, ClockError> {
-        self.0.awake()
+        self.clock.awake()
     }
 
     fn wall(&self) -> Result<WallTime, ClockError> {
-        self.0.wall()
+        self.clock.wall()
     }
 
     fn sample(&self) -> Result<Stamp, ClockError> {
-        let now = self.0.sample()?;
-        self.1.fire();
+        let now = self.clock.sample()?;
+        if self
+            .remaining
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                count.checked_sub(1)
+            })
+            == Ok(1)
+        {
+            self.cancel.fire();
+        }
         Ok(now)
     }
 
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
-        self.0.wait(signal, deadline, cancel)
+        self.clock.wait(signal, deadline, cancel)
     }
 }
 

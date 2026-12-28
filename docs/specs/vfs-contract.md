@@ -488,9 +488,10 @@ value (5.7, point 1).
    access [OWN]. `open_directory` takes a node from every layer. The rules
    below hold for both. How the binding's reference is checked at the claim
    is open (section 13, Q11), and so is how a lookup is recorded (Q12).
-   Until both are settled, `ironafs-client` opens no file or directory by
-   node. The scripted core of `ironafs-test-support` may, by the rules
-   below. It settles neither question.
+   Until both are settled, `ironafs-client` opens files and directories by
+   node only in the unpublished first mount, under the single-binding
+   exception in Q11 and Q12. The scripted core of `ironafs-test-support`
+   may open by node under the rules below. It settles neither question.
 
    The binding must hold a reference to the node at admission and still
    hold one when the open claims its reply. Otherwise the core refuses
@@ -501,12 +502,18 @@ value (5.7, point 1).
    The id grants no rights. The caller's own credential context, at its
    current generation, must have looked the node up on this binding (C18,
    point 1; C19, point 1); otherwise the open is refused with `Stale`.
-   `open_directory` on the binding's root, below, is the one exception.
+   The first mount needs the same live reference and accepted lookup at
+   admission and claim. `open_directory` on the binding's root, below,
+   is the one exception to the prior lookup.
 
-   The open uses the volume routing of that lookup (C11, point 9). The
-   core checks the caller's effective AFS rights on the node and the
-   node's kind. Rights on the directories above the node were checked at
-   the lookup and are not checked again.
+   The core checks the caller's effective AFS rights on the node and the
+   node's kind. The general open uses the volume routing of the lookup
+   (C11, point 9) and relies on its checks of the directories above the node.
+   The first mount qualifies locations afresh. In its two-volume lab case
+   under ADR 0015, the looked-up identity includes the crossing chain. Replay
+   that chain at open, including each holding directory's current lookup grant
+   and the target qualification in edge order, as in
+   [the mount specification](first-read-only-mount.md#58-operations).
 
    **The binding's root node.** A layer has no name to look the root up
    by. So attaching a binding tells the layer the id of its root, a
@@ -1421,7 +1428,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 |---|---|---|
 | A buggy or compromised layer | to act for a caller it does not serve | 5.3: no minting outside the core, the record check per binding (C8, point 2; C45, point 4) |
 | The same | to use a capability of another binding | 5.3, point 3 |
-| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: `ironafs-client` opens no file or directory by node until Q11 and Q12 are settled. Both then require the binding's reference at admission and claim, the lookup by the caller's own context (except for `open_directory` on the binding's root) and the caller's rights on the node |
+| The same, or a local user on a shared binding | to use `open` by node or `open_directory` on a guessed or forgotten node id, or one that another binding or another caller looked up | 5.4, point 6: until Q11 and Q12 are settled, `ironafs-client` opens by node only under the first mount's exception. Both opens require the binding's reference at admission and claim, the lookup by the caller's own context (except for `open_directory` on the binding's root) and the caller's rights on the node |
 | A buggy or compromised layer | to exhaust the daemon's memory with large values or many requests | 5.2's caps, the bounded table (5.8, point 1), the bounded slots (5.10, point 9) |
 | The same | to clear an invalidation it never applied | 5.10, points 3 and 6: an acknowledgement clears only up to its revision; a forged one only hides the purge in its own operating system, which it already controls |
 | The same | to revoke other users' handles, in other bindings, with forged failure reports | 5.10, point 6: a report naming no delivery the core made to this binding changes nothing and is counted |
@@ -1848,8 +1855,10 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   The node table (issue #91) must settle these questions before
   `ironafs-client` can open a file or directory by node. **Excepted:** the
   mount of [first-read-only-mount.md](first-read-only-mount.md), which has one
-  context, generation and volume and says how its node table records a lookup
-  (its 5.7, points 2 and 3).
+  binding, context and generation. Its node table records the lookup and,
+  for the two volumes named in the ADR 0015 lab case, keeps the crossing
+  chain with that identity (its 5.7). Q11's one-thread settlement applies
+  in both cases.
 
 ## 14. Review
 

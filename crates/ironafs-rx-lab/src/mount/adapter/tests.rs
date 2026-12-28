@@ -146,7 +146,7 @@ fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ende
     with_model_owner(link, clock, random, |owner| {
         let result = run(
             device,
-            &mut start(owner, model_config(UID), random).unwrap(),
+            &mut start(owner, model_config(UID), None, random).unwrap(),
         );
         crate::mount::close_owner(owner);
         Ok(result)
@@ -164,12 +164,14 @@ fn closed_owner_cannot_start_another_binding() {
         &random,
         |owner| {
             assert_eq!(
-                start(owner, model_config(UID), &random).unwrap().root(),
+                start(owner, model_config(UID), None, &random)
+                    .unwrap()
+                    .root(),
                 NodeId(1)
             );
             crate::mount::close_owner(owner);
             assert_eq!(
-                start(owner, model_config(UID), &random).err(),
+                start(owner, model_config(UID), None, &random).err(),
                 Some(VfsError::Stale),
             );
             Ok(())
@@ -195,7 +197,7 @@ fn model_link_attributes_and_readlink_keep_mount_points_out() {
         frame_for(5, 9, 2, UID + 1, &[]),
     ]);
     with_model_owner(ModelLink::new(models), &clock, &random, |owner| {
-        let mut runner = start(owner, model_config(UID), &random).unwrap();
+        let mut runner = start(owner, model_config(UID), None, &random).unwrap();
         assert_eq!(run(&script, &mut runner).unwrap().reason, EndReason::Eof);
         Ok(())
     })
@@ -263,7 +265,7 @@ fn unlisted_lookup_needs_location_replies_to_reach_a_silent_fileserver() {
         let random = SeededRng::new(9);
         let cell = CellName::new(b"model.invalid").unwrap();
         with_owner(link, &cell, &clock, &random, |mut owner| {
-            let mut runner = start(&mut owner, model_config(UID), &random).unwrap();
+            let mut runner = start(&mut owner, model_config(UID), None, &random).unwrap();
             run(&device, &mut runner).unwrap();
             crate::mount::close_owner(&mut owner);
             Ok(())
@@ -495,7 +497,7 @@ fn short_write_rejects_original_and_stops_the_runner() {
         &clock,
         &random,
         |owner| {
-            let mut runner = start(owner, model_config(UID), &random).unwrap();
+            let mut runner = start(owner, model_config(UID), None, &random).unwrap();
             assert!(matches!(
                 run(&script, &mut runner),
                 Err(DriverError::ShortSend {
@@ -527,7 +529,7 @@ fn silent_start_uses_the_runners_boot_budget() {
     with_model_owner(ModelLink::new(models), &clock, &random, |owner| {
         let before = clock.boot().unwrap();
         assert_eq!(
-            start(owner, model_config(UID), &random).err(),
+            start(owner, model_config(UID), None, &random).err(),
             Some(VfsError::TimedOut)
         );
         assert_eq!(
@@ -549,7 +551,7 @@ fn adapter_preserves_ingress_and_extensions() {
         &clock,
         &random,
         |owner| {
-            let mut core = start(owner, model_config(UID), &random).unwrap();
+            let mut core = start(owner, model_config(UID), None, &random).unwrap();
             assert_eq!(core.root(), NodeId(1));
             let id = RequestId(0x1234_5678_9abc_def0);
             let ingress = core.arrive(id).unwrap();
@@ -623,6 +625,62 @@ fn model_owner_refuses_a_foreign_destination_before_transport() {
                     .iter()
                     .any(|name| name == b"one")
             );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn child_start_qualifies_the_second_volume_before_serving_crossings() {
+    let [location, file] = ["192.0.2.2:7003", "192.0.2.3:7000"];
+    let words = [
+        "model.invalid",
+        VOLUME,
+        crate::model::SECOND_VOLUME,
+        location,
+        file,
+    ];
+    let lab = crate::mount::LabMount::parse(&words).unwrap();
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    let link = ModelLink::new(Models::two_volumes().unwrap());
+    assert_eq!(link.second_volume().unwrap(), lab.second_volume());
+    with_model_owner(link, &clock, &random, |owner| {
+        let script = Script::new([
+            frame(1, 2, 1, b"left\0"),
+            frame(1, 3, 2, b"enter\0"),
+            frame(1, 4, 3, b"one\0"),
+        ]);
+        let mut runner = start(owner, model_config(UID), lab.second_volume(), &random).unwrap();
+        run(&script, &mut runner).unwrap();
+        assert_attrs(&lock(&script.writes), 4, true, 4, 14, 0o100_644);
+        crate::mount::close_owner(owner);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn child_start_does_not_drop_an_unavailable_second_name() {
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    with_model_owner(
+        ModelLink::new(Models::new().unwrap()),
+        &clock,
+        &random,
+        |owner| {
+            assert_eq!(
+                start(
+                    owner,
+                    model_config(UID),
+                    Some(crate::model::SECOND_VOLUME.as_bytes()),
+                    &random
+                )
+                .err(),
+                Some(VfsError::TimedOut),
+            );
+            crate::mount::close_owner(owner);
             Ok(())
         },
     )

@@ -9,6 +9,7 @@ use ironafs_vfs::{
     VfsError,
 };
 
+pub(crate) mod chains;
 pub(crate) mod handles;
 mod listing;
 mod nodes;
@@ -18,13 +19,14 @@ mod sorted_map;
 mod tests;
 
 use crate::LocationEvidence;
-use handles::{HandleKind, HandleUpdate, Handles, PresentedHandle};
+use chains::{ChainId, ChainUpdate, Chains, Edge, Identity};
+use handles::{HandleClaim, HandleKind, HandleUpdate, Handles, Locations, PresentedHandle};
 use listing::PageUpdate;
 use nodes::{LookupUpdate, Nodes};
 
 /// The one effect that can be published when the driver settles a reply.
 enum ReservedStep {
-    Lookup(LookupUpdate),
+    Lookup(LookupUpdate, Option<ChainUpdate>),
     Open(HandleUpdate),
     Page { nonce: u128, update: PageUpdate },
 }
@@ -53,7 +55,7 @@ impl Authority {
     }
 }
 
-/// State for one binding, volume and anonymous credential generation.
+/// State for one binding and anonymous credential generation.
 pub(crate) struct MountTables {
     authority: Authority,
     permitted_uid: u32,
@@ -61,6 +63,7 @@ pub(crate) struct MountTables {
     reserved: Option<ReservedStep>,
     nodes: Nodes,
     handles: Handles,
+    chains: Chains,
     layer_faults: u64,
 }
 
@@ -84,6 +87,7 @@ impl MountTables {
             reserved: None,
             nodes: Nodes::new(root),
             handles: Handles::new(),
+            chains: Chains::default(),
             layer_faults: 0,
         }
     }
@@ -167,13 +171,21 @@ impl MountTables {
         Ok(())
     }
 
+    pub(crate) fn caller_matches(&self, cap: &CallerCap) -> bool {
+        self.caller.as_ref().is_some_and(|record| {
+            record.nonce() == cap.nonce()
+                && Authority::of_caller(record) == self.authority
+                && Authority::of_caller(cap) == self.authority
+        })
+    }
+
     /// Resolves a node under the mount's current authority.
     ///
     /// # Errors
     ///
     /// Returns `Stale` for an absent node or an earlier lookup under other authority.
     pub(crate) fn node(&self, node: NodeId) -> Result<FileId, VfsError> {
-        self.nodes.resolve(node, self.authority)
+        self.identity(node).map(|identity| identity.file)
     }
 
     /// Reserves a lookup reference and returns the node id for the reply.
@@ -184,10 +196,62 @@ impl MountTables {
     /// lookup authority, or `Busy` if an effect is waiting or no room, count
     /// or new id is available.
     pub(crate) fn prepare_lookup(&mut self, file: FileId) -> Result<NodeId, VfsError> {
+        self.prepare_entry(ChainId::EMPTY, file, None)
+    }
+
+    pub(crate) fn check_handle_claim(
+        &self,
+        claim: &HandleClaim,
+        finished: bool,
+    ) -> Result<(), VfsError> {
+        if !claim.matches(&self.handles, self.authority, finished) {
+            return Err(VfsError::Stale);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn identity(&self, node: NodeId) -> Result<Identity, VfsError> {
+        self.nodes.resolve(node, self.authority)
+    }
+
+    pub(crate) fn open_identity(
+        &self,
+        node: NodeId,
+        kind: HandleKind,
+    ) -> Result<Identity, VfsError> {
+        let identity = self.identity(node)?;
+        if node == Self::root() && kind == HandleKind::Directory {
+            return Ok(identity);
+        }
+        let record = self.nodes.records.get(&node).ok_or(VfsError::Stale)?;
+        if record.references == 0 || record.lookup != Some(self.authority) {
+            return Err(VfsError::Stale);
+        }
+        Ok(identity)
+    }
+
+    pub(crate) fn replay(&self, chain: ChainId) -> Result<Vec<Edge>, VfsError> {
+        self.chains.replay(chain)
+    }
+
+    pub(crate) fn prepare_entry(
+        &mut self,
+        prefix: ChainId,
+        file: FileId,
+        edge: Option<&Edge>,
+    ) -> Result<NodeId, VfsError> {
         check_slot(self.reserved.as_ref())?;
-        let update = self.nodes.prepare(file, self.authority)?;
+        let edge = edge
+            .map(|edge| self.chains.reserve_edge(prefix, edge))
+            .transpose()?;
+        let chain = edge.as_ref().map_or(prefix, |edge| edge.id);
+        let update = self
+            .nodes
+            .prepare(Identity { file, chain }, self.authority)?;
+        self.chains
+            .reserve_users(chain, edge.as_ref(), update.new_user().is_some())?;
         let node = update.node;
-        self.reserved = Some(ReservedStep::Lookup(update));
+        self.reserved = Some(ReservedStep::Lookup(update, edge));
         Ok(node)
     }
 
@@ -209,10 +273,19 @@ impl MountTables {
             return Err(VfsError::Protocol);
         }
         match (self.reserved.take(), delivered) {
-            (Some(ReservedStep::Lookup(update)), Some(_)) => {
+            (Some(ReservedStep::Lookup(update, edge)), Some(_)) => {
+                if let Some(edge) = edge {
+                    self.chains.record_edge(edge);
+                }
+                if let Some(chain) = update.new_user() {
+                    self.chains.add_user(chain);
+                }
                 self.nodes.record(&update, self.authority);
             }
-            (Some(ReservedStep::Open(update)), Some(_)) => self.handles.record(update),
+            (Some(ReservedStep::Open(update)), Some(_)) => {
+                self.chains.add_user(update.chain());
+                self.handles.record(update);
+            }
             (Some(ReservedStep::Page { nonce, update }), Some(count)) => {
                 self.handles.record_page(nonce, update, count);
             }
@@ -224,7 +297,9 @@ impl MountTables {
     /// Drops the pending effect and the supplied references, and counts excess.
     pub(crate) fn forget(&mut self, node: NodeId, count: u64) {
         self.reserved = None;
-        if self.nodes.forget(node, count) {
+        let (excess, chain) = self.nodes.forget(node, count);
+        self.chains.drop_user(chain);
+        if excess {
             count_fault(&mut self.layer_faults);
         }
     }
@@ -246,6 +321,7 @@ impl MountTables {
     /// `Offline` for incomplete location evidence, or `Busy` if an effect
     /// is waiting or room, id
     /// or nonce is unavailable.
+    #[cfg(test)]
     pub(crate) fn prepare_handle(
         &mut self,
         mint: &Mint,
@@ -254,14 +330,31 @@ impl MountTables {
         evidence: LocationEvidence,
         nonce: u128,
     ) -> Result<HandleCap, VfsError> {
+        self.prepare_open(mint, node, kind, Locations::single(evidence)?, nonce)
+    }
+
+    pub(crate) fn prepare_open(
+        &mut self,
+        mint: &Mint,
+        node: NodeId,
+        kind: HandleKind,
+        locations: Locations,
+        nonce: u128,
+    ) -> Result<HandleCap, VfsError> {
         check_slot(self.reserved.as_ref())?;
-        let file = self.node(node)?;
+        let identity = self.identity(node)?;
         if self.caller.as_ref().is_some_and(|cap| cap.nonce() == nonce) {
             return Err(VfsError::Busy);
         }
-        let (cap, update) =
-            self.handles
-                .prepare(mint, (node, file), kind, self.authority, evidence, nonce)?;
+        self.chains.reserve_users(identity.chain, None, true)?;
+        let (cap, update) = self.handles.prepare(
+            mint,
+            (node, identity),
+            kind,
+            self.authority,
+            locations,
+            nonce,
+        )?;
         self.reserved = Some(ReservedStep::Open(update));
         Ok(cap)
     }
@@ -280,6 +373,7 @@ impl MountTables {
             self.authority,
             &mut self.layer_faults,
             &mut self.reserved,
+            &mut self.chains,
         )
     }
 
@@ -296,13 +390,14 @@ impl MountTables {
         node: NodeId,
         cap: &HandleCap,
     ) -> Result<(), VfsError> {
-        self.handles.release(
+        let chain = self.handles.release(
             self.authority.binding,
             kind,
             node,
             cap,
             &mut self.layer_faults,
         )?;
+        self.chains.drop_user(chain);
         self.reserved = None;
         Ok(())
     }

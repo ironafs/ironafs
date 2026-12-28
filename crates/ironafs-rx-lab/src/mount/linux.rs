@@ -129,8 +129,9 @@ fn run_models(
     clock: &SystemClock<OsTime>,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
+    let second = link.second_volume()?;
     adapter::with_model_owner(link, clock, &SystemRandom, |owner| {
-        run_mount(device, owner, adapter::model_config(ids.uid), check)
+        run_mount(device, owner, adapter::model_config(ids.uid), second, check)
     })
 }
 
@@ -138,6 +139,7 @@ fn run_mount(
     device: impl Device,
     owner: &mut Owner<'_, impl Datagram>,
     config: MountConfig<'_>,
+    second: Option<&[u8]>,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
     serve(
@@ -147,7 +149,7 @@ fn run_mount(
         |owner, device| {
             check();
             let mut runner =
-                adapter::start(owner, config, &SystemRandom).map_err(io::Error::other)?;
+                adapter::start(owner, config, second, &SystemRandom).map_err(io::Error::other)?;
             adapter::run(device, &mut runner).map_err(io::Error::other)
         },
         |owner| {

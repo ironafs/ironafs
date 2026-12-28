@@ -5,7 +5,7 @@
 
 use core::{fmt, net::Ipv4Addr, time::Duration};
 
-use ironafs_proto::ObjectKind;
+use ironafs_proto::{FileId, ObjectKind};
 use ironafs_time::{Deadline, Rng, WatchRef};
 use ironafs_vfs::{
     AccessMask, Attestation, BindingId, ByteRange, CallerCap, Completion, ContextId, Cookie,
@@ -13,7 +13,7 @@ use ironafs_vfs::{
     Name, NodeId, Open, RequestId, VfsError,
 };
 
-use crate::{Datagram, ListingRequest, Owner, ReadCheck, mount_tables::MountTables};
+use crate::{Datagram, ListingRequest, Owner, mount_tables::MountTables};
 
 mod error;
 mod operations;
@@ -23,7 +23,7 @@ mod tests;
 pub use crate::mount_tables::handles::HandleKind;
 
 use error::{lasting_refusal, listing_error};
-use operations::Operations;
+use operations::{Operations, ReadFence};
 
 const REQUEST_TIME: Duration = Duration::from_secs(20);
 
@@ -112,6 +112,7 @@ pub struct MountConfig<'a> {
 pub struct MountRunner<'a, 'owner, D> {
     owner: &'a mut Owner<'owner, D>,
     config: MountConfig<'a>,
+    second_volume: Option<&'a [u8]>,
     mint: Mint,
     random: &'a dyn Rng,
     cancel: WatchRef,
@@ -124,7 +125,7 @@ struct ActiveRequest {
     id: RequestId,
     deadline: Deadline,
     stage: Stage,
-    check: Option<ReadCheck>,
+    check: Option<ReadFence>,
 }
 
 /// Only a checked original reply can record a reservation.
@@ -155,16 +156,79 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         random: &'a dyn Rng,
         cancel: WatchRef,
     ) -> Result<Self, VfsError> {
+        Self::start_mount(owner, config, None, mint, random, cancel)
+    }
+
+    /// Qualifies two read/write volumes under one startup deadline and attaches
+    /// the root of the first. Supply a single allowed file-service address.
+    ///
+    /// The runner keeps both names and the binding root's file id. As with
+    /// [`Self::start`], drop the runner after serving and close the owner.
+    ///
+    /// # Errors
+    ///
+    /// Refuses bad names, disqualified locations, unavailable or wrong-kind
+    /// roots, call failures and failed startup fences.
+    pub fn start_two_volumes(
+        owner: &'a mut Owner<'owner, D>,
+        config: MountConfig<'a>,
+        second: &'a [u8],
+        mint: Mint,
+        random: &'a dyn Rng,
+        cancel: WatchRef,
+    ) -> Result<Self, VfsError> {
+        Self::start_mount(owner, config, Some(second), mint, random, cancel)
+    }
+
+    fn start_mount(
+        owner: &'a mut Owner<'owner, D>,
+        config: MountConfig<'a>,
+        second_volume: Option<&'a [u8]>,
+        mint: Mint,
+        random: &'a dyn Rng,
+        cancel: WatchRef,
+    ) -> Result<Self, VfsError> {
         let (ingress, deadline) = owner
             .mount_ingress(RequestId(0), cancel.clone(), REQUEST_TIME)
             .map_err(error::not_sent)?;
         let request = config.listing_request(deadline, ingress.cancel);
-        let read = owner.prepare_mount_status(&request, None, false, |_| Ok(()));
+        let root = if let Some(second) = second_volume {
+            owner
+                .start_crossing(&request, second)
+                .map_err(listing_error)?
+        } else {
+            Self::start_single(owner, &request)?
+        };
+        let tables = MountTables::attach(
+            config.binding,
+            config.context,
+            config.generation,
+            root,
+            config.permitted_uid,
+        );
+        Ok(Self {
+            owner,
+            config,
+            second_volume,
+            mint,
+            random,
+            cancel,
+            tables,
+            request: None,
+            stop: false,
+        })
+    }
+
+    fn start_single(
+        owner: &mut Owner<'_, D>,
+        request: &ListingRequest<'_>,
+    ) -> Result<FileId, VfsError> {
+        let read = owner.prepare_mount_status(request, None, false, |_| Ok(()));
         let (answer, check) = match read {
             Ok(read) => read.into_unchecked_parts(),
             Err(error) => {
                 owner
-                    .claim_deadline(deadline)
+                    .claim_deadline(request.deadline)
                     .map_err(error::publish_error)?;
                 return Err(listing_error(error.error));
             }
@@ -176,23 +240,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         if root.1.kind() != ObjectKind::Directory {
             return Err(operations::wrong_directory_kind(root.1.kind()));
         }
-        let tables = MountTables::attach(
-            config.binding,
-            config.context,
-            config.generation,
-            root.0,
-            config.permitted_uid,
-        );
-        Ok(Self {
-            owner,
-            config,
-            mint,
-            random,
-            cancel,
-            tables,
-            request: None,
-            stop: false,
-        })
+        Ok(root.0)
     }
 
     /// Returns the node held by the mount itself.
@@ -273,7 +321,16 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 self.stop = true;
                 (Err(VfsError::Stale), None)
             } else {
-                let mut operations = Operations::new(self.owner, &request, &self.mint, self.random);
+                let crossing = self
+                    .second_volume
+                    .map(|second| {
+                        self.tables
+                            .node(MountTables::root())
+                            .map(|root| (root, second))
+                    })
+                    .transpose()?;
+                let mut operations =
+                    Operations::new(self.owner, &request, &self.mint, self.random, crossing);
                 let outcome = operations.answer(&mut self.tables, &envelope.extensions, operation);
                 self.stop |= operations.stop;
                 operations.check.hold(outcome, &mut self.tables)
@@ -299,12 +356,43 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         let stage = core::mem::replace(&mut active.stage, Stage::CheckedReplacement);
         let check = active.check.take();
         let result = match (stage, held, check) {
-            (Stage::Answered, HeldReply::Answer, Some(check)) => {
+            (Stage::Answered, HeldReply::Answer, Some(ReadFence::Legacy(check))) => {
                 self.owner.check_read(check).map_err(|error| {
                     self.stop |= lasting_refusal(error.error);
                     listing_error(error.error)
                 })
             }
+            (
+                Stage::Answered,
+                HeldReply::Answer,
+                Some(ReadFence::Crossing(check, decision, authority, finished)),
+            ) => match (self.second_volume, self.config.file_addresses) {
+                (Some(second), [address]) => {
+                    let (opening, handle) = authority.context();
+                    self.owner
+                        .check_crossing(
+                            check,
+                            active.deadline,
+                            (self.config.volume, second),
+                            *address,
+                            &crate::owner::CrossingClaim {
+                                decision,
+                                opening,
+                                handle,
+                            },
+                            || authority.check(&self.tables, finished),
+                        )
+                        .map_err(|error| {
+                            self.stop |= lasting_refusal(crate::ListingError::Publish(error));
+                            error::publish_error(error)
+                        })
+                }
+                _ => self
+                    .owner
+                    .claim_deadline(active.deadline)
+                    .map_err(error::publish_error)
+                    .and(Err(VfsError::Stale)),
+            },
             (Stage::Answered, _, _)
             | (Stage::Arrived | Stage::Attested | Stage::AttestationFailed, HeldReply::Error, _) => {
                 self.owner
@@ -341,6 +429,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 self.stop = true;
             }
         }
+        self.owner.settle_crossing();
     }
 
     /// Drops node references without sampling time.
@@ -374,6 +463,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     fn discard_request(&mut self) {
         self.request = None;
         self.tables.end_request();
+        self.owner.settle_crossing();
     }
 }
 
@@ -381,6 +471,7 @@ impl<D> fmt::Debug for MountRunner<'_, '_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MountRunner")
             .field("binding", &self.config.binding)
+            .field("two_volumes", &self.second_volume.is_some())
             .field("stopped", &self.stop)
             .finish_non_exhaustive()
     }

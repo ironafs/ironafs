@@ -34,7 +34,7 @@ From the fixture's private mount namespace, use an existing mount point and
 supply the outer mount namespace and the serving account's nonzero UID and GID.
 
 ```text
-ironafs-rx-mount mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT
+ironafs-rx-mount mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL VOLUME [SECOND-VOLUME] LOCATION-IP:PORT FILE-IP:PORT
 ```
 
 Use a base read/write volume name and two individual IPv4 endpoints with
@@ -43,3 +43,18 @@ Standard error identifies the real endpoints and warns that the contents are
 unauthenticated. The sending mark is 90 seconds after the parent starts its
 boot-clock budget. The run's outer limit is 120 seconds, including detach.
 A cutoff is a failed run.
+
+For the two-volume lab case, give the second volume name before the endpoints.
+
+```text
+ironafs-rx-mount mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL ROOT-VOLUME SECOND-VOLUME LOCATION-IP:PORT FILE-IP:PORT
+```
+
+Both names must identify distinct read/write volumes in the same cell on the
+fixed fileserver. The first is the mount's root. A kind-3 entry without execute
+bits can cross to either volume with `%name.` using the exact configured
+name. The `#name.` form is refused. A crossing appears as a directory on the
+same Linux device, so `find -xdev` crosses it. `..` leads back through the
+entrance used. Each server-backed request through an entrance checks its
+whole chain again. A deep path can time out within the same 20-second
+deadline. The lab cutoff applies at every depth.

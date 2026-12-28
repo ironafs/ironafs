@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use ironafs_time::WallTime;
 
-use crate::grants::{Afs3Rights, grants_from_afs3, rights_report};
+use crate::grants::{Afs3Rights, EXECUTE_BITS, grants_from_afs3, rights_report};
 use crate::wire_time::client_mtime;
 use crate::{
     DataVersion, Error, ErrorKind, FileId, ObjectKind, OperationGrants, Procedure, ProtectionId,
@@ -94,11 +94,11 @@ impl Status {
         if self.kind != ObjectKind::Link {
             return None;
         }
-        if self.permissions() & 0o111 != 0 {
+        if self.permissions() & EXECUTE_BITS != 0 {
             return Some(LinkKind::SymbolicLink);
         }
         text.map(|bytes| {
-            if is_mount_point(bytes) {
+            if mount_target(bytes).is_some() {
                 LinkKind::MountPoint
             } else {
                 LinkKind::Unrecognized
@@ -166,23 +166,42 @@ impl Status {
     }
 }
 
-/// Recognizes a mount point's marker, optional cell, volume and final dot.
-fn is_mount_point(text: &[u8]) -> bool {
-    let Some((b'#' | b'%', body)) = text.split_first() else {
-        return false;
+/// Returns the unqualified read/write target of lab mount text.
+#[must_use]
+pub fn read_write_mount_target(text: &[u8]) -> Option<&[u8]> {
+    let target = mount_target(text)?;
+    (target.marker == b'%' && !target.has_cell).then_some(target.volume)
+}
+
+struct MountTarget<'a> {
+    marker: u8,
+    has_cell: bool,
+    volume: &'a [u8],
+}
+
+/// Recognises a mount point's marker, optional cell, volume and final dot.
+fn mount_target(text: &[u8]) -> Option<MountTarget<'_>> {
+    let (&marker @ (b'#' | b'%'), body) = text.split_first()? else {
+        return None;
     };
-    let Some(body) = body.strip_suffix(b".") else {
-        return false;
-    };
+    let body = body.strip_suffix(b".")?;
     let mut fields = body.splitn(2, |&byte| byte == b':');
-    let Some(first) = fields.next() else {
-        return false;
+    let first = fields.next()?;
+    let (has_cell, volume) = match fields.next() {
+        Some(volume) if valid_mount_cell(first) => (true, volume),
+        Some(_) => return None,
+        None => (false, first),
     };
-    let volume = match fields.next() {
-        Some(volume) if valid_mount_cell(first) => volume,
-        Some(_) => return false,
-        None => first,
-    };
+    valid_mount_volume_name(volume).then_some(MountTarget {
+        marker,
+        has_cell,
+        volume,
+    })
+}
+
+/// Tests whether a volume name can appear in mount-point text.
+#[must_use]
+pub fn valid_mount_volume_name(volume: &[u8]) -> bool {
     valid_volume_name(volume)
         && volume
             .iter()

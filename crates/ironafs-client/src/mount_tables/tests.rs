@@ -20,6 +20,16 @@ use super::{
 mod model;
 mod reservations;
 
+impl MountTables {
+    pub(crate) fn test_last_ids(&self) -> (u64, u64, u64) {
+        (
+            self.nodes.last_node,
+            self.handles.last_handle,
+            self.chains.test_last_id(),
+        )
+    }
+}
+
 const BINDING: BindingId = BindingId(5);
 const CONTEXT: ContextId = ContextId(6);
 const GENERATION: CredentialGeneration = CredentialGeneration(7);
@@ -31,7 +41,7 @@ const LOCATION: LocationEvidence = LocationEvidence {
     server: Some(ServerUuid([3; 16])),
 };
 
-fn file(vnode: u32) -> FileId {
+pub(super) fn file(vnode: u32) -> FileId {
     FileId {
         volume: VolumeId(4),
         vnode: Vnode(vnode),
@@ -77,7 +87,7 @@ fn directory_fixture() -> Vec<u8> {
     read_fixture(&fixtures, "directory/directory-3-files.page.hex")
 }
 
-fn directory() -> Directory {
+pub(super) fn directory() -> Directory {
     Directory::decode(&directory_fixture(), file(1), true).unwrap()
 }
 

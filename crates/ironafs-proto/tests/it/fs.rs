@@ -815,3 +815,42 @@ fn range_assembly_refuses_push_after_end() {
         ErrorKind::RequestInvalid
     );
 }
+
+#[test]
+fn mount_text_fetch_checks_kind_extent_and_version_before_exposing_text() {
+    let request = FetchStatus::new(FID).unwrap();
+    let mut planning = status(3, 4, 3);
+    put_word(&mut planning, 9, 0o644);
+    let plan = FetchPlan::for_mount_text(request.decode(&planning).unwrap()).unwrap();
+    let text = b"%v.\0";
+    assert_eq!(
+        plan.decode(&encode_fetch(text, &planning)).unwrap().data(),
+        text
+    );
+
+    let mut shortened = planning.clone();
+    put_word(&mut shortened, 3, 3);
+    assert_eq!(
+        plan.decode(&encode_fetch(b"%v.", &shortened))
+            .unwrap_err()
+            .kind,
+        ErrorKind::FetchLengthMismatch
+    );
+
+    for (word, changed, expected) in [
+        (1, 1, ErrorKind::FetchObjectMismatch),
+        (9, 0o645, ErrorKind::FetchObjectMismatch),
+        (3, 3, ErrorKind::FetchLengthMismatch),
+        (3, 1 << 31, ErrorKind::ReplyInvalid),
+        (4, 4, ErrorKind::FetchObjectMismatch),
+    ] {
+        let mut fetched = planning.clone();
+        put_word(&mut fetched, word, changed);
+        let reply = encode_fetch(text, &fetched);
+        assert_eq!(
+            plan.decode(&reply).unwrap_err().kind,
+            expected,
+            "word {word}"
+        );
+    }
+}

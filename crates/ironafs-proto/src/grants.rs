@@ -23,6 +23,8 @@ pub enum Operation {
     Execute,
     /// Read a link target.
     ReadLink,
+    /// Inspect a no-execute link as mount-point text.
+    ReadMountText,
 }
 
 /// The evaluation of one operation.
@@ -43,6 +45,7 @@ pub enum Decision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperationGrants {
     directory: Decision,
+    mount_text: Decision,
 }
 
 impl OperationGrants {
@@ -51,6 +54,7 @@ impl OperationGrants {
     pub const fn decision(self, operation: Operation) -> Decision {
         match operation {
             Operation::Lookup | Operation::ReadDirectory => self.directory,
+            Operation::ReadMountText => self.mount_text,
             _ => Decision::Undecided,
         }
     }
@@ -93,16 +97,32 @@ const RIGHTS: [(u32, char); 7] = [
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Afs3Rights(pub(crate) u32, pub(crate) u32);
 
-/// Uses an agreed anonymous mask only for directory lookup and listing.
-pub(crate) fn grants_from_afs3(kind: ObjectKind, masks: Afs3Rights, _mode: u32) -> OperationGrants {
-    let directory = if kind != ObjectKind::Directory || masks.0 != masks.1 {
+pub(crate) const EXECUTE_BITS: u32 = 0o111;
+
+/// Uses agreed anonymous masks for directory grants and mount-text denials.
+pub(crate) fn grants_from_afs3(kind: ObjectKind, masks: Afs3Rights, mode: u32) -> OperationGrants {
+    let lookup = if masks.0 != masks.1 {
         Decision::Undecided
     } else if masks.0 & LOOKUP == 0 {
         Decision::Denied
     } else {
         Decision::Granted
     };
-    OperationGrants { directory }
+    let directory = if kind == ObjectKind::Directory {
+        lookup
+    } else {
+        Decision::Undecided
+    };
+    let mount_text =
+        if kind == ObjectKind::Link && mode & EXECUTE_BITS == 0 && lookup == Decision::Denied {
+            Decision::Denied
+        } else {
+            Decision::Undecided
+        };
+    OperationGrants {
+        directory,
+        mount_text,
+    }
 }
 
 /// Describes the common mask when the anonymous words agree.

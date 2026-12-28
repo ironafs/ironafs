@@ -117,7 +117,8 @@ ADR 0004, C20, point 1 (**Working**):
 [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3,
 partly supersedes this line, as that record's status says: where nothing may be
 kept between requests, an open handle may still keep the location evidence of
-its open (5.4, point 1). A node keeps none.
+its open (5.4, point 1), for each distinct volume on the recorded chain in
+the lab crossing exception. A node keeps no location evidence.
 
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
@@ -534,11 +535,13 @@ in this order `[OWN]`:
    volume's incarnation at its open (C13, point 1), by the location evidence
    it keeps itself
    ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
-   and 3). A node keeps none. Every later operation of the handle that asks
-   a server succeeds only once its own evidence matches what was bound. A known
-   difference ends that handle; missing evidence alone refuses the operation
-   and is never a match. Which values are compared, and where they may come
-   from, is for the mount's own specification. It makes no record and no
+   and 3). A node keeps no location evidence. In the lab crossing exception,
+   bind each distinct volume on the recorded chain, including the binding
+   volume. Compare the handle's own open evidence against the accepted
+   entries for those volumes in each later server-backed operation. Every
+   volume must match. One known difference ends the handle and its cookies.
+   Missing evidence alone refuses the operation and is never a match. The
+   mount specifies the values and their sources. It makes no cached record or
    `epoch`, is no outcome of this section, and tells no other context anything.
    The first such mount says it in
    [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.

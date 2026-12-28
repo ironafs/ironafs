@@ -21,8 +21,22 @@ impl<K: Ord, V> SortedMap<K, V> {
         self.entries.len()
     }
 
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
     pub(super) fn reserve_one(&mut self) -> Result<(), VfsError> {
         self.entries.try_reserve(1).map_err(|_| VfsError::Busy)
+    }
+
+    pub(super) fn reserve_bounded(&mut self, limit: usize) -> Result<(), VfsError> {
+        reserve_bounded(&mut self.entries, limit)
+    }
+
+    #[cfg(test)]
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(K, V)> {
+        self.entries.iter()
     }
 
     fn position(&self, key: &K) -> Result<usize, usize> {
@@ -57,4 +71,25 @@ impl<K: Ord, V> SortedMap<K, V> {
             self.entries.remove(index);
         }
     }
+}
+
+impl<K: Ord, V> Default for SortedMap<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Reserves a slot with geometric growth capped at the table's slot limit.
+pub(super) fn reserve_bounded<T>(entries: &mut Vec<T>, limit: usize) -> Result<(), VfsError> {
+    let len = entries.len();
+    if len >= limit {
+        return Err(VfsError::Busy);
+    }
+    if len == entries.capacity() {
+        let target = len.saturating_mul(2).max(1).min(limit);
+        entries
+            .try_reserve_exact(target - len)
+            .map_err(|_| VfsError::Busy)?;
+    }
+    Ok(())
 }

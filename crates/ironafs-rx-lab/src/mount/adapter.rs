@@ -100,9 +100,16 @@ pub(super) fn config<'a>(
 pub(super) fn start<'a, 'owner, D: Datagram>(
     owner: &'a mut Owner<'owner, D>,
     config: MountConfig<'a>,
+    second: Option<&'a [u8]>,
     random: &'a dyn Rng,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
-    MountRunner::start(owner, config, Mint::new(), random, Arc::new(Never)).map(Runner)
+    let mint = Mint::new();
+    let cancel = Arc::new(Never);
+    match second {
+        Some(second) => MountRunner::start_two_volumes(owner, config, second, mint, random, cancel),
+        None => MountRunner::start(owner, config, mint, random, cancel),
+    }
+    .map(Runner)
 }
 
 pub(super) const BINDING: BindingId = BindingId(1);

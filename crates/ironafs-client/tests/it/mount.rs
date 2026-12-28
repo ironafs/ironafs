@@ -26,6 +26,7 @@ use crate::{
     },
 };
 
+mod crossings;
 mod idle;
 mod links;
 mod listings;
@@ -96,20 +97,24 @@ impl Rig {
     ) -> Result<Runner<'a, 'rig>, VfsError> {
         MountRunner::start(
             owner,
-            MountConfig {
-                volume: self.frames.name,
-                location: VL,
-                location_loopback_only: false,
-                file_addresses: &FILE_ADDRESSES,
-                binding: BINDING,
-                context: ContextId(6),
-                generation: CredentialGeneration(7),
-                permitted_uid: 1000,
-            },
+            self.mount_config(&FILE_ADDRESSES),
             Mint::new(),
             draw,
             Arc::new(Flag::default()),
         )
+    }
+
+    fn mount_config<'a>(&'a self, file_addresses: &'a [std::net::Ipv4Addr]) -> MountConfig<'a> {
+        MountConfig {
+            volume: self.frames.name,
+            location: VL,
+            location_loopback_only: false,
+            file_addresses,
+            binding: BINDING,
+            context: ContextId(6),
+            generation: CredentialGeneration(7),
+            permitted_uid: 1000,
+        }
     }
 
     fn mount<'a, 'rig: 'a>(&'rig self, owner: &'a mut Owner<'rig, Script>) -> Runner<'a, 'rig> {
@@ -129,6 +134,10 @@ impl Rig {
 
     fn location(&self, entry: &[u8], address: Option<&[u8]>) {
         self.script.would_block();
+        self.queue_location(entry, address);
+    }
+
+    fn queue_location(&self, entry: &[u8], address: Option<&[u8]>) {
         let call = self.vl_call.get() + 1;
         let (peer, service, _) = endpoint(0);
         let route = (peer, service, self.vl_connection.get());
@@ -248,6 +257,10 @@ impl Rig {
         first_piece: &[u8],
     ) -> HandleCap {
         self.queue(&[status, &data_body(first_piece, status)]);
+        self.open_prepared_file(mount, node)
+    }
+
+    fn open_prepared_file(&self, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
         let (env, caller) = self.caller(mount);
         let completion = mount.answer(
             &env,
@@ -272,12 +285,16 @@ impl Rig {
     fn open_directory(&self, mount: &mut Runner<'_, '_>) -> HandleCap {
         let (status, _) = self.directory(21);
         self.queue(&[&status]);
+        self.open_prepared_directory(mount, ROOT)
+    }
+
+    fn open_prepared_directory(&self, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
         let (env, caller) = self.caller(mount);
         let completion = mount.answer(
             &env,
             MountRequest::OpenDirectory {
                 caller: &caller,
-                node: ROOT,
+                node,
             },
         );
         let Reply::DirectoryOpened(handle) = completion.outcome.unwrap() else {

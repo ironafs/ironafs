@@ -129,7 +129,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
      be reversed: the name codec, specified with the contract (#67; ADR
      0004, L24, L25 and L29). The decoder hands the codec raw bytes;
    - what `.` and `..` resolve to, mount points, and crossing a volume
-     root: the namespace specification (#80);
+     root: the namespace specification (#80), with the lab subset in
+     [the first mount](first-read-only-mount.md#58-operations);
    - producing or editing a directory object: not covered. M2a is
      read-only. If IronAFS ever edits a cached directory, that is a new
      revision with its own review;
@@ -383,10 +384,12 @@ rests on an UNVERIFIED value is UNVERIFIED with it.
 The caller passes the object's bytes, the directory's own identifier
 and `is_volume_root`. It compares the file id used for the fetch with
 the root file id for that volume in the same cell. The namespace
-specification (#80, D5) owns the root's identity outside the two callers
-named in Q1, row 4. Pass true only if volume, vnode and uniquifier all
-match. Pass false if the root is unknown (Q6). No byte a peer controls
-establishes the root `[OWN]`.
+specification (#80, D5) owns the root's identity outside the callers
+named in Q1, row 4. Pass true only for the full root file id in that
+cell. The first mount uses the freshly qualified read/write id of the
+volume being fetched and the pair (1, 1), for either volume and through
+any entrance, including a self-mount. Pass false if the root is unknown
+(Q6). No directory entry establishes the root `[OWN]`.
 
 Points 1 to 5 apply to the object once. Points 6 to 13 then apply to one
 record index at a time, in the walk order of point 7: each index, and
@@ -497,7 +500,7 @@ every implementation. No octet is read before the checks that guard it.
     - A name other than `.` or `..` with the own identifier is
       `SelfEntry` even at a root. A directory cannot be its own child.
     - Neither `.` nor `..` is required (section 13, Q6). Keep each
-      when present. The namespace (#80) resolves both names (5.6,
+      when present. How they resolve is outside the decoder (5.6,
       point 3). The chain walk still checks `next` (points 6 and 7).
 14. **The result** is the set of entries, each its name's octets, its
     vnode and its uniquifier, ordered by the record index of its first
@@ -535,7 +538,8 @@ whose output is checked by hand (10.1).
    any other when the object holds them, so lookup finds them and point
    1 holds for them too. The check in 5.4, point 13 does not verify a
    parent. The namespace specification (#80) decides how `.` and `..`
-   resolve, including at a volume root. A tree walk never follows either
+   resolve, including at a volume root. The first mount leaves ascent to
+   Linux (first-read-only-mount.md, 5.7). A tree walk never follows either
    stored target `[OWN]`.
 4. **Nothing partial survives an error.** A failed decode leaves no
    entries behind, and the object is not used for lookup or listing
@@ -1018,7 +1022,7 @@ observations unless a question says otherwise.
   | 1 | Page 0 layout, including offset `r * 32` for its records (5.1, points 2, 3 and 4 to 6; 5.3; 5.4, points 3 and 4) | open | P1, P2, P6 | — | — |
   | 2 | Read the vnode and uniquifier as four-octet big-endian values at offsets 4 and 8. Read the start of the name at offset 12 (5.1, points 8 and 11; 5.4, points 8 and 9) | open | P2 to P4, P9, P10 | — | — |
   | 3 | Bucket check including the zero case of `baacy`, and high-octet names where the two readings agree (5.1, point 12; 5.4, point 11; section 6, point 5) | narrowed | P5, P10 | `WrongBucket` if the signed and unsigned readings differ or the entry is on a different chain. An ordinary non-ASCII UTF-8 name can give different readings. In that case the entire directory fails lookup and listing with `WrongBucket` (section 7, point 4) | An observed bucket that distinguishes the two readings (Q5) |
-  | 4 | Check `.` and `..` at roots and below them (5.4, point 13). The namespace may mark the root requested as (volume id, 1, 1). A nested `..` may carry the parent pair | narrowed | P6, P8, P9 | A self-naming `..` is `SelfEntry` below the root. The decoder imposes no slot or presence rule and follows neither stored target. The [evidence program](callbacks.md#511-framing-and-registration) marks the directory as a root itself when it asked for the root specified in [vl-fs-read.md](vl-fs-read.md#514-arguments-and-results-per-procedure), point 4 `[OWN]`. The [first read-only mount](first-read-only-mount.md#56-where-the-volume-is) uses the same root check | Namespace review (#80) for namespace use; other releases or different placements (Q6) |
+  | 4 | Check `.` and `..` at roots and below them (5.4, point 13). The caller may mark the full qualified root (volume id, 1, 1) in its cell. A nested `..` may carry the parent pair | narrowed | P6, P8, P9 | A self-naming `..` is `SelfEntry` below the root. The decoder imposes no slot or presence rule and follows neither stored target. The [evidence program](callbacks.md#511-framing-and-registration) marks the directory as a root itself when it asked for the root specified in [vl-fs-read.md](vl-fs-read.md#514-arguments-and-results-per-procedure), point 4 `[OWN]`. The [first read-only mount](first-read-only-mount.md#56-where-the-volume-is) uses this check for either qualified volume, even at an alias or self-mount | Namespace review (#80) for wider namespace use; other releases or different placements (Q6) |
   | 5 | Read through 25 pages, including links to later pages and contiguous name records within one page through 255 name octets (5.1, points 1, 3, 7, 9 and 10; 5.4, points 2 to 9 as they apply to these pages and spans; section 6, points 1 to 4) | narrowed | P1, P2, P9 (including all page tags), P10 | The decoder rejects a length outside 5.4, point 2 with `BadLength`. Fetches apply the ordered checks in VL/FS 5.4, point 9 before decoding the directory. Search through the octet after the first 255 name octets within the page. A longer name or a span without a terminator within that range fails lookup and listing with `NameUnterminated`. While Q7 is open, a terminator in a page's last octet gives `NameUnterminated` before the name checks. Check page 0's count against the length, tag 1234 on every page, and record indexes. Ignore the count field on later pages | Objects above 25 pages, longer or page-edge spans, and unusual headers (Q2, Q4, Q7) |
   | 6 | The reader's own checks, results and errors (5.2; 5.4, points 1, 2, 5 to 7, 10, 12, 14 and 15; 5.5; 5.6; section 6, points 1 to 3, 6 and 7; section 7) | open | `[OWN]` | — | — |
 
@@ -1047,7 +1051,7 @@ observations unless a question says otherwise.
   roots and below them. To generalise, compare known directory and
   parent ids on another release, recording any absent dot entry or
   different placement. Traversal and namespace root identification
-  await the namespace review (#80).
+  beyond the lab subset of Q1, row 4 await the namespace review (#80).
 - **Q7. Records per name.** Which rule do writers follow: I1's field
   layout or F1's 15-octet rule (5.1, point 14)? The reader does not
   depend on it; a future writer would. One recorded name of 17

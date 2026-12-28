@@ -32,15 +32,7 @@ pub(super) fn mount_tree() -> io::Result<BTreeMap<u32, Object>> {
         .collect();
     let many: Vec<_> = names.iter().map(|name| (name.as_str(), 4)).collect();
     for (node, names) in [(ROOT, root.as_slice()), (3, &[][..]), (5, many.as_slice())] {
-        tree.insert(
-            node,
-            Object {
-                kind: ObjectKind::Directory,
-                mode: 0o755,
-                version: 21,
-                data: Contents::Stored(directory(node, names)?),
-            },
-        );
+        insert_directory(&mut tree, node, names)?;
     }
     for (node, length, mode) in [
         (2, 0, 0o644),
@@ -66,6 +58,114 @@ pub(super) fn mount_tree() -> io::Result<BTreeMap<u32, Object>> {
                 data,
             },
         );
+    }
+    Ok(tree)
+}
+
+const LINKS: [(&str, u32, u32, &[u8]); 6] = [
+    ("relative", 18, 0o755, b"./one"),
+    ("dangling", 20, 0o755, b"absent"),
+    ("loop", 22, 0o755, b"loop"),
+    ("link-shaped-mount", 24, 0o641, b"#vol.only1."),
+    ("mount", 26, 0o644, b"#vol.only1."),
+    ("no-execute", 28, 0o644, b"./one"),
+];
+
+fn link(mode: u32, text: &[u8]) -> Object {
+    Object {
+        kind: ObjectKind::Link,
+        mode,
+        version: 21,
+        data: Contents::Stored(text.to_vec()),
+    }
+}
+
+fn insert_directory(
+    tree: &mut BTreeMap<u32, Object>,
+    vnode: u32,
+    names: &[(&str, u32)],
+) -> io::Result<()> {
+    tree.insert(
+        vnode,
+        Object {
+            kind: ObjectKind::Directory,
+            mode: 0o755,
+            version: 21,
+            data: Contents::Stored(directory(vnode, names)?),
+        },
+    );
+    Ok(())
+}
+
+pub(super) fn add_links(tree: &mut BTreeMap<u32, Object>, extra: &[(&str, u32)]) -> io::Result<()> {
+    let entries: Vec<_> = [("one", 4)]
+        .into_iter()
+        .chain(LINKS.iter().map(|&(name, vnode, ..)| (name, vnode)))
+        .chain(extra.iter().copied())
+        .collect();
+    let root = tree.get_mut(&ROOT).ok_or(io::ErrorKind::NotFound)?;
+    root.replace(ObjectKind::Directory, directory(ROOT, &entries)?, CAP)?;
+    for (_, vnode, mode, target) in LINKS {
+        tree.insert(vnode, link(mode, target));
+    }
+    Ok(())
+}
+
+pub(super) const TARGET_BYTES: &[u8] = b"second-volume\n";
+
+pub(super) fn add_entrances(tree: &mut BTreeMap<u32, Object>) -> io::Result<()> {
+    add_links(
+        tree,
+        &[
+            ("left", 31),
+            ("right", 33),
+            ("self", 40),
+            ("self-alias", 40),
+            ("percent-link", 42),
+            ("cell-qualified", 44),
+            ("unconfigured", 46),
+            ("malformed", 48),
+            ("nul", 50),
+            ("zero-text", 52),
+            ("long-text", 54),
+        ],
+    )?;
+    for (holder, point) in [(31, 32), (33, 34)] {
+        insert_directory(tree, holder, &[("enter", point)])?;
+        tree.insert(point, link(0o644, b"%vol.only2."));
+    }
+    for (vnode, mode, text) in [
+        (40, 0o644, b"%vol.only1.".as_slice()),
+        (42, 0o755, b"%vol.only2."),
+        (44, 0o644, b"%model.invalid:vol.only2."),
+        (46, 0o644, b"%another."),
+        (48, 0o644, b"%vol.only2"),
+        (50, 0o644, b"%vol\0only2."),
+        (52, 0o644, b""),
+        (54, 0o644, &[b'x'; 4096]),
+    ] {
+        tree.insert(vnode, link(mode, text));
+    }
+    Ok(())
+}
+
+pub(super) fn crossing_target() -> io::Result<BTreeMap<u32, Object>> {
+    let mut tree = mount_tree()?;
+    insert_directory(
+        &mut tree,
+        ROOT,
+        &[
+            ("one", 4),
+            ("sub", 31),
+            ("back", 32),
+            ("empty", 3),
+            ("many", 5),
+        ],
+    )?;
+    insert_directory(&mut tree, 31, &[("one", 4)])?;
+    tree.insert(32, link(0o644, b"%vol.only1."));
+    if let Some(file) = tree.get_mut(&4) {
+        file.data = Contents::Stored(TARGET_BYTES.to_vec());
     }
     Ok(tree)
 }
@@ -148,4 +248,28 @@ fn bucket(name: &str) -> usize {
         hash.wrapping_mul(173).wrapping_add(i32::from(byte))
     });
     (hash.unsigned_abs() % 128) as usize
+}
+
+/// Installs 32 distinct alternating edges and one extra edge on the two roots.
+#[cfg(test)]
+pub(super) fn add_depth_edges(tree: &mut BTreeMap<u32, Object>, binding: bool) -> io::Result<()> {
+    let names: Vec<_> = (0..750)
+        .map(|index| format!("entry-{index:04}-abcdefghijklmnopqrstuvwxyz"))
+        .collect();
+    let edges: Vec<_> = (0..33_u32)
+        .filter(|index| index.is_multiple_of(2) == binding)
+        .map(|index| (format!("edge{index:02}"), 100 + index))
+        .collect();
+    let mut entries = vec![("large", 16)];
+    entries.extend(edges.iter().map(|(name, vnode)| (name.as_str(), *vnode)));
+    entries.extend(names.iter().map(|name| (name.as_str(), 4)));
+    let target = if binding {
+        b"%vol.only2."
+    } else {
+        b"%vol.only1."
+    };
+    for (_, vnode) in &edges {
+        tree.insert(*vnode, link(0o644, target));
+    }
+    insert_directory(tree, ROOT, &entries)
 }

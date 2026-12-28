@@ -6,30 +6,34 @@
 use ironafs_proto::{FileId, VolumeId};
 use ironafs_vfs::{NodeId, VfsError};
 
-use super::{Authority, sorted_map::SortedMap};
+use super::{
+    Authority,
+    chains::{ChainId, Identity, file_key},
+    sorted_map::SortedMap,
+};
 
 const MAX_NODES: usize = 65_536;
 pub(super) const ROOT: NodeId = NodeId(1);
 
 pub(super) struct NodeRecord {
-    pub(super) file: FileId,
+    pub(super) identity: Identity,
     pub(super) references: u64,
     pub(super) lookup: Option<Authority>,
 }
 
 impl NodeRecord {
-    fn resolve(&self, authority: Authority) -> Result<FileId, VfsError> {
+    fn resolve(&self, authority: Authority) -> Result<Identity, VfsError> {
         if self.lookup.is_some_and(|lookup| lookup != authority) {
             return Err(VfsError::Stale);
         }
-        Ok(self.file)
+        Ok(self.identity)
     }
 }
 
 pub(super) struct Nodes {
     volume: VolumeId,
     pub(super) records: SortedMap<NodeId, NodeRecord>,
-    pub(super) by_file: SortedMap<(u32, u32, u32), NodeId>,
+    pub(super) by_file: SortedMap<(ChainId, u32, u32, u32), NodeId>,
     pub(super) last_node: u64,
     pub(super) full: u64,
 }
@@ -46,16 +50,25 @@ impl Nodes {
         nodes.records.insert(
             ROOT,
             NodeRecord {
-                file: root,
+                identity: Identity {
+                    file: root,
+                    chain: ChainId::EMPTY,
+                },
                 references: 0,
                 lookup: None,
             },
         );
-        nodes.by_file.insert(file_key(root), ROOT);
+        nodes.by_file.insert(
+            node_key(Identity {
+                file: root,
+                chain: ChainId::EMPTY,
+            }),
+            ROOT,
+        );
         nodes
     }
 
-    pub(super) fn resolve(&self, node: NodeId, authority: Authority) -> Result<FileId, VfsError> {
+    pub(super) fn resolve(&self, node: NodeId, authority: Authority) -> Result<Identity, VfsError> {
         self.records
             .get(&node)
             .ok_or(VfsError::Stale)?
@@ -64,13 +77,13 @@ impl Nodes {
 
     pub(super) fn prepare(
         &mut self,
-        file: FileId,
+        identity: Identity,
         authority: Authority,
     ) -> Result<LookupUpdate, VfsError> {
-        if file.volume != self.volume {
+        if identity.chain == ChainId::EMPTY && identity.file.volume != self.volume {
             return Err(VfsError::CrossDevice);
         }
-        if let Some(&node) = self.by_file.get(&file_key(file)) {
+        if let Some(&node) = self.by_file.get(&node_key(identity)) {
             let record = self.records.get(&node).ok_or(VfsError::Stale)?;
             record.resolve(authority)?;
             let references = record.references.checked_add(1).ok_or(VfsError::Busy)?;
@@ -90,7 +103,7 @@ impl Nodes {
         self.last_node = next;
         Ok(LookupUpdate {
             node: NodeId(next),
-            change: LookupChange::New(file),
+            change: LookupChange::New(identity),
         })
     }
 
@@ -102,12 +115,12 @@ impl Nodes {
                     record.references = references;
                 }
             }
-            LookupChange::New(file) => {
-                self.by_file.insert(file_key(file), update.node);
+            LookupChange::New(identity) => {
+                self.by_file.insert(node_key(identity), update.node);
                 self.records.insert(
                     update.node,
                     NodeRecord {
-                        file,
+                        identity,
                         references: 1,
                         lookup: Some(authority),
                     },
@@ -116,24 +129,27 @@ impl Nodes {
         }
     }
 
-    pub(super) fn forget(&mut self, node: NodeId, count: u64) -> bool {
+    pub(super) fn forget(&mut self, node: NodeId, count: u64) -> (bool, ChainId) {
         let Some(record) = self.records.get_mut(&node) else {
-            return count != 0;
+            return (count != 0, ChainId::EMPTY);
         };
         let excess = count > record.references;
         record.references = record.references.saturating_sub(count);
         if record.references == 0 && node != ROOT {
-            let key = file_key(record.file);
+            let key = node_key(record.identity);
+            let chain = record.identity.chain;
             self.records.remove(&node);
             self.by_file.remove(&key);
+            return (excess, chain);
         }
-        excess
+        (excess, ChainId::EMPTY)
     }
 }
 
 /// Orders the full file identity for the reverse index.
-fn file_key(file: FileId) -> (u32, u32, u32) {
-    (file.volume.0, file.vnode.0, file.uniquifier.0)
+fn node_key(identity: Identity) -> (ChainId, u32, u32, u32) {
+    let (volume, vnode, uniquifier) = file_key(identity.file);
+    (identity.chain, volume, vnode, uniquifier)
 }
 
 /// A new node or the next reference balance of a node already held.
@@ -144,5 +160,14 @@ pub(super) struct LookupUpdate {
 
 enum LookupChange {
     References(u64),
-    New(FileId),
+    New(Identity),
+}
+
+impl LookupUpdate {
+    pub(super) fn new_user(&self) -> Option<ChainId> {
+        match self.change {
+            LookupChange::New(identity) => Some(identity.chain),
+            LookupChange::References(_) => None,
+        }
+    }
 }

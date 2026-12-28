@@ -114,7 +114,12 @@ impl Model {
                 trace()
             );
             assert_eq!(
-                tables.nodes.by_file.get(&(4, vnode, 1)),
+                tables.nodes.by_file.get(&(
+                    crate::mount_tables::chains::ChainId::EMPTY,
+                    4,
+                    vnode,
+                    1
+                )),
                 Some(&id),
                 "{}",
                 trace()
@@ -139,7 +144,11 @@ impl Model {
             let record = tables.handles.records.get(&nonce).unwrap();
             assert_eq!(record.id, HandleId(expected.id), "{trace}");
             assert_eq!(record.node, NodeId(expected.node), "{trace}");
-            assert_eq!(record.file, file(expected.vnode), "{trace}");
+            assert_eq!(
+                record.identity.map(|identity| identity.file),
+                (!expected.finished).then(|| file(expected.vnode)),
+                "{trace}",
+            );
             assert!(record.authority == tables.authority, "{trace}");
             match (&record.state, &expected.listing) {
                 (HandleState::Finished(kind), None) => {

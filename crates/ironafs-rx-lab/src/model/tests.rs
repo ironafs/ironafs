@@ -278,3 +278,110 @@ fn file_requests_match_independent_wire_words() {
         assert_eq!(model.file_reply(&trailing), None);
     }
 }
+
+#[test]
+fn two_model_entries_use_one_identity_and_distinct_incarnations() {
+    let model = Models::two_volumes().unwrap();
+    let mut identities = Vec::new();
+    for (name, rw, ro) in [
+        (VOLUME, 0x2000_0009, 0x2000_000a),
+        (SECOND_VOLUME, 0x2000_000c, 0x2000_000d),
+    ] {
+        let lookup =
+            vl::Lookup::new(name.as_bytes(), name.as_bytes(), vl::Version::ReadWrite).unwrap();
+        let request = lookup.encode().unwrap();
+        let reply = model
+            .location_reply(&request)
+            .expect("missing exact-name entry");
+        let entry = lookup
+            .decode(reply, &mut vl::LookupDiagnostics::default())
+            .unwrap();
+        assert_eq!(entry.read_write_id, VolumeId(rw));
+        assert_eq!(entry.read_only_id, ro);
+        identities.push(entry.read_write_server.unwrap());
+        assert!(entry.entry.is_ok());
+    }
+    assert_eq!(identities[0], identities[1]);
+    let listing = Listing::new(FILE).unwrap();
+    assert_eq!(
+        model.location_reply(&listing.requests[1]),
+        Some(listing.replies[1].as_slice())
+    );
+    assert_eq!(
+        Models::new()
+            .unwrap()
+            .location_reply(&model.second.unwrap().lookup),
+        None
+    );
+}
+
+#[test]
+fn crossing_texts_use_the_whole_text_word_and_full_file_id() {
+    let model = Models::two_volumes().unwrap();
+    let fid = |volume, vnode| FileId {
+        volume,
+        vnode: Vnode(vnode),
+        uniquifier: Uniquifier(1),
+    };
+    for (volume, vnode, text) in [
+        (VOLUME_ID, 32, b"%vol.only2.".as_slice()),
+        (SECOND_ID, 32, b"%vol.only1."),
+        (VOLUME_ID, 40, b"%vol.only1."),
+    ] {
+        let request = fs::FetchStatus::new(fid(volume, vnode)).unwrap();
+        let response = model.file_reply(&request.encode().unwrap()).unwrap();
+        let plan = fs::FetchPlan::for_mount_text(request.decode(&response).unwrap()).unwrap();
+        let request = plan.encode().unwrap();
+        assert_eq!(word(&request, 28), Some(999_999_999));
+        let response = model
+            .file_reply(&request)
+            .expect("missing whole mount text");
+        assert_eq!(plan.decode(&response).unwrap().data(), text);
+        let mut wrong = request;
+        write_word(&mut wrong, 28, 262_144).unwrap();
+        assert_eq!(model.file_reply(&wrong), None);
+    }
+    for (volume, expected) in [
+        (VOLUME_ID, b"\0".as_slice()),
+        (SECOND_ID, tree::TARGET_BYTES),
+    ] {
+        let plan =
+            fs::FetchPlan::new(fid(volume, 4), ObjectKind::File, expected.len() as u64, 0).unwrap();
+        let response = model.file_reply(&plan.encode().unwrap()).unwrap();
+        assert_eq!(plan.decode(&response).unwrap().data(), expected);
+    }
+}
+
+#[test]
+fn deep_routes_have_full_directories_and_distinct_edges() {
+    let mut model = Models::two_volumes().unwrap();
+    let second = model.second.as_mut().unwrap();
+    for (binding, volume, objects) in [
+        (true, VOLUME_ID, &mut model.tree),
+        (false, SECOND_ID, &mut second.tree),
+    ] {
+        tree::add_depth_edges(objects, binding).unwrap();
+        let root = &objects[&1];
+        let fid = FileId {
+            volume,
+            vnode: Vnode(1),
+            uniquifier: Uniquifier(1),
+        };
+        let bytes = root.fetch(0, 999_999_999).unwrap();
+        assert_eq!(
+            bytes.len(),
+            51_200,
+            "holding directory did not use all pages"
+        );
+        let decoded = Directory::decode(&bytes, fid, true).unwrap();
+        for edge in 0..33_u32 {
+            let name = format!("edge{edge:02}");
+            let found = decoded.lookup(name.as_bytes()).unwrap();
+            if edge.is_multiple_of(2) == binding {
+                assert_eq!(found.unwrap().id.vnode, Vnode(100 + edge), "{name}");
+            } else {
+                assert!(found.is_none(), "{name}");
+            }
+        }
+    }
+}

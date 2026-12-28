@@ -24,12 +24,17 @@ use ironafs_rx::{
 
 use crate::LINK_ENDPOINT;
 
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod kernel;
 #[cfg(test)]
 mod tests;
 mod tree;
 
-/// Name of the model's single volume.
+/// Name of the model's binding volume.
 pub const VOLUME: &str = "vol.only1";
+/// Name of the model's second volume.
+pub const SECOND_VOLUME: &str = "vol.only2";
+const SECOND_ID: VolumeId = VolumeId(0x2000_000c);
 const VOLUME_ID: VolumeId = VolumeId(0x2000_0009);
 /// The model's location-service address.
 pub const LOCATION: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
@@ -219,12 +224,34 @@ struct Object {
 }
 
 impl Object {
+    fn replace(&mut self, kind: ObjectKind, data: Vec<u8>, cap: usize) -> io::Result<()> {
+        if self.kind != kind || data.len() > cap {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.version = self
+            .version
+            .checked_add(1)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        self.data = Contents::Stored(data);
+        Ok(())
+    }
+
     /// Serves only the data requests of the lab profile.
     fn fetch(&self, offset: usize, wanted: usize) -> Option<Cow<'_, [u8]>> {
         let length = self.data.len();
         let count = match self.kind {
             ObjectKind::Directory if offset == 0 && wanted == 999_999_999 => length,
-            ObjectKind::Link if offset == 0 && wanted == PIECE => length,
+            ObjectKind::Link if offset == 0 => {
+                let count_word = if self.mode & 0o111 == 0 {
+                    999_999_999
+                } else {
+                    PIECE
+                };
+                if wanted != count_word {
+                    return None;
+                }
+                length
+            }
             ObjectKind::File
                 if wanted == PIECE
                     && length <= RANGE_FILE_MAX
@@ -250,15 +277,26 @@ impl Object {
     }
 }
 
-/// Two model services and the objects of their single volume.
+#[derive(Debug)]
+struct SecondVolume {
+    id: VolumeId,
+    lookup: Vec<u8>,
+    entry: Vec<u8>,
+    tree: BTreeMap<u32, Object>,
+}
+
+/// Two model services, with one or two volumes on the same file server.
 #[derive(Debug)]
 pub struct Models {
     location: [(Vec<u8>, Vec<u8>); 2],
     status: Vec<u8>,
     tree: BTreeMap<u32, Object>,
     silent: Option<Peer>,
+    second: Option<SecondVolume>,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     calls: Option<std::fs::File>,
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    crossing: kernel::CrossingControls,
 }
 
 impl Models {
@@ -281,9 +319,53 @@ impl Models {
             status,
             tree: tree::mount_tree()?,
             silent: None,
+            second: None,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             calls: None,
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            crossing: kernel::CrossingControls::default(),
         })
+    }
+
+    /// Builds the two-volume model with the same two in-process destinations.
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid data if a fixture or the crossing tree is malformed.
+    pub fn two_volumes() -> io::Result<Self> {
+        Self::with_two_volumes(FILE)
+    }
+
+    pub(crate) fn with_two_volumes(address: Ipv4Addr) -> io::Result<Self> {
+        let mut models = Self::with_file_address(address)?;
+        let invalid = io::ErrorKind::InvalidData;
+        let name = SECOND_VOLUME.as_bytes();
+        let lookup = vl::Lookup::new(name, name, vl::Version::ReadWrite)
+            .and_then(vl::Lookup::encode)
+            .map_err(|_| invalid)?;
+        let [(_, entry), _] = &models.location;
+        let mut entry = entry.clone();
+        // VL names occupy one XDR word per octet. Both fixture names have the same length.
+        for (word, byte) in entry
+            .get_mut(..name.len() * 4)
+            .ok_or(invalid)?
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(name)
+        {
+            *word = u32::from(*byte).to_be_bytes();
+        }
+        write_word(&mut entry, 992, SECOND_ID.0).ok_or(invalid)?;
+        write_word(&mut entry, 996, SECOND_ID.0 + 1).ok_or(invalid)?;
+        models.second = Some(SecondVolume {
+            id: SECOND_ID,
+            lookup,
+            entry,
+            tree: tree::crossing_target()?,
+        });
+        tree::add_entrances(&mut models.tree)?;
+        Ok(models)
     }
 
     /// Makes one endpoint silent. Passing none restores both services.
@@ -319,31 +401,7 @@ impl Models {
     /// Installs the link fixtures and their regular target in the test root.
     #[cfg(test)]
     pub(crate) fn add_link_fixtures(&mut self) -> io::Result<()> {
-        let links: [(_, _, _, &[u8]); 6] = [
-            ("relative", 18, 0o755, b"./one"),
-            ("dangling", 20, 0o755, b"absent"),
-            ("loop", 22, 0o755, b"loop"),
-            ("link-shaped-mount", 24, 0o641, b"#vol.only1."),
-            ("mount", 26, 0o644, b"#vol.only1."),
-            ("no-execute", 28, 0o644, b"./one"),
-        ];
-        let entries: Vec<_> = [("one", 4)]
-            .into_iter()
-            .chain(links.iter().map(|&(name, vnode, ..)| (name, vnode)))
-            .collect();
-        self.replace_directory(1, &entries)?;
-        for (_, vnode, mode, target) in links {
-            self.tree.insert(
-                vnode,
-                Object {
-                    kind: ObjectKind::Link,
-                    mode,
-                    version: 21,
-                    data: Contents::Stored(target.to_vec()),
-                },
-            );
-        }
-        Ok(())
+        tree::add_links(&mut self.tree, &[])
     }
 
     fn replace(
@@ -354,15 +412,7 @@ impl Models {
         cap: usize,
     ) -> io::Result<()> {
         let object = self.tree.get_mut(&vnode).ok_or(io::ErrorKind::NotFound)?;
-        if object.kind != kind || data.len() > cap {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        object.version = object
-            .version
-            .checked_add(1)
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        object.data = Contents::Stored(data);
-        Ok(())
+        object.replace(kind, data, cap)
     }
 
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -389,18 +439,18 @@ impl Models {
         }
         let body = bytes.get(HEADER_SIZE..)?;
         #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
-        if let Some(mut calls) = self.calls.as_ref() {
-            use io::Write as _;
-            writeln!(calls, "{} {}", head.service.0, word(body, 0)?).ok()?;
+        if let Some(calls) = self.calls.as_ref() {
+            self.trace_request(calls, head, body)?;
         }
         if self.silent == Some(endpoint) {
             return None;
         }
         let [location, file] = ENDPOINTS;
-        let body = if endpoint == location && head.service == ServiceId(vl::SERVICE_ID) {
-            self.location
-                .iter()
-                .find_map(|(request, answer)| (body == request).then(|| answer.clone()))?
+        let answer = if endpoint == location && head.service == ServiceId(vl::SERVICE_ID) {
+            let answer = self.location_reply(body);
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            let answer = answer.or_else(|| self.crossing.address_would_abort(body).then_some(&[]));
+            answer?.to_vec()
         } else if endpoint == file && head.service == ServiceId(fs::SERVICE_ID) {
             self.file_reply(body)?
         } else {
@@ -413,14 +463,39 @@ impl Models {
             serial: 20,
             service: head.service,
         };
-        reply(key, &body).ok()
+        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+        if self.second.is_some() {
+            return self.crossing.answer(endpoint, key, body, answer);
+        }
+        reply(key, &answer).ok()
+    }
+
+    fn location_reply(&self, body: &[u8]) -> Option<&[u8]> {
+        if let Some(second) = &self.second
+            && body == second.lookup
+        {
+            return Some(&second.entry);
+        }
+        self.location
+            .iter()
+            .find_map(|(request, answer)| (body == request).then_some(answer.as_slice()))
     }
 
     fn file_reply(&self, body: &[u8]) -> Option<Vec<u8>> {
-        if word(body, 4)? != VOLUME_ID.0 || word(body, 12)? != 1 {
+        if word(body, 12)? != 1 {
             return None;
         }
-        let object = self.tree.get(&word(body, 8)?)?;
+        let volume = VolumeId(word(body, 4)?);
+        let tree = if volume == VOLUME_ID {
+            &self.tree
+        } else {
+            &self
+                .second
+                .as_ref()
+                .filter(|second| second.id == volume)?
+                .tree
+        };
+        let object = tree.get(&word(body, 8)?)?;
         // The request words and lengths are defined in vl-fs-read.md.
         let data = match (word(body, 0)?, body.len()) {
             (132, 16) => None,
@@ -447,16 +522,12 @@ impl Models {
             (36, object.mode),
             (60, 0),
         ] {
-            status
-                .get_mut(offset..offset + 4)?
-                .copy_from_slice(&value.to_be_bytes());
+            write_word(&mut status, offset, value)?;
         }
         if object.kind == ObjectKind::Link {
             // Both unordered access words say lookup alone.
             for offset in [28, 32] {
-                status
-                    .get_mut(offset..offset + 4)?
-                    .copy_from_slice(&8_u32.to_be_bytes());
+                write_word(&mut status, offset, 8)?;
             }
         }
         Some(match data {
@@ -464,6 +535,11 @@ impl Models {
             None => status,
         })
     }
+}
+
+fn write_word(body: &mut [u8], offset: usize, value: u32) -> Option<()> {
+    *body.get_mut(offset..)?.first_chunk_mut()? = value.to_be_bytes();
+    Some(())
 }
 
 fn word(body: &[u8], offset: usize) -> Option<u32> {
@@ -476,6 +552,7 @@ fn word(body: &[u8], offset: usize) -> Option<u32> {
 pub(crate) struct KernelActions {
     pub(crate) change: bool,
     pub(crate) silence: bool,
+    pub(crate) crossing: Option<String>,
 }
 
 /// Input conditions that the kernel fixture can introduce during a model read.
@@ -528,6 +605,15 @@ impl ModelLink {
     ) -> Self {
         self.pressure = Some((pressure, reading));
         self
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn second_volume(&self) -> io::Result<Option<&'static [u8]>> {
+        let models = self
+            .models
+            .try_borrow()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        Ok(models.second.as_ref().map(|_| SECOND_VOLUME.as_bytes()))
     }
 
     /// Shares the model with a fixture on the serving thread. Change it
@@ -595,6 +681,9 @@ impl Datagram for ModelLink {
                 return Io::WouldBlock;
             };
             let actions = std::mem::take(&mut *ironafs_test_support::lock(actions));
+            if let Some(condition) = actions.crossing {
+                models.set_crossing_condition(condition);
+            }
             if actions.change
                 && let Err(error) = models.replace_file(4, b"changed".to_vec())
             {
@@ -609,12 +698,20 @@ impl Datagram for ModelLink {
         };
         if let Some(packets) = models.exchange(peer, bytes) {
             let size = packets.iter().map(Vec::len).sum::<usize>();
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            let callback = models.crossing.after_location(peer, bytes);
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            let size = size + callback.as_ref().map_or(0, Vec::len);
             if size > QUEUE_LIMIT - self.queued {
                 return Io::WouldBlock;
             }
             self.queued += size;
             self.replies
                 .extend(packets.into_iter().map(|packet| (peer, packet)));
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            if let Some(packet) = callback {
+                self.replies.push_back((ENDPOINTS[1], packet));
+            }
         }
         Io::Accepted(())
     }

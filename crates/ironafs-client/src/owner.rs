@@ -18,6 +18,11 @@ use crate::{Context, Datagram, Policy, Server};
 
 mod calls;
 mod listing;
+pub(crate) use listing::crossing::{
+    CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput, CrossingOperation,
+    CrossingOutcome, check_attributes,
+};
+pub(crate) use listing::{FileRead, VolumeRead};
 mod send_limit;
 mod transport;
 
@@ -90,6 +95,7 @@ pub struct Owner<'a, D> {
     closing_permit: Option<Context<'a>>,
     sequence: u64,
     pending_read: Option<u64>,
+    deferred_file_retirement: Option<ConnId>,
     count: u64,
     period: u64,
     shutdown: bool,
@@ -141,6 +147,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             closing_permit: None,
             sequence: 0,
             pending_read: None,
+            deferred_file_retirement: None,
             count: 0,
             period: 0,
             shutdown: false,

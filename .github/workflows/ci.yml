@@ -591,6 +591,17 @@ jobs:
             lab::mount_lab_lists_stats_reads_without_answering_an_idle_call
             lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches
             lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount
+            lab::mount_lab_crosses_to_the_second_model_over_loopback
+            lab::sending_mark_ends_a_pending_crossing_and_detaches
+            crossing::crossed_model_lists_reads_and_keeps_links
+            crossing::crossed_entrances_keep_linux_parents
+            crossing::both_locations_precede_roots_and_replacements_are_requalified
+            crossing::crossing_rights_and_text_refuse_before_the_target
+            crossing::checked_refusals_and_call_failures_settle_their_own_links
+            crossing::full_holders_replay_thirty_two_edges_and_refuse_the_next
+            crossing::crossed_handles_replay_and_release_independently
+            crossing::an_uncertain_crossed_open_write_ends_the_mount
+            crossing::a_reached_incarnation_difference_finishes_only_its_handle
             acceptance::listings_keep_kernel_order
             acceptance::file_sizes_match_digests
             acceptance::middle_read_crosses_four_mib

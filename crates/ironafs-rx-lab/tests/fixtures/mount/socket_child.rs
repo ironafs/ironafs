@@ -10,7 +10,7 @@ fn main() -> ExitCode {
     use std::{fs, io, path::Path};
 
     use ironafs_rx_lab::{
-        model::VOLUME,
+        model::{SECOND_VOLUME, VOLUME},
         mount::{
             LabMount, RunMode, RunTimes,
             linux::{ChildIds, serve_lab, start_timed_child},
@@ -19,26 +19,19 @@ fn main() -> ExitCode {
 
     fn run() -> io::Result<()> {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
-        let [
-            signals,
-            uid,
-            gid,
-            cell,
-            volume,
-            location,
-            file,
-            start,
-            mark,
-            end,
-        ] = args.as_slice()
-        else {
+        let [signals, uid, gid, words @ .., start, mark, end] = args.as_slice() else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
         let ids = ChildIds::parse(uid, gid)?;
-        let words = [cell, volume, location, file];
-        let lab = LabMount::parse(&words).map_err(io::Error::other)?;
+        let lab = LabMount::parse(words).map_err(io::Error::other)?;
         let [location, file] = lab.endpoints();
-        if !location.ip().is_loopback() || !file.ip().is_loopback() || volume != VOLUME {
+        if !location.ip().is_loopback()
+            || !file.ip().is_loopback()
+            || lab.volume() != VOLUME.as_bytes()
+            || lab
+                .second_volume()
+                .is_some_and(|name| name != SECOND_VOLUME.as_bytes())
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let times = RunTimes::parse(start, mark, end)?;
