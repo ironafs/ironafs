@@ -14,7 +14,9 @@ use std::{
 
 use ironafs_rx::{
     ServiceId,
-    packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_request},
+    packet::{
+        HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack, encode_request,
+    },
 };
 use ironafs_test_support::lock;
 use ironafs_time::BootInstant;
@@ -31,6 +33,91 @@ const CLIENT: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, CALLBACK_PORT);
 const MARK_FENCE: &[u8] = b"before mark";
 const EXIT_FENCE: &[u8] = b"after exit";
 const QUIET_FENCE: &[u8] = b"after quiet window";
+const FIRST_CONTACT: SendHeader = SendHeader {
+    epoch: 700,
+    connection: 4,
+    call: 1,
+    serial: 1,
+    service: ServiceId(1),
+};
+
+enum FirstContact {
+    Opening,
+    Awaiting { call: u32, root_reply: Vec<Vec<u8>> },
+    Complete,
+}
+
+impl FirstContact {
+    fn exchange(
+        &mut self,
+        models: &Models,
+        endpoint: ironafs_rx::Peer,
+        header: Header,
+        request: &[u8],
+    ) -> Option<Vec<Vec<u8>>> {
+        let mut packet = [0; PACKET_MAX];
+        match self {
+            Self::Opening => {
+                let root_reply = models.exchange(endpoint, request)?;
+                assert_eq!(
+                    &request[HEADER_SIZE..HEADER_SIZE + 4],
+                    &132_u32.to_be_bytes()
+                );
+                let len = encode_request(FIRST_CONTACT, &IDENTITY_QUESTION, &mut packet).unwrap();
+                *self = Self::Awaiting {
+                    call: 1,
+                    root_reply,
+                };
+                Some(vec![packet[..len].to_vec()])
+            }
+            Self::Awaiting { call, root_reply } => {
+                if header.from_initiator()
+                    || header.epoch != FIRST_CONTACT.epoch
+                    || header.connection != FIRST_CONTACT.connection
+                    || header.service != FIRST_CONTACT.service
+                    || header.call != *call
+                {
+                    return None;
+                }
+                let payload = if *call == 1 { 440 } else { 0 };
+                assert_eq!(
+                    (
+                        header.packet_type,
+                        header.sequence,
+                        header.flags,
+                        request.len()
+                    ),
+                    (1, 1, 4, HEADER_SIZE + payload)
+                );
+                let ack = SendHeader {
+                    call: *call,
+                    serial: *call * 2,
+                    ..FIRST_CONTACT
+                };
+                let len =
+                    encode_ack(ack, OutgoingAck::Delay { first_packet: 2 }, &mut packet).unwrap();
+                let mut replies = vec![packet[..len].to_vec()];
+                if *call == 1 {
+                    let mut reset = [0; 48];
+                    reset[..4].copy_from_slice(&213_u32.to_be_bytes());
+                    let reset_call = SendHeader {
+                        call: 2,
+                        serial: 3,
+                        ..FIRST_CONTACT
+                    };
+                    let len = encode_request(reset_call, &reset, &mut packet).unwrap();
+                    replies.push(packet[..len].to_vec());
+                    *call = 2;
+                } else {
+                    replies.append(root_reply);
+                    *self = Self::Complete;
+                }
+                Some(replies)
+            }
+            Self::Complete => models.exchange(endpoint, request),
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Packet {
@@ -210,10 +297,14 @@ impl Peers {
 
     pub(super) fn assert_no_callback_answers(&self) {
         assert!(
-            lock(&self.trace)
-                .packets
-                .iter()
-                .all(|packet| packet.header.from_initiator()),
+            lock(&self.trace).packets.iter().all(|packet| {
+                let header = packet.header;
+                header.from_initiator()
+                    || (header.epoch == FIRST_CONTACT.epoch
+                        && header.connection == FIRST_CONTACT.connection
+                        && header.service == FIRST_CONTACT.service
+                        && matches!(header.call, 1 | 2))
+            }),
             "a peer received an idle callback answer"
         );
     }
@@ -327,6 +418,7 @@ fn record(
     let [_, file] = ENDPOINTS;
     let address = socket.local_addr().unwrap();
     let port = address.port();
+    let mut first_contact = FirstContact::Opening;
     while !stop.load(Ordering::Acquire) {
         let (len, source) = match socket.recv_from(&mut bytes) {
             Ok(read) => read,
@@ -370,9 +462,14 @@ fn record(
             second_entry,
         });
         // Every fresh lookup needs the location peer before it can call the file peer.
-        if (endpoint != file || !file_silent.load(Ordering::Acquire))
-            && let Some(replies) = lock(models).exchange(endpoint, &bytes[..len])
-        {
+        let replies = if endpoint != file {
+            lock(models).exchange(endpoint, &bytes[..len])
+        } else if file_silent.load(Ordering::Acquire) {
+            None
+        } else {
+            first_contact.exchange(&lock(models), endpoint, header, &bytes[..len])
+        };
+        if let Some(replies) = replies {
             for reply in replies {
                 assert_eq!(socket.send_to(&reply, source).unwrap(), reply.len());
             }
