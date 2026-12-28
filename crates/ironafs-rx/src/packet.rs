@@ -445,7 +445,7 @@ pub enum OutgoingAck {
         /// Serial of that DATA.
         serial: u32,
     },
-    /// Reason 8, on delay or completion.
+    /// Reason 8, on pace, delay or completion.
     Delay {
         /// First missing sequence after draining.
         first_packet: u32,

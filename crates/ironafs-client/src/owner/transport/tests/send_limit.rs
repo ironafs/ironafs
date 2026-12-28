@@ -430,6 +430,43 @@ fn lab_final_ack_checks_the_owner_and_socket_clock() {
 }
 
 #[test]
+fn lab_pace_ack_checks_the_owner_and_socket_clock() {
+    for socket_late in [false, true] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        let id = begin(&mut owner, Server::File, FILE);
+        owner.turn();
+        let request = owner.io.attempted[0].clone();
+        read_reply(&mut owner, id, &request, &[0, 0]);
+        assert!(owner.active.as_ref().unwrap().outcome.is_none());
+
+        let mut bytes = [0; PACKET_MAX];
+        let action = owner
+            .machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        assert_eq!(action.kind, SendKind::Ack);
+        assert!(!action.completion);
+        assert_eq!(&bytes[32..46], &[0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 8, 0]);
+        if socket_late {
+            owner.io.before_socket = Change::Advance(MARK.as_nanos());
+        } else {
+            site.advance(Duration::from_nanos(MARK.as_nanos()));
+        }
+        stopped(
+            || owner.send(action, &bytes[..action.len]),
+            SendCutoff::Mark,
+        );
+        assert_eq!(owner.io.refused, usize::from(socket_late));
+        assert_eq!(owner.io.attempted.len(), 1);
+        assert_eq!(
+            owner.active.as_ref().unwrap().refusal,
+            Some(rpc(NotSentCause::Deadline, true))
+        );
+    }
+}
+
+#[test]
 fn lab_refused_final_ack_ends_a_crossed_read_without_retrying() {
     let site = Site::new();
     let mut owner = owner(&site, MARK);

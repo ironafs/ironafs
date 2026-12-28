@@ -78,7 +78,7 @@ fn stream_payload(sequence: u8) -> Vec<u8> {
 
 #[test]
 fn gap_repeat_delays_and_final_gap_completes_at_once() {
-    for final_flag in [0, 4] {
+    for (final_flag, closing_flag) in [(0, 2), (0, 0), (4, 0)] {
         let (mut script, req) = call(3);
         script.read(0, &data(&req, 1, 0, b"a"));
         script.read(50, &data(&req, 3, 2 | final_flag, b"c"));
@@ -87,18 +87,24 @@ fn gap_repeat_delays_and_final_gap_completes_at_once() {
         assert!(script.send().is_none());
         script.at(100, Input::Tick);
         ack_fields(&script.ack(AckResult::Accepted), 8, 2, 1, 0);
+        script.at(150, Input::Tick);
+        assert!(script.send().is_none());
         script.at(160, Input::Tick);
         assert!(script.send().is_none());
-        script.read(170, &data(&req, 2, 0, b"b"));
+        script.read(170, &data(&req, 2, closing_flag, b"b"));
         if final_flag == 0 {
             assert_eq!(script.notices, []);
-            script.at(269, Input::Tick);
-            assert!(script.send().is_none());
-            script.at(270, Input::Tick);
         } else {
             completed(&mut script, b"abc", 170);
         }
-        ack_fields(&script.ack(AckResult::Lost), 8, 4, 3, 0);
+        let ack = script.ack(AckResult::Accepted);
+        if closing_flag == 2 {
+            ack_fields(&ack, 1, 4, 2, 102);
+        } else {
+            ack_fields(&ack, 8, 4, 3, 0);
+        }
+        assert!(script.send().is_none());
+        script.at(270, Input::Tick);
         assert!(script.send().is_none());
         if final_flag != 0 {
             script.read(271, &data(&req, 3, 4, b"c"));
@@ -451,8 +457,9 @@ fn requested_ack_disarms_delay_and_ping_after_progress_is_silent() {
     let (mut script, req) = call(4);
     script.read(0, &data(&req, 1, 0, b"a"));
     script.read(60, &data(&req, 2, 2, b"b"));
-    script.at(100, Input::Tick);
     ack_fields(&script.ack(AckResult::Accepted), 1, 3, 2, 102);
+    assert!(script.send().is_none());
+    script.at(100, Input::Tick);
     assert!(script.send().is_none());
     script.read(200, &peer_ack(&req, 2, 6, &[]));
     assert!(script.send().is_none());
@@ -509,4 +516,210 @@ fn implicit_data_ack_moves_the_cumulative_position() {
     assert_eq!(script.machine.counts().dropped(DropReason::AckBackwards), 0);
     script.read(5, &peer_ack(&req, 1, 8, &[]));
     assert_eq!(script.machine.counts().dropped(DropReason::AckBackwards), 1);
+}
+
+#[test]
+fn pace_ack_at_60_ms_disarms_delay() {
+    let (mut script, req) = call(3);
+    script.read(0, &data(&req, 1, 0, b"a"));
+    assert!(script.send().is_none());
+    script.read(60, &data(&req, 2, 0, b"b"));
+    ack_fields(&script.ack(AckResult::Accepted), 8, 3, 2, 0);
+    assert!(script.send().is_none());
+    script.at(100, Input::Tick);
+    assert!(script.send().is_none());
+    assert_eq!(script.notices, []);
+}
+
+#[test]
+fn pace_ack_at_100_ms_wins_over_due_timer() {
+    let (mut script, req) = call(3);
+    script.read(0, &data(&req, 1, 0, b"a"));
+    script.read(100, &data(&req, 2, 0, b"b"));
+    assert_ne!(script.machine.due().1, Some(stamp(100).awake));
+    script.at(100, Input::Tick);
+    ack_fields(&script.ack(AckResult::Accepted), 8, 3, 2, 0);
+    assert!(script.send().is_none());
+    assert_eq!(script.notices, []);
+}
+
+#[test]
+fn requested_ack_on_data_1_resets_pace_before_send() {
+    let (mut script, req) = call(3);
+    script.read(0, &data(&req, 1, 2, b"a"));
+    script.read(60, &data(&req, 2, 0, b"b"));
+    ack_fields(&script.ack(AckResult::Accepted), 1, 2, 1, 101);
+    assert!(script.send().is_none());
+    script.at(100, Input::Tick);
+    assert!(script.send().is_none());
+    script.at(160, Input::Tick);
+    ack_fields(&script.ack(AckResult::Accepted), 8, 3, 2, 0);
+    assert!(script.send().is_none());
+    assert_eq!(script.notices, []);
+}
+
+#[test]
+fn pace_ack_waits_until_the_last_gap_closes() {
+    let (mut script, req) = call(6);
+    for sequence in [1, 3, 4, 6, 2, 5] {
+        script.read(0, &data(&req, sequence, 0, b"x"));
+    }
+    ack_fields(&script.ack(AckResult::Accepted), 8, 7, 6, 0);
+    assert!(script.send().is_none());
+    script.at(100, Input::Tick);
+    assert!(script.send().is_none());
+    assert_eq!(script.notices, []);
+}
+
+#[test]
+fn queued_pace_acks_precede_completion_ack() {
+    for final_flag in [4, 6] {
+        let (mut script, req) = call(5);
+        for seq in 1..=5 {
+            script.read(
+                0,
+                &data(&req, seq, if seq == 5 { final_flag } else { 0 }, b"x"),
+            );
+        }
+        completed(&mut script, b"xxxxx", 0);
+        for first in [3, 5] {
+            let (action, bytes) = script.send().unwrap();
+            assert_eq!(action.kind, SendKind::Ack);
+            assert!(!action.completion);
+            ack_fields(&bytes, 8, first, first - 1, 0);
+            script.sent(action, SendResult::Ack(AckResult::Accepted));
+        }
+        let (action, bytes) = script.send().unwrap();
+        assert_eq!(action.kind, SendKind::Ack);
+        assert_eq!(action.completion, final_flag == 4);
+        let (reason, echo) = if final_flag == 4 { (8, 0) } else { (1, 105) };
+        ack_fields(&bytes, reason, 6, 5, echo);
+        script.sent(action, SendResult::Ack(AckResult::Accepted));
+        assert!(script.send().is_none());
+        script.at(100, Input::Tick);
+        assert!(script.send().is_none());
+        script.read(101, &data(&req, 5, final_flag, b"x"));
+        assert!(script.send().is_none());
+        assert_eq!(script.notices, []);
+    }
+}
+
+#[test]
+fn lost_pace_ack_keeps_queued_baseline() {
+    let (mut script, req) = call(4);
+    script.read(0, &data(&req, 1, 0, b"a"));
+    script.read(60, &data(&req, 2, 0, b"b"));
+    ack_fields(&script.ack(AckResult::Lost), 8, 3, 2, 0);
+    script.read(80, &data(&req, 2, 0, b"b"));
+    assert!(script.send().is_none());
+    script.read(90, &data(&req, 3, 0, b"c"));
+    assert!(script.send().is_none());
+    for ms in [100, 189] {
+        script.at(ms, Input::Tick);
+        assert!(script.send().is_none());
+    }
+    script.at(190, Input::Tick);
+    script.read(191, &data(&req, 4, 0, b"d"));
+    ack_fields(&script.ack(AckResult::Accepted), 8, 4, 3, 0);
+    assert!(script.send().is_none());
+    script.at(291, Input::Tick);
+    ack_fields(&script.ack(AckResult::Accepted), 8, 5, 4, 0);
+    assert!(script.send().is_none());
+    assert_eq!(script.notices, []);
+}
+
+#[track_caller]
+fn growing_window(packets: u32, counts: [u32; 3]) {
+    for (pattern, count) in counts.into_iter().enumerate() {
+        let reply: Vec<_> = (1..=packets)
+            .map(|seq| u8::try_from(seq).unwrap())
+            .collect();
+        let (mut script, req) = call(reply.len());
+        let mut first = 1;
+        let mut next = 1;
+        let mut window = 2;
+        let mut full_burst_end = window;
+        let mut acked = 0;
+        let mut ms = 0;
+        while next <= packets {
+            let end = (first + window - 1).min(packets);
+            for seq in next..=end {
+                let requested = pattern == 2 || pattern == 1 && seq == 1;
+                let flags = u8::from(requested) * 2 + u8::from(seq == packets) * 4;
+                script.read(
+                    ms,
+                    &data(&req, seq, flags, &reply[(seq - 1) as usize..seq as usize]),
+                );
+            }
+            next = end + 1;
+            script.at(ms, Input::Tick);
+            let mut reported = first;
+            while let Some((action, bytes)) = script.send() {
+                assert_eq!(action.kind, SendKind::Ack);
+                acked += 1;
+                let previous = match pattern {
+                    0 => acked * 2,
+                    1 => acked * 2 - 1,
+                    _ => acked,
+                }
+                .min(packets);
+                let requested = pattern == 2 || pattern == 1 && previous == 1;
+                let (reason, echo) = if requested {
+                    (1, 100 + previous)
+                } else {
+                    (8, 0)
+                };
+                ack_fields(&bytes, reason, previous + 1, previous, echo);
+                reported = u32::from_be_bytes(bytes[32..36].try_into().unwrap());
+                script.sent(action, SendResult::Ack(AckResult::Accepted));
+            }
+            // Only an ACK accepted by the socket opens the next burst.
+            assert!(
+                reported > first && reported <= next,
+                "{packets} packets, flag pattern {pattern}, window ending at {end}, ACK first {reported}"
+            );
+            first = reported;
+            if reported > full_burst_end {
+                window = (window * 2).min(32);
+                full_burst_end = reported + window - 1;
+            }
+            ms += 1;
+        }
+        assert!(ms < 100, "sender must never wait for an ACK timer");
+        assert_eq!(acked, count, "{packets} packets, flag pattern {pattern}");
+        completed(&mut script, &reply, ms - 1);
+        script.at(ms + 100, Input::Tick);
+        assert!(script.send().is_none());
+        assert_eq!(script.notices, []);
+    }
+}
+
+#[test]
+fn growing_window_1_packet_completes_without_ack_timer() {
+    growing_window(1, [1, 1, 1]);
+}
+
+#[test]
+fn growing_window_2_packets_complete_without_ack_timer() {
+    growing_window(2, [1, 2, 2]);
+}
+
+#[test]
+fn growing_window_3_packets_complete_without_ack_timer() {
+    growing_window(3, [2, 2, 3]);
+}
+
+#[test]
+fn growing_window_8_packets_complete_without_ack_timer() {
+    growing_window(8, [4, 5, 8]);
+}
+
+#[test]
+fn growing_window_47_packets_complete_without_ack_timer() {
+    growing_window(47, [24, 24, 47]);
+}
+
+#[test]
+fn growing_window_187_packets_complete_without_ack_timer() {
+    growing_window(187, [94, 94, 187]);
 }

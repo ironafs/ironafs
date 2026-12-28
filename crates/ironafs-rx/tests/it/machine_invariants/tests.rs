@@ -193,6 +193,8 @@ fn delay_stays_armed_across_advances_and_writable_runs_no_ack_timer() {
     let (local, peer) = (site.open.local, site.open.peer);
     let packets =
         [(4, 0), (1, 2), (2, 2)].map(|(seq, flags)| site.packet(1, flags, seq, 73 + seq, b"a"));
+    let closes_gap = site.packet(1, 0, 3, 76, b"a");
+    let one_more = site.packet(1, 0, 5, 78, b"a");
     for (ms, bytes) in [1, 2, 3].into_iter().zip(packets) {
         run.read_packet(Some(stamp(ms)), local, peer, &bytes);
         assert_eq!(run.prepare(), None);
@@ -200,6 +202,14 @@ fn delay_stays_armed_across_advances_and_writable_runs_no_ack_timer() {
     run.step(Some(stamp(102)), Input::Writable);
     assert_eq!(run.prepare(), None);
     run.step(Some(stamp(102)), Input::Tick);
+    assert_eq!(run.prepare(), Some(SendKind::Ack));
+    run.send(SendResult::Ack(AckResult::Accepted));
+    run.read_packet(Some(stamp(103)), local, peer, &closes_gap);
+    assert_eq!(run.prepare(), Some(SendKind::Ack));
+    run.send(SendResult::Ack(AckResult::Lost));
+    run.read_packet(Some(stamp(104)), local, peer, &one_more);
+    assert_eq!(run.prepare(), None);
+    run.step(Some(stamp(204)), Input::Tick);
     assert_eq!(run.prepare(), Some(SendKind::Ack));
     run.send(SendResult::Ack(AckResult::Accepted));
     assert_eq!(run.prepare(), None);

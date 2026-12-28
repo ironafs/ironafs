@@ -4,10 +4,12 @@
 //! Arbitration of prepared sends with internal connection state.
 
 use ironafs_rx::{
-    EndpointGeneration, NoReplyCause, RpcError,
-    machine::{CallId, Start},
+    ConnId, EndpointGeneration, NoReplyCause, RpcError,
+    machine::{CallId, Outcome, Start},
+    packet::{Body, Frame},
 };
 
+use ironafs_test_support::Flag;
 use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Waited, WallTime, Watch};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,6 +20,118 @@ use crate::{
 };
 
 mod send_limit;
+
+fn read_reply(
+    owner: &mut Owner<'_, impl Datagram>,
+    connection: ConnId,
+    request: &[u8],
+    flags: &[u8],
+) {
+    let wire = owner.links[&connection].wire;
+    let now = owner.clock.sample().unwrap();
+    let mut reply = request[..29].to_vec();
+    for (index, &flag) in flags.iter().enumerate() {
+        let seq = u8::try_from(index + 1).unwrap();
+        reply[15] = seq;
+        reply[19] = 100 + seq;
+        reply[21] = flag;
+        owner.step(
+            Input::Read {
+                local: wire.local,
+                peer: wire.peer,
+                bytes: &reply,
+            },
+            Some(now),
+        );
+    }
+}
+
+#[test]
+fn take_refuses_queued_pace_acks_on_cancel_deadline_or_clock_doubt() {
+    for completion_flags in [4, 6] {
+        for end in [
+            None,
+            Some(NoReplyCause::Cancelled),
+            Some(NoReplyCause::Deadline),
+            Some(NoReplyCause::ClockFailed),
+        ] {
+            let site = Site::new();
+            let mut owner = site.owner();
+            let connection = open(&mut owner, Server::File);
+            let mut read = site.read(connection, Server::File, Duration::from_millis(100));
+            read.reply_cap = 5;
+            let cancel = std::sync::Arc::new(Flag::default());
+            read.cancel = cancel.clone();
+            owner.begin(read).unwrap();
+            owner.turn();
+            let request = owner.io.0[0].clone();
+            site.advance(Duration::from_millis(99));
+            read_reply(
+                &mut owner,
+                connection,
+                &request,
+                &[0, 0, 0, 0, completion_flags],
+            );
+            let Some(Outcome::Completed(reply)) = &owner.active.as_ref().unwrap().outcome else {
+                panic!("completion must be staged before take");
+            };
+            assert_eq!(reply.via.received, Some(site.clock.sample().unwrap()));
+            assert_eq!(owner.io.0.len(), 1);
+            match end {
+                None => (),
+                Some(NoReplyCause::Cancelled) => cancel.fire(),
+                Some(NoReplyCause::Deadline) => site.advance(Duration::from_millis(1)),
+                Some(NoReplyCause::ClockFailed) => site
+                    .clock
+                    .regress(ClockKind::Boot, Duration::from_millis(1))
+                    .unwrap(),
+                _ => panic!("unexpected test cause {end:?}"),
+            }
+            let result = owner.take().unwrap();
+            let last_ack = if completion_flags == 4 {
+                (8, 6, 5, 0)
+            } else {
+                (1, 6, 5, 105)
+            };
+            let expected = if let Some(cause) = end {
+                assert_eq!(
+                    result.unwrap_err(),
+                    CallError::Rpc(RpcError::NoReply(cause))
+                );
+                if completion_flags == 4 {
+                    vec![last_ack]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                assert!(result.is_ok());
+                vec![(8, 3, 2, 0), (8, 5, 4, 0), last_ack]
+            };
+            let acks = &owner.io.0[1..];
+            assert_eq!(
+                acks.len(),
+                expected.len(),
+                "{end:?}, flags {completion_flags}"
+            );
+            for (bytes, (reason, first, previous, echo)) in acks.iter().zip(expected) {
+                let frame = Frame::decode(bytes, owner.links[&connection].wire.peer).unwrap();
+                let Body::Ack(ack) = frame.decode_body(ironafs_rx::NullClass).unwrap() else {
+                    panic!("expected an ACK");
+                };
+                assert_eq!(
+                    (
+                        ack.reason,
+                        ack.first_packet,
+                        ack.previous_packet,
+                        ack.serial
+                    ),
+                    (reason, first, previous, echo)
+                );
+                assert_eq!(ack.entries, []);
+            }
+        }
+    }
+}
 
 #[test]
 fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
