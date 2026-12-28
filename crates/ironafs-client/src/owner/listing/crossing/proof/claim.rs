@@ -205,6 +205,9 @@ impl<'a> Claim<'a> {
             || file
                 .grant
                 .is_some_and(|(op, required, held)| held != require_grant(file, op, required))
+            || (self.expected.decision.operation == CrossingOperation::Search
+                && self.ledger.operation == Some((index, fid))
+                && self.ledger.search_status != Some(file.record))
         {
             return Err(Failure::Stale);
         }
@@ -408,11 +411,12 @@ impl<'a> Claim<'a> {
         match operation {
             CrossingOperation::Status
             | CrossingOperation::Access
+            | CrossingOperation::Search
             | CrossingOperation::Information(_)
             | CrossingOperation::OpenDirectory => {
                 operation.status_decision(status)?;
-                if operation == CrossingOperation::OpenDirectory {
-                    Self::grant(file, Operation::ReadDirectory, true)?;
+                if let Some(grant) = operation.status_grant(status.status.kind()) {
+                    Self::grant(file, grant, true)?;
                 }
                 Ok(())
             }

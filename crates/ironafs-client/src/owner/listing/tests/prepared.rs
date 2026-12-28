@@ -188,10 +188,14 @@ fn prepared_directory_answers_carry_and_check_their_authority() {
                 assert_eq!(*decision, expected, "{read:?}");
                 assert_eq!(grant.operation, operation, "{read:?}");
                 assert_eq!(grant.fid, *id, "{read:?}");
-                assert_eq!(grant.rights.decision(operation), expected, "{read:?}");
+                assert_eq!(
+                    grant.status.grants().decision(operation),
+                    expected,
+                    "{read:?}"
+                );
                 if matches!(read, DirectoryRead::DeniedStatus) {
                     assert_eq!(status.extent(), None);
-                    assert_eq!(grant.version, None);
+                    assert_eq!(grant.status.extent(), None);
                 }
                 let expected_check = if alter {
                     *decision = if expected == Decision::Denied {

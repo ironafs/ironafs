@@ -454,8 +454,8 @@ test: mount::verdicts::refusals_are_checked
 
 guard: an unknown child status requires the parent's lookup grant
 file: crates/ironafs-client/src/owner/listing.rs
-anchor: StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
-change: StatusRecord::UnknownKind { refusal, .. } => return read.hold_answer(PublicationEnd::Status, None, Err(refusal.into())),
+anchor: Err(ListingError::from(refusal))
+change: return read.hold_answer(PublicationEnd::Status, None, Err(refusal.into()))
 package: ironafs-client
 test: owner::listing::tests::prepared::prepared_directory_answers_carry_and_check_their_authority
 
