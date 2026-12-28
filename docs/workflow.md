@@ -78,21 +78,20 @@ not cover promoted implementation.
 | Role | Who | How |
 |---|---|---|
 | **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
-| **Implementer** | codex CLI, `gpt-6.2-sol` by default; `gpt-6.3-astra` when the difficulty warrants it | `codex exec` with a written brief, `xhigh` effort and fast mode. The brief names its pin, and a brief on Astra gives the reason. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. See "Security review" in "Seats by class" for how the controller keeps an eligible family free. |
+| **Implementer** | codex CLI, `gpt-6.2-sol` by default; `gpt-6.3-astra` when the difficulty warrants it | `codex exec` with a written brief, `xhigh` effort and fast mode. The brief names its pin, and a brief on Astra gives the reason. Reviewer eligibility follows "Seats by class". See "Security review" in "Seats by class" for how the controller keeps an eligible family free. |
 | **Implementer when needed** | Claude Code subagents, Opus 5.6 | Dispatched by the controller, one task at a time, with a written brief, test first. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. It writes in its own worktree with `--sandbox --mode accept-edits --settings '{"allowNonWorkspaceAccess":false}'`, run from the worktree. Every `--add-dir` root lies inside that worktree, and brief paths sit inside them. In the test of 2026-12-19, its file tools wrote inside the working directory and were refused two writes outside it. Its terminal commands are limited by the sandbox and the allowlist. A run ended by a refused write is void. After each run, the controller keeps the run's tool-call transcript and checks its paths. It checks `git status` and `git diff` against the brief's paths, and looks for files changed outside the worktree. It then runs the checks and commits under §3 itself. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | The first eligible family in the family order under "Seats by class" | Lanes: `codex-review` (GPT read-only), `gemini-review` (Gemini Neon via agy), Claude Code subagents, `glm-review`, `deepseek-review`. The model and effort come from §2, "Model routing". |
-| **Second family when the class needs two** | The first eligible family in the same order, other than the first reviewer's; if none is available, see "The second seat" under "Seats by class" | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
+| **Second family when the class needs two** | As "The second seat" under "Seats by class" says | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
 | **Design, rulings, research, refutations on work codex did not write** | GPT read-only on `gpt-6.2-sol` via `codex exec -s read-only -m gpt-6.2-sol - < brief.md` or `openai_lane.py`. For the strongest row (§2, "Model routing"), use `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` through the codex CLI only until the API route check above passes. | When a second view is needed, the next eligible family in the family order under "Seats by class", at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work, except as "The second seat" ("Seats by class") allows. |
 
-**A family never reviews its own work.** Codex is OpenAI-family, so a GPT
-seat never reviews codex-written code. A same-family review (for example
-`/code-review` on Claude-written work) may run as an extra self-check, but it
-never counts as a required seat, except as "The second seat" ("Seats by
-class") allows. A finding raised by one family is
-refuted, if at all, by a family that neither wrote the change nor raised it.
+**A same-family review** (for example `/code-review` on Claude-written work,
+or a GPT seat on codex-written code) may run as an extra self-check. It
+counts as a required seat only under "The second seat" ("Seats by class").
+A finding raised by one family is refuted, if at all, by a family that
+neither wrote the change nor raised it.
 
 - **The controller's rulings are reviewed.** When the controller refutes,
   downgrades or defers a blocker or major, or moves a confirmed finding of
@@ -123,43 +122,35 @@ only after the patch protocol issue (#282) lands.
 the first family in this order that is eligible under the rule above and
 available: GPT read-only, Gemini, a Claude seat, GLM, DeepSeek. This covers
 the first reviewer, the review of a contract or design before code, and the
-second family when the class needs two, which is the first such family other
-than the first reviewer's. A family that is to write the code does not
+second family under "The second seat" below, which is the first such family
+other than the first reviewer's. A family that is to write the code does not
 review its contract or design, and one that has reviewed them does not then
 write the code unless another family reviews them first. So codex's work
 goes to Gemini first, and Claude's to GPT read-only. Security reviews and
 embargoed fixes follow their own rules below.
 
-**The second seat** (owner's decision, 2026-12-27; #351). Where a class
-needs a second family, the seat goes to a family that wrote none of the
-change if one is available at its pin. A lane counts as unavailable while
-the owner has asked to save its quota; the record gives the date. If none
-is available, a family that wrote part of the change, or of a design or
-contract it implements, may take the seat, on these conditions:
+**The second seat** (owner's decision, 2026-12-27; #351). Where a review or
+pass needs two families, the first seat goes to an independent one: a family
+that wrote none of the change, nor of a design or contract it implements.
+The second goes to another independent family if one is available at its pin
+without using scarce quota. Otherwise a fresh Claude Code or Codex review
+session may take the second seat, if its family did not write most of the
+change, counting the design or contract it implements. For this fallback:
 
-- **One seat stays independent.** The first reviewer wrote none of the
-  change, and its duties do not shrink: its final verdict covers the landed
-  tree.
-- **Part, not most.** The family did not implement the change and did not
-  write most of its retained text. What it wrote in a design or contract
-  outside the change counts as a part.
-- **A fresh session** takes the seat. It gets neither the writing session's
-  reasoning nor the first reviewer's findings before its first verdict. Its
-  brief lists what its family wrote and asks it to attack that first.
-- **It settles nothing about its family's own text.** The first reviewer's
-  family, or another that wrote none of the change, decides whether a
-  finding against that text holds and whether its repair is right. The same
-  goes for refuting, downgrading or deferring any finding of this seat when
-  its family is the controller's.
-- **The record says so:** that the seat is not independent, what its family
-  wrote, and why no independent family was available. The pull request
-  description says it in one sentence.
-
-The exception covers the second code seat, the second review of an ADR or
-of its amendment, and the verifier of the consistency pass (§3, step 5). It
-never covers the first reviewer, the review of a design or contract before
-code, a security review, a judgement or refutation seat, class R, embargoed
-work, or work whose own plan is stricter.
+- **Its family's own work.** An independent family decides findings about
+  that work and verifies their repairs. The judgement and refutation rules
+  still apply. A ruling does not complete a required review or consistency
+  check.
+- **The first seat.** Its final verdict covers its required scope at landing.
+- **The record** says that the seat is not independent, what its family
+  wrote, and why no independent family was available without using scarce
+  quota. The seat is not listed in `AI-Reviewed-by:` (ADR 0003, point 7).
+- **Where it applies.** The second code seat, the second review of an ADR or
+  of its amendment, and the verifier of the consistency pass (§3, step 5).
+  Every other seat stays independent: the review of a design or contract
+  before code, the whole-change read (§3, step 8), security reviews, and
+  judgement and refutation seats. So do all seats for embargoed work and for
+  work whose own plan is stricter.
 
 **GLM as an extra.** GLM may also read any change its family did not write
 as an optional extra. Such a read fills no required seat, and no change
@@ -495,7 +486,8 @@ authoritative.
    - For I, the writer is the first eligible family in §2's family
      order, with its authorship check and fallback.
    - For P, S and R, exclude the controller's family from both seats,
-     except as the verifier that "The second seat" (§2) allows.
+     except that a fresh Claude Code session may verify as the fallback
+     of "The second seat" (§2) when no other eligible family is available.
      Apply §2's authorship exclusions and embargo rule. In every class,
      use the §2 model routing row for the consistency pass for both seats,
      including verification.
@@ -619,7 +611,8 @@ authoritative.
    landed tree under ADR 0002's `AI-Reviewed-by:` rule (if none does, a
    verification round on the final diff comes first).
 
-   **The whole-change read.** For class I and above, a required seat reads
+   **The whole-change read.** For class I and above, an independent
+   required seat reads
    the whole change in a fresh session if the branch merged `main` after
    substantive review began, or if the change has completed two fix rounds
    under step 7. This is a merge gate even when a seat already qualifies for
@@ -673,8 +666,9 @@ New code reuses what exists and reads like its neighbours.
 - **Name departures.** A deliberate departure is named, with its reason, in
   the change's description. The implementer names it in its report, and the
   controller carries it into the description.
-- **Someone else checks.** An author's own check misses this, so the check is
-  done by someone other than the author: the consistency pass in the
+- **Someone else checks.** An author's own check misses this, so an
+  independent family writes the consistency verdicts and a second family
+  verifies them under §3, step 5: the consistency pass in the
   `rust-review` skill. The pass covers changed source, tests, test doubles,
   simulators, workflows and operational configuration wherever they live,
   `.claude/settings.json`, `fuzz/fuzz_targets/` and tooling configuration

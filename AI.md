@@ -12,12 +12,10 @@ repository. The rules here come from
 [ADR 0002](docs/adr/0002-ai-use-and-attribution.md).
 
 **Why five families.** Models from different families miss different
-things. So no *required* review is done by the family that wrote the change,
-and important changes are reviewed by two families. The first never wrote
-any of the change. Nor did the second, except as `docs/workflow.md` §2,
-"The second seat", allows and the review record then says.
-Outside that exception, a same-family check may run as an extra; it never
-counts as a required review. The review records show the effect: in the reviews of this
+things. So every change that needs a review is reviewed by a family that
+wrote none of it, and important changes are reviewed by two families. Who
+may take the second seat is in `docs/workflow.md` §2, "The second seat". The
+review records show the effect: in the reviews of this
 repository's first commit, the GPT, GLM, Gemini and Claude (Mythos) seats
 each caught defects the others had missed.
 
@@ -38,8 +36,7 @@ because it is the maintainer's personal setup.
 ## Who does what
 
 One human owns the project and approves every commit that lands on `main`. The
-models come from five families and have fixed roles. No family does a
-required review of its own family's work.
+models come from five families and have fixed roles.
 
 ### The families and models
 
@@ -72,7 +69,7 @@ the defaults above change, this table changes in the same commit.
 | Implementer, not yet in use (the patch protocol issue, #282, comes first) | Zhipu | `glm` |
 | Design, research, rulings (read-only) | OpenAI | `codex` |
 | First reviewer of implemented code it did not write | the first eligible family in the order of `docs/workflow.md` §2: OpenAI, Google, Anthropic, Zhipu, DeepSeek | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
-| Second review family where the class needs two | the first eligible family in the same order, other than the first reviewer's | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
+| Second review family where the class needs two | see "The second seat" in `docs/workflow.md` §2 | `codex` (read-only), `gemini`, `claude-code`, `glm`, `deepseek` |
 | Claude review seats (never the only reviewer of Claude's work) | Anthropic | `claude-code` |
 
 The accounts are flat-rate subscriptions or usage-billed, and not all of them
@@ -82,7 +79,7 @@ report cost per run, so no cost is published per change.
 
 Every change gets a class, chosen by asking "if this change has a plausible
 mistake, what goes wrong?". The higher the class, the more checks and the
-more independent reviewers it needs. When in doubt, the higher class wins.
+more reviews it needs. When in doubt, the higher class wins.
 
 | Class | Name | A plausible mistake… | AFS examples |
 |---|---|---|---|
@@ -94,9 +91,8 @@ more independent reviewers it needs. When in doubt, the higher class wins.
 
 ### Who writes and who must review
 
-No model family reviews its own family's work, with one exception for a
-second reviewer (`docs/workflow.md` §2, "The second seat"). Every other
-required review comes from a family that did not write the change: any of its retained text
+Every required review, except for the fallback in "The second seat"
+(`docs/workflow.md` §2), comes from a family that did not write the change: any of its retained text
 or code, or a contract or design it implements. Having reviewed an earlier draft, or
 gathered research it draws on without its text entering the change, does
 not make a family an author (`docs/workflow.md` §2).
@@ -119,7 +115,7 @@ its exact commit message, and nothing lands without their approval.
 |---|---|---|---|---|---|
 | Claude Opus 5.6 (Anthropic) | yes | when needed, as subagents | yes | yes (default Claude seat) | no: Mythos takes Claude's security seats |
 | Claude Mythos 5.2 (Anthropic) | | promoted implementation only | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, every Claude security review. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). |
-| GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | default implementer (codex CLI only, `xhigh` in fast mode) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
+| GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | default implementer (codex CLI only, `xhigh` in fast mode) | yes, read-only | yes, read-only | no: Astra takes GPT's security seats |
 | GPT-6.3 Astra (OpenAI, codex CLI only pending the API route check) | | when the difficulty warrants it, and promoted implementation (codex CLI only, `xhigh` in fast mode) | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
 | Gemini 4 Neon (Google, via agy; Carbon at the same effort under the fallback in `docs/workflow.md` §2) | | when codex is out of quota | second view | yes | yes, at `gemini-4-neon-high`, when its family wrote none of the change under `docs/workflow.md` §2 (Neon High is not yet calibrated for it; Carbon Medium's [security calibration](docs/reviews/2026-11-22-gemini-security-seat.md) does not cover Neon) |
 | GLM (Zhipu) | | not yet: only after the patch protocol issue (#282) lands its change | | yes, as an optional extra, or when no family ahead of it can take the seat | yes, when its family wrote none of the change under `docs/workflow.md` §2 |

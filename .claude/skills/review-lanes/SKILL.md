@@ -31,12 +31,14 @@ explains how to run the API route.
 ## Which seat, by class
 
 Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
-`AI.md` explains it. Required seats always come from a family that did
+`AI.md` explains it. Required seats come from a family that did
 not write the change, as §2 defines it (any of its retained text or code,
 or the design or contract it was built from), counting outside
 contributors' declared tools. The one exception is "The second seat" in
-the same section: check its conditions before the dispatch, and name in
-the brief what the seat's family wrote. Security reviews go to GPT read-only, a
+the same section. For that fallback, record what its family wrote and why
+no independent family was available without using scarce quota.
+
+Security reviews go to GPT read-only, a
 Claude seat, GLM or Gemini (at `gemini-4-neon-high`, or
 `gemini-4-carbon-high` under the fallback), whichever family wrote none of
 the change under the same rule, never to DeepSeek. Prefer a Claude seat
@@ -181,8 +183,8 @@ and for implementer and fix-round briefs. A seat's brief then gives:
    `extends`, `new`, `departure` or `finding` as in `docs/reviews/README.md`.
    CI refuses `[new]` for every top score of 100 or more. Ask which
    candidates the writer inspected and what it compared by hand.
-   Give the verifier (a second non-author family, or one that "The second
-   seat" in `docs/workflow.md` §2 allows), distinct from the writer, the list,
+   Give the verifier (chosen under `docs/workflow.md` §3, step 5), distinct
+   from the writer, the list,
    pinned diff, code and candidates. Ask it to check every label and
    reason, including rows without hits. Require actual reuse for
    `[reuses]`, the item extended for `[extends]`, compared sites for
@@ -361,7 +363,7 @@ a pass:
   extends the limit. A scoped fix of an upheld tail, or of a finding still
   disputed after the fix rounds, counts as a fix round. A part split off
   unconverged keeps the parent's count; a redesign starts a new count. If
-  too few independent families are available, the change waits.
+  too few eligible families are available, the change waits.
 - A single seat's tail (one or two majors, no blocker, from one seat
   alone) goes to the judgement seat or, through the refutation seat, into
   specification items; never into another full round. The judgement seat
@@ -384,6 +386,6 @@ a pass:
   count.
 - Apply both merge gates of `docs/workflow.md` §3, step 8: a required
   seat's verdict that covers the landed tree, and, when triggered, the
-  whole-change read in a fresh session. Check the record for its pins,
+  whole-change read by an independent required seat in a fresh session. Check the record for its pins,
   files read and verdict, and that every fix verification concluded
   with its step 7 evidence. Credit follows ADR 0002.

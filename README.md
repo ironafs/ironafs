@@ -227,11 +227,10 @@ interoperability suite.
 One person builds IronAFS with AI models from **five families**. Each has a
 main role (the table; [AI.md](AI.md) has the others), and **every change with a
 required review is reviewed by a family that wrote none of it**: models from
-other families tend to miss different things. A second reviewer's family may
-have written a part when no other is available, and the review record then
-says so. The more a mistake could
-cost, the more independent reviews a change needs
-([docs/workflow.md](docs/workflow.md)).
+other families tend to miss different things. A fresh Claude Code or Codex
+session may take the second seat under workflow §2, and the review record
+says when it does. The more a mistake could cost, the more reviews a change
+needs ([docs/workflow.md](docs/workflow.md)).
 
 | Family | Models | Role |
 |---|---|---|
