@@ -636,7 +636,7 @@ approval. Rows 3 to 7 of ADR 0015 retain their own gates.
 | Venue | Built commit | Result |
 |---|---|---|
 | macOS Arm64 | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | @@MACOS@@ |
-| Linux Arm64 container | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | @@LINUX@@ |
+| Linux Arm64 container | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | 833 passed, 7 ignored, exit 0 across the six crates. |
 | Linux kernel CI, run 52224970686 | `a936ddbfb9f91fae66ce1f66dcd97e0a00e3da8f` | All 35 lab-mount kernel cases passed on each of the four lanes. CI merged the evidence commit into its ancestor `73a97ea8`. |
 | Lab, external cut (F61) | One fixed revision of the lab's own scripts | `mount-sender-1` and `mount-queued-1` passed. The lab red run and suspended-client recording are open. |
 
