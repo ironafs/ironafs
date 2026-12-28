@@ -616,7 +616,7 @@ for the planted fault. Only the heading of the table names it.
 | Question | Answer |
 |---|---|
 | Was the network cut after the mark and before the end? | **No**, 125.03 s is too late |
-| Did no packet cross the cut at or after the end? | **No**, 33 crossed clear of the clock error, up to 124.00 s |
+| Did no packet cross the cut at or after the end? | **No**, 33 crossed clear of the clock error (6 ARP, 24 unicast UDP, 3 broadcast UDP) |
 | Did no packet cross after the cut was done? | Yes |
 | The other seven: armed, clocks, equal captures, the sender's packets crossed, still sent, the server's socket, address requests | Yes |
 
@@ -625,6 +625,8 @@ The cut was armed 7.88 s before the start and ran from 125.00 s to
 1,281 sends and no send error. 1,241 packets crossed, and 64 left the
 client's line after the end. The captures hold 1,616 packets at the cut
 port and 1,668 on the client's line, with zero dropped by the kernel.
+Both step scripts and both captures exited 0, on the same kernel and
+tcpdump releases as above.
 Raw samples on the server's boot clock are 35.726 (capture ready),
 43.737 (start), 168.737 (scheduled cut) and 213.744 / 213.757 (closing).
 Those of the client are 36.675 (start), 166.576 (last packet) and
