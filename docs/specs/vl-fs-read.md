@@ -2091,12 +2091,12 @@ recordings agree. [Completed reads (Rx SR2)](rx.md#121-observed-behaviour)
 On 2026-12-27, #80 compared anonymous access to nine entries in the
 isolated lab, each in its own directory. The standard client and the one
 server that answered both ran the OpenAFS 1.8.16.1-1 packages on Debian
-13 amd64 with kernel 6.12.122+deb13-amd64. Tcpdump 4.99.5-2 recorded both ends. No capture
-dropped a packet and all digests were checked. The lab's second server
-saw no packet. Each entry was examined with an empty cache in three
-rights windows: read and lookup together, lookup alone, and read alone.
-The session table compares `lstat` and attempts to enter the entries
-with the wire kind, mode, target fetch and volume lookup.
+13 amd64 with kernel 6.12.122+deb13-amd64. Tcpdump 4.99.5-2 recorded
+both ends. No capture dropped a packet and all digests were checked. The
+lab's second server saw no packet. Each entry was examined with an empty
+cache in three rights windows: read and lookup together, lookup alone,
+and read alone. The session table compares `lstat` and attempts to enter
+the entries with the wire kind, mode, target fetch and volume lookup.
 
 | Entries | Wire status | Client result with read and lookup, or lookup alone |
 |---|---|---|
@@ -2105,9 +2105,10 @@ with the wire kind, mode, target fetch and volume lookup.
 | One link to an ordinary path of the same length as a mount point's text and one with mount-point text without the final dot | kind 3, mode `0755` | The entries appeared as links. The client answered `lstat` without fetching the text. `readlink` fetched each target and returned its bytes verbatim, with both rights and with lookup alone. |
 
 The first two windows agreed. With read alone, every access to an entry
-was refused, including listing it by name. The client refused after fetching
-the status of the entry's directory, before asking the server for the entry
-or its text. Only `0644` and `0755` occurred.
+was refused, including listing the entry's directory by name. The client
+refused after fetching the status of the entry's directory, before
+asking the server for the entry or its text. Only `0644` and `0755`
+occurred.
 
 ### 12.2 Every procedure and field, with its source
 
