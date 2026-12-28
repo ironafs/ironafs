@@ -565,7 +565,7 @@ here changes by a pull request of class S.
 | `rx.identity_margin` | 60 s | margin for network delay in R | ADR 0006, item 8 |
 | `rx.idle_timeout` | 60 s by default; the user may set 10 s to 600 s per call | T, the silence allowed under 5.7, point 12 | X1 leaves T to the upper layer |
 | `rx.rto_initial`, `rx.rto_max` | 1 s, 10 s | the retransmission timeout before a sample, and its ceiling | 5.7, point 11 |
-| `rx.ack_delay` | 100 ms | the timer for DATA that draws no immediate ACK | 5.7, point 16, rule 3 (outgoing calls); 5.7, point 9 |
+| `rx.ack_delay` | 100 ms | the delay before a timer ACK for received DATA | 5.7, point 16, rule 3 (outgoing calls); 5.7, point 9 |
 | `rx.busy_backoff` | 250 ms, doubling, at most 4 s | the wait after a BUSY | ADR 0006, item 3 |
 | `rx.busy_defer_max` | the smaller of 10 s and half the time left to the call's deadline when the call started | cumulative deferral per call | ADR 0006, item 3: the call keeps at least half its time for normal retransmissions |
 | `rx.response_interval` | 500 ms | the least time between two RESPONSEs on one connection | ADR 0006, item 6 |
@@ -1503,10 +1503,11 @@ wire fact, since it governs only what IronAFS sends.
        draws an immediate ACK nor arms the delay timer. It leaves any
        delay timer already armed for earlier contiguous DATA in place.
        If DATA advances `E` and rule 2 gives no ACK, use the timer as
-       above, even if a gap remains. This covers a paused reply with one
-       packet beyond the last ACK's contiguous prefix. The timer ACK
-       reports the current contiguous prefix under rule 1 and 5.5,
-       point 4.
+       above, even if a gap remains. A sender with a window of one packet
+       can wait for the timer after an unflagged non-final packet, as
+       can any sender that pauses with one packet beyond the last ACK's
+       contiguous prefix. The timer ACK reports the current contiguous
+       prefix under rule 1 and 5.5, point 4.
     4. **Reply bytes.** A packet that would bring the payload the call
        holds, in order and beyond a gap together, above
        `rx.call.reply_max` ends the call with `ReplyTooLarge`. The machine
@@ -1527,23 +1528,27 @@ wire fact, since it governs only what IronAFS sends.
        When it ends in any other way, they are removed too, and nothing
        is sent for it.
 
-    Where the captured behaviour is counted, the rules follow it. The
-    previous packet is the echoed DATA's sequence on reasons 1 and 3,
-    and on most of a client's reason-8 ACKs it is as rule 1 has it
+    In SC12, the previous packet on reasons 1 and 3 that echo DATA is
+    the echoed DATA's sequence. On 7,003 of 7,138 stock-client reason-8
+    ACKs it is the last entry's sequence, or first less 1 when `N = 0`
     `[SC12: OBSERVED (12.1 SC12)]`. Reason 1 echoes DATA `[SC7: OBSERVED
     (12.1 SC7)]`, reason 2 a DATA sent before `[SC14: OBSERVED (12.1
     SC14)]`, reason 3 the DATA beyond the gap `[SC13: OBSERVED (12.1
     SC13)]`, and reason 7 the ping `[SA25: OBSERVED (12.1 SA21, SA25,
-    SC16)]`. Reason 8 has no echo `[SC9: OBSERVED (12.1 SA21, SC9)]`,
-    and neither has reason 6 on a fileserver's pings `[SA21: OBSERVED
-    (12.1 SA21)]`; SC17 and SC18 do not give that word for a client's
-    pings. Two sequences is our choice `[OWN]`, following SA28. There,
-    successive stock-client code-9 ACKs echo DATA sequences spaced by
-    2 in 244 pairs, by 3 in 88 and by 4 in 3 `[SA28: OBSERVED (12.1
-    SA28)]`. Here the pace ACK uses code 8. SR3 shows fileservers
-    accepting that form within a reply. SB8 shows the same cumulative
-    reason-8 fields at completion, with other trailer values. The
-    stock client's triggers for codes 8 and 9 remain open (Q15).
+    SC16)]`. The stock client's reason-8 ACKs in SC9 have echo 0
+    `[SC9: OBSERVED (12.1 SC9)]`. The one fileserver reason-6 ping in
+    SA21 has echo 0 `[SA21: OBSERVED (12.1 SA21)]`. SC17 and SC18 do
+    not give that word for a client's pings. The pace threshold of two
+    sequences is `[OWN]`. In recording 002, successive stock-client
+    code-9 ACKs on the same call echo DATA sequences spaced by 2 in
+    244 pairs, by 3 in 88 and by 4 in 3
+    `[SA28: OBSERVED (12.1 SA28)]`. Here the pace ACK uses code 8.
+    SR3 records reason 8 with first packet `E`, previous `E − 1`, echo
+    0 and `N = 0` on the prototype's completion ACKs and on three
+    delay ACKs within one 47-packet reply. One fileserver of one release
+    continued that reply after each delay ACK `[SR3: OBSERVED (12.1
+    SR3)]`. The stock client's triggers for codes 8 and 9 remain open
+    (Q15).
 
 ### 5.8 The security-class interface and the null class
 
@@ -2295,13 +2300,12 @@ call, so an event the queue does not hold never loses an outcome.
      one live call per channel (5.6, point 3) and bounded connections (5.2).
      A retransmission, ACK, PING, BUSY, ABORT or RESPONSE is dropped as
      if lost on the wire. A dropped ACK leaves its queuing effects in
-     force (5.7, point 16, rules 2 and 3). If the sender waits, further
-     progress depends on peer traffic before the call ends. The first
-     DATA retry runs when the socket reports writable or after
-     `rx.rto_initial`, whichever comes first. After each
-     further consecutive "would block" for that packet, wait from the
-     failed send's awake instant, starting at `rx.rto_initial` and doubling
-     up to `rx.rto_max`, even if the socket reports writable at once.
+     force (5.7, point 16, rules 2 and 3). The first DATA retry runs
+     when the socket reports writable or after `rx.rto_initial`,
+     whichever comes first. After each further consecutive "would block"
+     for that packet, wait from the failed send's awake instant, starting
+     at `rx.rto_initial` and doubling up to `rx.rto_max`, even if the
+     socket reports writable at once.
      Before retrying, run a stamped timer step, then rebuild and seal
      with a fresh serial and check the send again.
    - On any other error, send the same bytes once more in the same hold.
@@ -2579,7 +2583,7 @@ this section differs.
 | C31, rate-limit row, and point 2: epoch moves before work is dropped | 5.10, points 4 to 6. Not claimed yet: section 13, Q28 | A12, A13, A14 |
 | DATA validation precedes admission, liveness and receive credit | 5.4, points 15 and 16; 5.7, points 12 and 14; 5.8, points 5 and 6; 5.10, points 3, 4 and 7 | R11, R14, A28 |
 | C32, point 5: checked at serve time | 5.10, point 6, and 5.12, point 5: a generation the serve path reads | A14 |
-| C39, point 3: queues bounded in bytes | 5.2; 5.10, points 2 and 11; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`); 5.12, point 4 (first sends) | A11; A16; A22; A23; A26; A32; A33 |
+| C39, point 3: queues bounded in bytes | 5.2; 5.10, points 2 and 11; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`); 5.12, point 4 (first sends); section 6, point 11 (first-read outgoing ACKs) | A11; A16; A22; A23; A26; A32; A33 |
 | N5, point 2: aborts are hints | 5.9, points 1 and 2 | A2, A6 |
 | N6, point 3; N45, points 1 to 4: key exhaustion is its own outcome; no transparent resend | 5.8, points 6 and 7; 5.7, point 13 | A19, A20 |
 | N7, point 5: no packet leaves on a connection not permitted (connections the client opens; incoming ones follow ADR 0015) | 5.12, point 4 (the permit generation); 5.9, point 3 | A8, A21 |
@@ -3176,7 +3180,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | `A = 3, S = 6` with DATA 6 queued. Receive an empty matching ACKALL, then independently test ACKALL with one payload byte | The empty ACKALL adds no drop and releases sequences 3–5, leaving DATA 6 unsent and unacknowledged. The nonempty ACKALL takes `ackall_length` only. |
 
 - **A32 What an outgoing call sends** (5.7, points 12 and 16). Await Q1.
-  The row marked Q1, row 6 uses the narrowed ACK rules. Cases requiring
+  Rows marked Q1, row 6 use the narrowed ACK rules. Cases requiring
   feedback ACKs, locally initiated PINGs or a PING response after reply
   DATA wait for their Q1 gates.
   Unless stated, use non-final reply DATA without request-ack, timely
@@ -3193,8 +3197,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | DATA 1 read at 0 ms, DATA 2 at 60 ms | One ACK at 60 ms, reason 8, first 3, previous 2, serial 0, `N = 0`. None at 100 ms. |
   | The same, with request-ack on DATA 2 | One ACK, at 60 ms: reason 1, first 3, previous 2, DATA 2's serial. |
   | The same, with request-ack only on DATA 1. Drain sends after DATA 2 | Reason 1 first 2, previous 1, and DATA 1's serial. DATA 2 queues nothing. At 160 ms reason 8 has first 3, previous 2, echo 0 and `N = 0`. |
+  | Give the machine DATA 1 at 0 ms. Give it DATA 2 at 100 ms, then run the timer step at 100 ms | DATA 2 queues one pace ACK at 100 ms, reason 8, first 3, previous 2, echo 0 and `N = 0`. The timer step queues nothing. |
   | DATA 1 at 0 ms, the server's ping at 50 ms | One ACK, at 50 ms: reason 7, first 2, previous 1, the ping's serial. |
   | The same, with a ping answered on the connection 100 ms before | No answer to the ping. Reason 8 at 100 ms. |
+  | Under the wider rules, read DATA 1 at 0 ms, an eligible server PING with request-ack at 50 ms, and DATA 2 at 60 ms. Run the timer steps at 100 and 160 ms | At 50 ms, reason 7, first 2, previous 1, the PING's serial and `N = 0`. Queuing it sets the baseline to 2 and disarms the timer due at 100 ms. No ACK at 60 or 100 ms. At 160 ms, reason 8, first 3, previous 2, echo 0 and `N = 0`. |
   | DATA 1, 3, 4 and 6 kept, then DATA 2 with request-ack | For DATA 2 one ACK: reason 1, first 5, previous 2, `N = 2`, entries `00 01`. |
   | DATA 1 kept, then DATA 3, final, without request-ack, then DATA 2 with it. Repeat with the flag on 3 and not on 2 | DATA 3 draws reason 3 both times: first 2, previous 3, `N = 2`, entries `00 01`. DATA 2 completes the call with one ACK, first 4: reason 1 with its serial, then in the repeat reason 8 with previous 3 and serial 0. |
   | Q1, row 6 only: DATA 1 at 0 ms, then DATA 3 at 50 ms with request-ack, then run the timers through 160 ms. DATA 2 arrives at 170 ms with request-ack. Repeat with request-ack clear on DATA 2 | No ACK at 50 ms or 150 ms. At 100 ms, reason 8 has first 2, previous 1, `N = 0` and serial 0. After DATA 2, reason 1 has first 4, previous 2, `N = 0` and DATA 2's serial. The repeat queues reason 8 at 170 ms with first 4, previous 3, `N = 0` and serial 0. Neither queues an ACK at 270 ms. |
@@ -3204,8 +3210,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | An accepted ACK with request-ack and a reason other than ping | No ACK. |
   | A 65 536-byte reply in order at cap, no events taken. Repeat one byte over cap, then exceed the cap beyond a gap | `Completed` in the first run, window respected, every ACK advertises 32. Otherwise `ReplyTooLarge` at the excess packet, no ACK for it. |
   | One read batch, DATA 1 with request-ack then final DATA 2 without | `Completed`. Reason 1, then reason 8. |
-  | One read batch, DATA 1 to 5, with DATA 5 final. Repeat with request-ack on DATA 5 | `Completed`. Drain two pace ACKs, first 3 then first 5, and one final ACK, first 6. The final reason is 8, or 1 echoing DATA 5 in the repeat. Further timer steps and a copy of DATA 5 draw nothing. |
+  | One read batch, DATA 1 to 5, with DATA 5 final. Repeat with request-ack on DATA 5 | `Completed`. Drain two pace ACKs, first 3 then first 5, and one completion ACK, first 6. The completion reason is 8, or 1 echoing DATA 5 in the repeat. Further timer steps and a copy of DATA 5 draw nothing. |
+  | With the direct owner outside the lab mount, hand off the request at 0 ms for a call due at 100 ms. Read DATA 1 to 5 at 99 ms in one batch with DATA 5 final and hold the ACKs for `take()`. Before `take()`, in separate runs fire cancel at 99 ms, reach the deadline at 100 ms, or raise doubt on the call's deadline clock at 99 ms. Repeat all three with request-ack on DATA 5 | The machine reports `Completed` at 99 ms and the owner stages it. At `take()`, refuse both queued pace ACKs (reason 8, first 3 then 5, previous 2 then 4, echo 0, `N = 0`). The only ACK handed over is the reason-8 completion ACK, first 6, previous 5, echo 0 and `N = 0`. In the repeats, also refuse the reason-1 completion ACK (first 6, previous 5, DATA 5's serial, `N = 0`), so nothing is handed over. The caller gets `NoReply(Cancelled)`, `NoReply(Deadline)` or `NoReply(ClockFailed)`, respectively. |
   | Q1, row 6 only: DATA 1 and 2, then the pace ACK's socket attempt returns would-block. Repeat DATA 2, then keep non-final DATA 3. Run through DATA 3's delay deadline | Drop the pace ACK. The repeat draws nothing and DATA 3 alone arms the timer. One reason-8 ACK at that deadline, first 4, previous 3, echo 0 and `N = 0`. No retry of the earlier ACK. |
+  | After handing off the request, seed the first-read machine with 4,159 ACKs for other calls. At 0 ms read DATA 1 with request-ack. Without draining, at 1 ms read DATA 2 with request-ack | At 0 ms, queue reason 1, first 2, previous 1, DATA 1's serial and `N = 0`, reaching 4,160 entries. At 1 ms the enqueue fails and the call ends with `ProtocolViolation`, `sent_any` true. Purge its queued ACK, leaving the other 4,159 entries. No ACK for the failed call is handed over. |
   | One read batch, DATA 1 with request-ack then a call ABORT. Repeat with over-cap DATA instead of ABORT | `Aborted`, then `ReplyTooLarge` in the repeat. Nothing sent in either run. |
   | Silent peer, T = 10 s then 60 s. Wait 5 s for a channel. Request DATA 1 would block for T + 1 s, then succeeds with `post` 1 ms after `pre` | No PING or timeout while queued. Five PINGs at KT intervals from `post`, then `Timeout` at T from `post`. No sixth PING. |
   | Silent peer, T = 60 s + 1 ns. Repeat with T and deadline both 60 s from first acceptance | Five PINGs 10 000 001 µs apart, then `Timeout`. In the repeat five 10 s apart, then `DeadlineExceeded`. |
@@ -3256,7 +3264,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 
   With request-ack clear, the 3, 8, 47 and 187 cases stall at the first
   full window if the pace ACK is removed. The 1 and 2 cases fit in that
-  window and check the final ACK.
+  window and check the completion ACK.
 
 - **A33 First anonymous contact** (5.7, point 14; 5.10, point 11;
   Q1, row 8). Use SR4's first-contact forms and a simulator socket
@@ -3393,7 +3401,7 @@ This specification's own choices:
 | D5 | DECISION | [xdr.md](xdr.md): the codec the RPC layer runs over Rx's delivered bytes | 2 |
 | D6 | DECISION | [seams-and-scheduling.md](seams-and-scheduling.md), 5.3, points 1, 2 and 4: the stamp, the deadline and the doubt counts; 5.4, points 2 to 4: the clocks, the call owner's checks and the send lock | 5.7, 5.12, 10, 13 |
 | SA1–SA28 | OBSERVED | Stage A black-box campaign, 2026-12-08. Venue, run and record locators in 12.1. | 3, 5, 9, 10, 13 |
-| SB1–SB8 | OBSERVED | Five recorded runs of an unshipped lab prototype against released servers, 2026-12-22 and the night after. Records and limits in 12.1. | 5.6, 13 |
+| SB1–SB8 | OBSERVED | Five recorded runs of an unshipped lab prototype against released servers, 2026-12-22 and the night after. Provenance remains MISSING as listed in 12.1. | 5.6, 13 |
 | SC1–SC23 | OBSERVED | Second stage A black-box campaign, 2026-12-12. Run, windows and method in 12.1. | 5, 13 |
 | SR1–SR5 | OBSERVED | Third lab campaign, repeat of recording 001 and answer runs, 2026-12-26 UTC. Venue and evidence in 12.1. | 5, 13 |
 | O | OWN | Every point tagged `[OWN]`, with its reason in place | 5, 6, 7, 8, 9, 10 |
@@ -3749,10 +3757,12 @@ private campaign record, outside this repository.
    replies it sent reason 8 with first 2 and N 0. The three two-packet
    replies began with a DATA carrying bit 1, which the program
    answered with reason 1, the echo, first 1 and one `01` entry, and
-   ended with reason 8, first 3 and N 0. Its other ACKs carry 5692,
-   1444, 32, 4. No server resent a packet. No packet of a call from a
-   server was captured after the program's last ACK of that call, and
-   later calls on each connection were served. A stock client sent these
+   ended with reason 8, first 3 and N 0. The reduced account gives
+   neither the previous-packet field nor the echoed serial for these
+   reason-8 ACKs. Its other ACKs carry 5692, 1444, 32, 4. No server
+   resent a packet. No packet of a call from a server was captured
+   after the program's last ACK of that call, and later calls on each
+   connection were served. A stock client sent these
    forms too: SC7 has the reason-1 ACK, SC10 the last ACKs of short
    replies, SC16 the ping's answer and SC20 the trailers. These five
    runs did not try the forms of 5.5, point 4 that differ: its trailer
@@ -4239,11 +4249,11 @@ fields and comparisons.
   | Row | Claims | State | Evidence | Kept out | Opened by |
   |---|---|---|---|---|---|
   | 1 | The header, the types DATA and ACK, the direction, request-ack and last-packet flags, and the null class (5.1, points 1 to 3 and 7; 5.4, points 1 to 11; 5.5, points 1 and 2; 5.8, points 1 to 7 and 10) | narrowed | SA1, SA2, SA6 to SA18; SC1, SC21 | Types 3 and 5 to 7 are dropped as `unused_type`; type 4 follows row 7 | — |
-  | 2 | A connection's identity, its serials, and one call at a time numbered from 1 (5.5, point 3; 5.6, points 1 to 4, 6 and 7) | narrowed | SA2 to SA4, SA7; SC2, SC3. The drawn words and the clear bit 31 are ADR 0006's decisions (D1.1, D2.1): a reply that changes a word matches nothing, and the call times out | Only channel 0 is used. A busy or keepalive start is `StartRefused`. Use explicit retirement. In both row 8 builds, retire the connection before returning a handed failure after which the peer may still be busy. This includes timeout, deadline, clock failure, cancel, oversized reply and protocol violation, including local verdicts. For final ACKs see [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4. Reserve retired pairs through teardown on this path only. Long-lived use requires release after R (5.6, point 2). Rebind waits `[OWN]` | Channels: SC5 has 0 to 2 in use at once; the first read needs one. Keepalive: ADR 0006's test 14 and #81 |
+  | 2 | A connection's identity, its serials, and one call at a time numbered from 1 (5.5, point 3; 5.6, points 1 to 4, 6 and 7) | narrowed | SA2 to SA4, SA7; SC2, SC3. The drawn words and the clear bit 31 are ADR 0006's decisions (D1.1, D2.1): a reply that changes a word matches nothing, and the call times out | Only channel 0 is used. A busy or keepalive start is `StartRefused`. Use explicit retirement. In both row 8 builds, retire the connection before returning a handed failure after which the peer may still be busy. This includes timeout, deadline, clock failure, cancel, oversized reply and protocol violation, including local verdicts. For the drain of queued outgoing ACKs see [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4. Reserve retired pairs through teardown on this path only. Long-lived use requires release after R (5.6, point 2). Rebind waits `[OWN]` | Channels: SC5 has 0 to 2 in use at once; the first read needs one. Keepalive: ADR 0006's test 14 and #81 |
   | 3 | A request of one DATA packet with flags `0x05` (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10; SR2, including the request for the 47-packet reply | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. Use one hand-off with request-ack clear, including the same-step error retry of 5.12, point 4. Would-block keeps the first send queued. A lost request costs the call its timeout | Q19 and Q26 |
-  | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 show a reply through sequence 47 with row 6's ACKs | Send only the ACKs in row 6 | — |
+  | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 record one reply through sequence 47 with the prototype's requested, delay and completion ACKs | Send only the ACKs in row 6 | — |
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count` before any body check, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
-  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4). Use reasons 1, 7 and 8 under 5.7, points 12 and 16 | narrowed | SR3 for the forms. The pace of rule 2 is `[OWN]` | PINGs after reply DATA, locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. Use 5.7, point 16 for gaps, including the timer and the receive state after the last gap closes | Q15, Q16 and Q26 |
+  | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4). Use reasons 1, 7 and 8 under 5.7, points 12 and 16 | narrowed | SR3 records reasons 1 and 7 and the reason-8 form on delay and completion in the completed prototype calls. The pace threshold of rule 2 is `[OWN]` | PINGs after reply DATA, locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. Use 5.7, point 16 for gaps, including the timer and the receive state after the last gap closes | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | In both row 8 builds also look up an initiator ABORT with a nonzero call number before checking its body. On an exact live incoming match, require four body octets (5.4, point 13). Count a valid ABORT once and end its reply alone (5.9, point 6) `[OWN]`. Drop an ABORT that matches neither an eligible live outgoing call nor an exact live incoming call as `unmatched` before checking body length. Drop the other control types as in row 1. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
   | 8 | Fileserver first contact in the [evidence program](callbacks.md#511-framing-and-registration) and the [lab mount](first-read-only-mount.md#511-where-it-may-run) (5.7, point 14; 5.10, point 11) | narrowed | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Code only the single-packet path in 5.7, point 14 and 5.10, point 11, driven by the direct owner in one process `[OWN]`. A refused incoming candidate leaves the committed identity, watermark and serial cursor as they were. The reduced 65538 fixture is required before any 65538 wire fact enters code (Q1, bullet 3; ADR 0004, N31, point 1). 205 stays silent. [ADR 0015](../adr/0015-callback-admission.md) holds as written. Before lab-network use, record and review the full evidence for gates 1, 1a and 2, including the actual owner loop, under each build's own Prerequisites paragraph. Keep the TC cases and the reachable-read fence in [callbacks.md](callbacks.md#511-framing-and-registration) | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | narrowed | `[OWN]` and decisions | The outgoing machine keeps fixed counters. Count matched ABORTs per connection, including a valid match when the same input's stamp ends the call by the deadline or T. After an earlier end the ABORT is `unmatched`. Each source has unmatched and over-rate counts and one bucket per awake second. Events, latches, report ticks, reclamation, merging and hints wait for the wider driver. In both row 8 builds use the [direct owner's order](seams-and-scheduling.md#54-the-rpc-interface) for 5.12, points 3 and 4. Keep a fixed generation for the bound socket. Run due work and expiry first, then drain `next_send`. Hand off a started call's request before reading, subject to the send and refusal rules. Read at most `rx.read_batch` datagrams. Stop sooner for a due timer, a pending incoming reply or a staged outcome. On each read apply the [before-drop fence](callbacks.md#511-framing-and-registration). Each role uses the fixed source table, awake bucket and aggregate fallback of 5.2 and 5.9, point 4. Count other drops in fixed aggregate slots. The owner alone counts pre-lookup drops, once each. While admission is closed, count incoming starts as `no_service` and other incoming frames as `unmatched`. Count a matched ABORT once even if the owner overrides the verdict. Count socket hints in bounded totals in the owner. Count a local Acceptor send refusal as `acceptor_reply_refused`, separate from peer slot, byte and quota refusals and the service's `reply_refused`. Keep these counts in process | Q6, for the driver |
@@ -4407,9 +4417,10 @@ fields and comparisons.
   real-server run checks a 65,536-octet fetch. Record DATA and ACK order,
   counts and times. Check that the fetch completes without the sender
   waiting through `rx.ack_delay` for a client ACK at a full window. A
-  sender that pauses with just one packet of advance can still need
-  the timer. This check leaves the stock triggers and completion
-  questions above open.
+  sender with a window of one packet can still need the timer after an
+  unflagged non-final packet, as can a sender that pauses with just one
+  packet of advance. This check leaves the stock triggers and
+  completion questions above open.
 - **Q16. Live-call keepalive and give-up.** Keep a call open and
   silent for multiple intervals. Compare answered and unanswered
   pings through the timeout with the active pairs in SA25. Cut each

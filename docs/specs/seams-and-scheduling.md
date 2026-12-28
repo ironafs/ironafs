@@ -1212,7 +1212,8 @@ encoding is the simulator's specification's.
      prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
      point 11, make one attempt if prepared and report it with `sent`.
      For the lab mount, apply 5.11's checks and refusal outcome.
-   - At `take()`, drain allowed final ACKs before returning or retrying.
+   - At `take()`, drain the call's allowed queued ACKs in order before
+     returning or retrying.
      The lab mount follows 5.11 on refusal, including cutoff.
      Apply [rx.md](rx.md#13-open-questions), Q1, row 2, before returning
      a handed failure.
