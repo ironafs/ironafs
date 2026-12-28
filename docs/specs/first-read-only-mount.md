@@ -545,8 +545,9 @@ a server snapshot.
 5. **The kept right** `[ADR 0004 C13.2, C22.2: Firm]` is "list" or "read".
    - **For a directory,** the open's own status must grant listing.
    - **For a file,** a status does not decide reading (vl-fs-read.md, 5.7). The
-     open fetches the first piece and drops the bytes. If the server gives it,
-     this caller could read this file at that moment.
+     open uses its own read proof (5.8, point 3) before giving a handle.
+     A successful proof shows the server permitted this caller's fetch
+     for the planned file at that moment.
 
    The kept right only narrows: reading and listing need it and the server's
    grant for this very request. A right that was lost is refused at the next
@@ -593,9 +594,9 @@ a server snapshot.
    | `lookup` | the parent's status and whole contents; then the child's status; for a crossing, the rest of point 10 | listing on the parent, and point 10 for a crossing | the child's attributes and one reference, or the target root's under the new chain; `NotFound` if the contents do not hold the name |
    | `get_attributes`, `get_information`, on a node or a handle | the status | the server gave it to this caller | the attributes |
    | `access` | point 4 | point 4 | success, or an error |
-   | `open` | the status, then the first piece | the server gave the data | one handle |
+   | `open` | the status, then the read proof of point 3 | the server permitted the fetch | one handle |
    | `open_directory` | the status | listing | one handle |
-   | `read` | the status, then the pieces that the range touches | the server gave the data | the bytes |
+   | `read` | the status, then the checked range fetches of point 3 | the server gave the data | the bytes |
    | `read_link` | the status, then the whole target | lookup (`l`), decided by this caller's fresh fetch (vl-fs-read.md, 5.7) | the exact target octets |
    | `read_directory` | the status, then the whole contents | listing | one page (5.9) |
 
@@ -614,19 +615,33 @@ a server snapshot.
    asking for the fetch's grant. A denial or missing
    grant then gives `Access`. Decode only after a grant. Invalid contents
    give checked `Protocol` and require retirement under 5.10, point 2.
-3. **Reading** `[ADR 0004 C46.4: Working]`. The pieces are 262,144 bytes at
-   multiples of that, and a fetch may start at any of them within the lab
-   profile. Files up to 2,147,221,504 octets fit that profile. Each fetch
-   offset and its sum with the requested length are below 2³¹. The offsets
-   observed through 4,456,448 may be used on the lab's real
-   servers (10.5). Higher offsets stay with the models until an approved
-   run reads the largest offset in the profile. All of one READ
-   belong to the version and length of its status. The answer is the range, or
-   less only where the file ends. A READ of length 0, or one that starts at or
-   after the end, still fetches the first piece: "no bytes" is an answer about
-   a file that the caller must be allowed to read. Two READs may see two
-   versions, and the kernel may split one program's read into several READs
-   `[OWN]`.
+3. **Reading** `[ADR 0004 C46.4: Working]`. Take the file length and
+   data version from this READ's own planning status. Clip the count
+   to the bytes remaining from the requested offset through the end of
+   the file (section 6). For a nonempty result, start at that offset and
+   ask for exactly the clipped range, in consecutive calls of up to
+   262,144 octets each (vl-fs-read.md, 5.1.4, point 6). Check every
+   reply against the planning length and version. Give the bytes only
+   after the complete range and the final check have passed. Two READs
+   may see two versions, and the kernel may split a program's read
+   into several READs `[OWN]`.
+
+   OPEN and a READ of length 0 or starting at or beyond the planning
+   end of the file fetch at offset 0 with a wanted count of 1. A reply
+   reporting positive length must carry one octet, which is discarded.
+   A reply reporting length 0 must carry count 0 and a complete status
+   tail. The framing, extent, kind, length, version and final checks
+   still apply.
+   Every server-backed OPEN and READ needs its own fresh status and
+   its own successful data fetch. A refusal of either refuses the
+   operation. A successful proof gives OPEN a handle after the final
+   check, or gives the READ an empty answer. It supplies no data or
+   grant for a later READ (5.7, point 5; vl-fs-read.md, Q3a).
+
+   Files up to 2,147,221,504 octets fit the profile. Every fetch offset
+   and its sum with the wanted count are below 2³¹ `[OWN]`. Server
+   behavior for these request shapes is MISSING (Q8). See 10.5 for
+   the offset qualification.
 4. **Access answers** `[ADR 0004 N28.4: Firm]`. No grant decides reading,
    execution or searching yet (vl-fs-read.md, 5.7, points 4 and 7). So a mask
    that names write gets `ReadOnly`; any other that names read or execute gets
@@ -680,16 +695,21 @@ a server snapshot.
      report its qualified length, including zero or a length over 4,095.
      Empty-mask `access` and `read_link` require 1 to 4,095 bytes in the
      status. An out-of-bounds length gives `Protocol` before any data fetch.
-7. **A change between the status and the data** `[OWN]` gives what the fetch
-   code gives, which cannot tell a changed length from a malformed reply. The
-   first check that fails decides; no bytes and no names go out:
+7. **A change between the status and the data** `[OWN]` follows the
+   fetch checks of vl-fs-read.md, 5.4, point 9. The first failed check
+   decides. Every refusal withholds the entire answer.
 
    | What the data's reply shows, in this order | Answer | Connection (5.10) |
    |---|---|---|
-   | invalid framing, more bytes than the transport's cap or than planned, an unqualified extent, or a count that the reply's own extent and range do not give | `Protocol` | retired |
+   | invalid framing, a reply above its Rx cap, a count above the plan’s data cap, an unqualified extent, or a count inconsistent with the reply extent and planned w7 | `Protocol` | retired |
    | another kind, including an unknown kind or a link whose execute bits were cleared | `Stale` | retired |
-   | another length, for a directory, link or file of one piece; a length over 2,147,221,504 for any file; a NUL in a link target | `Protocol` | retired |
-   | another length, for a file of several pieces; another version, for any object | `Stale` | kept |
+   | another length for a directory or link; a length over 2,147,221,504 for any file; a NUL in a link target | `Protocol` | retired |
+   | another otherwise valid length for an exact file range or read proof at any planning length; another version, for any object | `Stale` | kept |
+
+   A reply with count equal to the planned w7 can be consistent with
+   its own greater length. A wrong kind in that reply wins over the
+   planning length disagreement. A count above the planned data cap
+   or inconsistent with the reply's own extent still wins over kind.
 
    Mount text uses the check order of vl-fs-read.md, 5.4, point 9. A
    different execute class is a kind change. After the wire and version
@@ -1123,15 +1143,15 @@ system's `umount`, as the driver's kernel tests do today `[OWN]`.
 | Id | Operation | Bound, and the result at overflow |
 |---|---|---|
 | A1 | arrival + 20 s | checked, on the boot clock; `TimedOut` |
-| A2 | offset + length of a READ | checked in `u64`; the types bound both (vfs-contract.md, 5.2); the sum is cut to the file's length |
-| A3 | the first and last piece of a range | division by 262,144 after A2; at most five pieces for 1 MiB |
+| A2 | bound and clip a READ | require the VFS offset plus length by checked addition to be at most `i64::MAX` (vfs-contract.md, 5.2, point 4). To clip, take the lesser of offset and file length before subtracting from the length. Limit the count to the remainder, then add in checked `u64`. A request starting beyond the end clips to zero |
+| A3 | count and start of each range fetch | for a nonempty exact range, each count is at most 262,144 and the next start is this start plus this count. Up to four exact calls for 1 MiB or one proof for an empty result |
 | A4 | references of a node | checked; at the top `Busy`, before the write; below zero as in 5.7, points 1 and 2 |
 | A5 | the next `NodeId`, handle id and mark | checked; exhausted is `Busy`, never a second use |
 | A6 | mark × 65,536 + position | cannot overflow for a mark below 2⁴⁷ and a position of at most 1,600; both are checked when made |
 | A7 | p + n | at most the count, since n is at most the number of entries the page held; a larger n from the driver records nothing and ends the mount |
 | A8 | chain records and bytes | at most 65,536 records, with 512 bytes per slot including 255 bytes for a component and up to 64 for a target name; 65,536 × 512 = 33,554,432 bytes. The rest covers fixed fields and index storage, with reserved slots charged too |
 | A9 | chain users | at most 65,536 node users + 1,024 handle users + one prefix user per record (65,536), or 132,096, including reservations within those limits. The empty chain needs no user |
-| A10 | tickets and proof for one crossing request | up to 2 × 2 location calls, 5 × 32 edge calls, and 1 status + 5 pieces for the final read = 170 tickets. A refused edge 33 can add at most 4 calls to the prefix; it has no root call. Budget 170 × 1,024 = 174,080 bytes of proof in all, including the relations checked at claim |
+| A10 | tickets and proof for one crossing request | up to 2 × 2 location calls, 5 × 32 edge calls, and 1 status + 4 exact fetches for the final read = 169 tickets. A refused edge 33 can add at most 4 calls to the prefix; it has no root call. Budget 170 × 1,024 = 174,080 bytes of proof in all, including the relations checked at claim |
 | A11 | open location values | 2 volumes × (4 + 4 + 16) bytes for the two ids and UUID = 48 bytes of values per handle, at most 49,152 bytes of values within the existing 1,024 handles |
 
 `[OWN]` for every row (coding standards, rule 2).
@@ -1143,9 +1163,11 @@ give two DATA packets per one-page directory reply and 37 per full one
 (vl-fs-read.md, section 6, A12). With four location replies and four other
 replies per edge, count about 19 DATA datagrams for the first crossing with
 a one-page holder, and 360 at depth 32, or 1,480 with full holders. A full
-five-piece read adds six calls and 937 DATA datagrams. Count ACKs, smaller
-packets, fragments, repeats and callbacks separately. A walk of 32 crossing
-lookups can take 2,768 calls
+1 MiB exact read adds one status and four data calls. Count 750
+request and reply DATA datagrams at that packing (two for status
+and 187 for each full fetch, including its request). Count ACKs,
+smaller packets, fragments, repeats and callbacks separately.
+A walk of 32 crossing lookups can take 2,768 calls
 (the sum of `4 + 5h` for `h` from 1 to 32). Depth gives no extra time.
 Replay is the cost of keeping no reusable answer or grant. Qualify the
 shallow workload under the 90 s sending mark and 120 s detach bound.
@@ -1188,8 +1210,8 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F20 | the file changes, its break lost: between two requests, two READs among them | the later one shows the new version whole | `next_request_next_version` | plan from the last request's status |
 | F21 | an absent name, a wrong kind, a link, an unknown kind and a file over the bound, each with a break before the last check, and without | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
 | F22 | listing denied, and undecided: at `open_directory`, and in the contents' status of a `lookup` of a present and an absent name, a page and the empty last page | `Access`, no handle, no name shown or denied | `names_need_grant` | let "undecided" pass |
-| F23 | each row of 5.8, point 7; a new version alone; another kind together with more bytes than planned, but within the cap | the error of that row, `Protocol` for the pair; no data; the next request uses the same connection or a new one, as the row says | `change_between_status_and_data` | compare lengths only, or versions only; look at the kind first; keep the connection after each |
-| F24 | the server refuses the data: for an open, a READ at the end and one of length 0 | the call's error; no handle, no empty answer | `read_right_is_asked` | open from the status; answer without a fetch |
+| F23 | each row of 5.8, point 7. For an exact (0, 4) on planning length 4, give (kind, length, count) of (2, 5, 5), (9, 5, 4), or (1, 3, 3), with unchanged version | respectively `Protocol` and retire for the over-cap count, `Stale` and retire for the count-consistent wrong kind, `Stale` and keep for the count-consistent shrink. No data. Check the connection on the next request | `change_between_status_and_data` | let kind win over a cap or invalid count, equate a valid exact reply's changed length with bad framing, or publish any bytes from a refused reply |
+| F24 | for an open or a READ at the end, beyond it or of length 0, refuse the fetch. For an open and an empty READ give a proof with count 0 and unchanged nonempty status, then with count 0 and changed version at length 0 | the call's error on refusal. The nonempty status with count 0 gives `Protocol` and retirement. The empty status with changed version gives `Stale` and keeps the connection. No handle or empty success on any failure | `read_right_is_asked` and proof verdicts | open from the status, answer without a fetch, accept count 0 for a nonempty file, or skip version checking for an empty file |
 | F25 | each mask, alone and combined, on a file and a directory whose mode bits allow everything | as 5.8, point 4 | `access_answers` | answer from the mode bits |
 | F26 | a length of 2 GiB; a nonzero upper word; a file one byte over the bound; a directory over it | as 5.8, point 6 | `lengths_not_served` | use the low word as the length |
 | F27 | a known node is now a wire link without execute bits; a handle's object is now of another known kind, or a link | `NotSupported`; `Stale` for both | `no_execute_link_refusals_are_checked`, `kinds_change` | trust the kind of the lookup or the open; test for a link first |
@@ -1233,7 +1255,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F65 | 32 distinct edges, edge 33, a repeated file id through aliases, a self-mount and a return by a different edge. Remove, replace or retarget a live edge. Change holder or root kind, or extent or version between observations of the same full file id across edges or in the final operation | only the allowed path is followed. No target call follows a depth, repeat or retarget refusal. Replay gives `Stale` for the changed edge or inconsistent observation | depth, repeat and replay | count from one; use node ids for repeats; forbid a return to a volume; give a new lookup's kind error in replay; trust the kept chain as an answer; skip extent or version agreement between observations |
 | F66 | hold success and each checked refusal through claim. Break from either volume after planning, before data or while held. On a target-location refusal break the holder at the first edge and after a prefix. At claim substitute an individually live but unrelated ticket for a prefix observation, the current entry status and the current text fetch in turn. Call claim directly with two individually bound observations of the same file that disagree on extent or version. Swap a name slot, entry, address, UUID, peer, target file id or whole pair, including substitutions at the same peer | each changed proof gives `Stale` and gives away no node, handle or cookie. An unchanged checked refusal keeps its own result, including a missing name or grant, unsupported or invalid text, wrong root kind, depth, repeat or disqualified location | crossing claim | omit the prefix, current entry or text ticket check; skip a repeated object's comparison at claim; check one volume or the peer alone; claim a substituted location pair |
 | F67 | for a handle with a crossed chain, deny a holder before the second name, with a second entry that would be unusable, malformed, silent or an abort. Repeat with a granted edge. Disqualify the binding peer with only the binding volume in use, and the second site or peer after a granted edge. Exercise a broken file frame and a checked refusal requiring retirement, queue a send after deciding that retirement is needed, and separately inject a break at claim | denial sends no second entry or address call. A malformed reply gives `Protocol` and silence gives `TimedOut`, and each retires its own link. An unmapped abort gives `Protocol` and keeps the link. A generic failure keeps its result even if earlier tickets were lost. An unusable site or disallowed peer gives `Offline` with no file call for that name. A failed location leaves the file link alone. The checked refusal keeps its link through claim and write with no send. Retire as required even if claim changes the answer. A later eligible request can reconnect | crossing link settlement | look up the target before the selecting edge; leave the peer check to the send guard; retire the file link on a refused location; claim earlier tickets for a generic call failure; retire a checked refusal before claim; send on the held link; stop the mount on any retirement |
-| F68 | at depth 32 read an unaligned 1 MiB with full holding directories. Reach and then exceed each record, chain-byte, user, ticket, proof-byte and id bound. Reach the deadline on a later edge. Inject policy or permit loss and veto with crossing work in flight | the bounds of 5.1 and section 6 hold. Refuse before work that needs an exhausted reservation and release failed reservations. The deadline ends the sequence even at depth, and lasting closure ends the mount | crossing budgets and stop rules | size for one volume; reserve record bytes or user counts only after write; relax the deadline with depth; reopen after lasting closure |
+| F68 | at depth 32 read an unaligned 1 MiB with full holding directories. Reach and then exceed each record, chain-byte, user, ticket, proof-byte and id bound. Reach the deadline on a later edge. Inject policy or permit loss and veto with crossing work in flight | the bounds of 5.1 and section 6 hold, with four exact data fetches if the whole 1 MiB fits before EOF. Refuse before work that needs an exhausted reservation and release failed reservations. The deadline ends the sequence even at depth, and lasting closure ends the mount | crossing budgets and stop rules | size for one volume; reserve record bytes or user counts only after write; relax the deadline with depth; reopen after lasting closure |
 | F69 | FORGET the holder, crossed root and open node to zero under file and directory handles. Use and try to open the forgotten ids; then look up again. Release siblings in turn and use a surviving sibling. Release the last user and a finished handle. Refuse an open or page at settlement and repeat with an uncertain write | handles replay from their own chain. The old ids cannot admit a caller operation or open. A new lookup gets a new id. Release drops one user and frees only unused prefixes. No RPC for FORGET or RELEASE. No ghost user or cookie, and an uncertain write ends the mount | chain lifetimes | pin forgotten nodes for replay; admit an open by its saved node id; free a shared prefix early; drop a finished handle's user twice; keep a ghost user from a failed write |
 | F70 | change each location value in either volume on a read, handle attributes or directory page, including the empty last one. Pair a known difference with a missing value in the same accepted entry or a route that would fail. Separately make the binding route unusable with a difference waiting in the second entry. Restore both, try the handle and its cookies again, and use an independent handle and node. Also lose and restore rights alone | a difference in a reached entry gives `Stale` and immediately finishes only that handle and its cookies. A binding failure stops before the second entry and finishes nothing. Missing evidence or lost rights alone allow recovery, and a restore repeating all three values can pass | per-volume open comparison | compare only the target or current route; report missing evidence before a known difference in that entry; keep cookies after finishing; finish an independent handle |
 
@@ -1311,6 +1333,7 @@ On a real kernel mount, under 5.11, with the model servers in the child:
 |---|---|
 | `ls` of the root, of a directory that needs several pages, and of an empty one | every name once, in the directory's order when unsorted |
 | `cat` of an empty file, of one byte, of exactly one piece, of several, of 4 MiB | the bytes, compared by digest |
+| Eight 8 KiB reads of a 65,536-octet file on one open descriptor | matching bytes. The content READ fetches ask for (offset, count) = (0, 8,192), (8,192, 8,192), and so on through (57,344, 8,192), or their exact subdivisions if the kernel splits a request. Sum the counted content octets to 65,536. The (0, 1) OPEN proof and each forwarded empty READ proof add one discarded octet apiece. Trace the total, 65,537 with OPEN alone or 65,538 with OPEN and one EOF READ `[OWN]` |
 | `cat` of a generated file larger than 4 MiB | the full length and a matching digest |
 | a read from the middle of that file across offset 4,194,304 | every byte in the requested range |
 | `cat` of a file one byte over 2,147,221,504 | an error, no bytes |
@@ -1342,11 +1365,10 @@ The approved run on 2026-12-28 verified the tail and whole-file digests
 of a 4,500,011-octet file and returned three exact link targets. See
 [VL/FS observation B9](vl-fs-read.md#b9-executed).
 
-- **#592.** The observed offsets, through 4,456,448, may be used on the
-  lab's real servers. Higher offsets stay with the models
-  until an approved run reads the largest offset in the profile, just
-  under 2,147,221,504. The run still needs reviewed evidence for its exact
-  revision under ADR 0015 (Q6).
+- **#592.** The observed piece offsets through 4,456,448 may be used on
+  the lab's real servers. The direct reads for exact ranges and the
+  proof are in Q8. Wider high offsets stay with the models until a lab
+  run reads the largest offset in the profile, just under 2,147,221,504.
 - **#593.** The run had no link with a mount point's text, because the
   standard client makes such a link into a mount point
   ([B8](vl-fs-read.md#b8-executed)). The maintainer decided on 2026-12-28
@@ -1453,6 +1475,13 @@ the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behavio
   owner's approval for the run. Rows 3 to 7 hold as written.
 - **Q7. The end of a session or account.** How does the mount program learn of
   it (C18, point 7)? Blocks: any use beyond 5.11, point 2.
+- **Q8. Exact regular-file ranges and one-octet read proof.** MISSING:
+  the server's answers to the direct lab mount reads listed in
+  [vl-fs-read.md, Q3a](vl-fs-read.md#13-open-questions).
+  Renew the mount evidence page on the exact revision under 5.11 and
+  ADR 0015, and obtain the owner's approval for each run. If a read
+  on the readable fixture is refused or its bytes differ in that run,
+  the rule is wrong and the client goes back to whole pieces.
 
 ## 14. Review
 

@@ -455,7 +455,7 @@ code that reads it merges.
    |---|---|---|---|
    | `file_type` | closed enumeration: file, directory, link or mount object | the object's wire kind; selects which grants apply (5.7) | w1: 1 file, 2 directory, 3 link or mount object (L7, L15) |
    | `link_count` | `u32` | attribute only | w2 (L7, L16) |
-   | `length` | `u64` | the object's size; bounds the data a fetch reply may hold (5.4, point 9; section 6, A3). The length in the planning status limits what a fetch may bring back, never what it asks for (5.1.4, point 6) | w3 for lengths below 2³¹ `[B4, B5: OBSERVED (12.1, L7)]`; its signedness UNVERIFIED and an upper half MISSING (Q1, Q3) |
+   | `length` | `u64` | the object's size; bounds the data a fetch reply may hold (5.4, point 9; section 6, A3). The planning length bounds the data cap for whole objects and clips the count requested for an exact range. The read proof has a fixed data cap of 1 (5.1.4, point 6) | w3 for lengths below 2³¹ `[B4, B5: OBSERVED (12.1, L7)]`; its signedness UNVERIFIED and an upper half MISSING (Q1, Q3) |
    | `data_version` | `u64` | the version of the bytes; compared for equality only | `[ADR 0004 N38.1: Firm]`; w4 for the observed low versions (L7, L14); the upper word waits (Q4) |
    | `author` | protection id, `i32` | attribute only | position MISSING (Q7) |
    | `owner` | protection id, `i32`, when resolved | display only; unresolved ids use the reserved unmapped display (5.4, point 4) | w6 (L16); `[ADR 0004 N38.3: Firm]` for the type; wire signedness waits (Q6) |
@@ -674,26 +674,31 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      `[B6: OBSERVED (12.1, L15)]`. For a no-execute kind-3 object
      inspected in the lab crossing, send one
      `fs.fetch_data64` at offset 0 with w7 set to 999,999,999
-     `[OWN; B4, B5: OBSERVED (12.1, L10, L11)]`. For all regular-file
-     fetches, w7 is always 262,144, even for an empty file or the final
-     request. A whole file read into memory has a limit of 4,194,304 octets.
-     Start at offset 0 and advance by 262,144 for each remaining chunk of the
+     `[OWN; B4, B5: OBSERVED (12.1, L10, L11)]`. For a whole regular
+     file read into memory send w7 = 262,144 even for an empty file or
+     the final request. Its length limit is 4,194,304 octets. Start at
+     offset 0 and advance by 262,144 for each remaining chunk of the
      checked planning length `[OWN]` (Q1, row 7).
+
      **A read of a range** supports regular files up to 2,147,221,504
-     octets (2³¹ less one piece). The offset and its sum with w7 are
-     below 2³¹. Send requests for the chunks that the range touches: it starts at the chunk that
-     holds its first octet and goes on in order to the one that holds its
-     last `[OWN]`. A range with no octet of the file, because its length is
-     0 or it starts at or after the end, sends the request for offset 0,
-     since the server's answer is what permits the read (5.7, point 7).
-     L10 recorded sixteen offsets up to 3,932,160. B9 recorded correct
-     replies at every piece offset through 4,456,448, including 4,194,304.
-     The observed offsets may be used on the lab's real servers
-     (first-read-only-mount.md, 10.5). Higher offsets stay with
-     the models until an approved run reads the largest offset in that
-     profile. In B9 the tail read ran before the whole-file read. The
-     fetch counts give no request order. A later chunk answered without
-     a request for the earlier ones is still UNVERIFIED (Q3).
+     octets. Clip the requested count to the planning length remaining
+     at the requested offset, or to zero if that offset is at or beyond
+     the end. For a nonempty result start at the requested offset and
+     set w7 to the lesser of 262,144 and the clipped count still needed.
+     Advance each offset by that call's count. An exact plan takes a
+     positive w7 of at most 262,144 and at most the planning length
+     remaining at its offset (5.5, point 2).
+     **Read proof.** A range with no octets to return, including the
+     mount's OPEN, sends offset 0 and w7 = 1 after the operation's
+     fresh status to require a data decision for that caller
+     (5.7, point 7). For a nonempty file the proof takes one octet.
+     For an empty file it takes a zero count with the full status
+     tail. Validate the proof under 5.4, point 9 and discard its
+     data. In all cases the wire offset and its checked sum with w7
+     are below 2³¹ `[OWN]`.
+
+     The lab restriction and offset qualifications are in Q3 and Q3a.
+     Observations of these exact ranges and the proof are MISSING (Q3a).
      That each zero word is the upper half of the word after it is
      UNVERIFIED. No offset or length of 2³² or more was recorded (Q3). In
      `fs.fetch_data64` both are 64-bit; in `fs.fetch_data` they are
@@ -716,11 +721,12 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
    - Mints: the grants of 5.7 from the status record in the reply, and
      the data, bound to that record's data version (5.4, point 9).
    - The `fs.fetch_data64` data cap for a call is the checked planning
-     length for a directory or link, or the lesser of 262,144 and the
-     planning length remaining at the offset for a regular file. The data
-     cap for mount text is its checked planning length (5.4, point 9). The
-     Rx reply limit is this data cap plus 2 048, never above the message
-     cap (5.2). For `fs.fetch_data` the data cap is the bytes asked.
+     length for a directory, link or mount text (5.4, point 9). For a
+     whole-file piece it is the lesser of w7 and the planning length
+     remaining at the wire offset. For an exact range it is w7. For
+     the read proof it is 1 at every planning length, including zero.
+     The Rx reply limit is this data cap plus 2 048, never above the
+     message cap (5.2). For `fs.fetch_data` the data cap is the bytes asked.
    - Errors: 5.9, rows FS.
 7. **`fs.get_volume_status`.**
    - Arguments: a volume id.
@@ -878,8 +884,8 @@ rules below state when an unresolved value stops an operation.
    and then the nonzero link check below to the planning length. For mount
    text the plan must use the matched file id and a qualified length of
    1 to 4,095 bytes. An invalid length gives `ReplyInvalid` before any
-   fetch. For a data fetch asking for `len` bytes at `offset`, with its own
-   status record giving `length` `[OWN]`, apply the framing checks above,
+   fetch. For a data fetch with planned wire count w7 at `offset`
+   and a reply status giving `length` `[OWN]`, apply the framing checks above,
    returning `FetchLengthMismatch` when the count exceeds the call's data
    cap (5.1.4, point 6). Then decode the status and require a qualified
    extent before the checks below. The first failure wins. Under Q1,
@@ -887,7 +893,7 @@ rules below state when an unresolved value stops an operation.
    or `RangeNotSupported`. A bad directory length or oversized link fails
    an earlier count or consistency check. `RangeNotSupported` is a
    planning refusal.
-   - the reply's data length equals `min(len, length − offset)` when
+   - the reply's data length equals `min(w7, length − offset)` when
      `offset < length`, and 0 when `offset ≥ length`. Anything else is
      `FetchLengthMismatch`. Use the status record in the same reply.
      The file may have changed since planning, and the reply's record
@@ -929,24 +935,31 @@ rules below state when an unresolved value stops an operation.
      version (`FetchObjectMismatch` on a change). After these checks, the
      mount uses the reply's own access decision (5.7, point 7) before
      checking NUL or selecting a name;
-   - a regular file read in several fetches is assembled only from
+   - a whole regular file read in several fetches is assembled only from
      contiguous replies that agree on `data_version` and `length`.
      A disagreement discards the assembly with `FetchObjectMismatch`
      while Q1, row 7 is narrowed. Each count must fill its planned
      chunk. Finish only when the assembled bytes cover exactly both the
      checked planning length and the agreed length from offset 0. A
      length mismatch discards the assembly with `FetchLengthMismatch`;
-   - a range of a regular file is assembled by the same rules from the
-     chunks that it touches: contiguous, each filling its planned chunk, all
-     agreeing with the planning status on `data_version` and `length`. It is
-     finished only when all of them are there. What is handed out is the range
-     cut at the end of the file, and it is never called the whole file;
+   - for a nonempty exact range and for the read proof, check each
+     reply on its own as above, including the reply-side size cap.
+     Then require agreement with the planning `length` and
+     `data_version`. Either difference gives `FetchObjectMismatch`
+     at any planning length, with the connection kept. A coherent
+     shorter reply reporting a shrink or a proof returning one octet
+     after an empty file grows reaches this comparison. A count of
+     zero with unchanged nonempty status fails the earlier
+     same-reply count check with `FetchLengthMismatch`. For a
+     nonempty range, finish only after every call passes and fills
+     its planned w7, giving exactly the clipped contiguous bytes.
+     For a proof, discard the payload and finish with zero bytes;
    - the data bytes are bound to the reply's `data_version`; nothing is
      cached under any other version.
 
-   The final reply can be shorter than w7 when it fills the last
-   planned chunk. A partial assembly is never served as the whole
-   file (C46, point 4).
+   A whole-file piece can be shorter than w7 at the planned end.
+   The read proof has count 0 at length 0. Serve a whole file only
+   after complete assembly (C46, point 4).
 10. **Bulk replies.** `[OWN]`, from C22, point 1:
     - the status list and the callback list each have exactly as many
       items as file ids were sent; otherwise the whole reply is
@@ -1059,6 +1072,9 @@ rules below state when an unresolved value stops an operation.
      `RequestInvalid`. A 32-bit fetch whose `offset + len` is 2³¹ or
      more is `RangeNotSupported`, the catalogue's out-of-range case
      (5.8, F1).
+   - an exact regular-file plan with w7 above 262,144 or above the
+     planning length remaining at its offset: `RangeNotSupported`.
+     The zero wire count refusal above also applies to this plan.
 
    Section 13, Q1 refuses more before sending while its rows are
    narrowed: row 6 for a file id and row 7 for a fetch.
@@ -1391,7 +1407,8 @@ conversions throughout (coding standards rule 2); nothing saturates.
 The ACK bound uses the number of DATA packets actually received
 ([rx.md](rx.md), section 6, point 10). At 1,416 payload octets per packet
 apart from the last, A12 gives 47 packets for 65,536 data octets. At
-the regular-file cap, A5 gives room for 187 packets with that packing
+the regular-file per-call data cap of 262,144, A5 gives room for
+187 packets with that packing
 (`[OWN]`). A peer can use smaller packets within the same byte limit.
 
 ## 7. Errors and failure
@@ -1409,7 +1426,7 @@ the regular-file cap, A5 gives room for 187 packets with that packing
    | `ReplyInvalid` | the XDR decode failed (xdr.md, section 7), or a check in 5.4 gives this error, or a refusal of section 13, Q1, rows 3, 5, 6 and 7, while they are narrowed | the generic failure (Q11) |
    | `UnknownFileType` | 5.4, point 3 | `not supported` |
    | `FetchLengthMismatch` | 5.4, point 9: the count exceeds the call's data cap, disagrees with the fetch status and range, or the read fails a planned or agreed length check | the generic failure (Q11) |
-   | `FetchObjectMismatch` | 5.4, point 9: the reply's file type differs from the planned kind, mount text differs in execute class or version, or replies in a whole-object assembly differ in version or length | `stale` |
+   | `FetchObjectMismatch` | 5.4, point 9: the reply's file type differs from the planned kind, mount text differs in execute class or version, replies in a whole-object assembly differ in version or length, or an exact range or read proof differs from the planning length or version | `stale` |
    | `BadLength` | 5.4, point 9 applies the [directory format's length check](directory-format.md#54-decoding) (5.4, point 2) to the planning and reply lengths | the generic failure (Q11) |
    | `SymlinkTooLong` | 5.4, point 9: a link over `fs.symlink.target_max` | `not supported` |
    | `RangeNotSupported` | 5.5, point 2: a 32-bit fetch ending at 2³¹ or beyond (5.8, F1); a 64-bit fetch outside the scope of section 13, Q1, row 7; a file id whose volume id is 2³¹ or more (Q1, row 6) | `not supported` |
@@ -1447,7 +1464,7 @@ ADR 0006). They can try:
 | Exhausting memory with large lists, names or data | per-message reply caps enforced by Rx before storing excess payload, field caps and memory budgets (5.2). A fetch count above the call's data cap fails before slicing or allocating for the data (5.4) |
 | Growing the variant memo table with forged aborts from many addresses | only refusals are stored, per catalogue entry; per-context and total caps with least-recently-used eviction, which only restores the preferred procedure (5.2; 5.6, point 2) |
 | Fanning out `vl.get_addrs` calls from one entry | `vl.get_addrs.per_lookup_max` (5.2; 5.4, point 11) |
-| An object that grows between status and fetch, or a reply of another kind | caps and kind checked again on the reply's own record; whole reads require exact length coverage (5.4, point 9) |
+| An object that grows between status and fetch, or a reply of another kind | caps and kind checked again on the reply's own record. Exact ranges and proof replies must agree with planning length and version. Whole reads require exact length coverage (5.4, point 9) |
 | Server text with terminal escapes | volume status strings shown only escaped, never parsed (5.4, point 14) |
 | Widening a user's rights with extra mask bits | unknown bits grant nothing (5.7, point 3); grants only from the caller's own record (5.7, point 6); only the bits of 5.7, point 2 |
 | Using one user's reply for another | grants bind the context and generation (5.7, point 8; C22, point 4); variant memos are per context (5.6, point 2) |
@@ -1460,6 +1477,34 @@ ADR 0006). They can try:
 | A forged VL entry or status over the null class steering a read to a hostile server, or changing data | not stopped in M2a: that is the null class's residual (N5; O23; A13). Nothing from it is cached (C20) or reaches an authenticated path (C19) |
 | A data version that goes backwards to replay old bytes | never assumed monotonic; equality only; C25, point 4 handles a lower version (5.4, point 5) |
 | Crashing the daemon | no panics, checked arithmetic (section 6); the fuzz targets (10.4) |
+
+For exact ranges and the read proof the client trusts the following
+properties of the qualified server release (Q3a):
+
+- **Offset fidelity.** Whole pieces used offset 0 for small files and
+  piece-aligned starts for larger ones, with the client slicing the
+  returned piece. Exact requests trust the server to use the supplied
+  offset without ignoring it or rounding it to a boundary. The reply
+  echoes neither offset nor w7. A wrong slice of the correct length
+  can pass framing, status and count checks. Offset 0 still requires
+  no nonzero addressing. For a shifted start that produces an
+  inconsistent count, the count check still refuses the reply.
+- **End of file.** A whole-piece request past the planned tail consumed a
+  short count as a second sign of EOF. Exact calls stop at the planning
+  extent, so the reply's own status and count can agree even if bytes
+  continue past the reported end. The one-octet proof can corroborate
+  emptiness with a short count on an empty file.
+- **Authorization on these request forms.** Each server-backed OPEN
+  and READ requires fresh status and a successful data call for that
+  caller. A refusal of either refuses the operation. Whether any
+  server gives status and answers (0, 1) to a caller without read
+  permission is MISSING (Q3a). The client discards the proof payload,
+  which can contain at most one octet. Delivering any file bytes
+  requires another data call with its own fresh status (5.7, point 7).
+
+Use black-box observations with independently known bytes and policy
+for each qualified release. The null class gives the path power to
+forge a count-consistent reply with any data.
 
 ## 9. How the invariants are kept
 
@@ -1608,23 +1653,39 @@ decoder and site selection, and the others in the simulator (#96).
   file gets no `read`. (C22, point 3.)
 - **G6 the fetch decides.** With the needed mask or mode rule undecided,
   a read, a link read and a listing each send a fresh fetch and cache
-  nothing. The read and the link read deliver what the server returned to
+  nothing. A content read and a link read deliver what the server returned to
   that caller, once. The listing is delivered only if the fetch's own status
   grants `read_directory`; if that leaves it undecided too, the page is
   refused with `Access`, and so is the empty last page (5.7, point 7; ADR
   0016, point 1). An `X_OK` answer is "not permitted". In the first anonymous read, also
   exercise `read_link` with equal masks containing only `l`, and a file
   read with planning length zero. Each sends the reader's own data fetch
-  and returns any refusal from it. The empty-file request has w7 of
-  262,144 and a data cap of zero. (C22, point 2; 5.1.4, point 6.)
+  and returns any refusal from it. A whole-file read at planning
+  length zero has w7 of 262,144 and a data cap of zero. The read
+  proof for OPEN or an empty range sends (0, 1) with a data cap of 1,
+  including at planning length zero. (C22, point 2; 5.1.4, point 6.)
 - **Fetch request lengths.** A directory planned at 2,048 octets and a
   link planned at 5 octets each send one request at offset 0 with w7
   of 999,999,999 and 262,144 respectively. The data caps and the
   accepted counts are 2,048 and 5. For regular-file planning lengths
-  of 40, 262,145 and 1,500,001 octets, every request asks for 262,144
-  octets, including the last. The last data caps and counts are 40,
-  1 and 189,281 octets respectively when the files are unchanged
-  (5.1.4, point 6).
+  of 40, 262,145 and 1,500,001 octets in a whole-file read, every
+  request asks for 262,144 octets, including the last. The last data
+  caps and counts are 40, 1 and 189,281 octets respectively when the
+  files are unchanged (5.1.4, point 6).
+- **Exact regular-file ranges** `[OWN]`. With a file of length
+  524,293, a READ at offset 17 of
+  length 1 asks for (17, 1), an 8 KiB READ at offset 8,192 for
+  (8,192, 8,192), and a READ at offset 262,143 of length 2 for
+  (262,143, 2). A READ from 524,290 of length 8,192 asks for
+  (524,290, 3). At 524,293 or beyond, or for length 0, ask for
+  (0, 1) and finish with no data only after that call passes. OPEN
+  uses the same proof. An empty file returns count 0 in a 128-octet
+  frame or the call's refusal.
+  A proof with unchanged nonempty status and count 0 gives `Protocol`
+  and retires the connection. A proof with unchanged length 0,
+  count 0 and a changed version gives `Stale` and keeps the connection.
+  A version or length change, unqualified status, malformed frame,
+  excessive count or refusal serves no bytes (5.4, point 9).
 - **C1 64-bit default.** A server that answers `fs.fetch_data64` is
   never sent `fs.fetch_data`. (O40, point 1.)
 - **C2 32-bit fallback.** A server that answers `fs.fetch_data64` with
@@ -2278,7 +2339,7 @@ The observation lab (#51) supplies the evidence these questions name.
   | 4 | Select sites by the whole flag combinations in 5.4, point 11 | narrowed | L3, L12, [directory-format.md](directory-format.md), 12.1, P8 | Includes L3’s three-site case. Four or more sites, reordered rows, backup-bearing entries and combined RW/RO rows fail lookup with `offline`. Independent bit rules and freshness wait | Other site and release states (Q8) |
   | 5 | A server's address from its identity (5.1.3, points 6 and 7; 5.1.4, point 3; 5.4, point 13 and point 11's item on addresses; 5.5, point 3 for `vl.get_addrs`; section 6, A11) | narrowed | L4: 8 calls, 4 identities | `ReplyInvalid`: a reply that is not 60 bytes, or whose three words after the identity are not each 1. A multi-address server’s reply makes that site unusable. Lookup returns `offline` if no usable site remains | A server with two addresses (Q8) |
   | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. B9 gives mount attributes for a 4,500,011-octet file and three links. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20 fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Qualified lengths above the range fetch cap in row 7 can still be reported as attributes. Keep unknown words raw and apply the owner and group display rule of 5.4, point 4. Apply the first mount's kind-3 dispatch in the lab subset (section 2) | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and wider namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
-  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or lab mount text, or 262,144 for a symbolic link. For a regular file, send w7 = 262,144 for every request, with a short final reply where the length calls for it. To read a whole file into memory, start at offset 0 and advance by 262,144. For a range, use the pieces it touches and the empty-range rule in 5.1.4, point 6 | narrowed | L7, L10, L11, L14, L15, L18, L19; directory Q1, row 5. B9 gives correct data at piece offsets through 4,456,448 and exact targets for three ordinary links. No reply with count 0 for an empty file was recorded, and no other w7 was answered | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. Lab mount text also needs the kind, execute class and version checks of 5.4, point 9. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. A range must match the planning length and version in every chunk; it is not a whole file. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. On the lab's real servers use only the observed piece offsets, through 4,456,448. Higher offsets stay with the models until an approved run reads the largest offset in the profile (Q3). Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, and a later chunk requested first on the wire (Q3) |
+  | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or lab mount text, or 262,144 for a symbolic link. For a whole regular file send w7 = 262,144 at piece offsets, with a short final reply where the length calls for it. For ranges and empty proofs follow 5.1.4, point 6 | narrowed | L7, L10, L11, L14, L15, L18, L19; directory Q1, row 5. B9 gives correct data at piece offsets through 4,456,448 and exact targets for three ordinary links. A count 0 for an empty regular file, a smaller regular-file w7 and a misaligned wire start are MISSING (Q3a) | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. Lab mount text also needs the kind, execute class and version checks of 5.4, point 9. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. Every exact range and proof reply must match the planning length and version. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. Use the lab restriction and separate offset qualifications in Q3 and Q3a. Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, a later chunk requested first on the wire (Q3), and exact ranges on real servers (Q3a) |
   | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). When both masks agree, the evaluator applies `l` to anonymous directory lookup and listing and to explicit denial for lab mount text (5.7, points 1, 2, 4 and 7) | narrowed | L16, L17, B8. B9 gives exact link targets in the public lab case. | File read, execute and `read_link` stay undecided. File and ordinary link reads use the caller's fresh fetch. An undecided directory planning status permits a fresh fetch whose own grant decides. Lab mount-text inspection uses the caller's fresh fetch unless its own entry or fetch status explicitly denies it. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The contract carries the two times only if they are there ([VFS 5.7](vfs-contract.md#57-values)) |
   | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
   | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A status-bearing listing asks for each file's status on its own. The [evidence program](callbacks.md#511-framing-and-registration) emits names from the one checked directory object and makes no per-entry status call. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
@@ -2309,13 +2370,50 @@ The observation lab (#51) supplies the evidence these questions name.
   server answers a later chunk without the earlier ones, fetch the last
   of five chunks first on a new connection. Record the request order and
   compare its bytes with a whole-file read (5.1.4, point 6). Until
-  that is done, range reads run only against test servers in a lab. The
-  observed offsets may be used there. Higher
-  offsets stay with the models until an approved run reads the largest
-  offset in the profile, just under 2,147,221,504. Files of 2 GiB and
-  more remain unobserved. The upper words need
-  fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1 and 2³², of files across
-  those sizes (O40, point 1's boundaries).
+  that is done, range reads run only against test servers in a lab.
+  L10 and B9 observed whole-piece requests through offsets 3,932,160
+  and 4,456,448 respectively. See Q3a for the exact requests within
+  the 4,500,011-octet fixture. Wider high offsets stay with the models
+  until the lab reads the largest offset in the profile, just under
+  2,147,221,504 (#592). Files of 2 GiB and more remain unobserved.
+  The upper words need fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1
+  and 2³², of files across those sizes (O40, point 1's boundaries).
+- **Q3a. Exact regular-file fetches and the one-octet proof.** Use
+  direct reads through the isolated lab mount. Renew the evidence
+  page for its exact running revision and obtain the owner's approval
+  for each run ([ADR 0015](../adr/0015-callback-admission.md#prerequisites);
+  [mount Q8](first-read-only-mount.md#13-open-questions)). Seed the
+  readable files independently with byte i = 1 + (i mod 251).
+  In the table, read pairs are (offset, count), and wire pairs are
+  (offset, w7), in octets.
+
+  | File length | Operation through the mount | Expected target data call or calls | Server result |
+  |---:|---|---|---|
+  | 65,536 and 0 | OPEN each file. Read (0, 8,192) on the empty file if the kernel forwards it | Each operation sends (0, 1). Count 1 on the nonempty file and count 0 on the empty file | MISSING |
+  | 65,536 | Read (0, 8,192) and (8,192, 8,192) | (0, 8,192) and (8,192, 8,192) | MISSING |
+  | 4,500,011 | Read (4,490,001, 16,384) first after OPEN, then (262,143, 2), (4,194,293, 32) and (4,500,010, 1) | (4,490,001, 10,010), (262,143, 2), (4,194,293, 32) and (4,500,010, 1) | MISSING |
+  | 4,500,011 | Read (17, 1,048,576) | Four calls of 262,144 starting at 17, 262,161, 524,305 and 786,449 if the kernel submits one READ | MISSING |
+
+  Record the kernel READs and actual wire order, including the OPEN
+  proof before the first content fetch. Verify any kernel subdivision
+  and record which wire shapes were exercised. Compare every returned
+  interval and the discarded proof octet to the reference. Check the
+  zero word, exact `128 + count` frame and agreement of qualified kind,
+  length and version with the operation's fresh status. The
+  first content fetch tests a later start after the OPEN proof.
+  The separate later-piece-first and high-offset questions in Q3
+  remain.
+
+  SR1 in [rx.md](rx.md) records a lookup-only read refused on
+  FetchStatus. Whether a server gives status and answers (0, 1) to
+  a caller without read permission remains MISSING. Optionally
+  observe a file with read and lookup rights and the owner read bit
+  cleared (5.7, point 5, UNVERIFIED). Record which procedure refuses
+  the operation and its matched abort code, or record success.
+
+  If a read on the readable fixture is refused or returns different
+  bytes in the run, the rule is wrong and the client goes back to
+  whole pieces.
 - **Q4. The 64-bit data version on the wire.** Whether, and how, the
   status record carries more than 32 bits of it. A version above 2³²
   cannot be reached by stores in a lab. Recommendation: craft a volume
