@@ -6,17 +6,19 @@
 use core::net::SocketAddr;
 
 use ironafs_proto::{
-    DataVersion, Decision, FileId, ObjectKind, Operation, Procedure,
+    DataVersion, Decision, FileId, Operation, Procedure,
     fs::{FetchPlan, StatusRecord},
 };
 use ironafs_rx::{Peer, machine::CallId};
 
 use super::{
-    Edge, EntryContext, EntryValues, ListingError, Location, LocationEvidence, MAX_DEPTH,
-    PublishError, Server, Ticket, VolumeSlot, address_route, root_directory, volume_root,
+    CrossingCheck, CrossingClaim, CrossingOperation, Edge, EntryContext, EntryValues, ListingError,
+    Location, LocationEvidence, MAX_DEPTH, Ticket, VolumeSlot, volume_root,
 };
 
 use super::super::require_extent;
+
+mod claim;
 
 #[cfg(test)]
 mod tests;
@@ -120,6 +122,7 @@ pub(crate) struct FileObservation {
     pub(super) data: Option<FetchProof>,
     agreement: Option<Result<(), ListingError>>,
     grant: Option<(Operation, bool, Result<(), ListingError>)>,
+    contents: Option<Result<(), ListingError>>,
 }
 
 impl FileObservation {
@@ -138,6 +141,7 @@ impl FileObservation {
             data,
             agreement: None,
             grant: None,
+            contents: None,
         }
     }
 
@@ -180,6 +184,7 @@ pub(crate) struct Ledger {
     pub(crate) checked: bool,
     pub(super) finished: bool,
     operation: Option<(usize, FileId)>,
+    pub(in crate::owner::listing) kind: Option<CrossingOperation>,
 }
 
 // Include the replay record and edge proof in the request's byte allowance.
@@ -187,7 +192,9 @@ const _: () = assert!(
     MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
         + (MAX_DEPTH + 1) * size_of::<EdgeProof>()
         + MAX_DEPTH * size_of::<Edge>()
-        + size_of::<Ledger>()
+        + size_of::<CrossingCheck>()
+        + size_of::<CrossingClaim>()
+        + ironafs_vfs::MAX_NAME_BYTES
         <= PROOF_BYTES
 );
 
@@ -201,6 +208,7 @@ impl Ledger {
             checked: false,
             finished: false,
             operation: None,
+            kind: None,
         }
     }
 
@@ -445,304 +453,20 @@ impl Ledger {
         })
     }
 
-    pub(super) fn verify(
-        &self,
-        tickets: &[Ticket],
-        replay: &[Edge],
-        names: Names,
-        (fixed, allowed_now): (Peer, bool),
-        binding_root: FileId,
-    ) -> Result<(), PublishError> {
-        if self.names != names || self.observations.len() != tickets.len() || tickets.is_empty() {
-            return Err(PublishError::Stale);
-        }
-        let mut locations = [None; 2];
-        let mut entries = [None; 2];
-        let mut finished = false;
-        for (index, (observation, ticket)) in self.observations.iter().zip(tickets).enumerate() {
-            let earlier = self.observations.get(..index).ok_or(PublishError::Stale)?;
-            if !observation.ticket.binds(ticket) {
-                return Err(PublishError::Stale);
-            }
-            match &observation.evidence {
-                Evidence::Entry(entry) => {
-                    let (route, difference) = entry.context.route(entry.entry);
-                    let slot = entry.context.slot;
-                    let expected = match slot {
-                        VolumeSlot::Binding => Some(binding_root),
-                        VolumeSlot::Second => replay
-                            .iter()
-                            .find(|edge| edge.target == slot)
-                            .map(|edge| edge.root),
-                    };
-                    if entry.entry.evidence.server.is_some_and(|server| {
-                        entry
-                            .entry
-                            .site
-                            .is_ok_and(|(_, site)| site.server != server)
-                    }) || entry.context.expected != expected
-                        || route != entry.route
-                        || ticket.server != Server::Location
-                        || ticket.planned_from.is_some()
-                        || ticket.volume != entry.entry.evidence.read_write_id
-                        || slot.get(&entries).is_some()
-                        || entry.context.binding != *VolumeSlot::Binding.get(&locations)
-                    {
-                        return Err(PublishError::Stale);
-                    }
-                    *slot.get_mut(&mut entries) = Some(index);
-                    finished |= difference;
-                }
-                Evidence::Address {
-                    slot,
-                    entry_index,
-                    peer,
-                    site,
-                    allowed,
-                    route,
-                } => {
-                    let entry = earlier.get(*entry_index).ok_or(PublishError::Stale)?;
-                    if !matches!(entry.evidence, Evidence::Entry(proof)
-                        if proof.route.is_ok_and(|(_, selected)| selected == *site))
-                        || ticket.server != Server::Location
-                        || ticket.resolved != *peer
-                        || ticket.planned_from != Some(entry.ticket.call)
-                        || ticket.connection() != entry.ticket.connection()
-                        || *slot.get(&entries) != Some(*entry_index)
-                        || *allowed != allowed_now
-                        || address_route(*peer, fixed, *allowed) != *route
-                    {
-                        return Err(PublishError::Stale);
-                    }
-                    if route.is_ok() {
-                        *slot.get_mut(&mut locations) = self.location(*entry_index, fixed);
-                    }
-                }
-                Evidence::File(file) => {
-                    let location: Location = slot_location(file.slot, &locations)?;
-                    if ticket.server != Server::File
-                        || ticket.volume != Some(file.fid.volume)
-                        || location.root.volume != file.fid.volume
-                        || location != file.location
-                        || matches!(file.record, StatusRecord::Known(status) if status.fid != file.fid)
-                        || ticket.peer() != fixed
-                    {
-                        return Err(PublishError::Stale);
-                    }
-                    Self::verify_file(earlier, ticket, file)?;
-                }
-            }
-        }
-        if self.finished != finished {
-            return Err(PublishError::Stale);
-        }
-        let slot = self.verify_edges(replay, *VolumeSlot::Second.get(&entries))?;
-        if let Some((index, id)) = self.operation {
-            let file = self.file_at(index)?;
-            let live_slot = replay
-                .last()
-                .map_or(VolumeSlot::Binding, |edge| edge.target);
-            if file.data.is_some() || file.fid != id || file.slot != live_slot {
-                return Err(PublishError::Stale);
-            }
-            if self.edges.get(replay.len()).is_none() && slot != live_slot {
-                return Err(PublishError::Stale);
-            }
-        }
-        Ok(())
-    }
-
-    fn verify_file(
-        earlier: &[Observation],
-        ticket: &Ticket,
-        file: &FileObservation,
-    ) -> Result<(), PublishError> {
-        if let Some(fetch) = &file.data {
-            Self::verify_fetch(earlier, ticket, file, fetch)?;
-        } else if ticket.planned_from.is_some() || file.agreement.is_none() {
-            return Err(PublishError::Stale);
-        }
-        if file
-            .agreement
-            .is_some_and(|held| held != agreement(earlier, file))
-            || file
-                .grant
-                .is_some_and(|(op, required, held)| held != require_grant(file, op, required))
-        {
-            return Err(PublishError::Stale);
-        }
-        Ok(())
-    }
-
-    fn verify_fetch(
-        earlier: &[Observation],
-        ticket: &Ticket,
-        file: &FileObservation,
-        fetch: &FetchProof,
-    ) -> Result<(), PublishError> {
-        let planning = earlier
-            .iter()
-            .rev()
-            .find(|observation| observation.ticket.call == fetch.planning)
-            .ok_or(PublishError::Stale)?;
-        let Evidence::File(status) = &planning.evidence else {
-            return Err(PublishError::Stale);
+    pub(crate) fn contents(
+        &mut self,
+        result: Result<(), ListingError>,
+    ) -> Result<(), ListingError> {
+        let Some(Observation {
+            evidence: Evidence::File(file),
+            ..
+        }) = self.observations.last_mut()
+        else {
+            return Err(ListingError::VolumeMismatch);
         };
-        if status.data.is_some()
-            || status.fid != file.fid
-            || status.slot != file.slot
-            || ticket.planned_from != Some(fetch.planning)
-            || ticket.connection() != planning.ticket.connection()
-            || !matches!(status.record, StatusRecord::Known(status) if fetch.plan.matches_status(status))
-            || (fetch.verdict.is_err() && file.agreement.is_some())
-            || fetch
-                .plan
-                .check_record(file.record, fetch.count)
-                .map(|_| ())
-                != fetch.verdict
-        {
-            return Err(PublishError::Stale);
-        }
+        file.contents = Some(result);
         Ok(())
     }
-
-    fn verify_edges(
-        &self,
-        replay: &[Edge],
-        second_entry: Option<usize>,
-    ) -> Result<VolumeSlot, PublishError> {
-        let mut slot = VolumeSlot::Binding;
-        let mut reached_second = None;
-        for (depth, edge) in self.edges.iter().enumerate() {
-            let recorded = replay.get(depth);
-            if edge.recorded_point != recorded.map(|edge| edge.point)
-                || recorded.is_some_and(|record| {
-                    record.holder != edge.holder || record.name() != edge.component.name()
-                })
-            {
-                return Err(PublishError::Stale);
-            }
-            let holder = self.file_at(edge.start)?;
-            if holder.data.is_some() || holder.fid != edge.holder || holder.slot != slot {
-                return Err(PublishError::Stale);
-            }
-            let Some((index, selected)) = edge.selected else {
-                continue;
-            };
-            let contents = self.file_at(index)?;
-            if edge.start.checked_add(1) != Some(index)
-                || contents.fid != edge.holder
-                || contents.grant != Some((Operation::Lookup, true, Ok(())))
-            {
-                return Err(PublishError::Stale);
-            }
-            let Some(point) = selected else { continue };
-            let point_index = index.checked_add(1).ok_or(PublishError::Stale)?;
-            if recorded.is_some_and(|record| record.point != point) {
-                if self.observations.get(point_index).is_some() {
-                    return Err(PublishError::Stale);
-                }
-                continue;
-            }
-            let point_status = self.file_at(point_index)?;
-            if point_status.data.is_some() || point_status.fid != point || point_status.slot != slot
-            {
-                return Err(PublishError::Stale);
-            }
-            let Some((text_index, decision)) = &edge.text else {
-                continue;
-            };
-            let text_index = *text_index;
-            self.verify_text(index, point_status, text_index, point)?;
-            let target = decision.target(self.names);
-            let admissible = target.is_some()
-                && depth < MAX_DEPTH
-                && recorded
-                    .is_none_or(|record| Some(record.target) == target && record.point == point)
-                && !self
-                    .edges
-                    .get(..depth)
-                    .ok_or(PublishError::Stale)?
-                    .iter()
-                    .any(|earlier| {
-                        earlier
-                            .completed
-                            .is_some_and(|(earlier, _, _)| earlier == point)
-                    });
-            if admissible && target == Some(VolumeSlot::Second) && reached_second.is_none() {
-                reached_second = text_index.checked_add(1);
-            }
-            let Some((root_index, selected_slot, root, replaying)) = edge.root_attempt else {
-                continue;
-            };
-            let root_status = self.file_at(root_index)?;
-            if !admissible
-                || target != Some(selected_slot)
-                || root_status.fid != root
-                || root_status.slot != selected_slot
-                || root_status.data.is_some()
-                || root_index <= text_index
-                || replaying != recorded.is_some()
-                || recorded.is_some_and(|record| record.root != root)
-            {
-                return Err(PublishError::Stale);
-            }
-            let directory = root_status.agreement == Some(Ok(()))
-                && root_directory(root_status.record, replaying).is_ok();
-            if directory != edge.completed.is_some() {
-                return Err(PublishError::Stale);
-            }
-            if edge
-                .completed
-                .is_some_and(|completed| completed != (point, selected_slot, root))
-            {
-                return Err(PublishError::Stale);
-            }
-            slot = selected_slot;
-        }
-        if second_entry.is_some() && second_entry != reached_second {
-            return Err(PublishError::Stale);
-        }
-        Ok(slot)
-    }
-
-    fn verify_text(
-        &self,
-        contents: usize,
-        point_status: &FileObservation,
-        text_index: usize,
-        point: FileId,
-    ) -> Result<(), PublishError> {
-        let text = self.file_at(text_index)?;
-        if contents.checked_add(2) != Some(text_index)
-            || text.fid != point
-            || point_status.grant != Some((Operation::ReadMountText, false, Ok(())))
-            || text.grant != Some((Operation::ReadMountText, false, Ok(())))
-            || !matches!(text.record, StatusRecord::Known(status)
-                if status.status.kind() == ObjectKind::Link && status.status.link_kind(None).is_none())
-        {
-            return Err(PublishError::Stale);
-        }
-        Ok(())
-    }
-
-    fn file_at(&self, index: usize) -> Result<&FileObservation, PublishError> {
-        match self
-            .observations
-            .get(index)
-            .map(|observation| &observation.evidence)
-        {
-            Some(Evidence::File(file)) => Ok(file),
-            _ => Err(PublishError::Stale),
-        }
-    }
-}
-
-fn slot_location(
-    slot: VolumeSlot,
-    locations: &[Option<Location>; 2],
-) -> Result<Location, PublishError> {
-    slot.get(locations).ok_or(PublishError::Stale)
 }
 
 fn agreement(earlier: &[Observation], current: &FileObservation) -> Result<(), ListingError> {

@@ -18,7 +18,10 @@ use crate::{Context, Datagram, Policy, Server};
 
 mod calls;
 mod listing;
-pub(crate) use listing::crossing::{CrossingCheck, CrossingInput, CrossingOutcome};
+pub(crate) use listing::crossing::{
+    CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput, CrossingOperation,
+    CrossingOutcome,
+};
 pub(crate) use listing::{FileRead, VolumeRead};
 mod send_limit;
 mod transport;

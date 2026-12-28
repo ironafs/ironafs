@@ -13,10 +13,11 @@ use ironafs_proto::{
 };
 use ironafs_rx::Peer;
 use ironafs_time::{Deadline, Watch, WatchRef};
+use ironafs_vfs::Name;
 
 use super::{
     ListingError, ListingFence, ListingRequest, Location, LocationEvidence, ReadMode, VolumeRead,
-    decode_entry, entry_evidence, invalid_link_target,
+    check_mount_link_length, decode_entry, directory_kind, entry_evidence, invalid_link_target,
 };
 use crate::{
     Datagram, Owner, PublishError, Server, Ticket,
@@ -333,10 +334,62 @@ fn reserve_crossing_call(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CrossingOperation {
+    Lookup,
+    Status,
+    Access,
+    Information(ObjectKind),
+    OpenDirectory,
+    ReadDirectory,
+    Read { offset: u64, length: u64 },
+    Link,
+}
+
+impl CrossingOperation {
+    pub(super) fn status_decision(self, status: StatusReply) -> Result<(), ListingError> {
+        match self {
+            Self::Status => Ok(()),
+            Self::Information(kind) if status.status.kind() == kind => Ok(()),
+            Self::OpenDirectory => {
+                directory_kind(status)?;
+                FetchPlan::from_status(status, 0)
+                    .map(|_| ())
+                    .map_err(ListingError::Plan)
+            }
+            Self::Access if status.status.kind() == ObjectKind::Link => {
+                if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+                    return Err(ListingError::LinkOrMount);
+                }
+                let (length, _) = status.status.extent().ok_or_else(invalid_link_target)?;
+                check_mount_link_length(length).map_err(ListingError::Plan)
+            }
+            Self::Access => FetchPlan::from_status(status, 0)
+                .map(|_| ())
+                .map_err(ListingError::Plan),
+            _ => Err(ListingError::VolumeMismatch),
+        }
+    }
+}
+
+pub(crate) struct CrossingDecision {
+    pub(crate) file: FileId,
+    pub(crate) operation: CrossingOperation,
+    pub(crate) outcome: Result<(), ListingError>,
+    pub(crate) component: Option<Name>,
+}
+
+pub(crate) struct CrossingClaim {
+    pub(crate) decision: CrossingDecision,
+    pub(crate) opening: bool,
+    pub(crate) handle: Option<Locations>,
+}
+
 pub(crate) struct CrossingInput<'a> {
     pub(crate) second: &'a [u8],
     pub(crate) binding_root: FileId,
     pub(crate) file: FileId,
+    pub(crate) operation: CrossingOperation,
     pub(crate) replay: Vec<Edge>,
     pub(crate) opening: bool,
     pub(crate) handle: Option<Locations>,
@@ -370,6 +423,7 @@ impl<D: Datagram> Owner<'_, D> {
         self.pending_read = None;
         let mut tickets = Vec::new();
         let mut ledger = Ledger::new(request.volume, input.second);
+        ledger.kind = Some(input.operation);
         let mut locations = [None; 2];
         let binding = (|| {
             self.begin_listing(request)?;
@@ -461,6 +515,7 @@ impl<D: Datagram> Owner<'_, D> {
         deadline: Deadline,
         names: (&[u8], &[u8]),
         address: Ipv4Addr,
+        claim: &CrossingClaim,
         admission: impl FnOnce() -> Result<(), PublishError>,
     ) -> Result<(), PublishError> {
         let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
@@ -493,6 +548,7 @@ impl<D: Datagram> Owner<'_, D> {
             Names::new(names.0, names.1),
             (fixed, allowed),
             check.binding_root,
+            claim,
         );
         drop(check);
         result

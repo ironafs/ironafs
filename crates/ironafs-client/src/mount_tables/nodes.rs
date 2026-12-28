@@ -8,7 +8,7 @@ use ironafs_vfs::{NodeId, VfsError};
 
 use super::{
     Authority,
-    chains::{ChainId, Identity},
+    chains::{ChainId, Identity, file_key},
     sorted_map::SortedMap,
 };
 
@@ -59,7 +59,7 @@ impl Nodes {
             },
         );
         nodes.by_file.insert(
-            file_key(Identity {
+            node_key(Identity {
                 file: root,
                 chain: ChainId::EMPTY,
             }),
@@ -83,7 +83,7 @@ impl Nodes {
         if identity.chain == ChainId::EMPTY && identity.file.volume != self.volume {
             return Err(VfsError::CrossDevice);
         }
-        if let Some(&node) = self.by_file.get(&file_key(identity)) {
+        if let Some(&node) = self.by_file.get(&node_key(identity)) {
             let record = self.records.get(&node).ok_or(VfsError::Stale)?;
             record.resolve(authority)?;
             let references = record.references.checked_add(1).ok_or(VfsError::Busy)?;
@@ -116,7 +116,7 @@ impl Nodes {
                 }
             }
             LookupChange::New(identity) => {
-                self.by_file.insert(file_key(identity), update.node);
+                self.by_file.insert(node_key(identity), update.node);
                 self.records.insert(
                     update.node,
                     NodeRecord {
@@ -136,7 +136,7 @@ impl Nodes {
         let excess = count > record.references;
         record.references = record.references.saturating_sub(count);
         if record.references == 0 && node != ROOT {
-            let key = file_key(record.identity);
+            let key = node_key(record.identity);
             let chain = record.identity.chain;
             self.records.remove(&node);
             self.by_file.remove(&key);
@@ -147,9 +147,9 @@ impl Nodes {
 }
 
 /// Orders the full file identity for the reverse index.
-fn file_key(identity: Identity) -> (ChainId, u32, u32, u32) {
-    let Identity { file, chain } = identity;
-    (chain, file.volume.0, file.vnode.0, file.uniquifier.0)
+fn node_key(identity: Identity) -> (ChainId, u32, u32, u32) {
+    let (volume, vnode, uniquifier) = file_key(identity.file);
+    (identity.chain, volume, vnode, uniquifier)
 }
 
 /// A new node or the next reference balance of a node already held.

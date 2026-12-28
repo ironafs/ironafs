@@ -365,21 +365,28 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             (
                 Stage::Answered,
                 HeldReply::Answer,
-                Some(ReadFence::Crossing(check, authority, finished)),
+                Some(ReadFence::Crossing(check, decision, authority, finished)),
             ) => match (self.second_volume, self.config.file_addresses) {
-                (Some(second), [address]) => self
-                    .owner
-                    .check_crossing(
-                        check,
-                        active.deadline,
-                        (self.config.volume, second),
-                        *address,
-                        || authority.check(&self.tables, finished),
-                    )
-                    .map_err(|error| {
-                        self.stop |= lasting_refusal(crate::ListingError::Publish(error));
-                        error::publish_error(error)
-                    }),
+                (Some(second), [address]) => {
+                    let (opening, handle) = authority.context();
+                    self.owner
+                        .check_crossing(
+                            check,
+                            active.deadline,
+                            (self.config.volume, second),
+                            *address,
+                            &crate::owner::CrossingClaim {
+                                decision,
+                                opening,
+                                handle,
+                            },
+                            || authority.check(&self.tables, finished),
+                        )
+                        .map_err(|error| {
+                            self.stop |= lasting_refusal(crate::ListingError::Publish(error));
+                            error::publish_error(error)
+                        })
+                }
                 _ => self
                     .owner
                     .claim_deadline(active.deadline)

@@ -1005,7 +1005,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             connection,
             addresses
                 .decode(&result.reply.bytes)
-                .map_err(ListingError::Address),
+                .map_err(|error| match fence {
+                    ListingFence::Checked(_) => ListingError::Protocol(error),
+                    ListingFence::Legacy => ListingError::Address(error),
+                }),
         )?;
         Ok((
             addresses.usable(request.location_loopback_only && request.location.is_loopback()),
@@ -1234,7 +1237,14 @@ impl VolumeRead<'_> {
         })?;
         if self.crossing.is_some() {
             let fetched = self.decode_crossing_frame(owner, plan, &planning, &mut result)?;
-            let Ok(target) = LinkTarget::new(fetched.data()) else {
+            let target = LinkTarget::new(fetched.data());
+            self.ledger()?.contents(
+                target
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|_| invalid_link_target().into()),
+            )?;
+            let Ok(target) = target else {
                 return self.defer_refusal(owner, invalid_link_target().into());
             };
             self.observe_fetch_extent(fetched.status_reply())?;
@@ -1305,9 +1315,10 @@ impl VolumeRead<'_> {
         open_directory: bool,
     ) -> Result<(FileId, Status), ListingError> {
         let (status, planning, link) = self.status(owner, fid)?;
-        if self.crossing.is_some() {
-            if open_directory && status.status.kind() == ObjectKind::Directory {
-                self.mount_data_plan(status)?;
+        if let Some(ledger) = &self.crossing {
+            let operation = ledger.kind.ok_or(ListingError::VolumeMismatch)?;
+            operation.status_decision(status)?;
+            if open_directory {
                 self.observe_grant(Operation::ReadDirectory, true)?;
             }
             return Ok((status.fid, status.status));
@@ -1649,7 +1660,10 @@ impl VolumeRead<'_> {
         if self.crossing.is_some() {
             let fetched = self.decode_crossing_data(owner, plan, planning, &mut result)?;
             self.observe_grant(operation, true)?;
-            let directory = match decode_body(fetched) {
+            let decoded = decode_body(fetched);
+            self.ledger()?
+                .contents(decoded.as_ref().map(|_| ()).map_err(|error| *error))?;
+            let directory = match decoded {
                 Ok(directory) => directory,
                 Err(error) => return self.defer_refusal(owner, error),
             };
@@ -1747,6 +1761,14 @@ fn entry_evidence(located: &vl::LookupReply<'_>) -> LocationEvidence {
 
 fn decode_entry<'a>(lookup: Lookup<'_>, bytes: &'a [u8]) -> Result<vl::LookupReply<'a>, Error> {
     lookup.decode(bytes, &mut LookupDiagnostics::default())
+}
+
+fn directory_kind(status: StatusReply) -> Result<(), ListingError> {
+    match status.status.kind() {
+        ObjectKind::Directory => Ok(()),
+        ObjectKind::File => Err(ListingError::DirectoryExpected),
+        ObjectKind::Link => Err(ListingError::LinkOrMount),
+    }
 }
 
 fn require_extent(status: StatusRecord) -> Result<(), ListingError> {

@@ -235,6 +235,19 @@ impl Run {
             }
         }
         assert_eq!(self.tables.chains.records.len(), users.len(), "{trace}");
+        assert_eq!(self.tables.chains.by_edge.len(), users.len(), "{trace}");
+        for (id, prefix, edge) in self
+            .tables
+            .chains
+            .records
+            .iter()
+            .map(|(id, record)| (*id, record.prefix, record.edge))
+            .collect::<Vec<_>>()
+        {
+            let repeat = self.tables.chains.reserve_edge(prefix, &edge).unwrap();
+            assert_eq!(repeat.id, id, "{trace}");
+            assert!(repeat.record.is_none(), "{trace}");
+        }
         assert_eq!(
             self.tables.chains.users,
             users.values().sum::<usize>(),

@@ -15,31 +15,38 @@ fn edge(index: u32) -> Edge {
 #[test]
 fn records_and_bytes_refuse_one_past_and_recover_after_last_user() {
     let mut chains = Chains::default();
-    // Seed the already-published slots without a quadratic search for
-    // identical records. Reservations below still use the public table path.
+    let mut growth = 0;
+    let mut index_growth = 0;
     for index in 1..u32::try_from(MAX_RECORDS).unwrap() {
-        let id = ChainId(u64::from(index));
-        chains.records.reserve_one_exact().unwrap();
-        chains.records.insert(
-            id,
-            Record {
-                prefix: ChainId::EMPTY,
-                edge: edge(index),
-                users: 1,
-            },
+        let before = chains.records.capacity();
+        let index_before = chains.by_edge.capacity();
+        let update = chains.reserve_edge(ChainId::EMPTY, &edge(index)).unwrap();
+        growth += usize::from(chains.records.capacity() != before);
+        index_growth += usize::from(chains.by_edge.capacity() != index_before);
+        assert!(chains.records.capacity() <= MAX_RECORDS);
+        assert!(chains.by_edge.capacity() <= MAX_RECORDS);
+        assert!(index_growth <= 17, "edge index grew {index_growth} times");
+        assert!(
+            chains.records.capacity() * size_of::<(ChainId, Record)>()
+                + chains.by_edge.capacity() * size_of::<ChainId>()
+                <= 32 * 1024 * 1024
         );
+        assert!(
+            growth <= 17,
+            "record storage grew {growth} times at slot {index}"
+        );
+        let id = update.id;
+        chains.record_edge(update);
+        chains.add_user(id);
     }
-    chains.last_id = u64::try_from(MAX_RECORDS - 1).unwrap();
-    chains.users = MAX_RECORDS - 1;
     let update = chains.reserve_edge(ChainId(1), &edge(100_000)).unwrap();
     let last = update.id;
     chains.reserve_users(last, Some(&update), true).unwrap();
     chains.record_edge(update);
     chains.add_user(last);
     assert_eq!(chains.records.len(), 65_536);
-    assert!(size_of::<(ChainId, Record)>() <= 512);
     assert_eq!(MAX_RECORDS * 512, 32 * 1024 * 1024);
-    assert!(chains.records.len() * size_of::<(ChainId, Record)>() <= 32 * 1024 * 1024);
+    assert!(chains.records.len() * SLOT_BYTES <= 32 * 1024 * 1024);
     assert_eq!(
         chains.reserve_edge(ChainId(1), &edge(100_001)).err(),
         Some(VfsError::Busy)

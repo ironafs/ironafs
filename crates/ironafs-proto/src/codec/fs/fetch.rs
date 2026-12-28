@@ -427,6 +427,29 @@ impl<'a> FileAssembly<'a> {
         )
     }
 
+    /// Plans the pieces for a range without reserving an assembly buffer.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid file status or a file outside the range fetch profile.
+    pub fn range_plans(
+        reply: StatusReply,
+        offset: u64,
+        length: u64,
+    ) -> Result<impl Iterator<Item = Result<FetchPlan, Error>>, Error> {
+        let length_on_disk = Self::file_length(reply)?;
+        let range = Self::clip(length_on_disk, offset, length)?;
+        let first = Self::first_piece(range.start);
+        let end = range.end.max(1);
+        Ok((first..end)
+            .step_by(CHUNK as usize)
+            .map(move |offset| FetchPlan::new(reply.fid, ObjectKind::File, length_on_disk, offset)))
+    }
+
+    fn first_piece(start: u64) -> u64 {
+        start - start % u64::from(CHUNK)
+    }
+
     /// Checks the planning status and an exactly sized destination.
     ///
     /// # Errors
@@ -484,10 +507,7 @@ impl<'a> FileAssembly<'a> {
         if buffer.len() != Self::buffer_size(size)? {
             return Err(PROCEDURE.error(ErrorKind::RequestInvalid, "assembly buffer"));
         }
-        let first = range
-            .start
-            .checked_sub(range.start % u64::from(CHUNK))
-            .ok_or_else(Self::incomplete)?;
+        let first = Self::first_piece(range.start);
         Ok(Self {
             fid,
             length,

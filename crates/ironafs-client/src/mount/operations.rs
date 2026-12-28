@@ -9,9 +9,9 @@ use ironafs_proto::{
 };
 use ironafs_time::Rng;
 use ironafs_vfs::{
-    AccessMask, AccessMode, Attributes, CallerCap, Displayed, Extensions, FileSize, Mode, NodeId,
-    NodeKind, Open, OpenFlags, OpenTarget, Promise, ReadData, Reply, ShareAccess, StatusChange,
-    VfsError,
+    AccessMask, AccessMode, Attributes, CallerCap, Displayed, Extensions, FileSize, Mode, Name,
+    NodeId, NodeKind, Open, OpenFlags, OpenTarget, Promise, ReadData, Reply, ShareAccess,
+    StatusChange, VfsError,
 };
 
 use crate::{
@@ -23,8 +23,8 @@ use crate::{
         handles::{HandleClaim, HandleUse, KeptRight, Locations},
     },
     owner::{
-        CrossingCheck, CrossingInput, CrossingOutcome, FileRead, VolumeRead,
-        check_mount_link_length,
+        CrossingCheck, CrossingDecision, CrossingInput, CrossingOperation, CrossingOutcome,
+        FileRead, VolumeRead, check_mount_link_length,
     },
 };
 
@@ -85,9 +85,13 @@ impl AnswerCheck {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "inline claim storage needs no allocation at hand-off"
+)]
 pub(super) enum ReadFence {
     Legacy(ReadCheck),
-    Crossing(CrossingCheck, ClaimAuthority, bool),
+    Crossing(CrossingCheck, CrossingDecision, ClaimAuthority, bool),
 }
 
 pub(super) enum ClaimAuthority {
@@ -96,6 +100,13 @@ pub(super) enum ClaimAuthority {
 }
 
 impl ClaimAuthority {
+    pub(super) fn context(&self) -> (bool, Option<Locations>) {
+        match self {
+            Self::Caller(_, opened) => (opened.is_some(), None),
+            Self::Handle(claim) => (false, claim.locations),
+        }
+    }
+
     pub(super) fn check(self, tables: &MountTables, finished: bool) -> Result<(), PublishError> {
         let admitted = match self {
             Self::Caller(cap, opened) => {
@@ -174,31 +185,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         operation: MountRequest<'_>,
     ) -> Result<Reply, VfsError> {
         match operation {
-            MountRequest::Lookup { parent, name, .. } => {
-                let identity = tables.identity(parent)?;
-                let fid = identity.file;
-                let (child, status, edge) = if self.crossing.is_some() {
-                    self.read_node(tables, identity, false, |owner, read| {
-                        read.lookup_crossing(owner, fid, name.as_bytes())
-                    })?
-                    .0
-                } else {
-                    let (child, status) = self
-                        .read(false, |owner, request| {
-                            owner.prepare_lookup(request, fid, name.as_bytes(), true)
-                        })?
-                        .value
-                        .ok_or(VfsError::NotFound)?;
-                    (child, status, None)
-                };
-                let mut entry = attributes(parent, status)?;
-                entry.node = if self.crossing.is_some() {
-                    tables.prepare_entry(identity.chain, child, edge.as_ref())?
-                } else {
-                    tables.prepare_lookup(child)?
-                };
-                Ok(Reply::Entry(entry))
-            }
+            MountRequest::Lookup { parent, name, .. } => self.lookup(tables, parent, name),
             MountRequest::GetAttributes { node, .. } => {
                 let identity = tables.identity(node)?;
                 let (_, status) = self.node_status(tables, identity)?;
@@ -212,6 +199,15 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 }
                 if mask.bits() != 0 {
                     return Err(VfsError::Access);
+                }
+                if self.crossing.is_some() {
+                    self.read_node(
+                        tables,
+                        identity,
+                        CrossingOperation::Access,
+                        |owner, read| read.mount_status(owner, fid, false),
+                    )?;
+                    return Ok(Reply::Done);
                 }
                 let (_, status) = self.node_status(tables, identity)?;
                 let (length, _) = extent(status)?;
@@ -230,10 +226,12 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 let fid = identity.file;
                 tables.check_open_room()?;
                 let (status, locations) = if self.crossing.is_some() {
-                    let ((_, status), values) =
-                        self.read_node(tables, identity, true, |owner, read| {
-                            read.mount_status(owner, fid, true)
-                        })?;
+                    let ((_, status), values) = self.read_node(
+                        tables,
+                        identity,
+                        CrossingOperation::OpenDirectory,
+                        |owner, read| read.mount_status(owner, fid, true),
+                    )?;
                     (status, Locations::new(values)?)
                 } else {
                     let result = self.read(false, |owner, request| {
@@ -252,8 +250,10 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 let identity = tables.identity(node)?;
                 let fid = identity.file;
                 let target = if self.crossing.is_some() {
-                    self.read_node(tables, identity, false, |owner, read| read.link(owner, fid))?
-                        .0
+                    self.read_node(tables, identity, CrossingOperation::Link, |owner, read| {
+                        read.link(owner, fid)
+                    })?
+                    .0
                 } else {
                     self.read(false, |owner, request| {
                         owner.prepare_mount_link(request, fid)
@@ -266,6 +266,43 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             | MountRequest::Read { .. }
             | MountRequest::ReadDirectory { .. } => Err(VfsError::Protocol),
         }
+    }
+
+    fn lookup(
+        &mut self,
+        tables: &mut MountTables,
+        parent: NodeId,
+        name: Name,
+    ) -> Result<Reply, VfsError> {
+        let identity = tables.identity(parent)?;
+        let fid = identity.file;
+        let (child, status, edge) = if self.crossing.is_some() {
+            let answer = self.read_node(
+                tables,
+                identity,
+                CrossingOperation::Lookup,
+                |owner, read| read.lookup_crossing(owner, fid, name.as_bytes()),
+            );
+            if let Some(ReadFence::Crossing(_, decision, _, _)) = &mut self.check.read {
+                decision.component = Some(name);
+            }
+            answer?.0
+        } else {
+            let (child, status) = self
+                .read(false, |owner, request| {
+                    owner.prepare_lookup(request, fid, name.as_bytes(), true)
+                })?
+                .value
+                .ok_or(VfsError::NotFound)?;
+            (child, status, None)
+        };
+        let mut entry = attributes(parent, status)?;
+        entry.node = if self.crossing.is_some() {
+            tables.prepare_entry(identity.chain, child, edge.as_ref())?
+        } else {
+            tables.prepare_lookup(child)?
+        };
+        Ok(Reply::Entry(entry))
     }
 
     fn open_file(&mut self, tables: &mut MountTables, open: &Open) -> Result<Reply, VfsError> {
@@ -282,16 +319,24 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         tables.check_open_room()?;
         check_open(open)?;
         let (status, locations) = if self.crossing.is_some() {
-            let ((_, status), values) = self.read_node(tables, identity, true, |owner, read| {
-                read.file(
-                    owner,
-                    fid,
-                    FileRead::Range {
-                        offset: 0,
-                        length: 0,
-                    },
-                )
-            })?;
+            let ((_, status), values) = self.read_node(
+                tables,
+                identity,
+                CrossingOperation::Read {
+                    offset: 0,
+                    length: 0,
+                },
+                |owner, read| {
+                    read.file(
+                        owner,
+                        fid,
+                        FileRead::Range {
+                            offset: 0,
+                            length: 0,
+                        },
+                    )
+                },
+            )?;
             (status, Locations::new(values)?)
         } else {
             let result = self.read(false, |owner, request| {
@@ -318,10 +363,16 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         let fid = handle.file();
         match operation {
             MountRequest::GetInformation { .. } => {
+                let kind = match handle.kind() {
+                    HandleKind::File => ObjectKind::File,
+                    HandleKind::Directory => ObjectKind::Directory,
+                };
                 let (_, status) = if self.crossing.is_some() {
-                    self.read_handle(&mut handle, |owner, read| {
-                        read.mount_status(owner, fid, false)
-                    })?
+                    self.read_handle(
+                        &mut handle,
+                        CrossingOperation::Information(kind),
+                        |owner, read| read.mount_status(owner, fid, false),
+                    )?
                 } else {
                     self.read(true, |owner, request| {
                         owner.prepare_mount_status(request, Some(fid), false, |evidence| {
@@ -329,10 +380,6 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                         })
                     })?
                     .value
-                };
-                let kind = match handle.kind() {
-                    HandleKind::File => ObjectKind::File,
-                    HandleKind::Directory => ObjectKind::Directory,
                 };
                 if kind != status.kind() {
                     return Err(VfsError::Stale);
@@ -343,9 +390,11 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                 handle.check_right(KeptRight::Read)?;
                 let (offset, length) = (range.offset(), u64::from(range.length()));
                 let (bytes, _) = if self.crossing.is_some() {
-                    self.read_handle(&mut handle, |owner, read| {
-                        read.file(owner, fid, FileRead::Range { offset, length })
-                    })?
+                    self.read_handle(
+                        &mut handle,
+                        CrossingOperation::Read { offset, length },
+                        |owner, read| read.file(owner, fid, FileRead::Range { offset, length }),
+                    )?
                 } else {
                     self.read(true, |owner, request| {
                         owner.prepare_range_with_location(
@@ -363,7 +412,11 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             MountRequest::ReadDirectory { cookie, budget, .. } => {
                 handle.check_cookie(*cookie)?;
                 let (directory, status) = if self.crossing.is_some() {
-                    self.read_handle(&mut handle, |owner, read| read.mount_directory(owner, fid))?
+                    self.read_handle(
+                        &mut handle,
+                        CrossingOperation::ReadDirectory,
+                        |owner, read| read.mount_directory(owner, fid),
+                    )?
                 } else {
                     self.read(true, |owner, request| {
                         owner.prepare_list_with_location(request, fid, true, |evidence| {
@@ -408,9 +461,12 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
     ) -> Result<(FileId, Status), VfsError> {
         let fid = identity.file;
         if self.crossing.is_some() {
-            self.read_node(tables, identity, false, |owner, read| {
-                read.mount_status(owner, fid, false)
-            })
+            self.read_node(
+                tables,
+                identity,
+                CrossingOperation::Status,
+                |owner, read| read.mount_status(owner, fid, false),
+            )
             .map(|(status, _)| status)
         } else {
             self.read(false, |owner, request| {
@@ -424,25 +480,28 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         &mut self,
         tables: &MountTables,
         identity: Identity,
-        opening: bool,
+        kind: CrossingOperation,
         operation: impl FnOnce(&mut Owner<'owner, D>, &mut VolumeRead<'_>) -> Result<T, ListingError>,
     ) -> Result<(T, [Option<LocationEvidence>; 2]), VfsError> {
         let (binding_root, second) = self.crossing.ok_or(VfsError::Protocol)?;
+        let (opening, _) = self.admission.as_ref().ok_or(VfsError::Protocol)?.context();
         let input = CrossingInput {
             second,
             binding_root,
             file: identity.file,
+            operation: kind,
             replay: tables.replay(identity.chain)?,
             opening,
             handle: None,
         };
         let outcome = self.owner.prepare_crossing(self.request, input, operation);
-        self.crossing_answer(outcome, false)
+        self.crossing_answer(outcome, identity.file, kind)
     }
 
     fn read_handle<T>(
         &mut self,
         handle: &mut HandleUse<'_>,
+        kind: CrossingOperation,
         operation: impl FnOnce(&mut Owner<'owner, D>, &mut VolumeRead<'_>) -> Result<T, ListingError>,
     ) -> Result<T, VfsError> {
         let (binding_root, second) = self.crossing.ok_or(VfsError::Protocol)?;
@@ -450,6 +509,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             second,
             binding_root,
             file: handle.file(),
+            operation: kind,
             replay: handle.replay()?,
             opening: false,
             handle: Some(handle.locations()?),
@@ -458,18 +518,32 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
         if outcome.finished {
             handle.finish();
         }
-        self.crossing_answer(outcome, true).map(|(value, _)| value)
+        self.crossing_answer(outcome, handle.file(), kind)
+            .map(|(value, _)| value)
     }
 
     fn crossing_answer<T>(
         &mut self,
         outcome: CrossingOutcome<T>,
-        through_handle: bool,
+        file: FileId,
+        operation: CrossingOperation,
     ) -> Result<(T, [Option<LocationEvidence>; 2]), VfsError> {
+        let through_handle = matches!(self.admission, Some(ClaimAuthority::Handle(_)));
         self.check.crossing = true;
         if let Some(check) = outcome.check {
             let authority = self.admission.take().ok_or(VfsError::Protocol)?;
-            self.check.read = Some(ReadFence::Crossing(check, authority, outcome.finished));
+            let decision = CrossingDecision {
+                file,
+                operation,
+                outcome: outcome.answer.as_ref().map(|_| ()).map_err(|error| *error),
+                component: None,
+            };
+            self.check.read = Some(ReadFence::Crossing(
+                check,
+                decision,
+                authority,
+                outcome.finished,
+            ));
         } else if outcome.answer.is_ok() {
             return Err(VfsError::Protocol);
         }

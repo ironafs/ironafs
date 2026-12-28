@@ -752,3 +752,60 @@ fn self_crossing_has_its_own_node_and_cannot_repeat_the_same_edge() {
     assert_ne!(entry(lookup(&rig, &mut mount, ROOT)), node);
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
 }
+
+#[test]
+fn malformed_address_reply_at_start_retires_location_link() {
+    let mut answers = Vec::new();
+    for truncated in [true, false] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        let bad = bad_address(&rig, truncated);
+        rig.location(&rig.frames.replies[0], Some(&bad));
+        answers.push(start(&rig, &mut owner).err());
+        assert_eq!(rig.calls(), [527, 533]);
+        rig.vl_connection.set(8);
+        rig.vl_call.set(0);
+        rig.fs_connection.set(12);
+        qualified_start(&rig);
+        assert_eq!(start(&rig, &mut owner).unwrap().root(), ROOT);
+    }
+    assert_eq!(answers, [Some(VfsError::Protocol); 2]);
+}
+
+#[test]
+fn malformed_address_reply_during_crossing_retires_location_link() {
+    let mut answers = Vec::new();
+    for truncated in [true, false] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        queue_selection(&rig);
+        let bad = bad_address(&rig, truncated);
+        second_location(&rig, &second_entry(&rig, VOLUME + 2), Some(&bad));
+        let before = rig.calls().len();
+        let answer = lookup(&rig, &mut mount, ROOT);
+        answers.push(answer.outcome.unwrap_err());
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(
+            &rig.calls()[before..],
+            [527, 533, 132, 65537, 132, 65537, 527, 533]
+        );
+        rig.vl_connection.set(rig.fs_connection.get() + 4);
+        rig.vl_call.set(0);
+        queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+        entry(lookup(&rig, &mut mount, ROOT));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+    assert_eq!(answers, [VfsError::Protocol; 2]);
+}
+
+fn bad_address(rig: &Rig, truncated: bool) -> Vec<u8> {
+    let mut bytes = rig.frames.replies[1].clone();
+    if truncated {
+        bytes.truncate(4);
+    } else {
+        bytes[3] ^= 1;
+    }
+    bytes
+}

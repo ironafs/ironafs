@@ -418,6 +418,17 @@ fn page_after_replay_checks_version_before_grant_or_invalid_contents() {
         );
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+        let (_, mut ungranted) = rig.directory(31);
+        patch(&mut ungranted, STATUS_START + 28, grant);
+        patch(&mut ungranted, STATUS_START + 32, 0);
+        rig.fs(&status);
+        rig.fs(&ungranted);
+        refused(
+            rig.page(&mut mount, &handle, node, Cookie::START),
+            VfsError::Access,
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
         let (_, good) = rig.directory(31);
         rig.fs(&status);
         rig.fs(&good);

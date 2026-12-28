@@ -34,7 +34,7 @@ pub(crate) enum KeptRight {
     List,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct LocationCopy {
     read_write: VolumeId,
     read_only: VolumeId,
@@ -73,7 +73,7 @@ impl LocationCopy {
 }
 
 /// Complete location values from each name reached by an open.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Locations([Option<LocationCopy>; 2]);
 
 impl Locations {
@@ -272,6 +272,7 @@ pub(crate) struct HandleClaim {
     authority: Authority,
     node: NodeId,
     identity: Identity,
+    pub(crate) locations: Option<Locations>,
 }
 
 impl HandleClaim {
@@ -284,7 +285,7 @@ impl HandleClaim {
                     && if finished {
                         matches!(record.state, HandleState::Finished(_))
                     } else {
-                        record.identity == Some(self.identity)
+                        record.identity == Some(self.identity) && record.locations == self.locations
                     }
             })
     }
@@ -403,6 +404,7 @@ impl HandleUse<'_> {
             authority: self.record.authority,
             node: self.record.node,
             identity: self.identity,
+            locations: self.record.locations,
         }
     }
 

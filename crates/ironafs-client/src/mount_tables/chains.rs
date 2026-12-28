@@ -6,7 +6,7 @@
 use ironafs_proto::FileId;
 use ironafs_vfs::VfsError;
 
-use super::sorted_map::SortedMap;
+use super::sorted_map::{SortedMap, reserve_bounded};
 
 #[cfg(test)]
 mod tests;
@@ -111,13 +111,31 @@ pub(super) struct ChainUpdate {
 #[derive(Default)]
 pub(super) struct Chains {
     records: SortedMap<ChainId, Record>,
+    // Only ids move when this index inserts or removes a key.
+    by_edge: Vec<ChainId>,
     last_id: u64,
     users: usize,
     full: u64,
 }
 
 // Each live or reserved slot includes its index key and the component bytes.
-const _: () = assert!(size_of::<(ChainId, Record)>() <= 512);
+const SLOT_BYTES: usize = size_of::<(ChainId, Record)>() + size_of::<ChainId>();
+const _: () = assert!(SLOT_BYTES <= 512 && MAX_RECORDS * SLOT_BYTES <= 32 * 1024 * 1024);
+
+pub(super) fn file_key(file: FileId) -> (u32, u32, u32) {
+    (file.volume.0, file.vnode.0, file.uniquifier.0)
+}
+
+fn edge_key(prefix: ChainId, edge: &Edge) -> impl Ord + use<'_> {
+    (
+        prefix,
+        file_key(edge.holder),
+        file_key(edge.point),
+        edge.target == VolumeSlot::Second,
+        file_key(edge.root),
+        edge.name(),
+    )
+}
 
 impl Chains {
     pub(super) fn reserve_edge(
@@ -125,22 +143,17 @@ impl Chains {
         prefix: ChainId,
         edge: &Edge,
     ) -> Result<ChainUpdate, VfsError> {
-        if let Some((id, _)) = self
-            .records
-            .iter()
-            .find(|(_, record)| record.prefix == prefix && record.edge == *edge)
+        if let Ok(position) = self.edge_position(prefix, edge)
+            && let Some(&id) = self.by_edge.get(position)
         {
-            return Ok(ChainUpdate {
-                id: *id,
-                record: None,
-            });
-        }
-        if self.records.len() >= MAX_RECORDS {
-            return Err(self.full());
+            return Ok(ChainUpdate { id, record: None });
         }
         self.check_users(if prefix == ChainId::EMPTY { 1 } else { 2 })?;
         let next = self.last_id.checked_add(1).ok_or_else(|| self.full())?;
-        self.records.reserve_one_exact()?;
+        self.records
+            .reserve_bounded(MAX_RECORDS)
+            .map_err(|_| self.full())?;
+        reserve_bounded(&mut self.by_edge, MAX_RECORDS).map_err(|_| self.full())?;
         self.last_id = next;
         Ok(ChainUpdate {
             id: ChainId(next),
@@ -149,6 +162,16 @@ impl Chains {
                 edge: *edge,
                 users: 0,
             }),
+        })
+    }
+
+    fn edge_position(&self, prefix: ChainId, edge: &Edge) -> Result<usize, usize> {
+        let key = Some(edge_key(prefix, edge));
+        self.by_edge.binary_search_by(|id| {
+            self.records
+                .get(id)
+                .map(|record| edge_key(record.prefix, &record.edge))
+                .cmp(&key)
         })
     }
 
@@ -184,8 +207,11 @@ impl Chains {
     }
 
     pub(super) fn record_edge(&mut self, update: ChainUpdate) {
-        if let Some(record) = update.record {
+        if let Some(record) = update.record
+            && let Err(position) = self.edge_position(record.prefix, &record.edge)
+        {
             self.add_user(record.prefix);
+            self.by_edge.insert(position, update.id);
             self.records.insert(update.id, record);
         }
     }
@@ -205,7 +231,10 @@ impl Chains {
             if record.users != 0 {
                 break;
             }
-            let prefix = record.prefix;
+            let (prefix, edge) = (record.prefix, record.edge);
+            if let Ok(position) = self.edge_position(prefix, &edge) {
+                self.by_edge.remove(position);
+            }
             self.records.remove(&id);
             id = prefix;
         }

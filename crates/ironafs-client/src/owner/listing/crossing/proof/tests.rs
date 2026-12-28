@@ -4,8 +4,10 @@
 //! Individually live substitutions at the crossing claim boundary.
 
 use super::*;
-use crate::owner::listing::crossing::{CrossingCheck, CrossingInput};
-use crate::{Close, Owner};
+use crate::owner::listing::crossing::{
+    CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput,
+};
+use crate::{Close, Owner, PublishError, Server};
 use ironafs_proto::{Uniquifier, Vnode, VolumeId};
 use ironafs_test_support::Flag;
 use std::{net::Ipv4Addr, sync::Arc};
@@ -16,10 +18,13 @@ use fixture::{Frames, VOLUME, data_body, endpoint, inputs, patch, queue_body, st
 use script::{Draw, Script, Time, cell, owner_with_budget};
 
 fn prepared(verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck)) {
-    prepared_case(false, verify);
+    prepared_case(false, |owner, check, _| verify(owner, check));
 }
 
-fn prepared_case(retirement: bool, verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck)) {
+fn prepared_case(
+    retirement: bool,
+    verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck, Result<(), ListingError>),
+) {
     let frames = Frames::new(0);
     let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
     let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
@@ -73,11 +78,11 @@ fn prepared_case(retirement: bool, verify: impl FnOnce(&mut Owner<'_, Script>, C
         );
     }
     queue_body(&io, call + 1, endpoint(2), &holder);
+    let mut final_contents = contents.clone();
     if retirement {
-        let mut changed = contents.clone();
-        patch(&mut changed, 8 + 51_200 + 4, 1);
-        queue_body(&io, call + 2, endpoint(2), &changed);
+        patch(&mut final_contents, 8 + 51_200 + 4, 1);
     }
+    queue_body(&io, call + 2, endpoint(2), &final_contents);
     let request = inputs(&time, &frames, Arc::new(Flag::default()));
     let outcome = owner.prepare_crossing(
         &request,
@@ -85,35 +90,23 @@ fn prepared_case(retirement: bool, verify: impl FnOnce(&mut Owner<'_, Script>, C
             second: b"vol.only2",
             binding_root: root,
             file: root,
+            operation: CrossingOperation::ReadDirectory,
             replay,
             opening: false,
             handle: None,
         },
-        |owner, read| {
-            if retirement {
-                read.mount_directory(owner, root).map(|_| ())
-            } else {
-                read.status_record(owner, root).map(|_| ())
-            }
-        },
+        |owner, read| read.mount_directory(owner, root).map(|_| ()),
     );
     if retirement {
         assert!(outcome.answer.is_err());
     } else {
         outcome.answer.unwrap();
     }
-    verify(&mut owner, outcome.check.unwrap());
+    verify(&mut owner, outcome.check.unwrap(), outcome.answer);
 }
 
 fn claim(owner: &mut Owner<'_, Script>, check: CrossingCheck) -> Result<(), PublishError> {
-    let deadline = check.deadline;
-    owner.check_crossing(
-        check,
-        deadline,
-        (b"vol.only1", b"vol.only2"),
-        fixture::FILE,
-        || Ok(()),
-    )
+    claim_with(owner, check, false, None, Ok(()))
 }
 
 #[test]
@@ -197,6 +190,16 @@ fn each_location_relation_and_grant_binding_is_rechecked_at_claim() {
                             deadline,
                             (b"vol.only1", b"vol.only2"),
                             fixture::FILE,
+                            &CrossingClaim {
+                                decision: CrossingDecision {
+                                    file: super::super::volume_root(VolumeId(VOLUME)),
+                                    operation: CrossingOperation::ReadDirectory,
+                                    outcome: Ok(()),
+                                    component: None,
+                                },
+                                opening: false,
+                                handle: None,
+                            },
                             || Err(PublishError::Rights)
                         ),
                         Err(PublishError::Rights)
@@ -284,7 +287,9 @@ fn tickets_and_fixed_proof_slots_refuse_one_past_then_release() {
                 MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
                     + 33 * size_of::<EdgeProof>()
                     + 32 * size_of::<Edge>()
-                    + size_of::<Ledger>()
+                    + size_of::<CrossingCheck>()
+                    + size_of::<CrossingClaim>()
+                    + ironafs_vfs::MAX_NAME_BYTES
                     <= PROOF_BYTES
             );
             for _ in 0..33 {
@@ -303,14 +308,14 @@ fn tickets_and_fixed_proof_slots_refuse_one_past_then_release() {
 #[test]
 fn checked_retirement_holds_the_link_and_suppresses_sends_until_settlement() {
     for broken in [false, true] {
-        prepared_case(true, |owner, check| {
+        prepared_case(true, |owner, check, outcome| {
             let connection = owner.deferred_file_retirement.unwrap();
             assert!(owner.machine.is_open(connection));
             let deadline = check.deadline;
             if broken {
                 owner.io.read(fixture::suspect());
             }
-            let result = claim(owner, check);
+            let result = claim_with(owner, check, false, None, outcome);
             assert_eq!(
                 result,
                 if broken {
@@ -340,4 +345,134 @@ fn checked_retirement_holds_the_link_and_suppresses_sends_until_settlement() {
             assert!(!owner.mount_refused());
         });
     }
+}
+
+fn claim_with(
+    owner: &mut Owner<'_, Script>,
+    check: CrossingCheck,
+    opening: bool,
+    handle: Option<super::super::Locations>,
+    outcome: Result<(), ListingError>,
+) -> Result<(), PublishError> {
+    let deadline = check.deadline;
+    let file = super::super::volume_root(VolumeId(VOLUME));
+    owner.check_crossing(
+        check,
+        deadline,
+        (b"vol.only1", b"vol.only2"),
+        fixture::FILE,
+        &CrossingClaim {
+            decision: CrossingDecision {
+                file,
+                operation: CrossingOperation::ReadDirectory,
+                outcome,
+                component: None,
+            },
+            opening,
+            handle,
+        },
+        || Ok(()),
+    )
+}
+
+#[test]
+fn claim_rejects_substitutions_in_complete_proof() {
+    let mut failures = Vec::new();
+    for change in [
+        "contents status",
+        "text status",
+        "missing final grant",
+        "final extent",
+        "unfinished replay to binding",
+        "absent replay to binding",
+        "handle locations",
+        "opening flag",
+        "trailing observation",
+        "success for refusal",
+        "refusal for success",
+    ] {
+        prepared_case(change == "success for refusal", |owner, mut check, _| {
+            let mut handle = None;
+            let mut opening = false;
+            let mut outcome = Ok(());
+            match change {
+                "contents status" | "text status" => {
+                    let index = if change == "contents status" { 3 } else { 5 };
+                    check.tickets[index].planned_from = None;
+                    check.ledger.observations[index].ticket.planned_from = None;
+                    let Evidence::File(file) = &mut check.ledger.observations[index].evidence
+                    else {
+                        panic!("file");
+                    };
+                    file.data = None;
+                }
+                "missing final grant" | "final extent" => {
+                    let Evidence::File(file) = &mut check.ledger.observations[165].evidence else {
+                        panic!("file");
+                    };
+                    if change == "missing final grant" {
+                        file.grant = None;
+                    } else {
+                        let frames = Frames::new(0);
+                        let mut bytes = status_body(&frames, 2, 51_200, [8; 2]);
+                        patch(&mut bytes, 16, 49);
+                        file.record = ironafs_proto::fs::FetchStatus::new(file.fid)
+                            .unwrap()
+                            .decode_record(&bytes)
+                            .unwrap();
+                        let fetch = file.data.as_mut().unwrap();
+                        assert!(fetch.plan.check_record(file.record, fetch.count).is_ok());
+                        file.agreement = Some(Err(ListingError::VolumeMismatch));
+                    }
+                }
+                "unfinished replay to binding" => {
+                    let index = check.ledger.edges[31].root_attempt.unwrap().0;
+                    let Evidence::File(file) = &mut check.ledger.observations[index].evidence
+                    else {
+                        panic!("file");
+                    };
+                    file.record = ironafs_proto::fs::FetchStatus::new(file.fid)
+                        .unwrap()
+                        .decode_record(&status_body(&Frames::new(0), 1, 51_200, [8; 2]))
+                        .unwrap();
+                    check.ledger.edges[31].completed = None;
+                }
+                "absent replay to binding" => {
+                    check.ledger.edges.truncate(30);
+                }
+                "handle locations" => {
+                    handle = Some(
+                        super::super::Locations::single(LocationEvidence {
+                            read_write_id: Some(VolumeId(VOLUME)),
+                            read_only_id: Some(VolumeId(VOLUME + 7)),
+                            server: Some(ironafs_proto::ServerUuid([5; 16])),
+                        })
+                        .unwrap(),
+                    );
+                }
+                "opening flag" => opening = true,
+                "trailing observation" => {
+                    let Evidence::File(file) = &mut check.ledger.observations[164].evidence else {
+                        panic!("file");
+                    };
+                    let frames = Frames::new(0);
+                    file.record = ironafs_proto::fs::FetchStatus::new(file.fid)
+                        .unwrap()
+                        .decode_record(&status_body(&frames, 2, 51_200, [0; 2]))
+                        .unwrap();
+                    let error = ListingError::Denied(Procedure::FetchStatus);
+                    file.grant = Some((Operation::ReadDirectory, false, Err(error)));
+                    outcome = Err(error);
+                }
+                "success for refusal" => {}
+                "refusal for success" => outcome = Err(ListingError::NameAbsent),
+                _ => panic!("unexpected substitution"),
+            }
+            let actual = claim_with(owner, check, opening, handle, outcome);
+            if actual != Err(PublishError::Stale) {
+                failures.push((change, actual));
+            }
+        });
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
