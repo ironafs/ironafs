@@ -135,15 +135,17 @@ fn depth_32_uses_169_tickets_for_an_unaligned_mebibyte() {
         };
         assert_eq!(data.as_bytes(), expected);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        let sent = requests_on_wire(&rig.script);
-        assert_eq!(sent.len() - before, 169);
-        for (index, (packet, _)) in sent[sent.len() - 4..].iter().enumerate() {
-            assert_eq!(
-                &packet[48..52],
-                &u32::try_from(17 + index * BLOCK).unwrap().to_be_bytes()
-            );
-            assert_eq!(&packet[56..60], &262_144_u32.to_be_bytes());
-        }
+        let after = rig.calls().len();
+        assert_eq!(after - before, 169);
+        assert_eq!(
+            rig.data_requests(after - 4),
+            [
+                (VOLUME, 17, 262_144),
+                (VOLUME, 262_161, 262_144),
+                (VOLUME, 524_305, 262_144),
+                (VOLUME, 786_449, 262_144),
+            ]
+        );
     }
     assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
 }

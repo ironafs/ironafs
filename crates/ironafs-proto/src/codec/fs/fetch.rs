@@ -473,17 +473,11 @@ impl<'a> FileAssembly<'a> {
     }
 
     fn file_length(reply: StatusReply) -> Result<u64, Error> {
-        let (length, _) = reply
-            .status
-            .extent()
-            .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "planning extent"))?;
-        check_fid(reply.fid, PROCEDURE)?;
-        let kind = reply.status.kind();
-        check_length(kind, length, ErrorKind::RangeNotSupported)?;
-        if kind != ObjectKind::File {
+        let plan = FetchPlan::from_status(reply, 0)?;
+        if plan.kind != ObjectKind::File {
             return Err(PROCEDURE.error(ErrorKind::RangeNotSupported, "kind"));
         }
-        Ok(length)
+        Ok(plan.length)
     }
 
     fn buffer_size(length: u64) -> Result<usize, Error> {
