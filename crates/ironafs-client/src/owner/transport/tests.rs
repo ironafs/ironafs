@@ -4,7 +4,7 @@
 //! Arbitration of prepared sends with internal connection state.
 
 use ironafs_rx::{
-    EndpointGeneration, NoReplyCause, RpcError,
+    ConnId, EndpointGeneration, NoReplyCause, RpcError,
     machine::{CallId, Start},
 };
 
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 use crate::{
     Close, Server,
-    owner::tests::{Site, open},
+    owner::tests::{Site, Socket, open},
 };
 
 mod send_limit;
@@ -553,19 +553,24 @@ fn count_exhaustion_stops_the_first_drain_at_that_receive() {
     }
 }
 
+fn ready_callback(site: &Site) -> (Owner<'_, Socket>, ConnId) {
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(120)))
+        .unwrap();
+    owner.turn();
+    let now = owner.clock.sample().unwrap();
+    let sponsor = owner.sponsor(now).unwrap();
+    queue_candidate(&mut owner, now, sponsor);
+    (owner, fs)
+}
+
 #[test]
 fn a_disallowed_endpoint_cannot_sponsor_a_ready_callback_reply() {
     for allowed in [true, false] {
         let site = Site::new();
-        let mut owner = site.owner();
-        let fs = open(&mut owner, Server::File);
-        owner
-            .begin(site.read(fs, Server::File, Duration::from_secs(120)))
-            .unwrap();
-        owner.turn();
-        let now = owner.clock.sample().unwrap();
-        let sponsor = owner.sponsor(now).unwrap();
-        queue_candidate(&mut owner, now, sponsor);
+        let (mut owner, _) = ready_callback(&site);
         if !allowed {
             owner = owner.with_allowed_endpoints(&[]);
         }
@@ -579,15 +584,7 @@ fn a_disallowed_endpoint_cannot_sponsor_a_ready_callback_reply() {
 fn deferred_retirement_refuses_a_ready_callback_reply() {
     for deferred in [false, true] {
         let site = Site::new();
-        let mut owner = site.owner();
-        let fs = open(&mut owner, Server::File);
-        owner
-            .begin(site.read(fs, Server::File, Duration::from_secs(120)))
-            .unwrap();
-        owner.turn();
-        let now = owner.clock.sample().unwrap();
-        let sponsor = owner.sponsor(now).unwrap();
-        queue_candidate(&mut owner, now, sponsor);
+        let (mut owner, fs) = ready_callback(&site);
         if deferred {
             owner.deferred_file_retirement = Some(fs);
         }

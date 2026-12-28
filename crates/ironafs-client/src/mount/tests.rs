@@ -123,6 +123,10 @@ impl<'owner, D> MountRunner<'_, 'owner, D> {
     pub(crate) fn test_owner(&mut self) -> &mut Owner<'owner, D> {
         self.owner
     }
+
+    pub(crate) fn test_last_ids(&self) -> (u64, u64, u64) {
+        self.tables.test_last_ids()
+    }
 }
 
 #[test]

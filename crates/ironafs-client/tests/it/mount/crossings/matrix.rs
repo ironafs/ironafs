@@ -5,6 +5,8 @@
 
 use super::*;
 
+const UNAVAILABLE_ENTRY_PATCHES: [(usize, u32); 3] = [(992, 0), (996, 0), (1008, 0x5000)];
+
 fn crossed(rig: &Rig, mount: &mut Runner<'_, '_>) -> NodeId {
     queue_edge(rig, &second_entry(rig, VOLUME + 2));
     let node = entry(lookup(rig, mount, ROOT));
@@ -178,10 +180,25 @@ fn each_incarnation_value_in_either_volume_finishes_only_the_used_handle() {
     }
 }
 
+fn queue_unavailable_entry(rig: &Rig, second_slot: bool, offset: usize, value: u32) {
+    let mut entry = if second_slot {
+        second_entry(rig, VOLUME + 2)
+    } else {
+        rig.frames.replies[0].clone()
+    };
+    patch(&mut entry, offset, value);
+    if second_slot {
+        queue_selection(rig);
+        rig.queue_location(&entry, None);
+    } else {
+        rig.location(&entry, None);
+    }
+}
+
 #[test]
 fn missing_values_binding_failure_and_rights_recover_with_cookies() {
     for second_slot in [false, true] {
-        for missing in [992, 996, 1008] {
+        for (offset, value) in UNAVAILABLE_ENTRY_PATCHES {
             let rig = Rig::new();
             let mut owner = rig.owner();
             qualified_start(&rig);
@@ -201,22 +218,7 @@ fn missing_values_binding_failure_and_rights_recover_with_cookies() {
                     entries: page.entries().len(),
                 },
             );
-            let mut entry = if second_slot {
-                second_entry(&rig, VOLUME + 2)
-            } else {
-                rig.frames.replies[0].clone()
-            };
-            patch(
-                &mut entry,
-                missing,
-                if missing == 1008 { 0x5000 } else { 0 },
-            );
-            if second_slot {
-                queue_selection(&rig);
-                rig.queue_location(&entry, None);
-            } else {
-                rig.location(&entry, None);
-            }
+            queue_unavailable_entry(&rig, second_slot, offset, value);
             refused(
                 rig.page(&mut mount, &handle, root, cookie),
                 VfsError::Offline,
@@ -654,28 +656,13 @@ fn assert_finished(
 #[test]
 fn crossed_opens_stop_at_each_missing_entry_value() {
     for second_slot in [false, true] {
-        for missing in [992, 996, 1008] {
+        for (offset, value) in UNAVAILABLE_ENTRY_PATCHES {
             let rig = Rig::new();
             let mut owner = rig.owner();
             qualified_start(&rig);
             let mut mount = start(&rig, &mut owner).unwrap();
             let node = crossed(&rig, &mut mount);
-            let mut entry = if second_slot {
-                second_entry(&rig, VOLUME + 2)
-            } else {
-                rig.frames.replies[0].clone()
-            };
-            patch(
-                &mut entry,
-                missing,
-                if missing == 1008 { 0x5000 } else { 0 },
-            );
-            if second_slot {
-                queue_selection(&rig);
-                rig.queue_location(&entry, None);
-            } else {
-                rig.location(&entry, None);
-            }
+            queue_unavailable_entry(&rig, second_slot, offset, value);
             let before = rig.calls().len();
             let (env, caller) = rig.caller(&mut mount);
             refused(

@@ -513,19 +513,7 @@ fn checked_refusals_after_a_prefix_still_need_its_tickets() {
                     VfsError::Access
                 },
             );
-            if broken {
-                rig.script.read(suspect());
-            }
-            assert_eq!(
-                mount.check(HeldReply::Answer),
-                if broken { Err(VfsError::Stale) } else { Ok(()) }
-            );
-            mount.settle(if broken {
-                SettledReply::NotAccepted
-            } else {
-                ACCEPTED
-            });
-            assert!(!mount.end());
+            verdicts::check_refusal(&rig, &mut mount, broken);
         }
     }
 }
@@ -557,17 +545,5 @@ fn target_refusal_after_self_prefix(broken: bool) {
         VfsError::Offline,
     );
     assert_eq!(rig.calls().len() - before, 13);
-    if broken {
-        rig.script.read(suspect());
-    }
-    assert_eq!(
-        mount.check(HeldReply::Answer),
-        if broken { Err(VfsError::Stale) } else { Ok(()) }
-    );
-    mount.settle(if broken {
-        SettledReply::NotAccepted
-    } else {
-        ACCEPTED
-    });
-    assert!(!mount.end());
+    verdicts::check_refusal(&rig, &mut mount, broken);
 }

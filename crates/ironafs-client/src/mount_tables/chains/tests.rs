@@ -8,6 +8,12 @@ use super::*;
 mod model;
 use crate::mount_tables::tests::file;
 
+impl Chains {
+    pub(in crate::mount_tables) fn test_last_id(&self) -> u64 {
+        self.last_id
+    }
+}
+
 fn edge(index: u32) -> Edge {
     Edge::new(file(1), b"point", file(index), VolumeSlot::Second, file(1)).unwrap()
 }

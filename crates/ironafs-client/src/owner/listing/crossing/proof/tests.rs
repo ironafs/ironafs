@@ -6,6 +6,7 @@
 use ironafs_proto::DataVersion;
 
 use super::*;
+use crate::owner::calls::tests::CancelOnSample;
 use crate::owner::listing::crossing::{
     CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput,
 };
@@ -14,12 +15,19 @@ use crate::{
     SettledReply,
 };
 use ironafs_proto::{Uniquifier, Vnode, VolumeId};
+use ironafs_rx::NotSentCause;
 use ironafs_test_support::{Flag, SeededRng};
 use ironafs_vfs::{
-    Attestation, BindingId, ContextId, CredentialGeneration, Envelope, Extensions, Mint, Name,
-    Reply, RequestId, VfsError,
+    Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, Envelope, Extensions, Mint,
+    Name, Reply, RequestId, VfsError,
 };
-use std::{net::Ipv4Addr, sync::Arc};
+use std::{
+    net::Ipv4Addr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use crate::owner::listing::tests::prepared::{fixture, script};
 
@@ -42,12 +50,13 @@ fn prepared_case(
     retirement: bool,
     verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck, Result<(), ListingError>),
 ) {
-    prepared_listing(retirement, None, verify);
+    prepared_listing(retirement, None, 0, verify);
 }
 
 fn prepared_listing(
     retirement: bool,
     snapshot: Option<(DataVersion, usize)>,
+    cancel_after_samples: usize,
     verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck, Result<(), ListingError>),
 ) {
     let frames = Frames::new(0);
@@ -102,7 +111,14 @@ fn prepared_listing(
         patch(&mut final_contents, 8 + 51_200 + 4, 1);
     }
     queue_body(&io, call + 2, endpoint(2), &final_contents);
-    let request = inputs(&time, &frames, Arc::new(Flag::default()));
+    let cancel = Arc::new(Flag::default());
+    let remaining = AtomicUsize::new(cancel_after_samples);
+    let clock = CancelOnSample {
+        clock: &time,
+        cancel: &cancel,
+        remaining: &remaining,
+    };
+    let request = inputs(&time, &frames, cancel.clone());
     let outcome = owner.prepare_crossing(
         &request,
         CrossingInput {
@@ -121,6 +137,9 @@ fn prepared_listing(
     } else if snapshot.is_none() {
         outcome.answer.unwrap();
     }
+    if cancel_after_samples != 0 {
+        owner.clock = &clock;
+    }
     verify(&mut owner, outcome.check.unwrap(), outcome.answer);
 }
 
@@ -131,7 +150,7 @@ fn continuation_claim_checks_the_fresh_directory_version_and_count() {
         ((DataVersion(22), 34), Err(ListingError::VolumeMismatch)),
         ((DataVersion(21), 35), Err(ListingError::VolumeMismatch)),
     ] {
-        prepared_listing(false, Some(snapshot), |owner, check, answer| {
+        prepared_listing(false, Some(snapshot), 0, |owner, check, answer| {
             let deadline = check.deadline;
             let result = owner.check_crossing(
                 check,
@@ -578,6 +597,75 @@ fn held_crossing_stops_on_policy_or_permit_loss() {
     }
 }
 
+const MOUNT_BINDING: BindingId = BindingId(5);
+
+fn start_mount<'mount, 'owner>(
+    owner: &'mount mut Owner<'owner, Script>,
+    frames: &'mount Frames,
+    holder: &[u8],
+    cap_draw: &'mount SeededRng,
+    cancel: Arc<Flag>,
+) -> MountRunner<'mount, 'owner, Script> {
+    let [binding, second] = crossing_entries(frames);
+    for (call, entry) in [(1, binding), (3, second)] {
+        queue_location(&owner.io, frames, &entry, call);
+    }
+    for call in [1, 2] {
+        queue_body(&owner.io, call, endpoint(2), holder);
+    }
+    MountRunner::start_two_volumes(
+        owner,
+        MountConfig {
+            volume: frames.name,
+            location: fixture::VL,
+            location_loopback_only: false,
+            file_addresses: &[fixture::FILE],
+            binding: MOUNT_BINDING,
+            context: ContextId(6),
+            generation: CredentialGeneration(7),
+            permitted_uid: 1000,
+        },
+        SECOND,
+        Mint::new(),
+        cap_draw,
+        cancel,
+    )
+    .unwrap()
+}
+
+fn arrival(mount: &mut MountRunner<'_, '_, Script>, id: u64) -> (Envelope, CallerCap) {
+    let env = Envelope {
+        binding: MOUNT_BINDING,
+        ingress: mount.arrive(RequestId(id)).unwrap(),
+        extensions: Extensions::new(),
+    };
+    (
+        env,
+        mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap(),
+    )
+}
+
+fn queue_location(io: &Script, frames: &Frames, entry: &[u8], call: u32) {
+    queue_body(io, call, endpoint(0), entry);
+    queue_body(io, call + 1, endpoint(0), &frames.replies[1]);
+}
+
+fn queue_crossing_selection(
+    io: &Script,
+    frames: &Frames,
+    second: &[u8],
+    contents: &[u8],
+    holder: &[u8],
+) {
+    let text = b"%vol.only2.";
+    let mut link = status_body(frames, 3, u32::try_from(text.len()).unwrap(), [8; 2]);
+    patch(&mut link, 36, 0o644);
+    for (call, body) in (3..).zip([holder, contents, &link, &data_body(text, &link)]) {
+        queue_body(io, call, endpoint(2), body);
+    }
+    queue_location(io, frames, second, 7);
+}
+
 #[test]
 fn veto_while_replaying_a_crossed_node_ends_the_mount() {
     let frames = Frames::new(0);
@@ -587,57 +675,17 @@ fn veto_while_replaying_a_crossed_node_ends_the_mount() {
     crate::owner::exhaust_suspect_count(&mut owner);
     let cap_draw = SeededRng::new(42);
     let [binding, second] = crossing_entries(&frames);
-    let address = &frames.replies[1];
     let (contents, holder) = fixture::crossing::full_holder(&frames);
-    let location = |call, entry: &[u8]| {
-        queue_body(&io, call, endpoint(0), entry);
-        queue_body(&io, call + 1, endpoint(0), address);
-    };
-    location(1, &binding);
-    location(3, &second);
-    for call in [1, 2] {
-        queue_body(&io, call, endpoint(2), &holder);
-    }
-    let scope = BindingId(5);
-    let mut mount = MountRunner::start_two_volumes(
+    let mut mount = start_mount(
         &mut owner,
-        MountConfig {
-            volume: frames.name,
-            location: fixture::VL,
-            location_loopback_only: false,
-            file_addresses: &[fixture::FILE],
-            binding: scope,
-            context: ContextId(6),
-            generation: CredentialGeneration(7),
-            permitted_uid: 1000,
-        },
-        SECOND,
-        Mint::new(),
+        &frames,
+        &holder,
         &cap_draw,
         Arc::new(Flag::default()),
-    )
-    .unwrap();
-
-    let arrival = |mount: &mut MountRunner<'_, '_, Script>, id| {
-        let env = Envelope {
-            binding: scope,
-            ingress: mount.arrive(RequestId(id)).unwrap(),
-            extensions: Extensions::new(),
-        };
-        (
-            env,
-            mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap(),
-        )
-    };
-    let text = b"%vol.only2.";
-    let mut link = status_body(&frames, 3, u32::try_from(text.len()).unwrap(), [8; 2]);
-    patch(&mut link, 36, 0o644);
+    );
     io.would_block();
-    location(5, &binding);
-    for (call, body) in (3..).zip([&holder, &contents, &link, &data_body(text, &link)]) {
-        queue_body(&io, call, endpoint(2), body);
-    }
-    location(7, &second);
+    queue_location(&io, &frames, &binding, 5);
+    queue_crossing_selection(&io, &frames, &second, &contents, &holder);
     queue_body(&io, 7, endpoint(2), &holder);
     let (env, caller) = arrival(&mut mount, 1);
     let root = mount.root();
@@ -661,7 +709,7 @@ fn veto_while_replaying_a_crossed_node_ends_the_mount() {
     assert!(!mount.end());
 
     io.would_block();
-    location(9, &binding);
+    queue_location(&io, &frames, &binding, 9);
     queue_body(&io, 8, endpoint(2), &holder);
     io.read(fixture::suspect());
     queue_body(&io, 9, endpoint(2), &contents);
@@ -681,6 +729,61 @@ fn veto_while_replaying_a_crossed_node_ends_the_mount() {
     assert_eq!(mount.check(HeldReply::Answer), Ok(()));
     mount.settle(accepted);
     assert!(mount.end());
+}
+
+#[test]
+fn cancel_during_checked_status_verdict_prevents_id_reservations() {
+    let results = [true, false].map(|lookup| {
+        let frames = Frames::new(0);
+        let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+        let cancel = Arc::new(Flag::default());
+        let remaining = Arc::new(AtomicUsize::new(0));
+        let clock = CancelOnSample {
+            clock: &time,
+            cancel: &cancel,
+            remaining: &remaining,
+        };
+        let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+        let cap_draw = SeededRng::new(42);
+        let (contents, holder) = fixture::crossing::full_holder(&frames);
+        let mut mount = start_mount(&mut owner, &frames, &holder, &cap_draw, cancel.clone());
+        mount.test_owner().clock = &clock;
+        let [binding, second] = crossing_entries(&frames);
+        io.would_block();
+        queue_location(&io, &frames, &binding, 5);
+        let status_call = if lookup {
+            queue_crossing_selection(&io, &frames, &second, &contents, &holder);
+            7
+        } else {
+            3
+        };
+        // Arm on receipt of the last status: receive, completion ACK, verdict.
+        let countdown = remaining.clone();
+        io.after_queued_reads(move || countdown.store(3, Ordering::SeqCst));
+        queue_body(&io, status_call, endpoint(2), &holder);
+        let (env, caller) = arrival(&mut mount, 1);
+        let root = mount.root();
+        let operation = if lookup {
+            MountRequest::Lookup {
+                caller: &caller,
+                parent: root,
+                name: Name::new(fixture::crossing::component(0).as_bytes()).unwrap(),
+            }
+        } else {
+            MountRequest::OpenDirectory {
+                caller: &caller,
+                node: root,
+            }
+        };
+        let answer = mount.answer(&env, operation);
+        assert_eq!(io.unread(), 0, "lookup={lookup}");
+        (answer.outcome.map(|_| ()), mount.test_last_ids())
+    });
+    assert_eq!(
+        results,
+        [(Err(VfsError::Interrupted), (1, 0, 0)); 2],
+        "crossed lookup and directory open outcomes and last node, handle, and chain IDs"
+    );
 }
 
 #[test]
@@ -1012,6 +1115,18 @@ fn claim_deadline_outranks_a_simultaneous_drain_refusal() {
         assert_eq!(
             claim(owner, check),
             Err(PublishError::Refused(ironafs_rx::NotSentCause::Deadline))
+        );
+    });
+}
+
+#[test]
+fn cancel_during_claim_deadline_refuses_crossing() {
+    // The empty drain samples at entry and exit, then the claim samples.
+    prepared_listing(false, None, 3, |owner, check, _| {
+        assert_eq!(owner.io.unread(), 0);
+        assert_eq!(
+            claim(owner, check),
+            Err(PublishError::Refused(NotSentCause::Cancelled))
         );
     });
 }
