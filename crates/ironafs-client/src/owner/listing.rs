@@ -1241,7 +1241,7 @@ impl VolumeRead<'_> {
             self.ledger()?.contents(
                 target
                     .as_ref()
-                    .map(|_| ())
+                    .map(|_| crossing::Contents::Link)
                     .map_err(|_| invalid_link_target().into()),
             )?;
             let Ok(target) = target else {
@@ -1349,7 +1349,11 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'_, impl Datagram>,
         fid: FileId,
     ) -> Result<(Directory, Status), ListingError> {
+        let operation = self.crossing.as_ref().and_then(|ledger| ledger.kind);
         self.list(owner, fid, false, |directory, status| {
+            if let Some(operation) = operation {
+                operation.directory_decision(status.status, directory.entry_count())?;
+            }
             Ok((directory, status.status))
         })
     }
@@ -1661,8 +1665,12 @@ impl VolumeRead<'_> {
             let fetched = self.decode_crossing_data(owner, plan, planning, &mut result)?;
             self.observe_grant(operation, true)?;
             let decoded = decode_body(fetched);
-            self.ledger()?
-                .contents(decoded.as_ref().map(|_| ()).map_err(|error| *error))?;
+            self.ledger()?.contents(
+                decoded
+                    .as_ref()
+                    .map(|directory| crossing::Contents::Directory(directory.entry_count()))
+                    .map_err(|error| *error),
+            )?;
             let directory = match decoded {
                 Ok(directory) => directory,
                 Err(error) => return self.defer_refusal(owner, error),

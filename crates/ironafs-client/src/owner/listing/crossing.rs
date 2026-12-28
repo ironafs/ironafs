@@ -7,7 +7,7 @@ use core::net::Ipv4Addr;
 use std::sync::Arc;
 
 use ironafs_proto::{
-    Error, ErrorKind, FileId, ObjectKind, Operation, Procedure, Uniquifier, Vnode,
+    DataVersion, Error, ErrorKind, FileId, ObjectKind, Operation, Procedure, Uniquifier, Vnode,
     fs::{self, FetchPlan, LinkKind, Status, StatusRecord, StatusReply},
     vl::{self, Lookup},
 };
@@ -16,8 +16,9 @@ use ironafs_time::{Deadline, Watch, WatchRef};
 use ironafs_vfs::Name;
 
 use super::{
-    ListingError, ListingFence, ListingRequest, Location, LocationEvidence, ReadMode, VolumeRead,
-    check_mount_link_length, decode_entry, directory_kind, entry_evidence, invalid_link_target,
+    ListingError, ListingFence, ListingRequest, Location, LocationEvidence, MAX_VOLUME_ID,
+    ReadMode, VolumeRead, check_mount_link_length, decode_entry, directory_kind, entry_evidence,
+    invalid_link_target,
 };
 use crate::{
     Datagram, Owner, PublishError, Server, Ticket,
@@ -28,8 +29,8 @@ use crate::{
 };
 
 mod proof;
+pub(super) use proof::{Contents, Evidence, FetchProof, FileObservation, Ledger};
 use proof::{EntryProof, MountText, Names};
-pub(super) use proof::{Evidence, FetchProof, FileObservation, Ledger};
 
 const STARTUP_TICKETS: usize = 6;
 
@@ -247,6 +248,44 @@ struct EntryValues {
     site: Result<(u32, vl::Site), Error>,
 }
 
+impl EntryValues {
+    /// Checks the retained shape of an accepted read/write lookup.
+    fn matches_decoder(self) -> bool {
+        let LocationEvidence {
+            read_write_id,
+            read_only_id,
+            server,
+        } = self.evidence;
+        if [read_write_id, read_only_id]
+            .into_iter()
+            .flatten()
+            .any(|id| !(1..=MAX_VOLUME_ID).contains(&id.0))
+        {
+            return false;
+        }
+        match self.site {
+            Ok((
+                0x1000 | 0x3000,
+                vl::Site {
+                    server: chosen,
+                    flags: 0x14,
+                },
+            )) => read_write_id.is_some() && server == Some(chosen),
+            Err(Error {
+                procedure: Procedure::GetEntryByName,
+                kind: ErrorKind::Offline,
+                field: "site flags",
+            }) => server.is_none(),
+            Err(Error {
+                procedure: Procedure::GetEntryByName,
+                kind: ErrorKind::Offline,
+                field: "volume id",
+            }) => read_write_id.is_none() && server.is_some(),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct EntryContext {
     slot: VolumeSlot,
@@ -341,7 +380,7 @@ pub(crate) enum CrossingOperation {
     Access,
     Information(ObjectKind),
     OpenDirectory,
-    ReadDirectory,
+    ReadDirectory(Option<(DataVersion, usize)>),
     Read { offset: u64, length: u64 },
     Link,
 }
@@ -349,8 +388,10 @@ pub(crate) enum CrossingOperation {
 impl CrossingOperation {
     pub(super) fn status_decision(self, status: StatusReply) -> Result<(), ListingError> {
         match self {
-            Self::Status => Ok(()),
-            Self::Information(kind) if status.status.kind() == kind => Ok(()),
+            Self::Status => check_attributes(status.status),
+            Self::Information(kind) if status.status.kind() == kind => {
+                check_attributes(status.status)
+            }
             Self::OpenDirectory => {
                 directory_kind(status)?;
                 FetchPlan::from_status(status, 0)
@@ -370,6 +411,33 @@ impl CrossingOperation {
             _ => Err(ListingError::VolumeMismatch),
         }
     }
+
+    pub(super) fn directory_decision(
+        self,
+        status: Status,
+        count: usize,
+    ) -> Result<(), ListingError> {
+        if let Self::ReadDirectory(Some(previous)) = self
+            && status.extent().map(|(_, version)| (version, count)) != Some(previous)
+        {
+            return Err(ListingError::VolumeMismatch);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_attributes(status: Status) -> Result<(), ListingError> {
+    if status.kind() == ObjectKind::Link && status.link_kind(None).is_none() {
+        return Err(ListingError::LinkOrMount);
+    }
+    status.client_mtime().map(|_| ()).map_err(|_| {
+        Error {
+            procedure: Procedure::FetchStatus,
+            kind: ErrorKind::ReplyInvalid,
+            field: "status.client_mtime",
+        }
+        .into()
+    })
 }
 
 pub(crate) struct CrossingDecision {
@@ -586,6 +654,7 @@ impl VolumeRead<'_> {
         super::check_path(&[name])?;
         let child = self.crossing_lookup(owner, parent, name, None)?;
         if child.status.kind() != ObjectKind::Link || child.status.link_kind(None).is_some() {
+            check_attributes(child.status)?;
             return Ok((child.fid, child.status, None));
         }
         let ledger = self.ledger()?;
@@ -593,6 +662,7 @@ impl VolumeRead<'_> {
         let binding = ledger.binding().ok_or(ListingError::VolumeMismatch)?;
         let (root, edge) =
             self.follow_edge(owner, child, None, (binding, binding.address), depth)?;
+        check_attributes(root)?;
         Ok((edge.root, root, Some(edge)))
     }
 

@@ -439,6 +439,20 @@ impl HandleUse<'_> {
         Ok(())
     }
 
+    /// Returns the version and count for a continuation after cookie admission.
+    pub(crate) fn page_snapshot(
+        &self,
+        cookie: Cookie,
+    ) -> Result<Option<(DataVersion, usize)>, VfsError> {
+        if cookie == Cookie::START {
+            return Ok(None);
+        }
+        let HandleState::Directory(Some(snapshot)) = &self.record.state else {
+            return Err(VfsError::Stale);
+        };
+        Ok(Some((snapshot.version, snapshot.count)))
+    }
+
     /// Builds a page from the freshly granted directory and reserves its effect.
     ///
     /// # Errors
@@ -462,7 +476,7 @@ impl HandleUse<'_> {
             *snapshot,
             cookie,
             version,
-            directory.entries().count(),
+            directory.entry_count(),
             directory.entries(),
             budget,
         )?;

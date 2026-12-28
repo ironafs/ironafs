@@ -20,7 +20,7 @@ mod calls;
 mod listing;
 pub(crate) use listing::crossing::{
     CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput, CrossingOperation,
-    CrossingOutcome,
+    CrossingOutcome, check_attributes,
 };
 pub(crate) use listing::{FileRead, VolumeRead};
 mod send_limit;
