@@ -87,12 +87,12 @@ fn start_watchers(
         .name("mount-parent".into())
         .spawn(move || {
             watch_parent(&mut parent_pipe);
-            ProcessLimit::cutoff();
         })?;
     thread::Builder::new()
         .name("mount-mark".into())
         .spawn(move || {
             watch_mark(&watcher_clock, times.mark(), |step| OsTime.sleep(step));
+            ProcessLimit::cutoff();
         })?;
     let limit = ProcessLimit {
         times,
@@ -226,7 +226,7 @@ pub fn run_timed_parent(
         let before_mark = clean_sample(&clock).is_ok_and(|now| !times.mark().has_passed(now.boot));
         let detached = timed_detach(target, mount_id, &clock, times.end(), mode.detach_wait());
         let status = status?;
-        let child = if status.signal() == Some(SIGABRT) {
+        let child = if status.success() || status.signal() == Some(SIGABRT) {
             ChildEnd::Aborted
         } else if status.success() {
             ChildEnd::Success
@@ -279,7 +279,7 @@ pub(in crate::mount) fn timed_detach(
         }
     }
     detach(target, mount_id)?;
-    Ok(true)
+    Ok(false)
 }
 
 /// Runs one umount directly so that killing it leaves no wrapper or inner process.
