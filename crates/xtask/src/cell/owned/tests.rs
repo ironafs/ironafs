@@ -363,6 +363,8 @@ fn remove_takes_either_engines_words_about_the_removed_image() {
 fn remove_is_not_confirmed_by_words_about_another_image_or_before_another_error() {
     let other = format!("sha256:{}", "0".repeat(64));
     for words in [
+        format!("Error: no such object: {other}"),
+        format!("Error: no such object: {IMAGE}\nError: the engine stopped"),
         format!("Error: No such image: {other}"),
         format!("Error: {other}: image not known"),
         format!("Error: No such image: {IMAGE}\nError: the engine stopped"),

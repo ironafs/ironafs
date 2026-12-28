@@ -388,14 +388,17 @@ fn wait_outcomes_keep_their_order() {
 #[test]
 fn wait_on_a_latched_deadline_fails_after_the_fault_clears() {
     let clock = at(10, 5, 100);
-    let deadline = boot_deadline(&clock, Duration::from_secs(3));
+    let boot = boot_deadline(&clock, Duration::from_secs(3));
+    let awake = awake_deadline(&clock, Duration::from_secs(3));
     clock.set_failing(ClockKind::Awake, true);
     assert_eq!(clock.awake(), Err(ClockError::new(ClockKind::Awake)));
     clock.set_failing(ClockKind::Awake, false);
-    assert_eq!(
-        clock.wait(&Flag::set(), &deadline, &Flag::default()),
-        Waited::ClockFailed
-    );
+    for deadline in [boot, awake] {
+        assert_eq!(
+            clock.wait(&Flag::set(), &deadline, &Flag::default()),
+            Waited::ClockFailed
+        );
+    }
 }
 
 #[test]

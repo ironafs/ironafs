@@ -260,9 +260,14 @@ fn a_second_init_while_one_is_pending_is_refused() {
     // The refusal answers the second INIT and settles nothing.
     session.finish(refusal).unwrap();
     assert_eq!(session.minor(), None);
+    assert_eq!(refused(&mut session, &init(3, 46)), Malformed::InitPending);
     let (reply, _) = reply.answer(&config());
     session.finish(reply).unwrap();
     assert_eq!(session.minor(), Some(40));
+
+    // After negotiation a pending refusal does not hold the INIT guard.
+    assert_eq!(refused(&mut session, &init(4, 40)), Malformed::InitAgain);
+    assert_eq!(refused(&mut session, &init(5, 40)), Malformed::InitAgain);
 }
 
 #[test]
@@ -298,6 +303,27 @@ fn a_no_reply_request_with_a_pending_id_is_refused() {
             other => panic!("opcode {opcode} not refused: {other:?}"),
         }
     }
+}
+
+#[test]
+fn pending_cap_precedes_a_second_init() {
+    let mut session = Session::new();
+    assert!(matches!(
+        session.decode(&init(1, 40)),
+        Ok((_, Request::Init { .. }))
+    ));
+    let cap = u64::try_from(super::MAX_PENDING).unwrap();
+    for unique in 2..=cap {
+        assert_eq!(
+            refused(&mut session, &init(unique, 40)),
+            Malformed::InitPending
+        );
+    }
+    assert_eq!(
+        refused(&mut session, &init(cap + 1, 40)),
+        Malformed::Overloaded
+    );
+    assert_eq!(session.pending(), super::MAX_PENDING);
 }
 
 #[test]

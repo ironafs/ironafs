@@ -44,7 +44,7 @@ fn row(id: &str, implemented: bool, code: Option<Code>) -> Row {
 }
 
 /// The clause cells of a row for `clock_gettime`, as point 2 writes them.
-fn clock_columns() -> [String; 5] {
+pub(super) fn clock_columns() -> [String; 5] {
     [
         "`targets(linux)`".into(),
         "`decl(clock_gettime, \"int(clockid_t, struct timespec *)\")`".into(),
@@ -118,6 +118,40 @@ fn binding_problems(found: &[Violation]) -> Vec<&str> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn name_ref_problem_refuses_patterns_of_the_wrong_kind_and_shadowed_imports() {
+    use super::grammar::{BINDING_SHADOWS, NameRef, PATTERN_KIND, Want};
+    use super::resolve::{Class, Modules};
+
+    let source = file("src/mem_wipe.rs", "use core::sync::atomic::compiler_fence;");
+    let modules = Modules::new(
+        LINUX,
+        [(source.path.as_path(), &source.scan.facts, Class::Row)],
+        BTreeSet::new(),
+    );
+    for (path, want, reason) in [
+        ("core::option::Option::Some", Want::Constant, PATTERN_KIND),
+        (
+            "core::option::Option::None",
+            Want::Constructor,
+            PATTERN_KIND,
+        ),
+        ("Some", Want::Imported, PATTERN_KIND),
+        ("compiler_fence", Want::Imported, BINDING_SHADOWS),
+    ] {
+        let name = NameRef {
+            path: path.into(),
+            line: 1,
+            want,
+        };
+        assert_eq!(
+            super::name_ref_problem(&modules, &source.path, &name),
+            Some(reason),
+            "{path}"
+        );
+    }
 }
 
 #[test]

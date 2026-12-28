@@ -332,12 +332,22 @@ fn complete_rows_rejects_mirrored_removal() {
     );
 }
 
+#[track_caller]
+fn assert_row_count_problem(inventory: &Inventory, adr: &str, rows: usize) {
+    let expected = format!(
+        "sites.json has {} rows and the ADR's table {rows}: the copy holds every row",
+        inventory.rows.len()
+    );
+    assert!(problems(inventory, adr).contains(&expected));
+}
+
 #[test]
 fn complete_rows_rejects_missing_adr_tail() {
     let table = Table::extended();
     let changed = replace_once(&table.adr, &format!("\n{EXTRA}"), "");
     assert_eq!(changed, adr_text());
     let position = table.expected.len();
+    assert_row_count_problem(&table.inventory, &changed, EXPECTED.len());
     assert_eq!(
         complete_rows(&changed, &table.inventory, &table.expected).unwrap_err(),
         [
@@ -352,6 +362,7 @@ fn complete_rows_rejects_missing_copy_tail() {
     let mut table = Table::extended();
     let removed = table.inventory.rows.pop().unwrap();
     assert_eq!(removed.id, "fixture-call");
+    assert_row_count_problem(&table.inventory, &table.adr, table.expected.len());
     assert_eq!(
         complete_rows(&table.adr, &table.inventory, &table.expected).unwrap_err(),
         [format!(
@@ -1829,7 +1840,7 @@ fn problems_name_each_planted_departure() {
             "block kind `poke`",
         ),
         (
-            "a row removed",
+            "a row renamed",
             text.replacen("\"id\": \"darwin-clock\"", "\"id\": \"darwin-clocks\"", 1),
             "differs from the ADR's row",
         ),

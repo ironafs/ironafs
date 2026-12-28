@@ -32,7 +32,7 @@ fn name_accepts_other_dot_names() {
 
 #[test]
 fn name_refuses_a_slash_anywhere() {
-    for bytes in [&b"/"[..], b"a/b", b"/a", b"a/"] {
+    for bytes in [&b"/"[..], b"a/b", b"/a", b"a/", b"\0/"] {
         assert_eq!(Name::new(bytes).unwrap_err(), NameError::Slash, "{bytes:?}");
     }
 }
@@ -52,7 +52,9 @@ fn name_cap_is_linux_name_max() {
 #[test]
 fn name_of_255_bytes_is_accepted_and_of_256_is_refused() {
     assert_eq!(Name::new(&[b'a'; 255]).unwrap().as_bytes().len(), 255);
-    assert_eq!(Name::new(&[b'a'; 256]).unwrap_err(), NameError::TooLong);
+    for byte in [b'a', b'/', 0] {
+        assert_eq!(Name::new(&[byte; 256]).unwrap_err(), NameError::TooLong);
+    }
 }
 
 #[test]
