@@ -235,12 +235,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     #[must_use]
     pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
         self.pending_read = None;
-        self.take_with(|_| true)
+        self.take_with(true, |_| true)
     }
 
     /// A discarded whole reply can keep its connection only if it fits the call.
     fn take_with(
         &mut self,
+        retry: bool,
         fits: impl FnOnce(&[u8]) -> bool,
     ) -> Option<Result<ResultReply, CallError>> {
         self.finish_close();
@@ -252,7 +253,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let verdict = self.verdict(&call, &outcome);
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
-        if !bad_discard
+        if retry
+            && !bad_discard
             && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
             && !call.retried
@@ -351,19 +353,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     _ => CallError::Stale,
                 })?;
         }
-        self.fetch_with_link(call, |_| true).map(|(reply, _)| reply)
+        self.fetch_with_link(call, true, |_| true)
+            .map(|(reply, _)| reply)
     }
 
     /// Returns the admitted link only with the call's accepted reply.
     pub(super) fn fetch_with_link(
         &mut self,
         call: Call<'_>,
+        retry: bool,
         mut fits: impl FnMut(&[u8]) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), CallError> {
         let link = self.begin_call(call).map_err(CallError::Rpc)?;
         loop {
             let idle = self.turn();
-            if let Some(result) = self.take_with(&mut fits) {
+            if let Some(result) = self.take_with(retry, &mut fits) {
                 return result.map(|reply| (reply, link));
             }
             if idle && let Some(call) = &self.active {
@@ -519,7 +523,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             let mut empty = false;
             for _ in 0..READ_BATCH.min(DRAIN_LIMIT - receives) {
                 let result = self.receive(Some(&mut receives));
-                self.publication_fence(tickets, cancel)?;
+                self.publication_fence(tickets, cancel, true)?;
                 match result {
                     Ok(Io::WouldBlock) => {
                         empty = true;
@@ -545,9 +549,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         cancel: &dyn Watch,
         deadline: Option<Deadline>,
     ) -> Result<(), PublishError> {
-        self.publication_fence(tickets, cancel)?;
+        self.publication_fence(tickets, cancel, true)?;
         let sample = self.observe();
-        self.publication_fence(tickets, cancel)?;
+        self.publication_fence(tickets, cancel, true)?;
         check_times(
             tickets
                 .iter()
@@ -562,10 +566,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(())
     }
 
-    fn publication_fence(
+    pub(super) fn publication_fence(
         &self,
         tickets: &[Ticket],
         cancel: &dyn Watch,
+        requires_open: bool,
     ) -> Result<Option<Connection<'a>>, PublishError> {
         self.check(Server::Location, None, false)
             .map_err(PublishError::Refused)?;
@@ -575,7 +580,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let mut link = None;
         for ticket in tickets {
             link = self
-                .check_ticket_link(ticket, true)
+                .check_ticket_link(ticket, requires_open)
                 .map_err(PublishError::Refused)?;
         }
         if cancel.is_set() {
@@ -591,7 +596,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         end: PublicationEnd,
         volume: Option<VolumeId>,
     ) -> Result<(Stamp, Connection<'a>), PublishError> {
-        let link = self.publication_fence(tickets, cancel)?;
+        let link = self.publication_fence(tickets, cancel, true)?;
         let now = self.observe().map_err(PublishError::Refused)?;
         if cancel.is_set() {
             return Err(PublishError::Refused(NotSentCause::Cancelled));

@@ -41,7 +41,13 @@ pub struct FetchPlan {
     data_cap: u64,
     reply_cap: u64,
     whole_file: bool,
-    symbolic_link: bool,
+    link: Option<LinkFetch>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkFetch {
+    Symbolic,
+    MountText(DataVersion),
 }
 
 impl FetchPlan {
@@ -95,7 +101,7 @@ impl FetchPlan {
             data_cap,
             reply_cap,
             whole_file: false,
-            symbolic_link: false,
+            link: None,
         })
     }
 
@@ -123,7 +129,29 @@ impl FetchPlan {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
         }
         let mut plan = Self::from_status(reply, 0)?;
-        plan.symbolic_link = true;
+        plan.link = Some(LinkFetch::Symbolic);
+        Ok(plan)
+    }
+
+    /// Plans one whole fetch of a no-execute link.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the wrong kind or a length outside the mount profile.
+    pub fn for_mount_text(reply: StatusReply) -> Result<Self, Error> {
+        if reply.status.kind() != ObjectKind::Link || reply.status.link_kind(None).is_some() {
+            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "mount text kind"));
+        }
+        let Some((_, version)) = reply
+            .status
+            .extent()
+            .filter(|(length, _)| (1..LINK_MAX).contains(length))
+        else {
+            return Err(PROCEDURE.error(ErrorKind::ReplyInvalid, "mount text length"));
+        };
+        let mut plan = Self::from_status(reply, 0)?;
+        plan.wanted = DIRECTORY_REQUEST;
+        plan.link = Some(LinkFetch::MountText(version));
         Ok(plan)
     }
 
@@ -211,7 +239,10 @@ impl FetchPlan {
             StatusRecord::Known(reply) if reply.status.kind() == self.kind => reply,
             _ => return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "kind")),
         };
-        if self.symbolic_link && reply.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+        if self.link.is_some_and(|link| {
+            (link == LinkFetch::Symbolic)
+                != (reply.status.link_kind(None) == Some(LinkKind::SymbolicLink))
+        }) {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "link kind"));
         }
         let whole = self.kind == ObjectKind::Directory
@@ -225,6 +256,11 @@ impl FetchPlan {
         }
         if self.kind == ObjectKind::Link && (count != self.length || count != length) {
             return Err(mismatch);
+        }
+        if let Some(LinkFetch::MountText(planned)) = self.link
+            && version != planned
+        {
+            return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "mount text version"));
         }
         Ok(FetchReply {
             data,

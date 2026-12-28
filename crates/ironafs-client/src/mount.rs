@@ -5,7 +5,7 @@
 
 use core::{fmt, net::Ipv4Addr, time::Duration};
 
-use ironafs_proto::ObjectKind;
+use ironafs_proto::{FileId, ObjectKind};
 use ironafs_time::{Deadline, Rng, WatchRef};
 use ironafs_vfs::{
     AccessMask, Attestation, BindingId, ByteRange, CallerCap, Completion, ContextId, Cookie,
@@ -393,6 +393,30 @@ impl fmt::Debug for MountConfig<'_> {
 }
 
 impl MountConfig<'_> {
+    /// Verifies both read/write locations and roots under one startup deadline.
+    ///
+    /// Returns the binding root identity. The second volume must be qualified
+    /// afresh when a request first selects it.
+    ///
+    /// # Errors
+    ///
+    /// Refuses bad names, disqualified locations, unavailable or wrong-kind
+    /// roots and failed startup fences.
+    pub fn qualify_volume_pair(
+        &self,
+        owner: &mut Owner<'_, impl Datagram>,
+        second: &[u8],
+        cancel: WatchRef,
+    ) -> Result<FileId, VfsError> {
+        let (ingress, deadline) = owner
+            .mount_ingress(RequestId(0), cancel, REQUEST_TIME)
+            .map_err(error::not_sent)?;
+        let request = self.listing_request(deadline, ingress.cancel);
+        owner
+            .start_crossing(&request, second)
+            .map_err(listing_error)
+    }
+
     fn listing_request(&self, deadline: Deadline, cancel: WatchRef) -> ListingRequest<'_> {
         ListingRequest {
             volume: self.volume,

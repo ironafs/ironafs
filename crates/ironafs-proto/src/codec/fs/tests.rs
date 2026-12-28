@@ -6,6 +6,7 @@
 use alloc::format;
 
 use super::*;
+use crate::{Uniquifier, Vnode, VolumeId};
 
 #[test]
 fn any_execute_bit_classifies_a_wire_link_without_text() {
@@ -55,7 +56,7 @@ fn mount_text_requires_a_marker_names_and_final_dot() {
         "#A-b.Example.:v.",
         &format!("%{cell}:{volume}."),
     ] {
-        assert!(is_mount_point(text.as_bytes()), "{text}");
+        assert!(mount_target(text.as_bytes()).is_some(), "{text}");
     }
     for text in [
         b"".as_slice(),
@@ -77,6 +78,64 @@ fn mount_text_requires_a_marker_names_and_final_dot() {
         format!("#{label}a:v.").as_bytes(),
         format!("#{cell}b:v.").as_bytes(),
     ] {
-        assert!(!is_mount_point(text), "{text:?}");
+        assert!(mount_target(text).is_none(), "{text:?}");
     }
+}
+
+#[test]
+fn lab_mount_target_requires_read_write_and_no_cell() {
+    assert_eq!(
+        read_write_mount_target(b"%Exact."),
+        Some(b"Exact".as_slice())
+    );
+    for text in [
+        b"#Exact.".as_slice(),
+        b"%cell:Exact.",
+        b"%Exact",
+        b"%Ex/act.",
+        b"%Ex\0act.",
+        b"%Ex act.",
+    ] {
+        assert_eq!(read_write_mount_target(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn mount_text_plan_checks_length_and_encodes_the_whole_text_count() {
+    let mut reply = StatusReply {
+        fid: FileId {
+            volume: VolumeId(1),
+            vnode: Vnode(2),
+            uniquifier: Uniquifier(3),
+        },
+        status: Status {
+            kind: ObjectKind::Link,
+            links: 1,
+            extent: None,
+            owner: DisplayId(0),
+            group: DisplayId(0),
+            masks: [8, 8],
+            mode: 0o644,
+            mode_high_bits: 0,
+            mtime: client_mtime(0),
+        },
+        callback: [0; PROMISE_SIZE],
+        volume_sync: [0; SYNC_SIZE],
+    };
+    for length in [0, 4096] {
+        reply.status.extent = Some((length, DataVersion(1)));
+        let error = FetchPlan::for_mount_text(reply).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ReplyInvalid);
+    }
+    reply.status.extent = Some((4095, DataVersion(1)));
+    let plan = FetchPlan::for_mount_text(reply).unwrap();
+    assert_eq!(plan.data_cap(), 4095);
+    let bytes = plan.encode().unwrap();
+    assert_eq!(&bytes[20..24], &0_u32.to_be_bytes());
+    assert_eq!(&bytes[28..32], &999_999_999_u32.to_be_bytes());
+    reply.status.mode |= 0o100;
+    assert_eq!(
+        FetchPlan::for_mount_text(reply).unwrap_err().kind,
+        ErrorKind::FetchObjectMismatch
+    );
 }

@@ -18,10 +18,10 @@ const OPERATIONS: [Operation; 6] = [
 fn unknown_bits_grant_nothing() {
     for kind in [ObjectKind::File, ObjectKind::Directory, ObjectKind::Link] {
         for mask in 0..128 {
-            let bare = grants_from_afs3(kind, Afs3Rights(mask, mask), 0);
             for unknown in (7..32).map(|bit| 1 << bit).chain([!0x7f]) {
                 let decorated = mask | unknown;
                 for mode in [0, 0o400, 0o100, 0o777, 0o7777, u32::MAX] {
+                    let bare = grants_from_afs3(kind, Afs3Rights(mask, mask), mode);
                     let equal = grants_from_afs3(kind, Afs3Rights(decorated, decorated), mode);
                     assert_eq!(equal, bare, "{kind:?}, {mask:#x}, {unknown:#x}, {mode:#o}");
                 }
@@ -137,5 +137,54 @@ fn granted_operations_with_any_mode_are_a_subset_of_full_mode() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn mount_text_denial_requires_a_no_execute_link_and_agreed_masks() {
+    for (kind, masks, mode, expected) in [
+        (ObjectKind::Link, Afs3Rights(0, 0), 0o644, Decision::Denied),
+        (
+            ObjectKind::Link,
+            Afs3Rights(8, 8),
+            0o644,
+            Decision::Undecided,
+        ),
+        (
+            ObjectKind::Link,
+            Afs3Rights(0, 8),
+            0o644,
+            Decision::Undecided,
+        ),
+        (
+            ObjectKind::Link,
+            Afs3Rights(8, 0),
+            0o644,
+            Decision::Undecided,
+        ),
+        (
+            ObjectKind::Link,
+            Afs3Rights(0, 0),
+            0o645,
+            Decision::Undecided,
+        ),
+        (
+            ObjectKind::File,
+            Afs3Rights(0, 0),
+            0o644,
+            Decision::Undecided,
+        ),
+        (
+            ObjectKind::Directory,
+            Afs3Rights(0, 0),
+            0o644,
+            Decision::Undecided,
+        ),
+    ] {
+        assert_eq!(
+            grants_from_afs3(kind, masks, mode).decision(Operation::ReadMountText),
+            expected,
+            "{kind:?}, {masks:?}, {mode:#o}"
+        );
     }
 }

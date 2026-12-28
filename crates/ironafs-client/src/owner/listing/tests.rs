@@ -307,15 +307,13 @@ fn full_ticket_store_refuses_another_call() {
     };
     // The legal maximum path and file size fill this store at the last
     // fetch. Seed it directly to exercise an attempted extra call.
-    let mut read = VolumeRead {
-        mount: false,
-        request: &request,
+    let mut read = VolumeRead::new(
+        &request,
+        ReadMode::Standalone,
         location,
-        connection: fs,
-        tickets: vec![ticket; 83],
-        directory_versions: Vec::new(),
-        publication: None,
-    };
+        fs,
+        vec![ticket; 83],
+    );
     assert_eq!(read.reserve_ticket(), Err(ListingError::CallLimit));
 }
 
