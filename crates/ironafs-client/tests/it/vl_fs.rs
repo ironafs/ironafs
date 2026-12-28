@@ -3,6 +3,9 @@
 
 //! Reduced VL and FS vectors with independent listing request and reply bodies.
 
+#[path = "vl_fs/crossing.rs"]
+pub(crate) mod crossing;
+
 use std::{net::Ipv4Addr, sync::Arc};
 
 use ironafs_proto::ServerUuid;
@@ -10,24 +13,24 @@ use ironafs_rx::Peer;
 use ironafs_test_support::{Flag, wire::read_fixture};
 
 use super::client::ListingRequest;
-pub(super) use super::script::FILE;
+pub(crate) use super::script::FILE;
 use super::script::{LOCAL, Script, Time, packet, peer};
 
-pub(super) const VL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
-pub(super) const SERVER: ServerUuid = ServerUuid([
+pub(crate) const VL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
+pub(crate) const SERVER: ServerUuid = ServerUuid([
     1, 35, 69, 103, 137, 171, 28, 222, 129, 240, 2, 0, 198, 0, 127, 1,
 ]);
-pub(super) const VOLUME: u32 = 0x2000_0009;
-pub(super) const STATUS_START: usize = 8 + 2048;
+pub(crate) const VOLUME: u32 = 0x2000_0009;
+pub(crate) const STATUS_START: usize = 8 + 2048;
 
-pub(super) struct Frames {
+pub(crate) struct Frames {
     pub name: &'static [u8],
     pub requests: [Vec<u8>; 4],
     pub replies: [Vec<u8>; 4],
 }
 
 impl Frames {
-    pub(super) fn new(shape: usize) -> Self {
+    pub(crate) fn new(shape: usize) -> Self {
         let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ironafs-proto/tests/fixtures");
         let capture = |name: &str| read_fixture(&directory, name);
@@ -71,11 +74,11 @@ impl Frames {
         }
     }
 
-    pub(super) fn queue(&self, script: &Script, step: usize, call: u32) {
+    pub(crate) fn queue(&self, script: &Script, step: usize, call: u32) {
         self.queue_from(script, step, call, endpoint(step));
     }
 
-    pub(super) fn queue_from(
+    pub(crate) fn queue_from(
         &self,
         script: &Script,
         step: usize,
@@ -86,7 +89,7 @@ impl Frames {
     }
 }
 
-pub(super) fn inputs<'a>(time: &Time, frames: &'a Frames, cancel: Arc<Flag>) -> ListingRequest<'a> {
+pub(crate) fn inputs<'a>(time: &Time, frames: &'a Frames, cancel: Arc<Flag>) -> ListingRequest<'a> {
     ListingRequest {
         volume: frames.name,
         location: VL,
@@ -97,14 +100,14 @@ pub(super) fn inputs<'a>(time: &Time, frames: &'a Frames, cancel: Arc<Flag>) -> 
     }
 }
 
-pub(super) fn driver() -> Script {
+pub(crate) fn driver() -> Script {
     let script = Script::default();
     script.allow_peer(endpoint(0).0);
     script.would_block();
     script
 }
 
-pub(super) fn queue_body(
+pub(crate) fn queue_body(
     script: &Script,
     call: u32,
     (peer, service, connection): (Peer, u16, u32),
@@ -132,7 +135,7 @@ pub(super) fn queue_body(
     }
 }
 
-pub(super) fn endpoint(step: usize) -> (Peer, u16, u32) {
+pub(crate) fn endpoint(step: usize) -> (Peer, u16, u32) {
     if step < 2 {
         (Peer((VL, 7003).into()), 52, 4)
     } else {
@@ -140,15 +143,15 @@ pub(super) fn endpoint(step: usize) -> (Peer, u16, u32) {
     }
 }
 
-pub(super) fn patch(bytes: &mut [u8], at: usize, value: u32) {
+pub(crate) fn patch(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
 }
 
-pub(super) fn suspect() -> Vec<u8> {
+pub(crate) fn suspect() -> Vec<u8> {
     packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes())
 }
 
-pub(super) fn requests_on_wire(script: &Script) -> Vec<(Vec<u8>, Peer)> {
+pub(crate) fn requests_on_wire(script: &Script) -> Vec<(Vec<u8>, Peer)> {
     script
         .writes()
         .into_iter()
@@ -157,11 +160,11 @@ pub(super) fn requests_on_wire(script: &Script) -> Vec<(Vec<u8>, Peer)> {
         .collect()
 }
 
-pub(super) fn wire_words(words: &[u32]) -> Vec<u8> {
+pub(crate) fn wire_words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_be_bytes()).collect()
 }
 
-pub(super) fn status_body(frames: &Frames, kind: u32, length: u32, masks: [u32; 2]) -> Vec<u8> {
+pub(crate) fn status_body(frames: &Frames, kind: u32, length: u32, masks: [u32; 2]) -> Vec<u8> {
     let mut reply = frames.replies[2].clone();
     patch(&mut reply, 4, kind);
     patch(&mut reply, 12, length);
@@ -170,7 +173,7 @@ pub(super) fn status_body(frames: &Frames, kind: u32, length: u32, masks: [u32; 
     reply
 }
 
-pub(super) fn data_body(payload: &[u8], status: &[u8]) -> Vec<u8> {
+pub(crate) fn data_body(payload: &[u8], status: &[u8]) -> Vec<u8> {
     let mut reply = wire_words(&[0, u32::try_from(payload.len()).unwrap()]);
     reply.extend(payload);
     reply.extend(status);

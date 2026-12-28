@@ -8,6 +8,9 @@ use ironafs_vfs::VfsError;
 
 use super::sorted_map::SortedMap;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) const MAX_DEPTH: usize = 32;
 const MAX_RECORDS: usize = 65_536;
 const MAX_USERS: usize = 132_096;

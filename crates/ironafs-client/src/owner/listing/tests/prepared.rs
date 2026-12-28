@@ -11,13 +11,13 @@ use crate as client;
     dead_code,
     reason = "rule 15: the shared listing fixture also serves integration tests"
 )]
-mod fixture;
+pub(in crate::owner::listing) mod fixture;
 #[path = "../../../../tests/it/script.rs"]
 #[expect(
     dead_code,
     reason = "rule 15: the shared transport also scripts low-level integration cases"
 )]
-mod script;
+pub(in crate::owner::listing) mod script;
 
 use fixture::{Frames, STATUS_START, VOLUME, driver, endpoint, inputs, patch, queue_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};

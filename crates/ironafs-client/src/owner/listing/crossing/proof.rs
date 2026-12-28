@@ -18,6 +18,9 @@ use super::{
 
 use super::super::require_extent;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_TICKETS: usize = 170;
 const PROOF_BYTES: usize = 170 * 1024;
 
@@ -472,7 +475,12 @@ impl Ledger {
                             .find(|edge| edge.target == slot)
                             .map(|edge| edge.root),
                     };
-                    if entry.context.expected != expected
+                    if entry.entry.evidence.server.is_some_and(|server| {
+                        entry
+                            .entry
+                            .site
+                            .is_ok_and(|(_, site)| site.server != server)
+                    }) || entry.context.expected != expected
                         || route != entry.route
                         || ticket.server != Server::Location
                         || ticket.planned_from.is_some()

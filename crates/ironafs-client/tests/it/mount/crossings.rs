@@ -5,6 +5,9 @@
 
 use super::*;
 
+mod depth;
+mod matrix;
+
 const SECOND: &[u8] = b"vol.only2";
 
 fn second_entry(rig: &Rig, volume: u32) -> Vec<u8> {
@@ -225,13 +228,17 @@ fn queue_edge(rig: &Rig, second: &[u8]) {
 }
 
 fn lookup(rig: &Rig, mount: &mut Runner<'_, '_>, parent: NodeId) -> Completion {
+    lookup_name(rig, mount, parent, COMPONENT)
+}
+
+fn lookup_name(rig: &Rig, mount: &mut Runner<'_, '_>, parent: NodeId, name: &[u8]) -> Completion {
     let (envelope, caller) = rig.caller(mount);
     mount.answer(
         &envelope,
         MountRequest::Lookup {
             caller: &caller,
             parent,
-            name: Name::new(COMPONENT).unwrap(),
+            name: Name::new(name).unwrap(),
         },
     )
 }

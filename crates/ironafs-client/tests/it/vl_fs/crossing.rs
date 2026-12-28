@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Maximum holding directories shared by runner and claim tests.
+
+use super::*;
+
+pub(crate) const DEPTH: usize = 32;
+
+pub(crate) fn component(index: usize) -> String {
+    format!("edge{index:02}")
+}
+
+pub(crate) fn full_holder(frames: &Frames) -> (Vec<u8>, Vec<u8>) {
+    let mut bytes = vec![0; 51_200];
+    for page in bytes.as_chunks_mut::<2048>().0 {
+        page[2..4].copy_from_slice(&1234_u16.to_be_bytes());
+    }
+    bytes[..2].copy_from_slice(&25_u16.to_be_bytes());
+    for (index, name) in (0..=DEPTH)
+        .map(component)
+        .chain([String::from("data")])
+        .enumerate()
+    {
+        // All names are ASCII. The low seven bits of the signed hash
+        // determine the bucket, with negative remainders reflected.
+        let hash = name.bytes().fold(0_i32, |value, byte| {
+            value.wrapping_mul(173).wrapping_add(i32::from(byte))
+        });
+        let bucket = usize::try_from((hash % 128).unsigned_abs()).unwrap();
+        let head = 160 + 2 * bucket;
+        let record = u16::try_from(index + 13).unwrap();
+        let offset = usize::from(record) * 32;
+        bytes.copy_within(head..head + 2, offset + 2);
+        bytes[head..head + 2].copy_from_slice(&record.to_be_bytes());
+        bytes[offset] = 1;
+        patch(&mut bytes, offset + 4, u32::from(record));
+        patch(&mut bytes, offset + 8, 1);
+        bytes[offset + 12..offset + 12 + name.len()].copy_from_slice(name.as_bytes());
+    }
+    let status = status_body(frames, 2, 51_200, [8; 2]);
+    (data_body(&bytes, &status), status)
+}

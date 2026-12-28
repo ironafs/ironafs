@@ -30,10 +30,10 @@ use super::client::{
     Server, Ticket, time::deadline_after,
 };
 
-pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
-pub(super) const QUESTION: &[u8; 4] = b"\0\x01\0\x02";
-pub(super) const BODY: &[u8] = b"read";
-pub(super) const FILE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 17);
+pub(crate) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
+pub(crate) const QUESTION: &[u8; 4] = b"\0\x01\0\x02";
+pub(crate) const BODY: &[u8] = b"read";
+pub(crate) const FILE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 17);
 const TEMPLATE: [u8; 440] = [0x17; 440];
 
 const PLAN: [Procedure<'_>; 2] = [
@@ -52,12 +52,12 @@ const PLAN: [Procedure<'_>; 2] = [
     },
 ];
 
-pub(super) fn peer() -> Peer {
+pub(crate) fn peer() -> Peer {
     Peer((FILE, 7000).into())
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Script(Rc<RefCell<Packets>>);
+pub(crate) struct Script(Rc<RefCell<Packets>>);
 
 type DatagramPrefix = (Peer, Local, bool, Vec<u8>);
 
@@ -75,11 +75,11 @@ struct Packets {
 }
 
 impl Script {
-    pub(super) fn allow_peer(&self, peer: Peer) {
+    pub(crate) fn allow_peer(&self, peer: Peer) {
         self.0.borrow_mut().other_peers.push(peer);
     }
 
-    pub(super) fn before_read(&self, number: usize, effect: impl FnOnce() + 'static) {
+    pub(crate) fn before_read(&self, number: usize, effect: impl FnOnce() + 'static) {
         assert!(
             self.0
                 .borrow_mut()
@@ -89,7 +89,7 @@ impl Script {
         );
     }
 
-    pub(super) fn after_queued_reads(&self, effect: impl FnOnce() + 'static) {
+    pub(crate) fn after_queued_reads(&self, effect: impl FnOnce() + 'static) {
         let state = self.0.borrow();
         let number = state.reads + state.receive.len() + 1;
         drop(state);
@@ -97,53 +97,53 @@ impl Script {
     }
 
     /// Runs `effect` inside the next read, in place of one set before for it.
-    pub(super) fn during_next_read(&self, effect: impl FnOnce() + 'static) {
+    pub(crate) fn during_next_read(&self, effect: impl FnOnce() + 'static) {
         let mut state = self.0.borrow_mut();
         let next = state.reads + 1;
         state.read_effects.insert(next, Box::new(effect));
     }
 
     /// Runs `effect` inside the next send, in place of one set before for it.
-    pub(super) fn during_next_send(&self, effect: impl FnOnce() + 'static) {
+    pub(crate) fn during_next_send(&self, effect: impl FnOnce() + 'static) {
         self.0.borrow_mut().send_effect = Some(Box::new(effect));
     }
 
-    pub(super) fn read(&self, bytes: Vec<u8>) {
+    pub(crate) fn read(&self, bytes: Vec<u8>) {
         self.read_at(peer(), LOCAL, false, bytes);
     }
 
-    pub(super) fn read_at(&self, source: Peer, local: Local, cut: bool, bytes: Vec<u8>) {
+    pub(crate) fn read_at(&self, source: Peer, local: Local, cut: bool, bytes: Vec<u8>) {
         self.0
             .borrow_mut()
             .receive
             .push_back(Io::Accepted((source, local, cut, bytes)));
     }
 
-    pub(super) fn would_block(&self) {
+    pub(crate) fn would_block(&self) {
         self.0.borrow_mut().receive.push_back(Io::WouldBlock);
     }
 
-    pub(super) fn receive_error(&self, error: ErrorKind) {
+    pub(crate) fn receive_error(&self, error: ErrorKind) {
         self.0.borrow_mut().receive.push_back(Io::Error(error));
     }
 
-    pub(super) fn unread(&self) -> usize {
+    pub(crate) fn unread(&self) -> usize {
         self.0.borrow().receive.len()
     }
 
-    pub(super) fn accepted(&self) -> usize {
+    pub(crate) fn accepted(&self) -> usize {
         self.0.borrow().accepted
     }
 
-    pub(super) fn send_result(&self, io: Io<()>) {
+    pub(crate) fn send_result(&self, io: Io<()>) {
         self.0.borrow_mut().send.push_back(io);
     }
 
-    pub(super) fn writes(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn writes(&self) -> Vec<Vec<u8>> {
         self.0.borrow().sent.clone()
     }
 
-    pub(super) fn destinations(&self) -> Vec<Peer> {
+    pub(crate) fn destinations(&self) -> Vec<Peer> {
         self.0.borrow().destinations.clone()
     }
 }
@@ -216,20 +216,20 @@ impl Datagram for Script {
     }
 }
 
-pub(super) struct Time {
+pub(crate) struct Time {
     clock: SeededClock,
     samples: Mutex<VecDeque<Sample>>,
     failed_wait: Mutex<bool>,
 }
 
-pub(super) enum Sample {
+pub(crate) enum Sample {
     Advance(Duration),
     Failed,
     Exact(Stamp),
 }
 
 impl Time {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             clock: SeededClock::starting_at(
                 BootInstant::from_nanos(0),
@@ -241,7 +241,7 @@ impl Time {
         }
     }
 
-    pub(super) fn samples(&self, script: impl IntoIterator<Item = Option<Duration>>) {
+    pub(crate) fn samples(&self, script: impl IntoIterator<Item = Option<Duration>>) {
         self.scripted(
             script
                 .into_iter()
@@ -249,43 +249,43 @@ impl Time {
         );
     }
 
-    pub(super) fn scripted(&self, script: impl IntoIterator<Item = Sample>) {
+    pub(crate) fn scripted(&self, script: impl IntoIterator<Item = Sample>) {
         self.samples.lock().unwrap().extend(script);
     }
 
     /// Makes the next wait report a failed clock, with every sample good.
-    pub(super) fn fail_next_wait(&self) {
+    pub(crate) fn fail_next_wait(&self) {
         *self.failed_wait.lock().unwrap() = true;
     }
 
-    pub(super) fn clear(&self) {
+    pub(crate) fn clear(&self) {
         self.samples.lock().unwrap().clear();
     }
 
-    pub(super) fn advance(&self, d: Duration) {
+    pub(crate) fn advance(&self, d: Duration) {
         self.clock.advance(d).unwrap();
     }
 
-    pub(super) fn suspend(&self, d: Duration) {
+    pub(crate) fn suspend(&self, d: Duration) {
         self.clock.suspend(d).unwrap();
     }
 
     /// Sets the boot clock back after a sample of it, which leaves it in
     /// doubt.
-    pub(super) fn regress(&self, d: Duration) {
+    pub(crate) fn regress(&self, d: Duration) {
         self.clock.sample().unwrap();
         self.clock.regress(ClockKind::Boot, d).unwrap();
     }
 
-    pub(super) fn deadline(&self) -> Deadline {
+    pub(crate) fn deadline(&self) -> Deadline {
         self.deadline_in(Duration::from_secs(120))
     }
 
-    pub(super) fn deadline_in(&self, duration: Duration) -> Deadline {
+    pub(crate) fn deadline_in(&self, duration: Duration) -> Deadline {
         self.deadline_on(ClockKind::Boot, duration)
     }
 
-    pub(super) fn deadline_on(&self, kind: ClockKind, duration: Duration) -> Deadline {
+    pub(crate) fn deadline_on(&self, kind: ClockKind, duration: Duration) -> Deadline {
         struct Request {
             arrival: Stamp,
         }
@@ -325,18 +325,18 @@ impl Clock for Time {
     }
 }
 
-pub(super) struct Draw(Mutex<u32>, bool);
+pub(crate) struct Draw(Mutex<u32>, bool);
 
 impl Draw {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(Mutex::new(0), false)
     }
 
-    pub(super) const fn failing() -> Self {
+    pub(crate) const fn failing() -> Self {
         Self(Mutex::new(0), true)
     }
 
-    pub(super) fn calls(&self) -> u32 {
+    pub(crate) fn calls(&self) -> u32 {
         *self.0.lock().unwrap()
     }
 }
@@ -353,11 +353,11 @@ impl Rng for Draw {
     }
 }
 
-pub(super) fn cell() -> CellName {
+pub(crate) fn cell() -> CellName {
     CellName::new(b"test.example").unwrap()
 }
 
-pub(super) fn policy(cell: &CellName, token: bool, intent: bool) -> Policy<'_> {
+pub(crate) fn policy(cell: &CellName, token: bool, intent: bool) -> Policy<'_> {
     Policy::new(
         Context {
             cell,
@@ -372,7 +372,7 @@ pub(super) fn policy(cell: &CellName, token: bool, intent: bool) -> Policy<'_> {
     )
 }
 
-pub(super) fn owner<'a>(
+pub(crate) fn owner<'a>(
     clock: &'a Time,
     draw: &'a Draw,
     cell: &'a CellName,
@@ -381,7 +381,7 @@ pub(super) fn owner<'a>(
     owner_with_budget(clock, draw, cell, script, 65_536)
 }
 
-pub(super) fn owner_with_budget<'a>(
+pub(crate) fn owner_with_budget<'a>(
     clock: &'a Time,
     draw: &'a Draw,
     cell: &'a CellName,
@@ -400,7 +400,7 @@ pub(super) fn owner_with_budget<'a>(
     .unwrap()
 }
 
-pub(super) fn call(connection: ConnId, deadline: Deadline, plan: Option<&Ticket>) -> Call<'_> {
+pub(crate) fn call(connection: ConnId, deadline: Deadline, plan: Option<&Ticket>) -> Call<'_> {
     Call {
         connection,
         server: Server::File,
@@ -413,7 +413,7 @@ pub(super) fn call(connection: ConnId, deadline: Deadline, plan: Option<&Ticket>
     }
 }
 
-pub(super) fn packet(words: [u32; 5], kind: u8, flags: u8, service: u16, body: &[u8]) -> Vec<u8> {
+pub(crate) fn packet(words: [u32; 5], kind: u8, flags: u8, service: u16, body: &[u8]) -> Vec<u8> {
     let mut bytes: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
     bytes.extend_from_slice(&[kind, flags, 0, 0, 0, 0]);
     bytes.extend(service.to_be_bytes());
@@ -421,15 +421,15 @@ pub(super) fn packet(words: [u32; 5], kind: u8, flags: u8, service: u16, body: &
     bytes
 }
 
-pub(super) fn reply(call: u32, bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn reply(call: u32, bytes: &[u8]) -> Vec<u8> {
     packet([42, 4, call, 1, 5], 1, 4, 1, bytes)
 }
 
-pub(super) fn request(call: u32, serial: u32) -> Vec<u8> {
+pub(crate) fn request(call: u32, serial: u32) -> Vec<u8> {
     packet([42, 4, call, 1, serial], 1, 5, 1, BODY)
 }
 
-pub(super) fn callback(call: u32) -> Vec<u8> {
+pub(crate) fn callback(call: u32) -> Vec<u8> {
     let mut reset = [0; 48];
     reset[3] = 213;
     packet(
@@ -441,7 +441,7 @@ pub(super) fn callback(call: u32) -> Vec<u8> {
     )
 }
 
-pub(super) fn answer(call: u32) -> Vec<u8> {
+pub(crate) fn answer(call: u32) -> Vec<u8> {
     packet(
         [81, 12, call, 1, call],
         1,
@@ -451,7 +451,7 @@ pub(super) fn answer(call: u32) -> Vec<u8> {
     )
 }
 
-pub(super) fn ack(
+pub(crate) fn ack(
     call: u32,
     serial: u32,
     reason: u8,
@@ -475,11 +475,11 @@ pub(super) fn ack(
     packet([42, 4, call, 0, serial], 2, 0x21, 1, &body)
 }
 
-pub(super) fn completion(call: u32, serial: u32) -> Vec<u8> {
+pub(crate) fn completion(call: u32, serial: u32) -> Vec<u8> {
     ack(call, serial, 8, 2, 1, 0)
 }
 
-pub(super) fn feedback(reason: u8) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn feedback(reason: u8) -> (Vec<u8>, Vec<u8>) {
     match reason {
         1 => (
             packet([42, 4, 1, 1, 5], 1, 2, 1, b"more"),
@@ -503,12 +503,12 @@ pub(super) fn feedback(reason: u8) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
-pub(super) fn abort() -> Vec<u8> {
+pub(crate) fn abort() -> Vec<u8> {
     packet([42, 4, 1, 0, 5], 4, 0, 1, &(-1_i32).to_be_bytes())
 }
 
 #[track_caller]
-pub(super) fn ticket(
+pub(crate) fn ticket(
     owner: &mut Owner<'_, Script>,
     script: &Script,
     connection: ConnId,
@@ -524,7 +524,7 @@ pub(super) fn ticket(
         .unwrap()
 }
 
-pub(super) fn open(owner: &mut Owner<'_, Script>, kind: Server) -> ConnId {
+pub(crate) fn open(owner: &mut Owner<'_, Script>, kind: Server) -> ConnId {
     owner
         .open(kind, peer(), ServiceId(1), &ironafs_rx::NullClass)
         .unwrap()

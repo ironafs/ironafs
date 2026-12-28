@@ -31,7 +31,7 @@ const LOCATION: LocationEvidence = LocationEvidence {
     server: Some(ServerUuid([3; 16])),
 };
 
-fn file(vnode: u32) -> FileId {
+pub(super) fn file(vnode: u32) -> FileId {
     FileId {
         volume: VolumeId(4),
         vnode: Vnode(vnode),
@@ -77,7 +77,7 @@ fn directory_fixture() -> Vec<u8> {
     read_fixture(&fixtures, "directory/directory-3-files.page.hex")
 }
 
-fn directory() -> Directory {
+pub(super) fn directory() -> Directory {
     Directory::decode(&directory_fixture(), file(1), true).unwrap()
 }
 
