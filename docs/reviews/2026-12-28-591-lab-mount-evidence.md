@@ -152,9 +152,9 @@ write ends the binding and discards any unsettled effect.
 | F56 | Absolute times set by parent, clean handoff, both limits checked separately and refused dump suppression. Valid times cap startup, requests, drains, waits and sends. `parent_sets_absolute_times_and_refuses_overflow`, `handoff_refuses_each_bound_independently`, `handoff_requires_order_and_a_clean_sample`, `dump_suppression_failure_refuses_to_start`, `silent_mount_start_caps_its_call_at_the_sending_mark`, `lab_mount_deadline_and_outgoing_poll_use_the_earlier_bound`. |
 | F57 | Role, endpoint, clock, attempt result and final ACK or answer use the checks in the packet table. Socket witnesses see both destination refusals and an ACK stopped at the mark. |
 | F58 | Count before drop, drain before sponsoring and refuse at the drain bound. L01 removes the drain before the first call of each request. L02 lets drained input reach ordinary packet routing, and L62 supplies an accepted sponsor for the idle identity question. A20, A21 and K07 exercise separate entry points. |
-| F59 | The boot watcher and serving thread cut off startup, idle, silence, drain and owed writes, including INIT, DESTROY, release and driver refusal. Failed requests and failed run, no dump, detach also after a killed child. `mark_cuts_off_startup_idle_calls_and_owed_replies`, `destroy_reply_is_subject_to_the_mark`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`, `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`. The device clock bracket is exercised in `serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault` and `serving_thread_checks_before_receive_and_after_device_io`. Suspend on either side is tested in `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark` and `mark_watcher_stops_after_a_suspend_crosses_the_mark`. A suspended machine is open. |
+| F59 | The boot watcher and serving thread cut off startup, idle, silence, drain and owed writes, including INIT, DESTROY, release and driver refusal. Failed requests and failed run, no dump, detach also after a killed child. `mark_cuts_off_startup_idle_calls_and_owed_replies`, `destroy_reply_is_subject_to_the_mark`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`, `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`. The device clock bracket is exercised in `serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault` and `serving_thread_checks_before_receive_and_after_device_io`. Suspend on either side is tested in `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark` and `mark_watcher_stops_after_a_suspend_crosses_the_mark`. The lab's suspended client is under F61; the mount program did not run there. |
 | F60 | Non-pipe stdout refuses before serving in `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`. Pipe EOF, byte and permanent error stop the child. Only an interrupted read retries. See `pipe_retries_only_an_interrupted_read` and `pipe_does_not_drop_a_permanent_read_error`. `parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` and `killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` check the 100 ms awake bound and namespace teardown. The socket case logs both observed exit times and the last peer packet on the awake clock, after checking a 100 ms post-exit silence window. |
-| F61 | Two lab recordings: a continuous sender, and packets held in egress across the end. See [the external cut](#the-external-cut-f61-recorded-in-the-lab). The offline recorder caught a late cut. A planted-fault lab run and a suspended-client recording are open. |
+| F61 | Three lab recordings: a continuous sender, packets held in egress across the end, and a client held in a kernel suspend test across the end. See [the external cut](#the-external-cut-f61-recorded-in-the-lab). The offline recorder caught a late cut. A planted-fault lab run is open. |
 
 The end-to-end loopback case
 `mount_lab_lists_stats_reads_without_answering_an_idle_call` runs the
@@ -559,34 +559,46 @@ lanes. K32 also fails three cases that wait for the end at the mark:
 
 ## The external cut (F61), recorded in the lab
 
-Two recordings of 2026-12-27 used synthetic packets and one fixed revision
-of the lab's own scripts. The first server drove the cut. The program under
+Three recordings of 2026-12-27 used synthetic packets. The first two share
+one fixed revision of the lab's own scripts. The third used a later
+revision that repaired the suspend step. Its table code gives the same
+tables for the first two. The first server drove the cut. The program under
 test was the recorder and synthetic sender. The first server and client
 used kernel `6.12.122+deb13-amd64` and tcpdump 4.99.5. Both step scripts
-and both captures in each recording exited 0. All four captures ran to
+and both captures in each recording exited 0. All six captures ran to
 the stop with zero packets dropped by the kernel.
 
-| Observation | `mount-sender-1` | `mount-queued-1` |
-|---|---|---|
-| Cut armed before start | yes, 7.91 s before start, for 105.00 s | yes, same |
-| Clock comparison error | 1.506 s | 1.506 s |
-| Cut started and finished, from start | 105.00 s, 105.02 s | 105.00 s, 105.02 s |
-| Sender packets before cut / packets across it after cut | 1,041 / 0 | 950 / 0 |
-| Packets on client line after end | 83 | 331, including 91 held from before the cut |
-| Address requests and broadcasts | 105 answers and 105 broadcasts before cut, 0 after | — |
-| Packets captured, cut port / client line | 1,356 / 1,668 | 950 / 1,281 |
+| Observation | `mount-sender-1` | `mount-queued-1` | `mount-suspended-2` |
+|---|---|---|---|
+| Cut armed before start | yes, 7.91 s before start, for 105.00 s | yes, same | yes, 7.88 s before start, for 105.00 s |
+| Clock comparison error | 1.506 s | 1.506 s | 1.506 s |
+| Cut started and finished, from start | 105.00 s, 105.02 s | 105.00 s, 105.02 s | 105.00 s, 105.03 s |
+| Sender packets before cut / packets across it after cut | 1,041 / 0 | 950 / 0 | 970 / 0 |
+| Packets on client line after end | 83 | 331, including 91 held from before the cut | 99 |
+| Address requests and broadcasts | 105 answers and 105 broadcasts before cut, 0 after | — | 97 answers and 97 broadcasts before cut, 0 after |
+| Packets captured, cut port / client line | 1,356 / 1,668 | 950 / 1,281 | 1,285 / 1,411 |
 
-Each sender recorded 1,281 sends and zero send errors. The egress queue
-sent 331 and dropped zero.
+The first two senders recorded 1,281 sends each, the third 1,069. None
+had a send error. The egress queue sent 331 and dropped zero.
 
-| Raw boot-clock samples in seconds and bundle digests | `mount-sender-1` | `mount-queued-1` |
-|---|---|---|
-| Server capture ready, start, scheduled cut | 32.148, 40.161, 145.161 | 34.007, 42.019, 147.019 |
-| Server closing samples | 210.167 / 210.177 | 212.024 / 212.037 |
-| Client start, last packet, closing sample | 35.880, 165.781, 205.892 | 36.068, 165.969, 206.080 |
-| Other client samples | first packet 35.880 | packets held from 131.071 |
-| Server minus client start | 4.281 s | 5.951 s |
-| Bundle SHA-256 | `5956dc5c7d1637b59eff261064ba3cdebb03bb53d1bf155fc9396d5d0f96c5c6` | `2ffa41cb55ad0be66d33376535e99c2c8beaf26b315a3abedd326feb406cca56` |
+In `mount-suspended-2` the client ran the kernel's suspend test at its
+`devices` level. It freezes every process and suspends the devices, then
+undoes both. It does not power the machine down. No program ran on the
+client from 97.00 s to 129.99 s after the start, so it stood still
+across both the cut and the end. Its network card answered 3 pings
+before. Five came while it stood still and before the cut, and none was
+answered. On waking it sent 99 more packets, and none crossed. An
+earlier try, `mount-suspended-1`, measured nothing: the client did not
+return from a trial sleep.
+
+| Raw boot-clock samples in seconds and bundle digests | `mount-sender-1` | `mount-queued-1` | `mount-suspended-2` |
+|---|---|---|---|
+| Server capture ready, start, scheduled cut | 32.148, 40.161, 145.161 | 34.007, 42.019, 147.019 | 41.127, 49.140, 154.140 |
+| Server closing samples | 210.167 / 210.177 | 212.024 / 212.037 | 219.147 / 219.157 |
+| Client start, last packet, closing sample | 35.880, 165.781, 205.892 | 36.068, 165.969, 206.080 | 42.271, 182.172, 212.282 |
+| Other client samples | first packet 35.880 | packets held from 131.071 | stood still from 139.272 to 172.260 |
+| Server minus client start | 4.281 s | 5.951 s | 6.869 s |
+| Bundle SHA-256 | `5956dc5c7d1637b59eff261064ba3cdebb03bb53d1bf155fc9396d5d0f96c5c6` | `2ffa41cb55ad0be66d33376535e99c2c8beaf26b315a3abedd326feb406cca56` | `130b379e5812436b1d07f7be354a12301f1a6b620ec76d671b524c7f770d7335` |
 
 The recorder's offline fault suite passed on 2026-12-27 against
 stand-ins for the lab machines. One fault moved the cut two seconds
@@ -604,12 +616,10 @@ cut remains open.
   serving. See [the parent watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L85)
   and [the mark watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L92).
   The watcher spawn failure has no runtime test.
-- **Suspended client.** One try on 2026-12-27 ended before measuring
-  anything when the client failed to return from trial sleep. A new
-  recording must show whether the client slept across the end and whether
-  packets crossed the cut on waking. Record inconclusive if sleep,
-  capture or clock correlation fails. The scripted F59 tests exercise a
-  boot-clock step in the program.
+- **Suspended mount program.** The lab recording held the synthetic
+  sender, not the mount program, across the end. The scripted F59 tests
+  exercise a boot-clock step in the program. A machine that powers down
+  was not recorded.
 - **Real-server bind.** Pending. Record the local socket at
   `0.0.0.0:7001` with `location_loopback_only=false`, the observation
   method, and the two configured server endpoints.
@@ -635,10 +645,10 @@ approval. Rows 3 to 7 of ADR 0015 retain their own gates.
 
 | Venue | Built commit | Result |
 |---|---|---|
-| macOS Arm64 | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | @@MACOS@@ |
+| macOS Arm64 | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | `cargo xtask check`: exit 0, 3,643 tests passed, 3 skipped. |
 | Linux Arm64 container | `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0` | 833 passed, 7 ignored, exit 0 across the six crates. |
 | Linux kernel CI, run 52224970686 | `a936ddbfb9f91fae66ce1f66dcd97e0a00e3da8f` | All 35 lab-mount kernel cases passed on each of the four lanes. CI merged the evidence commit into its ancestor `73a97ea8`. |
-| Lab, external cut (F61) | One fixed revision of the lab's own scripts | `mount-sender-1` and `mount-queued-1` passed. The lab red run and suspended-client recording are open. |
+| Lab, external cut (F61) | Two fixed revisions of the lab's own scripts | `mount-sender-1`, `mount-queued-1` and `mount-suspended-2` passed. `mount-suspended-1` ended before measuring. The lab red run is open. |
 
 Earlier executions
 
