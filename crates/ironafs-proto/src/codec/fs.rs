@@ -170,7 +170,7 @@ impl Status {
 #[must_use]
 pub fn read_write_mount_target(text: &[u8]) -> Option<&[u8]> {
     let target = mount_target(text)?;
-    ((target.marker == b'%' || target.marker == b'#') && !target.has_cell).then_some(target.volume)
+    (target.marker == b'%' && !target.has_cell).then_some(target.volume)
 }
 
 struct MountTarget<'a> {
