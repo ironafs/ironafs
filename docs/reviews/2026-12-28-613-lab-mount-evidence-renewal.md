@@ -6,7 +6,7 @@
 Class S. This adds to the [earlier evidence](2026-12-28-591-lab-mount-evidence.md)
 for ADR 0015 rows 1, 1a and 2. The earlier build was
 `e6e3ef2d63c7fd9ee3182bb489bcbfe1b63fb5f0`. The final build is
-`dc9858bbd2dcbec7b7c054d180262c0ea8572859`.
+`836dd6c29aa3724afca43445bd3ec242e72bde28`.
 
 ## Program difference
 
@@ -50,11 +50,11 @@ and `.cargo/config.toml` match.
 The comparison also included tests, the shared test pattern in
 ironafs-test-support and the workflow checks in xtask.
 
-The program files of `0b4ceeb5` and `dc9858bb` are identical, so runs made
-at `0b4ceeb5` count for `dc9858bb`. `git diff --stat 0b4ceeb5 dc9858bb`
-reports only the five test files below and
-`docs/specs/first-read-only-mount.md`: six files, 173 insertions and
-63 deletions.
+The program files of `0b4ceeb5` and `836dd6c2` are identical, checked again
+with `git diff --name-only 0b4ceeb5 836dd6c2`, so runs made at `0b4ceeb5`
+count for `836dd6c2`. `git diff --stat 0b4ceeb5 836dd6c2` reports only the
+six test files below and `docs/specs/first-read-only-mount.md`: seven files,
+268 insertions and 94 deletions.
 
 | Test file that differs |
 |---|
@@ -62,24 +62,34 @@ reports only the five test files below and
 | `crates/ironafs-client/tests/it/mount/crossings.rs` |
 | `crates/ironafs-client/tests/it/mount/crossings/depth.rs` |
 | `crates/ironafs-client/tests/it/mount/idle.rs` |
+| `crates/ironafs-client/tests/it/script.rs` |
 | `crates/ironafs-rx-lab/src/mount/tests/kernel/peers.rs` |
+
+`git diff --stat dc9858bb 836dd6c2` contains exactly three test files:
+`crates/ironafs-client/tests/it/mount/crossings.rs`,
+`crates/ironafs-client/tests/it/script.rs` and
+`crates/ironafs-rx-lab/src/mount/tests/kernel/peers.rs`;
+106 insertions and 42 deletions.
 
 ## Changes to earlier evidence
 
 The fault appendix distinguishes the retained host results from the new
 executions. **A** means
 `51fc96de6c58149e223e8c3efc93a1268475deb3`; **B** means
-`dc9858bbd2dcbec7b7c054d180262c0ea8572859`. Both venues are macOS Arm64;
+`836dd6c29aa3724afca43445bd3ec242e72bde28`. Both venues are macOS Arm64;
 the host runs are dated 2026-12-28. The B results retain the predecessor's
-433 client controls, three lab controls and 40 caught fault variants.
-Three additional F72 faults and seven restored controls were run at B.
+433 client controls, three lab controls and 40 caught fault variants,
+plus the three F72 faults and seven restored controls run at `dc9858bb`.
+At B, three selected controls passed before and after the fault runs.
+Two cancellation faults and two range faults were caught; nine cancellation
+variants and the range-planning survivor passed their tests.
 The retained record selected A results only when the fault's program file
 and deciding test file were unchanged at its original comparison; every
 affected earlier host fault was replanted there. Supporting tests are
 named beside the deciding witnesses. **Kernel pending** means execution
 and fault replay on Linux are still due at B.
 
-`git diff --name-only 51fc96de dc9858bb` gives exactly these eleven files:
+`git diff --name-only 51fc96de 836dd6c2` gives exactly these twelve files:
 
 | File | Rows touched |
 |---|---|
@@ -89,10 +99,11 @@ and fault replay on Linux are still due at B.
 | `crates/ironafs-client/src/owner/listing/error.rs` | The fence error conversion used by the preceding listing and crossing rows. |
 | `crates/ironafs-client/src/owner/listing/crossing/proof/tests.rs` | Claim, policy, ticket, range, kind and search witnesses for row 2 and F62–71; includes expiry before stale-ticket precedence. |
 | `crates/ironafs-client/tests/it/mount.rs` | Shares the send-limited owner setup for F72 and the idle witnesses. |
-| `crates/ironafs-client/tests/it/mount/crossings.rs` | Startup, crossed lookup, retirement and search witnesses for row 1 point 3, row 2 and F62–72. Adds malformed-reply, send-limited first-contact and sending-mark witnesses. |
+| `crates/ironafs-client/tests/it/mount/crossings.rs` | Startup, crossed lookup, retirement and search witnesses for row 1 point 3, row 2 and F62–72. Adds malformed-reply, send-limited first-contact, sending-mark and cancellation witnesses. |
 | `crates/ironafs-client/tests/it/mount/crossings/depth.rs` | Uses the shared cutoff witness for the existing deep-prefix test. |
 | `crates/ironafs-client/tests/it/mount/idle.rs` | Uses the shared send-limited owner setup for the existing idle tests. |
-| `crates/ironafs-rx-lab/src/mount/tests/kernel/peers.rs` | First-contact socket peers, the second-name path and cutoff. The idle probe waits for the address allowance to refill; the trace requires exactly the two first-contact answers. Kernel execution remains pending. |
+| `crates/ironafs-client/tests/it/script.rs` | The post-send hook fires cancellation after the first root's completion ACK for F72. |
+| `crates/ironafs-rx-lab/src/mount/tests/kernel/peers.rs` | First-contact socket peers, the second-name path and cutoff. The file peer sends the opening PING and uses a callback epoch with bit 31 set. The idle probe waits for the address allowance to refill; the trace requires exactly the two first-contact answers. Kernel execution remains pending. |
 | `docs/specs/first-read-only-mount.md` | Section 5.10 point 2 states the single startup retry exception; F72 specifies first contact, malformed replies, the original deadline and the sending mark. |
 
 | Earlier property | What changed | Test on this build | Fault caught and revision |
@@ -113,7 +124,7 @@ and fault replay on Linux are still due at B.
 | F28 | Both read paths check the retained handle right before fetching. | `kept_right_narrows` | Ignore that retained right, **appendix**. |
 | F29 to F32 | An open compares all values at each reached location, even if it cannot use the route. | `known_difference_decides`, `missing_evidence_ends_nothing`, `each_incarnation_value_in_either_volume_finishes_only_the_used_handle`, `missing_values_binding_failure_and_rights_recover_with_cookies` | Check completeness before a known difference or accept incomplete evidence, **appendix**. See F70 for the reached-volume rule. |
 | F3, F34, F37 and F38 | A disqualified crossing cannot cause a file call. The held refusal has its own retirement path. | `startup_rejects_disallowed_file_port_before_either_root`, `checked_retirement_holds_the_link_and_suppresses_sends_until_settlement`, `malformed_target_location_is_a_call_failure_even_if_holder_breaks` | Drop both send checks during held retirement or keep a malformed location link, **appendix**. |
-| F56, F58 and F59, idle input | Two-volume startup takes the same deadline and drains before calling. First-contact 65538 then 213 permits one binding-root repeat within that deadline, never a second-root repeat. Cutoff can stop startup or a pending crossing. The kernel idle probe waits until the address allowance has refilled, 1,010 ms after the recorded first-contact identity answer. Its trace must contain exactly the two first-contact answers, in order, with no duplicate or idle answer. | The four first-root witnesses above, `startup_refuses_expiry_while_draining_after_both_roots`, `waiting_break_is_counted_before_the_first_send_and_cannot_cross_new_tickets`; `mount_lab_lists_stats_reads_without_answering_an_idle_call` and `sending_mark_ends_a_pending_crossing_and_detaches` (kernel) | Skip the first drain, skip the final startup claim or give the first-root repeat a fresh deadline, **B**, appendix. Kernel idle execution, removal of the first-root repeat, and misreporting cutoff as a normal exit are **kernel pending**; see the Linux kernel row below. |
+| F56, F58 and F59, idle input | Two-volume startup takes the same deadline and drains before calling. The model file peer sends the opening PING and uses callback epoch `0x800002bc`, with bit 31 set. First-contact 65538 then 213 permits one binding-root repeat within that deadline, never a second-root repeat. Cutoff can stop startup or a pending crossing. The kernel idle probe waits until the address allowance has refilled, 1,010 ms after the recorded first-contact identity answer. Its trace must contain exactly the two first-contact answers, in order, with no duplicate or idle answer. | The four first-root witnesses above, `startup_refuses_expiry_while_draining_after_both_roots`, `waiting_break_is_counted_before_the_first_send_and_cannot_cross_new_tickets`; `mount_lab_lists_stats_reads_without_answering_an_idle_call` and `sending_mark_ends_a_pending_crossing_and_detaches` (kernel) | Skip the first drain, skip the final startup claim or give the first-root repeat a fresh deadline, **B**, appendix. Kernel idle execution, removal of the first-root repeat, and misreporting cutoff as a normal exit are **kernel pending**; see the Linux kernel row below. |
 | Row 1 points 5 and 6, row 2, F3 and F67, abandoned refusal | Forgetting a refused crossing settles its held retirement; the next request must use a new file connection. | `forgetting_a_refused_crossing_retires_its_file_connection` | `discard-keeps-retirement`, **B**, appendix. |
 | F1, F4, F12, F17, F19, F35, F39, F41, F43, F44, F46–F55, F60 and F61 | F1 and F17: arrival in `ironafs-client/src/mount.rs` and extension checks in `src/mount/operations.rs` retain their checks before calls; startup and settlement do not bypass them. F4, F12 and F46–F52: `ironafs-fuse/src/driver.rs` and its `driver/` modules, plus `ironafs-rx-lab/src/mount.rs`, retain interruption, header-node, read-only, loop, helper and detach checks. F19: `ironafs-client/src/owner/calls.rs` retains `drain` and `check_drain`, including the cap and time precedence; the new fence caller does not change them. F35: `ironafs-net/src/udp4.rs` and `src/model.rs` retain destination guards; model content and rights changes do not change that guard. F39: receive classification and suspect counting in `ironafs-client/src/owner/transport.rs` retain their checks; the first-root retry change in `owner/calls.rs` has the four B witnesses above. F41, F43 and F44: `ironafs-client/src/mount_tables/listing.rs` and `ironafs-fuse/src/driver/encoding.rs` retain cookie validation, output accounting and name construction. F53–F55 and F60: `ironafs-rx-lab/src/mount/linux.rs` and `linux/timed.rs` pass the optional name without changing spawn, isolation, teardown or parent-pipe checks; the B second-name tests above cover that handoff into startup. F61: the independent external cut and its lab recording do not depend on these program changes. | The earlier page's witnesses remain applicable to these checks; F39 and second-name startup additionally have the B red runs above. | No carried fault is credited as a B execution. The appendix states each revision. Kernel and real-server observations remain pending where listed. |
 | Large reads (kernel) | The device trace checks the proof and each forwarded READ against the wire tuples and counted bytes. | `file_sizes_match_digests`, `middle_read_crosses_four_mib`, `small_reads_fetch_each_content_octet_once` | Whole-piece content or proof, padded or short content, **kernel pending**. |
@@ -135,11 +146,24 @@ Section 7 ends at F72 on this build. The kernel cases also cover section 10.5.
 | F69 | A handle replays its own chain after FORGET. Release frees only unused prefixes. A failed claim or write gives away no user or cookie. | `handles_replay_after_forgetting_the_non_root_holder_and_open_nodes`, `seeded_crossing_lifetimes_match_reference_after_every_transition`, `crossed_open_and_page_settlement_leave_no_ghost_capability_or_cookie` | Keep a dead holder node or leak a chain user at release, **appendix**. |
 | F70 | A reached disagreement finishes the used handle and its cookies. Missing evidence or lost rights alone allow recovery. | `each_incarnation_value_in_either_volume_finishes_only_the_used_handle`, `reached_entry_difference_finishes_only_that_open_and_its_cookies`, `missing_values_binding_failure_and_rights_recover_with_cookies` | Let missing evidence win over a known difference or skip the binding comparison, **appendix**. |
 | F71 | Replay each edge. The final directory's current status decides search. A break or substituted deciding status spoils a held success or refusal. | `crossed_search_answers`, `repeated_crossed_root_kind_is_checked_for_each_status_operation`, `claim_rejects_substituted_search_status_on_grant_and_denial` | Omit the final grant, kind agreement or deciding status binding, **appendix**. |
-| F72 | At a two-volume start, first-contact 65538 then 213 permits one repeat of a valid crossed binding-root reply on the same link, for seven calls total, including with the lab send limit. Keep the original deadline, cancellation watch and location tickets. A malformed crossed reply gives `Stale` after five calls; a crossed repeat or second root gives `Stale` after six. Reaching the sending mark during the first reply's final ACK cuts off after five calls, before a repeat. | `two_volume_start_survives_first_contact`; `two_volume_start_refuses_a_break_during_the_repeat`; `two_volume_start_refuses_a_reset_during_the_second_root`; `first_root_repeat_keeps_the_startup_deadline`; `two_volume_start_does_not_repeat_a_malformed_crossed_root`; `limited_two_volume_start_survives_first_contact`; `sending_mark_cuts_off_the_first_root_repeat` | `no-first-root-repeat`, `repeat-first-root-twice`, `repeat-second-root` and `fresh-first-root-deadline` are retained; `repeat-malformed-first-root`, `no-first-root-repeat-limited` and `ignore-first-root-sending-mark` were caught at **B**, appendix. All seven controls passed at B. |
+| F72 | At a two-volume start, first-contact 65538 then 213 permits one repeat of a valid crossed binding-root reply on the same link, for seven calls total, including with the lab send limit. Keep the original deadline and cancellation watch. A malformed crossed reply gives `Stale` after five calls; a crossed repeat or second root gives `Stale` after six. Reaching the sending mark or firing cancellation during the first reply's final ACK stops before a repeat, after five calls. Cancellation gives `Interrupted`, no sends after the flag fires and two unread replies. Location-ticket and link preservation rests on inspection, as explained below. | `two_volume_start_survives_first_contact`; `two_volume_start_refuses_a_break_during_the_repeat`; `two_volume_start_refuses_a_reset_during_the_second_root`; `first_root_repeat_keeps_the_startup_deadline`; `two_volume_start_does_not_repeat_a_malformed_crossed_root`; `limited_two_volume_start_survives_first_contact`; `sending_mark_cuts_off_the_first_root_repeat`; `cancellation_stops_the_first_root_repeat` | The seven earlier faults and controls are retained. At **B**, the cancellation control passed; `bypass-all-five-cancel-checks` and `first-root-never-cancel-watch` failed on seven and six calls respectively, appendix. Each of the five cancellation checks alone is masked by the others; no individual-check catch is claimed. |
 | F62 to F64 (kernel) | Observe both roots, crossing and rights before the target. | `both_locations_precede_roots_and_replacements_are_requalified`, `crossed_model_lists_reads_and_keeps_links`, `crossing_rights_and_text_refuse_before_the_target` | Accept a foreign server identity or ignore mount-text planning rights, **kernel pending**. |
 | F65, F66 and F68 (kernel) | Replay live entrances and qualify independent links through depth 32. | `crossed_entrances_keep_linux_parents`, `full_holders_replay_thirty_two_edges_and_refuse_the_next`, `checked_refusals_and_call_failures_settle_their_own_links` | Merge entrances, reject depth 32 or omit the claim drain, **kernel pending**. |
 | F67, F69 and F70 (kernel) | Observe connection retirement, independent handles, failed writes and the end of a stale handle. | `checked_refusals_and_call_failures_settle_their_own_links`, `crossed_handles_replay_and_release_independently`, `an_uncertain_crossed_open_write_ends_the_mount`, `a_reached_incarnation_difference_finishes_only_its_handle` | Keep a malformed location link, trust a removed edge, accept a short write or revive a finished handle, **kernel pending**. |
 | F71 (kernel) | Enter and leave ordinary and crossed directories. Refuse entry or a fresh relative lookup after the relevant grant is withdrawn. | `crossed_entrances_keep_linux_parents`, `crossing_rights_and_text_refuse_before_the_target`, `listings_keep_kernel_order` | Refuse search, reuse a prior lookup grant or substitute the holder's grant, **kernel pending**. |
+
+For F72, both location pairs have completed before the first root call.
+Their retained tickets have owner and link checks, but no fileserver count
+or period fence. A file break therefore does not invalidate them. The
+owner runs one call at a time under its mutable borrow: after the completed
+root reply it drains sends, checks those tickets and starts the repeat on
+the same link; the next turn drains the repeat send before receiving.
+Late location datagrams have no live location call to match, and expiry
+acts only on active calls. Location replacement, explicit close or policy
+change needs another owner operation; veto or shutdown also fences the
+file link. No input can independently invalidate the location tickets or
+their link between these attempts. This part is inspection evidence,
+without a location-loss test or fault witness.
 
 ## Pending observations
 
@@ -179,14 +203,14 @@ with mount-point text.
 
 | Venue | Result |
 |---|---|
-| Local checks | `cargo xtask check` on macOS Arm64 at `dc9858bb`: exit 0, 3,762 tests passed, 3 skipped. |
-| Linux | @@LINUX@@ |
-| B host controls and faults | Retained: 433 client tests passed after restoration, plus three selected lab tests. Executed at B: the three new F72 controls passed, their three individual plants each failed, and all seven F72 controls passed after restoration. Controls exited 0; plants exited 100. Faults and individual results are in the appendix. |
+| Local checks | `cargo xtask check` on macOS Arm64 at the final build: exit 0, 3,763 tests passed, 3 skipped. |
+| Linux | Linux Arm64 container without a network at the final build: the tests of seven crates, 1,055 passed, none failed, 7 ignored. |
+| B host controls and faults | Retained: 433 client controls, three lab controls, and the seven F72 controls and three additional faults from `dc9858bb`. Executed at B: three selected controls passed before and after fault runs, plus a final restored cancellation control. Four plants failed: two cancellation variants and the two range variants. Nine cancellation variants and the range-planning survivor passed. Controls and survivors exited 0; caught plants exited 100. Faults and individual results are in the appendix. |
 | Linux kernel cases and red runs | @@KERNEL@@ |
 | Reviews | @@REVIEW@@ |
 
 The validity command below was run with `BUILD_COMMIT=HEAD` and exited 0.
-The complete local and Linux check counts above are A results, not B runs.
+The controller supplies the complete local and Linux check counts from B.
 
 The decision on rows 1, 1a and 2 is pending the runs and reviews above.
 The earlier page gives the build record and approval requirements. Use the
@@ -194,7 +218,7 @@ same build command, resolved toolchain, target and build inputs. Replace
 `BUILD_COMMIT` with the commit to build and require exit 0.
 
 ~~~sh
-git diff --quiet dc9858bbd2dcbec7b7c054d180262c0ea8572859 BUILD_COMMIT -- \
+git diff --quiet 836dd6c29aa3724afca43445bd3ec242e72bde28 BUILD_COMMIT -- \
   Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml \
   crates/ironafs-rx-lab crates/ironafs-client crates/ironafs-config \
   crates/ironafs-fuse crates/ironafs-net crates/ironafs-os crates/ironafs-proto \
@@ -212,7 +236,8 @@ Select the row's package with `-p`, its integration binary with `--test it`
 or unit binary with `--lib`, and the test name with `-E 'test(NAME)'` for
 nextest (a positional filter for `cargo test`). Test names below omit module
 prefixes. A deciding message is quoted or shortened to the deciding values.
-Positions refer to the stated revision. Prefixes are repository-relative:
+All positions, including retained A rows, were checked against B for the
+quoted statement or edited expression. Prefixes are repository-relative:
 `C` = `crates/ironafs-client/src`, `P` = `crates/ironafs-proto/src`,
 `R` = `crates/ironafs-rx/src`, `L` = `crates/ironafs-rx-lab/src`.
 Use package `ironafs-client` and `--test it` unless noted.
@@ -221,12 +246,14 @@ Unit tests in `C/mount_tables`, `C/owner/listing/tests.rs` and
 files also contain the claim, ticket and range witnesses. Protocol and Rx
 rows use their own package, except fetch faults caught by client tests.
 
-The A record has 68 caught runs for 59 fault ids. A retains 31 faults
-(35 distinct fault/test pairs); the affected earlier witnesses were
-replaced by the retained B runs. B has 43 caught fault variants: 40 retained
-and the three additional F72 rows marked below. The limited-owner plant
-repeats the no-first-root-repeat edit with another witness; labelled
-variants are not independent defects. Survivors are listed separately below.
+The A record has 68 caught runs for 59 fault ids. A retains 29 faults
+(33 distinct fault/test pairs); the affected earlier witnesses were
+replaced by B runs. B has 47 caught fault variants: 40 retained from the
+predecessor record, three additional F72 variants from `dc9858bb`, and four
+executed at the final B build (two cancellation and two range variants).
+The limited-owner plant repeats the no-first-root-repeat edit with another
+witness; labelled variants are not independent defects. Survivors are
+listed separately below.
 
 ### B results
 
@@ -261,9 +288,9 @@ variants are not independent defects. Survivors are listed separately below.
 | `use-another-live-file-ticket` | `C/owner/listing/crossing/proof/claim.rs:54` | Accept an observation without its exact ticket binding. | `every_ticket_substitution_is_refused_even_when_both_tickets_are_live` (client `--lib`) | got Ok(()); expected Err(Stale) |
 | `check-search-kind-before-extent` | `C/owner/listing.rs:221` | Decide search kind without qualifying extent. | `access_lengths_not_served` | got Err(Access); expected Err(Protocol) |
 | `no-first-root-repeat` | `C/owner/listing.rs:1481` | Select Checked instead of FirstRoot for the binding root. | `two_volume_start_survives_first_contact` | called `Result::unwrap()` on an `Err` value: Stale |
-| `repeat-malformed-first-root` (executed at B) | `C/owner/calls.rs:285` | Remove the `!bad_discard` retry guard. | `two_volume_start_does_not_repeat_a_malformed_crossed_root` | unwrap_err on Ok(MountRunner) |
-| `no-first-root-repeat-limited` (executed at B) | `C/owner/listing.rs:1481` | Select Checked instead of FirstRoot for the binding root under the lab send limit. | `limited_two_volume_start_survives_first_contact` | called `Result::unwrap()` on an `Err` value: Stale |
-| `ignore-first-root-sending-mark` (executed at B) | `C/owner/send_limit.rs:104` | Ignore the sending-mark branch in `check_boot`. | `sending_mark_cuts_off_the_first_root_repeat` | sending mark did not cut off startup: () |
+| `repeat-malformed-first-root` (retained from `dc9858bb`) | `C/owner/calls.rs:285` | Remove the `!bad_discard` retry guard. | `two_volume_start_does_not_repeat_a_malformed_crossed_root` | unwrap_err on Ok(MountRunner) |
+| `no-first-root-repeat-limited` (retained from `dc9858bb`) | `C/owner/listing.rs:1481` | Select Checked instead of FirstRoot for the binding root under the lab send limit. | `limited_two_volume_start_survives_first_contact` | called `Result::unwrap()` on an `Err` value: Stale |
+| `ignore-first-root-sending-mark` (retained from `dc9858bb`) | `C/owner/send_limit.rs:104` | Ignore the sending-mark branch in `check_boot`. | `sending_mark_cuts_off_the_first_root_repeat` | sending mark did not cut off startup: () |
 | `repeat-first-root-twice` | `C/owner/calls.rs:288` | Allow an already retried first-root call to repeat again. | `two_volume_start_refuses_a_break_during_the_repeat` | unwrap_err on Ok(MountRunner) |
 | `repeat-second-root` | `C/owner/listing.rs:1483` | Use Legacy for the second root status. | `two_volume_start_refuses_a_reset_during_the_second_root` | got [527, 533, 527, 533, 132, 132, 132]; expected [527, 533, 527, 533, 132, 132] |
 | `fresh-first-root-deadline` | `C/owner/calls.rs:302` | Assign a new 20-second deadline before repeating. | `first_root_repeat_keeps_the_startup_deadline` | got 0; expected 1 |
@@ -275,6 +302,10 @@ variants are not independent defects. Survivors are listed separately below.
 | `accept-duplicate-name` | `L/mount/lab.rs:49` | Accept equal first and second names. | `both_crossing_names_must_fit_the_mount_grammar_and_differ` (lab `--lib`) | unwrap_err on Ok(LabMount) |
 | `drop-second-name` | `L/mount/adapter.rs:108` | Select the one-volume runner regardless of the optional name. | `child_start_does_not_drop_an_unavailable_second_name`, `child_start_qualifies_the_second_volume_before_serving_crossings` (lab `--lib`) | None instead of Some(TimedOut); child reply bytes differ |
 | `drop-later-edge-deadline-precedence` | `C/owner/listing.rs:1073` | Omit the deadline claim before the earlier-ticket fence. | `checked_call_reports_expiry_before_an_earlier_stale_ticket` (client `--lib`) | got Some(Publish(Stale)); expected Some(Publish(Refused(Deadline))) |
+| `bypass-all-five-cancel-checks` (executed at final B) | `C/owner/calls.rs:346`, `:634`, `:226`; `C/owner/transport.rs:81`, `:236` | Bypass cancellation in the verdict, publication fence, repeat start, cancellation tick and pre-send check together. | `cancellation_stops_the_first_root_repeat` | got [527, 533, 527, 533, 132, 132, 132]; expected [527, 533, 527, 533, 132] |
+| `first-root-never-cancel-watch` (executed at final B) | `C/owner/listing.rs:1085` | For FirstRoot only, construct the Call with a watch that never fires. | `cancellation_stops_the_first_root_repeat` | got [527, 533, 527, 533, 132, 132]; expected [527, 533, 527, 533, 132] |
+| `skip-range-planning-agreement` (executed at final B) | `P/codec/fs/fetch.rs:648` | Omit the planning extent and version comparison. | `identity_range_rejects_growth_shrinkage_and_version_change_at_each_span` | got NoReply(FetchData64, PeerLost); expected Protocol(Error { kind: FetchObjectMismatch, procedure: FetchData64, field: "planning extent" }) |
+| `skip-both-range-agreements` (executed at final B) | `P/codec/fs/fetch.rs:648`, `:654` | Omit both planning and assembly agreement checks. | `a_changed_or_malformed_second_span_refuses_the_whole_range` | unwrap_err on Ok(Data), length 262146 |
 
 ### A results
 
@@ -283,7 +314,6 @@ variants are not independent defects. Survivors are listed separately below.
 | `unclipped-tail-count` | `P/codec/fs/fetch.rs:578` | Use the requested length without clipping it to EOF. | `identity_range_fetches_exact_spans_and_clips_at_eof` | unwrap on RangeNotSupported, exact range |
 | `zero-wire-proof` | `P/codec/fs/fetch.rs:167` | Request zero proof octets instead of one. | `mount_reads_exact_spans_and_requires_a_proof_at_eof`, `read_right_is_asked` | called `Result::unwrap()` on an `Err` value: Protocol |
 | `ignore-prefix` | `P/codec/fs/fetch.rs:373` | Ignore the high count word. | `exact_read_checks_frame_count_extent_and_kind_before_publication` | called `Result::unwrap_err()` on an `Ok` value: Data(ReadData { len: 2, extensions: Extensions { items: [], bytes: 0 }, .. }) |
-| `skip-range-planning-agreement` | `P/codec/fs/fetch.rs:648` | Omit the planning extent and version comparison. | `identity_range_rejects_growth_shrinkage_and_version_change_at_each_span` | got NoReply(FetchData64, PeerLost); expected Protocol(Error { kind: FetchObjectMismatch, procedure: FetchData64, field: "planning extent" }) |
 | `forget-keeps-a-dead-node` | `C/mount_tables/nodes.rs:138` | Keep zero-reference non-root nodes. | `node_lifetimes`, `handles_replay_after_forgetting_the_non_root_holder_and_open_nodes` | got TimedOut; expected Stale |
 | `release-ignores-the-node` | `C/mount_tables/handles.rs:259` | Release without comparing the node. | `release_checks_first_and_can_remove_a_finished_open` (client `--lib`) | got Ok(()); expected Err(Stale) |
 | `ignore-handle-release-user` | `C/mount_tables.rs:400` | Do not drop the released handle’s chain user. | `seeded_crossing_lifetimes_match_reference_after_every_transition` (client `--lib`) | seed 0x594c69666574696d, step 42, action 5: chain users differ |
@@ -307,7 +337,6 @@ variants are not independent defects. Survivors are listed separately below.
 | `erase-caller-for-execute-only` | `C/mount/operations.rs:208` | Refuse execute-only ACCESS before caller admission. | `one_caller_record` | assertion failed: matches!(answer.outcome, Ok(Reply::Done)) |
 | `single-volume-root-may-be-file` | `C/mount.rs:245` | Accept a file as the single-volume root. | `start_checks_root_before_attaching` | unwrap_err on Ok(MountRunner) |
 | `bypass-caller-admission-for-access` | `C/mount/operations.rs:166` | Skip caller checking on ACCESS. | `one_caller_record` | got TimedOut; expected Stale |
-| `skip-both-range-agreements` | `P/codec/fs/fetch.rs:648`, `:654` | Omit both planning and assembly agreement checks. | `a_changed_or_malformed_second_span_refuses_the_whole_range` | unwrap_err on Ok(Data), length 262146 |
 | `allow-chain-record-65537` | `C/mount_tables/chains.rs:15` | Raise the chain-record cap to 65,537. | `records_and_bytes_refuse_one_past_and_recover_after_last_user` (client `--lib`) | got 65537; expected 65536 |
 | `ack-preflight-cutoff-skipped` | `C/owner/transport.rs:240`, `:317` | Skip both owner cutoff checks for ACKs. | `lab_pace_ack_checks_the_owner_and_socket_clock` (client `--lib`) | got 1; expected 0 |
 | `lengthen-original-request-deadline` | `C/mount.rs:28` | Give requests 40 seconds instead of 20. | `later_edge_obeys_the_original_deadline` | got 40000000000; expected 20000000000 |
@@ -315,11 +344,14 @@ variants are not independent defects. Survivors are listed separately below.
 ### Surviving variants
 
 A passing test on a plant is not a red witness. The following list includes
-all nine surviving entries in the host fault record, plus the independent
-first-guard, two-target-check and discard variants. Reasons concern the
+the nine earlier surviving entries in the host fault record, the independent
+first-guard, two-target-check and discard variants, and all nine cancellation
+variants. Reasons concern the
 specified plant and test; a fault caught by another test is not harmless in
-every path. The B replays returned 0 for the three original surviving
-variants in changed files and for the two-target-check variant.
+every path. The retained B replays returned 0 for the three original
+surviving variants in changed files and for the two-target-check variant.
+At the final B build, all nine cancellation variants below and the
+range-planning survivor returned 0. None receives red credit.
 
 | Fault and surviving test | Why that run still refuses, or what it does not exercise (B code positions) |
 |---|---|
@@ -328,11 +360,14 @@ variants in changed files and for the two-target-check variant.
 | `drop-later-edge-deadline`, `later_edge_obeys_the_original_deadline` | Remove the early deadline claim at `C/owner/listing.rs:1073`. The request still supplies its original deadline to the call at `:1084`; `C/owner/calls.rs:211` retains it and `C/owner/transport.rs:255` checks it before sending. The final crossed claim checks it at `C/owner/listing/crossing.rs:609`. The test therefore still sees the original 20-second limit. Replayed at B, exit 0. This omission changes expiry-versus-stale precedence: the B unit test `checked_call_reports_expiry_before_an_earlier_stale_ticket` catches it, reporting Publish(Stale) instead of Publish(Refused(Deadline)); see `drop-later-edge-deadline-precedence`. |
 | `one-more-crossing-chain`, `records_and_bytes_refuse_one_past_and_recover_after_last_user` | Only the record reservation at `C/mount_tables/chains.rs:154` gets a limit of MAX_RECORDS + 1. The independent edge-index reservation at `:156` retains MAX_RECORDS. `C/mount_tables/sorted_map.rs:85` refuses when that index is full, before `reserve_edge` can return an update. The plant can reserve one extra record slot but cannot publish another chain. Raising the shared constant instead is caught by `allow-chain-record-65537` at A. |
 | `ignore-ack-attempt-mark`, `lab_pace_ack_checks_the_owner_and_socket_clock` | Skip `check_lab_send` for ACKs at `C/owner/transport.rs:317`. The owner pre-send check at `:240` still checks cutoff, and `:320` still uses `send_checked` with the fixed endpoints and the fresh per-attempt time check at `:324`. Removing both owner cutoff checks is caught at A by `ack-preflight-cutoff-skipped`. |
-| `skip-range-planning-agreement`, `a_changed_or_malformed_second_span_refuses_the_whole_range` | Remove the planning comparison at `P/codec/fs/fetch.rs:648`. The second span is still compared with the first span by the assembly check at `:654`, which rejects its changed extent or version. The identity-range test catches disagreement already on the first span at A; removing both comparisons is caught by the mount test at A (`skip-both-range-agreements`). |
+| `skip-range-planning-agreement`, `a_changed_or_malformed_second_span_refuses_the_whole_range` | Remove the planning comparison at `P/codec/fs/fetch.rs:648`. The second span is still compared with the first span by the assembly check at `:654`, which rejects its changed extent or version. Replayed at final B, exit 0. At final B the identity-range test catches disagreement already on the first span; removing both comparisons is caught by this mount test (`skip-both-range-agreements`). |
 | `required-location-incomplete`, `missing_values_binding_failure_and_rights_recover_with_cookies` | The plant removes completeness from `C/mount_tables/handles.rs:71`. The crossed route independently calls `evidence.require_complete()` at `C/owner/listing/crossing.rs:324` for opens and held handles before file calls; missing values still refuse without finishing the handle. The same omission is caught in the single-volume `missing_evidence_ends_nothing` at A. |
 | `release-ignores-the-node`, `records_are_compared_for_capabilities_lookups_and_handles` | The plant drops the node term at `C/mount_tables/handles.rs:259`. This test exercises caller, lookup and handle records and guessed capabilities (`C/mount_tables/tests.rs:374` through `:406`); it does not release a handle. The node requirement is tested directly by `release_checks_first_and_can_remove_a_finished_open`, which caught this fault at A. This survivor is a test pairing, not evidence that unchecked release is safe. |
 | `skip-held-retirement-send-guards`, single-guard variant, `checked_retirement_holds_the_link_and_suppresses_sends_until_settlement` | Removing only `C/owner/transport.rs:207` leaves the attempt guard at `:314`, which refuses every file send while retirement is held. The combined two-guard omission is caught at B by this test and `deferred_retirement_refuses_a_ready_callback_reply`. The first-guard-only variant has the same reason. |
 | Discard without settlement, surviving the earlier client suite | `C/owner/transport.rs:314` keeps file sends blocked while `deferred_file_retirement` remains set; this fails closed but prevents recovery. It is caught at B by `discard-keeps-retirement` and `forgetting_a_refused_crossing_retires_its_file_connection`. `C/mount.rs:471` invokes `settle_crossing`, and `C/owner/listing/crossing.rs:640` takes the flag and retires the old connection. |
+| Five individual cancellation bypasses, `cancellation_stops_the_first_root_repeat` | Each check alone is masked by the others. Bypassing the original verdict's cancellation check at `C/owner/calls.rs:346` leaves the retry's publication fence at `:634`. Bypassing only that fence, the repeat-start check at `:226`, the cancellation tick supplied by `C/owner/transport.rs:81`, or pre-send at `:236` leaves the original verdict. All five individual runs passed at final B; they do not independently witness each check. |
+| Cumulative cancellation bypasses, `cancellation_stops_the_first_root_repeat` | Bypass the verdict and publication fence together: repeat start still refuses. Also bypass repeat start: the next turn's cancellation tick still refuses. Also bypass that tick: pre-send still refuses. All three variants passed at final B. Only bypassing all five checks sends the repeat and second root, caught above. |
+| Replace the watch only on the repeat, `cancellation_stops_the_first_root_repeat` | Replace `call.cancel` immediately before `self.start(call)` at `C/owner/calls.rs:306`. The original verdict has already observed the fired watch and refuses before this replacement. Passed at final B. Constructing the initial FirstRoot Call with a never-set watch instead is caught by `first-root-never-cancel-watch`. |
 
 Unmatched plants, compiler failures and setup failures receive no red credit.
 There is no red credit for the unmatched `skip-qualified-extent` and
