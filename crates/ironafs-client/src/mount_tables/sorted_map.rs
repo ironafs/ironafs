@@ -25,6 +25,16 @@ impl<K: Ord, V> SortedMap<K, V> {
         self.entries.try_reserve(1).map_err(|_| VfsError::Busy)
     }
 
+    pub(super) fn reserve_one_exact(&mut self) -> Result<(), VfsError> {
+        self.entries
+            .try_reserve_exact(1)
+            .map_err(|_| VfsError::Busy)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(K, V)> {
+        self.entries.iter()
+    }
+
     fn position(&self, key: &K) -> Result<usize, usize> {
         self.entries.binary_search_by(|(stored, _)| stored.cmp(key))
     }
@@ -56,5 +66,11 @@ impl<K: Ord, V> SortedMap<K, V> {
         if let Ok(index) = self.position(key) {
             self.entries.remove(index);
         }
+    }
+}
+
+impl<K: Ord, V> Default for SortedMap<K, V> {
+    fn default() -> Self {
+        Self::new()
     }
 }

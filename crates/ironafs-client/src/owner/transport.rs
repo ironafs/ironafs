@@ -204,6 +204,9 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn pre_send(&mut self, action: Send, pre: &mut Option<Stamp>) -> Result<(), (CallError, bool)> {
+        if self.deferred_file_retirement == Some(action.connection) {
+            return Err((rpc(NotSentCause::Closed, true), false));
+        }
         let call = self
             .active
             .as_ref()
@@ -308,6 +311,9 @@ impl<D: Datagram> Owner<'_, D> {
         peer: Peer,
         bytes: &[u8],
     ) -> CheckedSend<Io<()>> {
+        if kind == Server::File && self.deferred_file_retirement.is_some() {
+            return CheckedSend::Refused(SendRefusal::Destination);
+        }
         if let Err(refusal) = self.check_lab_send(kind, peer) {
             return CheckedSend::Refused(refusal);
         }

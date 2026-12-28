@@ -18,7 +18,8 @@ fn second_entry(rig: &Rig, volume: u32) -> Vec<u8> {
 }
 
 fn second_location(rig: &Rig, entry: &[u8], address: Option<&[u8]>) {
-    let route = endpoint(0);
+    let (peer, service, _) = endpoint(0);
+    let route = (peer, service, rig.vl_connection.get());
     let call = rig.vl_call.get() + 1;
     queue_body(&rig.script, call, route, entry);
     rig.vl_call.set(call);
@@ -200,4 +201,547 @@ fn startup_stops_at_an_unavailable_root() {
         assert_eq!(start(&rig, &mut owner).unwrap_err(), VfsError::Protocol);
         assert_eq!(rig.calls(), [527, 533, 527, 533, 132, 132][..4 + roots]);
     }
+}
+
+const COMPONENT: &[u8] = b"small.txt";
+const TARGET: &[u8] = b"%vol.only2.";
+
+fn text_status(rig: &Rig, text: &[u8], masks: [u32; 2]) -> Vec<u8> {
+    let mut status = status_body(&rig.frames, 3, u32::try_from(text.len()).unwrap(), masks);
+    patch(&mut status, 36, 0o644);
+    status
+}
+
+fn queue_selection(rig: &Rig) {
+    let (holder, directory) = rig.directory(21);
+    let text = text_status(rig, TARGET, [8; 2]);
+    rig.queue(&[&holder, &directory, &text, &data_body(TARGET, &text)]);
+}
+
+fn queue_edge(rig: &Rig, second: &[u8]) {
+    queue_selection(rig);
+    second_location(rig, second, Some(&rig.frames.replies[1]));
+    rig.fs(&rig.directory(31).0);
+}
+
+fn lookup(rig: &Rig, mount: &mut Runner<'_, '_>, parent: NodeId) -> Completion {
+    let (envelope, caller) = rig.caller(mount);
+    mount.answer(
+        &envelope,
+        MountRequest::Lookup {
+            caller: &caller,
+            parent,
+            name: Name::new(COMPONENT).unwrap(),
+        },
+    )
+}
+
+fn open_directory(rig: &Rig, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
+    let (envelope, caller) = rig.caller(mount);
+    let answer = mount.answer(
+        &envelope,
+        MountRequest::OpenDirectory {
+            caller: &caller,
+            node,
+        },
+    );
+    let Reply::DirectoryOpened(handle) = answer.outcome.unwrap() else {
+        panic!("expected directory open");
+    };
+    finish(mount, HeldReply::Answer, ACCEPTED);
+    handle
+}
+
+#[track_caller]
+fn accept_page_with_component(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    handle: &HandleCap,
+    node: NodeId,
+) {
+    let page = listing(rig.page(mount, handle, node, Cookie::START));
+    assert!(
+        page.entries()
+            .iter()
+            .any(|entry| entry.name.as_bytes() == COMPONENT)
+    );
+    finish(
+        mount,
+        HeldReply::Answer,
+        SettledReply::Accepted {
+            entries: page.entries().len(),
+        },
+    );
+}
+
+#[test]
+fn crosses_lists_opens_and_reads_after_forget() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let second = second_entry(&rig, VOLUME + 4);
+
+    let (holder, directory) = rig.directory(21);
+    rig.queue(&[&holder]);
+    let holding = open_directory(&rig, &mut mount, ROOT);
+    rig.queue(&[&holder, &directory]);
+    accept_page_with_component(&rig, &mut mount, &holding, ROOT);
+
+    queue_edge(&rig, &second);
+    let before = rig.calls().len();
+    let Reply::Entry(crossed) = lookup(&rig, &mut mount, ROOT).outcome.unwrap() else {
+        panic!("expected crossed root");
+    };
+    assert_ne!(crossed.node, ROOT);
+    assert_eq!(crossed.kind, NodeKind::Directory);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(
+        &rig.calls()[before..],
+        [527, 533, 132, 65537, 132, 65537, 527, 533, 132]
+    );
+    let sent = requests_on_wire(&rig.script);
+    assert_eq!(&sent.last().unwrap().0[32..36], &(VOLUME + 4).to_be_bytes());
+    assert_eq!(&sent[before + 5].0[56..60], &999_999_999_u32.to_be_bytes());
+
+    let (root, contents) = rig.directory(31);
+    queue_edge(&rig, &second);
+    rig.fs(&root);
+    let open_root = open_directory(&rig, &mut mount, crossed.node);
+    queue_edge(&rig, &second);
+    rig.fs(&root);
+    rig.fs(&contents);
+    accept_page_with_component(&rig, &mut mount, &open_root, crossed.node);
+
+    let file = rig.file_status(4);
+    queue_edge(&rig, &second);
+    rig.fs(&root);
+    rig.fs(&contents);
+    rig.fs(&file);
+    let node = entry(lookup(&rig, &mut mount, crossed.node));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    queue_edge(&rig, &second);
+    rig.fs(&file);
+    rig.fs(&data_body(b"data", &file));
+    let (envelope, caller) = rig.caller(&mut mount);
+    let answer = mount.answer(
+        &envelope,
+        MountRequest::Open {
+            caller: &caller,
+            open: regular_open(node),
+        },
+    );
+    let Reply::Opened { handle, .. } = answer.outcome.unwrap() else {
+        panic!("expected crossed file open");
+    };
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    queue_edge(&rig, &second);
+    rig.fs(&file);
+    rig.fs(&data_body(b"data", &file));
+    let Reply::Data(data) = rig.read(&mut mount, &handle, node, 0, 4).outcome.unwrap() else {
+        panic!("expected crossed file bytes");
+    };
+    assert_eq!(data.as_bytes(), b"data");
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    let before = rig.calls();
+    mount.forget(crossed.node, 1);
+    mount.forget(node, 1);
+    let (envelope, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &envelope,
+            MountRequest::Open {
+                caller: &caller,
+                open: regular_open(node),
+            },
+        ),
+        VfsError::Stale,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.calls(), before);
+
+    assert_eq!(
+        mount.release(HandleKind::Directory, crossed.node, &open_root),
+        Ok(())
+    );
+    assert_eq!(rig.calls(), before);
+    queue_edge(&rig, &second);
+    rig.fs(&file);
+    rig.fs(&data_body(b"data", &file));
+    let Reply::Data(data) = rig.read(&mut mount, &handle, node, 1, 2).outcome.unwrap() else {
+        panic!("expected bytes after forget");
+    };
+    assert_eq!(data.as_bytes(), b"at");
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
+}
+
+#[test]
+fn mount_text_denial_precedes_nul_and_version_precedes_denial() {
+    for (mask, changed, break_at_claim, error) in [
+        (0, false, false, VfsError::Access),
+        (0, true, false, VfsError::Stale),
+        (8, false, false, VfsError::Protocol),
+        (8, false, true, VfsError::Protocol),
+    ] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        let before = rig.calls().len();
+        let (holder, directory) = rig.directory(21);
+        let text = b"%vol.\0nly2.";
+        let planning = text_status(&rig, text, [8; 2]);
+        let mut fetched = text_status(&rig, text, [mask; 2]);
+        if changed {
+            patch(&mut fetched, 16, 49);
+        }
+        rig.queue(&[&holder, &directory, &planning, &data_body(text, &fetched)]);
+        refused(lookup(&rig, &mut mount, ROOT), error);
+        if break_at_claim {
+            rig.script.read(suspect());
+            assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+            mount.settle(SettledReply::NotAccepted);
+            assert!(!mount.end());
+        } else {
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        }
+        assert_eq!(&rig.calls()[before..], [527, 533, 132, 65537, 132, 65537]);
+
+        // Only a NUL admitted by the fetch retires this connection.
+        if error == VfsError::Protocol {
+            rig.fs_connection.set(rig.fs_connection.get() + 4);
+            rig.fs_call.set(0);
+        }
+        queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+        entry(lookup(&rig, &mut mount, ROOT));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn holder_denial_and_version_refusals_stop_before_target() {
+    for (planning_mask, fetched_version, error) in [
+        (0, None, VfsError::Access),
+        (8, Some(21), VfsError::Access),
+        (8, Some(22), VfsError::Stale),
+    ] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        let (mut holder, mut directory) = rig.directory(21);
+        patch(&mut holder, 28, planning_mask);
+        patch(&mut holder, 32, planning_mask);
+        rig.queue(&[&holder]);
+        if let Some(version) = fetched_version {
+            // The bytes would be refused if the version and the grant allowed decoding.
+            directory[8..STATUS_START].fill(0);
+            patch(&mut directory, STATUS_START + 16, version);
+            patch(&mut directory, STATUS_START + 28, 0);
+            patch(&mut directory, STATUS_START + 32, 0);
+            rig.fs(&directory);
+        }
+        let before = rig.calls().len();
+        refused(lookup(&rig, &mut mount, ROOT), error);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(
+            &rig.calls()[before..],
+            &[527, 533, 132, 65537][..3 + usize::from(fetched_version.is_some())]
+        );
+        queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+        entry(lookup(&rig, &mut mount, ROOT));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn target_location_refusal_needs_the_holder_at_claim() {
+    for break_after_answer in [false, true] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        let second = second_entry(&rig, VOLUME + 2);
+        let mut foreign = rig.frames.replies[1].clone();
+        foreign[56..60].copy_from_slice(&NEXT_ADDRESS.octets());
+
+        queue_selection(&rig);
+        second_location(&rig, &second, Some(&foreign));
+        let before = rig.calls().len();
+        refused(lookup(&rig, &mut mount, ROOT), VfsError::Offline);
+        if break_after_answer {
+            rig.script.read(suspect());
+            assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+            mount.settle(SettledReply::NotAccepted);
+            assert!(!mount.end());
+        } else {
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        }
+        assert_eq!(
+            &rig.calls()[before..],
+            [527, 533, 132, 65537, 132, 65537, 527, 533]
+        );
+
+        queue_edge(&rig, &second);
+        entry(lookup(&rig, &mut mount, ROOT));
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+}
+
+#[test]
+fn reached_entry_difference_finishes_only_that_open_and_its_cookies() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let second = second_entry(&rig, VOLUME + 2);
+    queue_edge(&rig, &second);
+    let node = entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let (status, contents) = rig.directory(31);
+
+    queue_edge(&rig, &second);
+    rig.fs(&status);
+    let first = open_directory(&rig, &mut mount, node);
+    queue_edge(&rig, &second);
+    rig.fs(&status);
+    let sibling = open_directory(&rig, &mut mount, node);
+    queue_edge(&rig, &second);
+    rig.fs(&status);
+    rig.fs(&contents);
+    let page = listing(rig.page(&mut mount, &first, node, Cookie::START));
+    let cookie = page.entries().last().unwrap().next;
+    finish(
+        &mut mount,
+        HeldReply::Answer,
+        SettledReply::Accepted {
+            entries: page.entries().len(),
+        },
+    );
+
+    // A binding refusal prevents even reaching the target entry.
+    let mut foreign = rig.frames.replies[1].clone();
+    foreign[56..60].copy_from_slice(&NEXT_ADDRESS.octets());
+    let before = rig.calls().len();
+    rig.location(&rig.frames.replies[0], Some(&foreign));
+    refused(
+        rig.page(&mut mount, &first, node, cookie),
+        VfsError::Offline,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(&rig.calls()[before..], [527, 533]);
+
+    let mut changed = second_entry(&rig, VOLUME + 4);
+    patch(&mut changed, 996, 0);
+    patch(&mut changed, 1008, 0x5000);
+    queue_selection(&rig);
+    second_location(&rig, &changed, None);
+    let before = rig.calls().len();
+    refused(rig.page(&mut mount, &first, node, cookie), VfsError::Stale);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(
+        &rig.calls()[before..],
+        [527, 533, 132, 65537, 132, 65537, 527]
+    );
+
+    let before = rig.calls();
+    for cookie in [Cookie::START, cookie] {
+        refused(rig.page(&mut mount, &first, node, cookie), VfsError::Stale);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
+    assert_eq!(mount.release(HandleKind::Directory, node, &first), Ok(()));
+    assert_eq!(rig.calls(), before);
+    queue_edge(&rig, &second);
+    rig.fs(&status);
+    rig.fs(&contents);
+    let page = listing(rig.page(&mut mount, &sibling, node, Cookie::START));
+    finish(
+        &mut mount,
+        HeldReply::Answer,
+        SettledReply::Accepted {
+            entries: page.entries().len(),
+        },
+    );
+    assert_eq!(mount.release(HandleKind::Directory, node, &sibling), Ok(()));
+}
+
+#[test]
+fn failed_claim_does_not_publish_crossed_node_or_reuse_its_id() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let second = second_entry(&rig, VOLUME + 2);
+    queue_edge(&rig, &second);
+    let lost = entry(lookup(&rig, &mut mount, ROOT));
+    rig.script.read(suspect());
+    assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+    mount.settle(SettledReply::NotAccepted);
+    assert!(!mount.end());
+
+    let before = rig.calls();
+    let (envelope, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &envelope,
+            MountRequest::OpenDirectory {
+                caller: &caller,
+                node: lost,
+            },
+        ),
+        VfsError::Stale,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(rig.calls(), before);
+
+    queue_edge(&rig, &second);
+    let held = entry(lookup(&rig, &mut mount, ROOT));
+    assert_ne!(lost, held);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
+fn replay_rejects_a_changed_extent_on_the_same_root() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let second = second_entry(&rig, VOLUME + 2);
+    queue_edge(&rig, &second);
+    let node = entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    queue_edge(&rig, &second);
+    rig.fs(&rig.directory(32).0);
+    let (envelope, caller) = rig.caller(&mut mount);
+    refused(
+        mount.answer(
+            &envelope,
+            MountRequest::OpenDirectory {
+                caller: &caller,
+                node,
+            },
+        ),
+        VfsError::Stale,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    queue_edge(&rig, &second);
+    rig.fs(&rig.directory(31).0);
+    let handle = open_directory(&rig, &mut mount, node);
+    assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
+}
+
+#[test]
+fn malformed_target_location_is_a_call_failure_even_if_holder_breaks() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    queue_selection(&rig);
+    second_location(&rig, b"x", None);
+    let before = rig.calls().len();
+    refused(lookup(&rig, &mut mount, ROOT), VfsError::Protocol);
+    // The replacement of the failed location connection is independent of
+    // the still-open file connection.
+    rig.script.read(suspect());
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(
+        &rig.calls()[before..],
+        [527, 533, 132, 65537, 132, 65537, 527]
+    );
+    rig.vl_connection.set(rig.fs_connection.get() + 4);
+    rig.vl_call.set(0);
+
+    queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+    entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
+fn unsupported_target_does_not_contact_second_volume() {
+    for text in [
+        b"#vol.only2.".as_slice(),
+        b"%elsewhere.",
+        b"%foreign:vol.only2.",
+        b"%vol.only2",
+    ] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        qualified_start(&rig);
+        let mut mount = start(&rig, &mut owner).unwrap();
+        let (holder, directory) = rig.directory(21);
+        let status = text_status(&rig, text, [8; 2]);
+        rig.queue(&[&holder, &directory, &status, &data_body(text, &status)]);
+        let before = rig.calls().len();
+        refused(lookup(&rig, &mut mount, ROOT), VfsError::NotSupported);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], [527, 533, 132, 65537, 132, 65537]);
+    }
+}
+
+#[test]
+fn file_at_target_root_does_not_become_a_lookup_result() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    queue_selection(&rig);
+    second_location(
+        &rig,
+        &second_entry(&rig, VOLUME + 2),
+        Some(&rig.frames.replies[1]),
+    );
+    rig.fs(&rig.file_status(4));
+    refused(lookup(&rig, &mut mount, ROOT), VfsError::NotADirectory);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
+fn self_crossing_has_its_own_node_and_cannot_repeat_the_same_edge() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let (holder, contents) = rig.directory(21);
+    let text = b"%vol.only1.";
+    let status = text_status(&rig, text, [8; 2]);
+    let data = data_body(text, &status);
+    let edge = [&holder[..], &contents, &status, &data, &holder];
+
+    let before = rig.calls().len();
+    rig.queue(&edge);
+    let node = entry(lookup(&rig, &mut mount, ROOT));
+    assert_ne!(node, ROOT);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(
+        &rig.calls()[before..],
+        [527, 533, 132, 65537, 132, 65537, 132]
+    );
+
+    rig.queue(&edge);
+    assert_eq!(entry(lookup(&rig, &mut mount, ROOT)), node);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+
+    let before = rig.calls().len();
+    rig.queue(&edge);
+    for reply in [&holder, &contents, &status, &data] {
+        rig.fs(reply);
+    }
+    refused(lookup(&rig, &mut mount, node), VfsError::NotSupported);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(
+        &rig.calls()[before..],
+        [
+            527, 533, 132, 65537, 132, 65537, 132, 132, 65537, 132, 65537
+        ]
+    );
+
+    mount.forget(node, 2);
+    rig.queue(&edge);
+    assert_ne!(entry(lookup(&rig, &mut mount, ROOT)), node);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
 }

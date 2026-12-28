@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Anonymous reads inside one read/write volume through the direct connection owner.
+//! Anonymous file and directory reads through the direct connection owner.
 
 use core::{fmt, net::Ipv4Addr, time::Duration};
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use super::calls::{PublicationEnd, check_time};
 use super::{Call, Connection, OpenRefusal, Owner, PublishError, ResultReply, Server, Ticket};
 use crate::Datagram;
 
-mod crossing;
+pub(super) mod crossing;
 mod error;
 #[cfg(test)]
 mod tests;
@@ -36,7 +36,7 @@ const MAX_READ_RANGE: u64 = 1_048_576;
 const MAX_LOCATION_TICKETS: usize = 2;
 const MAX_TICKETS: usize = MAX_LOCATION_TICKETS + 2 * MAX_PATH_COMPONENTS + 1 + 16;
 
-struct VolumeRead<'r> {
+pub(crate) struct VolumeRead<'r> {
     request: &'r ListingRequest<'r>,
     mode: ReadMode,
     location: Location,
@@ -44,6 +44,7 @@ struct VolumeRead<'r> {
     tickets: Vec<Ticket>,
     directory_versions: Vec<(FileId, u64, DataVersion)>,
     publication: Option<ReadPublication>,
+    crossing: Option<crossing::Ledger>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,15 +54,15 @@ enum ReadMode {
     Startup,
 }
 
-/// Two-name startup uses a single hand-off and fences earlier replies.
+/// Two-name reads use a single hand-off and fence earlier replies.
 #[derive(Clone, Copy)]
 enum ListingFence<'a> {
     Legacy,
-    Startup(&'a [Ticket]),
+    Checked(&'a [Ticket]),
 }
 
 #[derive(Clone, Copy)]
-enum FileRead {
+pub(crate) enum FileRead {
     Whole { limit: u64 },
     Range { offset: u64, length: u64 },
 }
@@ -416,32 +417,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             true,
             compare,
             |owner, read| {
-                let (status, planning, link) =
-                    read.status(owner, fid.unwrap_or(read.location.root))?;
-                let mut authority = None;
-                if open_directory {
-                    read.mount_data_plan(status)?;
-                }
-                let answer = if open_directory && status.status.kind() == ObjectKind::Directory {
-                    let operation = Operation::ReadDirectory;
-                    let decision = status.status.grants().decision(operation);
-                    let grant = ListingGrant::new(
-                        link,
-                        read.location,
-                        status,
-                        operation,
-                        planning.deadline,
-                    );
-                    authority = Some((grant, (status.fid, status.status), decision));
-                    match decision {
-                        Decision::Granted => Ok((status.fid, status.status)),
-                        Decision::Denied => Err(ListingError::Denied(Procedure::FetchStatus)),
-                        Decision::Undecided => Err(ListingError::Undecided),
-                    }
-                } else {
-                    Ok((status.fid, status.status))
-                };
-                read.hold_answer(PublicationEnd::Status, authority, answer)
+                read.mount_status(owner, fid.unwrap_or(read.location.root), open_directory)
             },
         )
     }
@@ -497,9 +473,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.pending_read = None;
         FetchStatus::new(fid)?;
         self.with_volume_check(request, Some(fid.volume), mount, compare, |owner, read| {
-            read.list(owner, fid, false, |directory, status| {
-                Ok((directory, status.status))
-            })
+            read.mount_directory(owner, fid)
         })
     }
 
@@ -1060,7 +1034,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         (planning, fits): (Option<&Ticket>, impl FnMut(&[u8]) -> bool),
         fence: ListingFence<'_>,
     ) -> Result<(ResultReply, Connection<'a>), ListingError> {
-        if let ListingFence::Startup(earlier) = fence {
+        if let ListingFence::Checked(earlier) = fence {
             self.claim_deadline(request.deadline)
                 .map_err(ListingError::Publish)?;
             self.crossing_fence(earlier, request.cancel.as_ref())?;
@@ -1099,6 +1073,7 @@ impl<'r> VolumeRead<'r> {
             tickets,
             directory_versions: Vec::new(),
             publication: None,
+            crossing: None,
         }
     }
 }
@@ -1158,14 +1133,14 @@ impl VolumeRead<'_> {
         )
     }
 
-    fn file(
+    pub(crate) fn file(
         &mut self,
         owner: &mut Owner<'_, impl Datagram>,
         fid: FileId,
         read: FileRead,
     ) -> Result<(Vec<u8>, Status), ListingError> {
         let (status, planning, _) = self.status(owner, fid)?;
-        if status.status.kind() == ObjectKind::Directory {
+        if self.crossing.is_none() && status.status.kind() == ObjectKind::Directory {
             self.mount_data_plan(status)?;
         }
         let answer = match status.status.kind() {
@@ -1212,7 +1187,10 @@ impl VolumeRead<'_> {
         // In this profile the status mask never decides Read. Only
         // the caller's own successful fetches can supply these bytes.
         while let Some(plan) = assembly.next_fetch()? {
-            let (result, _) = self.data(owner, plan, &planning, |_| true)?;
+            let (mut result, _) = self.data(owner, plan, &planning, |_| true)?;
+            if self.crossing.is_some() {
+                self.decode_crossing_data(owner, plan, &planning, &mut result)?;
+            }
             let bytes = &result.reply.bytes;
             let fetched = match assembly.push(bytes) {
                 Ok(fetched) => fetched,
@@ -1228,14 +1206,16 @@ impl VolumeRead<'_> {
             if matches!(read, FileRead::Whole { .. }) {
                 check_extent(status, fetched)?;
             }
-            self.record_data(result.ticket, fetched.fid)?;
+            if self.crossing.is_none() {
+                self.record_data(result.ticket, fetched.fid)?;
+            }
         }
         assembly.finish()?;
         self.hold_answer(PublicationEnd::Data, None, Ok((bytes, status.status)))
     }
 
     /// Reads a whole target without using a grant or bytes from another request.
-    fn link(
+    pub(crate) fn link(
         &mut self,
         owner: &mut Owner<'_, impl Datagram>,
         fid: FileId,
@@ -1249,9 +1229,17 @@ impl VolumeRead<'_> {
         let plan = FetchPlan::for_symbolic_link(status)?;
         // The narrowed profile leaves ReadLink undecided. The caller's own
         // successful fetch supplies the bytes under the server's lookup check.
-        let (result, _) = self.data(owner, plan, &planning, |reply| {
+        let (mut result, _) = self.data(owner, plan, &planning, |reply| {
             LinkTarget::check(reply.data()).is_ok()
         })?;
+        if self.crossing.is_some() {
+            let fetched = self.decode_crossing_frame(owner, plan, &planning, &mut result)?;
+            let Ok(target) = LinkTarget::new(fetched.data()) else {
+                return self.defer_refusal(owner, invalid_link_target().into());
+            };
+            self.observe_fetch_extent(fetched.status_reply())?;
+            return Ok(target);
+        }
         let (fetched_status, target) = owner.checked_reply(
             self.connection,
             plan.decode(&result.reply.bytes)
@@ -1310,6 +1298,51 @@ impl VolumeRead<'_> {
         Ok((directory.lookup(name)?.map(|entry| entry.id), grant, status))
     }
 
+    pub(crate) fn mount_status(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+        open_directory: bool,
+    ) -> Result<(FileId, Status), ListingError> {
+        let (status, planning, link) = self.status(owner, fid)?;
+        if self.crossing.is_some() {
+            if open_directory && status.status.kind() == ObjectKind::Directory {
+                self.mount_data_plan(status)?;
+                self.observe_grant(Operation::ReadDirectory, true)?;
+            }
+            return Ok((status.fid, status.status));
+        }
+        let mut authority = None;
+        if open_directory {
+            self.mount_data_plan(status)?;
+        }
+        let answer = if open_directory && status.status.kind() == ObjectKind::Directory {
+            let operation = Operation::ReadDirectory;
+            let decision = status.status.grants().decision(operation);
+            let grant =
+                ListingGrant::new(link, self.location, status, operation, planning.deadline);
+            authority = Some((grant, (status.fid, status.status), decision));
+            match decision {
+                Decision::Granted => Ok((status.fid, status.status)),
+                Decision::Denied => Err(ListingError::Denied(Procedure::FetchStatus)),
+                Decision::Undecided => Err(ListingError::Undecided),
+            }
+        } else {
+            Ok((status.fid, status.status))
+        };
+        self.hold_answer(PublicationEnd::Status, authority, answer)
+    }
+
+    pub(crate) fn mount_directory(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        fid: FileId,
+    ) -> Result<(Directory, Status), ListingError> {
+        self.list(owner, fid, false, |directory, status| {
+            Ok((directory, status.status))
+        })
+    }
+
     fn status<'a>(
         &mut self,
         owner: &mut Owner<'a, impl Datagram>,
@@ -1357,13 +1390,28 @@ impl VolumeRead<'_> {
             self.connection,
             decode(&result.reply.bytes).map_err(ListingError::from),
         )?;
-        if self.mode == ReadMode::Startup {
+        if self.mode == ReadMode::Startup || self.crossing.is_some() {
             owner.crossing_fence(&self.tickets, self.request.cancel.as_ref())?;
+        }
+        ticket.volume = Some(fid.volume);
+        if let Some(ledger) = &mut self.crossing {
+            self.tickets.push(ticket.clone());
+            ledger.file(
+                &ticket,
+                crossing::FileObservation::new(
+                    ledger.current_slot,
+                    fid,
+                    status,
+                    self.location,
+                    None,
+                ),
+                true,
+            )?;
+            return Ok((status, ticket, link));
         }
         if mount {
             require_extent(status)?;
         }
-        ticket.volume = Some(fid.volume);
         self.tickets.push(ticket.clone());
         if let Err(error) = self.check_directory_version(fid, status) {
             return self.hold_answer(PublicationEnd::Status, None, Err(error));
@@ -1392,11 +1440,78 @@ impl VolumeRead<'_> {
                 })?,
             ),
             (Some(planning), |bytes: &[u8]| {
-                plan.decode(bytes).is_ok_and(&fits)
+                if self.crossing.is_some() {
+                    plan.frame(bytes).is_ok()
+                } else {
+                    plan.decode(bytes).is_ok_and(&fits)
+                }
             }),
-            ListingFence::Legacy,
+            self.call_fence(),
         )?;
         Ok((result, link))
+    }
+
+    fn decode_crossing_frame<'a>(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        plan: FetchPlan,
+        planning: &Ticket,
+        result: &'a mut ResultReply,
+    ) -> Result<fs::FetchReply<'a>, ListingError> {
+        let bytes = &result.reply.bytes;
+        let (contents, record) = owner.checked_reply(
+            self.connection,
+            plan.frame(bytes).map_err(ListingError::from),
+        )?;
+        owner.crossing_fence(&self.tickets, self.request.cancel.as_ref())?;
+        let mut ticket = result
+            .ticket
+            .take()
+            .ok_or(ListingError::Stale(Procedure::FetchData64))?;
+        ticket.volume = planning.volume;
+        let decoded = plan.decode(bytes);
+        let count = u64::try_from(contents.len()).map_err(|_| ListingError::CallLimit)?;
+        let location = self.location;
+        let ledger = self.ledger()?;
+        let fid = ledger.planned_file(planning)?;
+        ledger.file(
+            &ticket,
+            crossing::FileObservation::new(
+                ledger.current_slot,
+                fid,
+                record,
+                location,
+                Some(crossing::FetchProof {
+                    plan,
+                    planning: planning.call,
+                    count,
+                    verdict: decoded.map(|_| ()),
+                }),
+            ),
+            false,
+        )?;
+        self.tickets.push(ticket);
+        match decoded {
+            Ok(fetched) => Ok(fetched),
+            Err(error) if error.field == "mount text version" => Err(error.into()),
+            Err(error) => self.defer_refusal(owner, error.into()),
+        }
+    }
+
+    fn observe_fetch_extent(&mut self, fetched: StatusReply) -> Result<(), ListingError> {
+        self.ledger()?.compare_last(fetched.fid)
+    }
+
+    fn decode_crossing_data<'a>(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        plan: FetchPlan,
+        planning: &Ticket,
+        result: &'a mut ResultReply,
+    ) -> Result<fs::FetchReply<'a>, ListingError> {
+        let fetched = self.decode_crossing_frame(owner, plan, planning, result)?;
+        self.observe_fetch_extent(fetched.status_reply())?;
+        Ok(fetched)
     }
 
     fn record_data(&mut self, ticket: Option<Ticket>, fid: FileId) -> Result<(), ListingError> {
@@ -1407,14 +1522,17 @@ impl VolumeRead<'_> {
     }
 
     fn call_fence(&self) -> ListingFence<'_> {
-        if self.mode == ReadMode::Startup {
-            ListingFence::Startup(&self.tickets)
+        if self.mode == ReadMode::Startup || self.crossing.is_some() {
+            ListingFence::Checked(&self.tickets)
         } else {
             ListingFence::Legacy
         }
     }
 
     fn reserve_ticket(&mut self) -> Result<(), ListingError> {
+        if let Some(ledger) = &mut self.crossing {
+            return ledger.reserve(&mut self.tickets);
+        }
         if self.mode == ReadMode::Startup {
             return crossing::reserve_startup_ticket(&mut self.tickets);
         }
@@ -1448,9 +1566,31 @@ impl VolumeRead<'_> {
         operation: Operation,
         legacy_root: bool,
     ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
-        let (status, planning, link) = self.status(owner, fid)?;
-        let plan = self.mount_data_plan(status)?;
+        let (record, planning, link) = self.status_record(owner, fid)?;
+        let replay = self
+            .crossing
+            .as_ref()
+            .is_some_and(crossing::Ledger::replaying_edge);
+        let status = match record {
+            StatusRecord::Known(status) => status,
+            _ if replay => return Err(ListingError::VolumeMismatch),
+            StatusRecord::UnknownKind { refusal, .. } => {
+                return self.hold_answer(PublicationEnd::Status, None, Err(refusal.into()));
+            }
+        };
+        if replay && status.status.kind() != ObjectKind::Directory {
+            return Err(ListingError::VolumeMismatch);
+        }
+        let plan = if self.crossing.is_none() || status.status.kind() == ObjectKind::Directory {
+            self.mount_data_plan(status)?
+        } else {
+            None
+        };
         let answer = match status.status.kind() {
+            ObjectKind::Directory if self.crossing.is_some() => {
+                self.observe_grant(operation, false)?;
+                None
+            }
             ObjectKind::Directory => (status.status.grants().decision(operation)
                 == Decision::Denied)
                 .then_some(ListingError::Denied(Procedure::FetchStatus)),
@@ -1485,14 +1625,41 @@ impl VolumeRead<'_> {
             }
             Err(error) => return Err(ListingError::Plan(error)),
         };
+        self.directory_contents(owner, status, plan, &planning, operation, legacy_root)
+    }
+
+    fn directory_contents(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        status: StatusReply,
+        plan: FetchPlan,
+        planning: &Ticket,
+        operation: Operation,
+        legacy_root: bool,
+    ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
+        let fid = status.fid;
         let is_root = fid == self.location.root;
         let decode_body = |reply: fs::FetchReply<'_>| {
             Directory::decode(reply.data(), fid, is_root).map_err(ListingError::from)
         };
-        let (mut result, link) = self.data(owner, plan, &planning, |reply| {
+        let (mut result, link) = self.data(owner, plan, planning, |reply| {
             reply.status_reply().status.grants().decision(operation) != Decision::Granted
                 || decode_body(reply).is_ok()
         })?;
+        if self.crossing.is_some() {
+            let fetched = self.decode_crossing_data(owner, plan, planning, &mut result)?;
+            self.observe_grant(operation, true)?;
+            let directory = match decode_body(fetched) {
+                Ok(directory) => directory,
+                Err(error) => return self.defer_refusal(owner, error),
+            };
+            let status = fetched.status_reply();
+            return Ok((
+                directory,
+                ListingGrant::new(link, self.location, status, operation, planning.deadline),
+                status,
+            ));
+        }
         let fetched = owner.checked_reply(
             self.connection,
             plan.decode(&result.reply.bytes).map_err(ListingError::from),

@@ -13,7 +13,7 @@ use ironafs_vfs::{
     Name, NodeId, Open, RequestId, VfsError,
 };
 
-use crate::{Datagram, ListingRequest, Owner, ReadCheck, mount_tables::MountTables};
+use crate::{Datagram, ListingRequest, Owner, mount_tables::MountTables};
 
 mod error;
 mod operations;
@@ -23,7 +23,7 @@ mod tests;
 pub use crate::mount_tables::handles::HandleKind;
 
 use error::{lasting_refusal, listing_error};
-use operations::Operations;
+use operations::{Operations, ReadFence};
 
 const REQUEST_TIME: Duration = Duration::from_secs(20);
 
@@ -125,7 +125,7 @@ struct ActiveRequest {
     id: RequestId,
     deadline: Deadline,
     stage: Stage,
-    check: Option<ReadCheck>,
+    check: Option<ReadFence>,
 }
 
 /// Only a checked original reply can record a reservation.
@@ -321,7 +321,16 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 self.stop = true;
                 (Err(VfsError::Stale), None)
             } else {
-                let mut operations = Operations::new(self.owner, &request, &self.mint, self.random);
+                let crossing = self
+                    .second_volume
+                    .map(|second| {
+                        self.tables
+                            .node(MountTables::root())
+                            .map(|root| (root, second))
+                    })
+                    .transpose()?;
+                let mut operations =
+                    Operations::new(self.owner, &request, &self.mint, self.random, crossing);
                 let outcome = operations.answer(&mut self.tables, &envelope.extensions, operation);
                 self.stop |= operations.stop;
                 operations.check.hold(outcome, &mut self.tables)
@@ -347,12 +356,36 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         let stage = core::mem::replace(&mut active.stage, Stage::CheckedReplacement);
         let check = active.check.take();
         let result = match (stage, held, check) {
-            (Stage::Answered, HeldReply::Answer, Some(check)) => {
+            (Stage::Answered, HeldReply::Answer, Some(ReadFence::Legacy(check))) => {
                 self.owner.check_read(check).map_err(|error| {
                     self.stop |= lasting_refusal(error.error);
                     listing_error(error.error)
                 })
             }
+            (
+                Stage::Answered,
+                HeldReply::Answer,
+                Some(ReadFence::Crossing(check, authority, finished)),
+            ) => match (self.second_volume, self.config.file_addresses) {
+                (Some(second), [address]) => self
+                    .owner
+                    .check_crossing(
+                        check,
+                        active.deadline,
+                        (self.config.volume, second),
+                        *address,
+                        || authority.check(&self.tables, finished),
+                    )
+                    .map_err(|error| {
+                        self.stop |= lasting_refusal(crate::ListingError::Publish(error));
+                        error::publish_error(error)
+                    }),
+                _ => self
+                    .owner
+                    .claim_deadline(active.deadline)
+                    .map_err(error::publish_error)
+                    .and(Err(VfsError::Stale)),
+            },
             (Stage::Answered, _, _)
             | (Stage::Arrived | Stage::Attested | Stage::AttestationFailed, HeldReply::Error, _) => {
                 self.owner
@@ -389,6 +422,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 self.stop = true;
             }
         }
+        self.owner.settle_crossing();
     }
 
     /// Drops node references without sampling time.
@@ -422,6 +456,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     fn discard_request(&mut self) {
         self.request = None;
         self.tables.end_request();
+        self.owner.settle_crossing();
     }
 }
 

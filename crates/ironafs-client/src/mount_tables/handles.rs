@@ -9,7 +9,9 @@ use ironafs_vfs::{
 };
 
 use super::{
-    Authority, LocationEvidence, ReservedStep, check_slot, count_fault,
+    Authority, LocationEvidence, ReservedStep,
+    chains::{ChainId, Chains, Edge, Identity, VolumeSlot},
+    check_slot, count_fault,
     listing::{Marks, PageUpdate, Snapshot},
     sorted_map::SortedMap,
 };
@@ -70,6 +72,38 @@ impl LocationCopy {
     }
 }
 
+/// Complete location values from each name reached by an open.
+#[derive(Clone, Copy)]
+pub(crate) struct Locations([Option<LocationCopy>; 2]);
+
+impl Locations {
+    pub(crate) fn single(evidence: LocationEvidence) -> Result<Self, VfsError> {
+        Self::new([Some(evidence), None])
+    }
+
+    pub(crate) fn new([binding, second]: [Option<LocationEvidence>; 2]) -> Result<Self, VfsError> {
+        Ok(Self([
+            Some(binding.ok_or(VfsError::Offline)?.complete()?),
+            second.map(LocationEvidence::complete).transpose()?,
+        ]))
+    }
+
+    pub(crate) fn compare(
+        self,
+        slot: VolumeSlot,
+        evidence: LocationEvidence,
+    ) -> Result<(), VfsError> {
+        slot.get(&self.0).ok_or(VfsError::Stale)?.compare(evidence)
+    }
+
+    fn contains(self, volume: VolumeId) -> bool {
+        self.0
+            .into_iter()
+            .flatten()
+            .any(|location| location.read_write == volume)
+    }
+}
+
 /// The kind fixes the open mode to read-only and selects its kept right.
 /// Finishing a directory discards its snapshot but preserves its release kind.
 pub(super) enum HandleState {
@@ -91,9 +125,9 @@ impl HandleState {
 pub(super) struct HandleRecord {
     pub(super) id: HandleId,
     pub(super) authority: Authority,
-    pub(super) file: FileId,
+    pub(super) identity: Option<Identity>,
     pub(super) node: NodeId,
-    location: LocationCopy,
+    locations: Option<Locations>,
     pub(super) state: HandleState,
 }
 
@@ -138,17 +172,16 @@ impl Handles {
     pub(super) fn prepare(
         &mut self,
         mint: &Mint,
-        target: (NodeId, FileId),
+        target: (NodeId, Identity),
         kind: HandleKind,
         authority: Authority,
-        evidence: LocationEvidence,
+        locations: Locations,
         nonce: u128,
     ) -> Result<(HandleCap, HandleUpdate), VfsError> {
-        let (node, file) = target;
-        if evidence.read_write_id.is_some_and(|id| id != file.volume) {
+        let (node, identity) = target;
+        if !locations.contains(identity.file.volume) {
             return Err(VfsError::Stale);
         }
-        let location = evidence.complete()?;
         let id = self.check_room()?;
         if self.has_nonce(nonce) {
             return Err(VfsError::Busy);
@@ -157,9 +190,9 @@ impl Handles {
         let record = HandleRecord {
             id,
             authority,
-            file,
+            identity: Some(identity),
             node,
-            location,
+            locations: Some(locations),
             state: match kind {
                 HandleKind::File => HandleState::File,
                 HandleKind::Directory => HandleState::Directory(None),
@@ -189,6 +222,7 @@ impl Handles {
         authority: Authority,
         faults: &mut u64,
         reserved: &'a mut Option<ReservedStep>,
+        chains: &'a mut Chains,
     ) -> Result<PresentedHandle<'a>, VfsError> {
         let record = self.records.get_mut(&cap.nonce()).ok_or(VfsError::Stale)?;
         if !record.matches(authority.binding, cap) {
@@ -201,6 +235,7 @@ impl Handles {
             marks: &mut self.marks,
             nonce: cap.nonce(),
             reserved,
+            chains,
         })
     }
 
@@ -211,7 +246,7 @@ impl Handles {
         node: NodeId,
         cap: &HandleCap,
         faults: &mut u64,
-    ) -> Result<(), VfsError> {
+    ) -> Result<ChainId, VfsError> {
         let nonce = cap.nonce();
         if let Some(record) = self.records.get(&nonce)
             && record.matches(binding, cap)
@@ -219,11 +254,39 @@ impl Handles {
             if record.state.kind() != kind || record.node != node {
                 return Err(VfsError::Stale);
             }
+            let chain = record
+                .identity
+                .map_or(ChainId::EMPTY, |identity| identity.chain);
             self.records.remove(&nonce);
-        } else {
-            count_fault(faults);
+            return Ok(chain);
         }
-        Ok(())
+        count_fault(faults);
+        Ok(ChainId::EMPTY)
+    }
+}
+
+/// The admitted open's identity, including the release key it keeps if finished.
+pub(crate) struct HandleClaim {
+    nonce: u128,
+    id: HandleId,
+    authority: Authority,
+    node: NodeId,
+    identity: Identity,
+}
+
+impl HandleClaim {
+    pub(super) fn matches(&self, handles: &Handles, authority: Authority, finished: bool) -> bool {
+        self.authority == authority
+            && handles.records.get(&self.nonce).is_some_and(|record| {
+                self.id == record.id
+                    && self.authority == record.authority
+                    && self.node == record.node
+                    && if finished {
+                        matches!(record.state, HandleState::Finished(_))
+                    } else {
+                        record.identity == Some(self.identity)
+                    }
+            })
     }
 }
 
@@ -231,6 +294,14 @@ impl Handles {
 pub(super) struct HandleUpdate {
     pub(super) nonce: u128,
     record: HandleRecord,
+}
+
+impl HandleUpdate {
+    pub(super) fn chain(&self) -> ChainId {
+        self.record
+            .identity
+            .map_or(ChainId::EMPTY, |identity| identity.chain)
+    }
 }
 
 /// A presented capability matched its record. Extensions can be checked
@@ -241,6 +312,7 @@ pub(crate) struct PresentedHandle<'a> {
     marks: &'a mut Marks,
     nonce: u128,
     reserved: &'a mut Option<ReservedStep>,
+    chains: &'a mut Chains,
 }
 
 impl<'a> PresentedHandle<'a> {
@@ -257,26 +329,30 @@ impl<'a> PresentedHandle<'a> {
             return Err(VfsError::Stale);
         }
         Ok(HandleUse {
+            identity: self.record.identity.ok_or(VfsError::Stale)?,
             record: self.record,
             marks: self.marks,
             nonce: self.nonce,
             reserved: self.reserved,
+            chains: self.chains,
         })
     }
 }
 
 /// The open that serves a handle operation, independent of the node table.
 pub(crate) struct HandleUse<'a> {
+    identity: Identity,
     record: &'a mut HandleRecord,
     marks: &'a mut Marks,
     nonce: u128,
     reserved: &'a mut Option<ReservedStep>,
+    chains: &'a mut Chains,
 }
 
 impl HandleUse<'_> {
     /// The identity for this request's new calls.
     pub(crate) const fn file(&self) -> FileId {
-        self.record.file
+        self.identity.file
     }
 
     /// The kind that a fresh status must match.
@@ -313,12 +389,38 @@ impl HandleUse<'_> {
         if matches!(self.record.state, HandleState::Finished(_)) {
             return Err(VfsError::Stale);
         }
-        let comparison = self.record.location.compare(evidence);
+        let comparison = self.locations()?.compare(VolumeSlot::Binding, evidence);
         if comparison == Err(VfsError::Stale) {
-            *self.reserved = None;
-            self.record.state = HandleState::Finished(self.kind());
+            self.finish();
         }
         comparison
+    }
+
+    pub(crate) fn claim(&self) -> HandleClaim {
+        HandleClaim {
+            nonce: self.nonce,
+            id: self.record.id,
+            authority: self.record.authority,
+            node: self.record.node,
+            identity: self.identity,
+        }
+    }
+
+    pub(crate) fn replay(&self) -> Result<Vec<Edge>, VfsError> {
+        self.chains.replay(self.identity.chain)
+    }
+
+    pub(crate) fn locations(&self) -> Result<Locations, VfsError> {
+        self.record.locations.ok_or(VfsError::Stale)
+    }
+
+    pub(crate) fn finish(&mut self) {
+        *self.reserved = None;
+        self.record.state = HandleState::Finished(self.kind());
+        self.record.locations = None;
+        if let Some(identity) = self.record.identity.take() {
+            self.chains.drop_user(identity.chain);
+        }
     }
 
     /// Checks a listing cookie before the runner makes any call.

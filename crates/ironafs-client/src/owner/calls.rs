@@ -49,11 +49,11 @@ pub struct Call<'a> {
 pub struct Ticket {
     owner: std::sync::Arc<()>,
     wire: Open,
-    server: Server,
+    pub(super) server: Server,
     pub(super) volume: Option<VolumeId>,
     pub(super) resolved: Option<Peer>,
-    call: CallId,
-    planned_from: Option<CallId>,
+    pub(super) call: CallId,
+    pub(super) planned_from: Option<CallId>,
     fileserver_fence: Option<(u64, u64)>,
     pub(super) deadline: Deadline,
 }
@@ -61,6 +61,26 @@ pub struct Ticket {
 impl Ticket {
     pub(super) const fn connection(&self) -> ConnId {
         self.wire.handle
+    }
+
+    pub(super) const fn peer(&self) -> ironafs_rx::Peer {
+        self.wire.peer
+    }
+
+    pub(super) fn binds(&self, other: &Self) -> bool {
+        self.call == other.call
+            && self.planned_from == other.planned_from
+            && self.wire.handle == other.wire.handle
+            && self.wire.local == other.wire.local
+            && self.wire.peer == other.wire.peer
+            && self.wire.service == other.wire.service
+            && self.wire.permit == other.wire.permit
+            && self.server == other.server
+            && self.deadline == other.deadline
+            && self.volume == other.volume
+            && self.resolved == other.resolved
+            && self.fileserver_fence == other.fileserver_fence
+            && std::sync::Arc::ptr_eq(&self.owner, &other.owner)
     }
 
     /// The ticket's deadline and margin, for [`check_times`].

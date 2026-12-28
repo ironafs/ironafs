@@ -155,6 +155,19 @@ impl FetchPlan {
         Ok(plan)
     }
 
+    /// Checks that this request uses the indicated planning status.
+    #[must_use]
+    pub fn matches_status(self, status: StatusReply) -> bool {
+        match self.link {
+            Some(LinkFetch::MountText(_)) => Self::for_mount_text(status) == Ok(self),
+            Some(LinkFetch::Symbolic) => Self::for_symbolic_link(status) == Ok(self),
+            None => Self::from_status(status, u64::from(self.offset)).is_ok_and(|mut plan| {
+                plan.whole_file = self.whole_file;
+                plan == self
+            }),
+        }
+    }
+
     /// The cap on counted octets for this call.
     #[must_use]
     pub const fn data_cap(self) -> u64 {
@@ -199,32 +212,35 @@ impl FetchPlan {
     ///
     /// Returns the first framing or consistency refusal.
     pub fn decode(self, bytes: &[u8]) -> Result<FetchReply<'_>, Error> {
-        let invalid = PROCEDURE.error(ErrorKind::ReplyInvalid, "reply");
-        let size = u64::try_from(bytes.len()).map_err(|_| invalid)?;
-        if size < FIXED_SIZE {
-            return Err(invalid);
-        }
-        let (first, rest) = bytes.split_first_chunk::<4>().ok_or(invalid)?;
-        if *first != [0; 4] {
-            return Err(PROCEDURE.error(ErrorKind::ReplyInvalid, "count prefix"));
-        }
-        let (count, rest) = rest.split_first_chunk::<4>().ok_or(invalid)?;
-        let count = u64::from(u32::from_be_bytes(*count));
+        let (data, record) = self.decode_frame(bytes, true)?;
+        let count = u64::try_from(data.len())
+            .map_err(|_| PROCEDURE.error(ErrorKind::ReplyInvalid, "count"))?;
+        let reply = self.check_record(record, count)?;
+        let (length, version) = reply
+            .status
+            .extent()
+            .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "status extent"))?;
+        Ok(FetchReply {
+            data,
+            reply,
+            version,
+            length,
+        })
+    }
+
+    /// Rechecks the consistency of a framed reply using only its count and status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first consistency refusal for this fetch plan.
+    pub fn check_record(self, record: StatusRecord, count: u64) -> Result<StatusReply, Error> {
         if count > self.data_cap {
             return Err(PROCEDURE.error(ErrorKind::FetchLengthMismatch, "data cap"));
         }
-        if FIXED_SIZE.checked_add(count) != Some(size) || size > self.reply_cap {
-            return Err(invalid);
-        }
-
-        let (data, tail) = rest
-            .split_at_checked(usize::try_from(count).map_err(|_| invalid)?)
-            .ok_or(invalid)?;
-        let tail = fixed_reply::<TAIL_SIZE, 128>(tail, PROCEDURE)?;
-        let record = status_reply(tail, self.fid, PROCEDURE)?;
         let (length, version) = record
             .extent()
             .ok_or_else(|| PROCEDURE.error(ErrorKind::ReplyInvalid, "status extent"))?;
+        let invalid = PROCEDURE.error(ErrorKind::ReplyInvalid, "reply");
         let offset = u64::from(self.offset);
         let remaining = if offset < length {
             length.checked_sub(offset).ok_or(invalid)?
@@ -262,12 +278,43 @@ impl FetchPlan {
         {
             return Err(PROCEDURE.error(ErrorKind::FetchObjectMismatch, "mount text version"));
         }
-        Ok(FetchReply {
-            data,
-            reply,
-            version,
-            length,
-        })
+        Ok(reply)
+    }
+
+    /// Reads framing and the status independently of the fetch consistency checks.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an invalid count encoding, reply size or undecodable status.
+    pub fn frame(self, bytes: &[u8]) -> Result<(&[u8], StatusRecord), Error> {
+        self.decode_frame(bytes, false)
+    }
+
+    fn decode_frame(self, bytes: &[u8], check_cap: bool) -> Result<(&[u8], StatusRecord), Error> {
+        let invalid = PROCEDURE.error(ErrorKind::ReplyInvalid, "reply");
+        let size = u64::try_from(bytes.len()).map_err(|_| invalid)?;
+        if size < FIXED_SIZE {
+            return Err(invalid);
+        }
+        let (first, rest) = bytes.split_first_chunk::<4>().ok_or(invalid)?;
+        if *first != [0; 4] {
+            return Err(PROCEDURE.error(ErrorKind::ReplyInvalid, "count prefix"));
+        }
+        let (count, rest) = rest.split_first_chunk::<4>().ok_or(invalid)?;
+        let count = u64::from(u32::from_be_bytes(*count));
+        if check_cap && count > self.data_cap {
+            return Err(PROCEDURE.error(ErrorKind::FetchLengthMismatch, "data cap"));
+        }
+        if FIXED_SIZE.checked_add(count) != Some(size) || size > self.reply_cap {
+            return Err(invalid);
+        }
+
+        let (data, tail) = rest
+            .split_at_checked(usize::try_from(count).map_err(|_| invalid)?)
+            .ok_or(invalid)?;
+        let tail = fixed_reply::<TAIL_SIZE, 128>(tail, PROCEDURE)?;
+        let record = status_reply(tail, self.fid, PROCEDURE)?;
+        Ok((data, record))
     }
 }
 
