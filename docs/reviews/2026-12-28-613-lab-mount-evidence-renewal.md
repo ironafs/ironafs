@@ -206,13 +206,12 @@ with mount-point text.
 | Local checks | `cargo xtask check` on macOS Arm64 at the final build: exit 0, 3,763 tests passed, 3 skipped. |
 | Linux | Linux Arm64 container without a network at the final build: the tests of seven crates, 1,055 passed, none failed, 7 ignored. |
 | B host controls and faults | Retained: 433 client controls, three lab controls, and the seven F72 controls and three additional faults from `dc9858bb`. Executed at B: three selected controls passed before and after fault runs, plus a final restored cancellation control. Four plants failed: two cancellation variants and the two range variants. Nine cancellation variants and the range-planning survivor passed. Controls and survivors exited 0; caught plants exited 100. Faults and individual results are in the appendix. |
-| Linux kernel cases and red runs | At B, 49 of 49 kernel cases passed on four systems (Linux x86-64 and Arm64 runners). 25 faults were planted at `51fc96de` and two more, for the first contact and the idle answer, at B. Each made its named test fail on all four systems, with the expected message where one was set (all but the missing first repeat, whose mount then never served). Between the two revisions one kernel test file changed (`peers.rs`), so the two faults that its tests decide, a misreported cutoff and a dropped second name in the child, were planted again at B, with the same result. |
+| Linux kernel cases and red runs | At B, 49 of 49 kernel cases passed on four systems: Ubuntu 24.04 and 26.04, each on x86-64 and Arm64. 26 faults were planted, 13 of them at B and 13 at `51fc96de`, whose planted files and deciding test files are the same at B. Each made its named test fail on all four systems. The kernel fault table names each one. |
 | Reviews | @@REVIEW@@ |
 
 The validity command below was run with `BUILD_COMMIT=HEAD` and exited 0.
-The controller supplies the complete local and Linux check counts from B.
 
-The decision on rows 1, 1a and 2 is pending the runs and reviews above.
+The decision on rows 1, 1a and 2 is in the reviews row above.
 The earlier page gives the build record and approval requirements. Use the
 same build command, resolved toolchain, target and build inputs. Replace
 `BUILD_COMMIT` with the commit to build and require exit 0.
@@ -340,6 +339,45 @@ listed separately below.
 | `allow-chain-record-65537` | `C/mount_tables/chains.rs:15` | Raise the chain-record cap to 65,537. | `records_and_bytes_refuse_one_past_and_recover_after_last_user` (client `--lib`) | got 65537; expected 65536 |
 | `ack-preflight-cutoff-skipped` | `C/owner/transport.rs:240`, `:317` | Skip both owner cutoff checks for ACKs. | `lab_pace_ack_checks_the_owner_and_socket_clock` (client `--lib`) | got 1; expected 0 |
 | `lengthen-original-request-deadline` | `C/mount.rs:28` | Give requests 40 seconds instead of 20. | `later_edge_obeys_the_original_deadline` | got 40000000000; expected 20000000000 |
+
+### Kernel fault table
+
+Each row was planted in a copy of its stated revision, alone or with up to two
+others that other tests decide; the build numbers in the last column show which
+shared one. The named kernel test (`mount::tests::kernel::`) failed with the
+message on Ubuntu 24.04 and 26.04, on x86-64 and Arm64. Positions are at B:
+`C` is `ironafs-client/src`, `P` is `ironafs-proto/src`, `D` is
+`ironafs-fuse/src` and `L` is `ironafs-rx-lab/src`. A row ran again at B when
+the planted file or the deciding test file had changed since `51fc96de`.
+
+| Fault | Place and change | Deciding test | Message | Revision, build |
+|---|---|---|---|---|
+| `accept-hash-selector` | Accept every selector of mount text, `P/codec/fs.rs:173` | `crossing::crossed_model_lists_reads_and_keeps_links` | `mount: expected errno 95` | `51fc96de`, 5 |
+| `accept-short-device-write` | Treat any device write as whole, `D/driver.rs:537` | `crossing::an_uncertain_crossed_open_write_ends_the_mount` | `uncertain crossed OPEN did not stop serving` | `51fc96de`, 2 |
+| `allow-hash` | Accept the read-only selector too, `P/codec/fs.rs:173` | `crossing::crossed_model_lists_reads_and_keeps_links` | `mount: expected errno 95` | `51fc96de`, 1 |
+| `drop-child-second-name` | Give the timed child no second name, `L/mount/linux/timed.rs:162` | `lab::mount_lab_crosses_to_the_second_model_over_loopback` | `Operation not supported` | B, 16 |
+| `expose-mount-text` | Treat every link status as an ordinary link, `P/codec/fs.rs:97` | `crossing::crossed_model_lists_reads_and_keeps_links` | `crossing did not return a directory` | `51fc96de`, 6 |
+| `holder-grants-target-search` | Ask nothing of the target on a search, `C/owner/listing/crossing.rs:419` | `crossing::crossing_rights_and_text_refuse_before_the_target` | `chdir admitted on target without lookup permission` | B, 23 |
+| `idle-answered` | Answer calls that arrive while idle, `C/owner/transport.rs:459` | `lab::mount_lab_lists_stats_reads_without_answering_an_idle_call` | `expected exactly the two first-contact answers` | B, 14 |
+| `keep-malformed-location-connection` | Keep the location connection after a failed reply, `C/owner/listing.rs:1057` | `crossing::checked_refusals_and_call_failures_settle_their_own_links` | `second-malformed: location connection retirement` | B, 20 |
+| `merge-descendants` | Leave the chain out of the node key below a root, `C/mount_tables/nodes.rs:152` | `crossing::crossed_entrances_keep_linux_parents` | `crossed descendants share an inode: /one` | `51fc96de`, 9 |
+| `merge-entrances` | Leave the chain out of the node key, `C/mount_tables/nodes.rs:152` | `crossing::crossed_entrances_keep_linux_parents` | `crossed entrances share an inode` | `51fc96de`, 7 |
+| `misreport-cutoff-as-normal-exit` | Exit 1 at the cutoff in place of the abort, `L/mount/linux/timed.rs:114` | `lab::sending_mark_ends_a_pending_crossing_and_detaches` | `left: Some(2)` | B, 15 |
+| `mode-grants-search` | Let the mode bits decide a search, `P/grants.rs:112` | `acceptance::listings_keep_kernel_order` | `chdir admitted without lookup permission` | `51fc96de`, 6 |
+| `no-first-repeat` | Never repeat the first root status, `C/owner/calls.rs:284` | `lab::mount_lab_crosses_to_the_second_model_over_loopback` | the mount was not connected | B, 14 |
+| `omit-claim-drain` | Skip the drain before the last claim, `C/owner/listing/crossing.rs:607` | `crossing::checked_refusals_and_call_failures_settle_their_own_links` | `second-break-foreign` | B, 18 |
+| `refuse-crossed-search` | Refuse every search through a crossing, `C/owner/listing/crossing.rs:388` | `crossing::crossed_entrances_keep_linux_parents` | `PermissionError: [Errno 13] Permission denied` | B, 22 |
+| `refuse-execute` | Refuse the question for execute alone, `C/mount/operations.rs:208` | `acceptance::listings_keep_kernel_order` | `PermissionError: [Errno 13] Permission denied` | `51fc96de`, 5 |
+| `reject-depth-thirty-two` | Refuse one level too early, `C/owner/listing/crossing.rs:751` | `crossing::full_holders_replay_thirty_two_edges_and_refuse_the_next` | `depth 32 was refused` | B, 19 |
+| `retain-finished-handle` | Keep a finished handle when crossed, `C/mount/operations.rs:540` | `crossing::a_reached_incarnation_difference_finishes_only_its_handle` | `restoration revived a finished handle` | `51fc96de`, 4 |
+| `reuse-lookup-grant` | Take the lookup grant from the earlier status, `C/owner/listing.rs:291`, `C/owner/listing.rs:1775` | `acceptance::listings_keep_kernel_order` | `relative lookup reused an earlier grant` | B, 20 |
+| `short-slice` | Drop the last octet of a read, `C/mount/operations.rs:426` | `acceptance::small_reads_fetch_each_content_octet_once` | `small READ bytes` | `51fc96de`, 12 |
+| `skip-text-planning-grant` | Ignore the refusal in the mount text planning status, `C/owner/listing/crossing.rs:726` | `crossing::crossing_rights_and_text_refuse_before_the_target` | `text-status-denied` | B, 19 |
+| `trust-foreign-uuid` | Compare the server identity at start only, `C/owner/listing/crossing.rs:331` | `crossing::both_locations_precede_roots_and_replacements_are_requalified` | `startup call order for second-uuid` | B, 17 |
+| `trust-removed-edge` | Use the recorded edge when the name is gone, `C/owner/listing/crossing.rs:692` | `crossing::crossed_handles_replay_and_release_independently` | `holder-removed: handle skipped its crossing replay` | B, 20 |
+| `whole-content-piece` | Fetch whole pieces and cut out the range, `P/codec/fs/fetch.rs:514`, `P/codec/fs/fetch.rs:530`, `P/codec/fs/fetch.rs:600`, `P/codec/fs/fetch.rs:663` | `acceptance::small_reads_fetch_each_content_octet_once` | `READ exact fetch tuples` | `51fc96de`, 11 |
+| `whole-proof-piece` | Ask for a whole piece as the proof, `P/codec/fs/fetch.rs:167` | `acceptance::small_reads_fetch_each_content_octet_once` | `OPEN proof tuple` | `51fc96de`, 10 |
+| `zero-filled-slice` | Return zeros of the right length, `C/mount/operations.rs:426` | `acceptance::small_reads_fetch_each_content_octet_once` | `small READ bytes` | `51fc96de`, 13 |
 
 ### Surviving variants
 
