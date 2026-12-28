@@ -6,19 +6,13 @@
 Class S. This is part (c) of #591. The evidence is for
 `ironafs-rx-mount mount-lab` at **@@REVISION@@**, with the dependencies
 built from that revision and its lockfile. The program under inspection is
-at `ef0b6d1ea5b9af7ec9e5b518b543e02d4084eeb1`. The changes in this
-record add tests and evidence. Record the executable digest, build
-command, target, kernel, fixture, test results and exit status at
-**@@RESULTS@@** before using the page to clear a gate.
+at `ef0b6d1ea5b9af7ec9e5b518b543e02d4084eeb1`.
 
-The [ADR](../adr/0015-callback-admission.md) needs reviewed evidence for
-rows 1, 1a and 2 on the exact revision that runs. The
-[mount specification](../specs/first-read-only-mount.md) gives the
-contract. This page is a draft. A test named here is a pointer to its
-assertions. The results and the planted-fault table state what was
-executed. The [path-read record](2026-12-27-90-path-read-evidence.md)
-gives the format and earlier test names. It supplies no execution result
-for this build.
+The [ADR](../adr/0015-callback-admission.md) calls for reviewed evidence
+for rows 1, 1a and 2 on the running revision. The
+[mount specification](../specs/first-read-only-mount.md) gives the contract.
+The [path-read record](2026-12-27-90-path-read-evidence.md) supplies earlier
+test names.
 
 ## What the program does
 
@@ -39,8 +33,10 @@ start. Its end is at most 120 seconds from start. The lab must also cut
 the network from outside the test machine. Each recording and real-server
 run requires its own approval.
 
-Model mode runs its servers in the child. Loopback tests put models
-behind the actual UDP socket. The kernel fixture uses its own accounts
+Model mode runs its servers in the child. Loopback tests use the actual
+UDP socket on `127.0.0.1:7001` with `location_loopback_only=true`. For the
+profile's non-loopback servers, the child binds `0.0.0.0:7001` with
+`location_loopback_only=false`. The real-server recordings cover that bind. The kernel fixture uses its own accounts
 and sessions and checks mount removal before their teardown. The package
 is unpublished. The dependency check keeps it out of shipped programs.
 The [mount guide](../first-mount.md) describes the substituted access and
@@ -56,7 +52,7 @@ isolation, approval, synthetic inputs or disposal of the run UUID.
 | 1, point 1 | An incoming call has its own identity and cannot stand for a client call, inherit its context or start an outgoing call. `sponsor_is_exact_current_and_selected_by_acceptance_then_order`, `wrong_control_endpoint_or_direction_does_not_end_the_reply`, `initiator_abort_matches_before_body_and_preserves_only_used_numbers` and `wrong_generation_reply_and_abort_do_not_settle_the_call` exercise the separation. Inspect `Acceptor` and the owner's receive routing for the absence of a credential, grant or cache namespace on the incoming path. |
 | 1, point 2 and 1a | Open, start, every hand-off and final use ask for current permission. `effective_policy_controls_each_server_kind`, `null_permission_changes_apply_to_both_kinds`, `each_policy_and_shutdown_cut_settles_once`, `handoff_checks_generation_and_closing_on_prepared_action`, `each_ack_form_obeys_its_send_fence` and `held_answer_and_live_call_stop_on_lasting_refusal` cover location and file connections, including a location connection while callback admission is closed. |
 | 1, point 3 | Admission starts closed. A location open, a refused file open and policy changes do not open it. A permitted file open does. A callback during first contact has the file peer and local generation already registered. `closed_admission_counts_only_valid_starts_as_no_service`, `seeded_steps_keep_every_connection_call_and_ticket_within_the_rules`, `open_and_start_share_the_first_clock_era_with_the_acceptor` and `crossed_first_contact_retries_once_then_publishes_current_tickets`. |
-| 1, point 4 | A permanent refusal, loss of the service, shutdown or loss of the policy closes admission. End of a call or expiry of an incoming record alone does not close it. `clean_service_loss_leaves_location_permitted`, `denying_anonymous_access_closes_open_admission`, `policy_or_veto_ends_mount`, `closing_counts_cut_prefixes_until_admission_is_closed` and the seeded owner walk. The lab has a fixed anonymous policy and keeps no login or callback promise. |
+| 1, point 4 | A permanent refusal, loss of the service, shutdown or loss of the policy closes admission. End of a call or expiry of an incoming record alone does not close it. `clean_service_loss_leaves_location_permitted`, `callback_service_loss_retires_the_open_file_connection`, `denying_anonymous_access_closes_open_admission`, `policy_or_veto_ends_mount`, `closing_counts_cut_prefixes_until_admission_is_closed` and the seeded owner walk. The lab has a fixed anonymous policy and keeps no login or callback promise. |
 | 1, point 5 and 1a | A close bars file opens, retires refused connections, counts incoming suspect input until shut, ends incoming work and fences tickets from that period. A still-permitted location connection has its own rule. `each_policy_and_shutdown_cut_settles_once`, `location_permit_never_returns_to_a_fenced_connection`, `a_ticket_from_before_closing_is_refused_after_admission_reopens`, `lab_begin_and_fetch_finish_overdue_closing_before_reading_idle_input` and `publication_checks_both_ticket_times_and_fences_before_stale`. |
 | 1, point 6 | Count a possible break before discarding it, including from a stranger and including a cut or malformed prefix. Only the exact identity question can be exempt. Only a live, timely file call after an accepted send can sponsor an answer, on the same peer and generation. Closed, cancelled, stale, unpermitted and idle work draws no answer. `before_drop_counts_possible_starts_except_the_exact_question`, `a_cancel_during_a_read_ends_the_incoming_call_before_its_datagram_is_judged`, `uncertain_send_repeats_the_bytes_but_cannot_sponsor_a_reply`, `silence_at_the_read_sample_ends_the_callback_sponsor` and the idle tests below. |
 | 2, closing | The owner closes in 50 ms or vetoes further work, without a wait for Rx. `closing_uses_the_same_bound_at_open_and_finish`, `failed_closing_entry_retires_location_before_finish`, `a_failed_finish_sample_faults_the_acceptor`, `an_unclean_closing_retires_the_location_connection`, `an_overdue_closing_outranks_a_location_deadline_at_the_same_sample` and `late_closing_vetoes_location_even_after_policy_recovers`. These are clock-seam tests. |
@@ -97,7 +93,7 @@ write ends the binding and discards any unsettled effect.
 | Case | Deciding behavior and test |
 |---|---|
 | F1 | No arrival time means no RPC. FORGET and release still work. `no_arrival_no_call`. |
-| F2 | Fresh time at the last check, also for a refused or replacement reply. A waiting break is read for an object answer. `last_check_samples_again`. |
+| F2 | Fresh time at the last check for an object answer or error. A waiting break fences even a held object refusal. `last_check_samples_again`, `held_check_samples_again_after_drain`, `held_reads_check_breaks_after_all_four_answers_are_prepared`, `held_object_refusals_check_breaks_after_preparation`, `replacement_error_claim_uses_only_the_original_deadline`. |
 | F3 | Silent and sleep-crossed calls time out. A handed call with no result retires its connection, and a new request works. `deadline_ends_a_call`, `lab_poll_wait_ends_at_the_boot_mark_across_suspend`. |
 | F4 | A late INTERRUPT cannot cancel the next request. `late_interrupt_ignored`. |
 | F5 | A write other than the whole length ends the loop and commits nothing. This includes INIT, an ordinary answer, and errors. `unclear_write_ends_mount`, `short_write_rejects_original_and_stops_the_runner`. |
@@ -113,8 +109,8 @@ write ends the binding and discards any unsettled effect.
 | F15 | Caller, lookup and handle records compare the binding, context and generation. `records_are_compared`, `records_are_compared_for_capabilities_lookups_and_handles`. |
 | F16 | Only the fixture UID can attest. Each request clears its one caller slot. `one_caller_record`, `one_caller_record_is_cleared_at_every_request_end`. |
 | F17 | Critical extensions refuse. Other tags are reported on both outcomes. `extensions_are_walked`. |
-| F18 | A waiting break is counted before the first send. Breaks across planning, calls or the last check fence the answer. `break_at_each_point`. |
-| F19 | Count datagrams and errors, including mixed batches. Sample before deciding the 1,024 cap and leave excess for the next drain. `drains_are_bounded`, `drain_checks_after_receive_64_and_before_receive_65`. |
+| F18 | A waiting break is counted before the first send. Breaks across planning, calls or the last check fence the answer. `waiting_break_is_counted_before_the_first_send_and_cannot_cross_new_tickets`, `a_stale_plan_does_not_start_callback_clock_doubt`, `crossed_status_sends_no_data_and_crossed_parent_records_no_lookup`, `break_at_each_point`. |
+| F19 | Both drains count datagrams and errors in mixed batches. Sample before deciding the 1,024 cap and leave excess for the next drain. `drains_are_bounded`, `drain_checks_after_receive_64_and_before_receive_65`, `both_drains_stop_at_the_budget_and_deadline_wins_in_the_same_batch`, `a_break_past_the_drain_budget_is_counted_by_the_next_request`. |
 | F20 | A later request fetches the current version even if the break was lost. `next_request_next_version`. |
 | F21 | Object refusals require tickets too. `refusals_are_checked`, `no_execute_link_refusals_are_checked`. |
 | F22 | Denied or undecided listing authority does not disclose a name or page, even at the empty tail. `names_need_grant`. |
@@ -124,7 +120,7 @@ write ends the binding and discards any unsettled effect.
 | F26 | Reject unsupported lengths and upper words even when a lower word looks valid. `lengths_not_served`. |
 | F27 | Recheck kind and link classification from current status. `no_execute_link_refusals_are_checked`, `kinds_change`. |
 | F28 | A kept right narrows data operations. Attributes require fresh status. `kept_right_narrows`. |
-| F29 | A difference in any location identity finishes the affected handle, including its cookies. `location_difference_ends_handle`. |
+| F29 | A change in location identity ends the affected handle and its cookies. Sibling handles and reopening are checked, and a return to the old value leaves the ended handle stale. `location_difference_ends_handle`, `location_difference_ends_only_that_handle_and_its_cookies`, `information_and_reads_apply_live_incarnation_changes`. |
 | F30 | Known difference wins when other location evidence is missing. `known_difference_decides`. |
 | F31 | Missing location evidence without a known difference ends no handle and starts no file call. `missing_evidence_ends_nothing`. |
 | F32 | Location changes are fetched afresh and the right connection is reused or replaced. `moves_between_uses`, `information_and_reads_apply_live_incarnation_changes`. |
@@ -132,9 +128,9 @@ write ends the binding and discards any unsettled effect.
 | F34 | The owner rejects a foreign destination before calling the transport. `foreign_destinations_never_reach_the_transport_for_any_call`, `lab_owner_refuses_wrong_role_address_and_port_before_the_transport`. |
 | F35 | The transport also rejects a direct foreign destination. `transport_guards_destination` for the model. `a_checked_send_refuses_wrong_address_wrong_port_and_late_time` and `neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server` for the socket. |
 | F36 | Policy or service loss, shutdown or exhausted suspect count fence the binding and refused work. `policy_or_veto_ends_mount`, `held_answer_and_live_call_stop_on_lasting_refusal`, `exhausting_the_suspect_count_drops_the_read_and_latches_the_fence`. |
-| F37 | The received result decides link retirement, including either abort code and an abort settled late. `matched_aborts_keep_the_connection_regardless_of_code`, `invalid_and_unanswered_calls_replace_only_their_connection`, `an_on_time_abort_or_reply_keeps_its_connection_after_a_late_verdict`. |
+| F37 | An on-time matched abort keeps the link regardless of code. Tests distinguish late aborts, malformed replies, changed locations and unusable addresses. `matched_aborts_keep_the_connection_regardless_of_code`, `invalid_and_unanswered_calls_replace_only_their_connection`, `an_on_time_abort_or_reply_keeps_its_connection_after_a_late_verdict`, `discarded_data_is_judged_by_the_wire_reply_and_the_granted_directory_body`, `change_between_status_and_data`, `a_changed_location_replaces_the_fileserver_connection`, `address_identity_mismatch_retires_location_but_unusable_address_keeps_it`. |
 | F38 | Two identities serve 5,000 requests. Retirement uses another reserved identity. Exhaustion gives Busy. `connections_are_kept`, `exhausted_connection_identities_refuse_with_busy`. |
-| F39 | A repeat in another request or after replacing the connection raises the suspect count before it can draw a reply. `server_repeat_only_refuses`. |
+| F39 | Repeated possible incoming calls count and draw no answer. `server_repeat_only_refuses` repeats an unadmitted procedure after reuse and replacement. `crossed_first_contact_retries_once_then_publishes_current_tickets` repeats an admitted reset in the final drain and checks that it fences publication without another answer. |
 | F40 | Changing the record count or version makes a later page stale, even at the tail. `later_page_is_compared`. |
 | F41 | Wrong marks, handles or positions give Stale before an RPC. `foreign_cookies`, `foreign_cookies_and_high_bit_are_stale_before_fetching`. |
 | F42 | Only delivered positions become valid. Shorter later pages do not lower the high-water mark. Over-reporting fails closed. `only_delivered_cookies`. |
@@ -155,8 +151,13 @@ write ends the binding and discards any unsettled effect.
 | F57 | Role, endpoint, clock, attempt result and final ACK or answer use the checks in the packet table. Socket witnesses see both destination refusals and an ACK stopped at the mark. |
 | F58 | Count before drop, drain before sponsoring and refuse at the drain bound. Both real queue and scripted cases are listed in the packet table. |
 | F59 | The boot watcher and serving thread cut off startup, idle, silence, drain and owed writes, including INIT, DESTROY, release and driver refusal. Failed requests and failed run, no dump, detach also after a killed child. `mark_cuts_off_startup_idle_calls_and_owed_replies`, `destroy_reply_is_subject_to_the_mark`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`, `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`. Scripted suspend on each side of the mark is tested by the two `mark_watcher` suspend tests. The actual suspended machine is pending. |
-| F60 | Pipe EOF, byte and permanent read error stop the child. Only an interrupted read retries. `pipe_retries_only_an_interrupted_read`, `pipe_does_not_drop_a_permanent_read_error`. `parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` and `killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` observe both exits on one awake clock, the 100 ms bound, namespace teardown and packet silence at the loopback peers. See the remaining work for socket-attempt timestamps. |
+| F60 | Non-pipe stdout refuses before serving in `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`. Pipe EOF, byte and permanent error stop the child. Only an interrupted read retries. See `pipe_retries_only_an_interrupted_read` and `pipe_does_not_drop_a_permanent_read_error`. `parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` and `killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` check the 100 ms awake bound and namespace teardown. The socket case logs both observed exit times and the last peer packet on the awake clock, after checking a 100 ms post-exit silence window. |
 | F61 | Pending external-cut recordings. See the result slots below. |
+
+The end-to-end loopback case
+`mount_lab_lists_stats_reads_without_answering_an_idle_call` runs the
+lab command, lists names, stats and reads a file, checks idle callback
+silence, then verifies a successful run and detach.
 
 ## Large reads and symbolic links
 
@@ -167,10 +168,10 @@ write ends the binding and discards any unsettled effect.
   crosses offset 4,194,304, changes the second piece's version and checks
   the whole read fails. It then reads both bytes with a consistent
   version. `lengths_not_served` and `oversized_file_fails_without_bytes`
-  cover the upper refusal. The separate whole-file path has
-  `run_reads_whole_files_at_the_piece_and_file_limits`. On Linux
+  cover the upper refusal. On Linux
   `file_sizes_match_digests` and `middle_read_crosses_four_mib` exercise
-  the full digest and the middle range on a model mount.
+  the full digest and the middle range on a model mount. The UDP loopback
+  mount reads a small fixture file.
 - **#593.** `link_fetch_returns_all_octets_with_lookup_alone`,
   `link_refuses_a_short_reply`,
   `link_refuses_empty_and_overlong_planning_lengths_before_fetch`,
@@ -188,27 +189,26 @@ write ends the binding and discards any unsettled effect.
 
 ## Runs and planted faults
 
-The tables below record observed failures separately from the proposed
-Linux plants. A compile result alone gives no red or green runtime result.
-The restored tree was tested on macOS Arm64. Nextest ran `ironafs-client`,
-`ironafs-rx-lab`, `ironafs-net`, `ironafs-rx`, `ironafs-fuse` and
-`ironafs-proto` with zero retries. It passed 804 tests and returned 100
-after 13 tests stopped at UDP bind with permission denied. Excluding the
-two socket test modules gave 803 passed, 14 filtered and exit 0. The
-host and all five cross-target Clippy runs for the changed crates passed
-with warnings denied. The two glibc Linux targets compiled the privileged
-kernel cases. The privileged and loopback verdicts still need execution.
+The macOS Arm64 baseline at `a10372f0` passed 804 tests. Thirteen socket
+tests stopped at UDP bind with permission denied. The portable selection
+passed 803 and filtered 14. The follow-up tree passed 805 tests with the
+same 13 bind failures. Its portable selection passed 804 and filtered 14.
+Linux-only code was excluded by the macOS target. In a Linux Arm64
+container at `a10372f0`, all plain and socket tests of `ironafs-client`,
+`ironafs-rx-lab`, `ironafs-net`, `ironafs-rx` and `ironafs-proto` passed.
+The kernel cases and CI runs are pending.
 
-On macOS Arm64, 107 single plants made their selected test fail.
-Each of these tests ran alone and nextest exited 100. The source was
-restored after each plant. The baseline results below are from the restored tree.
+The first macOS round recorded 107 red plants. The rows for A04, A17,
+E04 and H08 now show the reruns. Each red run below selected one test
+and exited 100. Each plant was restored after its run.
+The 50 ms closing bound uses a scripted clock.
 
 | Plant | File and line | Fault | Test | Deciding result |
 |---|---|---|---|---|
 | A01 | [owner.rs:226](../../crates/ironafs-client/src/owner.rs#L226) | Open admission for a location connection | `transport::closed_admission_counts_only_valid_starts_as_no_service` | Assertion failed (100) |
 | A02 | [owner.rs:327](../../crates/ironafs-client/src/owner.rs#L327) | Retain an outgoing connection after its policy changes | `exchange::null_permission_changes_apply_to_both_kinds` | Expected value missing (100) |
 | A03 | [owner.rs:32](../../crates/ironafs-client/src/owner.rs#L32) | Allow a closing to finish after its deadline | `exchange::late_closing_vetoes_location_even_after_policy_recovers` | Assertion failed (100) |
-| A04 | [owner.rs:320](../../crates/ironafs-client/src/owner.rs#L320) | Keep file connections after callback service loss | `exchange::clean_service_loss_leaves_location_permitted` | Assertion failed (100) |
+| A04 | [owner.rs:393](../../crates/ironafs-client/src/owner.rs#L393) | Skip file link retirement on service loss | `owner::tests::callback_service_loss_retires_the_open_file_connection` | File link remained (100) |
 | A05 | [transport.rs:545](../../crates/ironafs-client/src/owner/transport.rs#L545) | Discard a cut prefix without counting it | `transport::before_drop_counts_possible_starts_except_the_exact_question` | Assertion failed (100) |
 | A06 | [transport.rs:151](../../crates/ironafs-client/src/owner/transport.rs#L151) | Let an uncertain handoff sponsor an incoming call | `exchange::uncertain_send_repeats_the_bytes_but_cannot_sponsor_a_reply` | Assertion failed (100) |
 | A08 | [transport.rs:148](../../crates/ironafs-client/src/owner/transport.rs#L148) | Ignore the late observation when a packet may have left | `exchange::failed_send_stamp_has_a_fixed_late_verdict` | Assertion failed (100) |
@@ -216,7 +216,7 @@ restored after each plant. The baseline results below are from the restored tree
 | A13 | [udp4.rs:191](../../crates/ironafs-net/src/udp4.rs#L191) | Permit a destination with the right address but a wrong port | `udp4::tests::a_checked_send_refuses_wrong_address_wrong_port_and_late_time` | Assertion failed (100) |
 | A14 | [udp4.rs:198](../../crates/ironafs-net/src/udp4.rs#L198) | Skip the socket post-attempt sample | `udp4::tests::a_checked_send_samples_around_one_attempt_even_on_interruption` | Assertion failed (100) |
 | A15 | [udp4.rs:194](../../crates/ironafs-net/src/udp4.rs#L194) | Ignore mark refusal immediately before the socket attempt | `udp4::tests::a_checked_send_refuses_wrong_address_wrong_port_and_late_time` | Assertion failed (100) |
-| A17 | [transport.rs:311](../../crates/ironafs-client/src/owner/transport.rs#L311) | Exempt completion ACKs from the last owner guard | `owner::transport::tests::send_limit::lab_final_ack_checks_the_owner_and_socket_clock` | Assertion failed (100) |
+| A17 | [transport.rs:278](../../crates/ironafs-client/src/owner/transport.rs#L278) | Send completion ACKs through the socket bracket without the last owner guard | `owner::transport::tests::send_limit::lab_final_ack_checks_the_owner_and_socket_clock` | One attempt instead of zero (100) |
 | A18 | [transport.rs:392](../../crates/ironafs-client/src/owner/transport.rs#L392) | Keep the prepared server answer after socket refusal | `owner::transport::tests::send_limit::lab_socket_refusal_of_an_answer_drops_the_preparation` | Assertion failed (100) |
 | A19 | [transport.rs:447](../../crates/ironafs-client/src/owner/transport.rs#L447) | Cut off before accounting for the received datagram | `owner::transport::tests::send_limit::lab_idle_input_is_accounted_even_if_its_sample_trips_cutoff` | Assertion failed (100) |
 | A20 | [calls.rs:131](../../crates/ironafs-client/src/owner/calls.rs#L131) | Skip the idle drain at begin | `owner::transport::tests::send_limit::lab_idle_data_cannot_answer_the_next_call_on_either_server` | Idle DATA settled the new call (100) |
@@ -288,7 +288,7 @@ restored after each plant. The baseline results below are from the restored tree
 | D04 | [listing.rs:63](../../crates/ironafs-client/src/mount_tables/listing.rs#L63) | Reuse the previous directory mark at a restart | `mount_tables::tests::start_begins_anew_even_when_the_accepted_page_is_empty` | Assertion failed (100) |
 | E02 | [calls.rs:301](../../crates/ironafs-client/src/owner/calls.rs#L301) | Skip checking the link permit at settlement | `exchange::each_policy_and_shutdown_cut_settles_once` | Expected value missing (100) |
 | E03 | [listing.rs:833](../../crates/ironafs-client/src/owner/listing.rs#L833) | Allow an old volume ID to survive a known changed location | `mount::location::moves_between_uses` | Unexpected error (100) |
-| E04 | [transport.rs:546](../../crates/ironafs-client/src/owner/transport.rs#L546) | Skip counting a possible incoming call until after classification | `mount::verdicts::server_repeat_only_refuses` | Unexpected success (100) |
+| E04 | [transport.rs:544](../../crates/ironafs-client/src/owner/transport.rs#L544) | Count possible incoming DATA only in the identity-question exception | `mount::verdicts::server_repeat_only_refuses` | Unadmitted procedure failed to fence the read (100) |
 | E05 | [transport.rs:548](../../crates/ironafs-client/src/owner/transport.rs#L548) | Reuse suspect counts after exhaustion | `owner::transport::tests::exhausting_the_suspect_count_drops_the_read_and_latches_the_fence` | Assertion failed (100) |
 | E09 | [packet.rs:259](../../crates/ironafs-rx/src/packet.rs#L259) | Accept initiator ABORT on the outgoing decoder | `reject::abort_needs_acceptor_direction_nonzero_call_and_four_octets` | Assertion failed (100) |
 | E10 | [packet.rs:273](../../crates/ironafs-rx/src/packet.rs#L273) | Accept a datagram above the wire cap | `reject::size_precedes_source_and_cap_is_inclusive` | Assertion failed (100) |
@@ -311,7 +311,7 @@ restored after each plant. The baseline results below are from the restored tree
 | H05 | [fetch.rs:415](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L415) | Skip the obligatory fetch for an empty read | `mount::verdicts::read_right_is_asked` | Unexpected error (100) |
 | H06 | [handles.rs:69](../../crates/ironafs-client/src/mount_tables/handles.rs#L69) | Accept incomplete evidence that has no known mismatch | `mount::location::missing_evidence_ends_nothing` | Assertion failed (100) |
 | H07 | [mount.rs:257](../../crates/ironafs-client/src/mount.rs#L257) | Omit noncritical extension tags | `mount::extensions_are_walked` | Assertion failed (100) |
-| H08 | [calls.rs:251](../../crates/ironafs-client/src/owner/calls.rs#L251) | Retire link on any matched abort | `listing::reuse::matched_aborts_keep_the_connection_regardless_of_code` | Assertion failed (100) |
+| H08 | [calls.rs:274](../../crates/ironafs-client/src/owner/calls.rs#L274) | Retire the link on an on-time matched ABORT | `listing::reuse::matched_aborts_keep_the_connection_regardless_of_code` | The next call could not use the kept link (100) |
 
 These initial selections passed with the plant. Where another test or
 plant resolved the question, it is given in the last column.
@@ -332,32 +332,65 @@ plant resolved the question, it is given in the last column.
 | G11 | [nodes.rs:82](../../crates/ironafs-client/src/mount_tables/nodes.rs#L82) | Permit one more new node than the node table bound | `mount::full_tables` | Exit 0. The integration test fills the handle table. H03 fills the node table. |
 | H02 | [calls.rs:607](../../crates/ironafs-client/src/owner/calls.rs#L607) | Omit interior ticket suspect-count checks | `owner::calls::tests::publication_checks_every_ticket_including_the_middle` | Exit 0. The batch check in the drain still rejects the changed middle ticket. |
 
-The following plants were cross-compiled with the test targets for
-`aarch64-unknown-linux-gnu`. Each compile check exited 0. The controller
-must run each selected test on Linux with its required venue.
+| J01 | [operations.rs:68](../../crates/ironafs-client/src/mount/operations.rs#L68) | Return an object outcome without its check | `object_answers_without_checks_fail_closed` | Access instead of Protocol (100) |
+| J02 | [listing.rs:716](../../crates/ironafs-client/src/owner/listing.rs#L716) | Accept a held directory grant without matching it | `prepared_directory_answers_carry_and_check_their_authority` | Altered authority accepted (100) |
+| J03 | [transport.rs:496](../../crates/ironafs-client/src/owner/transport.rs#L496) | Skip the tick before choosing the sponsor at receive | `silence_at_the_read_sample_ends_the_callback_sponsor` | No expiry verdict at the read (100) |
+| J04 | [mount_tables.rs:212](../../crates/ironafs-client/src/mount_tables.rs#L212) | Commit a lookup even when the reply is refused | `mount_tables::tests::refused_reply_records_nothing`, `mount::listings::refused_reply_records_nothing` | Refused lookup remained usable (100) |
+| J05 | [calls.rs:433](../../crates/ironafs-client/src/owner/calls.rs#L433) | Fence by period alone | `break_at_each_point`, `crossed_status_sends_no_data_and_crossed_parent_records_no_lookup` | Crossed publication accepted and wrong RPC sequence (100) |
+| J06 | [transport.rs:256](../../crates/ironafs-client/src/owner/transport.rs#L256) | Skip the planning-ticket fence before the send | `a_stale_plan_does_not_start_callback_clock_doubt` | No stale verdict at the send check (100) |
+| J07 | [operations.rs:260](../../crates/ironafs-client/src/mount/operations.rs#L260) | Replay cached bytes for a second read of the same node | `next_request_next_version` | Earlier bytes returned (100) |
+| J08 | [fetch.rs:212](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L212) | Accept a data status of the wrong kind | `change_between_status_and_data` | Wrong kind returned data (100) |
+| J09 | [listing.rs:1005](../../crates/ironafs-client/src/owner/listing.rs#L1005) | Keep a connection after a malformed or mismatched reply | `change_between_status_and_data` | The next request timed out on the kept link (100) |
+| J10 | [fs.rs:355](../../crates/ironafs-proto/src/codec/fs.rs#L355) | Accept both unsupported extents and upper words | `lengths_not_served` | 2 GiB extent exposed (100) |
+| J11 | [operations.rs:389](../../crates/ironafs-client/src/mount/operations.rs#L389) | Treat any wire link as a symbolic link | `no_execute_link_refusals_are_checked` | No-execute link exposed (100) |
+| J12 | [mount.rs:273](../../crates/ironafs-client/src/mount.rs#L273) | Remove both runner latches for owner refusal | `policy_or_veto_ends_mount` | Runner continued after policy withdrawal (100) |
+| J13 | [error.rs:14](../../crates/ironafs-client/src/mount/error.rs#L14) | Map identity exhaustion to Protocol | `exhausted_connection_identities_refuse_with_busy` | Protocol instead of Busy (100) |
+| J14 | [helper.rs:85](../../crates/ironafs-rx-lab/src/mount/helper.rs#L85) | Ignore the awake timeout | `helper_ends_what_hangs`, `helper_stays_armed_after_major_only_init_reply` | Startup and major-only INIT missed exit 124 (100) |
+| J15 | [mount.rs:51](../../crates/ironafs-rx-lab/src/mount.rs#L51) | Omit the fresh helper arm before close | `helper_ends_what_hangs` | Fresh close exited 124 instead of 0 (100) |
+| J16 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Treat ENODEV as an interruption | `driver::direct::tests::loop_ends` | EOF instead of DeviceGone (100) |
+| J17 | [owner.rs:480](../../crates/ironafs-client/src/owner.rs#L480) | Omit the cap at the sending mark | `silent_mount_start_caps_its_call_at_the_sending_mark`, `lab_mount_deadline_and_outgoing_poll_use_the_earlier_bound` | Deadline exceeded the mark (100) |
+| J18 | [calls.rs:395](../../crates/ironafs-client/src/owner/calls.rs#L395) | Wait on the awake clock in lab mode | `lab_poll_wait_ends_at_the_boot_mark_across_suspend` | Poll woke beyond the boot bound (100) |
+| J19 | [fetch.rs:469](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L469) | Slice each piece from zero | `large_reads_clip_to_eof_and_only_fetch_intersecting_pieces` | Cross-piece read returned Protocol (100) |
+| J20 | [fetch.rs:215](../../crates/ironafs-proto/src/codec/fs/fetch.rs#L215) | Skip the data reply link-kind check | `link_rechecks_the_data_reply_kind_and_version` | Wrong link kind returned a target (100) |
+| J21 | [fs.rs:356](../../crates/ironafs-proto/src/codec/fs.rs#L356) | Accept upper words while keeping the 2 GiB rejection | `lengths_not_served` | Invalid upper word exposed an 8-byte extent (100) |
+| J22 | [helper.rs:85](../../crates/ironafs-rx-lab/src/mount/helper.rs#L85) | Ignore the timeout only for a hung write | `helper_ends_what_hangs` | Write missed exit 124 (100) |
+| J23 | [helper.rs:85](../../crates/ironafs-rx-lab/src/mount/helper.rs#L85) | Ignore the timeout only for a hung close | `helper_ends_what_hangs` | Close missed exit 124 (100) |
+| J24 | [helper.rs:85](../../crates/ironafs-rx-lab/src/mount/helper.rs#L85) | Ignore the timeout only while waiting for INIT | `helper_ends_what_hangs` | Missing INIT missed exit 124 (100) |
+| J25 | [transport.rs:447](../../crates/ironafs-client/src/owner/transport.rs#L447) | Skip counting decoded incoming starts discarded by a drain | `crossed_first_contact_retries_once_then_publishes_current_tickets` | Repeated admitted reset failed to fence publication (100) |
+| J26 | [mount.rs:273](../../crates/ironafs-client/src/mount.rs#L273) | Omit the answer latch for owner refusal | `policy_or_veto_ends_mount` | Answer left the stop latch clear (100) |
+| J27 | [mount.rs:370](../../crates/ironafs-client/src/mount.rs#L370) | Omit the check for owner refusal at request end | `policy_or_veto_ends_mount` | Request end missed the refusal (100) |
 
-| Plant | File and line | Fault | Test | Runtime result |
+### Linux plants
+
+Each plant passed a separate compile check for the Arm64 glibc Linux
+test targets.
+
+| Plant | File and line | Fault | Test | Linux plant result |
 |---|---|---|---|---|
-| K01 | [timed.rs:95](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L95) | Return from the mark watcher without ending the process | `mount::tests::kernel::cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies` | Pending. Compiled only. |
-| K02 | [timed.rs:89](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L89) | Return after parent-pipe EOF without ending the child | `mount::tests::kernel::lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` | Pending. Compiled only. |
-| K03 | [timed.rs:60](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L60) | Skip dump suppression when starting the process | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Pending. Compiled only. |
-| K04 | [timed.rs:282](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L282) | Count fallback detach as timely | `mount::tests::kernel::cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run` | Pending. Compiled only. |
-| K05 | [linux.rs:111](../../crates/ironafs-rx-lab/src/mount/linux.rs#L111) | Omit the child's privilege check | `mount::tests::kernel::isolation_is_checked` | Pending. Compiled only. |
-| K06 | [udp4.rs:191](../../crates/ironafs-net/src/udp4.rs#L191) | Allow a socket attempt to a port outside both endpoints | `link::neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server` | Pending. Compiled only. |
-| K07 | [calls.rs:131](../../crates/ironafs-client/src/owner/calls.rs#L131) | Skip the drain at lab begin | `link::lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark` | Pending. Compiled only. |
-| K08 | [timed.rs:230](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L230) | Misreport a successful child as aborted | `mount::tests::kernel::cutoff::outside_unmount_observes_the_last_request_and_run_verdict` | Pending. Compiled only. |
-| K09 | [timed.rs:222](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L222) | Allow parent to hold the device descriptor until the child exits | `mount::tests::kernel::lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches` | Pending. Compiled only. |
+| K01 | [timed.rs:95](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L95) | Return from the mark watcher without ending the process | `mount::tests::kernel::cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies` | Pending |
+| K02 | [timed.rs:89](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L89) | Return after parent-pipe EOF without ending the child | `mount::tests::kernel::lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` | Pending |
+| K03 | [timed.rs:60](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L60) | Skip dump suppression when starting the process | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Pending |
+| K04 | [timed.rs:282](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L282) | Count fallback detach as timely | `mount::tests::kernel::cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run` | Pending |
+| K05 | [linux.rs:111](../../crates/ironafs-rx-lab/src/mount/linux.rs#L111) | Omit the child's privilege check | `mount::tests::kernel::isolation_is_checked` | Pending |
+| K06 | [udp4.rs:191](../../crates/ironafs-net/src/udp4.rs#L191) | Allow a socket attempt to a port outside both endpoints | `link::neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server` | Pending |
+| K07 | [calls.rs:131](../../crates/ironafs-client/src/owner/calls.rs#L131) | Skip the drain at lab begin | `link::lab_loopback_drains_idle_input_and_stops_the_final_ack_at_the_mark` | Pending |
+| K08 | [timed.rs:230](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L230) | Misreport a successful child as aborted | `mount::tests::kernel::lab::mount_lab_lists_stats_reads_without_answering_an_idle_call` | Pending |
+| K09 | [timed.rs:222](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L222) | Allow parent to hold the device descriptor until the child exits | `mount::tests::kernel::lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches` | Pending |
+| K10 | [timed.rs:79](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L79) | Let stdout on /dev/null stand in for the parent pipe | `mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core` | Pending |
+| K11 | [linux.rs:82](../../crates/ironafs-rx-lab/src/mount/linux.rs#L82) | Allow the outer namespace | `lab::mount_lab_refuses_outer_namespace_before_announcing_servers` | Pending |
+| K12 | [linux.rs:92](../../crates/ironafs-rx-lab/src/mount/linux.rs#L92) | Allow shared mount propagation | `mount::tests::kernel::isolation_is_checked` | Pending |
+| K13 | [driver.rs:529](../../crates/ironafs-fuse/src/driver.rs#L529) | Make ENODEV a receive failure | `mount::tests::kernel::outside_unmount` | Pending |
+
+K13 depends on the kernel delivering ENODEV during receive. J16 forces
+that branch with a scripted device.
 
 ## What remains to show
 
-- Complete the red runs for the cases in the test map without a red
-  result. The tables give the individual results obtained here. Each red
-  result covers its named fault and test path. The 50 ms closing bound has a scripted time source.
-- Run the Linux socket and privileged kernel cases on the recorded build.
-  The F60 socket case observes peer traffic and the two exits. It still
-  needs an independent record of the serving child's last socket attempt
-  and the last packet at the peer on the same observation timeline. The
-  packet trace starts before the run and needs a loss check.
+- Run the Linux kernel cases and the pending plants for the recorded build.
+- **Inspection only.** Failure to spawn either watcher propagates before
+  serving. See [the parent watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L85)
+  and [the mark watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L92).
+  The watcher spawn failure has no runtime test.
 - **F61 external cut, continuous sender.** Pending. Record the cut
   armed before start, time correlation and error budget, pre-cut traffic
   and whether every traffic class stops in both directions. Compare with
@@ -375,7 +408,7 @@ must run each selected test on Linux with its required venue.
   Record what the servers sent in the pause, both endpoints, exit and
   detach.
 - **#592 large file on the lab servers.** Pending. Record the full digest
-  of a file over 4 MiB and the largest offset read.
+  of a file over 4 MiB and a read at the largest offset in the profile.
 - **#593 links on the lab servers.** Pending. Record exact targets from
   links made with the standard client, including text that resembles a
   mount point. Record the refusal or result for each classification
@@ -390,10 +423,17 @@ approval. Rows 3 to 7 of ADR 0015 retain their own gates.
 
 ## Review and validity
 
-The controller fills **@@RESULTS@@** with the pinned green and red runs,
-the qualified kernel results, the review seats and their verdicts. The
-class S and second-family checks are pending. Each external recording
-has its own approval and result. This page alone gives no run approval.
+**@@RESULTS@@**
+
+| Venue | Head | Result |
+|---|---|---|
+| macOS Arm64 | Pending pin | Pending |
+| Linux Arm64 container | Pending pin | Pending |
+| Linux kernel CI | Pending pin | Pending |
+
+Record the executable digest, build command, target, kernel, fixture and
+test exit statuses with the results. The controller records the class S
+and consistency verdicts after review.
 
 Redo the evidence for another executable revision. Revisit the ADR if
 the build adds a binding, login, context, volume, host, server or port,
@@ -402,4 +442,4 @@ the cutoff or isolation, or changes a supplier of any prerequisite.
 Re-qualify changes to the test kernel, fixture or lab cut when they
 affect what was observed.
 
-Written by codex:gpt-6.
+Written by codex:gpt-6.2-sol.

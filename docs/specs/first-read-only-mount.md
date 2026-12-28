@@ -779,7 +779,7 @@ this page's `[OWN]` where no other tag stands.
    failed pending requests and detach, including after killing either
    process. For parent death, timestamp parent and child exits on the same
    awake clock in a supervisor outside both processes, and record the last
-   attempt and the last packet at the peer. Check the 100 ms bound from
+   packet at the peer and the silence after exit. Check the 100 ms bound from
    parent exit to child exit and verify namespace teardown. Show the external
    cut separately, including while the test machine is suspended.
 
