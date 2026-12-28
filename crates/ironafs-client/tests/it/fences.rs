@@ -267,7 +267,14 @@ fn publication_refuses_a_result_ticket_that_expires_after_drain() {
     let fs = open(&mut site, Server::File);
     let plan = ticket(&mut site, &script, fs, 1, time.deadline(), None);
     let short = Duration::from_millis(100);
-    let result = ticket(&mut site, &script, fs, 2, time.deadline_in(short), Some(&plan));
+    let result = ticket(
+        &mut site,
+        &script,
+        fs,
+        2,
+        time.deadline_in(short),
+        Some(&plan),
+    );
 
     // The empty drain samples twice. Only the final publication sample advances.
     time.samples([Duration::ZERO, Duration::ZERO, short].map(Some));

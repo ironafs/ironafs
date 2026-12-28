@@ -152,7 +152,7 @@ write ends the binding and discards any unsettled effect.
 | F56 | Absolute times set by parent, clean handoff, both limits checked separately and refused dump suppression. Valid times cap startup, requests, drains, waits and sends. `parent_sets_absolute_times_and_refuses_overflow`, `handoff_refuses_each_bound_independently`, `handoff_requires_order_and_a_clean_sample`, `dump_suppression_failure_refuses_to_start`, `silent_mount_start_caps_its_call_at_the_sending_mark`, `lab_mount_deadline_and_outgoing_poll_use_the_earlier_bound`. |
 | F57 | Role, endpoint, clock, attempt result and final ACK or answer use the checks in the packet table. Socket witnesses see both destination refusals and an ACK stopped at the mark. |
 | F58 | Count before drop, drain before sponsoring and refuse at the drain bound. L01 removes the drain before the first call of each request. L02 lets drained input reach ordinary packet routing, and L62 supplies an accepted sponsor for the idle identity question. A20, A21 and K07 exercise separate entry points. |
-| F59 | The boot watcher and serving thread cut off startup, idle, silence, drain and owed writes, including INIT, DESTROY, release and driver refusal. Failed requests and failed run, no dump, detach also after a killed child. `mark_cuts_off_startup_idle_calls_and_owed_replies`, `destroy_reply_is_subject_to_the_mark`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`, `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`. The device clock bracket is exercised in `serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault` and `serving_thread_checks_before_receive_and_after_device_io`. Suspend on either side is tested in `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark` and `mark_watcher_stops_after_a_suspend_crosses_the_mark`. The actual suspended machine and the K32 program fault run are open. |
+| F59 | The boot watcher and serving thread cut off startup, idle, silence, drain and owed writes, including INIT, DESTROY, release and driver refusal. Failed requests and failed run, no dump, detach also after a killed child. `mark_cuts_off_startup_idle_calls_and_owed_replies`, `destroy_reply_is_subject_to_the_mark`, `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`, `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`. The device clock bracket is exercised in `serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault` and `serving_thread_checks_before_receive_and_after_device_io`. Suspend on either side is tested in `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark` and `mark_watcher_stops_after_a_suspend_crosses_the_mark`. A suspended machine is open. |
 | F60 | Non-pipe stdout refuses before serving in `refuses_invalid_handoffs_before_start_and_aborts_without_a_core`. Pipe EOF, byte and permanent error stop the child. Only an interrupted read retries. See `pipe_retries_only_an_interrupted_read` and `pipe_does_not_drop_a_permanent_read_error`. `parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` and `killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount` check the 100 ms awake bound and namespace teardown. The socket case logs both observed exit times and the last peer packet on the awake clock, after checking a 100 ms post-exit silence window. |
 | F61 | Two lab recordings: a continuous sender, and packets held in egress across the end. See [the external cut](#the-external-cut-f61-recorded-in-the-lab). The offline recorder caught a late cut. A planted-fault lab run and a suspended-client recording are open. |
 
@@ -188,7 +188,7 @@ silence, then verifies a successful run and detach.
   `dangling_link_is_listed_but_cannot_be_opened`,
   `looping_link_gets_the_kernel_error`, `readlink_returns_exact_model_octets`
   and `mount_point_is_refused_without_showing_a_link` check the binding.
-  The four link target cases still need the K33 kernel results.
+  K33 fails the four link target cases.
 
 ## Runs and planted faults
 
@@ -450,13 +450,14 @@ changes, with one fault at a time.
 | L73 | [calls.rs:599](../../crates/ironafs-client/src/owner/calls.rs#L599) | Check only file ticket times during drain and final publication | `owner::calls::tests::publication_requires_both_linked_location_tickets_and_the_selected_route` | An expired location address ticket passes with current file tickets (100) |
 | L74 | [calls.rs:599](../../crates/ironafs-client/src/owner/calls.rs#L599) | Omit the first location ticket from both time checks | `owner::calls::tests::publication_requires_both_linked_location_tickets_and_the_selected_route` | A doubtful location entry ticket passes with current address and file tickets (100) |
 
-These three macOS selections also passed with the fault planted.
+These three macOS selections passed with the fault planted. Another test
+catches each fault.
 
 | Plant | Fault | Selected test | Coverage |
 |---|---|---|---|
-| L39 | Check only the first ticket's time at final publication. | `fences::publication_checks_both_ticket_times_and_fences_before_stale` | Exit 0. The drain also checks times. L73 and L74 remove checks in both places and catch expired or doubtful location tickets. The final check in isolation has no red result. |
+| L39 | Check only the first ticket's time at final publication. | `fences::publication_checks_both_ticket_times_and_fences_before_stale` | Exit 0. The drain also checks times. With the same fault `fences::publication_refuses_a_result_ticket_that_expires_after_drain` fails: a ticket that expires between the drain and the publication passes (100). L73 and L74 remove checks in both places for location tickets. |
 | L52 | Omit closing on a policy refusal. | `exchange::location_permit_never_returns_to_a_fenced_connection` | Exit 0. L40 plants the same fault and catches it with `exchange::denying_anonymous_access_closes_open_admission`, which tries a fresh file open after restoring policy. L67 checks the fenced location connection. |
-| L68 | Fail the call on a duplicate of an already assembled reply fragment. | `listing::troubles::a_second_file_piece_can_arrive_twice_late_or_never` | Exit 0. The listing case repeats a packet in the second piece's reply. L25 checks duplicate fragments still held across a gap. Failure on a duplicate of the assembled prefix has no red result here. |
+| L68 | Fail the call on a duplicate of an already assembled reply fragment. | `listing::troubles::a_second_file_piece_can_arrive_twice_late_or_never` | Exit 0. The listing case repeats a packet in the second piece's reply. With the same fault `machine_invariants::tests::seeded_outgoing_scripts_match_the_reference` in `ironafs-rx` fails: the call ends with `ProtocolViolation` (100). L25 checks duplicate fragments still held across a gap. |
 
 ### Linux plants
 
@@ -543,10 +544,16 @@ K33 changes only the target's bytes after the fileserver reply. On macOS,
 `link_fetch_returns_all_octets_with_lookup_alone` failed on a missing
 final octet with K33 (exit 100) and passed on the unplanted program.
 
+Kernel CI ran both in one build, with the same failures on each of the four
+lanes. K32 also fails three cases that wait for the end at the mark:
+`mark_cuts_off_startup_idle_calls_and_owed_replies`,
+`refuses_invalid_handoffs_before_start_and_aborts_without_a_core` and
+`mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`.
+
 | Plant | Program fault | Kernel test | Expected failure and result |
 |---|---|---|---|
-| K32 | [timed.rs:96](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L96) leaves the process alive at the mark. | `destroy_reply_is_subject_to_the_mark` | The fixture holds the DESTROY reply. The child stays alive and `output_for` fails at `cutoff.rs:317`. @@K32@@ |
-| K33 | [listing.rs:1191](../../crates/ironafs-client/src/owner/listing.rs#L1191) drops the final target octet. | `follows_a_relative_link`, `dangling_link_is_listed_but_cannot_be_opened`, `looping_link_gets_the_kernel_error`, `readlink_returns_exact_model_octets` | Cat cannot resolve `./on` (499). The listing ends in `absen` (513). Open of the loop returns ENOENT where ELOOP is required (523). Readlink prints `./on` instead of `./one` (539). Lines are in `acceptance.rs`. @@K33@@ |
+| K32 | [timed.rs:96](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L96) leaves the process alive at the mark. | `destroy_reply_is_subject_to_the_mark` | The fixture holds the DESTROY reply. The child stays alive and `output_for` fails at `cutoff.rs:317`. Caught in kernel CI there, as expected. |
+| K33 | [listing.rs:1191](../../crates/ironafs-client/src/owner/listing.rs#L1191) drops the final target octet. | `follows_a_relative_link`, `dangling_link_is_listed_but_cannot_be_opened`, `looping_link_gets_the_kernel_error`, `readlink_returns_exact_model_octets` | Cat cannot resolve `./on` (499). The listing ends in `absen` (513). Open of the loop returns ENOENT where ELOOP is required (523). Readlink prints `./on` instead of `./one` (539). Lines are in `acceptance.rs`. Caught in kernel CI at these lines, as expected. |
 
 ## The external cut (F61), recorded in the lab
 
@@ -591,11 +598,6 @@ cut remains open.
 - **F61 lab negative control.** Record a late or client-driven cut in
   the lab and the failed F61 check. The offline red control covers the
   recorder's decision with stand-ins.
-- **Kernel program faults.** Run K32 and K33 and record the five deciding
-  assertions.
-- **Isolated negative controls.** The final ticket-time check and the
-  duplicate of an assembled reply fragment have the limits recorded for
-  L39 and L68.
 - **Inspection only.** Failure to spawn either watcher propagates before
   serving. See [the parent watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L85)
   and [the mark watcher](../../crates/ironafs-rx-lab/src/mount/linux/timed.rs#L92).
