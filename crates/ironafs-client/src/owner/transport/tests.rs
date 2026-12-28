@@ -25,13 +25,14 @@ fn read_reply(
     owner: &mut Owner<'_, impl Datagram>,
     connection: ConnId,
     request: &[u8],
+    first: u8,
     flags: &[u8],
 ) {
     let wire = owner.links[&connection].wire;
     let now = owner.clock.sample().unwrap();
     let mut reply = request[..29].to_vec();
     for (index, &flag) in flags.iter().enumerate() {
-        let seq = u8::try_from(index + 1).unwrap();
+        let seq = first + u8::try_from(index).unwrap();
         reply[15] = seq;
         reply[19] = 100 + seq;
         reply[21] = flag;
@@ -70,6 +71,7 @@ fn take_refuses_queued_pace_acks_on_cancel_deadline_or_clock_doubt() {
                 &mut owner,
                 connection,
                 &request,
+                1,
                 &[0, 0, 0, 0, completion_flags],
             );
             let Some(Outcome::Completed(reply)) = &owner.active.as_ref().unwrap().outcome else {

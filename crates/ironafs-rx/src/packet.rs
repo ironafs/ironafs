@@ -457,6 +457,15 @@ pub enum OutgoingAck {
     },
 }
 
+impl OutgoingAck {
+    pub(crate) const fn first_packet(self) -> u32 {
+        match self {
+            Self::Requested { first_packet, .. } | Self::Delay { first_packet } => first_packet,
+            Self::PingResponse { .. } => 1,
+        }
+    }
+}
+
 /// A packet could not be written. The output remains untouched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodeRefused;
@@ -552,22 +561,16 @@ pub fn encode_ack(
     ack: OutgoingAck,
     out: &mut [u8],
 ) -> Result<usize, EncodeRefused> {
-    let (first, previous, serial, reason) = match ack {
+    let first = ack.first_packet();
+    let (previous, serial, reason) = match ack {
         OutgoingAck::Requested {
-            first_packet,
             previous_packet,
             serial,
-        } if previous_packet != 0 && previous_packet < first_packet => {
-            (first_packet, previous_packet, serial, 1)
-        }
+            ..
+        } if previous_packet != 0 && previous_packet < first => (previous_packet, serial, 1),
         OutgoingAck::Requested { .. } => return Err(EncodeRefused),
-        OutgoingAck::Delay { first_packet } => (
-            first_packet,
-            first_packet.checked_sub(1).ok_or(EncodeRefused)?,
-            0,
-            8,
-        ),
-        OutgoingAck::PingResponse { serial } => (1, 0, serial, 7),
+        OutgoingAck::Delay { .. } => (first.checked_sub(1).ok_or(EncodeRefused)?, 0, 8),
+        OutgoingAck::PingResponse { serial } => (0, serial, 7),
     };
     if header.epoch & 0x8000_0000 != 0 {
         return Err(EncodeRefused);
