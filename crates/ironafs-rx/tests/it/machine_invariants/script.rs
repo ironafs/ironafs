@@ -143,6 +143,16 @@ fn scripted_packet(site: &Site, raw: u8, elapsed: u8, amount: u8, payload: &[u8]
     let flags = (raw >> 4) & 6;
     let first = site.call.as_ref().map_or(1, Call::first);
     let serial = u32::from(elapsed);
+    // Bit 4 is spare on these DATA operations. Keep the original encodings
+    // for absolute sequences, window edges and empty final packets.
+    let offset = match raw & 0x1f {
+        0x1a | 0x1f => Some(0),
+        0x1e => Some(1),
+        _ => None,
+    };
+    if let Some(offset) = offset {
+        return site.packet(1, 0, first + offset, serial, payload);
+    }
     let sequence = match op {
         13 => first.saturating_sub(1),
         14 => first + 31 + u32::from(amount % 2),

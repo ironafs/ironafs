@@ -52,6 +52,7 @@ fn machine_seeds_replay() {
         ("reply", 9),
         ("reply-at-cap", 6),
         ("reply-over-cap", 6),
+        ("pace-gap-and-lost-ack", 22),
         ("blocked-and-abort", 20),
         ("uncertain-then-tick", 5),
         ("script-at-cap", 2048),

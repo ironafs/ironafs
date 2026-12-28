@@ -216,16 +216,49 @@ fn delay_stays_armed_across_advances_and_writable_runs_no_ack_timer() {
 }
 
 #[test]
-fn only_requested_ping_gets_a_response() {
+fn requested_ping_before_data_preserves_pace() {
+    for answer in [AckResult::Accepted, AckResult::Lost] {
+        let mut run = live();
+        let site = &run.sites[0];
+        let (local, peer) = (site.open.local, site.open.peer);
+        let pings = [0, 2].map(|flags| peer_ack(site, 6, flags, 1, None));
+        let data = [1, 2].map(|seq| site.packet(1, 0, seq, 73 + seq, b"a"));
+        run.read_packet(Some(stamp(1)), local, peer, &pings[0]);
+        assert_eq!(run.prepare(), None);
+        run.read_packet(Some(stamp(2)), local, peer, &pings[1]);
+        assert_eq!(run.prepare(), Some(SendKind::Ack));
+        run.send(SendResult::Ack(answer));
+        run.read_packet(Some(stamp(3)), local, peer, &data[0]);
+        assert_eq!(run.prepare(), None);
+        run.read_packet(Some(stamp(4)), local, peer, &data[1]);
+        assert_eq!(run.prepare(), Some(SendKind::Ack));
+        run.send(SendResult::Ack(AckResult::Accepted));
+        assert_eq!(run.prepare(), None);
+    }
+}
+
+#[test]
+fn requested_ack_after_gap_close_counts_every_contiguous_packet() {
     let mut run = live();
     let site = &run.sites[0];
     let (local, peer) = (site.open.local, site.open.peer);
-    let packets = [0, 2].map(|flags| peer_ack(site, 6, flags, 1, None));
-    run.read_packet(Some(stamp(1)), local, peer, &packets[0]);
-    assert_eq!(run.prepare(), None);
-    run.read_packet(Some(stamp(2)), local, peer, &packets[1]);
+    let [first, gap, closes_gap, next] = [(1, 0), (3, 0), (2, 2), (4, 0)]
+        .map(|(seq, flags)| site.packet(1, flags, seq, 73 + seq, b"a"));
+    for (ms, packet) in [(1, first), (2, gap)] {
+        run.read_packet(Some(stamp(ms)), local, peer, &packet);
+        assert_eq!(run.prepare(), None);
+    }
+    run.read_packet(Some(stamp(3)), local, peer, &closes_gap);
     assert_eq!(run.prepare(), Some(SendKind::Ack));
-    run.send(SendResult::Ack(AckResult::Lost));
+    run.send(SendResult::Ack(AckResult::Accepted));
+    run.read_packet(Some(stamp(4)), local, peer, &next);
+    assert_eq!(run.prepare(), None);
+    run.step(Some(stamp(103)), Input::Tick);
+    assert_eq!(run.prepare(), None);
+    run.step(Some(stamp(104)), Input::Tick);
+    assert_eq!(run.prepare(), Some(SendKind::Ack));
+    run.send(SendResult::Ack(AckResult::Accepted));
+    assert_eq!(run.prepare(), None);
 }
 
 #[test]

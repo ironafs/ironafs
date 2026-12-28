@@ -430,6 +430,37 @@ fn lab_final_ack_checks_the_owner_and_socket_clock() {
 }
 
 #[test]
+fn pace_ack_drops_on_would_block_and_retries_once_on_os_error() {
+    for (result, attempts) in [(Io::WouldBlock, 1), (Io::Error(ErrorKind::Other), 2)] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        let id = begin(&mut owner, Server::File, FILE);
+        owner.turn();
+        let request = owner.io.attempted[0].clone();
+        read_reply(&mut owner, id, &request, &[0, 0]);
+
+        owner.io.outcomes.push_back(Attempt {
+            result,
+            after: Change::None,
+            after_sample: Change::None,
+        });
+        owner.turn();
+        owner.turn();
+
+        let acks = &owner.io.attempted[1..];
+        assert_eq!(acks.len(), attempts, "{result:?}");
+        let frame = Frame::decode(&acks[0], owner.links[&id].wire.peer).unwrap();
+        let Body::Ack(ack) = frame.decode_body(NullClass).unwrap() else {
+            panic!("expected a pace ACK");
+        };
+        assert_eq!((ack.reason, ack.first_packet), (8, 3));
+        for repeated in &acks[1..] {
+            assert_eq!(repeated, &acks[0]);
+        }
+    }
+}
+
+#[test]
 fn lab_pace_ack_checks_the_owner_and_socket_clock() {
     for socket_late in [false, true] {
         let site = Site::new();
