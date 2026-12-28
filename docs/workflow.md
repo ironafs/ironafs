@@ -362,11 +362,10 @@ skills.
 - **Fix verification** runs at the pin of the seat whose finding it
   verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
   verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
-  case (a) or (b) above. This holds wherever this file asks for the
-  finding seat's pin (the tail and split rules of §3). Under
-  "The second seat", every repair to the fallback family's work or written
-  by that family requires independent verification, including minor fixes.
-  Use the finding seat's pin if that seat is independent. Otherwise an
+  case (a) or (b) above. This holds in the tail and split rules of §3 too.
+  Under "The second seat", every repair to the fallback family's work or
+  written by that family requires independent verification, including minor
+  fixes. Use the finding seat's pin if that seat is independent. Otherwise an
   independent family verifies at its own pin.
 - **Research has two steps.** Gathering (web searches, reading sources,
   collecting facts) runs on a light or standard tier and ends in a dossier
@@ -594,8 +593,9 @@ authoritative.
      specification items; never into another full round. The
      judgement seat rules whether each major holds as a correctness or contract defect in
      what the change decides. One that holds is fixed by a fix scoped to
-     it and verified at its seat's pin (a fix round, under the stop rule
-     above), or the change is split, redesigned or its blocker recorded.
+     it and verified under §2, "Fix verification" (a fix round, under the
+     stop rule above), or the change is split, redesigned or its blocker
+     recorded.
      One that does not hold is closed as ruled, like a refuted finding,
      and recorded with the ruling; any mechanism it asks for becomes a
      specification item. Once the tail is closed, complete any
@@ -606,7 +606,7 @@ authoritative.
      pinned sha and no finding in them is open. It is split off from the
      latest sha that every required seat's verdict covers for those files
      (a verdict covers a later sha only if every change to the files since
-     was a fix verified at its finding seat's pin), as a change of its own,
+     was a fix verified under §2, "Fix verification"), as a change of its own,
      with its own class, merge (step 8) and review record, which carries
      the part's findings and their dispositions; the rest continues with
      the change's fix-round count.
