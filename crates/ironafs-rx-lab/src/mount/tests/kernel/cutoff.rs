@@ -93,20 +93,21 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
     let pid = witnessed_pid(fixture, "child-pid");
     let clock = SystemClock::new(OsTime);
     let mark = BootDeadline::at(fixture.sending_mark().unwrap());
+    // The 13–14 s window starts after a 10.24 s drain at 10 ms per receive
+    // and ends before the paced drain's 15.36 s minimum.
     assert!(poll_awake(TIMED_WAIT, || {
-        mark.remaining(clock.boot().unwrap()) <= Duration::from_millis(250)
+        mark.remaining(clock.boot().unwrap()) <= Duration::from_secs(1)
     }));
-    assert!(!process_ended(pid), "{action}: serving child already ended");
-    if let Some(reader) = reader {
-        assert!(
-            reader.try_wait().unwrap().is_none(),
-            "{action}: reader already ended"
-        );
-    }
+    let child_ended = process_ended(pid);
+    let reader_status = reader.map(Child::try_wait);
     assert!(
         !mark.remaining(clock.boot().unwrap()).is_zero(),
-        "{action}: missed the mark"
+        "{action}: test woke too late to check liveness before the mark"
     );
+    assert!(!child_ended, "{action}: serving child already ended");
+    if let Some(status) = reader_status {
+        assert!(status.unwrap().is_none(), "{action}: reader already ended");
+    }
 }
 
 #[track_caller]
