@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# For isolated lab programs. No shipped crate may depend on this crate
+# (`cargo xtask check-deps`).
+[package]
+name = "ironafs-rx-lab"
+description = "Isolated IronAFS read experiments and model servers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ironafs-client.workspace = true
+ironafs-config.workspace = true
+ironafs-fuse = { workspace = true, features = ["direct-mount"] }
+ironafs-net.workspace = true
+ironafs-proto.workspace = true
+ironafs-rx.workspace = true
+ironafs-time.workspace = true
+ironafs-vfs.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ironafs-os.workspace = true
+
+[dev-dependencies]
+ironafs-test-support.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# The socket fixture has its own main so libtest cannot write to the lifetime pipe.
+[[example]]
+name = "mount-socket-child"
+path = "tests/fixtures/mount/socket_child.rs"

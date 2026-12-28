@@ -20,10 +20,18 @@ publish = false
 # standards rule 20), with its version so cargo-deny does not read the path
 # as a wildcard.
 [workspace.dependencies]
+ironafs-client = { path = "crates/ironafs-client", version = "=0.0.0" }
+ironafs-config = { path = "crates/ironafs-config", version = "=0.0.0" }
+ironafs-fuse = { path = "crates/ironafs-fuse", version = "=0.0.0" }
+ironafs-net = { path = "crates/ironafs-net", version = "=0.0.0" }
 ironafs-os = { path = "crates/ironafs-os", version = "=0.0.0" }
+ironafs-proto = { path = "crates/ironafs-proto", version = "=0.0.0" }
+ironafs-rx = { path = "crates/ironafs-rx", version = "=0.0.0" }
 ironafs-test-support = { path = "crates/ironafs-test-support", version = "=0.0.0" }
 ironafs-time = { path = "crates/ironafs-time", version = "=0.0.0" }
 ironafs-vfs = { path = "crates/ironafs-vfs", version = "=0.0.0" }
+
+ironafs-xdr = { path = "crates/ironafs-xdr", version = "=0.0.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

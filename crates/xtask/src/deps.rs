@@ -73,6 +73,8 @@ pub(crate) const CRATES: &[(&str, Kind)] = &[
     ("xtask", Kind::Automation),
     ("ironafs-sim", Kind::TestOnly),
     ("ironafs-test-support", Kind::TestOnly),
+    // The evidence runs of ADR 0015 (seams specification, 5.2, point 3).
+    ("ironafs-rx-lab", Kind::TestOnly),
     // Not an architecture crate: check-bans' canary (coding standards rule
     // 7), which plants every ban and which no crate may depend on.
     ("ironafs-bans-canary", Kind::TestOnly),

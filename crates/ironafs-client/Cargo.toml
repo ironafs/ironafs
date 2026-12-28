@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "ironafs-client"
+description = "IronAFS client operations and connection owner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ironafs-config.workspace = true
+ironafs-proto.workspace = true
+ironafs-rx.workspace = true
+ironafs-time.workspace = true
+ironafs-vfs.workspace = true
+
+[dev-dependencies]
+ironafs-test-support.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

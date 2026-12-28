@@ -1,0 +1,560 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Arbitration of prepared sends with internal connection state.
+
+use ironafs_rx::{
+    EndpointGeneration, NoReplyCause, RpcError,
+    machine::{CallId, Start},
+};
+
+use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Waited, WallTime, Watch};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::*;
+use crate::{
+    Close, Server,
+    owner::tests::{Site, open},
+};
+
+mod send_limit;
+
+#[test]
+fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
+    for matched in [true, false] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        let other = open(&mut owner, Server::File);
+        let short = Duration::from_secs(60);
+        owner.begin(site.read(fs, Server::File, short)).unwrap();
+        owner.turn();
+
+        let mut fragment = owner.io.0[0].clone();
+        fragment[21] = 2;
+        let wire = owner.links[&fs].wire;
+        let now = owner.clock.sample().unwrap();
+        owner.step(
+            Input::Read {
+                local: wire.local,
+                peer: wire.peer,
+                bytes: &fragment,
+            },
+            Some(now),
+        );
+        let second = site.read(other, Server::File, Duration::from_secs(120));
+        let second_start = Start {
+            handle: other,
+            call: CallId(90),
+            request: second.bytes,
+            request_cap: second.request_cap,
+            reply_cap: second.reply_cap,
+            deadline: second.deadline,
+            timeout: None,
+            keepalive: false,
+        };
+        owner.step(Input::Start(second_start), Some(now));
+
+        let mut bytes = [0; PACKET_MAX];
+        let ack = owner
+            .machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        assert_eq!(ack.kind, SendKind::Ack);
+        let sponsor = owner.sponsor(now).unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        if !matched {
+            owner.active.as_mut().unwrap().id = CallId(99);
+        }
+        site.advance(short);
+        owner.send(ack, &bytes[..ack.len]);
+        let next = owner
+            .machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        assert_eq!((next.call, next.kind), (CallId(90), SendKind::Request));
+        assert_eq!(owner.io.0.len(), 1);
+        assert_eq!(
+            owner.active.as_ref().unwrap().refusal,
+            matched.then(|| rpc(NotSentCause::Deadline, true))
+        );
+        if matched {
+            assert!(owner.acceptor.ready().is_none());
+            assert_eq!(owner.incoming_counts().dropped(DropReason::ReplyExpired), 0);
+        }
+    }
+}
+
+#[test]
+fn handoff_checks_generation_and_closing_on_prepared_action() {
+    for form in [
+        "DATA",
+        "request ACK",
+        "delay ACK",
+        "PING response",
+        "completion ACK",
+    ] {
+        for kind in [Server::File, Server::Location] {
+            for generation_changed in [false, true] {
+                let site = Site::new();
+                let mut owner = site.owner();
+                let connection = open(&mut owner, kind);
+                if kind == Server::Location {
+                    open(&mut owner, Server::File);
+                }
+                owner
+                    .begin(site.read(connection, kind, Duration::from_secs(120)))
+                    .unwrap();
+                if form != "DATA" {
+                    owner.turn();
+                    let mut trigger = owner.io.0[0].clone();
+                    trigger[21] = match form {
+                        "delay ACK" => 0,
+                        "completion ACK" => 4,
+                        _ => 2,
+                    };
+                    if form == "PING response" {
+                        trigger[12..16].fill(0);
+                        trigger[20] = 2;
+                        trigger.resize(65, 0);
+                        trigger[28..].fill(0);
+                        trigger[35] = 1;
+                        trigger[44] = 6;
+                    }
+                    let wire = owner.links[&connection].wire;
+                    let now = owner.clock.sample().unwrap();
+                    owner.step(
+                        Input::Read {
+                            local: wire.local,
+                            peer: wire.peer,
+                            bytes: &trigger,
+                        },
+                        Some(now),
+                    );
+                    if form == "delay ACK" {
+                        site.advance(Duration::from_millis(100));
+                        let now = owner.clock.sample().unwrap();
+                        owner.step(Input::Tick, Some(now));
+                    }
+                }
+                let before = owner.io.0.len();
+                let mut bytes = [0; PACKET_MAX];
+                let action = owner
+                    .machine
+                    .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+                    .unwrap();
+                assert_eq!(
+                    action.kind,
+                    if form == "DATA" {
+                        SendKind::Request
+                    } else {
+                        SendKind::Ack
+                    }
+                );
+                if generation_changed {
+                    owner.local.1 = EndpointGeneration(8);
+                } else {
+                    owner.enter_closing();
+                }
+                owner.send(action, &bytes[..action.len]);
+                if generation_changed || kind == Server::File {
+                    assert_eq!(owner.io.0.len(), before, "{form} {kind:?}");
+                    let closed = if form == "DATA" {
+                        RpcError::NotSent(NotSentCause::Closed)
+                    } else {
+                        RpcError::NoReply(NoReplyCause::Closed)
+                    };
+                    assert_eq!(owner.take().unwrap().unwrap_err(), CallError::Rpc(closed));
+                } else {
+                    assert_eq!(owner.io.0.len(), before + 1, "{form} {kind:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn staged_reply_and_publication_check_current_generation() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(120)))
+        .unwrap();
+    owner.turn();
+    let mut reply = owner.io.0[0].clone();
+    reply[21] = 4;
+    let wire = owner.links[&connection].wire;
+    let now = owner.clock.sample().unwrap();
+    owner.step(
+        Input::Read {
+            local: wire.local,
+            peer: wire.peer,
+            bytes: &reply,
+        },
+        Some(now),
+    );
+    let ticket = owner.active.as_ref().unwrap().ticket.clone().unwrap();
+    let cancel = owner.active.as_ref().unwrap().cancel.clone();
+    owner.local.1 = EndpointGeneration(8);
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed)),
+    );
+    assert_eq!(
+        owner.publish(
+            [&ticket, &ticket],
+            cancel.as_ref(),
+            |_| panic!("premature rights"),
+            ()
+        ),
+        Err(crate::PublishError::Refused(NotSentCause::Closed)),
+    );
+    assert_eq!(owner.io.0.len(), 1);
+}
+
+#[test]
+fn closing_counts_cut_prefixes_until_admission_is_closed() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let wire = owner.links[&fs].wire;
+    let now = owner.clock.sample().unwrap();
+    // Isolate the closing purge from the notice path that ends a sponsor.
+    let sponsor = Sponsor {
+        key: SponsorKey {
+            connection: fs,
+            call: CallId(1),
+            local: wire.local,
+            peer: wire.peer,
+        },
+        accepted: Some(now.awake),
+    };
+    queue_candidate(&mut owner, now, sponsor);
+    let ready = owner.acceptor.ready().unwrap();
+    let mut bytes = [0; PACKET_MAX];
+    assert!(
+        owner
+            .acceptor
+            .prepare(ready.id, now, Some(sponsor), &mut bytes)
+            .unwrap()
+            .is_some()
+    );
+    assert!(owner.acceptor.sent(ready.id, true));
+    owner.enter_closing();
+    owner.before_drop(&[0; 20], true, Some(now));
+    assert_eq!(owner.suspect_count(), 1);
+    owner.before_drop(&[0; 20], false, Some(now));
+    assert_eq!(owner.suspect_count(), 1);
+    assert!(owner.acceptor.due().1.is_some());
+    owner.finish_close();
+    assert!(owner.acceptor.due().1.is_none());
+    owner.before_drop(&[0; 20], true, Some(now));
+    assert_eq!(owner.suspect_count(), 1);
+}
+
+#[track_caller]
+fn queue_candidate(owner: &mut Owner<'_, impl Datagram>, now: Stamp, sponsor: Sponsor) {
+    use ironafs_rx::acceptor::{Acceptor, Procedure, Request};
+
+    const PROCEDURES: &[Procedure<'_>] = &[Procedure {
+        request: Request::Exact(b"read"),
+        reply: &[],
+        identity: false,
+    }];
+    owner.acceptor = Acceptor::new(ServiceId(1), PROCEDURES).unwrap();
+    let mut bytes = [0; 32];
+    bytes[3] = 7;
+    bytes[7] = 8;
+    bytes[11] = 1;
+    bytes[15] = 1;
+    bytes[19] = 1;
+    bytes[20] = 1;
+    bytes[21] = 5;
+    bytes[27] = 1;
+    bytes[28..].copy_from_slice(b"read");
+    let frame = Frame::decode_routed(&bytes, sponsor.key.peer).unwrap();
+    owner
+        .acceptor
+        .read(sponsor.key.local, frame, now, &[sponsor])
+        .unwrap();
+    assert!(owner.acceptor.ready().is_some());
+}
+
+#[test]
+fn exhausting_the_suspect_count_drops_the_read_and_latches_the_fence() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let wire = owner.links[&fs].wire;
+    owner.count = u64::MAX;
+    let mut bytes = [0; PACKET_MAX];
+    let len = ironafs_rx::packet::encode_request(
+        ironafs_rx::packet::SendHeader {
+            epoch: 7,
+            connection: 8,
+            call: 1,
+            serial: 1,
+            service: ServiceId(2),
+        },
+        b"read",
+        &mut bytes,
+    )
+    .unwrap();
+    owner.io.2 = bytes[..len].to_vec();
+    owner.io.1 = Some(Received {
+        len,
+        cut: false,
+        local: wire.local,
+        peer: wire.peer,
+    });
+    assert!(!owner.turn());
+    assert_eq!(owner.suspect_count(), u64::MAX);
+    assert_eq!(owner.incoming_counts().dropped(DropReason::NoService), 0);
+    assert_eq!(
+        owner
+            .incoming_counts()
+            .source(wire.peer.0.ip())
+            .unwrap()
+            .unmatched,
+        1
+    );
+    assert!(matches!(owner.admission, Admission::Closing(_)));
+    assert!(!owner.machine.is_open(fs));
+    assert!(owner.veto);
+}
+
+/// Fails every sample after the first.
+struct FailsSecond<'a>(&'a dyn Clock, AtomicBool);
+
+impl Clock for FailsSecond<'_> {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.0.boot()
+    }
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.0.awake()
+    }
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.0.wall()
+    }
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        if self.1.swap(true, Ordering::Relaxed) {
+            return Err(ClockError::new(ClockKind::Boot));
+        }
+        self.0.sample()
+    }
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.0.wait(signal, deadline, cancel)
+    }
+}
+
+#[test]
+fn failed_closing_entry_after_an_exhausted_count_faults_the_acceptor() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let wire = owner.links[&fs].wire;
+    // With no connection left, only the closing entry can report the fault.
+    owner.close(Close::Connection(fs));
+    let good = owner.clock;
+    let clock = FailsSecond(good, AtomicBool::new(false));
+    owner.clock = &clock;
+    owner.count = u64::MAX;
+    owner.io.1 = Some(Received {
+        len: 20,
+        cut: true,
+        local: wire.local,
+        peer: wire.peer,
+    });
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    assert!(matches!(owner.admission, Admission::Closing(None)));
+    owner.clock = good;
+    let now = owner.observe().unwrap();
+    assert_eq!(
+        owner.acceptor.due().0,
+        now.boot.checked_add(Duration::from_secs(1))
+    );
+}
+
+#[test]
+fn an_exhausted_count_outranks_the_end_of_a_call_at_the_same_read() {
+    for failed in [false, true] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let broken = FailsSecond(owner.clock, AtomicBool::new(true));
+        let fs = open(&mut owner, Server::File);
+        let end = Duration::from_secs(1);
+        owner.begin(site.read(fs, Server::File, end)).unwrap();
+        owner.turn();
+        let wire = owner.links[&fs].wire;
+        let call = owner.active.as_ref().unwrap();
+        let sponsor = Sponsor {
+            key: SponsorKey {
+                connection: fs,
+                call: call.id,
+                local: wire.local,
+                peer: wire.peer,
+            },
+            accepted: call.accepted,
+        };
+        let now = owner.clock.sample().unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        if failed {
+            owner.clock = &broken;
+        } else {
+            site.advance(end);
+        }
+        owner.count = u64::MAX;
+        owner.io.1 = Some(Received {
+            len: 20,
+            cut: true,
+            local: wire.local,
+            peer: wire.peer,
+        });
+        assert_eq!(owner.receive(None).is_err(), failed);
+        assert_eq!(owner.acceptor_reply_refused(), 1, "failed={failed}");
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed)),
+            "failed={failed}"
+        );
+    }
+}
+
+#[test]
+fn a_retired_connection_refuses_only_a_reply_that_is_still_in_time() {
+    for (seconds, refused, expired) in [(59, 1, 0), (60, 0, 1)] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        let wire = owner.links[&fs].wire;
+        let now = owner.clock.sample().unwrap();
+        let sponsor = Sponsor {
+            key: SponsorKey {
+                connection: fs,
+                call: CallId(1),
+                local: wire.local,
+                peer: wire.peer,
+            },
+            accepted: Some(now.awake),
+        };
+        queue_candidate(&mut owner, now, sponsor);
+        site.advance(Duration::from_secs(seconds));
+        owner.close(Close::Connection(fs));
+        assert_eq!(owner.acceptor_reply_refused(), refused, "{seconds} s");
+        assert_eq!(
+            owner.incoming_counts().dropped(DropReason::ReplyExpired),
+            expired,
+            "{seconds} s"
+        );
+        assert!(owner.acceptor.ready().is_none());
+    }
+}
+
+#[test]
+fn a_failed_finish_sample_faults_the_acceptor() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    open(&mut owner, Server::File);
+    // The entry retires the only connection, so nothing else can report it.
+    owner.close(Close::ServiceLost);
+    let good = owner.clock;
+    let clock = FailsSecond(good, AtomicBool::new(true));
+    owner.clock = &clock;
+    owner.finish_close();
+    assert!(owner.veto);
+    owner.clock = good;
+    let now = owner.observe().unwrap();
+    assert_eq!(
+        owner.acceptor.due().0,
+        now.boot.checked_add(Duration::from_secs(1))
+    );
+}
+
+#[test]
+fn the_earliest_due_time_in_either_role_is_used() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(120)))
+        .unwrap();
+    owner.turn();
+    site.advance(Duration::from_secs(1));
+    let now = owner.clock.sample().unwrap();
+    let sponsor = owner.sponsor(now).unwrap();
+    queue_candidate(&mut owner, now, sponsor);
+    assert!(owner.machine.due().1 < owner.acceptor.due().1);
+    assert_eq!(owner.due().1, owner.machine.due().1);
+
+    owner.acceptor.tick(None).unwrap();
+    owner.acceptor.tick(Some(now)).unwrap();
+    assert!(owner.acceptor.due().0 < owner.machine.due().0);
+    assert_eq!(owner.due().0, owner.acceptor.due().0);
+}
+
+#[test]
+fn a_sponsor_is_ineligible_as_soon_as_its_cancel_fires() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    let cancel = std::sync::Arc::new(ironafs_test_support::Flag::default());
+    let mut read = site.read(fs, Server::File, Duration::from_secs(120));
+    read.cancel = cancel.clone();
+    owner.begin(read).unwrap();
+    owner.turn();
+    let now = owner.clock.sample().unwrap();
+    assert!(owner.sponsor(now).is_some());
+    cancel.fire();
+    assert!(owner.sponsor(now).is_none());
+}
+
+#[test]
+fn count_exhaustion_stops_the_first_drain_at_that_receive() {
+    for failed in [false, true] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        let deadline = site.read(fs, Server::File, Duration::from_secs(1)).deadline;
+        let wire = owner.links[&fs].wire;
+        let clock = FailsSecond(owner.clock, AtomicBool::new(false));
+        if failed {
+            owner.clock = &clock;
+        }
+        owner.count = u64::MAX;
+        owner.io.1 = Some(Received {
+            len: 20,
+            cut: true,
+            local: wire.local,
+            peer: wire.peer,
+        });
+        assert_eq!(
+            owner.drain(&[], &ironafs_test_support::Flag::default(), Some(deadline)),
+            Err(crate::PublishError::Refused(NotSentCause::Closed))
+        );
+        assert!(owner.veto);
+        assert_eq!(owner.io.3, 1, "clock failed: {failed}");
+    }
+}
+
+#[test]
+fn a_disallowed_endpoint_cannot_sponsor_a_ready_callback_reply() {
+    for allowed in [true, false] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let fs = open(&mut owner, Server::File);
+        owner
+            .begin(site.read(fs, Server::File, Duration::from_secs(120)))
+            .unwrap();
+        owner.turn();
+        let now = owner.clock.sample().unwrap();
+        let sponsor = owner.sponsor(now).unwrap();
+        queue_candidate(&mut owner, now, sponsor);
+        if !allowed {
+            owner = owner.with_allowed_endpoints(&[]);
+        }
+        owner.answer();
+        assert_eq!(owner.io.0.len(), if allowed { 2 } else { 1 });
+        assert_eq!(owner.acceptor_reply_refused(), u64::from(!allowed));
+    }
+}

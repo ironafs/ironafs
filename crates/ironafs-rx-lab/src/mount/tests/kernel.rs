@@ -1,0 +1,674 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Root-only cases run separately in fixture-owned mount and PID namespaces.
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions},
+    os::unix::{fs::PermissionsExt as _, process::ExitStatusExt as _},
+    path::{Path, PathBuf},
+    process::{Child, Output},
+};
+
+use ironafs_fuse::driver::serve_direct;
+use ironafs_time::{AwakeInstant, BootDeadline, BootInstant, Clock as _};
+
+use crate::{OsTime, SystemClock};
+
+use crate::mount::linux::{
+    ChildIds, is_mounted, mount_and_wait, run_parent, serving_device, user_command,
+};
+
+use super::{
+    BINDING, Command, Core, Device, Duration, GID, Stdio, UID, bounded_output,
+    bounded_output_while, env, io, serve, test_command, thread,
+};
+
+mod acceptance;
+mod cutoff;
+mod lab;
+mod peers;
+
+const IDS: ChildIds = ChildIds { uid: UID, gid: GID };
+const DIR: &str = "IRONAFS_MOUNT_TEST_DIR";
+const OUTSIDE: &str = "IRONAFS_MOUNT_TEST_OUTSIDE";
+const ACTION: &str = "IRONAFS_MOUNT_TEST_ACTION";
+const CHILD_TEST: &str = "mount::tests::kernel::serving_case";
+
+const WITNESS_WAIT: Duration = Duration::from_secs(10);
+const MOUNT_WAIT: Duration = Duration::from_secs(20);
+const INIT_WAIT: Duration = Duration::from_secs(60);
+const REQUEST_WAIT: Duration = Duration::from_secs(50);
+// One armed request, a fresh close interval, and two detach attempts.
+const PARENT_WAIT: Duration = Duration::from_secs(85);
+
+struct Fixture {
+    mount: PathBuf,
+    signals: PathBuf,
+    outside: OsString,
+}
+
+impl Fixture {
+    fn paths() -> Self {
+        let root = PathBuf::from(env::var_os(DIR).expect("fixture directory"))
+            .canonicalize()
+            .unwrap();
+        Self {
+            mount: root.join("mount"),
+            signals: root.join("signals"),
+            outside: env::var_os(OUTSIDE).expect("outer mount namespace"),
+        }
+    }
+
+    fn new() -> Self {
+        let fixture = Self::paths();
+        super::super::linux::check_namespace(&fixture.outside).unwrap();
+        fs::create_dir(&fixture.mount).unwrap();
+        fs::create_dir(&fixture.signals).unwrap();
+        fs::set_permissions(&fixture.signals, fs::Permissions::from_mode(0o733)).unwrap();
+        fixture
+    }
+
+    fn mark(&self, name: &str) {
+        fs::write(self.signals.join(name), b"").unwrap();
+    }
+
+    fn sending_mark(&self) -> Option<BootInstant> {
+        fs::read_to_string(self.signals.join("mark"))
+            .ok()?
+            .parse()
+            .ok()
+            .map(BootInstant::from_nanos)
+    }
+
+    fn mark_left(&self) -> Option<Duration> {
+        let now = SystemClock::new(OsTime).boot().unwrap();
+        self.sending_mark()
+            .map(|mark| BootDeadline::at(mark).remaining(now))
+    }
+
+    #[track_caller]
+    fn wait_for(&self, name: &str) {
+        self.wait_for_signal(name, WITNESS_WAIT);
+    }
+
+    #[track_caller]
+    fn wait_for_signal(&self, name: &str, bound: Duration) {
+        let path = self.signals.join(name);
+        assert!(
+            poll_awake(bound, || path.exists()),
+            "missing fixture signal {name}, {:?} left to mark",
+            self.mark_left(),
+        );
+    }
+
+    #[track_caller]
+    fn wait_until_mounted(&self) {
+        assert!(
+            poll_awake(MOUNT_WAIT, || is_mounted(&self.mount).unwrap()),
+            "parent did not mount the fixture, {:?} left to mark",
+            self.mark_left(),
+        );
+    }
+
+    fn parent(action: &str) -> std::process::Child {
+        let stderr = if action == "warning-unwritable" {
+            Stdio::from(OpenOptions::new().write(true).open("/dev/full").unwrap())
+        } else {
+            Stdio::piped()
+        };
+        test_command("mount::tests::kernel::parent_case")
+            .env(ACTION, action)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .unwrap()
+    }
+
+    fn stat(&self) -> std::process::Child {
+        let mut command = user_command(UID, GID);
+        command
+            .arg("/usr/bin/stat")
+            .arg(&self.mount)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn outside_unmount(&self) {
+        self.unmount(&["-f", "-l"]);
+    }
+
+    #[track_caller]
+    fn unmount(&self, flags: &[&str]) {
+        let unmount = || {
+            let child = Command::new("/usr/bin/timeout")
+                .args([
+                    "--signal=KILL",
+                    "5s",
+                    "/usr/bin/umount",
+                    "--internal-only",
+                    "--no-canonicalize",
+                ])
+                .args(flags)
+                .arg("--")
+                .arg(&self.mount)
+                .env("LC_ALL", "C")
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            bounded_output(child)
+        };
+        let mut output = unmount();
+        if flags.is_empty() {
+            // Kernel references can outlive the client's last operation briefly.
+            poll_awake(WITNESS_WAIT, || {
+                if output.status.code() == Some(32)
+                    && output.stderr.ends_with(b": target is busy.\n")
+                {
+                    output = unmount();
+                    output.status.success()
+                } else {
+                    true
+                }
+            });
+        }
+        assert!(output.status.success(), "{output:?}");
+        assert!(!is_mounted(&self.mount).unwrap());
+    }
+
+    fn mount_tmpfs(&self) {
+        let command = Command::new("/usr/bin/mount")
+            .args(["--internal-only", "-t", "tmpfs", "tmpfs"])
+            .arg(&self.mount)
+            .spawn()
+            .unwrap();
+        assert!(bounded_output(command).status.success());
+        assert!(is_mounted(&self.mount).unwrap());
+    }
+}
+
+#[test]
+fn parent_case() {
+    let Ok(action) = env::var(ACTION) else { return };
+    let fixture = Fixture::paths();
+    if matches!(action.as_str(), "spawn-failure" | "warning-unwritable") {
+        let error = mount_and_wait(
+            &fixture.mount,
+            &fixture.outside,
+            IDS,
+            Command::new(fixture.signals.join("missing-child")),
+        )
+        .unwrap_err();
+        let errno = if action == "spawn-failure" { 2 } else { 28 };
+        assert_eq!(error.raw_os_error(), Some(errno), "{error}");
+        assert!(!is_mounted(&fixture.mount).unwrap());
+        return;
+    }
+    let result = if action == "privileged" {
+        mount_and_wait(
+            &fixture.mount,
+            &fixture.outside,
+            IDS,
+            test_command(CHILD_TEST),
+        )
+    } else {
+        run_parent(
+            &fixture.mount,
+            &fixture.outside,
+            IDS,
+            &env::current_exe().unwrap(),
+            &[
+                OsStr::new("--exact"),
+                OsStr::new(if action.starts_with("model-") {
+                    acceptance::MODEL_CHILD_TEST
+                } else {
+                    CHILD_TEST
+                }),
+                OsStr::new("--nocapture"),
+            ],
+        )
+    };
+    if action == "replaced" {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(error.to_string(), "mountpoint is occupied by another mount");
+        assert!(is_mounted(&fixture.mount).unwrap());
+        return;
+    }
+    assert!(!is_mounted(&fixture.mount).unwrap());
+    let status = result.unwrap();
+    std::process::exit(
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap()),
+    );
+}
+
+/// The request reply can be held independently of INIT's reply.
+struct KernelDevice {
+    file: File,
+    fixture: Fixture,
+    hold_write: bool,
+}
+
+impl Device for KernelDevice {
+    fn receive(&self, out: &mut [u8]) -> io::Result<usize> {
+        self.file.receive(out)
+    }
+
+    fn send(&self, reply: &[u8]) -> io::Result<usize> {
+        if self.hold_write && reply.len() == 16 {
+            self.fixture.mark("writing");
+            self.fixture.wait_for("write-released");
+        }
+        self.file.send(reply)
+    }
+}
+
+#[test]
+fn serving_case() {
+    let Ok(action) = env::var(ACTION) else { return };
+    let fixture = Fixture::paths();
+    let expected_uid = if action == "wrong-id" { UID + 1 } else { UID };
+    let Ok(file) = serving_device(ChildIds {
+        uid: expected_uid,
+        gid: GID,
+    }) else {
+        std::process::exit(77);
+    };
+    let mut core = Core::new();
+    let target = fixture.mount.clone();
+    let signals = fixture.signals.clone();
+    core.before_answer = Box::new(move || match action.as_str() {
+        "self-open" => {
+            fs::write(signals.join("answering"), b"").unwrap();
+            let _opened = File::open(target.join("missing"));
+        }
+        "busy" | "killed" | "replaced" => {
+            let fixture = Fixture::paths();
+            fixture.mark("answering");
+            fixture.wait_for("request-released");
+        }
+        _ => {}
+    });
+    let action = env::var(ACTION).unwrap();
+    let hold_write = action == "held-write";
+    let interval = if matches!(action.as_str(), "self-open" | "held-write") {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(8)
+    };
+    let device = KernelDevice {
+        file,
+        fixture: Fixture::paths(),
+        hold_write,
+    };
+    serve(
+        device,
+        interval,
+        &mut core,
+        |core, device| {
+            fs::write(
+                fixture.signals.join("child-pid"),
+                std::process::id().to_string(),
+            )
+            .unwrap();
+            fixture.mark("starting");
+            if action == "failed-start" {
+                fixture.wait_for("refuse-start");
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            serve_direct(device, core, BINDING).map_err(io::Error::other)
+        },
+        |_| fixture.mark("closed"),
+    );
+}
+
+fn poll_awake(bound: Duration, ready: impl FnMut() -> bool) -> bool {
+    let clock = SystemClock::new(OsTime);
+    poll_until(
+        &clock,
+        awake_until(&clock, bound),
+        Duration::from_millis(5),
+        ready,
+    )
+}
+
+fn poll_until(
+    clock: &SystemClock<OsTime>,
+    until: AwakeInstant,
+    step: Duration,
+    mut ready: impl FnMut() -> bool,
+) -> bool {
+    while clock.awake().unwrap() < until {
+        if ready() {
+            return true;
+        }
+        thread::sleep(step);
+    }
+    false
+}
+
+#[track_caller]
+fn awake_until(clock: &SystemClock<OsTime>, bound: Duration) -> AwakeInstant {
+    clock.awake().unwrap().checked_add(bound).unwrap()
+}
+
+#[track_caller]
+fn output_until(child: Child, clock: &SystemClock<OsTime>, until: AwakeInstant) -> Output {
+    bounded_output_while(child, || clock.awake().unwrap() < until)
+}
+
+#[track_caller]
+fn output_for(child: Child, bound: Duration) -> Output {
+    let clock = SystemClock::new(OsTime);
+    output_until(child, &clock, awake_until(&clock, bound))
+}
+
+#[track_caller]
+fn request_output(child: Child) -> Output {
+    output_for(child, REQUEST_WAIT)
+}
+
+#[track_caller]
+fn assert_client_failed(output: &Output) {
+    assert!(
+        output.status.code().is_some_and(|code| code != 0),
+        "{output:?}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+fn parent_status(parent: Child) -> i32 {
+    let out = output_for(parent, PARENT_WAIT);
+    out.status.code().unwrap_or_else(|| {
+        panic!(
+            "parent terminated: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+#[track_caller]
+fn assert_no_device_in_parent(parent: &mut Child, bound: Duration) {
+    let directory = format!("/proc/{}/fd", parent.id());
+    assert!(
+        poll_awake(bound, || {
+            assert!(
+                parent.try_wait().unwrap().is_none(),
+                "mount parent already exited"
+            );
+            let mut targets = fs::read_dir(&directory)
+                .unwrap()
+                .map(|fd| fs::read_link(fd.unwrap().path()))
+                .peekable();
+            targets.peek().is_some()
+                && targets.all(|target| target.is_ok_and(|path| path != Path::new("/dev/fuse")))
+                && parent.try_wait().unwrap().is_none()
+        }),
+        "mount parent retained /dev/fuse"
+    );
+}
+
+/// Observes the fixture's stat sleeping while startup still withholds INIT.
+#[track_caller]
+fn wait_for_blocked_stat(reader: &mut std::process::Child) {
+    let status_file = format!("/proc/{}/status", reader.id());
+    let executable = fs::canonicalize("/usr/bin/stat").unwrap();
+    let basename = executable.file_name().unwrap().to_str().unwrap();
+    let mut seen = 0;
+    assert!(
+        poll_awake(WITNESS_WAIT, || {
+            assert!(
+                reader.try_wait().unwrap().is_none(),
+                "stat left before mount startup"
+            );
+            // The task name can be that of the multicall binary.
+            let asleep = fs::read_to_string(&status_file).is_ok_and(|status| {
+                status.lines().any(|line| {
+                    line.strip_prefix("Name:\t")
+                        .is_some_and(|name| name == "stat" || name == basename)
+                }) && status
+                    .lines()
+                    .any(|line| line.starts_with("State:\tS") || line.starts_with("State:\tD"))
+            });
+            // Loading the program also sleeps, but only for a moment.
+            seen = if asleep { seen + 1 } else { 0 };
+            seen == 40
+        }),
+        "stat did not block while the service was starting"
+    );
+}
+
+#[track_caller]
+fn kill_serving_process(fixture: &Fixture) {
+    let pid = fs::read_to_string(fixture.signals.join("child-pid"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    let child = Command::new("/usr/bin/kill")
+        .args(["-KILL", &pid.to_string()])
+        .spawn()
+        .unwrap();
+    assert!(bounded_output(child).status.success());
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn helper_ends_self_open() {
+    let fixture = Fixture::new();
+    let parent = Fixture::parent("self-open");
+    fixture.wait_for("starting");
+    let reader = fixture.stat();
+    fixture.wait_for("answering");
+    assert_eq!(parent_status(parent), 124);
+    assert_client_failed(&request_output(reader));
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn outside_unmount() {
+    let fixture = Fixture::new();
+    for action in ["idle", "busy"] {
+        for name in ["starting", "answering", "closed"] {
+            let _ = fs::remove_file(fixture.signals.join(name));
+        }
+        let parent = Fixture::parent(action);
+        fixture.wait_for("starting");
+        let reader = fixture.stat();
+        if action == "busy" {
+            fixture.wait_for("answering");
+        } else {
+            assert_client_failed(&request_output(reader));
+            fixture.unmount(&[]);
+            assert_eq!(parent_status(parent), 0);
+            continue;
+        }
+        fixture.outside_unmount();
+        fixture.mark("request-released");
+        assert!(matches!(parent_status(parent), 0 | 1));
+        assert_client_failed(&request_output(reader));
+        fixture.wait_for("closed");
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn dead_child_leaves_no_mount() {
+    let fixture = Fixture::new();
+    for (action, witness, code) in [
+        ("killed", "answering", 137),
+        ("held-write", "writing", 124),
+        ("failed-start", "starting", 1),
+    ] {
+        for name in ["starting", "answering", "writing"] {
+            let _ = fs::remove_file(fixture.signals.join(name));
+        }
+        let mut parent = Fixture::parent(action);
+        fixture.wait_for("starting");
+        let mut reader = fixture.stat();
+        fixture.wait_for(witness);
+        assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
+        match action {
+            "killed" => kill_serving_process(&fixture),
+            "failed-start" => {
+                wait_for_blocked_stat(&mut reader);
+                fixture.mark("refuse-start");
+            }
+            _ => {}
+        }
+        assert_eq!(parent_status(parent), code, "{action}");
+        assert_client_failed(&request_output(reader));
+        assert!(!is_mounted(&fixture.mount).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn isolation_is_checked() {
+    let fixture = Fixture::new();
+    let program = env::current_exe().unwrap();
+    let here = fs::read_link("/proc/self/ns/mnt").unwrap();
+    let refused = run_parent(&fixture.mount, here.as_os_str(), IDS, &program, &[]);
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    let status = Command::new("/usr/bin/mount")
+        .args(["--make-shared", "/"])
+        .spawn()
+        .unwrap();
+    assert!(bounded_output(status).status.success());
+    let refused = run_parent(&fixture.mount, &fixture.outside, IDS, &program, &[]);
+    let status = Command::new("/usr/bin/mount")
+        .args(["--make-private", "/"])
+        .spawn()
+        .unwrap();
+    assert!(bounded_output(status).status.success());
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(!is_mounted(&fixture.mount).unwrap());
+    assert_eq!(parent_status(Fixture::parent("privileged")), 77);
+    assert_eq!(parent_status(Fixture::parent("wrong-id")), 77);
+    assert!(!fixture.signals.join("starting").exists());
+    let parent = Fixture::parent("idle");
+    fixture.wait_for("starting");
+    assert_client_failed(&request_output(fixture.stat()));
+    fixture.unmount(&[]);
+    assert_eq!(parent_status(parent), 0);
+}
+
+#[test]
+fn session_case() {
+    if env::var(ACTION).as_deref() != Ok("session") {
+        return;
+    }
+    let fixture = Fixture::paths();
+    fixture.mark("session-live");
+    fixture.wait_for_signal("end-session", PARENT_WAIT + 2 * WITNESS_WAIT);
+    assert!(!is_mounted(&fixture.mount).unwrap());
+    fixture.mark("session-ended");
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn mount_ends_before_accounts() {
+    let fixture = Fixture::new();
+    for action in ["idle", "killed"] {
+        for name in ["starting", "session-live", "session-ended", "end-session"] {
+            let _ = fs::remove_file(fixture.signals.join(name));
+        }
+        let parent = Fixture::parent(action);
+        fixture.wait_for("starting");
+        if action == "idle" {
+            assert_client_failed(&request_output(fixture.stat()));
+        }
+        let mut session = user_command(UID + 1, GID + 1)
+            .arg(env::current_exe().unwrap())
+            .args(["--exact", "mount::tests::kernel::session_case"])
+            .env(ACTION, "session")
+            .spawn()
+            .unwrap();
+        fixture.wait_for("session-live");
+        assert!(is_mounted(&fixture.mount).unwrap());
+        assert!(session.try_wait().unwrap().is_none());
+        if action == "killed" {
+            kill_serving_process(&fixture);
+            assert_eq!(parent_status(parent), 137);
+        } else {
+            fixture.unmount(&[]);
+            assert_eq!(parent_status(parent), 0);
+        }
+        assert!(!is_mounted(&fixture.mount).unwrap());
+        fixture.mark("end-session");
+        assert!(bounded_output(session).status.success());
+        fixture.wait_for("session-ended");
+    }
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn mount_warning_is_required() {
+    let fixture = Fixture::new();
+    let parent = Fixture::parent("idle");
+    fixture.wait_for("starting");
+    assert_client_failed(&request_output(fixture.stat()));
+    fixture.unmount(&[]);
+    let output = output_for(parent, PARENT_WAIT);
+    assert!(output.status.success(), "{output:?}");
+    let warning = "warning: the contents shown by this lab mount are not authenticated";
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .any(|line| line == warning)
+    );
+
+    assert_eq!(parent_status(Fixture::parent("warning-unwritable")), 0);
+    assert!(!is_mounted(&fixture.mount).unwrap());
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn child_spawn_failure_detaches_mount() {
+    let fixture = Fixture::new();
+    let output = output_for(Fixture::parent("spawn-failure"), PARENT_WAIT);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not authenticated"));
+    assert!(!is_mounted(&fixture.mount).unwrap());
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn already_mounted_target_is_refused() {
+    let fixture = Fixture::new();
+    fixture.mount_tmpfs();
+    let result = mount_and_wait(
+        &fixture.mount,
+        &fixture.outside,
+        IDS,
+        Command::new(fixture.signals.join("missing-child")),
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert!(is_mounted(&fixture.mount).unwrap());
+    fixture.outside_unmount();
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn replacement_mount_is_left_alone() {
+    let fixture = Fixture::new();
+    let parent = Fixture::parent("replaced");
+    fixture.wait_for("starting");
+    let reader = fixture.stat();
+    fixture.wait_for("answering");
+    fixture.outside_unmount();
+    fixture.mount_tmpfs();
+    let marker = fixture.mount.join("replacement");
+    fs::write(&marker, b"tmpfs").unwrap();
+    fixture.mark("request-released");
+    assert_eq!(parent_status(parent), 0);
+    assert_client_failed(&request_output(reader));
+    assert_eq!(fs::read(marker).unwrap(), b"tmpfs");
+    fixture.outside_unmount();
+}

@@ -70,6 +70,7 @@
 mod capture;
 mod clock;
 mod flag;
+mod locking;
 mod property;
 mod rng;
 mod scripted;
@@ -83,9 +84,10 @@ pub mod wire;
 
 pub use clock::{SeededClock, TimeOverflow};
 pub use flag::Flag;
+pub use locking::lock;
 pub use property::{Counterexample, Property, Verdict};
 pub use rng::SeededRng;
-pub use scripted::{Evidence, ScriptedCore};
+pub use scripted::{Evidence, ScriptedCore, SubmitOutcome};
 pub use source::Source;
 pub use splitmix64::SplitMix64;
 pub use sweep::{Exhaustive, FailedInput, SweepFailure};

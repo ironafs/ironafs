@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stock client's 29-octet packet of type 13, outside any call (SA8, SA27).
+#
+# Fixture provenance: black-box observation of released software by IronAFS's
+# contributors. EXECUTED 2026-12-08, first campaign (Stage A) of docs/specs/rx.md 12.1:
+# an isolated lab of disposable virtual machines with synthetic cell, users
+# and data; one release, OpenAFS 1.8.16.1-1 from Debian, client and servers;
+# Debian unstable at the snapshot of 2026-08-15, Linux 7.1.8 (package 7.1.8-1);
+# tcpdump 4.99.6, no protocol analyser; null security class. The recordings
+# are kept in the maintainer's private evidence; window 001,
+# client side.
+# As observed: every octet but the epoch word, which is synthetic (bit 31 clear, as
+# observed).
+# Each line: record, sender, what it is, then the UDP payload in hex.
+001 C87 client | type 13 flags 04, one octet after the header | 00101111000000000000000000000000000000000d0400000000000000
