@@ -47,7 +47,7 @@ observed behaviour at each caller. Reuse equivalents or explain departures
 in your handoff and pull request. A low score can miss a partial copy.
 
 The controller checks this evidence against each commit. CI refuses
-`[new]` at a top score of 100 or more. A second non-author family checks
+`[new]` at a top score of 100 or more. A second eligible family checks
 every label and reason against the pinned code, diff and full report before
 the record is final. See [the workflow](docs/workflow.md#3a-reuse-and-consistency)
 for the two seats and the embargo rule.

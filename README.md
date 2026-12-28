@@ -225,9 +225,11 @@ interoperability suite.
 ## How IronAFS is built
 
 One person builds IronAFS with AI models from **five families**. Each has a
-main role (the table; [AI.md](AI.md) has the others), and **no required review
-is ever done by the family that wrote the change**: models from other families
-review it, and they tend to miss different things. The more a mistake could
+main role (the table; [AI.md](AI.md) has the others), and **every change with a
+required review is reviewed by a family that wrote none of it**: models from
+other families tend to miss different things. A second reviewer's family may
+have written a part when no other is available, and the review record then
+says so. The more a mistake could
 cost, the more independent reviews a change needs
 ([docs/workflow.md](docs/workflow.md)).
 

@@ -101,7 +101,8 @@ sibling trait methods. Use `[departure]` to explain why separate
 implementations are necessary. Below 100 or without hits, `[new]` still
 needs a comparison. A low score can hide a partial copy.
 
-Name the verdict writer and the verifier from a second non-author family.
+Name the verdict writer and the verifier from a second family, chosen under
+workflow §3, step 5.
 Give both consistency pass pins from workflow §2. Refer to the single
 list above for the identities each covered. The verifier checks each
 label and reason against the pinned diff, code and full candidate report,

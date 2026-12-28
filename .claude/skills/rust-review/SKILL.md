@@ -61,7 +61,7 @@ Cite a rule number in any `#[expect(..., reason)]`.
 ## Consistency pass
 
 The controller starts the pass before review. The verdict writer and a
-verifier from a distinct non-author family follow `docs/workflow.md` §2,
+verifier from a distinct eligible family follow `docs/workflow.md` §2,
 §3 step 5 and §3a. Both use the consistency pass routing row in every
 class. Apply the embargo rule and obtain the extra check after disclosure.
 

@@ -81,7 +81,8 @@ it is amended by a pull request:
   the decision.
 - **Same class, same review.** The amendment is reviewed as its ADR was:
   the same class and the same required seats from families that wrote
-  neither the amendment nor the decision, at the tier
+  neither the amendment nor the decision (for a second review, workflow
+  §2, "The second seat", has the one exception), at the tier
   [docs/workflow.md](../workflow.md) §2 ("Model routing") sets for that
   ADR. An amendment to an architecture ADR, or one touching security, is
   reviewed on the strongest row, as the ADR was.

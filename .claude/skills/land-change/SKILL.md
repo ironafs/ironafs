@@ -108,7 +108,7 @@ contributor's agent follows its contributor's own approval, as in section 1
   revision being landed.
 - Check the consistency record against the final scoped change. Verify
   both seats and §2 consistency pass pins, the single verdict list and the
-  second non-author family's check of every label and reason against the
+  second eligible family's check of every label and reason against the
   pinned code, diff and full report, including rows without hits. Require
   refreshed coverage after scoped changes and verification of corrected
   reasons. Missing coverage, an unavailable seat or open findings block

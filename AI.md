@@ -13,9 +13,11 @@ repository. The rules here come from
 
 **Why five families.** Models from different families miss different
 things. So no *required* review is done by the family that wrote the change,
-and important changes are reviewed by two families that did not write them.
-A same-family check may run as an extra; it never counts as a required
-review. The review records show the effect: in the reviews of this
+and important changes are reviewed by two families. The first never wrote
+any of the change. Nor did the second, except as `docs/workflow.md` §2,
+"The second seat", allows and the review record then says.
+Outside that exception, a same-family check may run as an extra; it never
+counts as a required review. The review records show the effect: in the reviews of this
 repository's first commit, the GPT, GLM, Gemini and Claude (Mythos) seats
 each caught defects the others had missed.
 
@@ -92,8 +94,9 @@ more independent reviewers it needs. When in doubt, the higher class wins.
 
 ### Who writes and who must review
 
-No model family reviews its own family's work. A required review always
-comes from a family that did not write the change: any of its retained text
+No model family reviews its own family's work, with one exception for a
+second reviewer (`docs/workflow.md` §2, "The second seat"). Every other
+required review comes from a family that did not write the change: any of its retained text
 or code, or a contract or design it implements. Having reviewed an earlier draft, or
 gathered research it draws on without its text entering the change, does
 not make a family an author (`docs/workflow.md` §2).
@@ -103,10 +106,10 @@ not make a family an author (`docs/workflow.md` §2).
 | **E** | Claude or the owner | none; the owner re-reads it | links resolve |
 | **I** | codex | one other family: the first eligible reviewer under `docs/workflow.md` §2, including its fallback order | tests and lints pass |
 | **P** | codex | as I, and the written contract (what users will see) is reviewed before any code | contract first |
-| **S** | codex, from a design | the design is reviewed before code; the code by the first eligible family in the order of `docs/workflow.md` §2, plus a second eligible family when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). | a test that reproduces the failure |
+| **S** | codex, from a design | the design is reviewed before code; the code by the first eligible family in the order of `docs/workflow.md` §2, plus a second family when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). | a test that reproduces the failure |
 | **R** | as S | as S | the owner's decision |
 
-If too few independent families are available, a change waits; the bar is
+If too few eligible families are available, a change waits; the bar is
 never lowered. Every class ends the same way: the owner sees the change and
 its exact commit message, and nothing lands without their approval.
 

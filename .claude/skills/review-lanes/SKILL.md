@@ -34,7 +34,9 @@ Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
 not write the change, as §2 defines it (any of its retained text or code,
 or the design or contract it was built from), counting outside
-contributors' declared tools. Security reviews go to GPT read-only, a
+contributors' declared tools. The one exception is "The second seat" in
+the same section: check its conditions before the dispatch, and name in
+the brief what the seat's family wrote. Security reviews go to GPT read-only, a
 Claude seat, GLM or Gemini (at `gemini-4-neon-high`, or
 `gemini-4-carbon-high` under the fallback), whichever family wrote none of
 the change under the same rule, never to DeepSeek. Prefer a Claude seat
@@ -42,7 +44,7 @@ when Anthropic wrote none of the change and the seat is available at
 Claude's pin, Mythos 5.2 (`docs/workflow.md` §2, "Security review").
 Embargoed security work goes only to the Anthropic and OpenAI lanes until
 disclosure (`docs/workflow.md` §2). A same-family review is an extra
-self-check, never a required seat.
+self-check, never a required seat, outside that exception.
 
 ## Model pins and effort
 
@@ -179,7 +181,8 @@ and for implementer and fix-round briefs. A seat's brief then gives:
    `extends`, `new`, `departure` or `finding` as in `docs/reviews/README.md`.
    CI refuses `[new]` for every top score of 100 or more. Ask which
    candidates the writer inspected and what it compared by hand.
-   Give a second non-author family, distinct from the writer, the list,
+   Give the verifier (a second non-author family, or one that "The second
+   seat" in `docs/workflow.md` §2 allows), distinct from the writer, the list,
    pinned diff, code and candidates. Ask it to check every label and
    reason, including rows without hits. Require actual reuse for
    `[reuses]`, the item extended for `[extends]`, compared sites for
