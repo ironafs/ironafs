@@ -4,7 +4,8 @@
 # 0015: When the client answers a fileserver's callbacks
 
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
-below; amended 2026-12-26 (#568) and 2026-12-27 (#590), under "Prerequisites" only.
+below; amended 2026-12-26 (#568) and 2026-12-27 (#590);
+amended 2026-12-27 (#606). All three amendments are under "Prerequisites".
 The original decision was in pull request #492. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
@@ -132,7 +133,8 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 
 **Working.** Revisit if: the evidence program comes to keep anything or to reach
 a host outside the lab, or the lab mount comes to keep an answer, a grant or
-trust between requests, to serve another context, a login or a second volume,
+trust between requests, to serve another context, a login or a volume outside
+the lab mount's scope below,
 to show data that is not synthetic, to send to another server or port, to run
 longer than 120 seconds, or to reach a host outside the lab, or D and A supply
 the full evidence for rows 1, 1a and 2 (with G for rxkad and the host's FIPS
@@ -173,9 +175,14 @@ time between two requests, when nothing answers the fileserver, and every way
 the mount can end. A supplier that covers only what the lab mount does not have
 does not hold it back: cached entries, reusable grants, a reload of the
 configuration, the wider callback service, rxkad and the host's FIPS switch.
-The lab mount serves one anonymous context and one volume, with synthetic data.
-Between requests it keeps its connections and its tables of nodes and handles,
-and no answer, grant or trust. It runs only in the lab, cut off from all other
+The lab mount serves synthetic data to one anonymous context, from one
+read/write volume or from two distinct read/write volumes named at its start,
+in the same cell on the same fileserver. In the two-volume case, a mount point
+may cross within a volume or between the two. Each server-backed request that
+crosses or uses a crossed path checks its crossing chain and locations afresh.
+Between requests it keeps its connections, nodes, handles and crossing chains,
+and no answer, grant or trust.
+It runs only in the lab, cut off from all other
 hosts, with a host UUID thrown away after the run. It sends only to the one
 location server and the one fileserver named at its start, by address and port.
 A run ends at most 120 seconds after its start, by the boot clock. Each run
@@ -752,3 +759,46 @@ exact revision's evidence and planted faults, as their roles require.
 The operator uses only the approved revision and follows the lab
 limits. Bots run local and CI checks. Approval for lab runs belongs to
 the owner.
+
+**Amendment of 2026-12-27 (#606), "Prerequisites".** The owner decided the
+exact wording in #606, drafted by `codex:gpt-6.2-sol`. The lab exception now
+permits crossings in the two-volume case, keeps bounded crossing chains as
+ADR 0016, point 3, allows, and requires fresh checks of chains and locations
+on each server-backed request that crosses or uses a crossed path. The
+"Revisit if" trigger follows the new scope.
+
+The B8 and L11 observations of mount-point text and the explicit read/write
+form informed the design. The design reviews by `gemini:gemini-4-neon-high`
+were round 1 FAIL 2/5/2, round 2 FAIL 0/2/2 and round 3 PASS 0/0/0, in
+blockers/majors/minors. The same seat's review of the ADR text was FAIL
+0/2/2. The repairs date the index and status pointers, add both Review
+entries and correct ADR 0016's reference to these prerequisites. Gemini's
+second reading was PASS 0/0/1, for a sentence of ADR 0016's sweep, which was
+corrected. The second seat is a fresh session of
+`claude-code:claude-opus-5-6`. It is not independent: the same model wrote
+most of ADRs 0015 and 0016 and part of this amendment. No independent
+family was available, because the owner had asked to save GLM's quota, and
+the owner decided this exception on 2026-12-27. Its first reading was FAIL
+0/1/3, security PASS: the major was its own missing independence, before
+the exception. The three minors were repaired in both ADRs and the index.
+Both seats then read the text again. Gemini: PASS 0/0/2, security PASS.
+Claude: PASS 0/0/3, security PASS. These findings, all on this record's
+words, were repaired and nothing else changed.
+
+The repository sweep checked ADR 0015's old scope and kept-state wording,
+the ADR references and the crossing rules. It updated the ADR index and the
+summary of kept state in callbacks.md, 5.1.1. The one-volume scope, refusal
+and invocation in first-read-only-mount.md and first-mount.md describe the
+narrower current path. #594 updates them with the
+crossing specification and implementation. vfs-contract.md, 5.4, point 6,
+states the general rule for every binding: the rights on the directories
+above a node are not checked again. It stays. #594 adds an exception for
+the lab mount's crossing only and says which rights the fresh check of a
+chain covers, within ADR 0004's C22, point 6, and C13, point 2, both
+Firm. A crossing remains subject to fresh checks and the
+existing evidence and approval gates.
+
+The maintainer's session checks the evidence for the exact revision and
+obtains the owner's separate approval for each run. Contributors and their
+agents specify, implement, test or review the limits and fresh checks as
+their roles require. Bots run automated checks and report their results.

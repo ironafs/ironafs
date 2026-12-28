@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C20, point 1; C22, point 7), 2026-12-26.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C20, point 1; C22, point 7), 2026-12-26. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes C11, point 1, for the lab mount's crossing under ADR 0015 only.
 
 ## Context
 
@@ -708,6 +708,8 @@ that outlive the daemon.
    root, a cell root, or a mount point). A mount point anchor is the node
    id of that mount point, whose own key carries its own anchor, so the
    anchor names the whole chain of mounts.
+   (Partly superseded by ADR 0016, point 3, for the lab mount's crossing
+   under ADR 0015 only.)
 2. A node id is never reused within one daemon instance, and is valid for
    that instance only. A daemon restart ends every layer's binding: the
    FUSE mount (L7), the FSKit items (L14), and the SMB sessions and their
