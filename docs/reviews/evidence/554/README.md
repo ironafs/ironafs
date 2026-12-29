@@ -17,10 +17,11 @@ for another kernel or another case.
 1. **Is a reply write seen to block?** Yes, for one reason: a page of the reply
    itself was not there yet. The write waited until that page came. No other
    reason was tried.
-2. **Does an abort make such a write return?** Not in the 0.3 s or, in other
-   rounds, 3 s before the page was given, on any kernel here. The abort call
-   itself returned while the write still waited. When the page came, the write
-   failed with `ENOENT`.
+2. **Does an abort make such a write return?** It was not seen to, on any kernel
+   here. The abort call itself returned while the write still waited. When the
+   page came, the write failed with `ENOENT`. On the hosted kernels the write
+   still waited about 0.3 s and, in other rounds, 3 s after the abort. For the
+   emulated ones only 0.17 s and 1.52 s are certain.
 3. **Does such a write still deliver its reply?** It was not seen to. The read
    that waited for the reply and a later read both returned errors and no bytes.
    But a page that was in the page cache **before** the abort could still be
@@ -47,8 +48,8 @@ file in the FUSE control file system (`file`).
 | C | What the reading program of the same round A got | as A; the waiting read ended after the abort began and before the release, and the later read ended |
 | B | As A, but the page is released about 3 s after the abort returned | as A and C, but the last sample began at least 2.9 s after the abort's return |
 | D | The abort first, then the reply write | the abort call returned before the write began, the waiting read ended after the abort began, and all calls ended |
-| cached | The page is read twice, then the abort, then a third read. No write is held. Attributes stay valid for 100,000 s | the second read got the marker before the abort began, with one READ in all; the third read, and then the first touch of the mapping, began after the abort had returned and the server had read `ENODEV`; the mapping gave bytes or a signal |
-| cached attr 0 | The same, with attributes valid for 0 s; names stay valid | as cached |
+| cached | The page is read twice, then the abort, then a third read. No write is held. Attributes stay valid for 100,000 s | the second read got the marker before the abort began, with one READ in all; the third read, and then the first touch of the mapping, each began after the one before had ended, and after the abort had returned and the server had read `ENODEV`; the mapping gave bytes or a signal |
+| cached attr 0 | The same, with attributes valid for 0 s; names stay valid | as cached, and the `fstat` before the first read sent a request for attributes |
 
 **In every scenario with an abort,** the abort call must have succeeded in full
 (`umount2` returned 0, or the write to the `abort` file its one byte), and the
@@ -184,8 +185,8 @@ emulated" are `6.8.0-163-generic` and `6.12.122+deb13-amd64`.
 |---|---|---|---|---|---|
 | control | The write was held until the release, then returned 4,112; the program got the marker | 9 of 9 | yes | yes | yes |
 | unknown id | The write failed with `ENOENT` while H withheld the page, and H was not asked for it | 9 of 9 | yes | yes | yes |
-| A | The write was still held about 0.3 s after the abort. The write ended only after the release, with `ENOENT` | 18 of 18 | yes | yes | yes |
-| B | The write was still held about 3 s after the abort. It ended only after the release, with `ENOENT` | 18 of 18 | yes | yes | yes |
+| A | The write was still held after the abort had returned. It ended only after the release, with `ENOENT` | 18 of 18 | yes | yes | yes |
+| B | The same, with a later release: the write was still held after the abort had returned. It ended only after the release, with `ENOENT` | 18 of 18 | yes | yes | yes |
 | D | The write failed with `ENOENT` | 18 of 18 | yes | yes | yes |
 | D, the page | H was not asked for the page | 18 of 18 | yes | not recorded | not recorded |
 | C, B, D, page cache | The waiting read failed, and so did a later one | 36 of 36 | both `EIO` | both `EIO` | both `ENOTCONN` |
@@ -276,8 +277,10 @@ nothing. So none is cited.
 
 ## The program and the kept results
 
-**The hosted rows were made by the probe kept here,** SHA-256 `080b80cce9`….
-Its 54 unit tests passed on each runner before it measured.
+**The hosted rows** were collected by the probe at the run's revision, SHA-256
+`080b80cce9`…. Its 54 unit tests passed on each runner before it measured. The
+judging was tightened after the run, and the kept files were judged again by the
+probe kept here, `1c1b680698`…: no verdict and no other cell changed.
 
 The emulated rows for Ubuntu were made by an earlier probe, `115fcc8afc`…, those
 for Debian by one before that, `df26d08aaf`…. Both had weaker conditions. The

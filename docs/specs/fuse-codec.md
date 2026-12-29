@@ -1029,7 +1029,7 @@ None in the codec; the mount's are M2a-30's.
 | ADR 0004 | DECISION | L1 to L6, C46, N42, N43, N46, N47, O50, constraint 4; the claim record's DES-022, DES-026 and DES-033 | 1, 5, 8, 9, 13 |
 | vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.12, 13 | 1, 5.2, 5.4, 5.5, 5.6, 5.7, 13 |
 | FM1 to FM20 | OBSERVED | The run of 12.1, on one kernel | 5.1, 5.2, 5.4, 5.5, 5.6, 5.8, 13 |
-| FM22 to FM26 | OBSERVED | The later runs of 12.1, on the four GitHub-hosted Ubuntu runners and on nine kernel images in emulated guests ([#554 evidence](../reviews/evidence/554/README.md)) | 12.1; vfs-contract.md 12.1 and 13, Q11 |
+| FM22 to FM26 | OBSERVED | The later runs of 12.1, on the four GitHub-hosted Ubuntu runners and on nine kernel images in emulated guests ([#554 evidence](../reviews/evidence/554/README.md)) | 12.1, 13; vfs-contract.md 5.8 point 9, 5.9 point 4, 12.1 and 13, Q11 |
 | OWN | OWN | IronAFS's choices, each with its reason where it is stated | throughout |
 
 No FUSE library's source and no part of the kernel's FUSE implementation
@@ -1129,7 +1129,7 @@ connection's `abort` file; both gave the same.
 | Id | Case | Observed |
 |---|---|---|
 | FM22 | A reply write whose payload page was held back, without an abort; the same with a `unique` that names no request | The write waited until the page came, then returned its whole length, and the program got the bytes. With the unknown `unique` the write failed with `ENOENT` while the page was withheld, and the page was not asked for |
-| FM23 | An abort while that write waited; the page was given about 0.3 s after the abort had returned, and in other rounds about 3 s after | In both, the abort call returned, and the program that waited for the reply got an error, while the write still waited. The write ended only after the page came, with `ENOENT` |
+| FM23 | An abort while that write waited; the page was given some time after the abort had returned | The abort call returned, and the program that waited for the reply got an error, while the write still waited. The write ended only after the page came, with `ENOENT`. On the hosted kernels it was still waiting about 0.3 s after the abort, and in other rounds about 3 s after; on the emulated ones at least 0.17 s and 1.52 s |
 | FM24 | The abort first, then the reply write | The write failed with `ENOENT`. After each abort, FM23's and FM26's too, the server's next read from the device failed with `ENODEV` |
 | FM25 | The read that waited in FM23 and FM24, and a later read on the same descriptor | Both returned an error and no bytes. Through the page cache, both failed with `EIO` on the 7.0.0 kernels, hosted and emulated, and with `ENOTCONN` on `6.8.0-163-generic` and `6.12.122+deb13-amd64`. With direct I/O, on every kernel, the first failed with `ECONNABORTED` and the later one with `ENOTCONN` |
 | FM26 | A page read twice before the abort, and once more after it on the same descriptor; attributes valid for 100,000 s, or for zero; no direct I/O | The read after the abort got the page. So did the first touch, after the abort, of a `MAP_SHARED` mapping made before it |
@@ -1260,10 +1260,10 @@ another build.
   reply write and an abort. Before the Linux layer claims a Linux row of ADR
   0004, L37 or L39, **each case of FM1 to FM26 that applies to the row is to be
   shown on the row's own kernel, at the venue that the ADR gives the row.** A
-  case does not apply if the row's kernel cannot be brought to it. Then the
+  case does not apply only if something that it needs is absent there. Then the
   row's record says "does not apply", with the reason. FM21 is one: STATX is
   defined from 7.39 (5.4, point 11), and the RHEL 7.9 row rests on 7.23 (L39,
-  point 3).
+  point 3). A case that applies but was not shown is recorded as unresolved.
   - tier 1: Ubuntu 24.04 and 26.04, x86-64 and AArch64, with the hosted
     runners' kernel flavour (L37, point 1). FM22 to FM26 were seen there, on
     the builds 12.1 names: three runners booted an `-azure` kernel and one an

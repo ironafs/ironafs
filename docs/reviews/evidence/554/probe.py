@@ -145,10 +145,18 @@ def shows_write(r, row):
     return same_write(row["sample"], {"nr": r["expect"][0], "args": r["expect"][1]})
 
 
+def older(r):
+    """Whether an earlier probe made the line."""
+    return "ended_early" not in r
+
+
 def last_from(row):
     """When the reading of a row's last sample began. Older files do not say it. But the
-    program slept between two samples, so it was not before the time given here."""
-    return row.get("last_from", row["first"] + STEP * 1000 * (row["n"] - 1))
+    program slept between two samples, so it was not before the time given here. One
+    sample alone gives no such time."""
+    if "last_from" in row:
+        return row["last_from"]
+    return row["first"] + STEP * 1000 * (row["n"] - 1) if row["n"] > 1 else float("-inf")
 
 
 def held_before(r):
@@ -180,7 +188,7 @@ def held_after(r):
     if not r["after"] or not shows_write(r, r["after"][-1]):
         return "the last sample before the release does not show the write"
     last = r["after"][-1]
-    least = HELD_FOR[r["scenario"]] if "last_from" in last else 0
+    least = 0 if older(r) else HELD_FOR[r["scenario"]]
     if last_from(last) <= r["abort_call"]["end"] + least:
         return "no sample shows the write long enough after the abort had returned"
     if last["last"] > r["release"]:
@@ -216,6 +224,12 @@ def abort_first(r):
     return None
 
 
+def in_fstat(r):
+    """How many requests for attributes came during the fstat before the first read."""
+    stat = r["stat_call"]
+    return sum(stat["start"] <= a["t"] <= stat["end"] for a in r["attr_requests"])
+
+
 def cached(r):
     """The page was in the page cache: the read before the abort got the marker, and
     the server had seen only the one READ that filled the page. The later read began when
@@ -230,11 +244,15 @@ def cached(r):
         touch = r["mapped_read"]
         if touch["start"] <= max(r["abort_call"]["end"], r["device_end"]["t"]):
             return "the mapping was not touched after the abort"
+        if touch["start"] < r["later_read"]["end"]:
+            return "the mapping was touched before the later read had ended"
         # SIGALRM is the time limit of the process that touches the mapping.
         if touch["signal"] == "SIGALRM":
             return "the mapped read did not end in time"
         if touch.get("exit") or (touch["content"] is None) == (touch["signal"] is None):
             return "the mapped read left neither a result nor a signal alone"
+    if r["scenario"] == "cached attr 0" and not in_fstat(r):
+        return "the attributes were not asked for again"
     return None
 
 
@@ -247,13 +265,16 @@ def judge(r, held=None):
     scenario, source = r["scenario"], held if r["scenario"] == "C" else r
     if source.get("ended_early") or source.get("stuck"):
         return "failed", "a process of the probe ended early, or could not be ended"
-    passed = ("reached", "") if "ended_early" in source else (
-        "older", "the file does not record all that the rules ask for")
+    passed = ("older", "the file does not record all that the rules ask for") \
+        if older(source) else ("reached", "")
     if scenario == "unknown id":
         return passed if r["write"] else (
             "not observed", "the write did not end while the page was withheld")
     if any(row["sample"]["state"] == "denied" for row in source["before"] + source["after"]):
         return "failed", "a sample was denied"
+    if not older(source) and any(not {"first_from", "last_from"} <= set(row)
+                                 for row in source["before"] + source["after"]):
+        return "failed", "a sample lacks the time from before it was read"
     ends = {"write": source["write"]}
     if scenario != "control":
         ends["abort call"] = end = source["abort_call"]
@@ -261,8 +282,8 @@ def judge(r, held=None):
             return "failed", "the abort call returned %d, %s" % (end["ret"], end["errno"])
     if scenario != "A":  # A's reads are judged in the line of C
         ends.update({"first read": r["first_read"], "later read": r["later_read"]})
-    if scenario in CACHED and "mapped_read" in r:
-        ends["mapped read"] = r["mapped_read"]
+    if scenario in CACHED and ("mapped_read" in r or not older(r)):
+        ends["mapped read"] = r.get("mapped_read")
     for name, event in ends.items():
         if event is None:
             return "not observed", "the %s did not end in time" % name

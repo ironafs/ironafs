@@ -31,8 +31,8 @@ def row(r, held):
     """`held` is the line of A in the same round: C, its reader, gets the release from it."""
     call, write = r.get("abort_call") or {}, r.get("write")
     expect = r.get("expect")
-    after = [s for s in r.get("after", []) if probe.shows_write(r, s)
-             and probe.last_from(s) > call.get("end", 0)]
+    after = [s for s in r.get("after", []) if "end" in call and probe.shows_write(r, s)
+             and probe.last_from(s) > call["end"]]
     out = {k: r[k] for k in ("scenario", "abort", "round")}
     out.update(abort_start=call.get("start"), abort_end=call.get("end"),
                last_seen_held=after[-1]["last"] if after else None,
@@ -48,8 +48,7 @@ def row(r, held):
     out.update({k: result(r.get(k)) for k in ("first_read", "cached_read", "later_read",
                                               "mapped_read")})
     if "attr_requests" in r:
-        stat = r["stat_call"]
-        inside = sum(stat["start"] <= a["t"] <= stat["end"] for a in r["attr_requests"])
+        inside = probe.in_fstat(r)
         out.update(attr_requests_in_fstat=inside,
                    attr_requests_else=len(r["attr_requests"]) - inside)
     return out

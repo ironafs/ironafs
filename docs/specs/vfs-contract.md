@@ -1706,8 +1706,8 @@ four GitHub-hosted Ubuntu runners of ADR 0004, L37, point 1, and on nine
 kernel images in emulated guests. All agreed in this:
 
 - a write that waited for a page of its own reply went on waiting after the
-  abort, until the page came, about 0.3 s after the abort in some rounds and
-  about 3 s in others. Then it failed with `ENOENT` (FM22, FM23);
+  abort had returned, until the page came. Then it failed with `ENOENT` (FM22,
+  FM23, which gives the times);
 - a reply written after the abort failed with `ENOENT` (FM24);
 - the two reads tested, one that waited for such a reply and one after it,
   returned errors and no bytes (FM25);
@@ -1836,12 +1836,13 @@ What was not observed is in the
 
   **Measured for teardown (#554),** for the FUSE layer and only in the cases
   and on the kernels of 12.1: a reply write can wait for a page of its own
-  reply; an abort did not end that wait in the 0.3 s or 3 s before the page
-  was given; and the two reads tested then got errors and no bytes. A page
-  cached before the abort could still be read after it, on a descriptor and
-  through a shared mapping made before it (FM26). **So the end of an abort
-  alone does not show a revocation.** C15's purge and its rule for mappings,
-  and C16, point 3's rule for a reply already submitted, are still needed.
+  reply; an abort was not seen to end that wait before the page was given
+  (on the hosted kernels about 0.3 s or 3 s later; FM23); and the two reads
+  tested then got errors and no bytes. A page cached before the abort could
+  still be read after it, on a descriptor and through a shared mapping made
+  before it (FM26). **So the end of an abort alone does not show a
+  revocation.** C15's purge and its rule for mappings, and C16, point 3's
+  rule for a reply already submitted, are still needed.
 
   Still open, for #555: whether a writer may enter the device once the binding
   is closing; how a binding ends while a write is in progress or does not

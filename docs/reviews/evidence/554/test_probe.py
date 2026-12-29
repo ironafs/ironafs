@@ -113,7 +113,8 @@ def line(scenario, abort="umount", **changes):
         r.update(abort_call=end(-0.3, -0.1, r["abort_call"]["ret"], None))
     elif scenario.startswith("cached"):
         r.update(write=end(0.1, 0.2, 4112, None), first_read=got(-0.2, 0.3),
-                 cached_read=got(0.4, 0.5),
+                 cached_read=got(0.4, 0.5), stat_call={"start": -2, "end": -1},
+                 attr_requests=[{"t": -1.5}] if scenario == "cached attr 0" else [],
                  mapped_read={"start": 502, "end": 503, "signal": None, "exit": 0,
                               "content": "marker"})
     r.update(changes)
@@ -260,6 +261,21 @@ class Judge(unittest.TestCase):
         for first, word in ((0, "older"), (-30, "not observed")):
             self.check(word, older(line("A", after=[row(first, 369, begun=True)])))
 
+    def test_one_older_sample_proves_no_time(self):
+        r = line("A", after=[row(369, 369, begun=True)])
+        del r["ended_early"], r["after"][0]["first_from"], r["after"][0]["last_from"]
+        self.check("not observed", r)
+
+    def test_a_line_of_this_probe_needs_both_times(self):
+        for name in ("before", "after"):
+            for time_ in ("first_from", "last_from"):
+                r = line("A")
+                del r[name][0][time_]
+                self.check("failed", r)
+        r = line("cached")
+        del r["mapped_read"]
+        self.check("not observed", r)
+
     # The controls.
 
     def test_h_must_get_the_read_before_the_release(self):
@@ -292,8 +308,14 @@ class Judge(unittest.TestCase):
         for scenario in ("B", "D"):
             self.check("not observed", line(scenario, later_read=end(-0.2, 501, error="EIO")))
         self.check("not observed", reader(later_read=end(60, 501, error="EIO")), line("A"))
-        touch = {"start": 399, "end": 503, "signal": None, "exit": 0, "content": "marker"}
-        self.check("not observed", line("cached", mapped_read=touch))
+        for start in (399, 500.5):
+            touch = {"start": start, "end": 503, "signal": None, "exit": 0, "content": "marker"}
+            self.check("not observed", line("cached", mapped_read=touch))
+
+    def test_attributes_of_0_s_are_asked_for_again(self):
+        for asked in ([], [{"t": -0.5}]):
+            self.check("not observed", line("cached attr 0", attr_requests=asked))
+            self.check("reached", line("cached", attr_requests=asked))
 
     def test_page_not_shown_to_be_cached(self):
         self.check("not observed", line("cached", read_requests=2))
@@ -411,6 +433,11 @@ class Reduce(unittest.TestCase):
         for asked, word in ((0.0, "yes"), (False, "no"), (None, "no")):
             self.assertEqual(self.table(line("D", slow_page_asked_for=asked))[0]
                              ["slow_page_asked"], word)
+
+    def test_an_abort_that_did_not_end(self):
+        found = self.table(line("B", abort_call=None))[0]
+        self.assertEqual((found["verdict"], found["last_seen_held"], found["held_at_least"]),
+                         ("not observed", "-", "-"))
 
     def test_the_time_that_is_certain(self):
         self.assertEqual(self.table(line("B"))[0]["held_at_least"], "3008.1")
