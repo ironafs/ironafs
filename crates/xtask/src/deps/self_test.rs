@@ -1441,7 +1441,8 @@ fn clean() -> Fixture {
             "ironafs-proto",
             &["ironafs-rx", "ironafs-xdr", "ironafs-time"],
         ),
-        ("ironafs-vfs", &["ironafs-time"]),
+        ("ironafs-vfs", &["ironafs-time", "ironafs-budget"]),
+        ("ironafs-budget", &[]),
         (
             "ironafs-cache",
             &["ironafs-proto", "ironafs-vfs", "ironafs-time"],
@@ -1498,6 +1499,10 @@ fn clean() -> Fixture {
         "ironafs-cache",
         "\n[dev-dependencies]\nironafs-sim = { path = \"../ironafs-sim\" }\n\
          ironafs-test-support = { path = \"../ironafs-test-support\" }\n",
+    );
+    fixture.manifest_tail(
+        "ironafs-budget",
+        "\n[dev-dependencies]\nironafs-test-support = { path = \"../ironafs-test-support\" }\n",
     );
     clean_sources(&mut fixture);
     fixture
@@ -2124,6 +2129,14 @@ const CASES: &[Case] = &[
             },
             |found| is_third_party(found, "ironafsd", "wrapper"),
         ],
+    },
+    Case {
+        name: "ironafs-budget with a production dependency",
+        plant: |fixture| fixture.depend("ironafs-budget", "ironafs-time"),
+        expect: &[|found| {
+            matches!(found, Violation::DependencyTable { name, line, scope: DependencyScope::Production, .. }
+                if name == "ironafs-budget" && line == "declares the normal ironafs-time")
+        }],
     },
     Case {
         name: "ironafs-time with a dependency",

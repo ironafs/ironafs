@@ -73,6 +73,7 @@ pub use invalidation::{
     Ack, Effects, Entries, Event, Invalidation, NodeId, Overflow, PurgeFailed, Revision, Rights,
     Scope,
 };
+pub use ironafs_budget::{Account, Reservation, ReserveError};
 pub use link::{LinkTarget, LinkTargetError, MAX_LINK_TARGET_BYTES};
 pub use listing::{
     Cookie, DirectoryEntry, ENTRY_FIXED_BYTES, EntryName, Listing, ListingBudget, MAX_LISTING_BYTES,

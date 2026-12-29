@@ -193,6 +193,7 @@ The client crates, under `crates/`, and what each holds now:
   the control schema's digest and for opaque references.
 - `ironafs-time`: the clock and randomness interfaces and the 64-bit time
   types. Interfaces and types only.
+- `ironafs-budget`: the pure process byte account and its reservation receipts.
 - `ironafs-vfs`: the contract between the core and the platform layers: its
   values (capabilities, names, attributes, errors, extensions and
   invalidations) and the operations of the read-only milestone. The
