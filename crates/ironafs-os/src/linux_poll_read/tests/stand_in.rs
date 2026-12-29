@@ -13,11 +13,12 @@
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 
-use super::super::abi::stand_in::{EINTR, Plan, calls, errno_calls, last_fd, plan};
+use super::super::abi::stand_in::{Plan, calls, errno_calls, last_fd, plan};
 use super::super::abi::{POLLERR, POLLHUP, POLLIN};
 use super::super::poll_read;
 use crate::poll_read::tests::{SOCKET_ERROR_CASES, UNKNOWN_FLAG};
 use crate::poll_read::{PollRead, PollReadError};
+use crate::stand_in_errno::EINTR;
 
 #[test]
 fn wrapper_passes_exact_borrowed_descriptor_and_one_ms_timeout() {

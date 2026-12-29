@@ -21,15 +21,12 @@ use std::cell::Cell;
 
 use super::statvfs;
 pub(in crate::linux_statvfs) use crate::stand_in_errno::last_error;
-use crate::stand_in_errno::{refused, set_errno};
+use crate::stand_in_errno::{EINTR, refused, set_errno};
 
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Answer) };
     static CALLS: Cell<usize> = const { Cell::new(0) };
 }
-
-/// `EINTR`.
-const EINTR: c_int = 4;
 
 /// The next calls' answer.
 #[derive(Clone, Copy, Debug)]

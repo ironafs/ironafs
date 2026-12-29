@@ -18,7 +18,7 @@ use std::cell::Cell;
 use std::io;
 
 use super::{POLLIN, nfds_t, pollfd};
-use crate::stand_in_errno::{failed, refused, set_errno};
+use crate::stand_in_errno::{EINTR, failed, refused, set_errno};
 
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::TimedOut) };
@@ -26,9 +26,6 @@ thread_local! {
     static ERRNO_CALLS: Cell<usize> = const { Cell::new(0) };
     static LAST_FD: Cell<Option<c_int>> = const { Cell::new(None) };
 }
-
-/// `EINTR`.
-pub(in crate::linux_poll_read) const EINTR: c_int = 4;
 
 /// The next call's answer.
 #[derive(Clone, Copy, Debug)]
