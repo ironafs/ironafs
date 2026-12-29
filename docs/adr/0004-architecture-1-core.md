@@ -150,7 +150,8 @@ every filesystem operation into a hand-written continuation.
 
 **Working.** Revisit if: a boundary below forces a dependency that point 4
 forbids, the first implementation of a crate shows it has no content of
-its own, or no log sink outside Linux still needs a site in `ironafs-os`
+its own, the process account cannot remain a dependency-free counter,
+or no log sink outside Linux still needs a site in `ironafs-os`
 (then the safe log transport could live in a crate without `unsafe`).
 For `ironafs-disk` (point 3), also revisit if: a second production
 driver needs fault or crash-point entry points (then a fault-provider
@@ -170,6 +171,7 @@ specification fixes (5.2, point 4).
    | `ironafs-rxkad`, `ironafs-rxgk` | the security classes |
    | `ironafs-proto` | volume location, file service, callback and protection types and their generated codecs; the AFS directory format; wire time conversion (C38) |
    | `ironafs-vfs` | the contract (C7), including the name codec (L24, L25, L29) |
+   | `ironafs-budget` | the process byte account and its reservations; no production dependencies, I/O or filesystem vocabulary |
    | `ironafs-cache` | pure state: coherency, fencing, rights, chunk map, location entries, lock table, node table, eviction, journal records |
    | `ironafs-auth` | token types and the token store; `aklog` logic behind a Kerberos interface |
    | `ironafs-ipc` | the IPC framework and both roles (C44, C45) |
@@ -340,7 +342,14 @@ specification fixes (5.2, point 4).
      layer may depend on `ironafs-vfs`, `ironafs-events`, `ironafs-ipc`,
      and its own operating-system bindings under their ADR, and uses
      cryptography only through `ironafs-crypto`;
-   - `ironafs-rx` knows nothing of AFS;
+   - `ironafs-rx` knows nothing of AFS. Its workspace closure is limited
+     to `ironafs-xdr`, `ironafs-time`, `ironafs-crypto` and
+     `ironafs-budget`;
+   - the cache and composition may use the account in `ironafs-budget`
+     directly. A layer gets its types through `ironafs-vfs`, which
+     depends on and re-exports them from that leaf.
+     Enforce the leaf and the existing transitive layer exclusions in
+     `check-deps`;
    - no pure crate, no layer crate and not `ironafs-client` reaches
      `ironafs-disk` through normal or build dependencies;
    - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
@@ -546,11 +555,13 @@ sections 8 and 9), so the gate is where that risk is met.
 
 **Working.** Revisit if: building a layer shows an operating-system request
 that fits none of the three kinds, or needs a caller the kind does not
-carry.
+carry, or a layer needs to pass account state across a process boundary.
 
 1. The core's interface and its types live in `ironafs-vfs`: callers,
    handles, node ids, attributes, ACLs, errors, invalidations and the name
-   codec.
+   codec. For an in-process layer it also re-exports the account,
+   reservation and error types (C4, point 4). Composition supplies the
+   same account to the layer and the core when they share a process.
 2. **Caller operations** carry a caller capability (C8). They are: lookup,
    get attributes, access, rights, open (with disposition and share
    access, so an SMB create is one atomic call), open directory, create,
@@ -705,7 +716,8 @@ rules out.
 
 **Working.** Revisit if: the M2a kernel tests show a kernel mishandles two
 node ids for one file under different anchors, or a layer needs node ids
-that outlive the daemon.
+that outlive the daemon. Revisit point 10 before admitting a second
+credential context or binding.
 
 1. A node id is 64 bits. It maps to a key of cell, volume, vnode and
    uniquifier, plus an **anchor**: how the volume was entered (the dynamic
@@ -741,7 +753,11 @@ that outlive the daemon.
 10. **A full node table.** Each node a layer pins is charged to the
     pinning context's budget (C27, point 4). A new pin over that budget, or
     in a table that is full, is refused with a retryable error (busy).
-    Pinned nodes are never evicted to make room.
+    Pinned nodes are never evicted to make room. With one reader, one
+    credential context, one binding and no pool, the process account
+    serves as that context's byte budget. The node table separately
+    keeps its entry cap. Its charge includes the reserved capacity of
+    both indexes, including room reserved for an unpublished node.
 
 Why: a kernel assumes a directory has one parent, and AFS lets a volume be
 mounted anywhere. The alias handling is reasoned, not tested; the M2a tests
@@ -1397,7 +1413,8 @@ item.
 
 **Working.** Revisit if: M2a measurements show the filesystem-as-index
 layout or the eviction policy misses its targets on a supported
-filesystem.
+filesystem. Revisit point 4 before adding another credential context,
+shared residency, or any resource that uses the deferred quotas.
 
 1. **The data store** holds chunks keyed by namespace, then cell, volume
    and its incarnation, the local file epoch, vnode, uniquifier, data
@@ -1421,6 +1438,18 @@ filesystem.
    journal bytes, fetches in flight and admission rate. Each is reserved
    before the resource is allocated. Back-pressure falls on the account
    that uses the resource. Idle contexts are evicted first.
+
+   In the one-reader, one-context, no-pool phase, the process account
+   is the sole local account for resident memory. Its ceiling and the
+   individual table, call and queue caps apply together. Account floors,
+   resident soft caps and separate context quotas begin before more than
+   one context competes for residency. A pool begins with its own quota
+   before any pooled residency, and dirty, journal or other absent
+   resource classes gain their caps before admission. The process account
+   includes the reserved capacity of live allocations once, including
+   both allocations during a move, and keeps safety capacity for its
+   named owners. `cache.size_max` governs clean cache bytes. See the
+   [process byte account](../specs/process-byte-account.md).
 5. Residency figures per namespace are for administrators only.
    Documented residuals: latency and admission failures show that someone
    is using the cache, and a reader authorised for a pool file can tell
