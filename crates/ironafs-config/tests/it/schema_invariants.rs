@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use ironafs_config::{
-    ConfiguredCell, FileOutcome, History, LocalLayer, LocalOutcomes, LocalRefusal, PolicyDelivery,
-    PolicyFile, PolicyKeys, PolicyState, Read, RefusalRules, SchemaError, SchemaErrorKind, Setting,
-    Site, SourceName, SyntaxReason, validate_local, validate_policy, validate_policy_source,
+    ConfiguredCell, FileOutcome, History, Layer, LocalLayer, LocalOutcomes, LocalRefusal,
+    PolicyDelivery, PolicyFile, PolicyKeys, PolicyState, Read, RefusalRules, SchemaError,
+    SchemaErrorKind, Setting, Site, SourceName, SyntaxReason, validate_local, validate_policy,
+    validate_policy_source,
 };
 
 use super::invariants::position_within;
@@ -137,7 +138,15 @@ pub(crate) fn check_policy(input: &[u8]) -> PolicyKeys {
     assert_eq!(&decision.report, first.unknowns());
     let consistent = match (&decision.state, first.values()) {
         (PolicyState::Incompatible(actual), Err(expected)) => actual.as_ref() == expected,
-        (PolicyState::Incompatible(_), Ok(values)) => !values.envelope().is_empty(),
+        (PolicyState::Incompatible(actual), Ok(values)) => {
+            failure(input, POLICY, actual);
+            assert_eq!(actual.layer(), Layer::Policy);
+            assert_eq!(actual.suggestions(), [] as [&str; 0]);
+            let display = actual.to_string();
+            assert!(display.contains(actual.expected()), "{display}");
+            assert!(display.contains(actual.hint()), "{display}");
+            !values.envelope().is_empty()
+        }
         (PolicyState::Valid(layer), Ok(values)) => {
             assert_eq!(layer.settings(), values.settings());
             assert_eq!(layer.cells(), values.cells());

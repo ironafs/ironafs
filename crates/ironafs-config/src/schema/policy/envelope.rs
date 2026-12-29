@@ -305,7 +305,7 @@ fn release_version(text: &str) -> Option<ReleaseVersion> {
 fn schema_path(path: &str) -> bool {
     let mut segments = path.split('.').peekable();
     let cell_path = segments.next_if_eq(&"cells").is_some();
-    if cell_path && segments.next_if_eq(&"*").is_none() && segments.clone().nth(1).is_some() {
+    if cell_path && segments.next_if_eq(&"*").is_none() && segments.peek().is_some() {
         return false;
     }
     segments.all(|segment| {

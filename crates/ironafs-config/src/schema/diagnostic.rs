@@ -132,7 +132,7 @@ pub enum SchemaErrorKind {
         /// Decoded byte offset.
         offset: usize,
     },
-    /// Two decoded spellings name one canonical cell in a source.
+    /// Two decoded spellings name one canonical cell in a source or policy delivery.
     CellAlias,
     /// A canonical key is assigned twice in one layer.
     DuplicateKey,
@@ -463,6 +463,10 @@ pub(super) fn source_failure(
         (Layer::Policy, SchemaErrorKind::PolicyAbsent) => (
             "the previously managed policy",
             "restore the policy at the expected directory",
+        ),
+        (Layer::Policy, SchemaErrorKind::LimitExceeded) => (
+            "a report within the policy bounds",
+            "reduce the number of policy definitions",
         ),
         (Layer::Policy, _) => ("at most 64 policy files", "remove excess policy files"),
         (Layer::Local, _) => ("at most 64 drop-ins", "remove excess drop-ins"),

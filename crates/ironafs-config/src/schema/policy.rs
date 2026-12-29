@@ -13,12 +13,20 @@ use super::{
     ConfiguredCell, DirectoryFailure, Layer, Origin, PolicyKeys, PolicyOutcome, PolicyValues,
     RefusalRules, Rule, SchemaError, SchemaErrorKind, Scope, Setting, Site, SourceName, Unknowns,
 };
-use crate::CellName;
+use crate::{CellName, MAX_DEFINITIONS};
 
 mod composition;
 mod envelope;
 
 use composition::Composition;
+
+// The per-file summary can represent both a full named prefix and
+// MAX_DEFINITIONS omitted records. The aggregate fits even at those bounds.
+const _: () = assert!(
+    SOURCES_MAX
+        .checked_mul(UNKNOWN_REPORTED_MAX + MAX_DEFINITIONS)
+        .is_some()
+);
 
 /// Policy file outcomes, in bytewise name order, as supplied by the caller.
 #[derive(Debug, PartialEq, Eq)]
@@ -345,9 +353,13 @@ impl Attempt {
             match file {
                 PolicyFile::Checked(keys) => {
                     let PolicyKeys {
-                        unknowns, outcome, ..
+                        source,
+                        unknowns,
+                        outcome,
                     } = *keys;
-                    self.report.append_file(unknowns);
+                    if self.report.append_file(unknowns).is_none() {
+                        self.failure(Kind::LimitExceeded, source);
+                    }
                     match outcome {
                         PolicyOutcome::Accepted(values) if self.invalid.is_none() => {
                             self.files.push(values);
@@ -376,17 +388,16 @@ impl Attempt {
 }
 
 impl Unknowns {
-    fn append_file(&mut self, file: Self) {
-        // At most SOURCES_MAX files with at most MAX_DEFINITIONS records each
-        // contribute, so the exact total fits in usize on supported targets.
-        self.omitted += file.omitted;
-        for record in file.named {
-            if self.named.len() < UNKNOWN_REPORTED_MAX {
-                self.named.push(record);
-            } else {
-                self.omitted += 1;
-            }
-        }
+    fn append_file(&mut self, file: Self) -> Option<()> {
+        let remaining = UNKNOWN_REPORTED_MAX.checked_sub(self.named.len())?;
+        let taken = remaining.min(file.named.len());
+        let dropped = file.named.len().checked_sub(taken)?;
+        self.omitted = self
+            .omitted
+            .checked_add(file.omitted)?
+            .checked_add(dropped)?;
+        self.named.extend(file.named.into_iter().take(taken));
+        Some(())
     }
 }
 

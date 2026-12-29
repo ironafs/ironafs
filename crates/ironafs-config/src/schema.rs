@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Typed validation of local configuration and of individual policy sources.
+//! Typed validation of local configuration and whole policy deliveries.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -90,7 +90,7 @@ pub enum FileOutcome<'a> {
     Untrusted(SourceName),
 }
 
-/// A drop-in directory failure, including an ancestor on the same walk.
+/// A drop-in or policy directory failure, including an ancestor on the same walk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DirectoryFailure {
     /// Failed to walk or list the directory.

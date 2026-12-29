@@ -331,6 +331,16 @@ fn policy_envelope_rejects_bad_shapes_in_check_order() {
             at(2, 21),
         ),
         (
+            "required = [\"cells.example\"]",
+            Kind::InvalidRequirementPath,
+            at(2, 13),
+        ),
+        (
+            "required = [\"cells.example\"]\nmode = 1\nmin_client_version = \"99.0.0\"",
+            Kind::InvalidRequirementPath,
+            at(2, 13),
+        ),
+        (
             "required = [\"cells.example.protocol\"]",
             Kind::InvalidRequirementPath,
             at(2, 13),
@@ -450,6 +460,57 @@ fn policy_source_errors_outrank_composition_and_envelope() {
 }
 
 #[test]
+fn policy_source_error_precedes_a_cross_file_duplicate() {
+    let decision = decide(
+        vec![
+            checked("a", "home_cell = \"x\"\n"),
+            checked("b", "home_cell = \"y\"\n"),
+            checked("c", "[discovery]\nenabled = 1\n"),
+        ],
+        None,
+        "2.10.0",
+        MANAGED,
+    );
+    let reason = incompatible(&decision, Kind::WrongType);
+    assert_eq!(reason.source_name(), &name("c"));
+    assert_eq!(reason.position(), at(2, 11));
+}
+
+#[test]
+fn policy_empty_cell_header_merges_with_same_spelling_setting() {
+    let decision = decide(
+        vec![
+            checked("a", "[cells.x]\n"),
+            checked("b", "[cells.x]\nprotocol = \"afs3\"\n"),
+        ],
+        None,
+        "2.10.0",
+        MANAGED,
+    );
+    let layer = valid(&decision);
+    let [cell] = layer.cells() else {
+        panic!("expected one cell, got {:?}", layer.cells());
+    };
+    assert_eq!(cell.spelling, "x");
+    assert_eq!(cell.first.source, name("a"));
+    let [(spelling, site)] = cell.additional.as_slice() else {
+        panic!(
+            "expected one additional cell site, got {:?}",
+            cell.additional
+        );
+    };
+    assert_eq!(spelling, "x");
+    assert_eq!(site.source, name("b"));
+    assert_eq!(layer.settings()[0].origin.key.source, name("b"));
+}
+
+#[test]
+fn policy_envelope_refusal_runs_shared_diagnostic_checks() {
+    let keys = super::schema_invariants::check_policy(b"[policy]\nmode = true\n");
+    assert_eq!(keys.values().unwrap().envelope().len(), 1);
+}
+
+#[test]
 fn policy_composition_selects_first_later_definition() {
     for (b, first_kind, position) in [
         (
@@ -531,6 +592,48 @@ fn policy_incomplete_delivery_checks_incompatibility_but_defers_presence() {
             assert_eq!(reason.position(), None);
         }
     }
+}
+
+#[test]
+fn policy_mixed_withdrawal_outranks_an_unreadable_sibling() {
+    for (other, position) in [("home_cell = \"x\"\n", at(1, 1)), ("[cells.x]\n", at(1, 1))] {
+        let decision = decide(
+            vec![
+                checked("a", "[policy]\nmode = \"unmanaged\"\n"),
+                checked("b", other),
+                PolicyFile::Unreadable(name("c")),
+            ],
+            None,
+            "2.10.0",
+            MANAGED,
+        );
+        let reason = incompatible(&decision, Kind::MixedDirective);
+        assert_eq!(reason.source_name(), &name("b"));
+        assert_eq!(reason.position(), position);
+        let related = reason.related().unwrap();
+        assert_eq!(related.source, name("a"));
+        assert_eq!(Some(related.position), at(2, 8));
+    }
+}
+
+#[test]
+fn policy_withdrawal_reports_required_before_an_earlier_setting() {
+    let decision = decide(
+        vec![
+            checked("a", "home_cell = \"x\"\n"),
+            checked("b", "[policy]\nmode = \"unmanaged\"\n"),
+            checked("c", "[policy]\nrequired = [\"home_cell\"]\n"),
+        ],
+        None,
+        "2.10.0",
+        MANAGED,
+    );
+    let reason = incompatible(&decision, Kind::MixedDirective);
+    assert_eq!(reason.source_name(), &name("c"));
+    assert_eq!(reason.position(), at(2, 13));
+    let related = reason.related().unwrap();
+    assert_eq!(related.source, name("b"));
+    assert_eq!(Some(related.position), at(2, 8));
 }
 
 #[test]
@@ -723,6 +826,18 @@ fn policy_report_counts_repeated_paths_and_per_file_omissions_once() {
         [name("a"), name("b")]
     );
     assert_eq!(decision.report.omitted(), 0);
+}
+
+#[test]
+fn policy_report_counts_omissions_at_the_delivery_limit() {
+    let body = ignored_assignments(4_096, "1");
+    let files = (0..64)
+        .map(|n| checked(&format!("{n:02}"), &body))
+        .collect();
+    let decision = decide(files, None, "2.10.0", MANAGED);
+    valid(&decision);
+    assert_eq!(decision.report.named().len(), 64);
+    assert_eq!(decision.report.omitted(), 262_080);
 }
 
 #[test]
