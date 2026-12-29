@@ -153,20 +153,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Ok(now) => now,
             Err(error) => return (hints, Some(error)),
         };
+        let Some(ticket) = tickets
+            .last()
+            .filter(|ticket| ticket.server == Server::File)
+        else {
+            return (hints, None);
+        };
+        let link = match self.check_ticket_link(ticket, true) {
+            Ok(Some(link)) => link,
+            Ok(None) => return (hints, None),
+            Err(cause) => return (hints, Some(cause)),
+        };
         let window = match self.fit_kind_window(request, now) {
             Ok(Some(window)) => window,
             Ok(None) => return (hints, None),
             Err(cause) => return (hints, Some(cause)),
-        };
-        let Some(connection) = tickets
-            .last()
-            .filter(|ticket| ticket.server == Server::File)
-            .map(Ticket::connection)
-        else {
-            return (hints, None);
-        };
-        let Some(link) = self.links.get(&connection).copied() else {
-            return (hints, None);
         };
         let key = RecordKey::from(link);
         if self.kind_records.skips(key, now.boot) {

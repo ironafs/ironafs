@@ -387,7 +387,6 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             .owner
             .page_kinds(&ids, tickets, active.deadline, &self.cancel);
         if let Some(cause) = refusal {
-            self.stop |= cause == ironafs_rx::NotSentCause::Closed;
             return Err(error::not_sent(cause));
         }
         Ok(kinds)
