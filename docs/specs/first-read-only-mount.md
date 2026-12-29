@@ -292,9 +292,10 @@ a server snapshot.
 1. **The deadline is 20 s** for each request, from the moment it was received
    `[OWN]`, capped in the lab by 5.11. The contract's default is 60 s (its
    5.8, point 3); here others wait behind a request, so the value is low.
-2. **The worst wait of a program** `[OWN]`. The deadline does not count the
-   time a request lies in the kernel. With n requests before it, a request may
-   take up to (n + 1) × 20 s and the work between calls. The helper has a
+2. **The time allowed for requests** `[OWN]`. The deadline does not count the
+   time a request lies in the kernel. With n requests before it, the
+   request may wait through n + 1 deadlines of 20 s each, plus the work between
+   calls and any delay while the process cannot run. The helper has a
    30 s timeout for each request (point 4). Its action can be delayed while
    it cannot run.
 3. **INTERRUPT is not seen while a request runs** `[OWN]`. It is read
@@ -1341,7 +1342,7 @@ this page's `[OWN]` where no other tag stands.
    idle service, show that no fileserver call is answered between requests.
    With it, show such calls answered and unanswered, both tables of
    [callbacks.md](callbacks.md#the-single-threaded-mount), the idle reply
-   cases of rx.md, A33, and the terminal stops of 5.10, point 3, and name the
+   cases of rx.md, A33, the applicable loss cases of its Q28 on models, and the terminal stops of 5.10, point 3, and name the
    build's loss source and network observer.
    Section 7 gives the lab cases and planted faults. Use local sockets and observe the
    peer as well as each socket attempt. On a kernel mount observe child exit,
@@ -1622,7 +1623,7 @@ Section 1 names the section that keeps each; these are the tests.
 | L4.1, L4.3, L5.1 to L5.3 | tests that exist: in `ironafs-fuse` those of the INIT, OPEN and OPENDIR replies and `entry_and_attr_timeouts_are_zero`; in `ironafs-os` the mount options of `the_mount_serves_a_getattr_request` |
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48, F74, F78, F88 |
-| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, and with idle service both tables of callbacks.md, "The single-threaded mount", the idle reply cases of rx.md, A33, and the terminal stops of 5.10, point 3, on the exact run revision |
+| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, and with idle service both tables of callbacks.md, "The single-threaded mount", the idle reply cases of rx.md, A33, the applicable loss cases of its Q28 on models, and the terminal stops of 5.10, point 3, on the exact run revision |
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 

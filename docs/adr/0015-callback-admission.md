@@ -141,10 +141,9 @@ after a needed rebind, to serve another context, a login or a volume outside
 the lab mount's scope below,
 to show data that is not synthetic, to send to another server or port, to run
 longer than 120 seconds, or to reach a host outside the lab, or a lab run shows
-an old server-backed answer that the residual stated below does not permit:
-one from a request begun after the change took effect at the server, or one
-that rests on a fileserver ticket although, from that ticket's hand-off to the
-request's claim sample inclusive, the mount received or observed an event that
+an old server-backed answer from a request begun after the change took effect
+at the server, or any answer that rests on a fileserver ticket although, from
+that ticket's hand-off to the request's claim sample inclusive, the mount received or observed an event that
 callbacks.md, "The single-threaded mount", requires it to count; or D and A
 supply
 the full evidence for rows 1, 1a and 2 (with G for rxkad and the host's FIPS
