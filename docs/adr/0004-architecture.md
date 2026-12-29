@@ -622,31 +622,26 @@ invariant.
 
 ## Review
 
-- **Proposed amendment 2026-12-29 (#633).** C4.1 and C4.4 place the
-  dependency-free process account in `ironafs-budget`. C7.1 passes its
-  types through `ironafs-vfs`. C11.10 and C27.4 say how one context is
+- **Proposed amendment 2026-12-29 (#633).** C4.1 and C4.4 put the process
+  account in the pure leaf `ironafs-budget`. C7.1 passes its types through
+  `ironafs-vfs`, an allowed direct edge under L1. The owner still needs to
+  sign off on that re-export. C11.10 and C27.4 state how one context is
   charged and when separate accounts and quotas start. The
-  [specification](../specs/process-byte-account.md) states the capacity
-  contract. The choice of crate uses the normal/build dependency graph
-  and `check-deps`' direct and transitive rules. Keeping the account in
-  `ironafs-time` would keep the current edges but join unrelated
-  responsibilities. A direct layer edge to a new crate needs a change
-  to L1. The VFS path uses an allowed direct edge and a pure leaf.
-  The re-export of account types through VFS is a point for the owner's
-  sign-off. Sweep terms were `ADR 0004`, `C4.4`, `knows nothing of AFS`,
+  [specification](../specs/process-byte-account.md) gives the capacity
+  contract and the alternatives. Sweep terms were `ADR 0004`, `C4.4`, `knows nothing of AFS`,
   `allowed dependencies`, `C7, point 1`, `pinning context's budget`,
   `Every physical byte`, `cache.size_max`, `coverage` and `MAX_PENDING`.
   Checked the core and layer ADRs, crate manifests and `deps.rs`, plus the
   Rx, seams, VFS, configuration, FUSE codec, mount, testing and index
   specifications. Composition supplies the account. Contributors pass its
   types through permitted edges. The dependency and coverage checkers
-  gain the new crate's rows in the implementation. Historical review
-  records describe the diffs they reviewed.
-  At 96bfe4ff, Mythos found a shared safety reserve and eight minors.
-  Neon found six majors and one minor and returned Security FAIL.
-  The revision requires each owner to allocate safety storage at startup,
-  corrects the sizing and dependency rules, and closes the interface and
-  inventory gaps in the design. The revised text awaits re-review.
+  gain the new crate's rows in the implementation.
+  The first fix put safety storage with each owner and corrected the
+  figures, dependencies and inventory. The second restored exact fallible
+  reservation, settled criterion 4, and split the C4.4 wording. Neon passed
+  the whole change at `a31b5d11` with no findings and SECURITY PASS. The
+  [review record](../reviews/2026-12-29-633-byte-account.md) gives the seats,
+  each round and disposition, the later quotation check, and the peak figures.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).
