@@ -4,6 +4,7 @@
 # 0004, part 3: Operations, security and lifecycle
 
 Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by ADR 0015 (O23), 2026-12-25.
+Proposed amendment 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -354,6 +355,9 @@ Each sink is the operating system's own interface, which rule 21 allows.
 
 **Firm.**
 
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes foreground
+diagnostics in place of start and stop audit for the personal build.
+
 1. Audit is a separate stream with its own ids. Only the daemon emits it,
    and only for operations the daemon observes itself.
 2. No other component can cause an audit event to be written by sending
@@ -381,6 +385,10 @@ for a user can forge one, or if records can vanish without a trace.
 **Working.** Revisit if: audit volume in real use makes the durable
 checkpoint a measurable cost, or a sink gains an acknowledgement the client
 can use.
+
+For the personal build, foreground outcomes replace this audit delivery and
+checkpoint route under the scoped O9 exceptions. See [ADR
+0020](0020-personal-read-only-mount.md).
 
 1. Audit has reserved queue capacity apart from diagnostics. When that is
    exhausted, the daemon emits a gap event with the count lost.
@@ -572,6 +580,9 @@ locally under O12 to O14.
 
 **Firm.**
 
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes only a user
+projection for the personal build.
+
 1. Every diagnostic surface has two projections. A user sees only the
    state and events of the credential context (C40) the request comes
    from. An administrator sees all.
@@ -600,6 +611,9 @@ they hold a token, is a cross-user leak by another route.
 **Working.** Revisit if: a supported management system cannot deliver
 policy through the mechanism named here.
 
+For the personal build, take defaults and one command-line file, with positive
+proof of unmanaged operation. See [ADR 0020](0020-personal-read-only-mount.md).
+
 1. Layers, lowest first: built-in defaults; files with drop-ins; OS policy;
    and expiring run-time overrides, limited to debug levels and captures.
 2. A value set by policy locks its key. No lower layer and no run-time
@@ -620,6 +634,9 @@ see that a local file did not override the site's policy.
 
 **Working.** Revisit if: the TOML subset cannot express a setting a later
 phase needs, or administrators' tools cannot write it.
+
+For the personal build, read one file once under the invoking user’s rights. See
+[ADR 0020](0020-personal-read-only-mount.md).
 
 1. The format is a strict subset of TOML, parsed by our own code (rule 21):
    `ironafs.toml` plus `ironafs.d/*.toml` drop-ins.
@@ -645,6 +662,10 @@ means, how far an unknown security value reaches, and what makes a
 policy incompatible. Revisit the
 rest if: a management system is shown to drop or reorder the envelope, or
 sites need a state this list lacks.
+
+For the personal build, require the absence of policy, state and the regular
+daemon’s boot record and fence on appearance. See [ADR
+0020](0020-personal-read-only-mount.md).
 
 1. OS policy carries a small, stable envelope that every client version
    reads: `min_client_version`, a `required` list of keys, and the mode
@@ -829,6 +850,9 @@ other decision can be checked against it.
 ### O23. The threat model
 
 **Firm.**
+
+Proposed scope note (#634). [ADR 0020](0020-personal-read-only-mount.md) records
+the proposed personal mount residuals.
 
 The model names who the client defends against, with what, and what
 remains. The defences are decided in the parts cited. Changing who is in

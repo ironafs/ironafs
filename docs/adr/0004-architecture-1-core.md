@@ -4,6 +4,7 @@
 # 0004, part 1: Core
 
 Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C20, point 1; C22, point 7), 2026-12-26. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended 2026-12-29 (#625), it also covers the lab mount's table of failed kind calls (C20, point 1).
+Proposed amendment 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
 
 ## Context
 
@@ -87,6 +88,9 @@ The rule throughout: **semantics in the core, presentation in the layer**
 **Working.** Revisit if: the M4 gate shows an FSKit extension cannot reach a
 system daemon over local IPC, or an operating system ships a supported way
 to keep a cache and tokens alive without a daemon.
+
+For the personal build, the foreground process contains the core and its one
+Linux binding. See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. One daemon, `ironafsd`, runs per machine on every operating system. It
    holds the core: protocol clients, cache, tokens, locks and journal.
@@ -705,6 +709,9 @@ rules out.
 node ids for one file under different anchors, or a layer needs node ids
 that outlive the daemon.
 
+For the personal build, the single volume is the root and mount-point crossings
+are refused. See [ADR 0020](0020-personal-read-only-mount.md).
+
 1. A node id is 64 bits. It maps to a key of cell, volume, vnode and
    uniquifier, plus an **anchor**: how the volume was entered (the dynamic
    root, a cell root, or a mount point). A mount point anchor is the node
@@ -749,6 +756,9 @@ on each supported kernel settle it.
 
 **Working.** Revisit if: a supported desktop's indexer or file manager
 still contacts cells from a listing of `/afs`, measured in M2a.
+
+For the personal build, the root is the named volume. See [ADR
+0020](0020-personal-read-only-mount.md).
 
 1. `/afs` is a dynamic root. It lists configured and discovered cells
    without contacting them.
@@ -855,6 +865,9 @@ trusted blindly.
 ### C15. What revocation guarantees, by access path
 
 **Firm.**
+
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes a
+disposable-fixture exception to points 2 and 5.
 
 1. **Ordinary reads and writes** are refused from the next call.
 2. **Mapped pages.** On revocation the layer asks the kernel to drop the
@@ -1371,6 +1384,9 @@ before the cache is written.
 **Working.** Revisit if: the specification gate of C25 shows a restore
 discriminator. Then clean chunks persist under point 4.
 
+For the personal build, the host UUID is fresh each run and discarded at its
+end. See [ADR 0020](0020-personal-read-only-mount.md).
+
 1. Each object is in one of four states: unknown, fetching, valid under a
    callback, or unverified. A fetch is installed as valid only if no break
    counter changed while it ran (C16).
@@ -1648,6 +1664,9 @@ changes point 3 below: an unprotected ABORT is "an error" only as ADR
 revalidation while a connection to it fails that decision's point 9; and
 after that hold its promises stay suspended until revalidated.)
 
+For the personal build, there are no keepalives, retained answers or callback
+trust. See [ADR 0020](0020-personal-read-only-mount.md).
+
 1. Callback trust is kept per server, address family and local endpoint
    generation. It is earned only by a reply from that server to the
    client's own keepalive call (point 4), received on the client's
@@ -1761,6 +1780,9 @@ resolution concepts do not map to it `[DES-002]`.
 (N22) supplies fileserver addresses other than IPv4, or support cases
 show that hosts with one family disabled need a start that point 2
 does not allow.
+
+For the personal build, the written IPv4 choice is required and shown on
+startup. See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. Every address inside the core is an address of either family, never an
    IPv4-only type. That covers configuration, the location cache, server
@@ -1923,6 +1945,9 @@ place to review.
 **Working.** Revisit if: M2 load tests show the fixed set starves a class
 of work, or lock-order checks find an RPC wait under a lock that cannot be
 restructured.
+
+For the personal build, one thread serves requests and owns the binding. A stop
+ends it without restart. See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. `ironafsd` has a fixed set of threads: one `rx`; one or two for
    callbacks; one for housekeeping (expiry, lock renewal, token expiry,
@@ -2254,6 +2279,9 @@ drifting.
 ### C45. Two endpoints; adapters bind only by the daemon's registration
 
 **Firm.**
+
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes omitting the
+endpoints for one in-process binding.
 
 1. **The control endpoint** is open to any local user. The caller is the
    peer the operating system reports. It carries tokens, `fs` operations,

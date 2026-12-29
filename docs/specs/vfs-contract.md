@@ -1698,6 +1698,10 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
 
 ## 13. Open questions
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes using the first mount specification’s single-thread
+submission and lookup rules for one personal binding. Q11 and Q12 remain
+production gates.
+
 - **Q1. The clock of a request's deadline** (the seams specification's
   Q3). **Answer: the boot clock,** counted from arrival. A request issued
   before a night's sleep then ends at resume, rather than holding an

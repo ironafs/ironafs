@@ -33,7 +33,8 @@ only point 6.5's validator list as extended by ADRs 0008 and 0010).
 Amended 2026-12-28 (#626): points 1.3, 2, 5.2 and 5.5 (row 30,
 `linux-poll-read`).
 Amended 2026-12-28 (#626): point 2, sheet 30, and point 5.2, with the
-row's implementation.
+row's implementation. Proposed amendment 2026-12-29 (#634): sheets 14–15,
+under [ADR 0020](0020-personal-read-only-mount.md).
 
 ## Context
 
@@ -999,11 +1000,11 @@ header here. The cell does not replace any platform proof.
       other inputs (the mount point, how the stream is reached), are the
       mount step's policy (L7, point 1; threat-model U7, owner row C13,
       open).
-    - Both directions of the FUSE descriptor hand-off are this site (owner,
-      2026-11-20): the root mount step sends through it and
-      `ironafsd` receives (L7, point 1). Inheritance across `exec` is not
-      used, so the root step does not set up the daemon's sandbox (L7,
-      point 2).
+    - The shared daemon uses this site in both directions (owner,
+      2026-11-20): the root step sends and `ironafsd` receives (L7,
+      point 1). Sandbox setup follows L7, point 2. For the personal
+      mount, [ADR 0020](0020-personal-read-only-mount.md) uses device
+      inheritance across exec after the verified privilege drop.
     *Test:* one descriptor; none; two (both closed, counted in
     `/proc/self/fd`); a closed peer; end of stream; a wrong control type
     whose payload holds the number of an open descriptor of the receiver
@@ -1058,14 +1059,20 @@ header here. The cell does not replace any platform proof.
     live through the call. The source and type are constants. The options
     string is built by the wrapper from typed values only (the borrowed
     descriptor's number, the root mode in octal, the ids in decimal, and
-    `allow_other`), never from caller text. The target path is rejected if
-    it holds a NUL. The flags are the two constants. The descriptor is
+    a typed shared or personal choice), never from caller text. Append
+    `allow_other` for the shared mount only. The target path is rejected if
+    it holds a NUL. The existing row covers its two flag constants. The
+    personal mount of [ADR 0020](0020-personal-read-only-mount.md) needs
+    its read-only and no-execute flag inventory and native proof. The descriptor is
     borrowed for the call, so it is open while the kernel looks it up. A
     non-zero return is an error. The call needs `CAP_SYS_ADMIN`, so only
     the privileged mount step of L7, point 1, can succeed with it; which
     path is mounted, and that nothing can swap it, is that step's policy.
     *Test:* in a disposable namespace or virtual machine: a mount that
-    serves one request; each refusal; a failure without privilege.
+    serves one request; each refusal; a failure without privilege. For the
+    personal variant, test the options and actual mounted flags and run
+    ADR 0020’s path and delegation cases. Revisit sheets 14 and 15 if
+    the hand-off or target proof fails on a candidate kernel.
     Fuzz classification is `none`. `mount` reads wrapper-owned inputs and the wrapper checks status and errno.
 
     Sheets 16 to 20 serve the control endpoint (C43, C45, point 1). They
@@ -3291,6 +3298,13 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Proposed amendment, 2026-12-29 (#634).** At `569afcbd`, sheet 15
+  unconditionally adds `allow_other` and sheet 14 describes socket
+  hand-off. [ADR 0020](0020-personal-read-only-mount.md) calls for a typed
+  mount choice and exec inheritance after dropping privilege. See its
+  Review for the sweep.
+  Independent reviews pending.
 
 - **Amended 2026-12-28 (#626): point 2, sheet 30 (`linux-poll-read`),
   and point 5.2.** The change that implements the row changes one rule of

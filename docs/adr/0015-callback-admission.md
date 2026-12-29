@@ -192,6 +192,10 @@ needs the owner's approval. Rows 3 to 7 do not change.
 
 No other build uses these two paragraphs.
 
+The personal build proposed by [ADR 0020](0020-personal-read-only-mount.md) uses the gate table and its
+ordinary evidence-gathering exceptions. The two build-specific
+paragraphs above apply only to the programs they name.
+
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
 | 1 | Points 1 to 6 hold in every order of events | D: [seams](../specs/seams-and-scheduling.md), 5.4; [rx.md](../specs/rx.md), its Q28 included; config-schema.md, reload. D and A: callbacks.md, 5.1.1 and 5.6; vfs-contract.md, Q11. G, for rxkad and the FIPS switch only: when a change of the host's FIPS switch takes effect (O31, point 4) | any code that opens admission (so also any success reply) or opens any fileserver connection. Until G is decided, also any code that opens an rxkad connection to any server or checks the host's FIPS switch |

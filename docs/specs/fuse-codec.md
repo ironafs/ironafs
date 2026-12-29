@@ -16,6 +16,9 @@ are rows of the register of editions; section 12 lists them.
 
 ## 1. What this implements
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes a mount without `allow_other` and its own kernel
+qualification. This codec supplies the same wire checks.
+
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR; it
 changes only with the ADR):
 

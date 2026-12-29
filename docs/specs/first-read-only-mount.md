@@ -1158,6 +1158,9 @@ this page's `[OWN]` where no other tag stands.
 
 ### 5.11 Where it may run
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes distinct conditions for a personal build. This
+section’s real-server lab permission applies to the lab build.
+
 1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. The lab mount
    meets rows 1, 1a and 2 under its own paragraph, with reviewed evidence
    on the exact revision and the owner's approval for each run (point 7,
@@ -1333,7 +1336,11 @@ such file" `[ADR 0004 C46.4: Working]`.
 
 ### 5.13 The wider contract's two open questions
 
-For this mount alone; both stay open for every other `[OWN]`.
+Both stay open for the production driver and node table `[OWN]`.
+
+For the personal build, [ADR 0020](../adr/0020-personal-read-only-mount.md) proposes reusing the one-thread
+ordering and binding-local lookup record below. The production Q11
+and Q12 decisions stay with #485 and #91.
 
 - **vfs-contract.md, Q11** (how checking, adding and tearing down fit
   together): one thread does all three. It adds nothing before the write (5.2),

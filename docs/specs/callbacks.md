@@ -28,6 +28,9 @@ and callback-cache machinery wait for [rx.md](rx.md), Q28.
 
 ## 1. What this implements
 
+See [ADR 0020](../adr/0020-personal-read-only-mount.md) for the proposed personal mount’s model transport and
+run scope. ADR 0015’s prerequisites still govern callback admission.
+
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR):
 
 > **Untrusted input everywhere:** fileserver replies, callbacks, XDR,

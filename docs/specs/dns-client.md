@@ -20,6 +20,9 @@ and so on) are in section 12.
 
 ## 1. What this implements
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) requires explicit discovery disablement for the proposed
+personal build. This resolver is outside that build.
+
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR; it
 changes only with the ADR):
 

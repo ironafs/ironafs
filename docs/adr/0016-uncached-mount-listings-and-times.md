@@ -17,6 +17,10 @@ For the lab mount's crossing under ADR 0015 only, it also partly supersedes
 C11, point 1 (Working).
 Numbers 0012 to 0014 are held by drafts that have not landed.
 
+[ADR 0020](0020-personal-read-only-mount.md) proposes another uncached build. It uses the general rules of
+points 1 to 3. Point 3’s allowances for crossings and kind-call failure
+records belong to the real-server lab mount.
+
 ## Context
 
 Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.

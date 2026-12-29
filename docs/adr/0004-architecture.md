@@ -21,6 +21,8 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
+Proposed amendment and partial supersession 2026-12-29 (#634), by [ADR 0020](0020-personal-read-only-mount.md),
+for the personal Linux mount only.
 
 ## Context
 
@@ -620,6 +622,15 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment, 2026-12-29 (#634).** [ADR 0020](0020-personal-read-only-mount.md) records the scoped Firm
+  exceptions, the evidence needed to widen use and the sweep. Working lines
+  C1, C11.1, C12, C26.5, C32.4, C34.2, C39.1–2 and .5, L2.5, L5.1,
+  L7, L32.1 and .4, L34.1, L42.1–2 and O10, O17.1 and .4, O18.1, .3
+  and .5, and O19 describe their personal branches there. Revisit those
+  branches if the one-user, single-volume, stateless and unmanaged
+  boundary changes or its qualification fails. Inspected at `569afcbd`.
+  Independent reviews pending.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).
