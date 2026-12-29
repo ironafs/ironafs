@@ -162,7 +162,12 @@ removes are the same before and after the join. Its new facts agree with the
 rule for a device that has ended: after each abort, the next read from the
 device failed with `ENODEV` (`fuse-codec.md`, 12.1, FM24). So the verdicts stand
 for this head. The controller made this comparison; no seat has read the joined
-tree. A later join is named in the pull request.
+tree.
+
+`main` was joined once more at `17d232184c2450742a7365e2474fc8bb1d5d1dee`, with
+the idle service of the lab mount (#66, `28c2866e`), text only. The two share
+only the index of the ADRs, on different lines. The lines that this change adds
+and removes are again the same, so the verdicts stand by the same comparison.
 
 ### Convergence and permission
 
@@ -184,12 +189,12 @@ one, so the owner accepts its use here with the merge.
 
 ## Consistency pass
 
-Commit: bfcb96dfe9e7983322a6ed484c22363a99b8b45d
+Commit: 17d232184c2450742a7365e2474fc8bb1d5d1dee
 
 - [extends] crates/xtask/src/os/inventory/tests.rs:113 - EXPECTED	const	4214..5104 | Extends the existing independent list of row identities with ("31", "linux-poll-mount") in table order; compared rows 25, 26, 29 and 30 in EXPECTED and its direct readers in crates/xtask/src/os/inventory/tests.rs (approved_linux_row_accepts_its_staged_headers, wipe_number, Table::current, Table::extended_inputs, complete_rows_rejects_empty_tables, complete_rows_rejects_mirrored_addition, complete_rows_rejects_mirrored_removal, complete_rows_rejects_missing_adr_tail, complete_rows_rejects_mirrored_reorder, complete_rows_rejects_mirrored_id_and_number_substitutions, assert_malformed_lines, extended_tables_preserve_rendered_rows_and_lookup_cells, data_rows_cannot_stand_in_for_the_header_pair) and complete_rows, which takes the list as a parameter; all stay unchanged.
 
 - **Writer and verifier.** `gemini:gemini-4-neon-high` (high) wrote the verdict. The second seat was `claude-code:claude-opus-5-6` in a session of its own, by the fallback of `docs/workflow.md`, §2, for the reasons above. It ran at its default effort, not reported, and is uncalibrated on IronAFS. It checked it against the difference, the code and the full report: the label is right, but the reason named, among its readers, one function that takes the list as a parameter and one wrapper, and left out eleven of the 13 direct readers. It wrote the reason above, and `gemini:gemini-4-neon-high` confirmed all 13.
-- **Report.** `cargo xtask reuse-report 569afcbd..bfcb96df`: one changed definition, floor 40, cap 5, no candidate and none cut.
+- **Report.** `cargo xtask reuse-report 569afcbd..bfcb96df`: one changed definition, floor 40, cap 5, no candidate and none cut. Both seats judged it at `bfcb96df`. The commit named above is the later join with `main` at `28c2866e`: its report has the same one line, and `crates/xtask/src/os/inventory/` is unchanged between the two commits. The maintainer's session compared them; the seats did not read the line again.
 - **By hand.** Row 31 of `crates/ironafs-os/sites.json` was compared with rows 25, 26, 29 and 30 and with its row and sheet in ADR 0005: its eight cells are equal, and its form is that of the approved rows. `REUSE.toml` adds one evidence glob in the form of the entries for `docs/reviews/evidence/269/`. The three Python files under `docs/reviews/evidence/632/` have no Python helper or test harness in the repository to reuse; `probe.py` uses the framing constants of `fuse-codec.md`, 5.1, 5.3 and 5.5.
 
 Written by codex:gpt-6.2-sol and claude-code:claude-opus-5-6 for the maintainer.
