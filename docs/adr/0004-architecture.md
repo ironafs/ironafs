@@ -18,6 +18,7 @@ O23, for incoming connections only, as its "What it supersedes" states),
 2026-12-26, which also says how L1, point 2, and C46, point 4, read for two
 file times. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes
 C11, point 1, for the lab mount's crossing under ADR 0015 only.
+Amended 2026-12-28 (#626): C5, point 5.
 
 ## Context
 
@@ -617,6 +618,28 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
+  socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).
+  This amendment approves the call kind alongside ADR 0005 row 30, its
+  ordered Linux header list and [ADR 0017](0017-poll-result-fuzz-target.md);
+  it adds no implemented site, and row 30 stays `approved`, not
+  implemented. C5 stays Working. The owner accepts this amendment by
+  approving its merge. The
+  [review record](../reviews/2026-12-28-626-poll-row.md) gives the
+  rounds' pins, each finding's disposition and the consistency verdict.
+  - **Sweep.** Checked ADR 0004 C5 point 5, `docs/adr/README.md`, and
+    the linked ADR 0005 and ADR 0017 amendments and inventory copy. The
+    current blocking rules in seams §3.2 and §5.4.5 and coding rule 18
+    stay in force until the reviewed caller change (which also adds the
+    Linux-only `ironafs-net` to `ironafs-os` dependency). ADR 0011
+    governs the staged header mirror. ADRs 0008, 0010 and 0017 and
+    ADR 0005 point 6.5 govern the validator and registry at
+    implementation.
+  - **Actors.** The change that implements the row names this change's
+    merge commit as its pin (ADR 0011, decision 3). Contributors and
+    their agents place no code on an approved-only site. Bots enforce
+    crate boundaries and the complete 28-row inventory.
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with

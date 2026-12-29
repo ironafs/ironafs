@@ -8,6 +8,9 @@ Partly supersedes [ADR 0005](0005-ironafs-os.md), point 6.5's list of
 validators that require a fuzz target, as stated in the decision below.
 [ADR 0010](0010-linux-role-id-and-capability-validators.md) (accepted 2026-12-14)
 adds two validators to ADR 0005's list and provides an appendix supplement.
+[ADR 0017](0017-poll-result-fuzz-target.md) (accepted 2026-12-28) adds one
+validator (`linux-poll-read`) to ADR 0005's list and provides an appendix
+supplement.
 
 ## Context
 
@@ -204,7 +207,8 @@ inputs from #45 and #245 and the fixture suppliers.
 ### Status cross-reference, 2026-12-14
 
 The status and index point to [ADR 0010's appendix supplement](0010-linux-role-id-and-capability-validators.md#appendix-site-rows-for-45),
-accepted 2026-12-14.
+accepted 2026-12-14, and to [ADR 0017's appendix supplement](0017-poll-result-fuzz-target.md#appendix-site-row-for-45),
+accepted 2026-12-28.
 ADR 0008's accepted decision and appendix retain their scope.
 
 ## Appendix: site rows for #45
