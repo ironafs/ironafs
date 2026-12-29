@@ -60,7 +60,7 @@ purges, writes, other systems or layers in their own process.
 ## 2. Scope
 
 1. **Covered** `[OWN]`: a read-only, anonymous Linux mount that keeps no
-   answer between requests. It serves one read/write volume, or, in the
+   server answer between requests. It serves one read/write volume, or, in the
    isolated models and the lab case of 5.11, two named read/write volumes
    of one cell on one fileserver. Only the two-volume case crosses mount
    points (5.8).
@@ -83,7 +83,8 @@ purges, writes, other systems or layers in their own process.
 3. **No answer serves twice** `[ADR 0004 C20.1: Working]`. A node keeps which
    object it is and who looked it up; a handle keeps the closed list of 5.7
    `[ADR 0016, point 3: Working]`. Between requests the mount also
-   keeps the bounded record of kind-call failures (5.10, point 1).
+   keeps the bounded record of kind-call failures (5.10, point 1) and, with
+   idle service, the bounded state of 5.10, point 3.
 
 ## 4. Terms
 
@@ -96,7 +97,8 @@ purges, writes, other systems or layers in their own process.
   compares when the reply is used.
 - **Suspect count:** the owner's one number for the whole run, raised by every
   packet that may start a server's call, but for the one exact question that
-  callbacks.md, 5.1.1, exempts.
+  callbacks.md, 5.1.1, exempts. With idle service the loss, time and change
+  events of callbacks.md, "The single-threaded mount", raise it too.
 - **Accepted:** said of a reply that the kernel took whole (5.2, point 8).
 - **Finished:** said of a handle with a known location difference in any
   of its bound volumes (5.6). Only a release is left for it.
@@ -277,8 +279,11 @@ alone: a break, a reset, a lost count, the end of a period or a permit by the
 owner, when it reads a packet or is asked; a FORGET or a RELEASE by the runner,
 when it receives one. From the sample to the return of the write the thread
 reads no packet and no request. **What remains:**
-- **the thread may be suspended** there, or the host may sleep. A reply that
-  was in time is then written late, by up to 30 s of running time (5.3). No
+- **the thread may be suspended** there, the process stopped or the host
+  asleep. A reply claimed in time may then be written late, with no fixed
+  bound. Neither the helper (5.3) nor the lab watcher (5.11) guarantees when
+  the write will finish: neither acts while the process is stopped or the
+  host sleeps, and on resumption the writer may run first. No
   authority here has a lifetime of its own;
 - **a break may arrive and lie unread.** It is recorded before the next
   request's first call. C16 speaks of what is recorded.
@@ -291,10 +296,12 @@ a server snapshot.
 1. **The deadline is 20 s** for each request, from the moment it was received
    `[OWN]`, capped in the lab by 5.11. The contract's default is 60 s (its
    5.8, point 3); here others wait behind a request, so the value is low.
-2. **The worst wait of a program** `[OWN]`. The deadline does not count the
-   time a request lies in the kernel. With n requests before it, a request may
-   take up to (n + 1) × 20 s and the work between calls; at (n + 1) × 30 s of
-   running time the helper has ended the process.
+2. **The time allowed for requests** `[OWN]`. The deadline does not count the
+   time a request lies in the kernel. With n requests before it, the
+   request may wait through n + 1 deadlines of 20 s each, plus the work between
+   calls and any delay while the process cannot run. The helper has a
+   30 s timeout for each request (point 4). Its action can be delayed while
+   it cannot run.
 3. **INTERRUPT is not seen while a request runs** `[OWN]`. It is read
    afterwards and ignored (fuse-codec.md, 5.6, point 2).
 4. **The helper** `[ADR 0004 L1.7: Firm; the bounds are OWN]` is the only other
@@ -1145,7 +1152,7 @@ this page's `[OWN]` where no other tag stands.
    advance before the request's first ticket does not cross it. The
    isolated lab mount accepts those refusals under the same fence it
    already uses for single status calls.
-   For an owner qualified to serve while idle, use
+   For an owner that ADR 0015, "Prerequisites", lets serve while idle, use
    [callbacks.md](callbacks.md#the-single-threaded-mount) and Rx 5.10,
    point 11 in place of this point's silence and point 7's discard.
    Its receive-loss rule also applies during point 5's drain.
@@ -1191,7 +1198,7 @@ this page's `[OWN]` where no other tag stands.
 ### 5.11 Where it may run
 
 1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. The lab mount
-   meets rows 1, 1a and 2 under its own paragraph, with reviewed evidence
+   meets rows 1, 1a and 2 under its own paragraphs, with reviewed evidence
    on the exact revision and the owner's approval for each run (point 7,
    Q6). Rows 3 to 7 hold as written. Model servers run in the child over a
    transport that no other host reaches.
@@ -1326,15 +1333,22 @@ this page's `[OWN]` where no other tag stands.
    of point 2. Run in the lab, cut off from all other hosts. Serve one
    anonymous context with synthetic data. The invocation names one volume
    or the two of 5.1, on the fixed fileserver and in the same cell. Between
-   requests keep the connections, node and handle tables and any bounded
-   crossing chains. Keep no answer, grant or trust. Use a host UUID for this
+   requests keep the connections, node and handle tables, any bounded
+   crossing chains, the bounded kind-call failure records of 5.10, point 1,
+   and with idle service the bounded state of 5.10, point 3. Beyond these keep
+   no answer of a server, no grant and no trust. Use a host UUID for this
    run and throw it away after it. No login, write or shipped build uses this
    path.
 7. **What to show** `[OWN]`. Show again on the running revision any evidence
    taken from the evidence program. Cover each input, event, failure and
    server kind the mount can meet, including its start, last check before a
-   reply, idle interval, silent fileserver and every way it ends. Section 7
-   gives the lab cases and planted faults. Use local sockets and observe the
+   reply, idle interval, silent fileserver and every way it ends. Without
+   idle service, show that no fileserver call is answered between requests.
+   With it, show such calls answered and unanswered, both tables of
+   [callbacks.md](callbacks.md#the-single-threaded-mount), the idle reply
+   cases of rx.md, A33, the applicable loss cases of its Q28 on models, and the terminal stops of 5.10, point 3, and name the
+   build's loss source and network observer.
+   Section 7 gives the lab cases and planted faults. Use local sockets and observe the
    peer as well as each socket attempt. On a kernel mount observe child exit,
    failed pending requests and detach, including after killing either
    process. For parent death, timestamp parent and child exits on the same
@@ -1525,7 +1539,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
 | F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
 | F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
-| F58 | full receive queue, late input and refused calls around the idle drain | account for the input before dropping it; no old input supplies an answer, a reply or a ticket for the next request | L idle input | let a new call sponsor or use the backlog |
+| F58 | full receive queue, late input and refused calls around the idle drain | account for input before discard; no backlog supplies a new request's answer or ticket; without idle service discard incoming calls; with idle service allow replies only under Rx 5.10, point 11 | L idle input | let a new call sponsor or use the backlog |
 | F59 | mark during startup, idle receive, silent call, full drain or a held device reply, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | at cutoff no sender or device reply remains, no core dump is written, pending requests fail and the parent reports a failed run; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
 | F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |
 | F61 | delay the test host across the end or hold a datagram in egress | no packet crosses the external cut at or after the end | K external cut | drive the cut from the test host, or move it beyond the end |
@@ -1613,7 +1627,7 @@ Section 1 names the section that keeps each; these are the tests.
 | L4.1, L4.3, L5.1 to L5.3 | tests that exist: in `ironafs-fuse` those of the INIT, OPEN and OPENDIR replies and `entry_and_attr_timeouts_are_zero`; in `ironafs-os` the mount options of `the_mount_serves_a_getattr_request` |
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48, F74, F78, F88 |
-| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, on the exact run revision |
+| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, and with idle service both tables of callbacks.md, "The single-threaded mount", the idle reply cases of rx.md, A33, the applicable loss cases of its Q28 on models, and the terminal stops of 5.10, point 3, on the exact run revision |
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
@@ -1790,7 +1804,8 @@ The #80 link and mount-point comparison is recorded in
 [VL/FS observation B8](vl-fs-read.md#b8-executed). The #592 and #593
 real-server mount run is recorded in
 [VL/FS observation B9](vl-fs-read.md#b9-executed). What one kernel did with
-the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
+the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour),
+FM1 to FM20.
 
 **B10. Changing directory.** EXECUTED with the model mount and kernel
 acceptance fixture at two revisions from PR #614 for #594, then with the

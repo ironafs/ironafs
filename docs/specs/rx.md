@@ -4309,7 +4309,7 @@ fields and comparisons.
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count` before any body check, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
   | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4). Use reasons 1, 7 and 8 under 5.7, points 12 and 16 | narrowed | SR3 records reasons 1 and 7 and the reason-8 form on delay and completion in the completed prototype calls. The pace threshold of rule 2 is `[OWN]` | PINGs after reply DATA, locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. Use 5.7, point 16 for gaps, including the timer and the receive state after the last gap closes | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | In both row 8 builds also look up an initiator ABORT with a nonzero call number before checking its body. On an exact live incoming match, require four body octets (5.4, point 13). Count a valid ABORT once and end its reply alone (5.9, point 6) `[OWN]`. Drop an ABORT that matches neither an eligible live outgoing call nor an exact live incoming call as `unmatched` before checking body length. Drop the other control types as in row 1. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
-  | 8 | Fileserver first contact in the [evidence program](callbacks.md#511-framing-and-registration) and the [lab mount](first-read-only-mount.md#511-where-it-may-run) (5.7, point 14; 5.10, point 11) | narrowed | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Code only the single-packet path in 5.7, point 14 and 5.10, point 11, driven by the direct owner in one process `[OWN]`. A refused incoming candidate leaves the committed identity, watermark and serial cursor as they were. The reduced 65538 fixture is required before any 65538 wire fact enters code (Q1, bullet 3; ADR 0004, N31, point 1). 205 stays silent. [ADR 0015](../adr/0015-callback-admission.md) holds as written. Before lab-network use, record and review the full evidence for gates 1, 1a and 2, including the actual owner loop, under each build's own Prerequisites paragraph. Keep the TC cases and the reachable-read fence in [callbacks.md](callbacks.md#511-framing-and-registration) | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
+  | 8 | Fileserver first contact in the [evidence program](callbacks.md#511-framing-and-registration) and the [lab mount](first-read-only-mount.md#511-where-it-may-run) (5.7, point 14; 5.10, point 11) | narrowed | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Code only the single-packet path in 5.7, point 14 and 5.10, point 11, driven by the direct owner in one process `[OWN]`. A refused incoming candidate leaves the committed identity, watermark and serial cursor as they were. The reduced 65538 fixture is required before any 65538 wire fact enters code (Q1, bullet 3; ADR 0004, N31, point 1). 205 stays silent. [ADR 0015](../adr/0015-callback-admission.md) holds as written. Before lab-network use, record and review the full evidence for gates 1, 1a and 2, including the actual owner loop, under each build's Prerequisites in ADR 0015. Keep the TC cases and the reachable-read fence in [callbacks.md](callbacks.md#511-framing-and-registration) | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
   | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | narrowed | `[OWN]` and decisions | The outgoing machine keeps fixed counters. Count matched ABORTs per connection, including a valid match when the same input's stamp ends the call by the deadline or T. After an earlier end the ABORT is `unmatched`. Each source has unmatched and over-rate counts and one bucket per awake second. Events, latches, report ticks, reclamation, merging and hints wait for the wider driver. Both direct owners use a fixed local generation and the [turn in seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface) for 5.12, point 3. Each role uses the fixed source table, awake bucket and aggregate fallback of 5.2 and 5.9, point 4. Count other drops in fixed aggregate slots. The owner alone counts pre-lookup drops, once each. While admission is closed, count incoming starts as `no_service` and other incoming frames as `unmatched`. Count a matched ABORT once even if the owner overrides the verdict. Count socket hints in bounded totals in the owner. Count a local Acceptor send refusal as `acceptor_reply_refused`, separate from peer slot, byte and quota refusals and the service's `reply_refused`. Keep these counts in process | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
@@ -4390,7 +4390,7 @@ fields and comparisons.
     isolated host measurements for the rest. A scripted socket error
     checks owner behaviour only. The rest of Q6 still blocks the other
     driver paths. The lab mount shows them on the exact revision that
-    runs, under its paragraph in ADR 0015.
+    runs, under its paragraphs in ADR 0015.
 - **Q7. Strength and shape of the reachability test.** IronAFS starts
   serials at 1, so a forged connection can pass with a guessed echo
   (5.10, point 7). Compare the replies and echoes for the 46-byte plain
@@ -4643,15 +4643,18 @@ fields and comparisons.
     separately exercise the loss reports the build can receive. Include
     idle and in-flight loss, the last drain and a short suspend. Capture
     both ends through the next completed call. Unreported loss before Rx
-    and an unobserved suspend under 1 s leave the read in progress
-    unfenced, and it can return an old answer up to its deadline.
+    and an unobserved suspend under 1 s do not themselves advance the
+    count and may leave the server-backed request in progress unfenced.
+    ADR 0015, "Prerequisites", states what it can
+    then return, and until when.
     An observed loss must cross earlier proof before claim. Record a
     missing reset or error as a residual for the owner to accept.
     A new server-backed request fetches its evidence afresh or fails.
     TC2 still supplies A14 and ADR 0015, row 5 for trust without a cap.
-    Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. Idle service,
-    reachable admission and further wire forms each need their own
-    qualification.
+    Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. The lab mount
+    serves while idle only as ADR 0015, "Prerequisites", allows. Idle
+    service in any other build, reachable admission and further wire
+    forms each need their own qualification.
   - **Open specification item: reachable daemon callback losses.**
     The wider rules and admission stay gated. The hold, pause, tick
     and reservations must establish these properties:
