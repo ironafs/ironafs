@@ -624,7 +624,17 @@ invariant.
 
 - **Proposed (#632): C5, point 5.** Adds the finite Linux mount wait
   in ADR 0005 sheet 31. The owner accepts by approving the merge.
-  ADR 0005's proposed amendment records the sweep and reviews due.
+  - **Sweep.** Searched `C5, point 5`, `sheet 30`, `sheet 31` and
+    `#632`. C5.5, the architecture status and the ADR index record
+    the new call. The direct socket caller stays under row 30 and
+    scheduling 5.4, point 5. Scheduling 5.7a covers the driver
+    that can serve all of row 31's roles. The coding standards'
+    core blocking exception continues to describe the row 30 caller.
+  - **Actors.** The maintainer accepts the amendment by merge.
+    Contributors and agents use the closed list and keep core wait
+    boundaries. The OS check compares the staged inventory to
+    ADR 0005 and applies the native ABI obligations on implementation.
+    ADR 0005's Review records the first round and the repairs.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).

@@ -34,7 +34,8 @@ Amended 2026-12-28 (#626): points 1.3, 2, 5.2 and 5.5 (row 30,
 `linux-poll-read`).
 Amended 2026-12-28 (#626): point 2, sheet 30, and point 5.2, with the
 row's implementation.
-Proposed amendment (#632): points 1.3, 2 and 5.5, adding row and sheet 31.
+Proposed amendment (#632): points 1.3, 2, 5.2 and 5.5, adding row and
+sheet 31 and recording its glibc link.
 Proposed partial supersession by [ADR 0018](0018-mount-poll-result-fuzz-target.md)
 of point 6.5's validator list. The owner accepts both by approving their merge.
 
@@ -1995,13 +1996,16 @@ before their own rows or sheets can be included.
     the order device, UDP, stop, optional network change. Hold the
     borrows through the synchronous call. Use one initialized, writable
     local array of four `pollfd` entries, each with `events = POLLIN`
-    and `revents = 0`. With no network descriptor the fourth slot is
-    excluded from the count and never observed by the kernel. Prove
+    and `revents = 0`. With no network descriptor set the fourth
+    entry's `fd = -1` and exclude that entry from the count. Prove
     that the first three entries and the fourth when present carry the
     matching input descriptors. Call `poll` once with count 3 or 4 as
-    appropriate. Refuse timeouts outside 1–250 integer milliseconds
-    before the call, including signed conversion overflow. Leave
-    descriptor ownership, mode and contents alone. No pointer escapes.
+    appropriate. Each wrapper has its own inventory module and site
+    ID. The count predicates distinguish their calls: 1 for row 30,
+    3 or 4 for row 31. Refuse timeouts outside 1–250 integer
+    milliseconds before the call, including signed conversion
+    overflow. Preserve descriptor ownership, mode and contents. The
+    call retains no pointer.
 
     Read errno immediately on `-1`. Return `Interrupted` for `EINTR`
     with no retry and a system error for other errno values. On every
@@ -2019,11 +2023,12 @@ before their own rows or sheets can be included.
     [ADR 0018](0018-mount-poll-result-fuzz-target.md). Check every
     role's bits singly and together, optional absence, timeout and both
     errno paths. The Miri stand-in checks argument order, active count,
-    zeroed outputs, a single call on interruption and refusal before the
-    call for invalid timeouts. Plant swapped roles, a wrong count, a
-    retry on interruption, and acceptance of zero, negative and above-cap
-    timeouts. Under ADR 0011, prove the ABI with `poll.h` on each Linux
-    target separately, alongside native successes, failures and refusals.
+    the excluded slot's `fd = -1`, zeroed outputs, a single call on
+    interruption and refusal before the call for invalid timeouts.
+    Plant swapped roles, a wrong count, a retry on interruption, and
+    acceptance of zero, negative and above-cap timeouts. Under ADR 0011,
+    prove the ABI with `poll.h` on each Linux target separately,
+    alongside native successes, failures and refusals.
     Record kernel wake, timeout and idle-cost evidence as specified in
     [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait).
     *Revisit if:* a safe equivalent ships, a required role or wait bound
@@ -2664,14 +2669,14 @@ decision and a change to this point (point 7).
    msghdr` and `struct cmsghdr` are declared per C library: glibc and musl
    give the same sizes and offsets on these targets but different field
    types and musl's padding fields (Context), which the wrapper zeroes.
-   Each implementation declares `struct pollfd` and `nfds_t` for its
-   target: row 7's on macOS, row 23's per C library on Linux as
-   `struct msghdr` is, and row 30's as one shared Linux declaration for
-   both C libraries; `nfds_t`'s type differs from macOS's, and point
-   5.6's native check on each of the four allowlisted Linux targets is
-   what proves row 30's shared declaration on both glibc and musl
-   (Context). No
-   upstream crate's tests stand behind them.
+   Row 7 declares `struct pollfd` and `nfds_t` for macOS. Row 23
+   declares them per C library on Linux, as it does `struct msghdr`.
+   Rows 30 and 31 each use a row-local Linux declaration shared by
+   both C libraries, with the same type and layout across the two
+   rows. Linux's `nfds_t` differs from macOS's. Each row owes point
+   5.6's native proof of its own declarations on all four Linux
+   targets. The count argument distinguishes sheet 30 (1) from
+   sheet 31 (3 or 4).
 3. **A target allowlist.** For Cargo builds that select a built-in
    triple, the crate compiles for these targets only, all 64-bit, and
    the build refuses every other built-in triple (amended 2026-11-22;
@@ -3153,7 +3158,7 @@ no macOS or Windows component's status: that is the owner's (below).
 | Component | Linked how | (a): candidate Major Component | (b): serves-only route | (b): Standard Interface route | Status |
 |---|---|---|---|---|---|
 | Linux kernel (`syscall` for `getrandom`, `capset` and `capget`, with the other Linux calls in the closed list through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
-| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26, 29 and 30) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
+| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26, 29 to 31) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
 | musl (static Linux build) | statically, into the binary | not assessed | not assessed | not assessed | The static build is assessed under musl's own licence (MIT, GPLv3-compatible) and its notices, which travel with the binary (ADR 0001, "Releases"), without relying on the System Libraries exception. CONFIRMED (licence); notices are the Linux packaging decision's |
 | macOS libSystem (clocks, dump limit, peer credentials, `poll`, `dns_sd`, unified logging) | dynamically | OPEN: ships with macOS; whether it is packaged with a Major Component (the kernel or the operating system's core) and not part of it is not verified. Apple's statement that it does not support statically linked binaries is UNVERIFIED (to be inspected at source). | OPEN: libSystem offers much more than enabling use with the kernel | OPEN: some calls are POSIX (`poll`, `setrlimit`, `getsockopt`; rows 7, 11, 16), others Apple's own (`clock_gettime_nsec_np`, `dns_sd`, unified logging; rows 2, 7, 5); per interface, not verified | owner's decision; UNVERIFIED |
 | macOS Security.framework (`SecRandomCopyBytes`, row 9) | dynamically | OPEN, as for libSystem | OPEN: a framework with broad functions | OPEN: not verified for this interface | owner's decision; UNVERIFIED |
@@ -3351,16 +3356,31 @@ no macOS or Windows component's status: that is the owner's (below).
 
 ## Review
 
-- **Proposed (#632): row and sheet 31.** Class S, strongest tier.
-  The owner accepts by approving the merge. Two independent families
-  that wrote neither the proposal nor the affected decisions and a
-  security review are due. Sweep the mechanism list (points 1.3 and
-  5.5, ADR 0004 C5.5), the ordered table, both inventory mirrors of
-  identity, the validator ADR chain, and the caller's scheduling spec.
-  ADR 0011 governs the implementation's base and merge-candidate
-  comparisons. The implementer pins the approval before writing the
-  site. The inventory and fuzz gates continue to key implementation
-  obligations to per-target status.
+- **Proposed (#632): points 1.3, 2, 5.2 and 5.5, row and sheet 31.**
+  Class S, strongest tier. The owner accepts by approving the merge.
+  Mythos 5.2 (0 blockers, 2 majors, 6 minors) and Neon (0 blockers,
+  3 majors, 2 minors) both returned FAIL and SECURITY FAIL on the
+  initial proposal. All findings were accepted. The repair bounds
+  the pause, keeps row 30 for active calls, ties the idle interval to
+  the proposed #476 rule, makes the device flag an open caller proof,
+  and specifies terminal roles and the first UDP error receive.
+  It also repairs probe metadata, outcome checking and runner refusal.
+  Repair verification and hosted evidence are due.
+  - **Sweep.** Searched for `linux-poll-mount`, `sheet 31`, `#632`,
+    `struct pollfd`, `nfds_t`, `call(poll, 1)`, and `0018`. The mechanism
+    list and the C5.5 amendment agree. The ordered row, JSON and expected
+    identity already agree. Point 5.2 now specifies the declarations
+    shared across C libraries, sheet 31 distinguishes the waits by count and
+    gives the unused entry a sentinel, and the glibc accounting includes
+    the row. The index and validator cross-references record the
+    proposed amendment. The existing row 30 and the route wait retain
+    their own sheets and callers. Scheduling 5.7a and its Review record
+    the dispatch and pacing repairs.
+  - **Actors.** The maintainer lands the approval and records its pin.
+    Contributors and agents compare the row at base and merge candidate
+    before implementation under ADR 0011. The OS bots check the approved
+    header mirror and will check the implemented calls by site ID and count.
+    The fuzz gate takes the new appendix at implementation (ADR 0018).
 
 - **Amended 2026-12-28 (#626): point 2, sheet 30 (`linux-poll-read`),
   and point 5.2.** The change that implements the row changes one rule of

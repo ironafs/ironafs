@@ -43,9 +43,18 @@ that same change.
 
 ## Review
 
-- Class S reviews pending. The amendment's sweep covers the point 6.5
-  extension chain, sheet 31, the appendix reader and the implemented-site
-  registry. At approval the appendix is prospective.
+- Class S repair verification pending. See ADR 0005's Review for the
+  Mythos and Neon verdicts on the initial proposal.
+  - **Sweep.** Searched `point 6.5`, `appendix supplement`, `0017`,
+    `0018` and `linux-poll-mount`. ADR 0005, sheet 31, ADRs 0008, 0010
+    and 0017, and the index point to the proposed extension. The
+    current appendix reader and registry cover implemented sites.
+    The implementation must add the new supplement reader as specified
+    in Consequences.
+  - **Actors.** The maintainer reviews the Firm extension and accepts
+    by merge. Contributors and agents register the owned fixture and
+    its seeds in the implementing change. The manifest and replay bots
+    check the registry when the site is implemented.
 
 ## Appendix: site row for #45
 
