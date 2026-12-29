@@ -24,7 +24,7 @@ Amended 2026-12-28 (#626): C5, point 5.
 Amended 2026-12-29 (#632): C5, point 5.
 Amended 2026-12-29 (#633): C4, C7, C11 and C27.
 Amended 2026-12-29 (#498): C4 and C37.
-Amended @@OWNER@@ (#240): C37, point 1, and O45, point 3.
+Amended 2026-12-29 (#240): C37, point 1, and O45, point 3.
 
 ## Context
 
@@ -691,14 +691,16 @@ invariant.
     evidence and the verdicts are in the
     [#632 review record](../reviews/2026-12-29-632-one-mount-wait.md).
 
-- **Amendment, @@OWNER@@ (#240).** C37, point 1, assigns the request
+- **Amendment, 2026-12-29 (#240).** C37, point 1, assigns the request
   deadline's clock. O45, point 3, states when a request completes if
   suspend crosses its deadline. Evidence: C39, point 3, and
   [vfs-contract.md](../specs/vfs-contract.md#58-the-request-table-deadlines-and-the-completion-owner),
   5.8, points 2, 4 and 10, agree with the simulator ordering in
   [seams-and-scheduling.md](../specs/seams-and-scheduling.md#56-the-scheduling-model-under-the-simulator),
   5.6, point 7. See their 10.5 cases for the clock and suspend order.
-  Review rounds and revisions: @@OWNER@@. Owner approval: @@OWNER@@.
+  Review rounds and revisions:
+  [review record](../reviews/2026-12-29-553-240-idle-and-stop.md).
+  Owner approval: by merge.
   - Sweep: searched ADR 0004, C37, O45, #240, Q1, Q3 and the old wording.
     Updated both indexes, `vfs-contract.md` sections 1, 2, 3, 5.8, 9,
     10.5, 11 and Q1, and `seams-and-scheduling.md` sections 2, 5.4,
