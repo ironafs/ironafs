@@ -1091,7 +1091,7 @@ encoding is the simulator's specification's.
 
    pub enum NotSentCause {
        Deadline, Cancelled, Admission, Closed, ClockFailed,
-       Security(SecurityFailure), ProtocolViolation,
+       Security(SecurityFailure), ProtocolViolation, SocketGap,
    }
 
    pub enum NoReplyCause {
@@ -1113,6 +1113,9 @@ encoding is the simulator's specification's.
      that the call was rejected; how an unprotected BUSY may act is the
      Rx specification's and ADR 0006's, and the call then ends by the
      rules of point 4.
+   - `NotSent(SocketGap)` refuses first hand-off for stale or absent
+     empty-receive evidence. The mount gives `Stale` as for a crossed
+     ticket, with the same retry rules. This leaves the lasting veto unchanged.
    - `ironafs-client` maps these per RPC to the contract's errors (C46,
      point 1): for a fetch, `NoReply` is "timed out" or "unreachable",
      except `NoReply(ReplyTooLarge)`, which is never retried as either: the
@@ -1151,15 +1154,22 @@ encoding is the simulator's specification's.
 
    **Direct owner** `[OWN]`. In the evidence program and lab mount,
    `begin(call)`, `turn()` and `take()` are separate owner steps.
-   `begin(call)` queues, `take()` settles, and `turn()` sends before
-   reading. An idle-service turn drains first if no receive has found the
-   socket empty, as at startup, or its pre-receive sample is at least
-   1 boot second old at turn entry. Use first mount 5.10, point 5's budget
-   and draw a send or reply only after `WouldBlock`. The idle owner turns between
-   requests and before local completions. Apply the
-   [count rule](callbacks.md#the-single-threaded-mount) on every sample.
-   Report failed helper or guard samples in that step and stop under
-   first mount 5.10, point 3.
+   `begin(call)` queues and `take()` settles. An idle owner turns
+   between requests and before local completions. Apply the [count rule](callbacks.md#the-single-threaded-mount)
+   at every sample. Report helper or guard sample failures in that step
+   and stop under first mount 5.10, point 3.
+
+   A turn sends first under Rx Q1, row 9. An idle owner drains first
+   when its entry sample fails the mount's freshness check, as at startup.
+   Receive in batches of at most `rx.read_batch`, up to 1,024 receives.
+   A staged outcome, stop or cutoff ends the drain early. A pending
+   idle reply leaves it running. After each batch run due timers and
+   expiry, then send queued ACKs and retransmissions of handed calls
+   under Rx section 6, point 11 and the usual send guards. Draw a first
+   request hand-off or idle reply only after `WouldBlock`. At the budget
+   without `WouldBlock`, end the turn without drawing either. The work
+   waits for a later empty receive or its own deadline. Only the request's
+   drains in first mount 5.10, point 5 give `Stale` at their budget.
    `fetch` drives these steps and refuses a connection of the wrong
    server kind before any send. The owner's steps provide the exclusion
    of the call guard and send lock below. The caller runs `close`

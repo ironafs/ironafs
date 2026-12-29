@@ -690,19 +690,22 @@ buffer is loss before Rx. A report carried on a later datagram takes
 effect on receipt. Name the loss source and network observer in the
 build's evidence. Without a network observer local changes go unseen (#97).
 
-**Socket gap.** Sample before receiving. Use the later of the last empty
-receive's sample (initially the open sample) and the last gap advance. Each sample
-at least 1 boot second past that reference advances the count and becomes
-the reference. Freshness requires an empty receive whose pre-receive
-sample is less than 1 boot second old at the guard.
+**Socket gap.** Sample before receiving. A rise in `Stamp.doubt.boot`
+clears the empty-receive evidence and sets the reference to that sample.
+Start from the open sample. Use the later of the reference and the last
+empty receive's pre-receive sample in that doubt count. A sample at least
+1 boot second past that reference advances the count and becomes the
+reference. At turn entry and at the guard, freshness requires a
+pre-receive sample of an empty receive with the same boot doubt,
+no later than the check sample and less than 1 boot second old.
 
-- Check freshness at the first hand-off of a new request, the send of
-  an idle reply and the claim of a fileserver result.
+- Check freshness at first hand-off (including after `WouldBlock`),
+  an idle reply send and the claim of a fileserver result.
 - All other actions skip it, including all outgoing ACKs, retransmissions,
   same-hold repeats after a socket error and local refusals without a
   fileserver result.
 
-A freshness failure at the send guard returns `NotSent` for a new request
+A freshness failure at the send guard returns `NotSent(SocketGap)`
 or discards the idle reply. A socket never found empty blocks these sends
 and claims. Apply expiry before input or send and check readiness at claim.
 This check replaces the daemon heartbeat for this owner.
@@ -711,9 +714,12 @@ An ACK, PING, ABORT, BUSY, duplicate reply, silence or loss of trust alone
 raises nothing when identified as such. Separate observations of loss
 or change still count.
 
-**Request checks.** At first hand-off, after the guard sample, bind
-the fileserver ticket to the count, period, connection, permit, deadline
-and doubt. Keep it through post-send and retransmission. A planned send checks every earlier request ticket.
+**Request checks.** After the guard sample and earlier-ticket checks,
+bind the fileserver ticket to the count, period, connection, permit,
+deadline and doubt at first hand-off. After `WouldBlock` nothing was
+handed off. On the next attempt recheck freshness and earlier tickets
+and bind afresh. Keep the handed ticket through post-send and
+retransmission. A planned send checks every earlier request ticket.
 Check tickets again on return before use and at claim, including
 for object-dependent errors. Plain location tickets use first mount
 5.6, point 7. Before claiming a fileserver result, drain to `WouldBlock`
@@ -733,6 +739,8 @@ ticket and keeps the plain location tickets.
 | Loss | A receive error other than `WouldBlock` or `Interrupted` advances before a later empty receive. During a request it crosses a held ticket. Between requests compare the count. | Ignore a receive error. |
 | Flood | A full drain cannot claim a reply. | Treat the limit as empty. |
 | Clock gap | Answer a question that wakes the owner after an idle wait of at least 1 s in the same turn, after an empty receive. A startup request also sends after an empty receive in that turn. Hold 1 s between the empty receive and the request guard: `NotSent`, no packet. Hold 1 s between the sample and an empty receive: that receive supplies no fresh evidence. Two 0.99 s steps without an empty receive count a gap. | Draw the send before receiving. Sample after receiving. Let an advance refresh the evidence. Reset at step entry. |
+| Boot doubt | Regress the boot clock after an empty receive. That evidence is gone, the count advances and the regressed sample starts the next gap. Require an empty receive with current boot doubt before a new hand-off. | Keep the evidence across the rise. |
+| Drain-first sends | Enter with empty-receive evidence over 1 s old and more than two batches waiting for a live handed call. Its ACKs go out between batches. It completes before `WouldBlock`, ending the turn. Send a waiting first request only after an empty receive in a later turn. | Send nothing before `WouldBlock`. Draw the first request between batches. |
 | Clock fault | Fail a sample before work, at a send guard or during idle wait. Stop before discard and send no further packet. | Retry the wait or send. |
 | Change | A qualified incarnation difference advances at the location reply before use or rejection. An equal or missing value raises nothing. An observed route change, entry to Closing or stop advances and rejects a staged result. | Omit a required advance, or advance on an equal or missing location value. |
 

@@ -1081,9 +1081,9 @@ this page's `[OWN]` where no other tag stands.
    or handed Rx `NoReply(ProtocolViolation)`. Also defer it after silence.
    Silence requires hand-off and a timeout without a complete reply or
    matched abort, including at the kind deadline. Classify the underlying
-   end of the call. A local cancel, clock fault or doubt, policy or permit loss,
-   admission loss or link closure follows the ordinary checks and records
-   no kind failure for that event, even if reported as a protocol violation.
+   end of the call. Local cancel, clock fault or doubt, `NotSent(SocketGap)`,
+   policy or permit loss, admission loss or link closure follow the
+   ordinary checks with no kind failure record, even on protocol violation.
    The mount returns the refusal for the driver to hold as the page's error,
    even if later samples are good. The held error still claims the deadline
    and applies the process cutoff at the last check.
@@ -1174,7 +1174,8 @@ this page's `[OWN]` where no other tag stands.
    destination other than the two model endpoints before hand-off, whatever
    a location reply says. The model transport refuses it again as a last
    guard. In the lab use 5.11. Refusal ends an unsent call as `NotSent`
-   or a call that may have sent as `NoReply`.
+   or a call that may have sent as `NoReply`. `NotSent(SocketGap)` gives
+   `Stale` without closing the link or changing the retry rule of point 2.
 7. **What arrived in the idle interval** `[OWN]`. In the lab mount, count and
    discard queued calls from the server before the next request can start a
    call of its own. Apply the before-drop fence even to these packets. No
