@@ -16,7 +16,8 @@
 //!
 //! - the **boot** clock counts time the machine was suspended. Every
 //!   deadline a server grants (callbacks, tokens, location lifetimes,
-//!   locks) counts on it: [`BootInstant`], [`BootDeadline`];
+//!   locks) and every OS request's deadline count on it: [`BootInstant`],
+//!   [`BootDeadline`];
 //! - the **awake** clock excludes suspend. Round-trip and retransmission
 //!   timers count on it, so a timer does not fire a burst on waking:
 //!   [`AwakeInstant`], [`AwakeDeadline`];

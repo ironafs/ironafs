@@ -56,8 +56,8 @@ pub type BootInstant = MonotonicInstant<Boot>;
 pub type AwakeInstant = MonotonicInstant<Awake>;
 
 /// A deadline on the boot clock: for every lifetime a server grants
-/// (callbacks, tokens, location lifetimes, locks), so a night asleep counts
-/// against it (ADR 0004, C37, point 1).
+/// (callbacks, tokens, location lifetimes, locks) and every OS request's
+/// deadline, so suspend counts against it (ADR 0004, C37, point 1).
 ///
 /// ```
 /// use core::time::Duration;

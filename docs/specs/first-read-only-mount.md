@@ -32,6 +32,7 @@ this mount only.
 | C22, point 7 | "the cookie is checked against the handle's own snapshot, not against the directory's live version." As ADR 0016, point 1, supersedes it in part | Firm | 5.9 |
 | C24, points 3 and 7 | "Weak evidence never evicts another context's data or the pool's, never retires their handles"; "Nothing the callback service receives, probe or break, raises it; such input may only lower trust." | Firm | 5.6, 5.10 |
 | C33, point 7 | "keeps volume location entries with lifetimes"; "Busy and offline answers are retried with jittered backoff up to the deadline." | Working | 5.6 |
+| C37, points 1 and 5 | "a **boot clock that counts suspend,** for every deadline a server grants (callbacks, tokens, location lifetimes, locks) and the deadline of every request from the operating system (C39, point 3)"; "no new deadline is set until a valid sample returns" | Working | 5.2, 5.3, 5.10 |
 | C39, point 2 | "**Ingress is separate from execution.**" Not followed: 5.3, point 6 | Working | 5.3 |
 | C40, point 2 | "A context's local parts are what the operating system **attests** for a request or a connection, never what a caller asserts (C41)." | Firm | 5.2 |
 | C46, point 4 | "**A failure never looks like success:**" | Working | 5.8, 7 |
@@ -150,7 +151,7 @@ purges, writes, other systems or layers in their own process.
 ### 5.2 One request, from the device to the device
 
 1. **Receive and decode.** The codec's checks come first (fuse-codec.md, 5.4).
-   What the driver can answer without the core it answers now (5.12).
+   The driver answers local requests here (5.12). Stops use 5.4, point 5.
 2. **Sample the clock.** The deadline is this sample plus 20 s on the boot
    clock (5.3), capped in the lab by 5.11. If the sample fails before cutoff,
    the answer is `TimedOut` and the next request takes its own sample. FORGET
@@ -255,7 +256,7 @@ purges, writes, other systems or layers in their own process.
 
    If one fails, its error takes the place of the held reply, for the same
    request, and what was set aside is dropped. One reply is finished, once,
-   subject to the lab process cutoff (5.11).
+   subject to the stop rules of 5.4 and the lab process cutoff (5.11).
 8. **Write,** once and at once `[OWN]`. Only "the whole length" means that the
    reply was **accepted**. Every other result (`ENOENT`, `ENODEV`, a shorter
    length, any other error) leaves open what the kernel took: nothing is
@@ -307,7 +308,8 @@ a server snapshot.
    - once from its start until INIT has settled the protocol or failed;
    - from the return of each later receive until the next receive begins, so
      also for a request without a reply (FORGET, BATCH_FORGET, INTERRUPT);
-   - anew, for a fresh 30 s, from the end of the loop until the process ends.
+   - anew, for a fresh 30 s, before closing on stop and until the process
+     ends, even if it was idle (F96).
 
    The mount program does this in its own `Device`, around `receive`;
    `serve_direct` tells it when the protocol is settled. After INIT, an
@@ -323,27 +325,9 @@ a server snapshot.
    **not** followed: here a slow server holds up interrupts, forgets and
    releases. The line is about the threads of `ironafsd`; the exception is for
    the mount program alone, which is never shipped `[OWN]`.
-7. **Idle service** (F92 to F94). The serving thread checks the device
-   without blocking. An empty device is distinct from EOF and errors.
-   Run bounded owner turns (seams 5.4, points 4 and 5).
-   When nothing is ready, start the idle deadline at a fresh full clock
-   sample. Ask to wait at most 1 ms awake, shortened to the earliest
-   due expiry, due answer or sending mark. Compare time left on each
-   timer's own clock. If anything is due, turn without waiting.
-
-   A request, a datagram, a due timer or a stop can end the wait sooner.
-   Check sources the wait cannot watch before and after each short pause.
-   Use row 30 of [ADR 0005](../adr/0005-ironafs-os.md) where its guards
-   allow it. A readiness hint supplies no input. After an empty hint,
-   pause for the bounded duration before waiting on that source again.
-   Take a full sample again after every wake. Apply cutoff and terminal
-   faults (5.10, point 3), then stop, then ready work. A fired shutdown
-   cancel is the stop signal. Include it in the call's cancel watch.
-
-   The idle deadline stays in the driver. A request keeps its own first
-   arrival through every wait and retry. The idle sample cannot set or
-   extend a request deadline or any Rx timer. The sampling function and
-   its call sites keep the rules of seams 5.3.
+7. **Idle service** uses the [mount owner's wait](seams-and-scheduling.md#57a-the-linux-mount-owners-wait).
+   The device and core entry points are in 5.5, point 5. A request keeps
+   its first arrival through every wait and retry (F94).
 
 ### 5.4 The two processes, and how they end
 
@@ -369,7 +353,8 @@ a server snapshot.
    test. That everything ends is claimed only for a kernel where the tests
    showed it.
 4. **What ends the loop** (F47, F59, F95 and F96):
-   - receive returns the end of the device, or any error but `EINTR`;
+   - receive returns the end of the device or an error other than `EINTR`
+     (5.5, point 5);
    - DESTROY, or an INIT that is refused. The reply that only names our major
      version refuses nothing: another INIT follows;
    - a write that was not accepted;
@@ -379,22 +364,30 @@ a server snapshot.
      better `[ADR 0015, point 2: Firm]`;
    - a driver that reports more entries than the page had (A7);
    - the stop signal;
-   - an idle-service terminal stop (5.10, point 3), or the process
-     cutoff (5.11).
-5. **Order at stop** (F48, F59, F95 and F96). The cutoff takes precedence
-   (5.11). Otherwise stop taking requests and handing off packets. On an
-   ordinary stop, settle a reply already owed by 5.2, with one write if
-   still due and the device is usable. Finish a received forget or
-   release as usual. A stop signal gives other unclaimed requests
-   `Interrupted`, subject to the deadline check. Never retry an uncertain
-   write. On a terminal stop, discard the held reply.
+   - a wait ends service (seams 5.7a, point 6);
+   - a terminal stop (5.10, point 3), or the process cutoff (5.11).
+5. **Order at stop** `[OWN]` (F48, F59, F95 and F96). The process cutoff
+   takes precedence (5.11, point 5), then a terminal stop. Every other end
+   in point 4 is an **ordinary stop**. At an observed stop no claimed
+   reply remains to write (5.2, points 7 to 9).
 
-   Enter Closing and finish the purge in order (seams 5.4, point 5).
-   Revoke permits and release calls, queued replies, handles and node
-   holds without another wait. Close the socket and device and end the
-   child. The parent detaches after the child ends. At a hard cutoff,
-   process exit releases the child's resources and the kernel fails
-   pending requests.
+   1. Take no further request and send no packet, including ACKs and
+      callback replies. Arm the helper as in 5.3, point 4.
+   2. Shut down the owner. Enter Closing if Open, revoke permits, purge
+      calls and queued replies, and close the socket (seams 5.4, point 5)
+      `[ADR 0015, points 2 and 5: Firm]`.
+   3. At a terminal stop discard the held reply and write nothing. At an
+      ordinary stop finish a received forget or release as usual. If the
+      device is usable, write at most once: the reply owed for DESTROY,
+      refused INIT or release, or `Interrupted` for another request in
+      hand. Drop that request's held answer. Its deadline error takes
+      precedence over `Interrupted` (5.2, point 7.2). Apply stop precedence
+      again at the write. Never retry an uncertain write.
+   4. Release handles and node holds, close the device and end the child.
+      The child ends with success only if the loop ended by DESTROY or
+      the end of the device and every write was accepted. The parent
+      detaches as in point 1 and reports other child ends as failures
+      (5.11, point 5).
 
 **OBSERVED (B11).** In the cutoff run the process ended by itself near
 the sending mark, before the independent cut. The mount was gone when
@@ -432,8 +425,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
        fn release(&mut self, kind: HandleKind, node: NodeId, handle: &HandleCap)
            -> Result<(), VfsError>;
        /// Last for every request, also a failed one or one without a reply.
-       /// Empties the caller's slot. `true` ends the loop.
-       fn end(&mut self) -> bool;
+       /// Empties the caller's slot. Gives the cause if the loop must stop.
+       fn end(&mut self) -> LoopStep;
+       /// One owner step while no request is in hand (seams 5.7a).
+       fn idle(&mut self, probe: IdleProbe) -> LoopStep;
    }
    ```
 
@@ -455,7 +450,8 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    to the ordinary encoder. A fit that encodes no entries follows the
    codec's empty reply rule without asking for kinds. An error in place
    of the answer follows 5.2, point 7. Call `check` only after encoding,
-   then write, settle and end in the usual order. The lab cutoff is
+   then write, settle and end in the usual order. A stop before claim
+   uses 5.4, point 5 instead. The lab cutoff is
    outside this entry point and trait (5.11).
 3. **The driver's own handle map** (handle number to kind and capability)
    follows 5.2: room before the write, the entry after it, and out again only
@@ -464,6 +460,18 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 4. **READDIR with a size below 280 bytes,** the largest single record, gets
    `EINVAL` before the core is asked `[OWN]`. So a reply is empty only at the
    end of a listing.
+5. **Idle-service entry points** `[OWN]` (F92 and F93). The parent opens
+   the device with `O_NONBLOCK` (seams 5.7a, point 5). Give the owner a
+   borrow of that device for the wait. Receive reports `WouldBlock` as
+   no request, distinct from EOF or an error. With no request in hand,
+   `serve_direct` calls `idle`. A continue result allows one receive.
+   `IdleProbe` says first turn, empty or interrupted. On empty or
+   `EINTR`, return to `idle` with that outcome. `LoopStep` gives continue
+   or stop with its cause, including from `end`.
+
+   The mount program supplies the stop cancel to `serve_direct` and the
+   owner. Only tests fire it in this build. Seams 5.7a, point 6 supplies
+   the channel wake. No source in this build raises a need to rebind.
 
 ### 5.6 Where the volume is
 
@@ -1186,13 +1194,13 @@ this page's `[OWN]` where no other tag stands.
    [callbacks.md](callbacks.md#the-single-threaded-mount) and Rx 5.10,
    point 11 in place of this point's silence and point 7's discard.
    Its receive-loss rule also applies during point 5's drain.
-   A failed full sample, exhausted count or period, or a needed rebind
-   ends idle service for the run (F95 and F96). On sample failure,
-   advance the count before discard and give both Rx roles ClockFault.
-   Latch the veto on clock failure or exhaustion. Use 5.4,
-   point 5. There is no recovery wait, even if only wall or awake time
-   failed. Refuse new work and fail old deadlines. Stop expiry and answer
-   timers, sends and device replies. Closing and release need no valid sample.
+   A failed full sample, a wait that returns `ClockFailed`, an exhausted
+   count or period, or a needed rebind is a **terminal stop**. It ends the
+   owner and serving process by 5.4, points 4 and 5 (F95 and F96).
+   On clock failure advance the count before discard and give both Rx
+   roles `ClockFault`. Latch the veto on clock failure or exhaustion.
+   No wait for recovery. Refuse new work, fail old deadlines and stop
+   timers. Closing and release need no valid sample.
    For the idle-service owner only, this replaces the fault outcomes
    of 5.2, points 2 and 7.2 and 5.4, point 4.
    Require exit without a reply for sample failure in F1 and F2 or count
@@ -1510,8 +1518,8 @@ s. K: on a kernel with the mount program. Each must fail when a fault beside it
 is planted `[OWN]`. F21, F27, F33 and F36 to F38 keep the one-volume checks
 of refusals and connections. F32 uses the one-volume routing rule. F56 to
 F61 cover the lab limits. F62 to F72 add the two-volume case. F73 to F91
-cover listing kinds. F92 to F96 cover idle waits and stops. Inspect sent
-packets, the reply and any table changes.
+cover listing kinds. F92 to F96 cover idle waits and stops (table in
+10.5). Inspect sent packets, the reply and any table changes.
 F34, F35 and F57 exercise the same send guards past qualification.
 
 | Id | Order of events | Result | Test | Planted fault |
@@ -1653,6 +1661,7 @@ Section 1 names the section that keeps each; these are the tests.
 | C22.7 as ADR 0016 has it | F6, F29, F40 to F45, F73 |
 | C24.3, C24.7 | F29, F39 |
 | C33.7 | F3, F31 |
+| C37.1, C37.5 | F1, F2, F94, F95 |
 | C46.4, L1.2 | F23, F24, F26, F40, F44, F46, F74, F75, F79, F81 to F83, F85, F91; `absent_times_stay_absent` |
 | N28.4 | F25, F71 |
 | N41.4, N41.9 | F17 |
@@ -1677,16 +1686,24 @@ F41 what is refused.
 
 ### 10.5 Acceptance cases
 
-For idle service, record the wait, receipt, claim and stop order. Run
-each case with and without its planted fault.
+For idle service, record the wait, receipt, claim and stop order. Use
+[seams 5.7a, point 8](seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
+for wake, interval and dispatch cases. Run each plant separately.
 
-| Id and test | Must be seen | Planted fault |
+| Id and venue | Must be seen | Planted fault |
 |---|---|---|
-| F92 `idle_wait_wakes` | A quiet turn waits to its horizon. An earlier request, datagram, expiry, answer or stop wakes the turn directly or at its next recheck. An expiry or answer due at entry skips the pause. Check cutoff and stop before work | ignore the earlier due timer |
-| F93 `idle_hint_is_not_input` | Repeated empty hints make bounded pauses. Empty device checks after INIT leave the helper resting | repoll at once after every empty receive |
-| F94 `idle_start_never_reaches_a_request` | Wake for a request and retry near its deadline. Every call keeps the first arrival and the deadline expires on time | give a retry the idle start |
-| F95 `idle_fault_ends_without_wait` | Fail boot, awake and wall reads separately, at entry and on wake. Repeat with held work, needed rebind and exhausted counts. End before another wait, send or device reply, even if the clock recovers. A fault observed by the serving thread reaches both Rx roles and fails old deadlines. Purge and release finish, or cutoff closes the child and the kernel fails pending requests | retry on `ClockFailed` |
-| F96 `stop_settles_then_releases` | Stop while idle and with a request owed, also a release. Repeat with an uncertain write and with cutoff. No new work. Trace one owed reply when allowed, then purge and release before exit. No second write or reply at cutoff. Parent detaches | return without releasing the binding's holds |
+| F92 kernel mount | With the actual opener, let a ready request withdraw before receive. Read `WouldBlock`, return to the owner step and serve the next request. See seams 5.7a, points 5 and 8 | treat `WouldBlock` as EOF |
+| F93 model | After INIT hold the device empty beyond the helper's interval. The child still serves a request when one arrives | arm the helper on an empty check |
+| F94 model | Wake for a READ, delay a retransmission to just before the original deadline and deliver the result after it. Complete the request with `TimedOut` and no bytes | rebuild the deadline from a fresh sample at retransmission |
+| F95 model | Fail boot, awake and wall reads separately, including inside the short pause. With held work, also fire stop. Terminal stop beats ordinary stop and writes nothing. The clock fault reaches both Rx roles and the mount exits even if the clock recovers. Inject exhaustion and a needed rebind in the model | write the held reply on terminal stop |
+| F95 model | Return `ClockFailed` from the short pause and keep the clock failed. Observe exit without another wait | retry the pause |
+| F96 local sockets | Stage an ACK and a callback reply and fire stop while idle or with a read held. Observe no new packet, and revocation, purge and socket close before the device write | write the stop reply before closing the owner |
+| F96 model | Stop while idle and hold Closing. The armed helper ends the child at its bound | leave the helper resting |
+| F96 model | Stop before claim. Check `Interrupted` before the request deadline and its error after it. Finish a received release or forget in the same stop path | use the staged success for the unclaimed read |
+| F96 model | Observe zero handle and node holds before child exit | skip release of the binding's holds |
+| F96 model | Return a short write for the final device reply. Observe one write attempt and a failed exit | retry the uncertain write |
+| F96 model | With accepted writes, device EOF succeeds and a receive error fails | treat EOF as a receive error |
+| F96 kernel mount | Accepted DESTROY can succeed. A stop token, refused INIT, terminal stop or uncertain write fails. Check detach and the cutoff cases of F59 | report a token stop as success |
 
 On a real kernel mount, under 5.11, with the model servers in the child:
 
@@ -1808,7 +1825,7 @@ induced failed item.
 
 ## 11. Revisit if
 
-- What ADR 0004 names as the cause to revisit C20, C39 or L5 comes about.
+- What ADR 0004 names as the cause to revisit C20, C37, C39 or L5 comes about.
 - The abort codes are established: 5.6, points 3 and 6; 5.8, point 9.
 - A second thread that serves, a second context, a volume outside 5.1, or a
   cache is wanted. Recheck the argument of 5.2 and C39, point 2.

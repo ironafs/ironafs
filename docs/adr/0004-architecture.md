@@ -651,12 +651,17 @@ invariant.
   [seams-and-scheduling.md](../specs/seams-and-scheduling.md#56-the-scheduling-model-under-the-simulator),
   5.6, point 7. See their 10.5 cases for the clock and suspend order.
   Review rounds and revisions: @@OWNER@@. Owner approval: @@OWNER@@.
-  - Sweep: searched for ADR 0004, C37, O45, #240 and the old clock and
-    deadline wording. Updated the ADR index, the quotes and revisit
-    triggers in the VFS, seams, testing, DNS, keepalive and wire-time
-    specifications, and VFS Q1 and seams Q3. C39, ADR 0005's clock
-    context, ADR 0015 row 5, the mount's cutoff and the clock seam's
-    API stay as stated. Earlier review records retain their evidence.
+  - Sweep: searched ADR 0004, C37, O45, #240, Q1, Q3 and the old wording.
+    Updated both indexes, `vfs-contract.md` sections 1, 2, 3, 5.8, 9,
+    10.5, 11 and Q1, and `seams-and-scheduling.md` sections 2, 5.4,
+    5.6, 10.5, 11 and Q3. Updated citations or triggers in
+    `first-read-only-mount.md`, `testing.md`, `dns-client.md`,
+    `keepalive-and-server-time.md` and `wire-time.md`. Updated the
+    clock comments in `crates/ironafs-time/src/lib.rs`,
+    `crates/ironafs-time/src/instant.rs` and `crates/ironafs-os/src/clock.rs`.
+    C37, point 4's “every boot-clock deadline” includes request deadlines
+    (VFS 5.8, point 4). Checked C39, ADR 0005's clock context and ADR 0015,
+    row 5. Earlier review records retain their evidence.
   - Actors: the maintainer, contributors and their agents, and bots all
     use the amended points in the same binding and simulator checks.
 

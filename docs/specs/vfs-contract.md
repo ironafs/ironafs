@@ -101,7 +101,7 @@ The invariants this page must keep, word for word:
    completion payloads and the caps on every value a layer supplies; the
    capabilities and how the core checks them; the request table, its
    completion owner, cancellation and deadlines, including the clock of a
-   request's deadline (the seams specification's Q3); the fence check at
+   request's deadline (ADR 0004, C37, point 1); the fence check at
    submission for a binding in the daemon's process; the invalidation
    stream's acknowledgement rules; the error mapping per operating system;
    the rule that only the composition names `Mint`, and its check; and the

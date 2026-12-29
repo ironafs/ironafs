@@ -245,7 +245,7 @@ if it is broken.
      the contract and its specification (the contract's crate is issue
      #67);
    - the clock of an operating-system request's deadline: the contract
-     specification (section 13, Q3);
+     specification (ADR 0004, C37, point 1; vfs-contract.md, 5.8, point 2);
    - the store path, its commit and stall deadlines and streamed calls:
      M3 (section 13, Q4);
    - restoring a virtual machine from a snapshot while the client runs:
@@ -702,7 +702,8 @@ encoding is the simulator's specification's.
      constructors' names may appear only where they are defined, so no
      helper there can hand the constructors to other crates. It fails
      unless all of these hold:
-     - **One named sampling function per crate.** `xtask` keeps a list
+     - **One named sampling function per crate.** Except for the mount
+       pause below, `xtask` keeps a list
        naming, by full path, at most one sampling function per crate (in
        the core, `ironafs_client::time::deadline_after`). The function
        is found by that path: at the top level of the module file it
@@ -905,6 +906,16 @@ encoding is the simulator's specification's.
    episode count of each `Stamp`: a serve that finds it moved since the
    last serve marks callbacks suspect before the answer (C32, point 5),
    and callback trust compares it (5.4, point 1).
+
+   **Mount pause exception (5.7a, point 3).** The code change must list
+   one additional private function by full path in `cargo xtask check-seams`,
+   in the direct owner. Refuse calls outside that owner's idle path.
+   Only there may a constructor take the same fresh full sample as
+   `now` and `from`. Refuse a supplied sample or deadline, an indirect
+   constructor call, or any use of the constructed deadline except as
+   the local argument to `Clock::wait`. Require an outcome-only return.
+   Neither time value may be published or passed back to a request.
+   Keep the existing list and arrival rules for every other constructor.
 
 3. **The wait protocol.** A `Watch` holds a flag and a bounded list of
    registered `Waker`s under its own internal mutex. The `Clock`
@@ -1147,9 +1158,9 @@ encoding is the simulator's specification's.
    on the awake clock inside the endpoint (C37, point 1), whatever the
    clock of the call's deadline; a call whose deadline is on the boot
    clock still retransmits at awake-clock cadence, and ends at its boot
-   deadline through point 4, across a suspend too. Which clock a
-   request's deadline is on is the contract specification's (section 13,
-   Q3); this interface works for either.
+   deadline through point 4, across a suspend too. A request's deadline
+   is on the boot clock (C37, point 1; vfs-contract.md, 5.8, point 2).
+   This interface takes a deadline on either clock.
 
 4. **One call lifecycle, one owner.**
 
@@ -1462,8 +1473,7 @@ encoding is the simulator's specification's.
    On terminal fault follow first mount 5.10, point 3. On fault or stop
    finish the purge without waiting on a clock or socket. These transitions use owner exclusion, with no cache
    lock or separate callback thread (C30, point 2; C39, point 1).
-   The direct mount's wait between requests is in
-   [first-read-only-mount.md](first-read-only-mount.md#53-waiting).
+   The direct mount waits between requests under 5.7a.
 
    The purge is verified when every fileserver connection and every
    other no-longer-permitted connection has ended, all incoming slots,
@@ -1475,7 +1485,8 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, follow five steps: (1) if
+   every latched refusal. While waiting on a live call, follow five
+   steps: (1) if
    cancellation is already set, return to the turn; otherwise save the
    boot and awake due instants, take the normal owner sample (including
    the lab cutoff check) and tick both roles in their existing order;
@@ -2396,33 +2407,36 @@ Accepted 2026-12-29 (#632) for the single-threaded Linux mount driver.
 [ADR 0005 sheet 31](../adr/0005-ironafs-os.md#2-the-closed-list) supplies
 the wait. Use it only on a turn that can serve every included role.
 
-1. **Idle bound.** Request at most 250 ms. The proposed #476 socket-gap
-   rule counts a gap after 1 boot second without an empty receive.
+1. **Idle bound.** Request at most 250 ms. The
+   [socket-gap rule](callbacks.md#the-single-threaded-mount) counts
+   a gap after 1 boot second without an empty receive.
    Schedule a nonblocking UDP receive check every 250 boot ms while
    idle. Keep this due time across wakes from other roles. Run the
    check up to 1 ms early, so that its fraction needs no wait of its
-   own (point 3). An empty
-   receive sampled at entry leaves
-   750 ms for overrun and service. Evidence age at entry, requested
+   own (point 3). An empty receive sampled at entry leaves 750 ms for
+   overrun and service. Evidence age at entry, requested
    wait, overrun and time to the next receive sample must total less
    than 1 boot second to keep freshness. A longer delay or a stream
-   that prevents an empty receive can lose it. Apply #476's count
-   and guards when it lands. Criterion 4 measures one late return,
-   actual boot and awake intervals, and quiet idle cost. The budget is
+   that prevents an empty receive can lose it. Criterion 4 measures one
+   late return, actual boot and awake intervals, and quiet idle cost. The budget is
    at most 241 wait returns and 50 ms owner-thread CPU per quiet awake
    minute. Bring misses to the owner.
 
-2. **Due times and active requests.** Sample under C37 and run stop
-   and due work first. Bound each pause by the earliest remaining
-   request deadline, Rx pacing, retransmission or keepalive timer,
-   expiry, refresh, maintenance or lab cutoff, on its own clock
-   (5.3). The lab request and cutoff use boot time. Rx pacing and
-   retransmission use awake time. Re-sample before waiting after due
-   work and after every return. Interruption keeps the original due
-   times. While a request runs, cap any wait at 1 ms. Apply stop and expiry before read, send or claim. While the
-   direct mount waits for a server answer, use row 30 as in 5.4,
-   point 5, including its existing fallback. Check the stop latch each
-   turn. The direct loop reads the next device frame only after settling
+2. **Due times and active requests.** Run one bounded owner turn
+   (5.4, point 4) before the device check and before local completions.
+   Run due work before waiting. Take a fresh full sample before each
+   wait and on return. Apply cutoff, terminal faults, count and doubt
+   rules, then stop, before computing an interval or dispatching work.
+   On a rise in doubt or episodes, turn again before waiting. Recheck
+   due work on return. Interruption keeps the original due times.
+
+   With no request in hand, use checked time left to the next expiry,
+   next answer deadline, scheduled receive or sending mark, each on
+   its own clock. If due, turn without waiting. Pass row 31 the bounded
+   integer interval (points 1 and 3). The idle state holds no `Deadline`.
+   While a request runs, cap any wait at 1 ms. Apply stop and expiry
+   before read, send or claim. Use row 30 only for a live handed call
+   under 5.4, point 5. The loop reads the next device frame only after settling
    the current request. INTERRUPT is then ignored, and FORGET, RELEASE
    and DESTROY are served in sequence (first mount 3.1, 5.3 and 5.4).
    Device end is seen on a refused write or the next receive. Keep
@@ -2431,20 +2445,25 @@ the wait. Use it only on a turn that can serve every included role.
    expired deadline forbids claiming a success. Host delay after
    claim remains the residual recorded in first mount 5.2.
 
-3. **Fractional milliseconds.** Floor the positive interval for row
-   31. If less than 1 ms fits, use `Clock::wait` on the original
-   earliest due instant with the stop watch. Readiness can wait
-   through that fraction plus host delay. Due work runs directly.
+3. **Short pause.** Floor the positive interval for row 31. If less
+   than 1 ms fits, or a turn makes no progress as in point 6, use one
+   private function of the owner. It takes and checks its own full
+   sample as in point 2. If a pause is still needed, it builds the local
+   deadline and waits with `Clock::wait` and the stop watch. Use the
+   clock of the earliest due instant if that ends the pause sooner
+   than 1 ms awake. Keep the
+   original due times. Return only the outcome. No `Deadline` or `Stamp`
+   leaves the function (5.3, point 2). Readiness can wait through the
+   short pause plus host delay.
 
 4. **Clock faults and sleep.** Apply 5.3, point 2 and 5.7, point 1.
    At the first sample after return, apply doubt and trust changes and
    re-evaluate due boot times even below the suspend threshold.
    The requested slice plus host delay bounds sampling opportunity.
-   A failed sample supplies no new deadline. **Open under #553:**
-   idle deadline startup and waiting through failed clocks. Prove
-   startup failure, faults during a wait, repeated failure and
-   recovery, and resume below and above the suspend threshold with
-   overdue boot work. Sheet 31 needs only a checked integer interval.
+   A failed full sample or `ClockFailed` ends the mount
+   ([first mount](first-read-only-mount.md#510-connections-and-a-servers-own-calls),
+   5.10, point 3). Prove startup failure, faults during a wait and
+   resume below and above the suspend threshold with overdue boot work.
 
 5. **Device readiness.** [OBSERVED, S8] On the hosted Ubuntu 24.04
    and 26.04 kernels on x86-64 and Arm64, a quiet device or a withdrawn
@@ -2466,16 +2485,15 @@ the wait. Use it only on a turn that can serve every included role.
    writer. Stop first on the latch, byte, EOF or hangup, even after
    interruption or with all roles ready. End service on a terminal
    state of the device, socket or stop channel. Device EOF or error,
-   hangup or invalidity, and socket hangup or invalidity are terminal.
-   Record a stop-channel error as failure. On a live UDP socket's
+   hangup or invalidity, and socket hangup or invalidity end the loop.
+   First mount 5.4 gives the stop and exit rules. On a live UDP socket's
    error flag without readability, attempt one nonblocking receive to
    take the pending error. A receive that returns the error is
-   progress. A repeat without progress takes the bounded pause below.
+   progress.
 
    Serve ready work in bounded batches with due and stop checks between
-   them. If readiness persists without progress, take a `Clock::wait`
-   pause of at most 1 ms awake and never beyond the earliest due time,
-   with the stop watch. After the pause check all roles again.
+   them. After a turn without progress on persistent readiness or
+   interruption, take point 3's pause. Check every role on return.
    A persistent wait error ends service.
 
 7. **Optional network change.** With no descriptor, use three entries
@@ -2486,8 +2504,13 @@ the wait. Use it only on a turn that can serve every included role.
    ready together, and the timeout and idle budget. Criterion 5 must
    exercise bad datagrams with no progress, a second device request
    during a slow answer, stale readiness with the actual opener,
-   late return and repeated interruption, fractional time, faults and
-   resume with #553, and stop in every wait and dispatch state.
+   late return and repeated interruption, short pauses, faults and
+   resume (point 4), and stop in every wait and dispatch state. Plant
+   requesting 251 ms in quiet idle, skipping the pre-wait doubt check,
+   reusing the pre-wait sample on return, and running ready work before
+   checking stop, each alone.
+   The `check-seams` self-test `mount_pause_keeps_its_deadline` also
+   plants returning the constructed deadline.
 
 ### 5.8 A worked operation
 
@@ -2965,7 +2988,9 @@ Mutations listed with a case are each run and must be caught.
      range: the decision log shows the suspend event, then the deadline
      timer run without a draw at R, before the suspend's cost is charged,
      with no task step or other event between; one completion, the
-     timeout error, at R exactly; the awake clock unchanged; the worker's
+     deadline's error, at R exactly (`TimedOut` for a read,
+     `NotYetStored` for a commit with a store in progress). Plant
+     `TimedOut` for that commit. The awake clock is unchanged. The worker's
      `Rpc` wait on the same deadline ends `DeadlinePassed`; a second
      request whose deadline is after R completes normally. Mutations: the
      suspend's cost charged before the due timers run; the jump split at
@@ -3320,10 +3345,15 @@ observations in 10.5, points 1, 4 and 8, remain due.
   Tracked in issue #263.
 - **Q20. Waiting and stopping in the daemon.** Issue #553 still covers
   cache housekeeping, keepalives and the daemon's queues and owners.
-  Open: the start for their idle waits, timers and the verdict wait,
-  its use at the seams and how request arrivals stay separate. Open:
-  the fault wait, its signal and cancel order, recovery, seeded clock and
-  simulator scheduling, and the daemon's stop evidence (also Rx Q28).
+  Open: the start for their idle waits, timers and the #521 verdict wait,
+  its use at the seams, the separation from request arrival and the
+  one-sampling-function rule. See
+  keepalive-and-server-time.md, Q5. Open: the fault wait's result type,
+  signal and cancel order, recovery, seeded clock, simulator scheduling
+  and stop evidence (also Rx Q28).
+  **Blocks.** The daemon's idle and fault waits. The mount uses 5.7a.
+  Its code waits for row 31 (#632). One wait evaluation is #497's and
+  the production clock's home is #498's.
 
 ## 14. Review
 
