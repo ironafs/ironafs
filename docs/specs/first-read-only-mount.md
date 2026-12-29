@@ -1678,15 +1678,16 @@ a 4,096-byte READDIR. Enter the directory before counting. Run the
 commands there and check the names and command results. Count logical
 VL and file calls from each command, including the kind calls. With clean
 model replies there are exactly four kind calls per command. Also check
-that attribute requests still fetch fresh status, and that the driver
-does not negotiate READDIRPLUS. These are acceptance bounds, derived
+that the attribute requests of `ls -l`, on 24.04, still fetch fresh
+status, and on both releases that the driver does not negotiate
+READDIRPLUS. These are acceptance bounds, derived
 from the counts reported in #625 with four kind calls added.
 
 | Command | Ubuntu 24.04, at most | Ubuntu 26.04, at most |
 |---|---:|---:|
 | plain `ls`, GNU 9.4 on 24.04 and uutils 0.10.0 on 26.04 | 31 | 55 |
 | GNU 9.4 `ls -l` | 1,060 | — |
-| `find -type f`, GNU findutils 4.9.0 | 39 | 39 |
+| `find -type f`, GNU findutils 4.9.0 on 24.04 and 4.10.0 on 26.04 | 39 | 39 |
 
 Check the named utility versions for the running release. On Ubuntu 26.04,
 report that the `ls -l` row applies only to Ubuntu 24.04.

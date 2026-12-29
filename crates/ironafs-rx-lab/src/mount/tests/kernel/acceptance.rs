@@ -1444,7 +1444,7 @@ fn check_kind_listing_commands(ls: &str, find: &str) -> (usize, bool) {
             "26.04",
             "ls (uutils coreutils) 0.10.0",
             55,
-            "find (GNU findutils) 4.9.0",
+            "find (GNU findutils) 4.10.0",
         ),
     ]
     .into_iter()
