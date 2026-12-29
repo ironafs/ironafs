@@ -5,6 +5,7 @@
 //! polls (seams-and-scheduling.md, 5.3, points 2 and 4).
 
 use std::{
+    ops::ControlFlow,
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -160,22 +161,10 @@ impl<S: Source> SystemClock<S> {
             return Err(Waited::Cancelled);
         }
         let raised = signal.is_set();
-        let mut state = self.state();
-        let (left, doubt) = if let Some(at) = deadline.boot_at() {
-            let now = self.read_boot(&mut state);
-            (now.map(|now| at.remaining(now)), state.doubt.boot)
-        } else if let Some(at) = deadline.awake_at() {
-            let now = self.read_awake(&mut state);
-            (now.map(|now| at.remaining(now)), state.doubt.awake)
-        } else {
-            return Err(Waited::ClockFailed);
-        };
-        match left {
-            Err(_) => Err(Waited::ClockFailed),
-            Ok(_) if doubt > deadline.latched_doubt() => Err(Waited::ClockFailed),
-            Ok(left) if left.is_zero() => Err(Waited::DeadlinePassed),
-            Ok(_) if raised => Err(Waited::Signalled),
-            Ok(left) => Ok(left),
+        let sample = self.sample().map_err(|_| Waited::ClockFailed)?;
+        match deadline.evaluate_wait(&sample, raised) {
+            ControlFlow::Break(outcome) => Err(outcome),
+            ControlFlow::Continue(left) => Ok(left),
         }
     }
 }
