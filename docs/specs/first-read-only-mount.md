@@ -373,8 +373,9 @@ a server snapshot.
 4. **What ends the loop** (F47, F59, F96 and F97):
    - receive returns the end of the device, which is a length of 0 or
      `ENODEV` (seams 5.7a, point 5; aborting the device connection looks
-     like unmount, so both count as the end of the device), or another
-     error other than `EINTR` (5.5, point 5);
+     like unmount, so both count as the end of the device), or a receive
+     error. `EINTR` retries. An idle-service `WouldBlock` means no request
+     (5.5, point 5);
    - DESTROY, or an INIT that is refused. The reply that only names our major
      version refuses nothing: another INIT follows;
    - a write that was not accepted;
@@ -425,8 +426,8 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    that answers later (INSPECTED, 2026-12-26). `serve_direct` reuses the
    codec's session, the refusals, the conversions, the encoding and the error
    numbers. Unlike `serve` it ends after `ENOENT`, and accepts every request id
-   that the codec accepts. On return it reports the stop cause, whether
-   Closing was clean and whether every write was accepted.
+   that the codec accepts. The stop-path change makes it report the stop
+   cause, whether Closing was clean and whether every write was accepted.
 2. **A small trait of its own** `[OWN]`, since `Attachment` and `Core` cannot
    say "the kernel took this reply, with this many entries". The payload types
    stay the contract's:
@@ -490,8 +491,8 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    end of a listing.
 5. **Idle and stop entry points** `[OWN]`. For idle service (F93 and F94),
    the parent opens the device with `O_NONBLOCK` (seams 5.7a, point 5).
-   Give the owner a borrow of that device for the wait. Receive reports `WouldBlock` as
-   no request, distinct from EOF or an error. With no request in hand,
+   The lab driver supplies the device borrow for the wait. `WouldBlock`
+   means no request, distinct from EOF or an error. With no request in hand,
    `serve_direct` calls `idle`. A continue result allows one receive.
    `IdleProbe` says first turn, empty or interrupted. On empty or
    `EINTR`, return to `idle` with that outcome. `LoopStep` gives
@@ -1753,7 +1754,7 @@ for wake, interval and dispatch cases. Run each plant separately.
 |---|---|---|
 | F93 kernel mount | With the actual opener, let a ready request withdraw before receive. Read `WouldBlock`, return to the owner step and serve the next request. See seams 5.7a, points 5 and 8 | treat `WouldBlock` as EOF |
 | F94 model | After INIT hold the device empty beyond the helper's interval. The child still serves a request when one arrives | arm the helper on an empty check |
-| F95 model | Wake for a READ, let the first DATA return `WouldBlock`, delay its retry to just before the original deadline and deliver the result after it. Complete the request with `TimedOut` and no bytes | rebuild the deadline from a fresh sample at the retry |
+| F95 model | Wake for a READ. Let the first DATA return `WouldBlock`. Retry with the hand-off margin still left before the original deadline. Deliver the result after that deadline. Complete the request with `TimedOut` and no bytes | rebuild the deadline from a fresh sample at the retry |
 | F96a model | Fail boot, awake and wall reads separately, including inside the short pause. In a request run, pair a fault with the stop signal before writing. Terminal stop beats ordinary stop and writes nothing. Both Rx roles see the fault and the mount exits even if the clock recovers. Also inject exhaustion and a needed rebind | write the held reply on terminal stop, continue after clock recovery, or omit `ClockFault` on either Rx role |
 | F96b model | Return `ClockFailed` from the short pause with a sustained fault or a doubt rise alone. Observe exit without another wait | retry the pause |
 | F97a local sockets | Stage an ACK and a callback reply and fire stop while idle or with a read held. Observe no new packet, and revocation, purge and socket close before the device write | write the stop reply before closing the owner, or send the staged ACK or callback reply after stop |

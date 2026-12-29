@@ -926,7 +926,8 @@ encoding is the simulator's specification's.
 
    **Mount pause exception (5.7a, point 3).** The code change must list
    one additional private function by full path in `cargo xtask check-seams`,
-   in the direct owner. Permit its `clippy::disallowed_methods` allowance.
+   in the direct owner. Add its `clippy::disallowed_methods` allowance to
+   the exact list in section 9.
    Refuse a call to it from any function other than the one idle step that
    the list names beside it.
    Only there may a constructor take the same fresh full sample as
@@ -2484,11 +2485,11 @@ role. The owner takes its samples through the clock driver of 5.2.
    private function of the owner. It checks its own full sample against
    read-only inputs and returns a turn or stop outcome if point 2 calls
    for either. Otherwise it builds the local deadline and waits with
-   `Clock::wait` and the stop watch. The pause lasts at most 1 ms awake
-   and never beyond the earliest due time. Use that due instant's clock
-   if it ends the pause sooner. Return only the outcome. No `Deadline` or `Stamp`
-   leaves the function (5.3, point 2). Readiness can wait through the
-   short pause plus host delay.
+   `Clock::wait` and the stop watch. Request at most 1 ms awake, capped
+   by the earliest due time. Use that due instant's clock if it ends the
+   pause sooner. Return only the outcome. No `Deadline` or `Stamp` leaves
+   the function (5.3, point 2). Readiness can wait through the short pause
+   plus host delay.
 
 4. **Clock faults and sleep.** Apply 5.3, point 2 and 5.7, point 1.
    At the first sample after return, apply doubt and trust changes and
@@ -2518,10 +2519,9 @@ role. The owner takes its samples through the clock driver of 5.2.
    writer. Stop first on the latch or byte, even after interruption or
    with all roles ready. On device `POLLERR` or `POLLHUP`, receive once
    without waiting. A length of 0 or `ENODEV` names the end of the
-   device. Any other error other than `EINTR` on that read is a receive
-   error. A request that arrives is served, and an empty or interrupted
-   read is no progress. Device
-   invalidity, socket hangup or invalidity, and the stop channel's
+   device. `WouldBlock` or `EINTR` is no progress. Any other error on
+   that read is a receive error. A request that arrives is served.
+   Device invalidity, socket hangup or invalidity, and the stop channel's
    EOF or hangup are wait failures. First mount 5.4 gives the stop
    and exit rules. On a live UDP socket's
    error flag without readability, attempt one nonblocking receive to
@@ -3470,8 +3470,9 @@ observations in 10.5, points 1, 4 and 8, remain due.
   signal and cancel order, recovery, seeded clock, simulator scheduling
   and stop evidence (also Rx Q28).
   **Blocks.** The daemon's idle and fault waits. The mount uses 5.7a.
-  Its code waits for row 31 (#632). One wait evaluation is #497's and
-  the production clock's home is #498's.
+  Row 31 is implemented. An uncancelled wait evaluation takes one full
+  sample (5.3, point 4). C37, point 8 names `ironafs-clock` as the
+  production clock's home.
 
 ## 14. Review
 
