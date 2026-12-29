@@ -16,10 +16,7 @@ pub(super) type Outcome = Result<u64, Option<(u64, u64)>>;
 /// Reads the fixture's two figures. Bytes past its end read as zero; bytes
 /// past the width are not read.
 fn figures(input: &[u8]) -> (u64, u64) {
-    let mut bytes = [0; WIDTH];
-    for (slot, byte) in bytes.iter_mut().zip(input) {
-        *slot = *byte;
-    }
+    let bytes = crate::fixed_bytes::fixed_bytes::<WIDTH>(input);
     let mut blocks = [0; 8];
     let mut fragment = [0; 8];
     let (head, tail) = bytes.split_at(8);

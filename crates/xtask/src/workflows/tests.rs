@@ -36,26 +36,36 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_only_the_small_read_case() {
-    for source in [
-        include_str!("../../../../.github/workflows/ci.yml"),
-        include_str!("../../../../.github/workflows/ci-main.yml"),
+fn approved_base_removes_only_the_poll_read_entries() {
+    let (pr_base, main_base) = super::policy::tests::base_pins();
+    for (name, source, expected_oid) in [
+        (
+            "ci.yml",
+            include_str!("../../../../.github/workflows/ci.yml"),
+            pr_base,
+        ),
+        (
+            "ci-main.yml",
+            include_str!("../../../../.github/workflows/ci-main.yml"),
+            main_base,
+        ),
     ] {
         let base = self_test::approved_base(source).unwrap();
-        let (before, after) = source.split_once(self_test::SMALL_READ_CASE).unwrap();
-        assert_eq!(base, format!("{before}\n{after}"));
-
-        let changed = format!(
-            "{before}\n             acceptance::small_reads_fetch_each_content_octet_once\n{after}"
+        assert!(!base.contains("linux-poll-read"));
+        assert!(!base.contains("linux_poll_read::"));
+        assert!(base.contains(self_test::SMALL_READ_CASE));
+        assert_eq!(
+            Workflow::new(name.into(), base.clone()).unwrap().oid,
+            expected_oid,
+            "{name}"
         );
-        for refused in [base, changed] {
-            let found = self_test::approved_base(&refused);
-            assert!(
-                matches!(&found, Err(crate::Error::SelfTest { found, .. })
-                    if *found == ["fixture replacement did not change the input"]),
-                "{found:?}"
-            );
-        }
+
+        let found = self_test::approved_base(&base);
+        assert!(
+            matches!(&found, Err(crate::Error::SelfTest { found, .. })
+                if *found == ["fixture replacement did not change the input"]),
+            "{found:?}"
+        );
     }
 }
 

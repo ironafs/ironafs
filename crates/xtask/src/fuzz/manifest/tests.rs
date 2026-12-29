@@ -3,7 +3,9 @@
 
 //! Tests for reading ADR 0008's appendix and finding a decoder's anchor.
 
-use super::{AppendixRow, Gap, appendix, has_anchor, seed_gaps};
+use super::{
+    AppendixRow, Gap, POLL_SUPPLEMENT_APPENDIX, appendix, appendix_under, has_anchor, seed_gaps,
+};
 use crate::fuzz::registry::{Bound, SiteTarget};
 
 const ADR: &str = "# 0008\n\n## Decision\n\n| Site ID | Not | The | Table |\n|---|---|---|---|\n\
@@ -100,5 +102,21 @@ fn seed_gaps_follow_d9_for_each_kind_of_bound() {
     assert_eq!(
         seed_gaps(Bound::FixedWidth(4), &[4, 5]),
         [Gap::LongerThan(4)]
+    );
+}
+
+#[test]
+fn appendix_under_reads_adr_0017_supplement_heading() {
+    let supplement = "# 0017\n\n## Appendix: site row for #45\n\n\
+                      | Site ID | Classification | Fixture bound | Reason for `none` and pinned code |\n\
+                      |---|---|---|---|\n\
+                      | `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |\n";
+    assert_eq!(
+        appendix_under(supplement, POLL_SUPPLEMENT_APPENDIX),
+        Ok(vec![AppendixRow {
+            id: "linux-poll-read".to_owned(),
+            target: SiteTarget::Target("ironafs-os_poll_read".to_owned()),
+            bound: Some(Bound::FixedWidth(6)),
+        }])
     );
 }

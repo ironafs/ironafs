@@ -397,3 +397,10 @@ fn deep_routes_have_full_directories_and_distinct_edges() {
         }
     }
 }
+
+#[test]
+fn model_link_keeps_clock_only_read_wait_defaults() {
+    let mut link = ModelLink::new(Models::new().unwrap());
+    assert!(!link.can_wait_read());
+    assert_eq!(link.wait_read(), Ok(ironafs_client::WaitRead::Unsupported));
+}

@@ -32,6 +32,8 @@ Partly superseded by
 only point 6.5's validator list as extended by ADRs 0008 and 0010).
 Amended 2026-12-28 (#626): points 1.3, 2, 5.2 and 5.5 (row 30,
 `linux-poll-read`).
+Amended 2026-12-28 (#626): point 2, sheet 30, and point 5.2, with the
+row's implementation.
 
 ## Context
 
@@ -1900,8 +1902,8 @@ before their own rows or sheets can be included.
     returned after median 1.24 ms and max 3.5 ms over 1,000 waits, with
     49 ms seen in an earlier run. The pinned standard library supplies
     no readiness wait for this UDP descriptor, and this crate stays
-    dependency-free under point 1.4. This amendment approves the row and
-    its ordered Linux header list. It adds no implemented site.
+    dependency-free under point 1.4. The row is implemented on all four
+    allowlisted Linux targets, with its ordered Linux header list.
     *Interface:* `pub fn poll_read(socket: BorrowedFd<'_>) -> Result<PollRead, PollReadError>`,
     with `PollRead::{Readable, TimedOut, Interrupted}`,
     `PollFlags { err: bool, hup: bool, nval: bool }` and
@@ -1938,18 +1940,21 @@ before their own rows or sheets can be included.
     time or deadline. Use the readiness wait only if the full 1 ms
     request fits. Readiness supplies no datagram, time stamp, peer
     authority or right to send or publish. Use the existing bounded
-    nonblocking receive and keep the existing drains. If a wake takes no
-    datagram off the socket, the next actual pause goes through the
-    due-bounded clock wait; a standing `Socket`, `Failed` or
-    `Unexpected` never leads to a loop without a wait. Process due work
-    and settlement immediately. Persistent readiness or error without a
-    consumed datagram cannot cause immediate repolling.
+    batch of nonblocking receives and keep the existing drains. After a
+    supported wait other than `TimedOut` from the fixed 1 ms poll, use
+    the due-bounded clock wait for the next pause unless an ordinary
+    live handed receive has since consumed a datagram. A timeout has
+    already paid for that pause. Apply cutoff, cancellation and due work before
+    either wait. A standing `Socket`, `Failed` or `Unexpected` never
+    leads to a loop without a wait. Process due work and settlement
+    immediately. Persistent readiness or error without a consumed
+    datagram cannot cause immediate repolling.
     *Test:* Validate the returned status and kernel-written `revents` as
     owned values in safe Rust (`poll_read::checked`). Fuzz target
     `ironafs-os_poll_read`, `fixed_width 6` (4-byte `status` and 2-byte
     `revents`; errno stays at the wrapper with its own tests), under
-    point 6.5 and [ADR 0017](0017-poll-result-fuzz-target.md); this
-    approved-only row adds no registry entry. Cross-target unit tests
+    point 6.5 and [ADR 0017](0017-poll-result-fuzz-target.md),
+    registered in `fuzz/decoders.tsv`. Cross-target unit tests
     for the full outcome table. Miri stand-in tests on the Linux Miri
     targets for readable, mixed `POLLIN` with error flags, timeout,
     `EINTR` without retry (one attempt), `POLLERR`/`POLLHUP` without
@@ -2602,10 +2607,12 @@ decision and a change to this point (point 7).
    give the same sizes and offsets on these targets but different field
    types and musl's padding fields (Context), which the wrapper zeroes.
    Each implementation declares `struct pollfd` and `nfds_t` for its
-   target: row 7's on macOS, and rows 23 and 30's per C library on
-   Linux, as `struct msghdr` is, since `nfds_t`'s type differs from
-   macOS's and each Linux declaration requires point 5.6's native check
-   on each allowlisted Linux target (Context). No
+   target: row 7's on macOS, row 23's per C library on Linux as
+   `struct msghdr` is, and row 30's as one shared Linux declaration for
+   both C libraries; `nfds_t`'s type differs from macOS's, and point
+   5.6's native check on each of the four allowlisted Linux targets is
+   what proves row 30's shared declaration on both glibc and musl
+   (Context). No
    upstream crate's tests stand behind them.
 3. **A target allowlist.** For Cargo builds that select a built-in
    triple, the crate compiles for these targets only, all 64-bit, and
@@ -3284,6 +3291,46 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Amended 2026-12-28 (#626): point 2, sheet 30 (`linux-poll-read`),
+  and point 5.2.** The change that implements the row changes one rule of
+  its sheet: a wait that ended by its own timeout allows the next
+  eligible pause to use the socket. After any other supported outcome the
+  next pause is on the clock, unless an ordinary receive for a live
+  handed call has consumed a datagram. Before, a timeout had no such
+  exception. The rest of the sheet edit names the receive as a bounded
+  batch and says that the row is implemented and that its fuzz target is
+  registered. Point 5.2 records the one Linux declaration that both C
+  libraries share for row 30: its two types are the same for both. The
+  native check on each target still has to prove it, and point 5's
+  trigger for row 23's own declarations stays. The owner accepts this amendment by
+  approving the merge.
+  - **Order.** The call was written on an unpublished local branch
+    before the row was accepted, against point 7 and ADR 0011, decision
+    3. It was published only afterwards, with the accepted cells and
+    header list. The owner decides on this departure with the merge.
+  - **Evidence.** MEASURED on 2026-12-28 with recorded calls played back
+    in a closed Linux Arm64 container on a busy machine, in alternating
+    pairs of the same build with and without the pause: 1.26 to 1.30
+    times faster with answers after 1.5 ms, 1.07 times after 5 ms, no
+    clear difference after 0.25 ms and 20 ms. A timeout has already spent the
+    requested time, so the pause protected nothing. The rule rests on
+    the documented timeout of `poll(2)`: a system that answered `0` too
+    early would cost processor time while the socket wait remains
+    eligible; cancellation, due work and the lab cutoff are still served in each
+    turn.
+  - **Sweep.** Searched the tracked tree for row 30, `linux-poll-read`,
+    `poll_read`, `wait_read`, the 1 ms wait and the core's blocking
+    points. The caller's rules agree in `docs/specs/seams-and-scheduling.md`
+    §§2.1, 3.2 and 5.4 point 5, coding standards rule 18,
+    `docs/specs/first-read-only-mount.md` §5.11 and `docs/specs/rx.md` Q6.
+    ADR 0017 is unchanged: its target is now registered. ADR 0004 C5.5
+    names the mechanism only. Point 5.2's other uses, rows 7 and 23, are
+    unchanged. Seams Q14 stays open: this wait serves the
+    direct owner, not the daemon. The repeat of the rejected-ingress
+    check on x86-64 is recorded as MISSING.
+  - **Review.** The [review record](../reviews/2026-12-28-626-socket-wait.md)
+    has the rounds, each finding's disposition and the consistency pass.
 
 - **Amended 2026-12-28 (#626): points 1.3, 2, 5.2 and 5.5 (row 30,
   `linux-poll-read`).** This amendment approves the row and its ordered

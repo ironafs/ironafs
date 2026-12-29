@@ -73,6 +73,19 @@ impl From<RpcError> for OpenRefusal {
     }
 }
 
+/// Owner-local state for the optional single-socket readability wait.
+#[derive(Default)]
+struct ReadWait {
+    /// Set after any supported socket wait except `TimedOut` (which already
+    /// used its millisecond). Cleared at raw `Io::Accepted` in
+    /// `Owner::receive(None)` for a live handed call, or when `clock_wait`
+    /// returns cleanly without a clock fault.
+    pace_next: bool,
+    /// Latched once an opted-in transport returns `WaitRead::Unsupported`, so
+    /// later idle polls skip the fresh socket-wait admission sample.
+    unsupported: bool,
+}
+
 /// Owns the machines and orders every hand-off, verdict and fence.
 ///
 /// The Rx machine reserves up to 4,096 live and retired wire identities
@@ -106,6 +119,7 @@ pub struct Owner<'a, D> {
     budget: usize,
     active: Option<Active<'a>>,
     hints: u64,
+    read_wait: ReadWait,
 }
 
 impl<'a, D: Datagram> Owner<'a, D> {
@@ -155,7 +169,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
             identity: Arc::new(()),
             active: None,
             hints: 0,
+            read_wait: ReadWait::default(),
         })
+    }
+
+    /// Whether an active call has been handed to the transport and has not
+    /// yet staged an outcome.
+    fn is_live_handed_call(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|call| call.handed && call.outcome.is_none())
     }
 
     /// Restricts hand-offs to the given fixed set of normalized endpoints.

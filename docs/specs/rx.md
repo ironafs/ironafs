@@ -4312,14 +4312,27 @@ fields and comparisons.
     real servers. Measure on
     unconnected, non-blocking UDP. Induce one and several pending ICMP
     or asynchronous errors. Check how send and receive report and clear
-    them, whether the next send transmits without an error drain, and
-    whether reads continue after an error. Check that a full send
+    them, whether the next send transmits without an error drain,
+    whether reads continue after an error, and how the receive's own
+    retry after an interruption behaves (outside the owner's per-turn
+    batch bound). Check that a full send
     reports the full datagram length. Treat a short result as a hard
     error. Check that the `rx.packet_max` + 1 receive buffer distinguishes
     oversized datagrams and preserves the header prefix needed by the
     before-drop fence. Force a real send `WouldBlock` under egress
     pressure and check at the peer that the refused datagram never
-    arrived. Use in-process loopback for effects it can show and
+    arrived. For the Linux IPv4 socket read wait (single-descriptor
+    `poll(2)` with `POLLIN` and a 1 ms requested timeout), also measure
+    on Linux: early wake on empty, normal and oversized datagrams
+    without consuming the payload; timeout overrun; sustained
+    kernel-rejected ingress and interruption (a rejected datagram can
+    produce readiness without a successful receive. Non-renewal was
+    observed in the Linux Arm64 rejected-ingress test. Repeat on x86-64
+    or record MISSING under sheet 30. Kernel rounding and scheduling
+    can delay the return); and independently measure how a pending asynchronous error
+    surfaces (`POLLIN`/`POLLERR`) and how the following receive and
+    send behave, separate from `POLLHUP` and `POLLNVAL` cases.
+    Use in-process loopback for effects it can show and
     isolated host measurements for the rest. A scripted socket error
     checks owner behaviour only. The rest of Q6 still blocks the other
     driver paths. The lab mount shows them on the exact revision that

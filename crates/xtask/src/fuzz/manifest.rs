@@ -47,6 +47,15 @@ pub(crate) const APPENDIX_ADR: &str = "docs/adr/0008-os-validator-fuzz-targets.m
 /// The heading of the appendix's section.
 const APPENDIX: &str = "## Appendix: site rows for #45";
 
+/// ADR 0017's prospective appendix supplement for `linux-poll-read`.
+pub(crate) const POLL_SUPPLEMENT_ADR: &str = "docs/adr/0017-poll-result-fuzz-target.md";
+
+/// The heading of ADR 0017's appendix supplement.
+pub(crate) const POLL_SUPPLEMENT_APPENDIX: &str = "## Appendix: site row for #45";
+
+/// The site ID governed by ADR 0017's supplement.
+const POLL_SITE_ID: &str = "linux-poll-read";
+
 /// The one crate classified `sites`: the crate whose directory holds the
 /// OS site list.
 const SITES_CRATE: &str = "ironafs-os";
@@ -68,6 +77,8 @@ pub(crate) enum Violation {
     SiteList(String),
     /// ADR 0008's appendix could not be read.
     Appendix(String),
+    /// A supplement ADR's appendix could not be read or duplicated a site ID.
+    SupplementAppendix { adr: &'static str, problem: String },
     /// A workspace member without a crate row.
     CrateWithoutRow { member: String },
     /// A crate row naming no workspace member.
@@ -142,6 +153,9 @@ impl fmt::Display for Violation {
                 formatter,
                 "{APPENDIX_ADR}: its appendix cannot be read: {problem}"
             ),
+            Self::SupplementAppendix { adr, problem } => {
+                write!(formatter, "{adr}: its appendix cannot be read: {problem}")
+            }
             Self::CrateWithoutRow { member } => write!(
                 formatter,
                 "{file}: the workspace member {member} has no crate row"
@@ -255,11 +269,21 @@ pub(crate) struct AppendixRow {
 ///
 /// Returns the first thing it cannot read, or a table with no row.
 pub(crate) fn appendix(adr: &str) -> Result<Vec<AppendixRow>, String> {
+    appendix_under(adr, APPENDIX)
+}
+
+/// Reads an appendix table under `heading` in the four-column format of
+/// ADR 0008 and its supplements.
+///
+/// # Errors
+///
+/// Returns the first thing it cannot read, or a table with no row.
+pub(crate) fn appendix_under(adr: &str, heading: &str) -> Result<Vec<AppendixRow>, String> {
     let mut rows: Vec<AppendixRow> = Vec::new();
     let mut inside = false;
     for (line, text) in (1..).zip(adr.lines()) {
         if text.starts_with("# ") || text.starts_with("## ") {
-            inside = text == APPENDIX;
+            inside = text == heading;
             continue;
         }
         if !inside || !text.starts_with('|') {
@@ -307,7 +331,7 @@ pub(crate) fn appendix(adr: &str) -> Result<Vec<AppendixRow>, String> {
         rows.push(AppendixRow { id, target, bound });
     }
     if rows.is_empty() {
-        return Err(format!("no table under \"{APPENDIX}\""));
+        return Err(format!("no table under \"{heading}\""));
     }
     Ok(rows)
 }
@@ -581,62 +605,26 @@ fn check_decoders(
 }
 
 /// Items 4 and 4a: the site rows against the implemented sites and
-/// against ADR 0008's appendix.
+/// against ADR 0008's appendix (plus ADR 0017 when `linux-poll-read` is implemented).
 fn check_sites(
     root: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
 ) -> Result<(), Error> {
-    let crate_dir = root.join("crates").join(SITES_CRATE);
-    match os::read_inventory(root, &crate_dir) {
-        Ok(Ok(sites)) => {
-            let implemented: Vec<&str> = sites
-                .rows
-                .iter()
-                .filter(|row| row.implemented())
-                .map(|row| row.id.as_str())
-                .collect();
-            for id in &implemented {
-                if !registry.sites.iter().any(|row| row.id == *id) {
-                    violations.push(Violation::SiteWithoutRow {
-                        id: (*id).to_owned(),
-                    });
-                }
-            }
-            for row in &registry.sites {
-                if !implemented.contains(&row.id.as_str()) {
-                    violations.push(Violation::SiteNotImplemented {
-                        line: row.line,
-                        id: row.id.clone(),
-                    });
-                }
-            }
-        }
-        Ok(Err(found)) => violations.extend(
-            found
-                .into_iter()
-                .map(|problem| Violation::SiteList(problem.to_string())),
-        ),
-        Err(Error::PathIo { path, source, .. }) => violations.push(Violation::Unreadable {
-            file: path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string(),
-            error: source.to_string(),
-        }),
-        Err(error) => return Err(error),
-    }
+    let poll_implemented = check_implemented_sites(root, registry, violations)?;
     let Some(adr) = read(root, APPENDIX_ADR, violations) else {
         return Ok(());
     };
-    let rows = match appendix(&adr) {
+    let mut rows = match appendix(&adr) {
         Ok(rows) => rows,
         Err(problem) => {
             violations.push(Violation::Appendix(problem));
             return Ok(());
         }
     };
+    if poll_implemented && !merge_poll_supplement(root, &mut rows, violations) {
+        return Ok(());
+    }
     let mismatch = |id: &str, what: String| Violation::AppendixMismatch {
         id: id.to_owned(),
         what,
@@ -684,6 +672,113 @@ fn check_sites(
         }
     }
     Ok(())
+}
+
+fn check_implemented_sites(
+    root: &Path,
+    registry: &Registry,
+    violations: &mut Vec<Violation>,
+) -> Result<bool, Error> {
+    let crate_dir = root.join("crates").join(SITES_CRATE);
+    match os::read_inventory(root, &crate_dir) {
+        Ok(Ok(sites)) => {
+            let implemented: Vec<&str> = sites
+                .rows
+                .iter()
+                .filter(|row| row.implemented())
+                .map(|row| row.id.as_str())
+                .collect();
+            for id in &implemented {
+                if !registry.sites.iter().any(|row| row.id == *id) {
+                    violations.push(Violation::SiteWithoutRow {
+                        id: (*id).to_owned(),
+                    });
+                }
+            }
+            for row in &registry.sites {
+                if !implemented.contains(&row.id.as_str()) {
+                    violations.push(Violation::SiteNotImplemented {
+                        line: row.line,
+                        id: row.id.clone(),
+                    });
+                }
+            }
+            Ok(implemented.contains(&POLL_SITE_ID))
+        }
+        Ok(Err(found)) => {
+            violations.extend(
+                found
+                    .into_iter()
+                    .map(|problem| Violation::SiteList(problem.to_string())),
+            );
+            Ok(false)
+        }
+        Err(Error::PathIo { path, source, .. }) => {
+            violations.push(Violation::Unreadable {
+                file: path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+                error: source.to_string(),
+            });
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn merge_poll_supplement(
+    root: &Path,
+    rows: &mut Vec<AppendixRow>,
+    violations: &mut Vec<Violation>,
+) -> bool {
+    let Some(supplement) = read(root, POLL_SUPPLEMENT_ADR, violations) else {
+        return false;
+    };
+    match appendix_under(&supplement, POLL_SUPPLEMENT_APPENDIX) {
+        Ok(extra) => {
+            let mut saw_poll = false;
+            for row in extra {
+                if row.id != POLL_SITE_ID {
+                    violations.push(Violation::SupplementAppendix {
+                        adr: POLL_SUPPLEMENT_ADR,
+                        problem: format!(
+                            "the supplement must hold only {POLL_SITE_ID}, found {}",
+                            row.id
+                        ),
+                    });
+                    continue;
+                }
+                saw_poll = true;
+                if rows.iter().any(|existing| existing.id == row.id) {
+                    violations.push(Violation::SupplementAppendix {
+                        adr: POLL_SUPPLEMENT_ADR,
+                        problem: format!(
+                            "the site {} appears in both {APPENDIX_ADR} and {POLL_SUPPLEMENT_ADR}",
+                            row.id
+                        ),
+                    });
+                } else {
+                    rows.push(row);
+                }
+            }
+            if !saw_poll {
+                violations.push(Violation::SupplementAppendix {
+                    adr: POLL_SUPPLEMENT_ADR,
+                    problem: format!("the supplement is missing {POLL_SITE_ID}"),
+                });
+            }
+            true
+        }
+        Err(problem) => {
+            violations.push(Violation::SupplementAppendix {
+                adr: POLL_SUPPLEMENT_ADR,
+                problem,
+            });
+            false
+        }
+    }
 }
 
 fn classification(target: &SiteTarget) -> &str {

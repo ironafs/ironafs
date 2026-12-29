@@ -49,6 +49,7 @@ site	linux-mount	none	`linux_mount::mount` passes input strings only and checks 
 site	linux-udp6	none	Opens and configures a socket (`linux_udp6::open`, `restrict`, `bind_to`).
 site	linux-statvfs	ironafs-os_statvfs
 site	mem-wipe	none	Writes zeros locally (`mem_wipe::wipe`, `zero`).
+site	linux-poll-read	ironafs-os_poll_read
 target	ironafs-config_cell_name	cap	254
 target	ironafs-config_local	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
 target	ironafs-config_policy_source	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
@@ -58,6 +59,7 @@ target	ironafs-fuse_codec	cap	4096
 target	ironafs-os_clock	fixed_width	18
 target	ironafs-os_fdpass	cap	63
 target	ironafs-os_peercred	fixed_width	41
+target	ironafs-os_poll_read	fixed_width	6
 target	ironafs-os_statvfs	fixed_width	16
 target	ironafs-proto_directory	cap	51212
 target	ironafs-proto_fs_decode	cap	1050624

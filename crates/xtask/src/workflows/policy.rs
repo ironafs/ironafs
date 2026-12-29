@@ -16,13 +16,13 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "bbcd06ab6c0345a042d81219b8c1b2cb1e392093",
-    "d3ebeed10b58ed6e418f840e719911409be8fb5b",
+    "6d1234b917c7596f79a857f55144335ae1c0048c",
+    "16f179ac5e632180fe6eb841a3f53cf7066335f2",
 ];
 // This snapshot is approved only in base, default and prior inventories.
-const PR_BASE_BLOBS: &[&str] = &["23a89e470466a2e40a7683da6846a9d3511ceb15"];
-const MAIN_BLOB: &str = "a30bf6fc4c0a3b8c89fb4304be9c8b09e39b0d0e";
-const MAIN_BASE_BLOB: &str = "d4b5008ccb74c548b1511aadd54989f98e99feed";
+const PR_BASE_BLOBS: &[&str] = &["bbcd06ab6c0345a042d81219b8c1b2cb1e392093"];
+const MAIN_BLOB: &str = "f17aa75d018b5ac1186470f8aa3e6215f44a7a22";
+const MAIN_BASE_BLOB: &str = "a30bf6fc4c0a3b8c89fb4304be9c8b09e39b0d0e";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";
@@ -871,4 +871,4 @@ fn expression_end(mut text: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

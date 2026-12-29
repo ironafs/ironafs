@@ -11,7 +11,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::{CHECK, Gap, Violation, check};
+use super::{CHECK, Gap, POLL_SUPPLEMENT_ADR, Violation, check};
 use crate::Error;
 use crate::fixture::{self, git, write_file};
 use crate::fuzz::registry::Refusal;
@@ -1011,6 +1011,63 @@ const CASES: &[Case] = &[
         members: MEMBERS,
         expect: |found| matches!(found, Violation::Unreadable { file, .. } if file == REGISTRY),
     },
+    Case {
+        name: "missing ADR 0017 supplement when linux-poll-read is implemented",
+        when: When::Before,
+        change: |dir| {
+            implement_poll_read(dir)?;
+            remove(dir, POLL_SUPPLEMENT_ADR)
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Unreadable { file, .. } if file == POLL_SUPPLEMENT_ADR),
+    },
+    Case {
+        name: "conflicting duplicate site ID across ADR 0008 and ADR 0017 appendices",
+        when: When::Before,
+        change: |dir| {
+            implement_poll_read(dir)?;
+            let path = dir.join(ADR);
+            let mut text = std::fs::read_to_string(&path)
+                .map_err(Error::path_io("read planted ADR", &path))?;
+            text.push_str("| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |\n");
+            write_file(&path, &text)
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(
+                found,
+                Violation::SupplementAppendix { adr, problem }
+                    if *adr == POLL_SUPPLEMENT_ADR && problem.contains("appears in both")
+            )
+        },
+    },
+    Case {
+        name: "swapped site rows leaving the union unchanged while ADR 0017 no longer owns linux-poll-read",
+        when: When::Before,
+        change: |dir| {
+            implement_poll_read(dir)?;
+            edit(
+                dir,
+                ADR,
+                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
+                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
+            )?;
+            edit(
+                dir,
+                POLL_SUPPLEMENT_ADR,
+                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
+                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(
+                found,
+                Violation::SupplementAppendix { adr, problem }
+                    if *adr == POLL_SUPPLEMENT_ADR && problem.contains("linux-poll-read")
+            )
+        },
+    },
 ];
 
 /// The judgement on a planted repository under `dir`, `change` made before
@@ -1122,6 +1179,11 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
         Err(found) => return Err(Error::self_test_findings(CHECK, invalid, &found)),
         Ok(_) => return Err(Error::self_test(CHECK, invalid, Vec::new())),
     }
+    let supplement_clean = "ADR 0017 supplement reconciles when linux-poll-read is implemented";
+    match judge(&dir, When::Before, implement_poll_read, MEMBERS)? {
+        Ok(_) => report(format!("passed: {supplement_clean}"))?,
+        Err(found) => return Err(Error::self_test_findings(CHECK, supplement_clean, &found)),
+    }
     for case in CASES {
         match judge(&dir, case.when, case.change, case.members)? {
             Err(found) => match found.iter().find(|violation| (case.expect)(violation)) {
@@ -1135,9 +1197,53 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     }
     report(format!(
         "{CHECK} --self-test: all {} clean cases passed and all {} planted cases failed as planted",
-        allocation_limits.len() + 2,
+        allocation_limits.len() + 3,
         CASES.len() + 1
     ))
+}
+
+const PLANTED_POLL_SUPPLEMENT: &str = "# 0017: planted\n\n## Appendix: site row for #45\n\n\
+| Site ID | Classification | Fixture bound | Reason for `none` and pinned code |\n\
+|---|---|---|---|\n\
+| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |\n";
+
+fn implement_poll_read(dir: &Path) -> Result<(), Error> {
+    edit(
+        dir,
+        OS_ADR,
+        "| 4 | `fixture-staged` | `targets(linux)` | `decl(fixture_call)` | `items(c_library)` | `items(C, unsafe)` | `call(fixture_call, 1)` | `none` |\n",
+        "| 4 | `fixture-staged` | `targets(linux)` | `decl(fixture_call)` | `items(c_library)` | `items(C, unsafe)` | `call(fixture_call, 1)` | `none` |\n\
+         | 30 | `linux-poll-read` | `targets(linux)` | `decl(poll)` | `items(c_library)` | `items(C, unsafe)` | `call(poll, 1)` | `poll.h` |\n",
+    )?;
+    edit(
+        dir,
+        SITES,
+        "\"aarch64-unknown-linux-musl\": \"approved\"}}\n]}",
+        "\"aarch64-unknown-linux-musl\": \"approved\"}},\n\
+         {\"row\": 30, \"id\": \"linux-poll-read\", \"targets\": \"`targets(linux)`\", \"foreign_item\": \"`decl(poll)`\",\n\
+          \"linked_from\": \"`items(c_library)`\", \"declared\": \"`items(C, unsafe)`\", \"blocks\": \"`call(poll, 1)`\",\n\
+          \"status\": {\"x86_64-unknown-linux-gnu\": \"implemented\", \"x86_64-unknown-linux-musl\": \"implemented\",\n\
+                     \"aarch64-unknown-linux-gnu\": \"implemented\", \"aarch64-unknown-linux-musl\": \"implemented\"},\n\
+          \"code\": {\"module\": \"linux_poll_read\", \"headers\": [\"poll.h\"],\n\
+                   \"extern_blocks\": [{\"abi\": \"C\", \"link\": null, \"items\": [{\"name\": \"poll\", \"safe\": false}]}],\n\
+                   \"blocks\": [{\"kind\": \"call\", \"operation\": \"poll\", \"arguments\": [\"fds\", \"1\", \"1\"]}],\n\
+                   \"impls\": [], \"c_facts\": {\"structs\": [], \"constants\": [], \"aliases\": []}}}\n]}",
+    )?;
+    add_row(dir, "site\tlinux-poll-read\tironafs-os_poll_read")?;
+    add_row(dir, "target\tironafs-os_poll_read\tfixed_width\t6")?;
+    let manifest_path = dir.join(MANIFEST);
+    let mut manifest = std::fs::read_to_string(&manifest_path)
+        .map_err(Error::path_io("read planted manifest", &manifest_path))?;
+    manifest.push_str(
+        "\n[[bin]]\nname = \"ironafs-os_poll_read\"\npath = \"fuzz_targets/ironafs-os_poll_read.rs\"\n",
+    );
+    write_file(&manifest_path, &manifest)?;
+    write_file(
+        &dir.join("fuzz/fuzz_targets/ironafs-os_poll_read.rs"),
+        "// poll_read\n",
+    )?;
+    write_file(&dir.join("fuzz/seeds/ironafs-os_poll_read/six"), "123456")?;
+    write_file(&dir.join(POLL_SUPPLEMENT_ADR), PLANTED_POLL_SUPPLEMENT)
 }
 
 fn stage_headers(dir: &Path) -> Result<(), Error> {

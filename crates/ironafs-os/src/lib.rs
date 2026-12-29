@@ -81,6 +81,7 @@ mod stand_in_errno;
 #[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
 mod fdpass;
 mod peer;
+mod poll_read;
 mod random;
 // The EINTR retry, used by the Linux sites and by the tests on every
 // target.
@@ -102,6 +103,8 @@ mod linux_mount;
 #[cfg(target_os = "linux")]
 mod linux_peercred;
 #[cfg(target_os = "linux")]
+mod linux_poll_read;
+#[cfg(target_os = "linux")]
 mod linux_random;
 #[cfg(target_os = "linux")]
 mod linux_statvfs;
@@ -111,10 +114,12 @@ mod mem_wipe;
 #[cfg(target_os = "linux")]
 mod unix_nodump;
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
+#[cfg(not(miri))]
 mod tests;
-#[cfg(all(test, not(miri)))]
-use tests::determinism;
+#[cfg(test)]
+#[cfg(not(miri))]
+use tests::{determinism, fixed_bytes};
 
 pub use clock::{ClockError, OsClock};
 pub use dump::DumpError;
@@ -131,6 +136,8 @@ pub use linux_mount::mount_fuse;
 #[cfg(target_os = "linux")]
 pub use linux_peercred::peer_credentials;
 #[cfg(target_os = "linux")]
+pub use linux_poll_read::poll_read;
+#[cfg(target_os = "linux")]
 pub use linux_random::fill_random;
 #[cfg(target_os = "linux")]
 pub use linux_statvfs::available_space;
@@ -138,6 +145,7 @@ pub use linux_statvfs::available_space;
 pub use linux_udp6::udp6_socket;
 pub use mem_wipe::wipe;
 pub use peer::{PeerCredentials, PeerError};
+pub use poll_read::{PollFlags, PollRead, PollReadError};
 pub use random::RandomError;
 pub use space::SpaceError;
 pub use udp6::Udp6Error;

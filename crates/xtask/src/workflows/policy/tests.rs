@@ -11,6 +11,10 @@ use super::{
 const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../../.github/workflows/ci-main.yml");
 
+pub(in crate::workflows) fn base_pins() -> (&'static str, &'static str) {
+    (PR_BASE_BLOBS[0], MAIN_BASE_BLOB)
+}
+
 #[test]
 fn reviewed_blob_accepts_base_only_pr_blobs_only_in_baseline_roles() {
     for &oid in PR_BASE_BLOBS {
@@ -81,10 +85,32 @@ fn main_events_refuse_extra_push_filters_or_branches() {
 }
 
 #[test]
+fn pinned_blobs_match_current_workflows() {
+    use crate::workflows::{Workflow, self_test::COMPATIBILITY};
+
+    let pr_oid = Workflow::new("ci.yml".into(), PR.into()).unwrap().oid;
+    let (pr_no_compat, _) = PR.split_once(COMPATIBILITY).unwrap();
+    let pr_no_compat_oid = Workflow::new("ci.yml".into(), pr_no_compat.into())
+        .unwrap()
+        .oid;
+    let main_oid = Workflow::new("ci-main.yml".into(), MAIN.into())
+        .unwrap()
+        .oid;
+    assert_eq!(
+        (
+            pr_oid.as_str(),
+            pr_no_compat_oid.as_str(),
+            main_oid.as_str()
+        ),
+        (PR_BLOBS[0], PR_BLOBS[1], MAIN_BLOB)
+    );
+}
+
+#[test]
 fn classify_refuses_changed_mount_test_steps() {
     use crate::workflows::{
         Workflow,
-        self_test::{SMALL_READ_CASE, inventory},
+        self_test::{POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory},
     };
 
     let inventory = inventory(Role::Candidate, &[]).unwrap();
@@ -110,6 +136,9 @@ fn classify_refuses_changed_mount_test_steps() {
                 "\n            acceptance::small_reads_fetch_each_content_octet_once_changed\n",
             ),
             (SMALL_READ_CASE, "\n"),
+            (POLL_SITE, ""),
+            (POLL_NATIVE_TESTS, ""),
+            (POLL_MIRI_TESTS, ""),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);
