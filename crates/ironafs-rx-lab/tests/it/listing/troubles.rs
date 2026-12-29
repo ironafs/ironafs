@@ -149,7 +149,7 @@ struct Seen {
     jumped: Duration,
     /// The clock failed or went back.
     clock_lost: bool,
-    /// A possible start was read after the last status request was sent.
+    /// A datagram the table counts was read after the last status request was sent.
     crossed: bool,
     /// An answer was not taken. It is never sent again (rx.md, 5.7).
     unanswered: bool,
@@ -225,9 +225,8 @@ impl Rough<'_> {
     }
 }
 
-/// A possible start of a call to the client by its type and direction octets
-/// alone, except the exact identity question (callbacks.md, 5.1.1).
-fn possible_start(bytes: &[u8], cut: bool) -> bool {
+/// Whether this receive raises the suspect count under callbacks.md, 5.1.1.
+fn raises_count(bytes: &[u8], cut: bool) -> bool {
     let question = question_packet(1, "65538 question");
     let exact = !cut
         && bytes.len() == question.len()
@@ -236,12 +235,11 @@ fn possible_start(bytes: &[u8], cut: bool) -> bool {
         && bytes[12..16] == question[12..16]
         && bytes[20] == 1
         && matches!(bytes[21], 5 | 7)
-        && bytes[23] == 0
-        && bytes[26..] == question[26..];
-    match bytes.get(20) {
-        Some(1) => !exact && bytes.get(21).is_none_or(|flags| flags & 1 == 1),
-        Some(_) => false,
-        None => cut,
+        && bytes[22..] == question[22..];
+    match (bytes.get(20), bytes.get(21)) {
+        (Some(2 | 4), _) => false,
+        (Some(1), Some(flags)) if flags & 0xf1 == 0 => false,
+        _ => !exact,
     }
 }
 
@@ -307,7 +305,7 @@ impl Datagram for Rough<'_> {
                 _ => {}
             }
         }
-        self.seen.borrow_mut().crossed |= possible_start(&packet.bytes, packet.cut);
+        self.seen.borrow_mut().crossed |= raises_count(&packet.bytes, packet.cut);
         out[..packet.bytes.len()].copy_from_slice(&packet.bytes);
         Io::Accepted(Received {
             len: packet.bytes.len(),
@@ -416,7 +414,7 @@ fn judge(prefix: &[&str], case: &Case) -> (&'static str, Seen) {
     }
     let Err(error) = result else {
         assert_eq!(out, expected);
-        assert!(!seen.crossed, "output from a status that a start crossed");
+        assert!(!seen.crossed, "output after a datagram crossed the status");
         assert!(!seen.unread, "output before the last datagram was read");
         let elapsed = elapsed.expect("output without a sure clock");
         assert!(elapsed < TIME, "output after {elapsed:?}");
@@ -494,6 +492,26 @@ fn seeded_troubles_leave_every_run_within_the_rules() {
                 "{prefix:?} {end}: {ends:?}"
             );
         }
+    }
+}
+
+#[test]
+fn nonzero_identity_fields_cross_the_planned_read() {
+    for offset in [22, 24, 25] {
+        let mut bytes = question_packet(1, "65538 question");
+        bytes[offset] = 1;
+        // Two VL replies, two callback questions and both status replies
+        // precede the planned fetch's first DATA.
+        let case = Case {
+            largest: false,
+            troubles: vec![(6, Stranger(bytes))],
+        };
+        let (end, seen) = judge(&[], &case);
+        assert!(
+            seen.crossed,
+            "identity octet {offset}: the judge missed the crossing"
+        );
+        assert_eq!(end, "stale", "identity octet {offset}");
     }
 }
 

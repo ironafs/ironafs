@@ -92,18 +92,6 @@ impl Header {
         })
     }
 
-    /// Tests the available type and direction prefix before any validation.
-    #[must_use]
-    pub fn possible_initiator_data(bytes: &[u8]) -> bool {
-        bytes.get(20) == Some(&DATA) && bytes.get(21).is_none_or(|flags| flags & INITIATOR != 0)
-    }
-
-    /// Whether a receive prefix includes the packet type octet.
-    #[must_use]
-    pub fn has_type(bytes: &[u8]) -> bool {
-        bytes.get(20).is_some()
-    }
-
     /// Whether this header can start a single-packet incoming call.
     #[must_use]
     pub const fn starts_incoming(self) -> bool {
@@ -238,6 +226,84 @@ pub fn normalize_peer(peer: Peer) -> Result<Peer, DropReason> {
     Ok(peer)
 }
 
+/// A borrowed receive prefix before size, source or placement validation.
+pub struct Packet<'a> {
+    bytes: &'a [u8],
+    header: Option<Header>,
+    cut: bool,
+}
+
+impl<'a> Packet<'a> {
+    /// Reads the header once, where the prefix includes it.
+    #[must_use]
+    pub fn new(bytes: &'a [u8], cut: bool) -> Self {
+        Self {
+            bytes,
+            header: bytes
+                .first_chunk()
+                .and_then(|head| Header::decode(head).ok()),
+            cut,
+        }
+    }
+
+    /// The received type and any direction flags, even in a short prefix.
+    #[must_use]
+    pub fn type_and_flags(&self) -> Option<(u8, Option<u8>)> {
+        if let Some(header) = self.header {
+            return Some((header.packet_type, Some(header.flags)));
+        }
+        Some((*self.bytes.get(20)?, self.bytes.get(21).copied()))
+    }
+
+    /// Whether the initiator bit is present and set, even in a short prefix.
+    #[must_use]
+    pub fn from_initiator(&self) -> bool {
+        self.type_and_flags()
+            .and_then(|(_, flags)| flags)
+            .is_some_and(|flags| flags & INITIATOR != 0)
+    }
+
+    /// The header and complete body of an uncut datagram, before validation.
+    #[must_use]
+    pub fn header_and_body(&self) -> Option<(Header, &'a [u8])> {
+        if self.cut {
+            return None;
+        }
+        Some((self.header?, self.bytes.get(HEADER_SIZE..)?))
+    }
+
+    /// Checks the packet for role dispatch. Either direction of nonzero
+    /// ABORT can reach lookup.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first applicable pre-lookup drop reason.
+    pub fn route(&self, source: Peer) -> Result<Frame<'a>, DropReason> {
+        if self.cut || self.bytes.len() > PACKET_MAX {
+            return Err(DropReason::TooLong);
+        }
+        let (header, body) = self.header_and_body().ok_or(DropReason::TooShort)?;
+        let peer = normalize_peer(source)?;
+        match header.packet_type {
+            DATA | ACK if header.call == 0 => return Err(DropReason::BadContext),
+            DATA if header.flags & JUMBO != 0 => return Err(DropReason::Jumbo),
+            ABORT if header.call == 0 => {
+                return Err(DropReason::Unmatched);
+            }
+            DATA | ACK | ABORT => {}
+            3 | 5..=13 => return Err(DropReason::UnusedType),
+            _ => return Err(DropReason::UnknownType),
+        }
+        Ok(Frame { header, peer, body })
+    }
+}
+
+impl fmt::Debug for Packet<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Packet").finish_non_exhaustive()
+    }
+}
+
 /// Header and source that passed the checks preceding lookup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Frame<'a> {
@@ -270,25 +336,7 @@ impl<'a> Frame<'a> {
     ///
     /// Returns the first applicable pre-lookup drop reason.
     pub fn decode_routed(datagram: &'a [u8], source: Peer) -> Result<Self, DropReason> {
-        if datagram.len() > PACKET_MAX {
-            return Err(DropReason::TooLong);
-        }
-        let (head, body) = datagram
-            .split_first_chunk::<HEADER_SIZE>()
-            .ok_or(DropReason::TooShort)?;
-        let header = Header::decode(head)?;
-        let peer = normalize_peer(source)?;
-        match header.packet_type {
-            DATA | ACK if header.call == 0 => return Err(DropReason::BadContext),
-            DATA if header.flags & JUMBO != 0 => return Err(DropReason::Jumbo),
-            ABORT if header.call == 0 => {
-                return Err(DropReason::Unmatched);
-            }
-            DATA | ACK | ABORT => {}
-            3 | 5..=13 => return Err(DropReason::UnusedType),
-            _ => return Err(DropReason::UnknownType),
-        }
-        Ok(Self { header, peer, body })
+        Packet::new(datagram, false).route(source)
     }
 
     /// The raw header, available for lookup before body interpretation.

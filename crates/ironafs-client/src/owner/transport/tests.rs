@@ -6,7 +6,7 @@
 use ironafs_rx::{
     ConnId, EndpointGeneration, NoReplyCause, RpcError,
     machine::{CallId, Outcome, Start},
-    packet::{Body, Frame},
+    packet::{Body, Frame, Header},
 };
 
 use ironafs_test_support::Flag;
@@ -404,15 +404,15 @@ fn closing_counts_cut_prefixes_until_admission_is_closed() {
     );
     assert!(owner.acceptor.sent(ready.id, true));
     owner.enter_closing();
-    owner.before_drop(&[0; 20], true, Some(now));
+    owner.before_drop(Some(&Packet::new(&[0; 20], true)));
     assert_eq!(owner.suspect_count(), 1);
-    owner.before_drop(&[0; 20], false, Some(now));
-    assert_eq!(owner.suspect_count(), 1);
+    owner.before_drop(Some(&Packet::new(&[0; 20], false)));
+    assert_eq!(owner.suspect_count(), 2);
     assert!(owner.acceptor.due().1.is_some());
     owner.finish_close();
     assert!(owner.acceptor.due().1.is_none());
-    owner.before_drop(&[0; 20], true, Some(now));
-    assert_eq!(owner.suspect_count(), 1);
+    owner.before_drop(Some(&Packet::new(&[0; 20], true)));
+    assert_eq!(owner.suspect_count(), 2);
 }
 
 #[track_caller]

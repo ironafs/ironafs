@@ -116,14 +116,7 @@ impl Script {
 
     #[track_caller]
     fn read(&mut self, ms: u64, bytes: &[u8]) {
-        self.at(
-            ms,
-            Input::Read {
-                local: LOCAL,
-                peer: PEER,
-                bytes,
-            },
-        );
+        self.at(ms, raw(bytes));
     }
 
     #[track_caller]
@@ -145,6 +138,14 @@ impl Script {
             core::mem::take(&mut self.notices),
             [Notice::Call(id, expected)]
         );
+    }
+}
+
+fn raw(bytes: &[u8]) -> Input<'_> {
+    Input::Read {
+        local: LOCAL,
+        peer: PEER,
+        bytes,
     }
 }
 

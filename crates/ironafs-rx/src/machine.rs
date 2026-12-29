@@ -187,7 +187,8 @@ impl Machine {
         sink: &mut Sink<'_>,
     ) -> Result<(), DrainRequired> {
         if self.action.is_some()
-            || (matches!(input, Input::Read { .. }) && self.reads >= READ_BATCH)
+            || (matches!(input, Input::Read { .. } | Input::ReadFrame { .. })
+                && self.reads >= READ_BATCH)
         {
             return Err(DrainRequired);
         }
@@ -209,19 +210,20 @@ impl Machine {
             }
             _ => {}
         }
+        let read = match (&input, stamp) {
+            (Input::Read { local, peer, bytes }, Some(now)) => {
+                Some((*local, *peer, Frame::decode(bytes, *peer), now))
+            }
+            (Input::ReadFrame { local, frame }, Some(now)) => {
+                Some((*local, frame.peer(), Ok(*frame), now))
+            }
+            _ => None,
+        };
         // Count a valid ABORT on a call that time is about to remove.
         // This pre-check can neither accept the datagram nor end the call.
-        let decoded = if let (Input::Read { local, peer, bytes }, Some(now)) = (&input, stamp)
-            && bytes.len() == packet::HEADER_SIZE + size_of::<i32>()
-        {
-            let decoded = Frame::decode(bytes, *peer);
-            if let Ok(frame) = decoded {
-                self.count_overtaken_abort(*local, frame, now);
-            }
-            Some(decoded)
-        } else {
-            None
-        };
+        if let Some((local, _, Ok(frame), now)) = read {
+            self.count_overtaken_abort(local, frame, now);
+        }
         self.expire(stamp, sink);
         match input {
             Input::Open(open, draw) => sink(Notice::Opened(open.handle, self.open(open, draw))),
@@ -230,12 +232,11 @@ impl Machine {
                     sink(Notice::Call(start.call, Outcome::Failed(failure, false)));
                 }
             }
-            Input::Read { local, peer, bytes } => {
+            Input::Read { .. } | Input::ReadFrame { .. } => {
                 self.reads = self.reads.saturating_add(1);
-                if let Some(now) = stamp
-                    && let Err(reason) = decoded
-                        .unwrap_or_else(|| Frame::decode(bytes, peer))
-                        .and_then(|frame| self.read(local, frame, now, sink))
+                if let Some((local, peer, decoded, now)) = read
+                    && let Err(reason) =
+                        decoded.and_then(|frame| self.read(local, frame, now, sink))
                 {
                     self.counts.drop_packet(peer.0.ip(), now.awake, reason);
                 }

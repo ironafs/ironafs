@@ -11,12 +11,12 @@ use ironafs_rx::{
         AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, Send, SendKind,
         SendResult, deadline_failure,
     },
-    packet::{DropReason, Frame, HEADER_SIZE, Header, PACKET_MAX},
+    packet::{DropReason, PACKET_MAX, Packet},
 };
 use ironafs_time::{AwakeInstant, BootInstant, Stamp};
 
 use super::{
-    Admission, Owner,
+    Admission, IDENTITY_QUESTION, Owner,
     calls::{CallError, Ticket, check_time, check_times, rpc},
 };
 use crate::{CheckedSend, Datagram, Io, Received, SendRefusal, Server};
@@ -455,28 +455,19 @@ impl<D: Datagram> Owner<'_, D> {
                 self.hint(kind);
                 return Ok(Io::Error(kind));
             }
-            Io::Accepted(read) => {
-                if drained.is_none() && self.is_live_handed_call() {
-                    self.read_wait.pace_next = false;
-                }
-                read
-            }
+            Io::Accepted(read) => read,
         };
-        let cut = read.cut || read.len > PACKET_MAX;
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
         let sampled = self.clock.sample();
-        let cutoff = self
-            .send_limit
-            .as_mut()
-            .and_then(|limit| limit.check_time(sampled).err());
-        let now = sampled.ok();
-        let exhausted = self.before_drop(bytes, cut, now.filter(|_| cutoff.is_none()));
-        if let Some(reason) = cutoff {
-            self.stop(reason);
+        let packet = sampled.ok().map(|now| (now, Packet::new(bytes, read.cut)));
+        let exhausted = self.before_drop(packet.as_ref().map(|(_, packet)| packet));
+        self.check_sample(sampled);
+        if drained.is_none() && self.is_live_handed_call() {
+            self.read_wait.pace_next = false;
         }
         // Account for this read's sample before closing can take another. A
         // call that it ends is `Closed` by the veto of an exhausted count.
-        let result = self.route_read(read, bytes, cut, now, drained.is_some() || exhausted);
+        let result = self.route_read(read, packet, drained.is_some() || exhausted);
         if exhausted {
             self.enter_closing();
             self.retire_closing();
@@ -487,30 +478,27 @@ impl<D: Datagram> Owner<'_, D> {
     fn route_read(
         &mut self,
         read: Received,
-        bytes: &[u8],
-        cut: bool,
-        now: Option<Stamp>,
+        sampled: Option<(Stamp, Packet<'_>)>,
         discard: bool,
     ) -> Result<Io<()>, NotSentCause> {
-        let Some(now) = now else {
+        let Some((now, packet)) = sampled else {
             self.fault();
             return Err(NotSentCause::ClockFailed);
         };
         // A cancel can fire while a turn reads. It ends the call, and what
         // the call sponsors, before the datagram is judged.
         self.apply_cancel(now);
-        let incoming = bytes.get(21).is_some_and(|flags| flags & 1 != 0);
-        let frame = if cut {
-            Err(DropReason::TooLong)
-        } else {
-            Frame::decode_routed(bytes, read.peer)
-        };
-        match frame {
-            Err(reason) => self.drop_packet(incoming, read.peer, now, reason),
-            Ok(_) if read.local != self.local || discard => {
-                self.drop_packet(incoming, read.peer, now, DropReason::Unmatched);
+        match packet.route(read.peer) {
+            Err(reason) => self.drop_packet(packet.from_initiator(), read.peer, now, reason),
+            Ok(frame) if read.local != self.local || discard => {
+                self.drop_packet(
+                    frame.header().from_initiator(),
+                    read.peer,
+                    now,
+                    DropReason::Unmatched,
+                );
             }
-            Ok(frame) if incoming => {
+            Ok(frame) if frame.header().from_initiator() => {
                 if self.admission == Admission::Closed {
                     let reason = if frame.header().starts_incoming() {
                         DropReason::NoService
@@ -526,11 +514,10 @@ impl<D: Datagram> Owner<'_, D> {
                         .read(read.local, frame, now, sponsor.as_slice());
                 }
             }
-            Ok(_) => self.step(
-                Input::Read {
+            Ok(frame) => self.step(
+                Input::ReadFrame {
                     local: read.local,
-                    peer: read.peer,
-                    bytes,
+                    frame,
                 },
                 Some(now),
             ),
@@ -554,23 +541,9 @@ impl<D: Datagram> Owner<'_, D> {
         }
     }
 
-    fn before_drop(&mut self, bytes: &[u8], cut: bool, now: Option<Stamp>) -> bool {
-        let exceptional = !cut
-            && bytes
-                .split_first_chunk::<HEADER_SIZE>()
-                .is_some_and(|(head, body)| {
-                    body == self.question
-                        && Header::decode(head).is_ok_and(|head| {
-                            head.service == ServiceId(1)
-                                && head.security_index == 0
-                                && head.starts_incoming()
-                        })
-                });
-        if self.admission != Admission::Closed
-            && (now.is_none()
-                || (cut && !Header::has_type(bytes))
-                || (Header::possible_initiator_data(bytes) && !exceptional))
-        {
+    /// A missing packet represents a failed sample and always crosses a ticket.
+    fn before_drop(&mut self, packet: Option<&Packet<'_>>) -> bool {
+        if self.admission != Admission::Closed && packet.is_none_or(raises_first_read_count) {
             if let Some(count) = self.count.checked_add(1) {
                 self.count = count;
             } else {
@@ -579,6 +552,25 @@ impl<D: Datagram> Owner<'_, D> {
             }
         }
         false
+    }
+}
+
+/// Applies callbacks.md, 5.1.1 before any receive validation or routing.
+fn raises_first_read_count(packet: &Packet<'_>) -> bool {
+    // Only the initiator bit and the four high bits concern the DATA fence.
+    const SUSPECT_DATA_FLAGS: u8 = 0xf1;
+    match packet.type_and_flags() {
+        Some((2 | 4, _)) => false,
+        Some((1, Some(flags))) if flags & SUSPECT_DATA_FLAGS == 0 => false,
+        Some((1, _)) => !packet.header_and_body().is_some_and(|(header, body)| {
+            header.starts_incoming()
+                && header.service == ServiceId(1)
+                && header.security_index == 0
+                && header.user_status == 0
+                && header.security_specific == 0
+                && body == IDENTITY_QUESTION
+        }),
+        _ => true,
     }
 }
 

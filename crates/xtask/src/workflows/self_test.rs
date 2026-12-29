@@ -645,43 +645,49 @@ pub(super) const POLL_SITE: &str = " linux-poll-read";
 pub(super) const POLL_NATIVE_TESTS: &str = "\n        linux_poll_read::tests::kernel::a_quiet_udp_socket_times_out\n        linux_poll_read::tests::kernel::a_waiting_datagram_reports_readable_without_consuming_it\n        linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it\n        linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole\n        linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived";
 pub(super) const POLL_MIRI_TESTS: &str = "\n              linux_poll_read::tests::a_quiet_descriptor_times_out \\\n              linux_poll_read::tests::stand_in::wrapper_passes_exact_borrowed_descriptor_and_one_ms_timeout \\\n              linux_poll_read::tests::stand_in::readable_and_mixed_pollin_return_readable \\\n              linux_poll_read::tests::stand_in::interrupted_returns_without_retrying \\\n              linux_poll_read::tests::stand_in::error_flags_without_pollin_return_socket_error \\\n              linux_poll_read::tests::stand_in::failed_and_unexpected_results_surface_with_details \\";
 
-/// Removes the row-30 site, native and Miri entries.
-pub(super) fn without_poll_read(source: &str) -> Result<String, Error> {
-    let without_site = replace(
-        "approved base without the first linux-poll-read site",
-        source,
-        POLL_SITE,
-        "",
-    )?;
-    let without_site = replace(
-        "approved base without the second linux-poll-read site",
-        &without_site,
-        POLL_SITE,
-        "",
-    )?;
-    let without_native = replace(
-        "approved base without the first linux-poll-read native tests",
-        &without_site,
-        POLL_NATIVE_TESTS,
-        "",
-    )?;
-    let without_native = replace(
-        "approved base without the second linux-poll-read native tests",
-        &without_native,
-        POLL_NATIVE_TESTS,
-        "",
-    )?;
-    replace(
-        "approved base without the linux-poll-read Miri tests",
-        &without_native,
-        POLL_MIRI_TESTS,
-        "",
+pub(super) const MOUNT_POLL_SITE: &str = " linux-poll-mount";
+pub(super) const MOUNT_POLL_NATIVE_TESTS: &str = "\n        linux_poll_mount::tests::kernel::closed_stop_reports_hangup\n        linux_poll_mount::tests::kernel::native_wrapper_refuses_out_of_range_intervals\n        linux_poll_mount::tests::kernel::quiet_wait_times_out_with_and_without_network\n        linux_poll_mount::tests::kernel::wakes_for_each_role_and_all_ready";
+pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount::tests::stand_in::wrapper_passes_matching_descriptors_and_routes_results \\\n              linux_poll_mount::tests::stand_in::invalid_waits_are_refused_before_poll \\\n              linux_poll_mount::tests::stand_in::interruption_uses_errno_once_and_never_retries \\\n              linux_poll_mount::tests::stand_in::only_minus_one_reads_errno \\\n              linux_poll_mount::tests::stand_in::timeout_reports_whether_the_network_descriptor_was_supplied \\\n              linux_poll_mount::tests::stand_in::a_nonzero_excluded_mask_is_refused_through_the_wrapper \\";
+
+pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
+
+/// Removes the mount poll test and ABI entries to recover its parent.
+pub(super) fn without_poll_mount(source: &str) -> Result<String, Error> {
+    let source = replace("mount poll device test", source, MOUNT_POLL_DEVICE_TEST, "")?;
+    without_poll_entries(
+        &source,
+        MOUNT_POLL_SITE,
+        MOUNT_POLL_NATIVE_TESTS,
+        MOUNT_POLL_MIRI_TESTS,
     )
 }
 
-/// Recovers the pinned workflow preceding both changes.
+/// Removes the socket poll test and ABI entries to recover its parent.
+pub(super) fn without_poll_read(source: &str) -> Result<String, Error> {
+    without_poll_entries(source, POLL_SITE, POLL_NATIVE_TESTS, POLL_MIRI_TESTS)
+}
+
+fn without_poll_entries(
+    source: &str,
+    site: &str,
+    native: &str,
+    miri: &str,
+) -> Result<String, Error> {
+    let first_site = replace("first Linux poll ABI site", source, site, "")?;
+    let sites = replace("second Linux poll ABI site", &first_site, site, "")?;
+    let first_native = replace("first Linux poll native test list", &sites, native, "")?;
+    let native = replace(
+        "second Linux poll native test list",
+        &first_native,
+        native,
+        "",
+    )?;
+    replace("Linux poll Miri test list", &native, miri, "")
+}
+
+/// Recovers the pinned workflow preceding the later test list changes.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
-    without_poll_read(&without_listing_kinds(source)?)
+    without_poll_read(&without_listing_kinds(&without_poll_mount(source)?)?)
 }
 
 /// Approved base workflows pass in base and default inventories and are refused as candidates.

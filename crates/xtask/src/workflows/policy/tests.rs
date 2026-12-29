@@ -70,6 +70,31 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 }
 
 #[test]
+fn unmerged_workflows_are_refused_in_every_role() {
+    for (class, oid) in [
+        (
+            Classification::Pr,
+            "126d6a818884ec5c72a68dca80a34b09cebda31a",
+        ),
+        (
+            Classification::Main,
+            "c808c49c33e706d01e75c99f19d6ed8cd6378a92",
+        ),
+    ] {
+        for role in [
+            Role::Base,
+            Role::Default,
+            Role::Prior,
+            Role::Candidate,
+            Role::Merge,
+            Role::Other,
+        ] {
+            assert!(!reviewed_blob(class, role, oid), "{oid} as {}", role.name());
+        }
+    }
+}
+
+#[test]
 fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
     use crate::workflows::{Workflow, self_test};
 
@@ -89,8 +114,14 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
-        let main = self_test::without_listing_kinds(source).unwrap();
-        let prior = self_test::without_poll_read(source).unwrap();
+        let mount_parent = self_test::without_poll_mount(source).unwrap();
+        let parent_oid = Workflow::new(name.into(), mount_parent.clone())
+            .unwrap()
+            .oid;
+        assert!(reviewed_blob(class, Role::Base, &parent_oid));
+        assert!(!reviewed_blob(class, Role::Candidate, &parent_oid));
+        let main = self_test::without_listing_kinds(&mount_parent).unwrap();
+        let prior = self_test::without_poll_read(&mount_parent).unwrap();
         assert_eq!(Workflow::new(name.into(), main).unwrap().oid, main_oid);
         assert_eq!(Workflow::new(name.into(), prior).unwrap().oid, prior_oid);
         for (role, base, previous) in [
@@ -161,8 +192,9 @@ fn classify_refuses_changed_mount_test_steps() {
     use crate::workflows::{
         Workflow,
         self_test::{
-            LISTING_KIND_CASES, POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE,
-            inventory,
+            LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST, MOUNT_POLL_MIRI_TESTS,
+            MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, POLL_MIRI_TESTS, POLL_NATIVE_TESTS,
+            POLL_SITE, SMALL_READ_CASE, inventory,
         },
     };
 
@@ -193,6 +225,10 @@ fn classify_refuses_changed_mount_test_steps() {
             (POLL_SITE, ""),
             (POLL_NATIVE_TESTS, ""),
             (POLL_MIRI_TESTS, ""),
+            (MOUNT_POLL_SITE, ""),
+            (MOUNT_POLL_NATIVE_TESTS, ""),
+            (MOUNT_POLL_MIRI_TESTS, ""),
+            (MOUNT_POLL_DEVICE_TEST, ""),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

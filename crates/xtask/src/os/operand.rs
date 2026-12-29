@@ -1975,7 +1975,7 @@ impl Reader<'_, '_> {
 enum Pointee<'a> {
     Integer(Type, Values),
     Struct(StructLiteral<'a>),
-    Array([StructLiteral<'a>; 2]),
+    Array(Vec<StructLiteral<'a>>),
     Reference(&'a Type),
     CString(&'a Type, &'a str),
 }
@@ -2181,15 +2181,19 @@ impl Reader<'_, '_> {
             {
                 return Err(invalid());
             }
-            let [first, second] = object_parts(tokens, start + 1, end - 1)
-                .and_then(|parts| parts.try_into().ok())
-                .ok_or_else(invalid)?;
-            let first = self.struct_literal(file, first)?;
-            let second = self.struct_literal(file, second)?;
-            if first.ty != *to || second.ty != *to {
+            let entries = object_parts(tokens, start + 1, end - 1).ok_or_else(invalid)?;
+            let mut objects = Vec::new();
+            for entry in entries {
+                let object = self.struct_literal(file, entry)?;
+                if object.ty != *to {
+                    return Err(invalid());
+                }
+                objects.push(object);
+            }
+            if objects.is_empty() {
                 return Err(invalid());
             }
-            return Ok(Pointee::Array([first, second]));
+            return Ok(Pointee::Array(objects));
         }
         let object = self.struct_literal(file, init.expr)?;
         if !borrow.cast && object.ty != *to {

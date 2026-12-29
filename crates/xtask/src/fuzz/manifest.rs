@@ -50,11 +50,19 @@ const APPENDIX: &str = "## Appendix: site rows for #45";
 /// ADR 0017's prospective appendix supplement for `linux-poll-read`.
 pub(crate) const POLL_SUPPLEMENT_ADR: &str = "docs/adr/0017-poll-result-fuzz-target.md";
 
-/// The heading of ADR 0017's appendix supplement.
+/// ADR 0018's appendix supplement for `linux-poll-mount`.
+const POLL_MOUNT_SUPPLEMENT_ADR: &str = "docs/adr/0018-mount-poll-result-fuzz-target.md";
+
+/// The common heading of the single-site appendix supplements.
 pub(crate) const POLL_SUPPLEMENT_APPENDIX: &str = "## Appendix: site row for #45";
 
 /// The site ID governed by ADR 0017's supplement.
 const POLL_SITE_ID: &str = "linux-poll-read";
+
+const SITE_SUPPLEMENTS: &[(&str, &str)] = &[
+    (POLL_SITE_ID, POLL_SUPPLEMENT_ADR),
+    ("linux-poll-mount", POLL_MOUNT_SUPPLEMENT_ADR),
+];
 
 /// The one crate classified `sites`: the crate whose directory holds the
 /// OS site list.
@@ -605,13 +613,13 @@ fn check_decoders(
 }
 
 /// Items 4 and 4a: the site rows against the implemented sites and
-/// against ADR 0008's appendix (plus ADR 0017 when `linux-poll-read` is implemented).
+/// against ADR 0008's appendix and the supplements of implemented sites.
 fn check_sites(
     root: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
 ) -> Result<(), Error> {
-    let poll_implemented = check_implemented_sites(root, registry, violations)?;
+    let implemented = check_implemented_sites(root, registry, violations)?;
     let Some(adr) = read(root, APPENDIX_ADR, violations) else {
         return Ok(());
     };
@@ -622,8 +630,12 @@ fn check_sites(
             return Ok(());
         }
     };
-    if poll_implemented && !merge_poll_supplement(root, &mut rows, violations) {
-        return Ok(());
+    for &(site, adr) in SITE_SUPPLEMENTS {
+        if implemented.iter().any(|id| id == site)
+            && !merge_supplement(root, site, adr, &mut rows, violations)
+        {
+            return Ok(());
+        }
     }
     let mismatch = |id: &str, what: String| Violation::AppendixMismatch {
         id: id.to_owned(),
@@ -678,7 +690,7 @@ fn check_implemented_sites(
     root: &Path,
     registry: &Registry,
     violations: &mut Vec<Violation>,
-) -> Result<bool, Error> {
+) -> Result<Vec<String>, Error> {
     let crate_dir = root.join("crates").join(SITES_CRATE);
     match os::read_inventory(root, &crate_dir) {
         Ok(Ok(sites)) => {
@@ -703,7 +715,7 @@ fn check_implemented_sites(
                     });
                 }
             }
-            Ok(implemented.contains(&POLL_SITE_ID))
+            Ok(implemented.into_iter().map(str::to_owned).collect())
         }
         Ok(Err(found)) => {
             violations.extend(
@@ -711,7 +723,7 @@ fn check_implemented_sites(
                     .into_iter()
                     .map(|problem| Violation::SiteList(problem.to_string())),
             );
-            Ok(false)
+            Ok(Vec::new())
         }
         Err(Error::PathIo { path, source, .. }) => {
             violations.push(Violation::Unreadable {
@@ -722,40 +734,39 @@ fn check_implemented_sites(
                     .to_string(),
                 error: source.to_string(),
             });
-            Ok(false)
+            Ok(Vec::new())
         }
         Err(error) => Err(error),
     }
 }
 
-fn merge_poll_supplement(
+fn merge_supplement(
     root: &Path,
+    site: &str,
+    adr: &'static str,
     rows: &mut Vec<AppendixRow>,
     violations: &mut Vec<Violation>,
 ) -> bool {
-    let Some(supplement) = read(root, POLL_SUPPLEMENT_ADR, violations) else {
+    let Some(supplement) = read(root, adr, violations) else {
         return false;
     };
     match appendix_under(&supplement, POLL_SUPPLEMENT_APPENDIX) {
         Ok(extra) => {
-            let mut saw_poll = false;
+            let mut saw_site = false;
             for row in extra {
-                if row.id != POLL_SITE_ID {
+                if row.id != site {
                     violations.push(Violation::SupplementAppendix {
-                        adr: POLL_SUPPLEMENT_ADR,
-                        problem: format!(
-                            "the supplement must hold only {POLL_SITE_ID}, found {}",
-                            row.id
-                        ),
+                        adr,
+                        problem: format!("the supplement must hold only {site}, found {}", row.id),
                     });
                     continue;
                 }
-                saw_poll = true;
+                saw_site = true;
                 if rows.iter().any(|existing| existing.id == row.id) {
                     violations.push(Violation::SupplementAppendix {
-                        adr: POLL_SUPPLEMENT_ADR,
+                        adr,
                         problem: format!(
-                            "the site {} appears in both {APPENDIX_ADR} and {POLL_SUPPLEMENT_ADR}",
+                            "the site {} appears in both {APPENDIX_ADR} and {adr}",
                             row.id
                         ),
                     });
@@ -763,19 +774,16 @@ fn merge_poll_supplement(
                     rows.push(row);
                 }
             }
-            if !saw_poll {
+            if !saw_site {
                 violations.push(Violation::SupplementAppendix {
-                    adr: POLL_SUPPLEMENT_ADR,
-                    problem: format!("the supplement is missing {POLL_SITE_ID}"),
+                    adr,
+                    problem: format!("the supplement is missing {site}"),
                 });
             }
             true
         }
         Err(problem) => {
-            violations.push(Violation::SupplementAppendix {
-                adr: POLL_SUPPLEMENT_ADR,
-                problem,
-            });
+            violations.push(Violation::SupplementAppendix { adr, problem });
             false
         }
     }

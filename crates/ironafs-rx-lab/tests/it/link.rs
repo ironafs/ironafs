@@ -137,7 +137,7 @@ fn lab_owner<'a, D: Datagram>(
         random,
         LOCAL,
         Some(Policy::new(context, None, None, false, false)),
-        (PROCEDURES, b"uuid"),
+        PROCEDURES,
         (Duration::ZERO, 1024),
     )
     .unwrap()
@@ -615,7 +615,7 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
         &random,
         LOCAL,
         Some(Policy::new(context, None, None, false, false)),
-        (&[], b"uuid"),
+        &[],
         (Duration::ZERO, 1024),
     )
     .unwrap();
