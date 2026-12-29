@@ -535,7 +535,9 @@ is broken.
    its open's location evidence for each volume on that chain. For the lab
    mount under ADR 0015, ADR 0016 point 3 also permits the bounded table of kind-call
    failure records of first-read-only-mount.md, 5.10, point 1. The records
-   only suppress optional kind calls.
+   only suppress optional kind calls. With idle service the lab mount also
+   keeps the bounded state of [the single-threaded mount](#the-single-threaded-mount),
+   as ADR 0015, "Prerequisites", allows.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew
@@ -688,8 +690,9 @@ procedure in a jumbo body or later sequence prove none of that.
 
 #### The single-threaded mount
 
-An idle-service owner keeps no answer, grant or callback trust between
-requests. The lab mount needs an ADR 0015 amendment to use this path.
+An idle-service owner keeps no server answer, grant or callback trust between
+requests. The lab mount uses this path only as ADR 0015, "Prerequisites",
+allows.
 Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
 and one local endpoint per run. Rebind requires first mount 5.10,
 point 3's terminal stop. Rx 5.10, point 11 covers idle replies.
@@ -1563,6 +1566,10 @@ on A14 (C32, point 3; A14, "Settled by").
    "Settled by" names (every retransmission of a break dropped while
    keepalives succeed), which is planned with the test cell (#47) and is
    this specification's test-cell case TC2 (10.5).
+
+   In one anonymous run, CB3 (12.1) observed answered calls after dropped
+   breaks without a reset or abort. A14 remains open pending TC2 (13, Q1).
+   The uncapped branch stays closed.
 2. **What bounds the uncapped branch meanwhile** `[OWN]`: a promise is
    relied on only until its expiry, cut to `cb.promise.lifetime_max`
    (5.1.4); a reset or any failed call to the server ends trust, and
@@ -1682,7 +1689,7 @@ Every value read from a request is untrusted (coding standards rule 2).
    0015, "Prerequisites" says, on the closing of [seams](seams-and-scheduling.md#54-the-rpc-interface),
    points 4 and 5. The lab mount shows the cutoff and bounded closing on
    its own revision, including at its binding and while idle, under its
-   paragraph in ADR 0015 and first-read-only-mount.md, 5.11.
+   paragraphs in ADR 0015 and first-read-only-mount.md, 5.11.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -2252,6 +2259,7 @@ This specification's own choices:
 | SR4 | OBSERVED | [rx.md](rx.md), 12.1, repeat of recording 001 | 5.1.1, 12.1, 13 |
 | CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
 | CB2 | OBSERVED | Program's comparison of the prototype's identity answers in the two answer runs of [rx.md](rx.md), 12.1, SR5, 2026-12-26 UTC (12.1 below) | 5.1, 5.5, 9, 10.1, 12.1, 13 |
+| CB3 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced promise and callback records (12.1 below) | 5.8, 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -2318,6 +2326,22 @@ answers and completed the opening call and all reads. No 205 occurred
 `[CB2: OBSERVED]`. This is one release, one IPv4 path and first contact
 only. It gives no meaning to any field.
 
+**CB3 (EXECUTED).** In `observe-1` one anonymous stock client watched two
+servers of one release. A second stock client and the servers' administration
+commands made the changes. Word indexes start at zero.
+The [run record](../reviews/2026-12-28-observe-1.md) gives the venue and
+the five recording windows.
+
+| Case | Evidence from this run |
+|---|---|
+| Promises in replies | In 757 known-form promises, w1 ranged from 1,802 to 14,524 on read/write volumes and 7,200 to 7,325 on the read-only volume. For two repeatedly queried objects, reply time plus w1 in seconds stepped up by about 128 s at a time. Over 252 s it rose by up to 257 s on the read/write volume and 256 s on the read-only volume. Failed inline bulk items carried three zero promise words. `[CB3 §12.1: OBSERVED]` |
+| One-object break form | Thirteen of the 14 requests recorded whole at the sender had six words. w0 was 204, w1 was 1, w2 was a volume-like word and w5 was 0. w3 and w4 were both nonzero except on the one volume release, where both were zero. The nine-word request, dropped by the filter, had nonzero words `0:204 1:1 2:536870918 3:11 4:6 5:1 6:1 8:3`. The table leaves object identity unverified. `[CB3 §12.1: OBSERVED]` |
+| Changes without the filter | One whole 204 arrived for each of ten changes, within 0.00 to 0.02 s of the start and 0.01 to 0.09 s before the command returned. The changes were a contents write, mode change, create, rename, remove, directory ACL change, crowded directory removal, volume release, a change after restart and a change after a quiet interval. The ACL change had three watched promises and the crowded removal had 201. Each break carried one tuple. The ACL case carried `2:536870918 3:21 4:11`. `[CB3 §12.1: OBSERVED]` |
+| Changes without a break | A write to the read/write source of a read-only replica drew no 204 in 6.0 s. Taking a volume offline with one directory promise drew no 204 in 6.1 s. No server call was recorded from offline through the return online in that window. `[CB3 §12.1: OBSERVED]` |
+| Filtered breaks | The filter dropped only 204, five packets each for four calls, over 4.90 to 4.91 s per call. The writer's concurrent remove, ACL change and contents write took 7.02 s, 14.02 s and 14.02 s respectively. The corresponding unfiltered changes took 0.01 to 0.02 s. `[CB3 §12.1: OBSERVED]` |
+| Later contact after loss | About 1 s after the last packet of the first three breaks, while all three changing commands still ran and before the fourth filtered 204 call, the same server answered nine 65536 calls without a reset or whole-call abort. After the commands ended, two fresh steps failed. Somewhere in the `lost` recording the server refused one 132 with 4294967295. The stock client read old contents at 1.05 s and 11.06 s after the write command ended. The server sent 65538 and then 213 at 19.15 s after the end, 33.17 s after the start, between recorded client steps. The trigger is unknown. From the fresh step at 21.07 s after the end, after four good answers, all eleven reads before the filter was removed showed the new contents. The one read after the filter was removed also showed the new contents. `[CB3 §12.1: OBSERVED]` |
+| Planned restart | For 40.1 s after the restart, the server sent nothing to the idle client. The cached read sent no RPC. At the next call the server sent 65538 before completing its reply. A later change with a promise held from before the restart drew a 204. No 213 reset was recorded after the restart. `[CB3 §12.1: OBSERVED]` |
+
 The capture-backed revision records the remaining layouts (#51).
 The test-cell revision records TC1 to TC5 (#47) with
 synthetic cell names, users, keys and data. Use raw bytes first and a
@@ -2334,12 +2358,56 @@ release, date, scenario and evidence label EXECUTED.
   reduced fixture, and acceptance in every other case (TC3), are MISSING. No
   stock recording and no answer run shows 205. It stays silent on the
   first-read path; TC1's other cases remain.
-  The wider revision still needs CallBack's lists, their lengths and
-  whole-volume form; the promise words and their expiry, meaning and
-  scope; and other allowlisted arguments and results. Pair the run
-  with the VL and FS read specification (#65, Q1), using one-file,
-  many-file, read-only release and restart cases. Codecs wait for their
-  evidence; admission waits for [ADR 0015](../adr/0015-callback-admission.md).
+  CB3 records promise words, one-object break forms and the timing of
+  changes, loss and restart. If w1 counts files and w5 counts promise
+  records, the thirteen six-word breaks (w1 = 1, w5 = 0) contradict 5.1.3,
+  point 1's unverified one-record-per-file lead.
+  In CB3 nine calls completed after break packets were lost and did not
+  show the loss, so the property of ADR 0015 row 5 was not met in this
+  case. A14 remains open pending TC2. The changing commands were still
+  running, the record does not show when the server gave up delivery,
+  and the next two fresh steps after they ended failed, which A14 counts
+  as a signal if the server's error caused it. C32, point 3 and O34,
+  point 1 rest on A14. The uncapped branch (C32, point 3 and 5.6, point 5)
+  stays closed. C32, points 1 and 2 still require a qualifying keepalive
+  for trust and bounded revalidation without it. The loss supports
+  fencing reported drops locally (5.6, points 7 to 9 and section 7,
+  point 3). Rx-side drops without a service event still need coverage
+  (Q6 and Rx Q28). Unreported loss before Rx cannot be fenced locally
+  and waits on TC2 and ADR 0015 row 5 (with C32, point 2 bounding
+  revalidation without trust).
+  The later reset is weak evidence under C24, points 2, 6 and 7. It can
+  make entries suspect (5.6, point 9, R1). The restart result supports
+  treating 65538 only as an identity call (I1) and measuring restart
+  separately from reset for TC1 and ADR 0015 row 4. C22 is unchanged, and
+  for C23, point 3, one directory rights change with three watched
+  promises drew one break with one tuple, so a break may not name each
+  file and a break on a directory must count as a possible rights change
+  for its files.
+
+  Still measure these cases.
+
+  - When a server gives up an undelivered break, what the first call after
+    that returns, and what triggers the later reset. For TC2 and ADR 0015
+    row 5, use successful keepalives across supported server releases,
+    authenticated and anonymous modes and callback paths. Cover both
+    locally dropped breaks and breaks dropped before Rx.
+  - Object identity, multi-object break list lengths and fields (w1 > 1),
+    whether zero w3 and w4 name a whole volume and occur outside release,
+    and the meaning of the nine-word break fields (w5 = 1, w6 = 1,
+    w7 = 0, w8 = 3).
+  - Promise scope, w0 and w2 of a promise, and its expiry boundary.
+  - High break rates for Q4 and writer delays for ADR 0015 row 7 across
+    silent client states, address changes, authenticated mode and server
+    releases.
+  - Callbacks with file and directory promises held through a server
+    crash, volume offline, volume move, volume release, volume removal
+    and restore.
+
+  Repeat the volume release and run these measurements on a second
+  server release. The other allowlisted arguments and results still wait.
+  Codecs wait for their evidence. Admission waits for
+  [ADR 0015](../adr/0015-callback-admission.md).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
   then ProbeUuid's row is pending, and every "listed" row rests on leads.
   TC5 covers unanswered unmatched resets (R2) on the NAT64 path, for

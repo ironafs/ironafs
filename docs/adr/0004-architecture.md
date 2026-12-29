@@ -21,6 +21,8 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
+Amended 2026-12-29 (#632): C5, point 5.
+Amended 2026-12-29 (#633): C4, C7, C11 and C27.
 
 ## Context
 
@@ -620,6 +622,45 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
+  the process account in the future pure leaf `ironafs-budget`. C7.1
+  specifies that `ironafs-vfs` will re-export its types. FUSE will reach
+  those types through its allowed direct edge to VFS under L1. The owner
+  accepts the amendment and the re-export by approving the merge.
+  C11.10 and C27.4 state how one context is
+  charged and when separate accounts and quotas start. The
+  [specification](../specs/process-byte-account.md) gives the capacity
+  contract and the alternatives. Sweep terms were `ADR 0004`, `C4.4`, `knows nothing of AFS`,
+  `allowed dependencies`, `C7, point 1`, `pinning context's budget`,
+  `Every physical byte`, `cache.size_max`, `coverage` and `MAX_PENDING`.
+  Checked the core and layer ADRs, crate manifests and `deps.rs`, plus the
+  Rx, seams, VFS, configuration, FUSE codec, mount, testing and index
+  specifications. Composition supplies the account. Contributors pass its
+  types through permitted edges. The dependency and coverage checkers
+  gain the new crate's rows in the implementation.
+  The [review record](../reviews/2026-12-29-633-byte-account.md) gives the
+  seats, each round and disposition, the whole-change reads and the peak
+  figures.
+- **Amended 2026-12-29 (#632): C5, point 5.** Adds the finite Linux
+  mount wait of ADR 0005 sheet 31 (`linux-poll-mount`). This amendment
+  approves the call kind alongside row 31, its ordered Linux header
+  list and [ADR 0018](0018-mount-poll-result-fuzz-target.md). Row 31
+  stays `approved`. C5 stays Working. The owner accepts this amendment
+  by approving its merge.
+  - **Sweep.** Searched `C5, point 5`, `sheet 30`, `sheet 31` and
+    `#632`. C5.5, the architecture status and the ADR index record
+    the new call. The direct socket caller stays under row 30 and
+    scheduling 5.4, point 5. Scheduling 5.7a covers the driver
+    that can serve all of row 31's roles. The coding standards'
+    core blocking exception continues to describe the row 30 caller.
+  - **Actors.** The maintainer accepts the amendment by merge.
+    Contributors and agents use the closed list and keep core wait
+    boundaries. The OS check compares the staged inventory to
+    ADR 0005 and applies the native ABI obligations on implementation.
+    Both repair reviews passed at `93ab0623`. Criterion 1's hosted
+    evidence and the verdicts are in the
+    [#632 review record](../reviews/2026-12-29-632-one-mount-wait.md).
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).

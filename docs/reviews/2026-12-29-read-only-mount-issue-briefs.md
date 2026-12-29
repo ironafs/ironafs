@@ -141,7 +141,7 @@ Sixteen runs in all: nine of GPT, seven of Gemini. Each issue's own pull request
 |---|---:|---|
 | 1, #631 | 16 | none yet, not picked up |
 | 2, #632 | 12 | none yet, not picked up |
-| 3, #633 | 12 | none yet, not picked up |
+| 3, #633 | 12 | 1 — criterion 4 needed a ruling on allocator excess ([design review, round 2](2026-12-29-633-byte-account.md#findings)) |
 | 4, #634 | 10 since the redesign, 16 in all | none yet, not picked up |
 
 Written by claude-code:claude-opus-5-6 for the maintainer.

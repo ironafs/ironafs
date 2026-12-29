@@ -32,7 +32,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ironafs_test_support::{SeededClock, SeededRng};
-use ironafs_time::{BootInstant, Clock, Deadline, Waited};
+use ironafs_time::{BootDeadline, BootInstant, Clock, Deadline, Waited};
 
 use crate::replay::Replay;
 use crate::scenario::lock;
@@ -681,6 +681,14 @@ impl State {
     }
 }
 
+/// The entries and next time jump from a single scan of the parked tasks
+/// and world events.
+struct Readiness {
+    enabled: Vec<Entry>,
+    next: Option<Duration>,
+    now: Option<BootInstant>,
+}
+
 struct Run {
     shared: Arc<Shared>,
     config: Config,
@@ -843,9 +851,9 @@ impl Run {
             if state.decision >= self.config.budget {
                 return Some(Failure::Budget);
             }
-            let enabled = self.enabled(&mut state);
+            let Readiness { enabled, next, now } = self.readiness(&mut state);
             if enabled.is_empty() {
-                if let Err(failure) = self.jump(&mut state) {
+                if let Err(failure) = self.jump(&mut state, next) {
                     return Some(failure);
                 }
                 continue;
@@ -859,11 +867,7 @@ impl Run {
                     decision: state.decision,
                 });
             };
-            let now = self
-                .shared
-                .clock
-                .boot()
-                .unwrap_or(BootInstant::from_nanos(0));
+            let now = now.unwrap_or(BootInstant::from_nanos(0));
             let line = Decision {
                 number: state.decision,
                 enabled,
@@ -905,21 +909,32 @@ impl Run {
         }
     }
 
-    /// The enabled list, in its fixed order (5.6, point 5): tasks whose
-    /// wake condition holds, by id; then world events due now, by kind
-    /// and creation. Read while no task runs.
-    fn enabled(&self, state: &mut State) -> Vec<Entry> {
+    /// Scans while no task runs (5.6, point 5). The first full wait
+    /// evaluation detects any clock fault for every later waiter. The same
+    /// scan finds the next jump, so a completed wait cannot be lost between
+    /// deciding what is ready and deciding how far to advance.
+    fn readiness(&self, state: &mut State) -> Readiness {
         let decision = state.decision;
-        let mut entries = Vec::new();
+        let mut enabled = Vec::new();
+        let mut next: Option<Duration> = None;
+        let mut consider = |left: Duration| {
+            next = Some(next.map_or(left, |known| known.min(left)));
+        };
         let ready: Vec<(TaskId, bool)> = state
             .tasks
             .iter()
             .map(|(id, slot)| {
                 let ready = match slot.run {
                     RunState::Starting => true,
-                    RunState::Parked => slot
-                        .wake
-                        .is_some_and(|wait| state.outcome(&wait, &self.shared.clock).is_break()),
+                    RunState::Parked => slot.wake.is_some_and(|wait| {
+                        match state.outcome(&wait, &self.shared.clock) {
+                            ControlFlow::Break(_) => true,
+                            ControlFlow::Continue(left) => {
+                                consider(left);
+                                false
+                            }
+                        }
+                    }),
                     RunState::Running | RunState::Ended => false,
                 };
                 (*id, ready)
@@ -929,23 +944,28 @@ impl Run {
             if let Some(slot) = state.tasks.get_mut(&id) {
                 if ready {
                     slot.since.get_or_insert(decision);
-                    entries.push(Entry::Task(id));
+                    enabled.push(Entry::Task(id));
                 } else {
                     slot.since = None;
                 }
             }
         }
         let now = self.shared.clock.boot().ok();
-        for ((kind, creation), pending) in &mut state.events {
-            if now.is_some_and(|now| pending.due <= now) {
-                pending.since.get_or_insert(decision);
-                entries.push(Entry::Event {
-                    kind: *kind,
-                    creation: *creation,
-                });
+        if let Some(now) = now {
+            for ((kind, creation), pending) in &mut state.events {
+                let left = BootDeadline::at(pending.due).remaining(now);
+                if left.is_zero() {
+                    pending.since.get_or_insert(decision);
+                    enabled.push(Entry::Event {
+                        kind: *kind,
+                        creation: *creation,
+                    });
+                } else {
+                    consider(left);
+                }
             }
         }
-        entries
+        Readiness { enabled, next, now }
     }
 
     /// The index of the entry to run, and how it was chosen (5.6, point
@@ -990,37 +1010,16 @@ impl Run {
     }
 
     /// Moves virtual time to the earliest pending deadline or event.
-    fn jump(&self, state: &mut State) -> Result<(), Failure> {
-        let clock = &self.shared.clock;
-        let mut earliest: Option<Duration> = None;
-        let mut consider = |left: Duration| {
-            earliest = Some(earliest.map_or(left, |known| known.min(left)));
-        };
-        for slot in state.tasks.values() {
-            if let (RunState::Parked, Some(wait)) = (slot.run, slot.wake)
-                && let ControlFlow::Continue(left) = state.outcome(&wait, clock)
-            {
-                consider(left);
-            }
-        }
-        if let Ok(now) = clock.boot() {
-            for pending in state.events.values() {
-                consider(
-                    pending
-                        .due
-                        .checked_duration_since(now)
-                        .unwrap_or(Duration::ZERO),
-                );
-            }
-        }
-        let Some(left) = earliest else {
+    fn jump(&self, state: &mut State, next: Option<Duration>) -> Result<(), Failure> {
+        let Some(left) = next else {
             return Err(Failure::Stuck);
         };
         if left.is_zero() {
             // Something is due yet nothing is enabled: a simulator defect.
             return Err(Failure::Stuck);
         }
-        clock
+        self.shared
+            .clock
             .advance(left)
             .map_err(|_| Failure::Host(VIRTUAL_TIME_OVERFLOW))?;
         let decision = state.decision;
