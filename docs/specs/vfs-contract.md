@@ -914,8 +914,9 @@ this page does not claim that no old data is delivered after a break.
    file share it), taken in ascending order of the object's key (cell,
    volume, vnode, uniquifier) and released together. This order sits at
    the object level of C39, point 4's order (server, volume, object, chunk).
-   A check that uses a K step takes its server keys before object locks
-   (callbacks.md, 5.6, point 11). This is the only order in which two object locks are ever held together
+   Take all needed server keys before object locks, in ascending order
+   of (server, address family, local endpoint generation) (callbacks.md,
+   section 4 and 5.6, point 11). Use the same order for every submission
    [ADR 0004 C39.4: Working; OWN: the order within the level].
 
    | Reply of | Lock set |
@@ -935,7 +936,7 @@ this page does not claim that no old data is delivered after a break.
       `u64::MAX` (6, point 4). The advance itself puts the number in
       flight: every number below the counter is in flight until step 7
       marks it done, with no separate step that could be missed;
-   2. take the lock set (point 1);
+   2. take the server keys and object lock set in the order of point 1;
    3. **check:** run the fence check of the callback specification, 5.6,
       point 2, on each recorded tuple of the ticket, under the fence
       table's lock (point 3), including the service cutoff for replies
@@ -943,12 +944,16 @@ this page does not claim that no old data is delivered after a break.
       retained dependency under the current context and credential
       generation, including the grant for its operation, object and
       binding, the rights generation, and any trust branch the reply
-      relied on (callbacks.md, 5.6, points 4, 5 and 11). Check caller or handle
-      liveness, handle incarnation (below), any gate for the state
-      needed by the reply (point 5), and binding overflow;
-   4. **claim:** attempt the claim of 5.8, point 4, with the reply if the
-      check passed, or attempt nothing if it failed;
-   5. release the lock set;
+      relied on (callbacks.md, 5.6, points 4, 5 and 11). Check caller or
+      handle liveness, handle incarnation (below), any gate for the
+      state needed by the reply (point 5), and binding overflow. Read
+      the handle's current epoch from the fence table using the evidence
+      record key (volume-incarnation.md, 5.1.2). Take no volume lock;
+   4. **claim:** compare the episode count of the fresh claim sample
+      (5.8, point 4) with the count used in step 3. A higher count fails
+      the check. Attempt the atomic claim of 5.8, point 4, only if the
+      check passed;
+   5. release the locks;
    6. if the claim was won with the reply, write the reply to the kernel,
       with no core lock held; if it was won with the deadline's error,
       write that error instead and discard the reply;
@@ -1526,8 +1531,10 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
   incarnation difference ends the handle. A missing comparison alone
   refuses the page and preserves the handle.
 - **Submission changes.** Hold a reply between preparation and claim.
-  Plant a grant revocation, local epoch change or clock episode,
-  including a worker replacement between detection and the check.
+  Plant a grant revocation, local epoch change or clock episode. For the
+  episode, repeat with the first sight of it in the claim's sample
+  after a successful check. In a separate run replace the worker between
+  detection and the check.
   Reject the old reply. On an out-of-process stream include the first
   reply depending on the changed state; an older reply may start only
   before the advance is applied (C16, point 6). Test both pause edges,

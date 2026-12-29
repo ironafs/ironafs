@@ -1861,10 +1861,8 @@ Q28. The first anonymous read uses points 1 and 11.
    a time. A sealed id's source and members are fixed; later arrivals
    use open slots, including a separate unknown-source slot. Ids never
    repeat within a run. Exhaustion leaves ingress paused and refuses
-   callback-dependent work until the run ends. Pending work is visible
-   to the fence check from recording until coverage, including work
-   queued but not yet taken. An overload of an incoming call that a peer had
-   already been admitted for is the same event, and the call keeps the
+   callback-dependent work until the run ends. An overload of an incoming
+   call already admitted for a peer is the same event, and the call keeps the
    bytes it was admitted with.
 5. **Hold until confirmed.** The datagram is not discarded when the
    overload is recorded. It is held, charged to `rx.in.held_bytes` and
@@ -1872,11 +1870,11 @@ Q28. The first anonymous read uses points 1 and 11.
    `[OWN]`: it was held because a cap refused it, often that peer's own,
    and charging it there could only refuse it again. So one source can
    fill the held allowance and cause point 6's pause; the cost is the
-   fence that pause raises for every server on the socket. While paused,
-   the kernel may drop any server's datagrams, but none before that
-   server's suspect epoch has moved (point 6; section 8). While held,
+   fence that the pause generations raise on the covered sockets.
+   The kernel may drop datagrams during a pause only after the driver
+   has raised the corresponding pause generation (point 6; section 8). While held,
    the datagram is not processed further, acknowledged or answered.
-   When the user **confirms** an
+   When the user **confirms** a
    sealed event covered under callbacks.md, 5.6, point 7, only the
    datagrams held under that id are dropped and counted
    (`overload_dropped`), and their charges released. Newer work
@@ -1886,15 +1884,15 @@ Q28. The first anonymous read uses points 1 and 11.
    `rx.in.held_bytes` always fits the total too, since the held
    allowance is kept free inside the total (point 2).
 6. **Pause** (the issue's fence; C30, point 1; C31, the rate-limit row).
-   When a datagram cannot be held (point 5), the machine tells the
-   driver to pause the socket it arrived on. The datagram may be
-   discarded only after the driver's covering raise. The driver:
-   - raises that socket's pause generation by 1, itself, with no lock and
-     no wait on the user, as an atomic store visible to every thread
-     before its next step (5.12, point 5);
-   - only then stops reading the socket;
-   - and hands the machine a `Paused` notice, from which the machine
-     hands the user a `Pause` event naming the socket.
+   When a datagram cannot be held (point 5), cover both address
+   families unless its source matches a known server address and all
+   servers it could be use just one family (callbacks.md, section 4).
+   In that case cover just that family. The driver:
+   - raises the pause generation of every covered socket to its next
+     odd value, with no lock or wait on the user (5.12, point 5);
+   - only then may discard the datagram and stop reading the sockets;
+   - hands the machine a `Paused` notice for each socket newly paused,
+     from which the machine hands the user a `Pause` event.
    A pause is an overload from an unknown source for every server whose
    traffic arrives on that socket, because the kernel may then drop a
    packet from any of them. The pause generation covers each such
@@ -2562,7 +2560,7 @@ this section differs.
 | Exhausting memory with new connections or calls | per-peer and total byte caps, a per-peer connection limit, all checked before state is made (5.10, points 2 and 3); the identity bound (5.6, point 1) |
 | Exhausting memory with large requests or replies | outgoing calls use caps and the receive window (5.2 and 5.7). Incoming calls use the service caps and either the flat slot charge (first read, 5.10, point 11) or request and reply byte charges (wider acceptor, 5.10, points 1 and 2) |
 | Holding reply state by withholding ACKs | `rx.in.reply_deadline` or an earlier end of the first-read sponsor drops the call and its queued sends. The flat charge ends with the slot (5.7, point 14; 5.10, point 11; 5.12, point 4) |
-| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
+| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The pause generations fence every key on the covered sockets before discard or the unread interval begins (5.10, point 6). The callback service revalidates those keys |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
 | Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). A start dropped under 5.7, point 14 and a request that ends incomplete (5.10, point 9) raise no event. How cached data is fenced after a loss is open: section 13, Q28 |
 | Breaks lost in the kernel during a flood, without a pause | not detected by Rx in this version: the operating system's own drop counters are not read (section 13, Q6). C32 bounds the effect: trust lapses when keepalive replies stop arriving |
@@ -2912,8 +2910,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   `Pause` event still sees the raised generation before the first
   datagram the driver did not read. Confirmations free the allowance;
   the driver raises the generation again before its first read; it is
-  even and two above where it started. Timers and sends run during the
-  pause.
+  even and two above where it started for a single pause on that
+  socket. Repeat with the C7 source scopes and with one covered socket
+  already paused. Every covered generation rises before discard and
+  remains odd until resume. Timers and sends run during the pause.
 - **A14 The fence order against the serve path** (with the callback
   service's tests). An entry validated before a pause is suspect when
   served after the pause generation was raised, with no event handled

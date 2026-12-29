@@ -254,8 +254,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    change, unless the refetch shows a lower data version, or other bytes
    under an equal one (5.6, point 12).
 6. The cost is stated in each place: a cold cache after every restart, a
-   refetch of a whole volume after a move, a release, a replica switch
-   (5.4, point 3), or an evicted record, and, after a server-wide or
+   refetch of a whole volume after a move, a release, loss of its chosen
+   site (5.4, point 3), or an evicted record, and, after a server-wide or
    volume-wide event, one fetch of each cached chunk on its next use.
 
 ## 4. Terms
@@ -302,10 +302,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
   by its key (C27, point 1), so that change is never revalidated by
   refetch: the chunk is fetched anew. A change in the object's own break
   counter alone is **narrow**.
-- **Holder:** a handle, a directory snapshot or a journal record that the
-  context holds for the volume; a record with a holder is **pinned**
-  (5.2). Where nothing may be kept between requests, a handle and what it
-  keeps by ADR 0016, point 3, are not holders.
+- **Holder:** a sending attempt, handle, directory snapshot or journal
+  record that pins the volume's evidence record (5.2). Where nothing
+  may be kept between requests, a handle and what it keeps by ADR 0016,
+  point 3, are not holders.
 - **Verify by refetch:** fetching a chunk's byte range again in the
   reader's own context and comparing the bytes with the cached chunk
   (5.6, point 6).
@@ -350,9 +350,8 @@ event as before it.
 2. **The VL version ids are compared.** A re-creation that does not
    choose every id, and a release in progress (the release clone id), show
    in them. They cost four words.
-3. **The serving site is compared,** so a move, a restore to a new site,
-   and a switch between replica sites are ambiguity (5.4, point 3).
-   No compared value shows that two sites hold one release (Q6).
+3. **The serving site is compared** against a newer VL reply (5.4,
+   point 3). No compared value shows that two sites hold one release (Q6).
 4. **A release flag on the serving site makes the volume uncached, and
    any change of it is ambiguity.** C25, point 3, names a release; the
    flags are the release as the VL entry shows it. A flag that appears,
@@ -374,9 +373,7 @@ event as before it.
 
 #### 5.1.2 The evidence record
 
-One per (credential context and its generation; cell with its protocol
-identifier and configuration generation, N27; actual protection
-profile; volume id). Its route
+The evidence record and its fence-table copy use the key below. Route
 evidence is qualified under vl-fs-read.md, 5.6, point 3. In memory only
 (5.8). Its fields `[OWN]`, each of fixed size, with the width each takes
 in the size bound of 5.2:
@@ -385,11 +382,11 @@ in the size bound of 5.2:
 |---|---|---|---|
 | key | context id and generation (`u64` each), cell index (`u32`), the cell's protocol identifier (`u32` code) and configuration generation (`u64`), N39 profile (six octets), volume id (`u32`) | 42 | the record's key (C40, point 3, and N27 put the protocol identifier beside the cell) |
 | `epoch` | `u64` | 8 | the local volume epoch, from N38, point 8's counter |
-| `vl_ids` | four optional `u32` (read/write, read-only, backup, release clone), each a state octet (absent, present, or not observed: 5.4, point 2) and a value | 20 | 5.1.1, row 2 |
-| `volume_type` | closed enumeration: read/write, read-only, backup, not observed (5.4, point 2) | 1 | 5.1.1, row 5 |
-| `site_server` | tagged: a server identity (16 octets) or an IPv4 address (4 octets), one tag octet; a third tag, "not observed" (5.4, point 2), covers `site_partition` too | 17 | 5.1.1, row 3 |
+| `vl_ids` | four optional `u32` (read/write, read-only, backup, release clone), each a state octet (absent or present) and a value | 20 | 5.1.1, row 2 |
+| `volume_type` | closed enumeration: read/write, read-only, backup | 1 | 5.1.1, row 5 |
+| `site_server` | tagged: a server identity (16 octets) or an IPv4 address (4 octets), one tag octet | 17 | 5.1.1, row 3 |
 | `site_partition` | `u32` | 4 | 5.1.1, row 3 |
-| `site_release` | closed enumeration: none, new release, old release, not released, not observed (5.4, point 2) | 1 | 5.1.1, row 4 |
+| `site_release` | closed enumeration: none, new release, old release, not released | 1 | 5.1.1, row 4 |
 | `entry_flags` | `u32`, raw, with a presence octet ("not kept" when no VL entry has set it under this `epoch`) | 5 | recorded only (5.4, point 5) |
 | `volsync` | at most `inc.volsync_keep_max` bytes, with a length octet, or "not kept" | 65 | recorded only (5.4, point 5) |
 | `provenance` | two entries: one for the values a VL entry carries (`vl_ids`, `volume_type`, the site fields, `entry_flags`), one for `volsync`. Each holds the procedure that carried them ([vl-fs-read.md](vl-fs-read.md), 5.1.4's IronAFS name, as a one-octet code), the connection's security profile (N39's class, level and suite: one, one and four octets; "null class" in M2a), the boot-clock instant of the reply (C37, `u64`), and the server's suspect epoch when the call was sent (the callback specification, 5.6, point 1, `u64`). Procedure code 0 means "none": no reply has set those values under this `epoch` | 2 × 23 = 46 | C25, point 1's "where each observation came from"; shown by O13 (5.6, point 11) |
@@ -424,9 +421,9 @@ caps only on what it keeps `[OWN]`:
 Eviction and the full table `[OWN]`:
 
 1. A record with a holder is **pinned**: it is never evicted. The owner
-   of each holder (the contract specification for handles and
-   snapshots, the journal specification for records) raises and lowers
-   `holders`. Pinned records count against the caps like any other.
+   of each holder raises and lowers `holders`. A sending attempt
+   holds its reservation from route acceptance through submission or
+   discard (5.6, point 1). Pinned records count against the caps.
 2. **The floor.** A context that holds a floor (`inc.records.floors_max`)
    keeps its first `inc.records.floor_per_context` records in it: they
    do not count against `inc.records.total_max`, and nothing but the
@@ -470,33 +467,25 @@ Eviction and the full table `[OWN]`:
    journal records are detached from it first (C18, point 9), and from
    then on their recorded incarnation is treated as 5.8, point 3, treats
    a record from an earlier run: unconfirmed, and kept quarantined.
-5. **Unrecorded.** A context reaches it only when the shared part is full
-   or it is at its own cap, every record it holds is pinned (it holds a
-   holder on each volume it has a record for), and no idle context's
-   shared-part record can be reclaimed. The observation's values are
-   compared with nothing, no `epoch` is taken, and nothing the request
-   fetches is cached, as C20, point 1, treats unauthenticated data; its
-   replies record an absent epoch under callbacks.md, 5.6, point 3. A request that would make a holder
-   on an unrecorded volume (an open, a directory snapshot, a journal
-   record) is refused with the retryable busy error, as a pin over budget
-   is (C11, point 10), because a holder needs a record to pin. A handle of a
-   mount that keeps nothing between requests is no holder and pins no record
-   (5.4, point 1). **Bound:**
-   the state ends as soon as the context releases one holder, or another
-   context's shared-part records go idle for
-   `inc.records.idle_reclaim_after`; a context with a floor that holds
-   holders on fewer than `inc.records.floor_per_context` volumes never
-   reaches it. The cost falls on that context alone. **Residual:** an
-   active context is never reclaimed, so other contexts that keep using
+5. **Unrecorded.** Point 3 cannot make room. A sending attempt may
+   proceed uncached with a temporary volume fence and no epoch (5.6,
+   point 1). An open, snapshot or journal record that needs a persistent
+   pin fails with the retryable busy error (C11, point 10). A handle of
+   a mount that keeps nothing between requests pins no record (5.4,
+   point 1). **Bound:** a context with a free floor slot can make a record.
+   Otherwise room can come from a record that loses its last holder,
+   including a sending attempt, or a shared-part record that becomes
+   reclaimable under point 3. The cost falls on that context alone.
+   **Residual:** an active context is never reclaimed, so other contexts that keep using
    their records can hold the shared part full indefinitely; a context is
    then limited to its floor, and a context without a floor (more than
    `inc.records.floors_max` contexts in use) can be left with no record at
-   all, reading uncached and refused busy for holders.
+   all. It can read uncached; a persistent pin is refused as busy.
 6. **Holders.** `holders` is a `u32`. Adding a holder that would overflow
    it is refused with the retryable busy error, and the count is never
-   wrapped (section 6, A2). Each holder's own owner bounds how many
-   exist (C27, point 4's caps on pinned bytes, metadata and journal
-   bytes), far below 2³².
+   wrapped (section 6, A2). Count sending attempts against the bound
+   on concurrent requests, and other holders against their pin,
+   metadata and journal budgets (C27, point 4).
 7. **One step on the table.** Each observation's lookup, comparison and
    record update (5.4; 5.6, point 1), each making of room (point 3),
    each reclaim and each change of `holders` is one atomic step of the
@@ -545,14 +534,19 @@ in this order `[OWN]`:
    first passes its send-time fence (callbacks.md, 5.6, points 2 and 3);
    it may update evidence that it carries for the existing record.
    A missing record is never filled from a file-service reply.
-3. **Compared values.** Compare the VL values of 5.1.1 in decoded
-   form, including the site and partition actually selected for the
-   send ([vl-fs-read.md](vl-fs-read.md), 5.6, point 3). A change of
-   selected site or partition is T2 even within one qualified entry.
-   A file-service reply adds no compared VL values. A server identity
-   and a bare address are different forms of evidence. A qualified
-   difference is **ambiguous**; missing or unqualified evidence supplies
-   no match. Equal identifiers alone do not distinguish a restore (5.7).
+3. **Compared values.** Compare the qualified VL values of 5.1.1 in
+   decoded form. Compare the record's chosen site and partition against
+   a VL reply decoded after the record's last accepted VL reply. T2
+   requires that the newer reply no longer offers that site or shows
+   it has moved. A server identity and a bare address are different
+   forms of evidence. Missing or unqualified evidence supplies no match,
+   and a file-service reply adds no compared VL values.
+
+   Keep the record's site while it is listed and usable. Rank replicas
+   only when making a record or when newer VL evidence shows the recorded
+   site is gone. An alternate for a fresh uncached lookup attempt (5.6,
+   point 7) does not change that selection. Equal identifiers alone do
+   not distinguish a restore (5.7).
 4. **Release state.** A change of `site_release` is a difference under
    point 3 (T3), whichever way it goes: a release flag that appears,
    changes or clears. While the record's `site_release` is a release
@@ -599,13 +593,13 @@ Not applicable: nothing is encoded or sent.
    - **new:** a record is made from the observation (5.4, point 2) with
      `epoch` set to the next value of N38, point 8's counter,
      `last_outcome` new (trigger id 0), `last_used` the observation's
-     instant and a holder reserved for the sending attempt;
+     instant;
    - **ambiguous:** an incarnation change in the observing context
      (point 3), then the record's evidence values, their provenance and
      `last_outcome` are replaced from the observation, with the new
-     `epoch`, and `last_used` is updated as for any use. A compared value
-     the observation does not carry keeps the record's (5.4, point 3); a
-     recorded value it does not carry becomes "not kept", with its
+     `epoch`, and `last_used` is updated as for any use. T7 and T8 keep
+     the compared VL values. A recorded value the observation does not
+     carry becomes "not kept", with its
      provenance entry "none", because it belongs to the earlier `epoch`
      (5.4, point 5). Its `holders`
      is kept: the holders are still held, and the record stays pinned
@@ -614,22 +608,25 @@ Not applicable: nothing is encoded or sent.
    - **unrecorded:** 5.2, point 5.
 
    **Before a file-service send** `[OWN, under ADR 0004 C25.3: Working]`.
-   In the route-acceptance step compare the qualified selected route,
-   make or update its record and fence copy under the volume and
-   fence-table locks, and reserve the record through submission or
-   discard. The send checks the reservation, route and current epoch
+   For an attempt on the recorded route or one establishing it, compare
+   the qualified route and make or update its record and copy under the
+   volume and fence-table locks, using the key in 5.1.2. For a recorded
+   route, reserve the record once per sending attempt through submission
+   or discard. The send checks its reservation, route and current epoch
    together before recording the tuple. An eviction, reclaim or retired
    generation removes the copy with the record and a new record takes a
    new epoch. Loss of a fence-table record fails the recorded tuple even
    if the evidence is still live.
 
-   If a qualified volume stays unrecorded, an attempt uses its own VL
-   result and reserves a temporary volume break record before handing
-   off the file-service call. A later accepted location observation for
-   that scope advances the temporary volume counter before it can route
-   another call, covering old attempts even without an epoch. A waiting
-   attempt rechecks the counter before send. Anonymous reads use each
-   request's own location result and the absent-epoch check in
+   An unrecorded attempt uses its own VL result and reserves a
+   temporary volume break record before the file-service send. A later
+   accepted VL observation advances that counter only if it establishes
+   a route or compared-value difference from an attempt in flight, even
+   if the observation now creates a record. Equal evidence leaves the
+   counter unchanged. Selecting another site from a held entry does not
+   advance it (point 7). A waiting attempt rechecks it before send.
+   Anonymous reads use each request's own location result and the
+   absent-epoch check in
    callbacks.md, 5.6, point 3. Their allowed handle evidence is 5.4,
    point 1's.
 2. **Triggers of ambiguity,** each the observing context's own
@@ -639,7 +636,7 @@ Not applicable: nothing is encoded or sent.
    | Id | Trigger | C25, point 3's case |
    |---|---|---|
    | T1 | a VL version id differs, including a release clone id that appears, changes or goes (5.4, point 3) | a release (the release clone id); a re-creation that did not choose every id is `[OWN]`, from 5.1.1's reason 2 |
-   | T2 | the serving server or partition differs: a move, a restore to a new site, a switch of replica site in the context's qualified VL entry, including another selection from the same entry (5.4, point 3) | a move; a replica switch is `[OWN]`, from 5.1.1's reason 3 |
+   | T2 | a newer qualified VL reply no longer offers the recorded site or shows it moved (5.4, point 3) | a move, including one to another partition or server |
    | T3 | the serving site's release state differs from the record's: a release flag appears, changes or clears (5.4, point 4) | a release |
    | T4 | the volume's type differs | `[OWN]`: a type change can only be a new volume under the id |
    | T5 | not a trigger: a volume with no record (never seen, evicted, or after a restart) takes the outcome "new" or "unrecorded" (5.4, point 2), and nothing cached under an earlier epoch is reachable (5.2, point 4; 5.8) | a restart of the client, and `[OWN]` for an evicted record |
@@ -665,10 +662,12 @@ Not applicable: nothing is encoded or sent.
       other context gets (point 4);
    3. the fence copy takes the new epoch in the same step (point 1).
       In-flight and held replies under the old epoch fail the fence,
-      including uncached replies. A reply showing T7 or T8 first passes
-      its send-time check. It records the change, then is discarded
-      as an answer. A caller read must fetch under the new epoch within
-      its original budget. A handle bound to the old incarnation ends;
+      including uncached replies. A fresh reply that itself shows T7
+      or T8 first passes its send-time check. In the same step it records
+      the change and prepares the caller's answer with the new volume
+      counter and epoch and its other fence values unchanged. The answer
+      still needs its own grant and the submission check. A handle
+      bound to the old incarnation ends;
    4. the incarnation change event names the context, its generation,
       the cell and the volume id, and is queued to the context's
       handles, directory snapshots and Windows identities, and to its
@@ -744,7 +743,7 @@ Not applicable: nothing is encoded or sent.
    chunk of the affected server or volume is fetched once more, in each
    context, on its next use: the cache saves latency but no bandwidth
    across such an event.
-7. **Rx aborts change nothing here** `[ADR 0006 D1.5: Firm]`. An abort
+7. **An Rx abort or timeout gives no incarnation evidence** `[ADR 0006 D1.5: Firm]`. An abort
    that says a volume is off line, moved, busy, being salvaged, or not on
    the server, or that the server is restarting
    ([vl-fs-read.md](vl-fs-read.md), 5.9, rows R4, R7 to R16), ends its
@@ -754,9 +753,14 @@ Not applicable: nothing is encoded or sent.
    bars an abort from evicting or retiring anything, and an incarnation
    change retires handles and quarantines journal records (C25, point 5).
    What an abort may lower is ADR 0006, decision 1, point 6's, which the
-   callback specification carries out (its 5.6, point 11). The VL entry
-   the client then qualifies, including the selected site before
-   failover, may trigger T2 (5.4, point 3). So a
+   callback specification carries out (its 5.6, point 11).
+   Only the newer qualified VL reply in 5.4, point 3, can trigger T2.
+   Selecting another site within a held entry changes no epoch, raises
+   no break counter and ends no handle. A new lookup may try that site
+   as a fresh uncached attempt using its own route. The alternate
+   attempt cannot validate retained answers for the recorded site. On
+   such a failover a request on a handle bound to the first site returns
+   its failure-row outcome and leaves the handle in place. So a
    volume "seen offline" only through aborts, and restored in place while
    it was off line, is not detected by this version unless a wide
    suspicion covers the same window: section 13, Q3.
@@ -914,8 +918,8 @@ are fetched again before they are served (5.6, points 6 and 12).
 1. **No outcome is an error to the caller** `[OWN]`. Ambiguity itself
    fails no read: after an incarnation change the read goes on under the
    new epoch. The fetches it causes can fail, as any fetch can (point 3).
-   The one refusal is 5.2, points 5 and 6's busy error for a holder on an
-   unrecorded volume.
+   A persistent pin on an unrecorded volume or a holder-count overflow
+   gives the busy error of 5.2, points 5 and 6.
 2. **Exhausted epoch counter** (A1): the generic failure, counted and
    reported; nothing is served under an old epoch.
 3. **A failed verify by refetch** (a timeout, an abort, a reply that
@@ -953,7 +957,7 @@ the user's own key (N5, point 2).
 | A restore made while the client was down, with equal data versions | no clean chunk survives a restart (5.8) |
 | A restore in place during a run, inside a window that only aborts show | not detected: section 13, Q3 records it and its remedy |
 | A restore hidden by a server reset that raised every data version it touched | read as ordinary changes: new bytes are served, but handles and journal records are not invalidated on the reset alone (5.6, point 12); section 13, Q10 |
-| Failover within one location entry | compare the selected site before send (5.4, point 3). An unqualified site supplies no match |
+| Failover within one location entry | only a fresh uncached lookup attempt may try an alternate. The recorded site, epoch, break counter and handles stay as they were (5.6, point 7) |
 | A restore in place during a run, with no event the client sees at all (no reset, no break, no move) | not detected; it is the residual C25 accepts by naming its cases. Section 13, Q4 asks whether servers break callbacks on a restore, and Q5 records the decision this needs |
 
 ## 9. How the invariants are kept
@@ -1008,8 +1012,9 @@ None: nothing is encoded or decoded here.
   unpinned shared-part record of a context idle for
   `inc.records.idle_reclaim_after`; a pinned record and another
   context's floor record are never evicted; a context with no record
-  that 5.2, point 3, cannot make room for gets the outcome "unrecorded" and no
-  record, and its request to make a holder is refused as busy; an
+  that 5.2, point 3, cannot make room for gets the outcome "unrecorded".
+  A persistent pin is refused as busy, and a fresh attempt can read
+  uncached. An
   ambiguous outcome keeps `holders`. The model test also runs
   interleavings of several contexts' observations, reclaims and holder
   changes, and checks that no interleaving passes a cap or reclaims a
@@ -1081,22 +1086,27 @@ able to restore a volume from a dump it holds:
 - **AC8. Server reset hides a restore.** A caches F; the server restores
   an older dump in place and sends a callback reset; A reads F. Result:
   the chunk is under wide suspicion; verify by refetch returns equal data
-  version and other bytes; T7; A's epoch changes. A caller read
-  refetches under the new epoch before delivery. Variant with equal bytes: the chunk is kept, A's epoch is
+  version and other bytes; T7; A's epoch changes. The qualifying fresh
+  reply serves the caller under the new epoch after submission checks. Variant with equal bytes: the chunk is kept, A's epoch is
   unchanged, and no handle or journal record of A is touched. Variant
   with a break in flight: a break naming the volume arrives while A's
   refetch is in flight. Result: the refetch's reply fails its fence
   (5.6, point 6), triggers nothing, installs nothing, and is retried.
 - **AC9. Fetch in flight.** A starts a fetch of F; T2 is observed in A
   before the reply is installed. Result: the reply fails its fence (C16,
-  point 2) and is never served. Repeat when T2 is selection of another
-  site or partition in the same qualified entry, and while the old
-  reply waits for submission.
+  point 2) and is never served. Repeat with a newer VL entry that moves
+  the recorded site to a new partition, and with the old reply waiting
+  for submission. With both sites still listed and usable, reverse
+  their ranking while two reads overlap. Both stay on the recorded site
+  and complete on their first attempts, with no new epoch.
 - **AC10. Aborts.** A's fetch of F is aborted with the "off line" and
   then the "moved" codes, from a matching source on an eligible
-  connection. Result: no epoch changes and nothing is marked suspect
-  here; A asks the VL service again. A qualified selected-site
-  difference can then trigger T2.
+  connection. A later qualified VL reply that removes the chosen site
+  or shows a move can trigger T2. In a separate run inject a forged
+  abort with two read-only sites and an unchanged VL entry. Repeat
+  with a timeout. A new lookup may try the other site uncached. The
+  epoch and break counter stay unchanged, no handle ends, and a
+  handle's operation returns its failure without trying the other site.
 - **AC11. Lower data version.** A caches F at data version v; a status
   in A shows v − 1. Result: the cache's file-level rule (C25, point 4);
   the volume's record is confirmed if its values match.
@@ -1134,8 +1144,8 @@ able to restore a volume from a dump it holds:
   the server restores an older dump in which F has version v − 1, and
   sends a callback reset; A reads F. Result: wide suspicion; the refetch
   shows v − 1; T8; A's epoch changes and the incarnation change event
-  names A. The triggering bytes are not delivered; a caller operation
-  refetches under the new epoch, while an old handle ends. Variant with
+  names A. The triggering fresh reply answers a caller under the new
+  epoch after submission checks. An old handle ends. Variant with
   a status first: A's first call after the reset
   is a status call (a lookup or an attribute read before the read) that
   shows v − 1. Result: T8 on the status reply (5.6, point 8); A's epoch
@@ -1155,7 +1165,8 @@ able to restore a volume from a dump it holds:
   that passes: it is a residual, recorded in Q5. AC16's variant asserts
   the residual of 5.6, point 12 (Q10) as it stands, so that a change to
   it is a visible test change.
-- Failover within one entry is covered by AC9 and vl-fs-read.md E2.
+- Replica ranking and failover are covered by AC9, AC10 and
+  vl-fs-read.md E2.
 
 ## 11. Revisit if
 
@@ -1354,8 +1365,9 @@ was found and is raised as section 13, Q3.
   reads it, and C25, point 3, still needs a Working amendment to match.
   The owner may override.
 - **Q11. Attributing a file-service reply to a site.** The route
-  binding is specified in vl-fs-read.md, 5.6, point 3. Compare the
-  selected site here as T2. Wire qualifications still wait on its Q8.
+  binding is specified in vl-fs-read.md, 5.6, point 3. T2 requires
+  the newer VL evidence of 5.4, point 3. Wire qualifications still wait
+  on VL/FS Q8.
   For a mount that keeps no answers, ADR 0016, point 1, and the
   mount's own specification govern the handle comparison (5.4, point 1).
 

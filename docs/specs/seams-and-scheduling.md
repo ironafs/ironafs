@@ -553,9 +553,9 @@ encoding is the simulator's specification's.
    pub enum DeadlineError { Clock(ClockError), FromAfterNow, Overflow }
    impl Deadline {
        /// Pure: calls no seam. `now` is the sample the caller has just
-       /// taken, and `from` the request's recorded arrival or a reply's
-       /// `first_sent` (point 2 says who may call this, and how that is
-       /// checked). `Err(FromAfterNow)` if `from` is newer than `now` on
+       /// taken, and `from` the request or housekeeping record's arrival
+       /// or a reply's `first_sent` (point 2 says who may call this and
+       /// how that is checked). `Err(FromAfterNow)` if `from` is newer than `now` on
        /// the boot clock: a higher boot doubt count, or a later boot
        /// instant. The instant is `from`'s boot instant plus `d`
        /// (`Err(Overflow)` if it overflows, section 6); the latched count
@@ -735,9 +735,9 @@ encoding is the simulator's specification's.
        inside a macro call.
      - **`from` is the recorded arrival or `first_sent`.** At every call
        of a sampling function, the `from` argument is a field access
-       ending in `.arrival` on the request record (the arrival time C39,
-       point 2's ingress records) or the `first_sent` of a `Reply` (5.4,
-       point 1), unwrapped from its `Option`. Anything else (a fresh
+       ending in `.arrival` on a request or housekeeping record (C39,
+       point 2, and the housekeeping arrival below), or the `first_sent`
+       of a `Reply` (5.4, point 1), unwrapped from its `Option`. Anything else (a fresh
        `sample()`, a `Stamp` literal, a local built from either) fails.
      - **The lists are read as the compiler splits them, or refused.** The
        `from` argument is the one at the position of the sampling
@@ -1467,7 +1467,8 @@ encoding is the simulator's specification's.
    a crate both may use; which one is section 13, Q2's.
 
    **Callback overload** (C31; C16, points 1 and 6). The seam preserves
-   Rx's bounded overload batches and both driver pause advances
+   Rx's bounded overload batches and pause and resume advances on
+   every covered socket
    ([rx.md](rx.md), 5.10, points 4 to 6). The callback service owns coverage
    and confirmation ([callbacks.md](callbacks.md), 5.6, points 2 and 7).
    The binding observes recorded changes under
@@ -2492,7 +2493,7 @@ listed with its crate.
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
 | C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
-| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::pending_overload_blocks_promise_use`; `binding::overload_pushes_epoch_advance` |
+| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`; `binding::overload_pushes_epoch_advance` |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
@@ -2870,9 +2871,8 @@ Mutations listed with a case are each run and must be caught.
 
 9. **Callback overload.** Run callbacks C6 and C7 at the seam. A
    covering advance fences a fetch recorded before it, even at
-   submission. A pending successor prevents promise use under the
-   advanced epoch. The binding rejects a held old reply once it applies
-   the ordered advance (vfs-contract.md, 5.9, point 7). Mutations: drop
+   submission. A successor remains held until its own covering advance.
+   The binding rejects a held old reply once it applies the ordered advance (vfs-contract.md, 5.9, point 7). Mutations: drop
    before coverage, clear the successor with the earlier confirmation,
    skip the install check, omit either pause edge, or omit the binding
    advance.

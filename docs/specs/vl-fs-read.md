@@ -1120,8 +1120,11 @@ rules below state when an unresolved value stops an operation.
      changes a profile, a floor or a pin (N6, point 1);
    - when it expires, the next call tries the preferred variant again.
 3. **Location cache** `[OWN, under ADR 0004 C18.1 and C19: Firm;
-   C20.1 and C33.7: Working]`. Key retained location answers and in-flight
-   lookups by credential context and generation, cell, protocol
+   C20.1 and C33.7: Working]`. The lab path in callbacks.md, 5.1.1,
+   uses its run-wide ticket and the location values in
+   [first-read-only-mount.md](first-read-only-mount.md), 5.2 and 5.6,
+   until the wider service replaces it. For the wider service, key
+   retained location answers and in-flight lookups by credential context and generation, cell, protocol
    identifier, full configuration generation, actual protection profile
    (class, level and suite), lookup identity (name, id or server
    identity, with requested volume type where applicable), and network
@@ -1136,8 +1139,9 @@ rules below state when an unresolved value stops an operation.
    replace it or supply a route. Each waiter keeps its own deadline and
    cancellation. If the owner ends the lookup, live waiters may join
    the next lookup within their deadlines. A refresh after a move or
-   offline indication joins only a lookup started after that indication. An abort may prompt refresh and evicts nothing by itself
-   (ADR 0006, decision 1, point 5).
+   offline indication joins only a lookup started after that indication.
+   An abort may prompt refresh and evicts nothing by itself (ADR 0006,
+   decision 1, point 5).
 
    Only a qualified positive reply passing 5.4, points 11 to 13, can
    replace retained evidence. With every use bind the selected site in
@@ -1149,10 +1153,9 @@ rules below state when an unresolved value stops an operation.
    point 3, and 5.6, point 1. Bind it to the attempt through submission.
    The handle check is [vfs-contract.md](vfs-contract.md), 5.9, point 2.
 
-   A retaining profile has at most 8 entries and 32 KiB per context
-   and 128 entries and 512 KiB in all, including at most 2 and 16
-   concurrent shared lookups respectively. Charge lookup state and
-   both location and address results. Expire at the earliest of evidence,
+   Bound entries, bytes and in-flight lookups per context and in all.
+   The cache specification sets the limits before reuse is enabled.
+   Charge lookup state and both location and address results. Expire at the earliest of evidence,
    current permission and the approved boot-clock limit. A hit never
    extends it. On a full table reclaim an expired or least recently
    used unpinned entry, or use the request's bounded fresh path with
@@ -1383,16 +1386,16 @@ meanings and actions remain gated by Q1, row 9 and Q10.
 | R4 | −100 | Rx and volume | all | the server is restarting | `busy` | retry with jittered backoff to the deadline (C33, point 7); for the VL service, try the cell's next VL server |
 | R5 | −450 to −454, −456, −457 | rxgen | all | a marshalling failure at either end | the generic failure (Q11) | counted; on a bulk call, 5.8, F3 |
 | R6 | −455 | rxgen | all | the server does not know the procedure | per 5.8: fallback for F1, F2, F3; `not supported` for V1 and for a non-catalogue procedure | for F1 or F2, sets that entry's variant memo (5.6, point 2); for F3 and V1, no memo |
-| R7 | 101 | volume | file service | the volume needs salvage | `offline` | try another usable site of a read-only version, else fail |
+| R7 | 101 | volume | file service | the volume needs salvage | `offline` | a new lookup may try another usable read-only site as a fresh uncached attempt. A handle bound to the first site returns this row's error and stays open (volume-incarnation.md, 5.6, point 7) |
 | R8 | 102 | volume | file service | no such vnode | `stale` for a known handle; `not found` for a fresh lookup; on a bulk call, 5.8, F3 finds which file | none |
 | R9 | 103 | volume | file service | the volume is not on this server, or not on line | `offline` | ask the VL service again (5.6, point 3), then retry once at the new site |
-| R10 | 106 | volume | file service | the volume is off line | `offline` | as R7 |
+| R10 | 106 | volume | file service | the volume is off line | `offline` | R7's fresh-lookup and handle rules |
 | R11 | 110 | volume | file service | the volume is busy for a while | `busy` | as R4 |
 | R12 | 111 | volume | file service | the volume has moved | `offline` | as R9 |
 | R13 | 112 | volume | file service | a temporary I/O failure at the server | `busy` | as R4 |
 | R14 | 113 | volume | file service | the volume is being salvaged | `busy` | as R4 |
 | R15 | 105 | volume | file service | the volume is not in service | `busy` | as R4 |
-| R16 | 120 | volume | file service | the volume's residency is restricted | `offline` | as R7 |
+| R16 | 120 | volume | file service | the volume's residency is restricted | `offline` | R7's fresh-lookup and handle rules |
 | R17 | 363 524 | VL | the two VL lookups | no such entry | `not found` | none; a negative entry is not cached unauthenticated (C20) |
 | R18 | 363 527 | VL | the two VL lookups | the name is not a valid volume name | `not found` | none |
 | R19 | 363 521, 363 547, 363 552 | VL | VL service | the VL server's own I/O, memory or database failure | `busy` | try the cell's next VL server (C33) |
@@ -1763,10 +1766,11 @@ decoder and site selection, and the others in the simulator (#96).
   authenticated lookup keys may share a query or a retained answer.
   Repeat with a null reply, a second context, and a changed generation,
   protocol, configuration, suite or network. A delayed by-name result
-  cannot replace a newer by-id result. Change only the selected site or
-  partition inside the same entry; the old epoch cannot validate the
-  new route. On a handle, a qualified difference ends it, but absent
-  evidence alone refuses the operation after fresh resolution.
+  cannot replace a newer by-id result. Repeat AC9 and AC10 of
+  volume-incarnation.md for a newer VL reply that moves the chosen site,
+  a ranking change and an abort with an unchanged entry. A handle
+  operation covered by R7, R10 or R16 returns that row's outcome
+  without sending to the alternate site or ending the handle.
   Fill either budget and expire an entry; the fresh path retains
   the original deadline and no expired entry directs a send.
 - **E3 failure never looks like success.** Code 102 on a fetch of an open
@@ -2398,7 +2402,7 @@ The observation lab (#51) supplies the evidence these questions name.
 
   | Row | Claims | State | Evidence | Kept out | Opened by |
   |---|---|---|---|---|---|
-  | 1 | IronAFS's own rules, which read no layout: 5.2; 5.3; 5.4, points 1 to 5, 7 to 9 and 12, as rules over decoded values; 5.5, points 1 and 2; 5.6, points 1 and 3; 5.7, points 3 and 6 to 9, and point 4's attribute and rights-report rules; section 6, A2 to A7; section 7, but for `Aborted` | open | `[OWN]` and decisions | — | — |
+  | 1 | IronAFS's own rules, which read no layout: 5.2; 5.3; 5.4, points 1 to 5, 7 to 9 and 12, as rules over decoded values; 5.5, points 1 and 2; 5.6, points 1 and 3; 5.7, points 3 and 6 to 9, and point 4's attribute and rights-report rules; section 6, A2 to A7; section 7, but for `Aborted` | open | `[OWN]` and decisions | The lab path uses its own ticket and location values (5.6, point 3) | Wider route evidence and reservations wait on Q8, #78, #91 and C6.3 |
   | 2 | The framing of a request and of a reply, the two services, and the numbers 527, 533, 132 and 65537 (5.1.1, points 1, 2 and 5; 5.1.2) | open | L1, L3, L4, L6, L10; [rx.md](rx.md), SA18 | — | — |
   | 3 | Lookup by name (5.1.3, point 5 except flags; 5.1.4, point 1; 5.4, point 11's name, count and zero-id checks) | narrowed | L2, L3, L12 | Send the canonical XDR name including lengths 10 and 11. Require a zero name word within w0 through w64. Refuse a word above 127 before it or an id at or above 2³¹ for the version used. Ignore words after the zero and unused site rows (5.4, point 11) | High octets in volume names (Q8) and ids at or above 2³¹ (Q6) |
   | 4 | Select sites by the whole flag combinations in 5.4, point 11 | narrowed | L3, L12, [directory-format.md](directory-format.md), 12.1, P8 | Includes L3’s three-site case. Four or more sites, reordered rows, backup-bearing entries and combined RW/RO rows fail lookup with `offline`. Independent bit rules and freshness wait | Other site and release states (Q8) |
