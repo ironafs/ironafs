@@ -1221,7 +1221,7 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | Exhausting wire identities by making many servers active | keepalives use at most `ka.identity_share`; beyond it no keepalive is sent and those servers stay in bounded revalidation; data calls keep the other half of `rx.identity_bound` (5.6, point 4) |
 | Making the client send a stream of keepalives (a flapping network, forged ABORTs, many lowerings) | at most one per K per `ka.min_gap`, with a doubling gap after failures (5.6, point 5) |
 | A large or malformed reply | `ka.reply` is the Rx call's reply cap; the decoder is strict, with no trailing bytes (5.2, 5.4) |
-| Using the keepalive to learn about the client | the keepalive goes only to servers the client already holds promises from, carries no argument (5.1.3) and no credential (5.6, point 4) |
+| Using the keepalive to learn about the client | the keepalive goes only to servers the client already holds promises from, carries no argument (5.1.3), and goes out under the one credential context that 5.6, point 4 and Q6 settle |
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); the fuzz target (10.4) |
 
 ## 9. How the invariants are kept
