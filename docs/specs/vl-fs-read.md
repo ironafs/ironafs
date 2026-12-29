@@ -1119,11 +1119,46 @@ rules below state when an unresolved value stops an operation.
      another context (ADR 0006, decision 1, point 5), and it never
      changes a profile, a floor or a pin (N6, point 1);
    - when it expires, the next call tries the preferred variant again.
-3. **Location cache.** A VL entry replaces the cached entry for that
-   volume only when it passes 5.4, points 11 and 12. An abort code that
-   asks for a fresh location (5.9) makes the client ask the VL service
-   again; it never removes the cached entry by itself `[OWN]`, from ADR
-   0006, decision 1, point 5: an unprotected abort evicts nothing.
+3. **Location cache** `[OWN, under ADR 0004 C18.1 and C19: Firm;
+   C20.1 and C33.7: Working]`. Key retained location answers and in-flight
+   lookups by credential context and generation, cell, protocol
+   identifier, full configuration generation, actual protection profile
+   (class, level and suite), lookup identity (name, id or server
+   identity, with requested volume type where applicable), and network
+   and local endpoint generation. The same provenance qualifies the
+   incarnation evidence derived from them. Null answers stay in the
+   requesting operation as C20 and ADR 0016 allow. A lower protection
+   profile cannot answer a stronger request.
+
+   Share an authenticated lookup only on that full key. Serialize its
+   publication with overlapping name or id results for the same volume.
+   Once a later-sent lookup is accepted, an earlier-sent result cannot
+   replace it or supply a route. Each waiter keeps its own deadline and
+   cancellation. If the owner ends the lookup, live waiters may join
+   the next lookup within their deadlines. A refresh after a move or
+   offline indication joins only a lookup started after that indication. An abort may prompt refresh and evicts nothing by itself
+   (ADR 0006, decision 1, point 5).
+
+   Only a qualified positive reply passing 5.4, points 11 to 13, can
+   replace retained evidence. With every use bind the selected site in
+   the entry's own form, its partition and release state, the actual
+   peer, and the full provenance above. Qualify site membership and the
+   peer independently for the use; a TTL or matching address alone
+   proves neither. Compare the selected route before the file-service
+   send under [volume-incarnation.md](volume-incarnation.md), 5.4,
+   point 3, and 5.6, point 1. Bind it to the attempt through submission.
+   The handle check is [vfs-contract.md](vfs-contract.md), 5.9, point 2.
+
+   A retaining profile has at most 8 entries and 32 KiB per context
+   and 128 entries and 512 KiB in all, including at most 2 and 16
+   concurrent shared lookups respectively. Charge lookup state and
+   both location and address results. Expire at the earliest of evidence,
+   current permission and the approved boot-clock limit. A hit never
+   extends it. On a full table reclaim an expired or least recently
+   used unpinned entry, or use the request's bounded fresh path with
+   its own deadline. On expiry, changed provenance or a failed route
+   check, fetch fresh. The route-age limit and fresh-path capacity
+   must be reviewed before enabling reuse (C6, point 3).
 
 ### 5.7 Operation grants
 
@@ -1724,7 +1759,16 @@ decoder and site selection, and the others in the simulator (#96).
 - **E2 an abort acts narrowly.** Code 111 on one context's fetch makes
   that context ask the VL service again; the cached entry stays until a
   valid VL reply replaces it, and another context's calls to that server
-  are unchanged. (ADR 0006, decision 1, point 5.)
+  are unchanged. (ADR 0006, decision 1, point 5.) Only identical
+  authenticated lookup keys may share a query or a retained answer.
+  Repeat with a null reply, a second context, and a changed generation,
+  protocol, configuration, suite or network. A delayed by-name result
+  cannot replace a newer by-id result. Change only the selected site or
+  partition inside the same entry; the old epoch cannot validate the
+  new route. On a handle, a qualified difference ends it, but absent
+  evidence alone refuses the operation after fresh resolution.
+  Fill either budget and expire an entry; the fresh path retains
+  the original deadline and no expired entry directs a send.
 - **E3 failure never looks like success.** Code 102 on a fetch of an open
   file fails the read with `stale`; it never returns zero bytes. (C46,
   point 4.)
@@ -2475,7 +2519,9 @@ The observation lab (#51) supplies the evidence these questions name.
   owner. Repeat the link-read rights observation of 5.7 across versions and
   settle which access word belongs to the caller. Distinguish server results
   from local refusals.
-- **Q8. Sites and server identity.** L3 and L12 cover the whole combinations
+- **Q8. Sites and server identity.** The route binding is 5.6, point 3;
+  [volume-incarnation.md](volume-incarnation.md), 5.4, point 3, compares
+  the selected site before failover. L3 and L12 cover the whole combinations
   in 5.4, point 11. Which individual bits name the version and release
   state? Compare one site's changes and several read-only replicas,
   including an old and a new replica at once. The partition, release

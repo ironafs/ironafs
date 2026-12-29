@@ -735,9 +735,10 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    - **inactive:** a K that is not active sends no keepalive. Its trust
      lapses at its end (point 7), and its record retires as callbacks.md,
      5.6, point 10, says.
-   **What a due time counts from** `[OWN]`. Every due time is a
-   boot-clock deadline counted from `ka_from` and built by the core's
-   sampling function (#71, its 5.3, point 2). After a `Completed`
+   **What a due time counts from** `[OWN]`. Build and retain the due
+   and minimum-gap boot deadlines from their recorded sources
+   (seams-and-scheduling.md, 5.3, point 2). Use the arrival or reply
+   field itself for the build, while it is current. After a `Completed`
    outcome, `ka_from` is the reply's send stamp, `first_sent` (#71, its
    5.4, point 1), a source that function accepts. After any other
    outcome, after a `Completed` one whose `first_sent` is none (its
@@ -748,15 +749,17 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    housekeeping step that handles the outcome or the attempt records, as any ingress records its request's arrival; that
    step runs after the call ended, so after any packet of it was sent,
    and the gap from it is never shorter than the gap from the true send.
-   Before K's first keepalive, `ka_from` is none and a keepalive is due
-   at once. That housekeeping steps record an arrival is section 13,
-   Q5's amendment of #71; until it lands, the failure path has no
-   accepted `from`, and the code for it waits with the rest of this
-   version's code. The housekeeping thread sends keepalives (C39, point
-   1).
+   Before K's first keepalive it is due on a valid arrival. After a
+   failed sample, failed wait or expired clock provenance, suppress
+   sends until a fresh valid housekeeping arrival. Start a new gap
+   there of at least `ka.min_gap` and keep any longer failure backoff.
+   Never rebuild from the saved `ka_from` alone or spin on a failed
+   deadline. The housekeeping thread sends keepalives (C39, point 1).
 6. **The one input that raises trust** `[ADR 0004 C24.7: Firm; C32.1:
    Working; ADR 0006 D2.4: Working]`. A keepalive's outcome raises K's
-   trust if, and only if, every one of these holds when it is handled:
+   trust if, and only if, every one of these holds when it is handled.
+   First apply the shared clock episode and drain eligible ABORT
+   events as callbacks.md, 5.6, points 2 and 11, require:
    1. the outcome is `Completed` ([rx.md](rx.md), section 7), and the
       driver settled it so (#71, its 5.4, point 4), on K's keepalive
       connection, for the call this specification started
@@ -1149,9 +1152,8 @@ Every value read from a reply is untrusted (coding standards rule 2).
 1. **Due times and deadlines** are built by the seams specification's
    constructors from a stamp and a duration, with their checked
    arithmetic (#71, its 5.3, point 1, and its section 6); an overflow is
-   a failed build, and the keepalive is then not sent: the housekeeping
-   step's arrival becomes `ka_from`, and the keepalive is due again
-   `ka.min_gap` after it `[OWN]`.
+   a failed build. It sends nothing and waits for a fresh arrival
+   under 5.6, point 5 `[OWN]`.
 2. **The gap** of 5.6, point 5: `ka.min_gap` × 2ⁿ⁻¹ is computed as a
    checked shift on `u64` nanoseconds, with n at most 255 by
    `ka_failures`'s saturation; a shift past 63 bits, or an overflow, is
@@ -1459,7 +1461,11 @@ bounded revalidation.
   `Completed` reply whose send stamp is missing raises nothing, is not a
   failure, and the next keepalive is due `ka.min_gap` after the step
   that handled it; a `NoReply(PeerLost)` after the request was
-  sent is a failed keepalive and lowers trust.
+  sent is a failed keepalive and lowers trust. Add a clock failure
+  seen by a different worker, a failed wait, and overflow while a
+  longer failure backoff applies. No probe sends until a valid
+  arrival starts the full gap. The old reply cannot raise trust,
+  repeated errors cause no spin, and a second outage repeats the check.
 - **KA20 Hostile replies.** Every reply of the reject corpus, in turn:
   no panic, the outcomes of 10.3.
 - **KA23 Diagnose in the user projection.** Two credential contexts, A
@@ -1644,21 +1650,15 @@ server release, date, scenario and the evidence label EXECUTED.
   words on a protected channel (N22), or if TK1 shows a target server
   that answers the capability query without a token and not the time
   procedure.
-- **Q5. The seams for the keepalive.** Two gaps in the seams
-  specification (#71): its `Rpc::call` has no way to mark a call as the
-  keepalive, which [rx.md](rx.md), 5.7, point 1, requires; and its
-  sampling function takes `from` only from a request's arrival or a
-  reply's `first_sent`, while the keepalive's due times and call
-  deadline start from housekeeping, which has neither for its first
-  keepalive. Recommendation: amend #71 with a separate
-  `Rpc::keepalive` call (same arguments and `Reply`, so only the
-  keepalive owner can ask for a random call number on an unused
-  channel), and with housekeeping's tick recorded as an arrival, so a
-  due time counts from a recorded stamp like any other deadline. A
-  third gap: #71's `Rpc::open` takes no idle time, while the keepalive
+- **Q5. The seams for the keepalive.** Its `Rpc::call` has no way to
+  mark the keepalive (rx.md, 5.7, point 1). Recommendation: a separate
+  `Rpc::keepalive` call with the same arguments and `Reply`, so only the
+  keepalive owner can ask for a random call number on an unused channel.
+  The deadline sources are specified in 5.6, point 5. Another gap:
+  #71's `Rpc::open` takes no idle time, while the keepalive
   connection is opened with `ka.conn_idle` (5.2); add it to the same
   amendment (an idle-time argument to `open`, or to `Rpc::keepalive`'s
-  connection). A fourth: `Rpc::open`'s error has no cause for rx.md's
+  connection). `Rpc::open`'s error has no cause for rx.md's
   `IdentityExhausted`; add one (a `NotSent` cause), so an identity skip
   is counted as such. Every failed open frees its slot whatever its
   cause (5.6, point 1), so the slot table does not wait on it. Until then a connection Rx retires early is a local

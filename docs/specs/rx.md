@@ -545,7 +545,7 @@ here changes by a pull request of class S.
 | `rx.in.peer_bytes` | 262 144 bytes | all charges for one peer address | at least one call at both ceilings with its records (65 536 + 65 536 + 512 + 512 = 132 096 bytes), with room for several concurrent small breaks from one server; far below the total |
 | `rx.in.total_bytes` | 8 388 608 bytes | all charges of the acceptor role, the held allowance included; every charge other than a held datagram's must fit `rx.in.total_bytes` less `rx.in.held_bytes` (5.10, point 2) | bounds the whole callback service's memory in Rx, and keeps the held allowance free inside it |
 | `rx.in.held_bytes` | 524 288 bytes | datagrams held until their overload event is confirmed, counted inside `rx.in.total_bytes` | 5.10, point 5 |
-| `rx.in.overloads_max` | 64 events | unconfirmed overload events at once | a fixed table; beyond it, one "unknown source" event (5.10, point 4) |
+| `rx.in.overloads_max` | 64 events | address-scoped unconfirmed overload events at once | a fixed table plus two "unknown source" slots (one open and one sealed) (5.10, point 4) |
 | `rx.in.conns_per_peer_max` | 16 connections | incoming connections from one peer address | stops one source fragmenting its charge into many small records |
 | `rx.in.request_deadline` | 30 s | the time an incomplete incoming request is kept (ADR 0006, item 9) | 5.10, point 9 |
 | `rx.in.conn_idle` | 60 s | an incoming connection with no live call is retired after this | frees acceptor state |
@@ -586,7 +586,7 @@ Derived values:
   − `rx.in.held_bytes`) ÷ `rx.in.conn_charge` = 15 360.
 - The event queue holds at most `rx.event_queue_bytes` plus its reserved
   slots, each one fixed-size event that merging never grows: one per
-  pending overload event (at most `rx.in.overloads_max` + 1), one per
+  pending overload event (at most `rx.in.overloads_max` + 2), one per
   address family for its pause state, one for the overflow summary, and
   for each outgoing connection live or reserved, one for an `AbortHint`
   and one for an `AbortReceived` (at most 2 × `rx.identity_bound`)
@@ -1665,7 +1665,8 @@ Q1 and Q22 give the limits of the observations.
    the code and `eligible`. It ends, fails, fences and retries no call; it does
    not close or re-key the connection and does not change its wire
    identity, and the connection serves the next call. Any retry after
-   timeout follows 5.7, point 13.
+   timeout follows 5.7, point 13. The client drains the hint under
+   seams-and-scheduling.md, 5.4, point 7.
 3. **CHALLENGE** (D1.3; specification item 6). A RESPONSE is sent only
    if all of these hold, checked in this order, and otherwise the
    CHALLENGE is counted (`challenge_refused` or `unmatched`) and nothing
@@ -1853,9 +1854,16 @@ Q28. The first anonymous read uses points 1 and 11.
    or complete an older call. Rx records an overload with the peer
    address and hands the user an `Overload`
    event with an id and that source. If `rx.in.overloads_max` events are
-   already unconfirmed, the new overload joins one pending event whose
-   source is "unknown"; while that event is pending, every further
-   overload joins it. An overload of an incoming call that a peer had
+   already unconfirmed, the new overload joins the open event whose
+   source is "unknown". New overloads may join only open events.
+   The user seals pending events as one batch before its covering
+   advance (callbacks.md, 5.6, point 7). Only one batch may be sealed at
+   a time. A sealed id's source and members are fixed; later arrivals
+   use open slots, including a separate unknown-source slot. Ids never
+   repeat within a run. Exhaustion leaves ingress paused and refuses
+   callback-dependent work until the run ends. Pending work is visible
+   to the fence check from recording until coverage, including work
+   queued but not yet taken. An overload of an incoming call that a peer had
    already been admitted for is the same event, and the call keeps the
    bytes it was admitted with.
 5. **Hold until confirmed.** The datagram is not discarded when the
@@ -1869,18 +1877,18 @@ Q28. The first anonymous read uses points 1 and 11.
    server's suspect epoch has moved (point 6; section 8). While held,
    the datagram is not processed further, acknowledged or answered.
    When the user **confirms** an
-   event (the callback service confirms only after the suspect epoch of
-   the affected servers has advanced, under its own specification),
-   every datagram held under it is dropped and counted (`overload_dropped`), and its
-   charge released. So the epoch moves before any work is dropped or
+   sealed event covered under callbacks.md, 5.6, point 7, only the
+   datagrams held under that id are dropped and counted
+   (`overload_dropped`), and their charges released. Newer work
+   remains pending and charged. So the epoch moves before any work is dropped or
    acknowledged (C31, the rate-limit row). A datagram that would not fit
    `rx.in.held_bytes` is not held: it is point 6's. One that does fit
    `rx.in.held_bytes` always fits the total too, since the held
    allowance is kept free inside the total (point 2).
 6. **Pause** (the issue's fence; C30, point 1; C31, the rate-limit row).
    When a datagram cannot be held (point 5), the machine tells the
-   driver to pause the socket it arrived on, and that datagram joins the
-   "unknown source" event of point 4. The driver then:
+   driver to pause the socket it arrived on. The datagram may be
+   discarded only after the driver's covering raise. The driver:
    - raises that socket's pause generation by 1, itself, with no lock and
      no wait on the user, as an atomic store visible to every thread
      before its next step (5.12, point 5);
@@ -1889,15 +1897,15 @@ Q28. The first anonymous read uses points 1 and 11.
      hands the user a `Pause` event naming the socket.
    A pause is an overload from an unknown source for every server whose
    traffic arrives on that socket, because the kernel may then drop a
-   packet from any of them. The pause generation is part of the suspect
-   epoch of each such server, under the callback service's
-   specification, so raising it advances all those epochs at once,
-   before any datagram can be dropped by the kernel. No user action is
+   packet from any of them. The pause generation covers each such
+   server's fence before the unread interval starts (callbacks.md,
+   5.6, points 2 and 7). No user action is
    awaited for that: the fence holds before the first unread interval,
    however late the user handles any event.
    **Resume.** When confirmations leave at least half of
-   `rx.in.held_bytes` free, the machine tells the driver to resume. The
-   driver raises the pause generation by 1 again, itself, before its
+   `rx.in.held_bytes` free, the machine tells the driver to resume.
+   Resume cannot bypass overload confirmation or the admission gate.
+   The driver raises the pause generation by 1 again, itself, before its
    first read after the pause, then reads, and the machine hands the
    user a `Resume` event.
    The `Pause` and `Resume` events are for counters and diagnostics
@@ -2171,7 +2179,7 @@ call, so an event the queue does not hold never loses an outcome.
 
 1. **Reserved slots**, never refused and outside
    `rx.event_queue_bytes`: one per pending overload event id (at most
-   `rx.in.overloads_max` + 1, 5.10, point 4); one per address family for
+   `rx.in.overloads_max` + 2, 5.10, point 4); one per address family for
    its pause state; one for `EventsDropped`; and, for each outgoing
    connection, one for its `AbortHint` and one for its `AbortReceived`.
    Those two carry the `eligible` flag on which ADR 0006 D1.6's move to
@@ -2210,7 +2218,7 @@ call, so an event the queue does not hold never loses an outcome.
 | `ChallengeReceived` | connection | one per connection; Rx keeps only the latest CHALLENGE's RESPONSE for it, so the user's one answer covers it |
 | `RekeyRequested` | connection | one per connection; a repeat count rises by 1 |
 | `IcmpHint` | family and peer address, or "unattributed" | counts added by kind |
-| `Overload` | event id (reserved slot) | never merged into another id's; a further overload under the same id adds to its count (5.10, point 4) |
+| `Overload` | event id (reserved slot) | never merged into another id's; only an open id may gain members (5.10, point 4) |
 | `Pause`, `Resume` | address family (reserved slot) | the slot keeps the latest of the two, its local endpoint generation, and the number of each since the user last took it |
 | `IdentityExhausted` | the reason | a repeat count rises by 1 |
 | `Diagnostic` | connection and reason | a repeat count rises by 1 |
@@ -2806,6 +2814,11 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   the idle timeout, a silent call ends at its original deadline. The
   next call is served on the same connection. A non-matching one is dropped and
   counted. On a channel of any value, the matching one is accepted.
+  With merged hints waiting on a retired connection, drain its
+  reserved slot and then release the event's reservation. Check both
+  eligibility values. A call-zero hint queued between probe send and
+  reply is consumed before any trust raise, as callbacks.md, 5.6,
+  point 11, requires.
 - **A7 BUSY** (test 7). Before peer acceptance, BUSY defers the
   retransmission. In separate runs, a subsequent BUSY is dropped after
   an ACK accepted under 5.7, point 6, after reply DATA accepted into
@@ -2888,7 +2901,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   `Overload` event handed; until the user confirms it, the held datagram
   is neither processed, acknowledged nor answered; on confirmation it is
   dropped and counted, its charge released. With `rx.in.overloads_max`
-  events pending, the next overload joins one "unknown" event. With the
+  events pending, the next overload joins one open "unknown" event.
+  Seal it, add another loss, and confirm only the sealed id after
+  coverage. The successor has its own count and held charge. With the
   other charges at `rx.in.total_bytes` less `rx.in.held_bytes`, an
   overload datagram is still held and charged to the total.
 - **A13 Pause and resume.** The held allowance fills: the machine asks
