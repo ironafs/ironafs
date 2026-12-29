@@ -21,6 +21,7 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
+Proposed amendment 2026-12-29 (#633): C4, C7, C11 and C27.
 
 ## Context
 
@@ -620,6 +621,25 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment 2026-12-29 (#633).** C4.1 and C4.4 place the
+  dependency-free process account in `ironafs-budget`. C7.1 passes its
+  types through `ironafs-vfs`. C11.10 and C27.4 say how one context is
+  charged and when separate accounts and quotas start. The
+  [specification](../specs/process-byte-account.md) states the capacity
+  contract. The choice of crate uses the normal/build dependency graph
+  and `check-deps`' direct and transitive rules. Keeping the account in
+  `ironafs-time` would keep the current edges but join unrelated
+  responsibilities. A direct layer edge to a new crate needs a change
+  to L1. The VFS path uses an allowed direct edge and a pure leaf.
+  The sweep covers the live crate table and rules (C4 and C7), the Rx
+  allowlist in the seams specification, the pin and handle budget in the
+  VFS contract, the clean-cache key in the configuration schema, the
+  mount limits, and the new specification's index. Composition supplies
+  the account, contributors pass its types through permitted edges, and the
+  checker changes with the crate in the implementation. Historical review
+  records describe the diffs they reviewed. The two independent reviews
+  and security review are pending.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).

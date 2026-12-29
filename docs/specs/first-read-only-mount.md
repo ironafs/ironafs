@@ -145,6 +145,11 @@ purges, writes, other systems or layers in their own process.
 9. **Kind time** `[OWN]`. The initial interval for kind work is at
    least 500 ms (5.9, point 9).
 
+The idle service loop also charges storage against the
+[process byte account](process-byte-account.md). The caps here apply
+within that account. The driver and the core reserve cleanup and safety
+capacity before serving any requests.
+
 ### 5.2 One request, from the device to the device
 
 1. **Receive and decode.** The codec's checks come first (fuse-codec.md, 5.4).

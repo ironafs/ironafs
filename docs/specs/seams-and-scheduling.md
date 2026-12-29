@@ -359,8 +359,8 @@ encoding is the simulator's specification's.
 
    **Pure crates name no waiting primitive.** A pure crate is `no_std`,
    and its dependencies are pure crates only; `xtask`'s dependency check
-   allows `ironafs-rx` only `ironafs-xdr`, `ironafs-time` and
-   `ironafs-crypto` [ADR 0004 C4.1: Working; the owner's `no_std`
+   allows `ironafs-rx` only `ironafs-xdr`, `ironafs-time`,
+   `ironafs-crypto` and `ironafs-budget` [ADR 0004 C4.1 and C4.4: Working; the owner's `no_std`
    decision, which `xtask`'s pure-crate check enforces]. So `Rpc` takes
    its cancel token as a `WatchRef`, a shared handle on `ironafs-time`'s
    `Watch` trait, exactly as `Clock::wait` takes a `&dyn Watch`; the
