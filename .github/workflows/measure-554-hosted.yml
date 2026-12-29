@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# For one measurement of issue 554. This branch is never merged.
+name: Measure 554 on the hosted runners
+
+on:
+  push:
+    branches: [measure-554-hosted]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  abort-probe:
+    name: abort probe (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      OUT: ${{ github.workspace }}/out
+      RUNNER_LABEL: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the probe's tests and the probe
+        # Shorter than the job's limit, so that what was written is uploaded
+        # also when a run hangs.
+        timeout-minutes: 18
+        run: sudo -n bash measure-554/step-a.sh "$OUT" "$RUNNER_LABEL" "$ImageOS" "$ImageVersion"
+      - name: Print the reduced table
+        if: always()
+        run: cat "$OUT/summary.txt"
+      - name: Keep the raw results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: abort-probe-${{ matrix.runner }}
+          path: out
+          if-no-files-found: error
