@@ -977,6 +977,8 @@ storage protection reliably.
    It locks client-controlled secret memory where the OS supports it, and
    reports a failure to do so.
 
+See [proposed ADR 0019](0019-kept-listings-lab-trial.md) for the synthetic-data trial.
+
 Why: the local administrator is outside the threat model (O23), and the
 operating system's disk encryption already protects against a stolen disk.
 A second layer of the client's own would add key management without
@@ -1901,6 +1903,8 @@ and the reasons. It is a plan, and it promises no dates.
      real cell is fresh anonymous reads. The cache and callbacks are
      exercised in the simulator under an authenticated test profile with
      several credential contexts, and on a real cell in the next phase.
+   See [proposed ADR 0019](0019-kept-listings-lab-trial.md) for the isolated
+   kept-listing trial.
 2. **A Windows SMB identity spike, in parallel and small.** A prototype
    SMB 3.1.1 listener on disposable Windows VMs settles A3 and A4 early:
    the caller's identity, dialect and signing through the loopback route;

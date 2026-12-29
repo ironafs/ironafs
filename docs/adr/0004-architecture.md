@@ -21,6 +21,7 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
+See [proposed ADR 0019](0019-kept-listings-lab-trial.md) for the lab trial exceptions.
 
 ## Context
 

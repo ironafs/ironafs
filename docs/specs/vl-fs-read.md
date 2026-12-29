@@ -1361,7 +1361,8 @@ function, the rights report (point 4), which reads only `caller_access`.
    `read_directory` grant for a page, the empty last one included. A
    denial or an undecided decision on a checked fetch gives `Access`.
    A denial on the planning status stops the fetch. A server refusal of
-   the call is the answer (5.9).
+   the call is the answer (5.9). For a kept continuation in the trial,
+   see [cache §4](cache.md#4-pages-and-settlement) for a missing listing grant.
 
    The case where a server lets a file's owner read
    it without `r` in a directory where the owner has `l` and `i`

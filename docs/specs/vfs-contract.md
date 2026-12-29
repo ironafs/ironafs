@@ -557,6 +557,10 @@ C13.2, C13.3: Firm].
 | `allocate` (reserved) | offset, length, whether the size may grow | nothing |
 | `punch` (reserved) | offset, length | nothing |
 
+An incarnation change gates old handle and snapshot authority before
+notification. Release still cleans up. See
+[incarnation §5.6, point 3](volume-incarnation.md#56-states-and-ordering).
+
 1. **A short read is the end of the file, and only that.** A read that
    cannot return every byte up to the end of file in its range fails; it
    never returns fewer bytes for another reason [ADR 0004 C46.4: Working].
@@ -585,6 +589,8 @@ C13.2, C13.3: Firm].
    directory alone does not make that cookie stale. If it retains no
    answers, use ADR 0016, point 1, and the mount's fresh-page rules for
    cookies, incarnation and the version/entry-count check, including EOF.
+   For the trial snapshot endings, see
+   [proposed ADR 0019](../adr/0019-kept-listings-lab-trial.md).
 
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone

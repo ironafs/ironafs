@@ -24,6 +24,7 @@ decides anything that is hard to change later.
 | [0015](0015-callback-admission.md) | When the client answers a fileserver's callbacks | accepted 2026-12-25 by the owner (#492); amended 2026-12-26 (#568) and 2026-12-27 (#590); amended 2026-12-27 (#606) and 2026-12-29 (#625); partly supersedes [0004](0004-architecture.md) (C40, points 1 and 7; N1, point 3; N7, points 1, 3 and 5; O23, what remains), for incoming connections only |
 | [0016](0016-uncached-mount-listings-and-times.md) | Listings and file times of a mount that keeps nothing | accepted 2026-12-26 (#90): the rules of points 1 and 2 decided by the owner, the rest, point 3 included, in effect with the owner's approval of its merge; partly supersedes [0004](0004-architecture.md) (C20, point 1, and C22, point 7, where nothing may be kept between requests); reads L1, point 2, and C46, point 4, for access and change times; amended 2026-12-27 (#606), with point 3 also partly superseding C11, point 1, for the lab mount's crossing under ADR 0015 only; amended 2026-12-29 (#625), point 3 |
 | [0017](0017-poll-result-fuzz-target.md) | Fuzz the Linux poll result validator | accepted 2026-12-28 by the owner (#626); partly supersedes [0005](0005-ironafs-os.md), point 6.5's validator list as extended by 0008 and 0010 |
+| [0019](0019-kept-listings-lab-trial.md) | Kept listings in the anonymous lab trial | proposed |
 
 ## How an ADR is made
 

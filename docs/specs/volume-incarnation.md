@@ -158,6 +158,9 @@ everywhere; no panics, checked arithmetic and byte limits.
 
 Section 9 shows where each is kept and which test fails if it is broken.
 
+Use the full configuration generation and record layout in
+[cache §5](cache.md#5-full-key-for-incarnation-records).
+
 ## 2. Scope
 
 1. **Covered:**
@@ -383,7 +386,7 @@ in the size bound of 5.2:
 
 | Field | Type | Bytes | Meaning |
 |---|---|---|---|
-| key | context id and generation (`u64` each), cell index (`u32`), the cell's protocol identifier (`u32` code) and configuration generation (`u64`), volume id (`u32`) | 36 | the record's key (C40, point 3, and N27 put the protocol identifier beside the cell) |
+| key | context id and generation (`u64` each), cell index (`u32`), the cell's protocol identifier (`u32` code) and configuration generation (all 16 G15 octets), volume id (`u32`) | 44 | the record's key (C40, point 3, and N27 put the protocol identifier beside the cell) |
 | `epoch` | `u64` | 8 | the local volume epoch, from N38, point 8's counter |
 | `vl_ids` | four optional `u32` (read/write, read-only, backup, release clone), each a state octet (absent, present, or not observed: 5.4, point 2) and a value | 20 | 5.1.1, row 2 |
 | `volume_type` | closed enumeration: read/write, read-only, backup, not observed (5.4, point 2) | 1 | 5.1.1, row 5 |
@@ -397,7 +400,7 @@ in the size bound of 5.2:
 | `last_outcome` | closed enumeration (confirmed, ambiguous, new), the trigger id of 5.6, point 2 (one octet, 0 for none) and the boot-clock instant | 10 | for display (5.6, point 11) |
 | `holders` | `u32` count | 4 | the holders the context has on the volume; a record with a holder is pinned (5.2) |
 | `last_used` | boot-clock instant, `u64` | 8 | for eviction (5.2) |
-| total | | 234 | at most `inc.record_max` |
+| total | | 242 | raw widths. See [cache §5](cache.md#5-full-key-for-incarnation-records) for alignment |
 
 The record holds no value read from another context and no value from a
 reply that failed any check.
@@ -414,7 +417,7 @@ caps only on what it keeps `[OWN]`:
 | Name | Value | Applies to | Why |
 |---|---|---|---|
 | `inc.volsync_keep_max` | 64 bytes | the copy of one volume sync record kept in a record | a guess, above the 24 octets of every recorded record ([vl-fs-read.md](vl-fs-read.md), 5.1.3, point 4; Q2). A longer one is "not kept", which changes no outcome while the record is not compared (5.4, point 5); Q2 resets the cap from the captured size |
-| `inc.record_max` | 256 bytes | one evidence record, all fields | the fields of 5.1.2 at their widths sum to 234 bytes; a compile-time size assertion |
+| `inc.record_max` | 256 bytes | one evidence record, all fields | 242 raw bytes, 248 in the aligned layout. Assert at compile time that the actual record fits |
 | `inc.records.per_context_max` | 1 024 records | the records one credential context holds | a context reads few volumes at once; each record is charged to the context's metadata budget (C27, point 4) |
 | `inc.records.total_max` | 65 536 records | the records the daemon holds beyond each context's floor | bounds that part of the table at 16 MiB whatever the number of contexts |
 | `inc.records.floor_per_context` | 32 records | the records a context with a floor may always hold, outside `inc.records.total_max` | C27, point 4's floor: no other context's use can take them, so a context with a floor can always record its first 32 volumes. The floor is charged to the context's metadata budget |
@@ -539,7 +542,8 @@ in this order `[OWN]`:
    `epoch`, is no outcome of this section, and tells no other context anything.
    The first such mount says it in
    [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
-2. **Lookup.** The record of (context and generation, cell, volume id).
+   For trial comparisons, see [cache §3](cache.md#3-evidence-and-comparisons).
+2. **Lookup.** Use the full key of 5.1.2.
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
    apply, and point 4's rule on caching does. A new record holds the
@@ -714,8 +718,13 @@ Not applicable: nothing is encoded or sent.
       again after eviction among them (point 1, "Write"). A reply that is
       never cached is checked on the other five values, and an epoch
       change alone does not fail it (point 1, "A reply that is never
-      cached"). The one exception is the reply whose own check caused the
-      change (T7 or T8, points 6 and 8): it passed its fence check in this
+      cached"). In this same step, gate handles, snapshots and Windows
+      identities of the old epoch and quarantine its pending journal
+      records. Refuse their later use or commit even with a matching
+      version. Preserve release and already submitted work. An operation
+      through an old handle gives `Stale`, including one that found the
+      change. A caller operation may continue with fresh authority for
+      the new epoch. The reply that caused T7 or T8 passed its check in this
       same step (points 6 and 8), so no value moved while it was in
       flight. If it carried data, its bytes are installed under the new
       epoch as part of this step, with the fence tuple they were sent
@@ -723,10 +732,10 @@ Not applicable: nothing is encoded or sent.
       epoch take the values steps 1 and 2 gave them, and are not fetched
       again;
    4. the incarnation change event names the context, its generation,
-      the cell and the volume id, and is queued to the context's
-      handles, directory snapshots and Windows identities, and to its
-      journal records for the volume, whose owners apply C25, point 5
-      `[ADR 0004 C25.5: Working]`. It names nothing in another context.
+      the cell and the volume id. Notify the affected owners and bindings
+      after the gates and quarantine are in force (C25, point 5). Use
+      the [binding submission order](vfs-contract.md#59-the-fence-check-at-submission).
+      It names nothing in another context.
 4. **Another context's ambiguity** is weak input for every other context
    `[ADR 0004 C25.4: Working; C24.2: Firm]`. It reaches them through the
    one counter the cache already compares on every serve: the volume's
@@ -830,7 +839,8 @@ Not applicable: nothing is encoded or sent.
    call that shows a version lower than that of a chunk of the file under
    wide suspicion. The status reply is checked against its fence as
    point 6's refetch is, before this point applies, and carries no bytes,
-   so point 3, step 3, installs none. So the order of status and fetch
+   so point 3, step 3, installs none. The operation that saw it follows
+   point 3's caller and handle rules. So the order of status and fetch
    calls ([vl-fs-read.md](vl-fs-read.md), 5.6, point 1) does not decide
    whether the volume's epoch changes.
 9. **Shared incarnation state.** None exists in this version. Before
@@ -993,6 +1003,9 @@ are fetched again before they are served (5.6, points 6 and 12).
    rule 1): every comparison is on decoded, typed values, and the table
    allocates nothing after its cap checks.
 
+A retired holder gives `Stale` even before notification. Release still
+cleans up its held record. See 5.6, point 3.
+
 ## 8. Security
 
 Who can change what this specification reads: the cell's VL servers and
@@ -1026,7 +1039,7 @@ the user's own key (N5, point 2).
 | C25, point 2 | 5.4; 5.6, point 1 | AC2, AC3 |
 | C25, point 3 | 5.6, points 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16 |
 | C25, point 4 | 5.6, point 8 (the cache applies it) | AC11 |
-| C25, point 5 | 5.6, point 3, step 4 (the event and its scope) | AC4 (the event names only the observing context) |
+| C25, point 5 | 5.6, point 3, steps 3–4 | `retire_before_notification` |
 | C25, point 6 | 5.6, point 10 (vl-fs-read.md, 5.4, point 11) | vl-fs-read.md's acceptance cases |
 | C26, point 3 | 5.8, point 6 (the callback specification) | the callback specification's restart case |
 | C26, point 4 | 5.7; 5.8 | AC1 |
@@ -1077,6 +1090,10 @@ None: nothing is encoded or decoded here.
   interleavings of several contexts' observations, reclaims and holder
   changes, and checks that no interleaving passes a cap or reclaims a
   record in use (5.2, point 7).
+
+- **`generation_halves`.** Vary each half of the 16-byte generation
+  independently. Change protocol and return to the original protocol.
+  Require distinct record and epoch-copy lookups with no holder reuse.
 
 ### 10.3 Reject corpus
 
@@ -1146,7 +1163,8 @@ able to restore a volume from a dump it holds:
   an older dump in place and sends a callback reset; A reads F. Result:
   the chunk is under wide suspicion; verify by refetch returns equal data
   version and other bytes; T7; A's epoch changes; the new bytes are
-  served. Variant with equal bytes: the chunk is kept, A's epoch is
+  installed under the new epoch. A's old handle gives `Stale`. Variant
+  with equal bytes: the chunk is kept, A's epoch is
   unchanged, and no handle or journal record of A is touched. Variant
   with a break in flight: a break naming the volume arrives while A's
   refetch is in flight. Result: the refetch's reply fails its fence
@@ -1199,13 +1217,31 @@ able to restore a volume from a dump it holds:
   names A. Variant with a status first: A's first call after the reset
   is a status call (a lookup or an attribute read before the read) that
   shows v − 1. Result: T8 on the status reply (5.6, point 8); A's epoch
-  changes; the read then fetches F under the new epoch. Variant with
+  changes; after reopening, the read fetches F under the new epoch. Variant with
   v + 1: the new bytes are served as an ordinary
   change, with A's epoch unchanged (5.6, point 12's residual).
 - **AC17. Journal record across a restart.** A has a journal record for
   a file of V; the daemon restarts; A's first observation of V is
   "new". Result: the record stays quarantined (5.8, point 3); nothing
   stores it automatically.
+
+- **`generation_halves`.** In both tables hold an old record while looking
+  up each one-half change. Change protocol and return to the original
+  value with a fresh generation. Require distinct lookups and refuse old
+  holder authority at each change.
+- **`retire_before_notification`.** Hold notification in AC3–5, AC8 and
+  AC16. Use the changed site in AC3, release flag in AC4 and volume ids
+  in AC5. In AC8 require T7 on unequal bytes at equal version. In AC16
+  require T8 on the lower version, on both the status-first and refetch
+  paths. Discover each difference by a caller operation and by an open
+  handle. Require a fresh grant under the new epoch for the caller and
+  `Stale` for the handle that found it. Before notification, require
+  old snapshots and Windows identities to fail, suppress unsubmitted old
+  completions and journal commits, and quarantine pending records.
+  Release still cleans up and already submitted work settles. Then
+  require ordered binding effects under VFS §§5.9–5.10. In AC8 with
+  equal bytes keep the epoch and handles. A second context keeps its
+  epoch, handles and journal and revalidates for itself.
 
 ### 10.6 Gaps
 
@@ -1270,6 +1306,7 @@ This specification's own choices are reopened if:
 | D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3 | 1, 4, 5.2, 5.4, 9, 10.5, 13 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md): 5.1.3, 5.1.4, 5.2, 5.4, 5.9 and section 7; the callback specification (#66): 5.2 and 5.6, points 1 to 7 and 11 | 2, 4, 5, 8 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1, 2 and 15 | 6, 7, 10, 12 |
+| K | DECISION | [Cache §5](cache.md#5-full-key-for-incarnation-records) and [state directory](state-directory.md#56-states-and-ordering), G15 | 5.1.2, 5.2, 10 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition

@@ -152,6 +152,9 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
    The operating system comes back with a node or a handle and no name, so the
    client has to know which object that stands for, and what the open was allowed.
 
+See [proposed ADR 0019](0019-kept-listings-lab-trial.md) for the trial
+exceptions to points 1 and 3.
+
 ### What it supersedes
 
 | Line | Its words | Now |

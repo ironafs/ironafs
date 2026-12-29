@@ -190,6 +190,9 @@ location server and the one fileserver named at its start, by address and port.
 A run ends at most 120 seconds after its start, by the boot clock. Each run
 needs the owner's approval. Rows 3 to 7 do not change.
 
+See [proposed ADR 0019](0019-kept-listings-lab-trial.md) for the
+kept-listing trial and its evidence.
+
 No other build uses these two paragraphs.
 
 | | Property that must be shown | Supplied by | Closed until then |

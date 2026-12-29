@@ -126,6 +126,7 @@ purges, writes, other systems or layers in their own process.
    and no POSIX ACL `[ADR 0004 L4.1, L4.3: Firm; L5.1 to L5.3: Working]`.
 5. **Trust** `[ADR 0004 C24.7: Firm]`: callback trust stays at none, no
    keepalive is sent, and the promise fields of a status are dropped.
+   See [cache §3](cache.md#3-evidence-and-comparisons) for trial proof.
 6. **IPv4 only** `[OWN]`, as the owner is today.
 7. **Crossing limits** `[OWN]`. Depth is at most 32 (5.8). Allow up to
    65,536 edge records and 32 MiB for their storage, including keys, names,
@@ -182,8 +183,11 @@ purges, writes, other systems or layers in their own process.
    5. an operation that the handle's kept right does not cover: `Access` (5.7);
    6. a cookie that is not good: `Stale` (5.9);
    7. for an open, a full handle table: `Busy`.
-5. **Fetch** `[OWN]`. Drain the sockets (5.10, point 5). Then ask for the
-   location, status and data by calls made for this request. In two-volume
+5. **Fetch** `[OWN]`. For the retained-page path in
+   [proposed ADR 0019](../adr/0019-kept-listings-lab-trial.md), see
+   [cache §4](cache.md#4-pages-and-settlement). Otherwise drain the
+   sockets (5.10, point 5). Then ask for location, status and data by calls
+   made for this request. In two-volume
    mode, follow 5.8, point 10 for the order of location checks, replay and
    the final operation. In the one-volume case follow 5.6 and 5.8 in order.
 6. **Prepare the reply** `[OWN]`. Build it. If it gives away a reference, a
@@ -415,7 +419,9 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    codec's empty reply rule without asking for kinds. An error in place
    of the answer follows 5.2, point 7. Call `check` only after encoding,
    then write, settle and end in the usual order. The lab cutoff is
-   outside this entry point and trait (5.11).
+   outside this entry point and trait (5.11). The kept-listing trial
+   also needs the reviewed retry contract in
+   [cache §4](cache.md#4-pages-and-settlement).
 3. **The driver's own handle map** (handle number to kind and capability)
    follows 5.2: room before the write, the entry after it, and out again only
    when `release` said yes. A release of the other kind gets `ESTALE`, and
@@ -508,15 +514,18 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    refusal needs the selecting edge's proof (5.2, point 7).
    **Advance for an owner with idle service.** Compare a qualified
    entry against this request's earlier checked evidence and the
-   current handle's open evidence for the named volume. Use
-   [volume-incarnation.md](volume-incarnation.md), 5.4, point 3 and
+   current handle's open evidence for the named volume. In the proposed
+   kept-listing trial include the evidence in
+   [cache §3](cache.md#3-evidence-and-comparisons) in this comparison.
+   Use [volume-incarnation.md](volume-incarnation.md), 5.4, point 3 and
    5.6's T1 to T4, only for values that both observations establish.
    The handle comparisons above still apply. After checking the entry's
    own ticket, raise the run-wide count once for any known difference
    before using the new location, including when the request will
    fail. A change of address for the same site, ranking alone, a failed
    or unqualified lookup and a missing value supply no difference.
-   Handle retirement is as above.
+   Handle retirement is as above. For trial image and snapshot effects,
+   see [cache §3](cache.md#3-evidence-and-comparisons).
 6. **Missing evidence** `[ADR 0016, point 1: Firm]` is neither a match nor a
    difference: a lookup that failed or was refused, a value that is not known,
    no usable site or address. It fails the operation and finishes nothing. The
@@ -918,7 +927,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 ### 5.9 Listing a directory
 
 ADR 0016, point 1 (Firm), sets the rule and names its cost. The mechanism is
-this page's `[OWN]` where no other tag stands.
+this page's `[OWN]` where no other tag stands. For trial pages under
+[proposed ADR 0019](../adr/0019-kept-listings-lab-trial.md), see
+[cache §4](cache.md#4-pages-and-settlement). Use the fit and cookie rules
+in this section for both fresh and kept pages.
 
 1. **Positions.** Each page fetches the whole directory, after replay if
    crossed, and decodes it under the fetch's grant (5.8, point 2). A page
@@ -1325,7 +1337,8 @@ this page's `[OWN]` where no other tag stands.
    requests keep the connections, node and handle tables and any bounded
    crossing chains. Keep no answer, grant or trust. Use a host UUID for this
    run and throw it away after it. No login, write or shipped build uses this
-   path.
+   path. See [proposed ADR 0019](../adr/0019-kept-listings-lab-trial.md) for
+   the kept-listing trial.
 7. **What to show** `[OWN]`. Show again on the running revision any evidence
    taken from the evidence program. Cover each input, event, failure and
    server kind the mount can meet, including its start, last check before a
