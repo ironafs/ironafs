@@ -32,7 +32,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ironafs_test_support::{SeededClock, SeededRng};
-use ironafs_time::{BootInstant, Clock, Deadline, Waited};
+use ironafs_time::{BootDeadline, BootInstant, Clock, Deadline, Waited};
 
 use crate::replay::Replay;
 use crate::scenario::lock;
@@ -953,10 +953,7 @@ impl Run {
         let now = self.shared.clock.boot().ok();
         if let Some(now) = now {
             for ((kind, creation), pending) in &mut state.events {
-                let left = pending
-                    .due
-                    .checked_duration_since(now)
-                    .unwrap_or(Duration::ZERO);
+                let left = BootDeadline::at(pending.due).remaining(now);
                 if left.is_zero() {
                     pending.since.get_or_insert(decision);
                     enabled.push(Entry::Event {
