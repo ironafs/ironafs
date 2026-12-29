@@ -371,6 +371,8 @@ jobs:
         linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived
         linux_poll_mount::tests::kernel::closed_stop_reports_hangup
         linux_poll_mount::tests::kernel::native_wrapper_refuses_out_of_range_intervals
+        linux_poll_mount::tests::kernel::quiet_wait_times_out_with_and_without_network
+        linux_poll_mount::tests::kernel::wakes_for_each_role_and_all_ready
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -514,6 +516,9 @@ jobs:
           # directory. The GETATTR case also switches the stat child to
           # its own uid and gid and drops that child's capability bounds.
           run_mount_test the_mount_serves_a_getattr_request \
+            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \
+            --no-new-privs --inh-caps=-all --ambient-caps=-all --
+          run_mount_test poll_mount_wakes_for_real_device_requests \
             setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \
             --no-new-privs --inh-caps=-all --ambient-caps=-all --
           run_mount_test the_kernel_refuses_invalid_mount_arguments \
@@ -786,6 +791,8 @@ jobs:
         linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived
         linux_poll_mount::tests::kernel::closed_stop_reports_hangup
         linux_poll_mount::tests::kernel::native_wrapper_refuses_out_of_range_intervals
+        linux_poll_mount::tests::kernel::quiet_wait_times_out_with_and_without_network
+        linux_poll_mount::tests::kernel::wakes_for_each_role_and_all_ready
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -938,6 +945,8 @@ jobs:
               linux_poll_mount::tests::stand_in::invalid_waits_are_refused_before_poll \
               linux_poll_mount::tests::stand_in::interruption_uses_errno_once_and_never_retries \
               linux_poll_mount::tests::stand_in::only_minus_one_reads_errno \
+              linux_poll_mount::tests::stand_in::timeout_reports_whether_the_network_descriptor_was_supplied \
+              linux_poll_mount::tests::stand_in::a_nonzero_excluded_mask_is_refused_through_the_wrapper \
               mem_wipe::tests::wipe_zeroes_every_byte_of_every_length_from_0_to_257; do
               grep -q "^test $test \.\.\. ok$" "miri-$target.log"
             done

@@ -15,9 +15,13 @@ use std::os::fd::AsFd;
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::Duration;
 
 use crate::dump::harness::{Command, NOBODY, PrivateDir, own_status, status_ids};
 use crate::mount_fuse;
+use crate::tests::poll_mount::{
+    PollPeers, WAKE_TIMEOUT_MS, assert_ready_before_bound, elapsed, now,
+};
 
 /// `CAP_SYS_ADMIN` in `/proc/self/status`'s effective capability mask.
 const CAP_SYS_ADMIN: u64 = 1 << 21;
@@ -167,11 +171,71 @@ fn the_mount_serves_a_getattr_request() {
     // Keep the device open until stat returns. If the server panics, its
     // owned descriptor closes and the kernel aborts the connection.
     let server = thread::spawn(move || {
-        fuse::serve_getattr(&device, uid, gid);
+        fuse::serve_init(&device);
+        fuse::serve_getattr(&device, uid, gid, || {});
         device
     });
-    // Request the basic attributes. The fixture declines an optional STATX
-    // before answering the GETATTR that supplies them.
+    assert_root_attributes(&mountpoint);
+    server.join().unwrap();
+}
+
+#[test]
+#[ignore = "needs /dev/fuse and CAP_SYS_ADMIN in a private mount and PID namespace under a hard timeout"]
+fn poll_mount_wakes_for_real_device_requests() {
+    let (path, _, _) = mount_environment(true);
+    let (uid, gid) = (12_345, 23_456);
+    let mountpoint = path.canonicalize().unwrap();
+    let device = fuse_device();
+    let peers = PollPeers::new();
+    mount_fuse(&path, device.as_fd(), ROOT_MODE, uid, gid).unwrap();
+
+    let device_only = [true, false, false, false];
+    // Establish that INIT is queued before testing ready-on-entry. Only
+    // the following read can consume the request.
+    assert_mount_wake(&peers, &device, device_only);
+    assert_mount_wake(&peers, &device, device_only);
+    fuse::serve_init(&device);
+
+    let (arm, armed) = std::sync::mpsc::channel();
+    let requester_path = mountpoint.clone();
+    let requester = thread::spawn(move || {
+        armed.recv().unwrap();
+        thread::sleep(Duration::from_millis(10));
+        assert_root_attributes(&requester_path);
+    });
+    let start = now();
+    arm.send(()).unwrap();
+    let result = peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS);
+    assert_ready_before_bound(result, device_only, elapsed(start));
+    fuse::serve_getattr(&device, uid, gid, || {
+        assert_mount_wake(&peers, &device, device_only);
+    });
+    requester.join().unwrap();
+
+    let requester = thread::spawn(move || assert_root_attributes(&mountpoint));
+    // Observe the queued request without reading it, then make all other
+    // roles ready before the measured call.
+    assert_mount_wake(&peers, &device, device_only);
+    peers.send([true; 3]);
+    assert_mount_wake(&peers, &device, [true; 4]);
+    peers.assert_payloads([true; 3]);
+    fuse::serve_getattr(&device, uid, gid, || {
+        assert_mount_wake(&peers, &device, device_only);
+    });
+    requester.join().unwrap();
+}
+
+#[track_caller]
+fn assert_mount_wake(peers: &PollPeers, device: &File, expected: [bool; 4]) {
+    let start = now();
+    let result = peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS);
+    assert_ready_before_bound(result, expected, elapsed(start));
+}
+
+// Request the basic attributes. The fixture declines an optional STATX
+// before answering the GETATTR that supplies them.
+#[track_caller]
+fn assert_root_attributes(mountpoint: &Path) {
     let nobody = NOBODY.to_string();
     let attributes = Command::new("setpriv")
         .args([
@@ -188,7 +252,7 @@ fn the_mount_serves_a_getattr_request() {
             "stat",
         ])
         .args(["--format=%f %h %u %g", "--"])
-        .arg(&mountpoint)
+        .arg(mountpoint)
         .output()
         .unwrap();
     // The server's permissions differ from the initial rootmode and the
@@ -196,7 +260,6 @@ fn the_mount_serves_a_getattr_request() {
     // child failure cannot leave the assertion waiting for a request.
     assert!(attributes.status.success(), "{attributes:?}");
     assert_eq!(attributes.stdout, b"41e9 2 12345 23456\n");
-    server.join().unwrap();
 }
 
 #[test]

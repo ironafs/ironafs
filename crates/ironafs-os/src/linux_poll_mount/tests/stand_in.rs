@@ -137,3 +137,36 @@ fn only_minus_one_reads_errno() {
     ));
     assert_eq!(errno_calls() - before, 1);
 }
+
+#[test]
+fn timeout_reports_whether_the_network_descriptor_was_supplied() {
+    let (device, udp) = UnixStream::pair().unwrap();
+    let (stop, network) = UnixStream::pair().unwrap();
+    for (descriptor, expected) in [
+        (None, None),
+        (Some(network.as_fd()), Some(PollMountFlags::default())),
+    ] {
+        plan(Plan::Return(0, [0; 4]));
+        assert_eq!(
+            poll_mount(device.as_fd(), udp.as_fd(), stop.as_fd(), descriptor, 1).unwrap(),
+            PollMount::TimedOut {
+                network_change: expected
+            }
+        );
+    }
+}
+
+#[test]
+fn a_nonzero_excluded_mask_is_refused_through_the_wrapper() {
+    let (device, udp) = UnixStream::pair().unwrap();
+    let (stop, _peer) = UnixStream::pair().unwrap();
+    plan(Plan::Return(2, [1, 0, 0, 1]));
+    assert!(matches!(
+        poll_mount(device.as_fd(), udp.as_fd(), stop.as_fd(), None, 1),
+        Err(PollMountError::Unexpected {
+            status: 2,
+            active: 3,
+            revents: [1, 0, 0, 1]
+        })
+    ));
+}

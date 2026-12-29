@@ -646,13 +646,16 @@ pub(super) const POLL_NATIVE_TESTS: &str = "\n        linux_poll_read::tests::ke
 pub(super) const POLL_MIRI_TESTS: &str = "\n              linux_poll_read::tests::a_quiet_descriptor_times_out \\\n              linux_poll_read::tests::stand_in::wrapper_passes_exact_borrowed_descriptor_and_one_ms_timeout \\\n              linux_poll_read::tests::stand_in::readable_and_mixed_pollin_return_readable \\\n              linux_poll_read::tests::stand_in::interrupted_returns_without_retrying \\\n              linux_poll_read::tests::stand_in::error_flags_without_pollin_return_socket_error \\\n              linux_poll_read::tests::stand_in::failed_and_unexpected_results_surface_with_details \\";
 
 pub(super) const MOUNT_POLL_SITE: &str = " linux-poll-mount";
-pub(super) const MOUNT_POLL_NATIVE_TESTS: &str = "\n        linux_poll_mount::tests::kernel::closed_stop_reports_hangup\n        linux_poll_mount::tests::kernel::native_wrapper_refuses_out_of_range_intervals";
-pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount::tests::stand_in::wrapper_passes_matching_descriptors_and_routes_results \\\n              linux_poll_mount::tests::stand_in::invalid_waits_are_refused_before_poll \\\n              linux_poll_mount::tests::stand_in::interruption_uses_errno_once_and_never_retries \\\n              linux_poll_mount::tests::stand_in::only_minus_one_reads_errno \\";
+pub(super) const MOUNT_POLL_NATIVE_TESTS: &str = "\n        linux_poll_mount::tests::kernel::closed_stop_reports_hangup\n        linux_poll_mount::tests::kernel::native_wrapper_refuses_out_of_range_intervals\n        linux_poll_mount::tests::kernel::quiet_wait_times_out_with_and_without_network\n        linux_poll_mount::tests::kernel::wakes_for_each_role_and_all_ready";
+pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount::tests::stand_in::wrapper_passes_matching_descriptors_and_routes_results \\\n              linux_poll_mount::tests::stand_in::invalid_waits_are_refused_before_poll \\\n              linux_poll_mount::tests::stand_in::interruption_uses_errno_once_and_never_retries \\\n              linux_poll_mount::tests::stand_in::only_minus_one_reads_errno \\\n              linux_poll_mount::tests::stand_in::timeout_reports_whether_the_network_descriptor_was_supplied \\\n              linux_poll_mount::tests::stand_in::a_nonzero_excluded_mask_is_refused_through_the_wrapper \\";
+
+pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
 
 /// Removes the mount poll test and ABI entries to recover its parent.
 pub(super) fn without_poll_mount(source: &str) -> Result<String, Error> {
+    let source = replace("mount poll device test", source, MOUNT_POLL_DEVICE_TEST, "")?;
     without_poll_entries(
-        source,
+        &source,
         MOUNT_POLL_SITE,
         MOUNT_POLL_NATIVE_TESTS,
         MOUNT_POLL_MIRI_TESTS,

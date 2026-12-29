@@ -167,8 +167,9 @@ fn classify_refuses_changed_mount_test_steps() {
     use crate::workflows::{
         Workflow,
         self_test::{
-            LISTING_KIND_CASES, MOUNT_POLL_MIRI_TESTS, MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE,
-            POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
+            LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST, MOUNT_POLL_MIRI_TESTS,
+            MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, POLL_MIRI_TESTS, POLL_NATIVE_TESTS,
+            POLL_SITE, SMALL_READ_CASE, inventory,
         },
     };
 
@@ -202,6 +203,7 @@ fn classify_refuses_changed_mount_test_steps() {
             (MOUNT_POLL_SITE, ""),
             (MOUNT_POLL_NATIVE_TESTS, ""),
             (MOUNT_POLL_MIRI_TESTS, ""),
+            (MOUNT_POLL_DEVICE_TEST, ""),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

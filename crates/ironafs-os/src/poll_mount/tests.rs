@@ -187,3 +187,36 @@ fn tracked_mount_poll_fixtures_replay() {
         assert_eq!(invariants::check_input(&input).is_some(), valid, "{name}");
     }
 }
+
+#[test]
+fn errors_report_their_details_and_system_source() {
+    use std::error::Error;
+    use std::io;
+
+    let input = PollMountError::InvalidTimeout { timeout_ms: 251 };
+    assert_eq!(
+        input.to_string(),
+        "poll timeout 251 ms is outside 1 through 250 ms"
+    );
+    assert!(input.source().is_none());
+
+    let system = PollMountError::Failed(io::Error::from(io::ErrorKind::PermissionDenied));
+    let source = system
+        .source()
+        .unwrap()
+        .downcast_ref::<io::Error>()
+        .unwrap();
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(system.to_string(), format!("poll failed: {source}"));
+
+    let unexpected = PollMountError::Unexpected {
+        status: 2,
+        active: 3,
+        revents: [1, 0, 0, 0],
+    };
+    assert_eq!(
+        unexpected.to_string(),
+        "poll returned unexpected status 2 for 3 descriptors with revents [\n    0x1,\n    0x0,\n    0x0,\n    0x0,\n]"
+    );
+    assert!(unexpected.source().is_none());
+}

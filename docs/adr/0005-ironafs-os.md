@@ -1984,9 +1984,9 @@ before their own rows or sheets can be included.
     for device, UDP, stop and optional network-change readiness. The
     standard library has no such wait over borrowed descriptors. See
     [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
-    for deadline and service policy. This amendment approves the row
-    on all four Linux targets and its ordered Linux header list
-    `poll.h`. It adds no implemented site.
+    for deadline and service policy. The row is implemented on all four
+    allowlisted Linux targets, with its ordered Linux header list
+    `poll.h`.
 
     *Interface:* A safe `poll_mount` over three `BorrowedFd` values
     and an optional fourth, with a signed integer timeout in milliseconds.
@@ -2022,7 +2022,8 @@ before their own rows or sheets can be included.
     distinct from a valid `POLLNVAL` report and from a system error.
 
     *Test:* Use the owned result validator and the fixed-width fixture in
-    [ADR 0018](0018-mount-poll-result-fuzz-target.md). Check every
+    [ADR 0018](0018-mount-poll-result-fuzz-target.md), registered as
+    `ironafs-os_poll_mount` in `fuzz/decoders.tsv`. Check every
     role's bits singly and together, optional absence, timeout and both
     errno paths. The Miri stand-in checks argument order, active count,
     the excluded slot's `fd = -1`, zeroed outputs, a single call on
@@ -3360,10 +3361,16 @@ no macOS or Windows component's status: that is the owner's (below).
 
 ## Review
 
+- **Implemented 2026-12-29 (#632): sheet 31 (`linux-poll-mount`).**
+  All four allowlisted Linux targets implement the row. The ordered header
+  list moves unchanged to `code.headers` under ADR 0011. The result
+  validator's `ironafs-os_poll_mount` target is registered under ADR 0018.
+  Native ABI evidence is required separately on each target.
+
 - **Amended 2026-12-29 (#632): points 1.3, 2, 5.2 and 5.5 (row 31,
   `linux-poll-mount`).** This amendment approves the row and its ordered
-  Linux header list. Row 31 stays `approved` on all four Linux targets
-  with `approved_headers: ["poll.h"]` and no `code` record (ADR 0011).
+  Linux header list. At approval, row 31 had `approved_headers: ["poll.h"]`
+  and no `code` record (ADR 0011).
   [ADR 0018](0018-mount-poll-result-fuzz-target.md) extends point 6.5's Firm
   validator list in the same change. Class S, strongest tier. The owner
   accepts this amendment and ADR 0018 by approving the merge.

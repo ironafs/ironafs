@@ -1454,6 +1454,51 @@ const POINTER_PLANTS: &[(&str, &str, &[Edit], &str, &str)] = &[
         "call poll occurrence 1, operand 0,",
         PREDICATE,
     ),
+    (
+        "poll_array_longer_than_its_clause",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "    let mut entries = [\n",
+            "    let mut entries = [\n        pollfd { fd: device.as_raw_fd(), events: POLLIN, revents: 0 },\n",
+        )],
+        "call poll occurrence 1, operand 0,",
+        PREDICATE,
+    ),
+    (
+        "poll_array_empty",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "    let mut entries = [\n        pollfd {\n            fd: device.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n        pollfd {\n            fd: udp.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n        pollfd {\n            fd: stop.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n        pollfd {\n            fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 0,\n        },\n    ];\n",
+            "    let mut entries = [];\n",
+        )],
+        "call poll occurrence 1, operand 0,",
+        OBJECT_FORM,
+    ),
+    (
+        "poll_array_entry_has_wrong_type",
+        "linux-poll-mount",
+        &[
+            replace(
+                "src/linux_poll_mount.rs",
+                "use abi::{POLLERR, POLLHUP, POLLIN, POLLNVAL, nfds_t, pollfd};",
+                "use abi::{POLLERR, POLLHUP, POLLIN, POLLNVAL, nfds_t, other_pollfd, pollfd};",
+            ),
+            replace(
+                "src/linux_poll_mount.rs",
+                "        pollfd {\n            fd: device.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n",
+                "        other_pollfd {\n            fd: device.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n",
+            ),
+            replace(
+                "src/linux_poll_mount/abi.rs",
+                "pub(super) const POLLIN:",
+                "#[repr(C)]\npub(super) struct other_pollfd {\n    pub(super) fd: c_int,\n    pub(super) events: c_short,\n    pub(super) revents: c_short,\n}\n\npub(super) const POLLIN:",
+            ),
+        ],
+        "call poll occurrence 1, operand 0,",
+        OBJECT_FORM,
+    ),
 ];
 
 fn object_cases(
