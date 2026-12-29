@@ -264,7 +264,11 @@ fn known_row<'a>(rows: &'a [Row], path: &str) -> Option<&'a Row> {
 /// Whether the exact path can be named by a policy requirement.
 #[must_use]
 pub fn is_known(path: &str) -> bool {
-    known_row(ROWS, path).is_some()
+    required_path(path).is_some()
+}
+
+pub(super) fn required_path(path: &str) -> Option<&'static str> {
+    known_row(ROWS, path).map(|row| row.path)
 }
 
 /// Whether a known setting takes effect at restart.

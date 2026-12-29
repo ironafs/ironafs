@@ -13,5 +13,6 @@ mod invariants;
 mod seed_replay;
 mod syntax;
 
+mod policy;
 mod schema;
 mod schema_invariants;

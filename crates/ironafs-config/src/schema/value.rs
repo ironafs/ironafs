@@ -33,7 +33,10 @@ fn boolean(value: &Value) -> Result<bool, SchemaErrorKind> {
     }
 }
 
-fn enum_value<T: Copy>(value: &Value, options: &[(&str, T)]) -> Result<T, SchemaErrorKind> {
+pub(super) fn enum_value<T: Copy>(
+    value: &Value,
+    options: &[(&str, T)],
+) -> Result<T, SchemaErrorKind> {
     let text = string(value).ok_or(SchemaErrorKind::WrongType)?;
     options
         .iter()
@@ -163,14 +166,7 @@ impl ValueRule {
                 "a string for the reserved security key",
                 "write a quoted string for this key",
             ),
-            Self::Envelope { form, .. } => match form {
-                EnvelopeForm::VersionTriple => ("a client version triple", "use major.minor.patch"),
-                EnvelopeForm::DistinctPathList { .. } => (
-                    "a bounded list of distinct schema paths",
-                    "check the path names and list size",
-                ),
-                EnvelopeForm::ExactMode(mode) => (mode, "use the supported policy directive"),
-            },
+            Self::Envelope { form, .. } => form.expectation(),
         }
     }
 
@@ -260,6 +256,19 @@ impl ValueRule {
             Self::Envelope { .. } | Self::Endpoints { .. } | Self::FlatList { .. } => {
                 Err(SchemaErrorKind::WrongType)
             }
+        }
+    }
+}
+
+impl EnvelopeForm {
+    pub(super) fn expectation(self) -> (&'static str, &'static str) {
+        match self {
+            Self::VersionTriple => ("a client version triple", "use major.minor.patch"),
+            Self::DistinctPathList { .. } => (
+                "a bounded list of distinct schema paths",
+                "check the path names and list size",
+            ),
+            Self::ExactMode(mode) => (mode, "use the supported policy directive"),
         }
     }
 }
