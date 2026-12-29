@@ -1959,8 +1959,9 @@ the watch protocol and bounded resampling.
    The core applies the trust and deadline consequences through the seam.
    Only the driver may bypass it to read raw clocks for client use. The
    driver's public items are the clock type, its constructor over the
-   host's clocks and one bounded pause for a composing program's helper
-   threads. The raw source, host reads and wall read are private. Scripted
+   host's clocks and one pause of the length asked for a composing
+   program's helper threads, which reads no clock, moves no count and
+   judges no deadline. The raw source, host reads and wall read are private. Scripted
    cases are unit tests in their own file (coding standards rule 15).
    The bindings and their tests retain their raw reads for binding evidence.
    The [seams specification](../specs/seams-and-scheduling.md#53-waiting-the-one-blocking-primitive)

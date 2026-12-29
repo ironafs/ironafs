@@ -421,8 +421,8 @@ encoding is the simulator's specification's.
    procedure descriptors, caps and a reply template and knows no AFS.
    `ironafs-net` supplies the Linux IPv4 UDP sockets.
    The unpublished test-only `ironafs-rx-lab` joins them. Its clock
-   adapter and scripted tests move under C37.8. The driver's bounded
-   pause replaces the lab's `OsTime.sleep` calls. Keep the short
+   adapter and scripted tests move under C37.8. The driver's pause
+   replaces the lab's `OsTime.sleep` calls. Keep the short
    sample-state lock for `Send + Sync` and release it before a pause
    or watch operation. The lab holds the 65538 and 213 descriptors, the
    UUID reply template, the listing program and the mount program. Give it a `TestOnly`
@@ -2751,13 +2751,17 @@ crate with a timed-benchmark target.
 `check-seams` changes the `Clock` row of `IMPLEMENTERS` to `ironafs-clock`.
 The row affects only pure-source checks. Apply three separate rules:
 
-- In non-test production source, only `ironafs-clock`, `ironafs-sim`,
-  `ironafs-test-support` and the forwarding
+- In source outside test targets and `cfg(test)` modules, the library and
+  binaries of `ironafs-rx-lab` included, only `ironafs-clock`,
+  `ironafs-sim`, `ironafs-test-support` and the forwarding
   `ironafs_client::owner::send_limit::DeadlineClock` by exact identity
-  may implement `Clock`, and an impl with an unresolved trait name fails,
-  with plants for a misplaced impl (direct and through crate alias,
-  trait rename, glob and cfg-gated import) and passing controls for these
-  roles, test targets and `cfg(test)` modules.
+  may implement `Clock`. An impl whose trait name the census cannot
+  resolve to a non-`Clock` trait fails (resolving module/value collisions
+  and complementary `cfg` module declarations for existing non-seam
+  impls). Plants cover a misplaced impl (direct and through crate alias,
+  trait rename, glob and cfg-gated import) and a second provider in the
+  lab's library, with passing controls for these roles, test targets and
+  `cfg(test)` modules.
 - A source scan permits naming `ironafs_os::read_clock` only in
   `ironafs-os` and `ironafs-clock` and keeps the driver's raw reads private,
   with plants through a re-export and a wrapper plus a public raw read

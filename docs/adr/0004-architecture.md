@@ -23,7 +23,7 @@ records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
 Amended 2026-12-29 (#632): C5, point 5.
 Amended 2026-12-29 (#633): C4, C7, C11 and C27.
-Proposed amendment @@OWNER@@ (#498): C4 and C37. Owner approval @@OWNER@@.
+Amended 2026-12-29 (#498): C4 and C37.
 
 ## Context
 
@@ -624,7 +624,7 @@ invariant.
 
 ## Review
 
-- **Proposed amendment @@OWNER@@ (#498): C4.3, C4.7 and C37.** A safe
+- **Amended 2026-12-29 (#498): C4.3, C4.7 and C37.** A safe
   driver reuses the lab adapter without giving the OS bindings a dependency
   or adding host time to #239's shared primitives. Keeping the adapter in
   the executable would require sharing or moving it when the daemon arrives.
@@ -645,12 +645,9 @@ invariant.
   The maintainer supplies the driver at composition. Contributors and
   their agents use the seam. Bots enforce the graph and source rules when
   the driver is built (seams §9).
-  Class S, strongest tier. Round 1 at `88512e75`: Mythos and Neon kept
-  the home and returned findings on the edges, source and instance rules,
-  wake evidence and sweep. This revision addresses those findings.
-  Verification and security sign-off are pending under
-  [workflow §2](../workflow.md#2-roles-and-lanes).
-  Owner approval @@OWNER@@.
+  C4 and C37 stay Working. The owner accepts the amendment by approving
+  its merge. The [review record](../reviews/2026-12-29-498-clock-home.md)
+  gives the seats, each round and its dispositions.
 
 - **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
   the process account in the future pure leaf `ironafs-budget`. C7.1
