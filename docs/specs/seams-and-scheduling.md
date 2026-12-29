@@ -1092,7 +1092,7 @@ encoding is the simulator's specification's.
 
    pub enum NotSentCause {
        Deadline, Cancelled, Admission, Closed, ClockFailed,
-       Security(SecurityFailure), ProtocolViolation,
+       Security(SecurityFailure), ProtocolViolation, SocketGap,
    }
 
    pub enum NoReplyCause {
@@ -1114,6 +1114,9 @@ encoding is the simulator's specification's.
      that the call was rejected; how an unprotected BUSY may act is the
      Rx specification's and ADR 0006's, and the call then ends by the
      rules of point 4.
+   - `NotSent(SocketGap)` refuses first hand-off for missing or stale
+     empty-receive evidence. The mount gives `Stale` without a lasting
+     veto (first mount 5.10, point 6).
    - `ironafs-client` maps these per RPC to the contract's errors (C46,
      point 1): for a fetch, `NoReply` is "timed out" or "unreachable",
      except `NoReply(ReplyTooLarge)`, which is never retried as either: the
@@ -1151,25 +1154,37 @@ encoding is the simulator's specification's.
 4. **One call lifecycle, one owner.**
 
    **Direct owner** `[OWN]`. In the evidence program and lab mount,
-   `begin(call)`, `turn()` and `take()` are separate owner steps.
-   `begin(call)` queues without sending. `turn()` hands off the request
-   before reading. `take()` finishes the staged outcome.
-   `fetch` drives these steps and refuses a connection of the wrong
-   server kind before any send. The owner's steps provide the exclusion
-   of the call guard and send lock below. The caller runs `close`
-   between turns (point 5). The lab mount applies its deadline cap and
-   checks every send attempt, including a same-hold retry, interrupted
-   send or outgoing ACK ([first-read-only-mount.md](first-read-only-mount.md#511-where-it-may-run),
-   5.11). Drain the outgoing ACK queue in order under [rx.md](rx.md),
-   5.7, point 16 and section 6, point 11.
+   `begin(call)` queues, `turn()` runs the loop below and `take()` settles.
+   With idle service, also turn between requests and before local
+   completions. That owner applies the [count rule](callbacks.md#the-single-threaded-mount)
+   at every sample. It reports any sample failure, including in a helper
+   or guard, in that step and stops under first mount 5.10, point 3.
+
+   | `turn()` | Start at 1 with zero receives. Stop and cutoff interrupt any step. Guard every send as below. |
+   |---|---|
+   | 1 | Sample. Check stop and cutoff, apply clock rules, cancellation and retirement, then run due timers and expiry for both roles. A retry timer that fires here becomes a due hand-off and is no longer a due timer. **Ready** means the sponsored path or fresh empty-receive evidence at this sample. |
+   | 2 | Drain queued ACKs in order and any retransmissions of handed calls. Finish even an empty drain to reset the read count (Rx 5.7, point 16 and section 6, point 11). |
+   | 3 | If ready, draw first hand-offs due now (including retries after `WouldBlock`), then pending incoming replies. Recheck at each guard, including freshness with idle service. A failed check refuses the send immediately. |
+   | 4 | Return if an outcome is staged or this turn found the socket empty, used 1,024 receives or ran a batch that started ready. Also return if step 3 attempted or refused a reply. On the sponsored path only, return if first DATA remains unsent. |
+   | 5 | Receive up to `rx.read_batch` times within the remaining budget, counting errors. End the batch on a due timer that step 1 has not run, a staged outcome, pending reply when ready, or `WouldBlock` (empty, save the pre-receive sample for idle service). Go to 1 even after a partial or empty batch. |
+
+   Apply expiry before each input or send and the [before-drop fence](callbacks.md#511-framing-and-registration)
+   on each read. The limit leaves waiting work under its own deadline.
+   Only request drains (first mount 5.10, point 5) give `Stale` at the limit.
+   `fetch` drives these steps and refuses a wrong server kind before sending.
+   Owner steps provide the guard and lock exclusion below. Run `close`
+   between turns (point 5). The [lab mount](first-read-only-mount.md#511-where-it-may-run)
+   caps deadlines and checks every attempt, including same-hold retries,
+   interrupted sends and ACKs.
 
    Each row gives the refusals for that action. FS means fileserver
    only. The lasting veto covers failed closing (point 5) and exhausted
    count or period ([callbacks.md](callbacks.md#511-framing-and-registration),
    5.1.1, point 2). Check N7 on the inputs in force and, after open, the
    connection's permit and endpoint generation. For an incoming reply
-   use its outgoing sponsor. For publication check every ticket of the
-   request. Both programs start with `anonymous = "allow"` and
+   use its outgoing sponsor, or its eligible fileserver connection
+   when servicing calls while idle (Rx 5.10, point 11). For publication
+   check every ticket of the request. Both programs start with `anonymous = "allow"` and
    `fips = "auto"`, holds no token and no authenticated intent, and does
    not read the host's FIPS switch. A later change of policy applies as
    point 5 says.
@@ -1182,7 +1197,7 @@ encoding is the simulator's specification's.
    | Pace or delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | PING response ACK (reason 7) | Yes | Yes | FS | FS | Yes | Yes |
    | Completion ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
-   | Incoming reply | Yes | Yes | Requires Open | Yes | Sponsor | Yes |
+   | Incoming reply | Yes | Yes | Requires Open | Yes | Rx 5.10, point 11 | Yes |
    | Accept staged reply or ABORT | Yes | Yes | FS | FS | Yes | Yes |
    | Publish read result | Yes | Yes | Requires Open | Yes | Every ticket | Every ticket |
 
@@ -1194,10 +1209,12 @@ encoding is the simulator's specification's.
      Always register that server's addresses there before returning.
    - For outgoing DATA, ACKs and staged replies or ABORTs, apply the
      row, then check cancel, a fresh sample, doubt and deadline.
-     Only the completion ACK of reason 8 skips the call's cancel and
-     clock checks. The mount's send checks still apply. Any failed
-     sample in these checks gives both machines ClockFault before any later
-     action, including pre, post and blocked-send samples. Check the
+     The reason-8 completion ACK skips the call's cancel, deadline and
+     doubt checks. With idle service it needs a good guard sample for
+     the count rule, cutoff and stop. A failed sample stops the owner
+     under first mount 5.10, point 3. The venue checks still apply.
+     Give both machines ClockFault on a failed pre, post or blocked-send
+     sample before any later action. Check the
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
      5.1.1, point 2). For DATA apply the send bracket and margin below.
@@ -1206,7 +1223,7 @@ encoding is the simulator's specification's.
      failure after an on-time hand-off gives `NoReply(ClockFailed)`.
      Pass a rise in doubt seen at a good post sample to the Acceptor
      before any later action.
-   - Before an incoming reply, take a fresh sample. On failure give
+   - For a sponsored incoming reply on the first-read path, take a fresh sample. On failure give
      both machines ClockFault and suppress the attempt. On success,
      pass any fired cancel and a stamped Tick to the outgoing machine
      first. Pass any sponsor ends to the Acceptor, which applies doubt
@@ -1217,7 +1234,9 @@ encoding is the simulator's specification's.
      prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
      point 11, make one attempt if prepared and report it with `sent`.
      For the lab mount, apply 5.11's checks and refusal outcome.
-   - At `take()`, drain the call's allowed queued ACKs in order before
+     For idle service use Rx 5.10, point 11 with the outgoing send's
+     exclusion against close.
+   - At `take()`, drain any remaining allowed ACKs in order before
      returning or retrying. The lab mount follows 5.11 on refusal,
      including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
      row 2 for a handed failure.
@@ -1225,8 +1244,8 @@ encoding is the simulator's specification's.
    For the mount's optional kind call, apply the half-interval check
    of first-read-only-mount.md, 5.9, at first request hand-off. The
    owner knows then that the page is held. For a completed Rx reply,
-   `take()` drains the allowed ACKs, including the completion ACK,
-   before the owner checks the exact length and both counts, then
+   finish the ACK drain, including the completion ACK, before
+   `take()` checks the exact length and both counts, then
    decodes the reply (vl-fs-read.md, 5.4, point 10). Use this order
    also for a completed reply discarded at settlement. For a transport
    failure covered by the mount's 5.10, point 2, decide deferred
@@ -1435,6 +1454,21 @@ encoding is the simulator's specification's.
    once. New permissions take effect only after a clean Closed and only
    where no refusal is latched.
 
+   The owner that services calls while idle raises its run-wide count
+   with the period change at entry to Closing. Until Closed, record
+   suspicion for received breaks and resets before discarding, with no
+   new fileserver connection, reply to the binding or incoming send.
+   End the period's incoming calls and queued replies before Closed.
+   On terminal fault follow first mount 5.10, point 3. On fault or stop
+   finish the purge without waiting on a clock or socket. These transitions use owner exclusion, with no cache
+   lock or separate callback thread (C30, point 2; C39, point 1).
+   An idle wait is due no later than the earliest incoming expiry or
+   run cutoff. Take a new sample before processing the wake.
+   Waiting, wake latency and the mount's stop evidence, including
+   while no request is running, remain under #553, #497, #240 and
+   #498. The daemon's stop evidence remains with its part of #553
+   and Rx Q28.
+
    The purge is verified when every fileserver connection and every
    other no-longer-permitted connection has ended, all incoming slots,
    calls and replies are cleared, and no send for anything ended
@@ -1523,39 +1557,11 @@ encoding is the simulator's specification's.
    depend on `ironafs-client` (5.2, points 2 and 5), so that code lives in
    a crate both may use; which one is section 13, Q2's.
 
-   **Callback overload** (C31; C16, points 1 and 6). An incoming call for
-   the callback service that the endpoint has received but cannot hand
-   to `accept` (the service's accept queue is full in bytes, or the
-   source is over its rate limit) is dropped by the loop, never
-   acknowledged as accepted. Before the drop, in the same transition, the
-   loop records the overload in a shared overload record (an
-   `ironafs-sync` primitive, so no core `Lock`): a counter and the bounded
-   set of source addresses, which overflows to "unknown source".
-   - **The record is part of the fence from the drop.** A fetch's ticket
-     records the record's counter with the break counters (C16, point
-     2), and every comparison of a ticket, at the fetch's install and at
-     submission (5.8, point 2), reads the record: a counter moved since
-     the ticket, with a recorded source matching the ticket's server or
-     an unknown source, fails the comparison as a moved break counter of
-     that server would.
-   - **No ticket over a pending overload.** The core keeps the record's
-     counter as of its last fold. At a read's admission and at every
-     ticket's creation, before the ticket captures any counter or any
-     callback trust, the core reads the record: if its counter is ahead
-     of the last fold, the core folds it then, in the same step (the
-     matching servers' callbacks marked suspect), and only then takes the
-     ticket. So a ticket never pairs the record's new counter with
-     callback trust from before the drop [ADR 0004 C16.1: Firm].
-   - **Out of process** (C16, point 6). Moving the record raises the
-     callback service's signal. That task, at its next step, pushes a
-     fence-epoch advance on the ordered stream of every binding in its
-     own process that holds data from the matching servers (of every
-     binding, if a source is unknown); the stream keeps space for an
-     advance, so it is never dropped.
-
-   The record's exact form and its matching are the callback service
-   specification's. The production loop is tested on loopback and in the
-   interoperability cell (O48, point 1).
+   **Callback overload** (C31; C16, points 1 and 6). Use the
+   suspect epoch and pause generation in [callbacks.md](callbacks.md),
+   5.6, points 2 and 7. The daemon delivery and confirmation properties
+   are open in [Rx Q28](rx.md#13-open-questions). The direct mount uses
+   [its run-wide count](callbacks.md#the-single-threaded-mount).
 
 8. **Admission.** The ingress has lanes, each bounded in bytes (C39,
    point 3): status, data and stores separately (C30, point 3), and a
@@ -2447,27 +2453,13 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    `binding.submit`. Between them, other tasks and world events run in an
    order drawn from the seed, breaks included.
 
-2. **The fence goes to the binding.** `Fenced<T>` carries the ticket: the
-   break counters of object, volume and server, the overload record's
-   counter, and the credential and rights generations (C16, point 3).
-   Nothing before submission is the fence; an earlier check is only a
-   hint. `binding.submit` yields first; when the task next holds the
-   baton, in that one step and with no further yield:
-   - for a binding in the daemon's process: the core compares the clocks
-     (C32, point 5), compares the ticket with the current counters and
-     the overload record (5.4, point 7) under the object lock, releases
-     it, and, if they match, records the submission start, claiming the
-     request's entry (5.7, point 4);
-   - for a binding in its own process: the model front end compares the
-     reply's fence epoch with the latest it has applied (C16, point 6)
-     and, if they are equal, records the submission start.
-
-   A break recorded at any earlier step is effective and stops the reply;
-   a reply whose start is recorded counts as delivered (C16, point 3)
-   [ADR 0004 C16.3: Firm]. How a production binding makes the check and
-   the write to the kernel one serialised step, without holding a core
-   lock across the kernel write (C39, point 4), is the contract
-   specification's.
+2. **The fence goes to the binding.** In the simulator, `binding.submit`
+   yields first. With the baton again, check and claim in one step
+   with no yield. In process, use [vfs-contract.md](vfs-contract.md),
+   5.9, points 2, 3 and 7. Out of process, the model front end compares
+   the reply's fence epoch to the latest it applied and records
+   submission start in that step only on a match. The direct mount uses
+   [its own ticket](callbacks.md#the-single-threaded-mount).
 
 3. **A failed fence,** at the install or at submission, discards the
    reply; the read is retried, at most `fence_retries` times in all, then
@@ -2582,7 +2574,7 @@ listed with its crate.
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
 | C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
-| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
+| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | 10.5, point 9. Test names follow with the code of Rx Q28. |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
@@ -2956,20 +2948,10 @@ Mutations listed with a case are each run and must be caught.
    a regression that also fails awake deadlines; a wall jump not counted
    as an episode; trust compared on doubt counts only.
 
-9. **Callback overload.** A flood of callback calls from one known server
-   and from unknown sources, past the accept queue's cap and the rate
-   limit, with a real break among those dropped: no queue exceeds its
-   cap; no dropped call is acknowledged as accepted; the overload record
-   moves before the drop's step ends; no read reply that relies on the
-   affected servers' callbacks starts after that step without
-   revalidation. A fetch whose ticket predates the drop fails at its
-   install. For a binding in its own process, a fence-epoch advance is
-   pushed on its stream, and a reply sent before the drop and not yet
-   started is discarded. A read admitted, and its ticket taken, in the
-   step after the drop and before the core's scheduled fold revalidates.
-   Mutations: record the overload after the drop; compare tickets at
-   submission only; push no advance to a binding in its own process; take
-   a ticket without folding a pending overload.
+9. **Callback overload.** Exercise callbacks C6 and C7 at install and
+   submission and its single-threaded mount tests on the direct path.
+   Test the out-of-process ordering under VFS Q9. Plant dropping
+   before the fence or accepting an earlier ticket at submission.
 
 ### 10.6 Gaps
 
@@ -3062,7 +3044,7 @@ This page's own triggers:
 | S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
 | S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
-| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
+| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the callback overload fence; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
 
 No outside document is cited for a fact this page relies on. Platform
