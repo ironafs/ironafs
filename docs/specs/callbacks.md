@@ -572,16 +572,9 @@ is broken.
    `\` as `\\`. Write each octet below `0x20`, equal to `0x7f` or at
    least `0x80` as `\xHH` with lower-case hex digits.
 
-   - **Before dropping a read.** While admission is open or closing,
-     advance the run-wide fileserver suspect count once for every
-     possible initiator DATA before source validation, routing or a
-     drop. Use the type and direction octets even in malformed or
-     oversized input. Treat DATA with missing direction as suspect.
-     The sole exception is the exact 65538 question above in a
-     32-octet datagram on service 1, index 0, channel 0, sequence 1,
-     with a call number from 1 through 2³¹ − 1 and flags `0x05` or
-     `0x07`. Sample just after each datagram. On a good sample apply
-     this check first, then route the datagram. If the sample fails,
+   - **Before dropping a read.** Sample just after each datagram. On a
+     good sample apply the [packet rule below](#which-datagrams-raise-the-count)
+     with the sponsored path's scope, then route. If the sample fails,
      advance once while open or closing, give both Rx machines
      ClockFault and discard the octets. If the count or period cannot
      advance, latch the lasting veto in
@@ -664,6 +657,38 @@ is broken.
    request shorter than 4 bytes has no procedure number: it is discarded
    (5.7, point 3).
 
+#### Which datagrams raise the count
+
+Apply this table in order, while admission is Open or Closing, on a
+good clock sample. Count a datagram once, before Rx classifies, acts
+on or drops it. Read type and direction from the received prefix
+([rx.md](rx.md), 5.1, points 1 to 3). A failed sample follows point 2
+or the mount's stop rule. Loss, time and change events count separately.
+
+| Received | Count | Evidence and near miss for each exclusion |
+|---|---|---|
+| The whole identity question: untruncated 32 octets, DATA type 1, flags exactly `0x05` or `0x07`, sequence 1, channel 0, call number 1 through 2³¹ − 1, service 1, index 0 and body `00 01 00 02` | Does not raise the count | SR4 and CB1 show the complete question. Rx 5.7, point 14 fixes its placement in the null-class first-read service, including on a committed connection. Change sequence to 2 and raise the count. |
+| Type present and other than DATA: ACK (including PING), BUSY, ABORT, ACKALL, CHALLENGE, RESPONSE, debug, parameter, version, unused or unknown type | Does not raise the count | Rx 12.1 SA1 and SA8 locate and distinguish DATA from other types. Rx 5.4, points 4 and 7 restrict call bytes to DATA in this profile. Set the type octet to 1 with the initiator bit set and a non-identity body and raise the count. ADR 0006, decision 1 still governs control effects. |
+| DATA, direction present and acceptor, with bit `0x20` clear (sponsored path: any acceptor DATA) | Does not raise the count | Rx 12.1 SA1, SA8 and SA9 locate type and direction. Rx 5.4, point 7 separates connections by direction. This includes duplicate, late and unmatched replies. Set the initiator bit on a non-identity reply and raise the count. |
+| All other DATA, including missing direction, initiator continuations, retransmits and refusals, and any DATA with bit `0x20` set in the idle-service owner | Raises the count | Includes malformed, truncated or oversized DATA in this row, named breaks, resets (including silent 205), and 65540 (5.1.2). |
+| Type missing in the idle-service owner, or type missing in a truncated receive on the sponsored path | Raises the count | The prefix leaves the kind in doubt. |
+| Type missing in a complete receive on the sponsored path | Does not raise the count | Rx 12.1 SA1 and SA8 give the fixed header and DATA discriminator. Fewer than 21 octets cannot contain it or any call bytes. Set the receive's truncation indicator and raise the count. Scoped to the isolated sponsored path. |
+
+The identity exception uses the whole packet. Its flags close the
+request in sequence 1 and exclude jumbo framing. Its direction puts it
+on the incoming side, which uses service 1 and the null class even
+when it finds a connection. Sequence 1 starts the call's bytes. The four
+body octets give the whole procedure. A duplicate or refused question
+has the same shape. Epoch, connection id, serial, user status and
+null-class bytes 24–25 give no other reading. The reduced fixture
+required by Rx Q1, row 8 still owes the wire evidence for code under N31.
+
+Doubt raises the count. A further exception needs evidence under N31
+and proof that the complete packet, in its direction, connection and
+place in the call, is no break, no reset and no part of either. Source,
+route, size, a header service or security mismatch, and a guessed
+procedure in a jumbo body or later sequence prove none of that.
+
 #### The single-threaded mount
 
 An idle-service owner keeps no answer, grant or callback trust between
@@ -679,15 +704,15 @@ refusing, discarding or freeing the affected input. Count repeated events separa
 
 | Event | When to raise |
 |---|---|
-| Receive | While Open or Closing, before Rx classifies or drops input, count possible initiator DATA from any address, including malformed or truncated input whose type or direction is missing. Exempt only the exact 65538 question of 5.1.1, point 2, by its full shape, also on refusal. This advance records suspicion for every possible break or reset, including silent 205, before any reply or drop. |
+| Receive | Apply the packet rule above at Rx 5.12, point 2, from every address. |
 | Loss | On a receive-loss report, and, where supported, before freeing an incomplete call or disabling reads while input can still arrive. These are separate events from the original receive. On resumption drain before sending a new validation or claiming an answer. |
 | Time | Compare every sample with the last checked sample. A rise in `Stamp.episodes` or `Stamp.doubt.boot` advances before work or expiry. These fields include changes detected by helpers. Apply the socket-gap rule below on every sample. |
 | Change | On observed changes to the client's own addresses or routes, a [checked incarnation difference](first-read-only-mount.md#56-where-the-volume-is), entry to Closing or service stop. |
 
 A receive-loss report is a receive error other than `WouldBlock` or
 `Interrupted`, counted once per error, or a new loss reported by the
-driver's drop counter where available. Without a report a full receive
-buffer is loss before Rx. A report carried on a later datagram takes
+driver's drop counter where available. A full receive buffer can lose a
+break before Rx. A report carried on a later datagram takes
 effect on receipt. Name the loss source and network observer in the
 build's evidence. Without a network observer local changes go unseen (#97).
 
@@ -705,10 +730,6 @@ All other actions skip it, including ACKs, retransmissions, same-hold
 repeats after socket errors and local refusals without a fileserver result.
 Failure at the send guard gives `NotSent(SocketGap)` or discards the reply.
 This check replaces the daemon heartbeat here.
-
-An ACK, PING, ABORT, BUSY, duplicate reply, silence or loss of trust alone
-raises nothing when identified as such. Separate observations of loss
-or change still count.
 
 **Request checks.** At first hand-off, after the guard sample and
 earlier-ticket checks, bind the fileserver ticket to the count, period,
@@ -729,9 +750,10 @@ fails the request. The retry rules are first mount 5.6, point 3 and
 |---|---|---|
 | Two resets | Start fresh validation after the first reset. The second crosses it, including silent 205. | Count only the first reset. |
 | In flight | Reject a result crossed by a break or a clock change first seen after hand-off, also on a repeat. | Replace the original ticket. |
-| Refused input | A refused multipart start, malformed break, 65538 on channel 1, missing type or missing direction crosses a held ticket. | Count only admitted calls. |
-| Quiet server | Discard or purge exact 65538 without an advance. Late ACK, PING, ABORT, BUSY, duplicate reply and silence leave the count unchanged. | Count every drop or failed call. |
-| Loss | A receive error other than `WouldBlock` or `Interrupted` advances before a later empty receive. During a request it crosses a held ticket. Between requests compare the count. | Ignore a receive error. |
+| Refused input | While a ticket is held, vary the identity question's sequence, final flag, channel, call-number range, service, index, body word or length, one at a time. Include sequence 2 with no procedure, an ambiguous jumbo body in each direction, missing type or direction, and oversized initiator DATA. On an existing incoming connection separately change a break's header service and security index. Each crosses the ticket before any Rx action. | Accept a prefix or an alternative jumbo reading as the whole question, trust the header mismatch, or classify after dispatch or drop. |
+| Break coverage | Forge a break naming the file being read and a reset. Also supply 65540 and repeat from an alternate or translated address. Each crosses a held ticket, including on silent discard. | Count only from known peers, or take 65540 as harmless. |
+| Harmless control | Complete the same read with an exact 65538 and a late ACK in the final drain. The count stays steady even on discard or purge and the read succeeds. Check PING, ABORT, BUSY, duplicate reply and silence separately. | Count every drop or failed call. |
+| Loss | Fill the receive buffer with harmless packets and lose a real break before Rx. Exercise reported and unreported loss separately, including at the last drain. The model distinguishes drained from lost. An empty drain proves nothing about loss. A read that may have lost a break cannot succeed in a reachable build. See Rx Q28. | Ignore a loss report or turn an empty receive into proof of no loss. |
 | Flood | A full drain cannot claim a reply. | Treat the limit as empty. |
 | Clock gap | After 1 s idle, answer the waking question after an empty receive in that turn. Likewise send at startup. Hold 1 s from draw to guard, also after a blocked first send. Require `NotSent(SocketGap)` and no packet. Hold 1 s from sample to empty receive. The evidence is stale. Two 0.99 s steps without an empty receive count a gap. | Draw before receiving. Date evidence after receipt or refresh it on an advance. Reset at step entry. |
 | Blocked first send | Start fresh with idle service and a valid fileserver planning ticket. Let the first DATA send return `WouldBlock` once. Turn every 10 ms without a writable signal. At 100 ms inject an eligible 65538 question of the exempt shape as the only input. Answer it in that turn and send the retry at 1 s with the count unchanged. | Skip reads while first DATA is unsent. |
@@ -2402,11 +2424,11 @@ release, date, scenario and evidence label EXECUTED.
   test in which another observation writes an epoch with no break
   between a fetch's send and its install.
 
-- **Q12. Strangers' packets.** Determine which datagrams can be proved
-  to carry neither a break nor a reset and may leave the mount count
-  unchanged. Measure the refusal rate under unrelated traffic and
-  forged breaks or resets. Until then use the single-threaded mount's
-  receive rule from any address (ADR 0015, point 6).
+- **Q12. Strangers' packets.** Run the packet cases in the idle-service
+  model and in the mount's service loop, including each planted fault.
+  Measure the refusal rate under unrelated traffic, forged breaks and
+  forged resets. Loss and load evidence are due under Rx Q28 and
+  ADR 0015, row 3.
 
 ## 14. Review
 

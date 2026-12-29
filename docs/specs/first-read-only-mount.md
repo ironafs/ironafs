@@ -220,6 +220,10 @@ purges, writes, other systems or layers in their own process.
       count and admission period. A changed or mismatched ticket gives
       `Stale`. A link held for deferred retirement (5.10, point 2) is
       still checked for liveness and permission here.
+      Compare the count taken at first hand-off and checked at settlement.
+      The [receive rule](callbacks.md#which-datagrams-raise-the-count)
+      applies through the final drain. The count supplements the object,
+      volume, server and submission checks in callbacks.md, 5.1.1.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
 
@@ -1062,6 +1066,9 @@ this page's `[OWN]` where no other tag stands.
    is stale at settlement, under the original deadline and with the same
    cancellation watch, location tickets and send guards. Discard only
    the crossed fileserver ticket. A crossed repeat refuses startup.
+   The one-volume call retry follows callbacks.md, 5.1.1, point 2.
+   It gives no new proof for any earlier ticket. A refusal at the last
+   check ends the request under 5.2, point 7.
    An abort keeps its link under the rules above. For a required call,
    retire its own link immediately on detecting a broken frame, a reply over
    the transport cap, an undecodable status or invalid location reply,
@@ -1166,6 +1173,8 @@ this page's `[OWN]` where no other tag stands.
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
    break counted in the first drain does no harm: no ticket exists yet.
+   An empty drain establishes only that the socket would block then.
+   A reachable read needs the loss evidence in Rx Q28.
    A receive error leaves the silent mount's suspect count unchanged, an
    allowance for the isolated lab only.
 6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
@@ -1555,6 +1564,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F89 | give the request 1,750 ms left at the fit sample and keep a handed batch silent. Separately set the send margin above an otherwise eligible kind interval or make each deadline calculation fail alone. Observe the decision at fit, before submission to the owner | the kind deadline is 750 ms after the fit sample and bounds the silent call. The margin fails at fit. Each arithmetic failure rejects deadline construction before the interval or send checks. The refusal cases leave all kinds unknown with no submission, hand-off or kind failure recorded | kind deadline construction | use a full second despite the request deadline, rely on the owner's later margin check or use unchecked arithmetic |
 | F90 | cross a held fileserver page ticket while Batch 1 is active. Separately cross it after fit and before Batch 1 starts, and after Batch 1 settles cleanly but before Batch 2 starts, so the next kind call has no crossed ticket of its own. In each case keep the next batch ready within the send bounds | no hand-off for Batch 1 when crossed before it starts, or for Batch 2 in either of the other cases. The original page fails the last check with `Stale` | held page tickets before each batch | defer the page ticket check until claim or check only the kind call's ticket |
 | F91 | make the driver fit zero entries on a `Continues` page | `EINVAL` with no call to `directory_kinds` | D zero fit | ask for kinds at zero fit or encode an empty success |
+| F92 | run the callback packet and loss cases in callbacks.md, 5.1.1, in the idle-service model and on the mount's service loop. Make a break first readable in the final drain, then repeat with only the harmless control. Sustain a burst of harmless control packets through the drain budget | the late break crosses the held count. The harmless control succeeds when the drain comes to rest. A full drain refuses even when no packet raises the count. A queue that emptied after losing a break gives no loss proof (Rx Q28) | receive through claim | snapshot before draining, mistake the drain limit for empty, or equate drained with loss-free |
 
 ## 8. Security
 

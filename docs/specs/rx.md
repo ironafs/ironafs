@@ -1372,10 +1372,8 @@ wire fact, since it governs only what IronAFS sends.
     Check the procedure and length ([callbacks.md](callbacks.md), 5.1.1,
     point 2), the clock-doubt wait and the rate quotas (5.10, point 11) before
     changing any slot or watermark. Within Rx a refused start increments
-    only its drop counter. Before Rx judges the packet the owner uses
-    [callbacks.md](callbacks.md) 5.1.1 point 2's before-drop rule in
-    first-read builds and [the single-threaded mount rule](callbacks.md#the-single-threaded-mount)
-    when the owner services calls while idle.
+    only its drop counter. The owner applies the packet rule at receive
+    (5.12, point 2), before this table, including on a refusal or drain.
 
     | Event | Result |
     |---|---|
@@ -2262,7 +2260,13 @@ call, so an event the queue does not hold never loses an outcome.
    `rx.packet_max` + 1 bytes and hands the machine the bytes, the
    receiving local endpoint, the peer endpoint and a stamp (point 6)
    taken when it was read. A datagram whose stamp failed is not handed
-   over: point 6 says what is.
+   over: point 6 says what is. For the first-read owner apply the
+   [packet rule](callbacks.md#which-datagrams-raise-the-count) here,
+   before size, source, routing, connection lookup, feedback or discard.
+   Tell a complete datagram from a truncated prefix. On the
+   single-threaded idle path also apply the
+   [loss and clock rules](callbacks.md#the-single-threaded-mount),
+   including on failed samples and in the last drain.
 3. **Loop.** The `rx` thread repeats: read at most `rx.read_batch`
    datagrams that are ready, without waiting past the machine's next
    timer; hand each to the machine; run the machine's timers; perform
@@ -4640,16 +4644,23 @@ fields and comparisons.
     and every repeat before Rx, including at a full receive buffer, and
     separately exercise the loss reports the build can receive. Include
     idle and in-flight loss, the last drain and a short suspend. Capture
-    both ends through the next completed call. Unreported loss before Rx
-    and an unobserved suspend under 1 s leave the read in progress
-    unfenced, and it can return an old answer up to its deadline.
-    An observed loss must cross earlier proof before claim. Record a
-    missing reset or error as a residual for the owner to accept.
+    both ends through the next completed call. Show which losses are
+    visible before claim, including when the drop report needs a later
+    datagram. An empty receive proves only that the socket is drained.
+    The model and mount tests distinguish that from loss before Rx.
+    Observed loss crosses earlier proof before claim. Unreported loss
+    and a short unobserved suspend still owe evidence. Until the exact
+    build can detect or rule out such loss before claim, no reachable
+    read rests on this case.
     A new server-backed request fetches its evidence afresh or fails.
     TC2 still supplies A14 and ADR 0015, row 5 for trust without a cap.
-    Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. Idle service,
-    reachable admission and further wire forms each need their own
-    qualification.
+    Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. Row 3 still
+    needs total work, packet and byte bounds, including what a forged
+    address can draw. Under a stated load of strangers and one hostile
+    known server show that other servers' breaks and replies to our
+    calls arrive in time. Include full buffers, bursts and a drain at its limit.
+    Idle service, reachable admission and further wire forms each need
+    their own qualification.
   - **Open specification item: reachable daemon callback losses.**
     The wider rules and admission stay gated. The hold, pause, tick
     and reservations must establish these properties:
