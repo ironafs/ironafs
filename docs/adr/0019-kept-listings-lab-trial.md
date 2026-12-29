@@ -3,7 +3,9 @@
 
 # 0019: Kept listings in the anonymous lab trial
 
-Status: proposed (2026-12-29). Raised in issue #41. Class S. ADR 0018 is accepted. Number 0020 is reserved for #634.
+Status: accepted (2026-12-29), in effect with the owner's approval of this
+record's merge. Raised in issue #41. Class S. ADR 0018 is accepted.
+Number 0020 is reserved for #634.
 
 ## Context
 

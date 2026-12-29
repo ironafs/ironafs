@@ -25,8 +25,8 @@ Amended 2026-12-29 (#632): C5, point 5.
 Amended 2026-12-29 (#633): C4, C7, C11 and C27.
 Amended 2026-12-29 (#498): C4 and C37.
 Amended 2026-12-29 (#240): C37, point 1, and O45, point 3.
-The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) has the
-exceptions listed in that record.
+Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
+2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
 
 ## Context
 

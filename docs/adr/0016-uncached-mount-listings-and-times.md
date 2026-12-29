@@ -8,7 +8,9 @@ Status: accepted (2026-12-26). The owner decided the first paragraphs of points
 maintainer's controller session and takes effect with the owner's approval of
 this record's merge. The original decision was part of issue #90 and had no
 design issue of its own. The record was amended 2026-12-27 (#606)
-and 2026-12-29 (#625).
+and 2026-12-29 (#625). Partly superseded by
+[ADR 0019](0019-kept-listings-lab-trial.md), 2026-12-29 (#41), for the lab
+trial alone, as its "What it supersedes" states.
 Class S. Where nothing may be kept between requests, it partly supersedes C22,
 point 7 (Firm), and C20, point 1 (Working), of
 [ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,

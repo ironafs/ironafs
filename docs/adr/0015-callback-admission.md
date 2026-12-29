@@ -5,8 +5,10 @@
 
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
 below; amended 2026-12-26 (#568) and 2026-12-27 (#590);
-amended 2026-12-27 (#606), 2026-12-29 (#625) and 2026-12-29 (#66). All five
-amendments are under "Prerequisites".
+amended 2026-12-27 (#606), 2026-12-29 (#625), 2026-12-29 (#66) and
+2026-12-29 (#41). All six amendments are under "Prerequisites".
+Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
+2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
 The original decision was in pull request #492. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
