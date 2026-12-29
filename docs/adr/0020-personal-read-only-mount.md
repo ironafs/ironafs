@@ -101,7 +101,7 @@ respective formats. **OPEN.** The order below needs its own kernel evidence.
       or zero IDs. Require a target directly below
       `/mnt/ironafs-personal/<uid>/`. Check root-owned ancestors writable
       only by root, without symlinks or dot components. Lock the uid
-      directory through cleanup. Read `/proc/self/mountinfo` before
+      directory through cleanup and refuse a busy lock. Read `/proc/self/mountinfo` before
       touching the target. Refuse a mount there and require an empty
       directory with the same ownership and path checks.
    2. Open the FUSE device. Spawn the fixed worker with safe `std`.
@@ -354,17 +354,10 @@ mount flags, launcher, fixture and client revision for every target.
 
 ## Review
 
-- 2026-12-29. Drafted at `569afcbd`. First review by Gemini 4 Neon on
-  `6c743208`: one blocker, eight majors and one minor. Repaired the launch,
-  policy timing, path checks, flags, residuals, coupled decisions, OS gates,
-  acceptance cases, sweep and form. C45.2 needs no waiver. Kernel and
+- 2026-12-29. Drafted at `569afcbd`. The
+  [review record](../reviews/2026-12-29-634-personal-mount.md) gives the
+  seats, each round and the findings. C45.2 needs no waiver. Kernel and
   launcher claims remain open.
-- Second review by Gemini 4 Neon on `f7f98ae2`: four majors and two minors.
-  Specified stop, descriptor and policy checks, completed the coupling
-  table and audit price, preserved the lab option and restored the base pin.
-- Third review by Gemini 4 Neon on `7a2044ee`: two majors and one minor.
-  Made signal handling handler-free, specified bounded failure paths and
-  ordered the parent and worker entry checks.
 - Before merge, record two independent strongest-tier reviews by families
   that wrote neither the ADR nor the changed lines, and a security review.
   Run `reuse lint` and `cargo xtask check`.
