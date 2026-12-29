@@ -1126,8 +1126,9 @@ rules below state when an unresolved value stops an operation.
    identity, including volume type where applicable. Null replies stay
    in the requesting operation (C20, ADR 0016). The proposed
    [ADR 0018](../adr/0018-kept-listings-lab-trial.md) excepts location
-   evidence for kept directory images in the approved trial. Share work
-   only on the full key. A waiter keeps its own deadline and cancellation.
+   evidence for directory images and listing grants in the approved trial.
+   Share work only on the full key. Each waiter keeps its own deadline
+   and cancellation.
    Replace evidence only with a qualified positive result under 5.4,
    points 11 to 13. An earlier-sent result cannot displace a later-sent
    accepted result for the same volume, also across name and id queries.
@@ -1298,8 +1299,9 @@ function, the rights report (point 4), which reads only `caller_access`.
    This specification supplies the operations, the file id and the data
    version; the other parts come from those specifications.
 9. **M2a and the null class.** Over the null class every reply is a hint
-   (N5, point 2) and nothing unauthenticated is cached (C20). So on a
-   real cell in M2a a grant is minted for one request and used once.
+   (N5, point 2). C20 requires fresh use, with the listing exception
+   proposed in [ADR 0018](../adr/0018-kept-listings-lab-trial.md).
+   On a real cell in M2a a grant is minted for one request and used once.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
 

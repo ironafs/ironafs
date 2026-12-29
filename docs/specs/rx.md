@@ -1372,9 +1372,10 @@ wire fact, since it governs only what IronAFS sends.
     Check the procedure and length ([callbacks.md](callbacks.md), 5.1.1,
     point 2), the clock-doubt wait and the rate quotas (5.10, point 11) before
     changing any slot or watermark. Within Rx a refused start increments
-    only its drop counter. Before Rx judges the packet, the owner applies
-    [callbacks.md](callbacks.md) 5.1.1 point 2's before-drop rule. See also
-    [The single-threaded mount](callbacks.md#the-single-threaded-mount).
+    only its drop counter. Before Rx judges the packet the owner uses
+    [callbacks.md](callbacks.md) 5.1.1 point 2's before-drop rule in
+    first-read builds and [the single-threaded mount rule](callbacks.md#the-single-threaded-mount)
+    in the proposed trial.
 
     | Event | Result |
     |---|---|

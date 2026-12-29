@@ -97,9 +97,9 @@ purges, writes, other systems or layers in their own process.
   **parent** that mounts and unmounts and a **child** that serves (5.4).
 - **Ticket:** what the owner notes when it hands a call to the transport, and
   compares when the reply is used.
-- **Suspect count:** the owner's one number for the whole run, raised by every
-  packet that may start a server's call, but for the one exact question that
-  callbacks.md, 5.1.1, exempts.
+- **Suspect count:** one number for the run. See callbacks.md 5.1.1,
+  point 2 for fresh builds and [the single-threaded mount](callbacks.md#the-single-threaded-mount)
+  for the proposed trial.
 - **Accepted:** said of a reply that the kernel took whole (5.2, point 8).
 - **Finished:** said of a handle with a known location difference in any
   of its bound volumes (5.6). Only a release is left for it.
@@ -213,6 +213,10 @@ purges, writes, other systems or layers in their own process.
       call.
    2. **Claim the deadline** with a fresh sample. A failed sample, a doubt
       count above the deadline's, or a deadline reached: `TimedOut`.
+      In the trial apply [the mount rule](callbacks.md#the-single-threaded-mount)
+      to this very sample before comparing tickets or kept proof.
+      [Cache §§5.6.3 and 7](cache.md#563-fill-continuation-and-submission)
+      govern trial cutoff, retry and revalidation timeout.
    3. **Compare every ticket,** those of the location calls too (5.6): the same
       owner, live connection and permit; for a file server's also the same suspect
       count and admission period. A changed or mismatched ticket gives
@@ -263,16 +267,18 @@ purges, writes, other systems or layers in their own process.
    give away. A reserved id that was not used is never given out again.
 
 **Why points 7 and 8 are the one step that C16, point 3, asks for**
-`[ADR 0004 C16.3: Firm]`. Submission starts with the sample of point 7.2, which
-is the claim of vfs-contract.md, 5.8, point 4. After it come only comparisons
-and one write. All that can take authority away is recorded by this thread
-alone: a break, a reset, a lost count, the end of a period or a permit by the
-owner, when it reads a packet or is asked; a FORGET or a RELEASE by the runner,
-when it receives one. From the sample to the return of the write the thread
+`[ADR 0004 C16.3: Firm]`. Submission starts at the final sample of point 7.2,
+the claim of vfs-contract.md, 5.8, point 4. In the trial, process that
+sample before comparison. An attempt that returns `Again` makes no claim.
+After a successful check comes only the write. This thread alone records
+changes to authority. The owner records breaks, resets, a lost count and
+the end of a period or permit. The runner records FORGET and RELEASE.
+From the final sample to the return of the write the thread
 reads no packet and no request. **What remains:**
 - **the thread may be suspended** there, or the host may sleep. A reply that
   was in time is then written late, by up to 30 s of running time (5.3). No
-  authority here has a lifetime of its own;
+  authority here has a lifetime of its own in the fresh build. In the
+  trial the age bound applies at claim and the write can finish later.
 - **a break may arrive and lie unread.** It is recorded before the next
   request's first call. C16 speaks of what is recorded.
 
@@ -502,9 +508,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 7. **Location tickets** `[OWN]`. The entry call and the address call each need
    one, taken at hand-off: owner, connection, call, permit, deadline and its
    doubt. They carry no suspect count or period, since a file server's break
-   says nothing about them. The address call names the entry call as the one it
-   was planned from, and its reply must repeat the server identity that it
-   asked for. The last check also requires that
+   says nothing about them. The trial additionally fences retained evidence
+   and kept pages under [cache §5.6.2](cache.md#562-evidence-age-and-suspicion).
+   The address call names the entry call it was planned from, and its
+   reply must repeat the requested identity. The last check also requires that
    - the entry's volume is that of the `FileId` used in every file server call;
    - every file server call went to the address that this request obtained.
 
@@ -1000,20 +1007,21 @@ snapshot endings in the proposed ADR.
    wait for us (ADR 0015, row 7).
 4. **A server's call that comes again** in a later request can look like a new
    one, since rx.md's record of call numbers ends with the sponsoring. That can
-   only refuse: the suspect count is raised before the record is looked at
-   `[OWN]`.
+   only make earlier answers suspect. Apply the count rule of point 5
+   before looking up the record `[OWN]`.
 5. **The drain,** before a request's first call and at its last check `[OWN]`.
    Subject to the lab cutoff (5.11), the owner reads its sockets until each
-   would block. Advance before judging possible initiator DATA as
-   [callbacks.md](callbacks.md) 5.1.1 point 2 says
-   `[ADR 0004 C16.1, C24.7: Firm]`. For the idle path, the
-   [single-threaded mount](callbacks.md#the-single-threaded-mount) also
-   covers loss, clock gaps, closing and stop. After each batch of at
-   most 64 receives it looks, in this order, at the clock and the deadline
-   (`TimedOut`), at the tickets taken so far (`Stale`), and at the number of
+   would block. Fresh builds apply [callbacks.md](callbacks.md) 5.1.1
+   point 2 before judging possible initiator DATA
+   `[ADR 0004 C16.1, C24.7: Firm]`. In the trial use the
+   [single-threaded mount rule](callbacks.md#the-single-threaded-mount)
+   throughout, including during calls and between requests. After each
+   batch of at most 64 receives check, in order, the clock and deadline
+   (`TimedOut`), the tickets taken so far (`Stale`), and the number of
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
-   break counted in the first drain does no harm: no ticket exists yet.
+   break counted in the first drain precedes all new tickets. In the
+   trial it still defeats earlier kept proof.
 6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
    destination other than the two model endpoints before hand-off, whatever
    a location reply says. The model transport refuses it again as a last

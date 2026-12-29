@@ -544,11 +544,14 @@ in this order `[OWN]`:
    [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
    For the kept-listing trial in
    [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md), compare the
-   mount's open and image evidence under [cache.md](cache.md#56-states-and-ordering).
-   Under that comparison, T1 to T4 end every kept snapshot and drop the
-   volume's images in the trial context before the reply. T7 and T8 also
-   end its handles. Apply these effects in the owner. The daemon's fence
-   bookkeeping is separate.
+   mount's open and image evidence under [cache.md §5.6.2](cache.md#562-evidence-age-and-suspicion).
+   On T1–T4 advance once, even if only an open grant at the current
+   count differs. Drop the volume's images and end its kept snapshots
+   before reply. A lower version without wide suspicion drops the
+   directory's images and ends its kept snapshots without advancing
+   (C25.4). T7 and T8 drop the volume's images and end all its handles
+   and snapshots. The owner acts only in the observing context.
+   The daemon's fence bookkeeping is separate.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
