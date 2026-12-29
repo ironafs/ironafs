@@ -8,28 +8,34 @@ row 31 and an owned result validator in ADR 0018. The site and its fuzz
 target follow owner acceptance and the ADR 0011 pin.
 
 - Base of both rounds: `9cd9bcf48639ff97cf515ab4a7f8d412b847fdce`.
-- Authors: `codex:gpt-6.2-sol` wrote the proposal, the repairs, the probe and
-  the evidence page. The controller, `claude-code:claude-opus-5-6`, wrote the
-  four wording changes at `826c0307`, small edits inside `93ab0623` and
-  `89abc118`, and the corrections of this record after the last read. The
-  join at `f3226ccc` adds the mount brief review record.
+- **Authors.** `codex:gpt-6.2-sol` wrote the proposal, the repairs, the probe
+  and the evidence page. The controller, `claude-code:claude-opus-5-6`, wrote
+  the four wording changes at `826c0307`, small edits inside `93ab0623` and
+  `89abc118`, and the corrections after the last read: in this record, in
+  ADR 0005's Review entry and in the evidence page. Its family also wrote
+  parts of ADR 0005 as it stood before, among them points that this change
+  amends. The join at `f3226ccc` adds the mount brief review record.
 - **The first seat** and the security reviews are `gemini:gemini-4-neon-high`,
   high. Its family wrote none of this change. It is uncalibrated on IronAFS
-  for the strongest tier, security reviews and fix verifications.
-- **The second seat** is `claude-code:claude-mythos-5-2`, in a session of its
-  own, by the fallback under "The second seat" in `docs/workflow.md`, §2,
-  which covers the second review of an ADR amendment. Its family wrote only
-  what the first point says. The one independent family left with a pin for
-  this tier, GLM, had scarce quota until 2026-12-31. The seat ran at its
-  lane's default effort, which was not reported. It is not listed in
-  `AI-Reviewed-by:`. Criterion 6 of the issue asks for two families that
-  wrote none of it; the fallback departs from that, and the owner sees this
-  with the merge.
+  for the strongest tier, security reviews, fix verifications and the
+  consistency pass.
+- **The second read** is by `claude-code:claude-mythos-5-2`, in a session of
+  its own, uncalibrated on IronAFS, at its lane's default effort, which was
+  not reported. It is not listed in `AI-Reviewed-by:`.
+- **A departure for the owner to accept.** Criterion 6 of the issue asks for
+  "two families that wrote neither it nor the points it changes". Only one
+  such family, Gemini, reviewed this change. "The second seat" in
+  `docs/workflow.md`, §2, would let a session of the controller's family take
+  the second seat, but it leaves out work whose own plan is stricter, as this
+  issue's is. GLM had scarce quota until 2026-12-31. DeepSeek is used only
+  when the owner asks for it, and was not asked for here. So the merge needs
+  the owner's explicit acceptance of the second read in place of a second
+  independent family.
 - Quota headroom was unreported.
 
 ## Rounds
 
-| Round | Reviewed pin | Gemini | Mythos (second seat) |
+| Round | Reviewed pin | Gemini | Mythos (second read) |
 |---|---|---|---|
 | 1 | `f945f878ed07a402a6093616699c6463f5d4ea16` | FAIL 0/3/2, SECURITY FAIL | FAIL 0/2/6, SECURITY FAIL |
 | 2 | `93ab0623ab30bc712aeb3487e0bce50ace536921` | PASS 0/0/1, SECURITY PASS | PASS 0/0/3, SECURITY PASS |
@@ -100,8 +106,8 @@ records or evidence pages; and all of `evidence/632`.
 
 | Grade | Kind | Finding and disposition |
 |---|---|---|
-| major | contract | The second seat was called an extra read, without the workflow's fallback, its reason, or all commits of its family. Corrected above and in ADR 0005's Review entry. |
-| minor | contract | The probe is in the change, although criterion 1 says it is never merged. The evidence page now says what stays unmerged, and why the script is kept. |
+| major | contract | The record did not say why no second independent family reviewed, nor name all commits of the second reader's family. Corrected above and in ADR 0005's Review entry. |
+| minor | contract | The probe is in the change, although criterion 1 says it is never merged. The evidence page now says what stays unmerged and why the script is kept, and marks this as a departure for the owner to accept. |
 | minor | contract | Uncalibrated uses, the second seat's effort and the results of the checks were missing. Added. |
 
 @@DELTA@@
@@ -114,9 +120,10 @@ EXECUTED on macOS Arm64 on the corrected text: @@CHECKS@@
 
 Commit: bfcb96dfe9e7983322a6ed484c22363a99b8b45d
 
-- [extends] crates/xtask/src/os/inventory/tests.rs:113 - EXPECTED	const	4214..5104 | Extends the existing independent list of row identities with ("31", "linux-poll-mount") in table order; compared rows 25, 26, 29 and 30 in EXPECTED and its readers in crates/xtask/src/os/inventory/tests.rs (complete_rows, Table::current, Table::extended, complete_rows_rejects_mirrored_removal), which stay unchanged.
+- [extends] crates/xtask/src/os/inventory/tests.rs:113 - EXPECTED	const	4214..5104 | Extends the existing independent list of row identities with ("31", "linux-poll-mount") in table order; compared rows 25, 26, 29 and 30 in EXPECTED and its direct readers in crates/xtask/src/os/inventory/tests.rs (approved_linux_row_accepts_its_staged_headers, wipe_number, Table::current, Table::extended_inputs, complete_rows_rejects_empty_tables, complete_rows_rejects_mirrored_addition, complete_rows_rejects_mirrored_removal, complete_rows_rejects_missing_adr_tail, complete_rows_rejects_mirrored_reorder, complete_rows_rejects_mirrored_id_and_number_substitutions, assert_malformed_lines, extended_tables_preserve_rendered_rows_and_lookup_cells, data_rows_cannot_stand_in_for_the_header_pair) and complete_rows, which takes the list as a parameter; all stay unchanged.
 
-- **Writer and verifier.** `gemini:gemini-4-neon-high` (high) wrote the verdict. @@SECOND@@
+- **Writer and verifier.** `gemini:gemini-4-neon-high` (high) wrote the verdict. The second seat, `claude-code:claude-opus-5-6` in a session of its own, checked it against the difference, the code and the full report: the label is right, but the reason named one function that takes the list as a parameter among its readers, and left out ten readers. It wrote the reason above. @@CORR@@
 - **Report.** `cargo xtask reuse-report 569afcbd..bfcb96df`: one changed definition, floor 40, cap 5, no candidate and none cut.
+- **By hand.** Row 31 of `crates/ironafs-os/sites.json` was compared with rows 25, 26, 29 and 30 and with its row and sheet in ADR 0005: its eight cells are equal, and its form is that of the approved rows.
 
 Written by codex:gpt-6.2-sol and claude-code:claude-opus-5-6 for the maintainer.

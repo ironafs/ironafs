@@ -47,7 +47,8 @@ Run [the reducer](reduce632.py) with `python3 -B reduce632.py hosted-results`
 from this directory. [Unit tests](test_probe.py) exercise the probe's
 pure and mocked parts without mounting.
 
-The issue says that the probe is never merged. The branch
+The issue says that the probe is never merged. Keeping its text here departs
+from that, and the owner accepts it with the merge. The branch
 `measure-632-hosted` with its workflow, the only thing that runs it, stays
 unmerged. The script and its tests are kept here as evidence, so that the
 measurement can be checked and repeated. No crate, workflow or check of the
