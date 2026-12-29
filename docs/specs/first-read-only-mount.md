@@ -1877,7 +1877,8 @@ The #80 link and mount-point comparison is recorded in
 [VL/FS observation B8](vl-fs-read.md#b8-executed). The #592 and #593
 real-server mount run is recorded in
 [VL/FS observation B9](vl-fs-read.md#b9-executed). What one kernel did with
-the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
+the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour),
+FM1 to FM20.
 
 **B10. Changing directory.** EXECUTED with the model mount and kernel
 acceptance fixture at two revisions from PR #614 for #594, then with the

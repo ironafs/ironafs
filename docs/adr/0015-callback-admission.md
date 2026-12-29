@@ -942,7 +942,8 @@ amendment was reviewed with those rules and failed: it no longer said when rows
 1, 1a and 2 are met, dropped conditions of the lab-mount paragraph, named a
 residual without saying what could go wrong, and added a gate for reachable
 builds that no build could pass. This text keeps the paragraph's sentences and
-adds no gate. The review rounds of this text are in its review record.
+adds no gate. The review rounds of this text are in
+[its review record](../reviews/2026-12-29-66-lab-mount-idle-service.md).
 
 The sweep searched for "0015", "Prerequisites", "idle", "silent", "nothing
 answers", "no answer, grant", "between requests", "own paragraph", "two
