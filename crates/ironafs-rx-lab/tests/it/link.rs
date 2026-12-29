@@ -392,3 +392,117 @@ fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() 
     owner_refuses(Server::Location, endpoints[1], &mut file);
     owner_refuses(Server::File, endpoints[0], &mut location);
 }
+
+struct SleepingClock<'a>(&'a SeededClock);
+
+impl Clock for SleepingClock<'_> {
+    fn boot(&self) -> Result<BootInstant, ironafs_time::ClockError> {
+        self.0.boot()
+    }
+
+    fn awake(&self) -> Result<AwakeInstant, ironafs_time::ClockError> {
+        self.0.awake()
+    }
+
+    fn wall(&self) -> Result<WallTime, ironafs_time::ClockError> {
+        self.0.wall()
+    }
+
+    fn sample(&self) -> Result<ironafs_time::Stamp, ironafs_time::ClockError> {
+        self.0.sample()
+    }
+
+    fn wait(
+        &self,
+        signal: &dyn ironafs_time::Watch,
+        deadline: &Deadline,
+        cancel: &dyn ironafs_time::Watch,
+    ) -> ironafs_time::Waited {
+        thread::sleep(Duration::from_millis(1));
+        self.0.wait(signal, deadline, cancel)
+    }
+}
+
+#[test]
+fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let model =
+        ironafs_rx_lab::model::ModelLink::new(ironafs_rx_lab::model::Models::new().unwrap());
+    assert!(!model.can_wait_read());
+
+    let mut server = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    assert_eq!(client.can_wait_read(), cfg!(target_os = "linux"));
+
+    let peer = at(&server);
+    let client_address = at(&client);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_responder = Arc::clone(&stop);
+    let responder = thread::spawn(move || {
+        let mut bytes = [0; PACKET_MAX + 1];
+        for _ in 0..2_000 {
+            if stop_responder.load(Ordering::Relaxed) {
+                return;
+            }
+            match server.receive(&mut bytes) {
+                Io::Accepted(request) => {
+                    assert_eq!(request.peer, client_address);
+                    let mut reply = bytes[..28].to_vec();
+                    reply[21] = 4;
+                    reply.extend_from_slice(b"pong");
+                    assert_eq!(server.send(LOCAL, client_address, &reply), Io::Accepted(()));
+                    return;
+                }
+                Io::WouldBlock => thread::sleep(Duration::from_millis(1)),
+                Io::Error(kind) => panic!("{kind}"),
+            }
+        }
+        panic!("no request arrived");
+    });
+
+    let seeded = SeededClock::starting_at(
+        BootInstant::from_nanos(0),
+        AwakeInstant::from_nanos(0),
+        WallTime::UNIX_EPOCH,
+    );
+    let clock = SleepingClock(&seeded);
+    let random = SeededRng::new(11);
+    let cell = CellName::new(b"test.example").unwrap();
+    let context = Context {
+        cell: &cell,
+        protocol: Protocol::Afs3,
+        configuration: 1,
+        credential: (1, 1),
+    };
+    let mut owner = Owner::new(
+        client,
+        &clock,
+        &random,
+        LOCAL,
+        Some(Policy::new(context, None, None, false, false)),
+        (&[], b"uuid"),
+        (Duration::ZERO, 1024),
+    )
+    .unwrap();
+    let connection = owner
+        .open(Server::File, peer, ServiceId(1), &NullClass)
+        .unwrap();
+    let arrival = clock.sample().unwrap();
+    let deadline =
+        deadline_after(&clock, ClockKind::Boot, &arrival, Duration::from_secs(5)).unwrap();
+    let result = owner.fetch(Call {
+        connection,
+        server: Server::File,
+        bytes: b"ping",
+        request_cap: 4,
+        reply_cap: 4,
+        deadline,
+        cancel: Arc::new(Flag::default()),
+        planning: None,
+    });
+    stop.store(true, Ordering::Relaxed);
+    let reply = result.unwrap();
+    assert_eq!(reply.reply.bytes, b"pong");
+    responder.join().unwrap();
+}

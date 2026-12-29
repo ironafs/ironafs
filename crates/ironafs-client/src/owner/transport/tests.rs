@@ -19,7 +19,7 @@ use crate::{
     owner::tests::{Site, Socket, open},
 };
 
-mod send_limit;
+pub(in crate::owner) mod send_limit;
 
 fn read_reply(
     owner: &mut Owner<'_, impl Datagram>,

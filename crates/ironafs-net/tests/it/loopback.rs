@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use ironafs_net::{RECEIVE_SIZE, Received, Udp4, Udp4Error};
+use ironafs_net::{RECEIVE_SIZE, Received, Udp4, Udp4Error, UdpWaitRead};
 use ironafs_rx::{Peer, packet::PACKET_MAX};
 
 const READS: usize = 2_000;
@@ -246,4 +246,83 @@ fn checked_socket_samples_before_and_after_success_and_system_error() {
             assert_eq!(b.receive(&mut bytes).unwrap(), None);
         }
     }
+}
+
+#[test]
+fn wait_read_reports_readiness_without_consuming_and_unsupported_off_linux() {
+    let (a, b, at_a, at_b) = pair();
+    let mut bytes = [0; RECEIVE_SIZE];
+    if !cfg!(target_os = "linux") {
+        assert_eq!(b.wait_read().unwrap(), UdpWaitRead::Unsupported);
+        return;
+    }
+
+    assert!(matches!(
+        b.wait_read().unwrap(),
+        UdpWaitRead::TimedOut | UdpWaitRead::Interrupted
+    ));
+    let long = vec![0x5a; PACKET_MAX + 50];
+    for sent in [&b""[..], &b"ok"[..], &long[..]] {
+        assert!(a.send(at_b, sent).unwrap());
+        let mut ready = false;
+        for _ in 0..READS {
+            if b.wait_read().unwrap() == UdpWaitRead::Ready {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready, "wait_read did not wake for {} bytes", sent.len());
+        let read = b
+            .receive(&mut bytes)
+            .unwrap()
+            .expect("payload was consumed");
+        let expected_len = sent.len().min(RECEIVE_SIZE);
+        assert_eq!(
+            (read.len, read.cut, read.peer),
+            (expected_len, sent.len() > PACKET_MAX, at_a)
+        );
+        assert_eq!(&bytes[..read.len], &sent[..expected_len]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unconnected_wait_read_after_closed_port_keeps_receiving_and_sending() {
+    let (a, b, at_a, at_b) = pair();
+    let (_held, gone) = closed_port();
+    let mut bytes = [0; RECEIVE_SIZE];
+
+    for _ in 0..3 {
+        assert!(a.send(gone, b"nobody").unwrap());
+    }
+    if cfg!(target_os = "linux") {
+        if let Err(error) = a.wait_read() {
+            assert_eq!(error.kind(), ErrorKind::Other);
+        }
+    } else {
+        assert_eq!(a.wait_read().unwrap(), UdpWaitRead::Unsupported);
+    }
+
+    assert!(b.send(at_a, b"alive").unwrap());
+    if cfg!(target_os = "linux") {
+        let mut ready = false;
+        for _ in 0..READS {
+            if a.wait_read().unwrap() == UdpWaitRead::Ready {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready, "wait_read did not recover after closed-port sends");
+    }
+    let read = next(&a, &mut bytes);
+    assert_eq!(
+        (read.len, read.peer, &bytes[..read.len]),
+        (5, at_b, &b"alive"[..])
+    );
+    assert!(a.send(at_b, b"reply").unwrap());
+    let back = next(&b, &mut bytes);
+    assert_eq!(
+        (back.len, back.peer, &bytes[..back.len]),
+        (5, at_a, &b"reply"[..])
+    );
 }

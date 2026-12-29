@@ -14,12 +14,15 @@ use ironafs_rx::{
     },
     packet::{NUMBER_MAX, PAYLOAD_MAX},
 };
-use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
+use ironafs_time::{
+    AwakeInstant, BootInstant, ClockKind, Deadline, Stamp, Waited, Watch, WatchRef,
+};
 
 use super::{Connection, Owner};
-use crate::{Context, Datagram, Io, Server};
+use crate::{Context, Datagram, Io, Server, WaitRead};
 
 const DRAIN_LIMIT: usize = 1_024;
+const SOCKET_WAIT_MARGIN: Duration = Duration::from_millis(10);
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -374,7 +377,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
     }
 
-    /// Drives a read to its single verdict, polling only through the clock seam.
+    /// Drives a read to its single verdict, waiting through the transport or
+    /// clock seam.
     ///
     /// # Errors
     ///
@@ -414,18 +418,77 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     pub(super) fn poll(&mut self, cancel: &dyn Watch) -> Result<(), NotSentCause> {
+        // Step 1: entry cancel, save dues, sample and tick, then recheck.
         if cancel.is_set() {
             return Ok(());
         }
+        let (saved_boot, saved_awake) = self.due();
         let arrival = self.observe()?;
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|call| call.outcome.is_some())
+        if cancel.is_set()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|call| call.outcome.is_some())
+            || self.acceptor.ready().is_some()
+            || saved_boot.is_some_and(|at| at <= arrival.boot)
+            || saved_awake.is_some_and(|at| at <= arrival.awake)
         {
             return Ok(());
         }
-        let (boot, awake) = self.due();
+
+        // Step 2: check socket-wait candidacy without sampling or waiting.
+        let current = self.due();
+        let opted_in = !self.read_wait.unsupported && self.io.can_wait_read();
+        let candidate = opted_in
+            && self.is_live_handed_call()
+            && !self.read_wait.pace_next
+            && dues_at_least((saved_boot, saved_awake), arrival, SOCKET_WAIT_MARGIN)
+            && dues_at_least(current, arrival, SOCKET_WAIT_MARGIN);
+        if !candidate {
+            return self.clock_wait(cancel, arrival, current);
+        }
+
+        // Step 3: fresh admission sample with cutoff and two-clock guard.
+        let fresh = self.sample()?;
+        let clock_changed = fresh.doubt != arrival.doubt
+            || fresh.boot < arrival.boot
+            || fresh.awake < arrival.awake;
+        if cancel.is_set()
+            || clock_changed
+            || !dues_at_least((saved_boot, saved_awake), fresh, SOCKET_WAIT_MARGIN)
+            || !dues_at_least(current, fresh, SOCKET_WAIT_MARGIN)
+        {
+            return Ok(());
+        }
+        let result = self.io.wait_read();
+
+        // Step 4: opted-in Unsupported falls back from the tick stamp and is
+        // remembered as clock-only for this owner.
+        if matches!(result, Ok(WaitRead::Unsupported)) {
+            self.read_wait.unsupported = true;
+            return self.clock_wait(cancel, arrival, current);
+        }
+
+        // Step 5: lab cutoff first, then pacing, then one hint for a
+        // non-interruption error, then return to the turn.
+        if self.send_limit.is_some() {
+            self.sample()?;
+        }
+        self.read_wait.pace_next = true;
+        if let Err(kind) = result
+            && kind != std::io::ErrorKind::Interrupted
+        {
+            self.hint(kind);
+        }
+        Ok(())
+    }
+
+    fn clock_wait(
+        &mut self,
+        cancel: &dyn Watch,
+        arrival: Stamp,
+        (boot, awake): (Option<BootInstant>, Option<AwakeInstant>),
+    ) -> Result<(), NotSentCause> {
         // A time already due leaves nothing to wait for.
         let boot = boot.map(|at| at.checked_duration_since(arrival.boot));
         let awake = awake.map(|at| at.checked_duration_since(arrival.awake));
@@ -445,6 +508,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             if self.send_limit.is_some() {
                 self.sample()?;
             }
+            self.read_wait.pace_next = false;
             Ok(())
         } else {
             self.fault();
@@ -708,6 +772,20 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         Ok((now, link.ok_or(PublishError::Stale)?))
     }
+}
+
+fn dues_at_least(
+    (boot, awake): (Option<BootInstant>, Option<AwakeInstant>),
+    now: Stamp,
+    margin: Duration,
+) -> bool {
+    boot.is_none_or(|at| {
+        at.checked_duration_since(now.boot)
+            .is_some_and(|remaining| remaining >= margin)
+    }) && awake.is_none_or(|at| {
+        at.checked_duration_since(now.awake)
+            .is_some_and(|remaining| remaining >= margin)
+    })
 }
 
 pub(super) fn check_time(

@@ -73,6 +73,12 @@ impl From<RpcError> for OpenRefusal {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ReadWait {
+    pub(super) pace_next: bool,
+    pub(super) unsupported: bool,
+}
+
 /// Owns the machines and orders every hand-off, verdict and fence.
 ///
 /// The Rx machine reserves up to 4,096 live and retired wire identities
@@ -106,6 +112,7 @@ pub struct Owner<'a, D> {
     budget: usize,
     active: Option<Active<'a>>,
     hints: u64,
+    read_wait: ReadWait,
 }
 
 impl<'a, D: Datagram> Owner<'a, D> {
@@ -155,7 +162,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
             identity: Arc::new(()),
             active: None,
             hints: 0,
+            read_wait: ReadWait::default(),
         })
+    }
+
+    pub(super) fn is_live_handed_call(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|call| call.handed && call.outcome.is_none())
     }
 
     /// Restricts hand-offs to the given fixed set of normalized endpoints.

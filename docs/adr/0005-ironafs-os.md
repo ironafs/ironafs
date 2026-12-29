@@ -1900,8 +1900,8 @@ before their own rows or sheets can be included.
     returned after median 1.24 ms and max 3.5 ms over 1,000 waits, with
     49 ms seen in an earlier run. The pinned standard library supplies
     no readiness wait for this UDP descriptor, and this crate stays
-    dependency-free under point 1.4. This amendment approves the row and
-    its ordered Linux header list. It adds no implemented site.
+    dependency-free under point 1.4. The row is implemented on all four
+    allowlisted Linux targets, with its ordered Linux header list.
     *Interface:* `pub fn poll_read(socket: BorrowedFd<'_>) -> Result<PollRead, PollReadError>`,
     with `PollRead::{Readable, TimedOut, Interrupted}`,
     `PollFlags { err: bool, hup: bool, nval: bool }` and
@@ -1948,8 +1948,8 @@ before their own rows or sheets can be included.
     owned values in safe Rust (`poll_read::checked`). Fuzz target
     `ironafs-os_poll_read`, `fixed_width 6` (4-byte `status` and 2-byte
     `revents`; errno stays at the wrapper with its own tests), under
-    point 6.5 and [ADR 0017](0017-poll-result-fuzz-target.md); this
-    approved-only row adds no registry entry. Cross-target unit tests
+    point 6.5 and [ADR 0017](0017-poll-result-fuzz-target.md),
+    registered in `fuzz/decoders.tsv`. Cross-target unit tests
     for the full outcome table. Miri stand-in tests on the Linux Miri
     targets for readable, mixed `POLLIN` with error flags, timeout,
     `EINTR` without retry (one attempt), `POLLERR`/`POLLHUP` without

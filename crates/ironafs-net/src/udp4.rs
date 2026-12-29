@@ -4,6 +4,8 @@
 //! One unconnected IPv4 UDP socket that never waits, for Linux. Other
 //! systems build it for tests; how their sockets report errors is not measured.
 
+#[cfg(target_os = "linux")]
+use std::os::fd::AsFd;
 use std::{
     error::Error,
     fmt,
@@ -11,6 +13,8 @@ use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
 };
 
+#[cfg(target_os = "linux")]
+use ironafs_os::{PollRead, PollReadError};
 use ironafs_rx::{
     Peer,
     datagram::{CheckedSend, SendCutoff, SendRefusal},
@@ -41,6 +45,19 @@ impl fmt::Debug for Received {
     }
 }
 
+/// The outcome of one bounded readability wait on the socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UdpWaitRead {
+    /// The socket reported readable; the caller still receives nonblockingly.
+    Ready,
+    /// The requested 1 ms wait elapsed with no readiness reported.
+    TimedOut,
+    /// A signal interrupted the wait; not retried internally.
+    Interrupted,
+    /// This platform does not support the bounded single-socket read wait.
+    Unsupported,
+}
+
 /// Why the socket did not do what was asked.
 #[derive(Debug)]
 pub enum Udp4Error {
@@ -50,6 +67,9 @@ pub enum Udp4Error {
     Short,
     /// The system's own error.
     System(io::Error),
+    /// The Linux readability wait failed or reported a socket error.
+    #[cfg(target_os = "linux")]
+    Wait(PollReadError),
 }
 
 impl Udp4Error {
@@ -60,6 +80,11 @@ impl Udp4Error {
             Self::Family => ErrorKind::InvalidInput,
             Self::Short => ErrorKind::WriteZero,
             Self::System(error) => error.kind(),
+            #[cfg(target_os = "linux")]
+            Self::Wait(error) => match error {
+                PollReadError::Failed(inner) => inner.kind(),
+                PollReadError::Socket(_) | PollReadError::Unexpected { .. } => ErrorKind::Other,
+            },
         }
     }
 }
@@ -70,6 +95,8 @@ impl fmt::Display for Udp4Error {
             Self::Family => f.write_str("the peer has no IPv4 address"),
             Self::Short => f.write_str("the system took only a part of the datagram"),
             Self::System(error) => write!(f, "the IPv4 socket failed: {error}"),
+            #[cfg(target_os = "linux")]
+            Self::Wait(error) => write!(f, "the IPv4 socket wait failed: {error}"),
         }
     }
 }
@@ -79,6 +106,8 @@ impl Error for Udp4Error {
         match self {
             Self::Family | Self::Short => None,
             Self::System(error) => Some(error),
+            #[cfg(target_os = "linux")]
+            Self::Wait(error) => Some(error),
         }
     }
 }
@@ -173,6 +202,43 @@ impl Udp4 {
         checked_send(peer, bytes.len(), endpoints, time, |to| {
             self.socket.send_to(bytes, to)
         })
+    }
+
+    /// Waits at most 1 ms for readability on Linux without changing the
+    /// socket mode or consuming any payload. Non-Linux builds return
+    /// [`UdpWaitRead::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// On Linux, returns [`Udp4Error::Wait`] if `poll(2)` reports a socket
+    /// error without `POLLIN`, fails with an errno other than `EINTR`, or
+    /// returns an unexpected `(status, revents)` pair.
+    #[cfg(target_os = "linux")]
+    pub fn wait_read(&self) -> Result<UdpWaitRead, Udp4Error> {
+        wait_result(ironafs_os::poll_read(self.socket.as_fd()))
+    }
+
+    /// Waits at most 1 ms for readability on Linux without changing the
+    /// socket mode or consuming any payload. Non-Linux builds return
+    /// [`UdpWaitRead::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// Never returns an error on non-Linux targets.
+    #[cfg(not(target_os = "linux"))]
+    pub fn wait_read(&self) -> Result<UdpWaitRead, Udp4Error> {
+        let _ = &self.socket;
+        Ok(UdpWaitRead::Unsupported)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_result(result: Result<PollRead, PollReadError>) -> Result<UdpWaitRead, Udp4Error> {
+    match result {
+        Ok(PollRead::Readable) => Ok(UdpWaitRead::Ready),
+        Ok(PollRead::TimedOut) => Ok(UdpWaitRead::TimedOut),
+        Ok(PollRead::Interrupted) => Ok(UdpWaitRead::Interrupted),
+        Err(error) => Err(Udp4Error::Wait(error)),
     }
 }
 

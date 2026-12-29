@@ -19,12 +19,12 @@ use ironafs_rx::{
 use super::*;
 use crate::{Cutoff, SendCutoff, SendLimit};
 
-const FILE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7010);
-const LOCATION: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7011);
+pub(in crate::owner) const FILE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7010);
+pub(in crate::owner) const LOCATION: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7011);
 const MARK: BootInstant = BootInstant::from_nanos(5_000_000_000);
 const END: BootInstant = BootInstant::from_nanos(10_000_000_000);
 
-struct Stop;
+pub(in crate::owner) struct Stop;
 
 impl Cutoff for Stop {
     fn stop(&self, reason: SendCutoff) -> ! {
