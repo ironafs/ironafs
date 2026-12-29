@@ -6,7 +6,7 @@
 Class S: this adds one foreign call. Refs [#632](https://github.com/ironafs/ironafs/issues/632), second pull request. It implements row 31 of ADR 0005, `linux-poll-mount`, whose approval has [its own record](2026-12-29-632-one-mount-wait.md).
 
 - Base of the four review rounds, and the approval: `main` at `8d9070d184d3279101a856e22bcb9a1c697f98b3`, tree `a435f2932171a53961174a06f225fb5e740c2399`
-- Last reviewed head: `e845dc9440a53ba5383ceeab199c39f843bda863`, tree `3082cc2d319d6fe789cefc3a95d7b345144ef0e3`
+- Head of review round 4: `e845dc9440a53ba5383ceeab199c39f843bda863`, tree `3082cc2d319d6fe789cefc3a95d7b345144ef0e3`
 - Join with `main`: `7f29598827ffc58dfe08cea453d495852f307d56`, tree `1700b0dfe98bfa98dabfa573aa24c98a96776e7d`. It brings in `main` at `2f2a22f48d53afd0248a09d07dfa93128d3f66ff`, tree `9638bf695e25a2b9e33c0103eb9566589fc1b8dc` (#497, the clock fault rules).
 - Head of the code, and of the whole-change read: `c50881e38c9f6bcd46376dfe1a12b812448fc6b7`, tree `53bcdcfcd0a4f6deb57423f5374c6d02ba6b32d3`. It removes three repeats from the tests. The commit after it adds this record and corrects two sentences about owed evidence.
 
@@ -301,11 +301,11 @@ The labels are 63 `[reuses]`, 35 `[extends]`, 35 `[new]` and 11 `[departure]`.
 
 ### Compared by hand
 
-- **Workflows:** `ci.yml` and `ci-main.yml` make the same additions, beside those of rows 30 and the mount's own test. Each step prints its log before it fails, and asks for the exact line of each named test.
+- **Workflows:** `ci.yml` and `ci-main.yml` make the same additions, beside those of row 30 and the mount's own test. Each step prints its log before it fails, and asks for the exact line of each named test.
 - **`sites.json`, `lib.rs`, the module lists of the tests:** compared with row 30, `fdpass` and the mount's tests. The gates by target follow the same pattern.
 - **Foreign declaration `poll`:** the same as row 30's, over types of its own row, as `check-abi` requires.
 - **Fuzzing:** the entry in `fuzz/Cargo.toml`, the two lines of `fuzz/decoders.tsv` and the target follow row 30's. The 11 seeds are the names that the replay test lists.
-- **Moved:** none.
+- **Moved:** the report marks no row as moved. The helpers taken over by the shared test module appear in it as removed and added.
 - **Removed:** row 30's three cells of its Miri stand-in, now one shared type; its loopback socket, clock reading, deadline and wait for a datagram, now in the shared test module; and the helpers of the manifest check and its self-test that served ADR 0017 only, now general.
 
 ## What is owed
