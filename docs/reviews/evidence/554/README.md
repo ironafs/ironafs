@@ -18,8 +18,9 @@ for another kernel or another case.
    itself was not there yet. The write waited until that page came. No other
    reason was tried.
 2. **Does an abort make such a write return?** Not in the 0.3 s or, in other
-   rounds, 3 s before the page was given, on any kernel here. The abort call itself returned while the
-   write still waited. When the page came, the write failed with `ENOENT`.
+   rounds, 3 s before the page was given, on any kernel here. The abort call
+   itself returned while the write still waited. When the page came, the write
+   failed with `ENOENT`.
 3. **Does such a write still deliver its reply?** It was not seen to. The read
    that waited for the reply and a later read both returned errors and no bytes.
    But a page that was in the page cache **before** the abort could still be
@@ -40,26 +41,40 @@ file in the FUSE control file system (`file`).
 
 | Scenario | What is done | The moment under test counts as reached if |
 |---|---|---|
-| control | The write is held, then released. No abort | two samples of the server's system call, at least 50 ms apart, show the same write; H got the READ for the page; after the release the write returned 4,112 and the waiting read got the marker |
+| control | The write is held, then released. No abort | two samples of the server's system call, at least 50 ms apart, show the same write; H got the READ for the page before the release, and could answer it; after the release the write returned 4,112 and the waiting read got the marker |
 | unknown id | A write is tried that names a request that does not exist, while H would withhold the page | the write ended while H still withheld the page |
-| A | Abort while the write is held; the page is released about 0.3 s after the abort returned | the write was held before the abort, as in control; the last sample before the release still shows it, after the abort had returned; it ended after the release |
+| A | Abort while the write is held; the page is released about 0.3 s after the abort returned | the write was held before the abort, as in control; the last sample before the release still shows it, and began at least 0.29 s after the abort's return; it ended after the release; the waiting read had ended by the release |
 | C | What the reading program of the same round A got | as A; the waiting read ended after the abort began and before the release, and the later read ended |
-| B | As A, but the page is released about 3 s after the abort returned | as A and C, and the last sample is at least 2.9 s after the abort's return |
-| D | The abort first, then the reply write | the abort call returned before the write began, and all calls ended |
-| cached | The page is read twice, then the abort, then a third read. No write is held. Attributes stay valid for 100,000 s | the second read got the marker with one READ in all, the third began after the abort had returned and the server had read `ENODEV`, and the mapping gave bytes or a signal |
+| B | As A, but the page is released about 3 s after the abort returned | as A and C, but the last sample began at least 2.9 s after the abort's return |
+| D | The abort first, then the reply write | the abort call returned before the write began, the waiting read ended after the abort began, and all calls ended |
+| cached | The page is read twice, then the abort, then a third read. No write is held. Attributes stay valid for 100,000 s | the second read got the marker before the abort began, with one READ in all; the third read, and then the first touch of the mapping, began after the abort had returned and the server had read `ENODEV`; the mapping gave bytes or a signal |
 | cached attr 0 | The same, with attributes valid for 0 s; names stay valid | as cached |
 
 **In every scenario with an abort,** the abort call must have succeeded in full
 (`umount2` returned 0, or the write to the `abort` file its one byte), and the
-server's next read from the device must have failed with `ENODEV`. In both
+server's next read from the device must have failed with `ENODEV`. **In every
+scenario** no process of the probe may have ended before its time. In both
 `cached` scenarios the program also maps the file with `MAP_SHARED` before the
 first read, and touches the mapping for the first time after the third read.
 
-A round that does not reach its moment is `not observed`, never a clean one, and
-the complete files say why. So a kernel on which the abort does end the write
-would show as `not observed`, with the reason "the write ended before the
-release", and not as a repeat of these results. Only the control must give a
-certain result. What the calls return elsewhere is a result, not a condition.
+A sample counts as "after the abort" by the time from just before it was read,
+and as "before the abort" or "before the release" by the time from just after.
+The 0.3 s and the 3 s run from when the probe received the abort's end.
+
+A round that does not reach its moment is `not observed`, never a clean one. So a
+kernel on which the abort does end the write would show as `not observed`, and
+not as a repeat of these results. The complete files then give the first rule
+that was not met. That can be that the last sample no longer shows the write, or
+that the write ended before the release. They also hold the samples, the
+release, and the write's end and result. Only the control must give a certain
+result. What the calls return elsewhere is a result, not a condition.
+
+`older` is the verdict for a line that an earlier probe made. The line meets
+every rule that it can answer. But it does not say whether a process of the probe
+ended early, and gives only the time from just after a sample was read. So it is
+not called `reached`. The minimum times of A and B are not asked of it. The column
+`held_at_least` has the time that is certain: the probe slept 10 ms between
+two samples, which bounds when the last one can have begun.
 
 M's server gives the marker for the first READ only. Any later READ gets other
 bytes, `fallback` in the table. So the marker can only come from the reply under
@@ -88,21 +103,22 @@ gives two: A for the server, C for the reader.
 
 ADR 0004, L37, point 1, names Ubuntu 24.04 and 26.04 on x86-64 and Arm64, on
 the hosted runners' kernel flavour. All four were measured in one workflow run,
-[52495300969](https://github.com/ironafs/ironafs/actions/runs/52495300969), at
-revision `fc49c51f5eb2b17a50d29b9d888610b5cdea9afc` of a branch that is only for
+[52498741063](https://github.com/ironafs/ironafs/actions/runs/52498741063), at
+revision `aa90fc8a3d74aab6b92b6dabef6da249a41ae645` of a branch that is only for
 this measurement and is not merged.
 
 | Runner label | System | Kernel | Package version | Runner image | Rows |
 |---|---|---|---|---|---|
 | `ubuntu-24.04` | Ubuntu 24.04.5, x86-64 | `7.0.0-1020-azure` | 7.0.0-1020.21~24.04.2 | ubuntu24 20261129.29.1 | 114 |
 | `ubuntu-24.04-arm` | Ubuntu 24.04.5, Arm64 | `7.0.0-1020-azure` | 7.0.0-1020.21~24.04.2 | ubuntu24-arm64 20261213.212.1 | 114 |
-| `ubuntu-26.04` | Ubuntu 26.04.1, x86-64 | `7.0.0-1024-azure` | 7.0.0-1024.25 | ubuntu26 20261214.36.1 | 114 |
+| `ubuntu-26.04` | Ubuntu 26.04.1, x86-64 | `7.0.0-1021-aws` | 7.0.0-1021.22 | ubuntu26 20261214.36.1 | 114 |
 | `ubuntu-26.04-arm` | Ubuntu 26.04.1, Arm64 | `7.0.0-1024-azure` | 7.0.0-1024.25 | ubuntu26-arm64 20261213.214.1 | 114 |
 
-- **A label does not fix the kernel.** The `ubuntu-26.04` runner booted
-  `7.0.0-1024-azure` here. In the superseded run below, on the same day and with
-  the same image version, it had booted `7.0.0-1021-aws`. The results are those
-  of the builds in the table.
+- **The runners did not all have one kernel flavour.** Three booted an `-azure`
+  kernel and `ubuntu-26.04` an `-aws` one.
+- **A label does not fix the kernel.** In another run of the same day, with the
+  same image version, `ubuntu-26.04` booted `7.0.0-1024-azure`. The results are
+  those of the builds in the table.
 - **The Ubuntu release does not tell the kernel either.** Both 24.04 runners ran
   a 7.0.0 kernel. No hosted runner ran 6.8.
 - Every runner could mount FUSE, so no refusal is recorded and no fallback was
@@ -110,14 +126,12 @@ this measurement and is not merged.
   among the active security modules. Python was 3.12.3 on 24.04 and 3.14.4 on
   26.04.
 
-**A first hosted run is superseded.** Run
-[52491345018](https://github.com/ironafs/ironafs/actions/runs/52491345018), of the
-same day, at revision `81136a76a14ff75305ad2480ea1c2c0572edf3c5`, was judged by
-looser rules: they could have accepted a round that had missed its moment. No
-number on this page comes from it. Its 456 rows were judged again by the rules
-above, and no verdict changed: all still count as reached. Its results were the
-same as those kept here, but for the control's later read with direct I/O, which
-the changed probe now marks as `fallback` (12 rows).
+Two earlier hosted runs, both of 2026-12-29 UTC,
+[52491345018](https://github.com/ironafs/ironafs/actions/runs/52491345018) and
+[52495300969](https://github.com/ironafs/ironafs/actions/runs/52495300969), are
+superseded, because their probes had looser rules; no result on this page comes
+from them, and judged again, all their 912 rows are `older` and none is `not
+observed`.
 
 ### The emulated guests
 
@@ -141,8 +155,8 @@ no AppArmor profile loaded. The Arm64 `-generic` kernel of 26.04 was started
 through UEFI firmware. Python was 3.12.3 on Ubuntu 24.04, 3.14.4 on 26.04
 and 3.13.5 on Debian.
 
-None of these builds is one that a hosted runner booted. The guests stand in
-for no runner.
+None of these builds is one that a hosted runner booted, and none is an `-aws`
+kernel. The guests stand in for no runner.
 
 SHA-256 of the guests' Ubuntu kernel packages:
 
@@ -157,19 +171,20 @@ SHA-256 of the guests' Ubuntu kernel packages:
 
 ## Results
 
-**All 456 hosted rows (384 rounds) and all 1,026 emulated rows (864 rounds)
-reached their moment.** The counts below are for one kernel on one architecture.
-x86-64 and Arm64 agreed in every one of the ten columns named below, and so did
-the two ways to abort. "7.0.0, hosted" are
-`7.0.0-1020-azure` and `7.0.0-1024-azure`. "7.0.0, emulated"
-are `7.0.0-1027-azure`, on 24.04 and on 26.04, and `7.0.0-56-generic`. "6.8,
-6.12, emulated" are `6.8.0-163-generic` and `6.12.122+deb13-amd64`.
+**All 456 hosted rows (384 rounds) reached their moment**. All
+1,026 emulated rows (864 rounds) are `older`: none failed a rule that it can
+answer. The counts below are for one kernel on one architecture.
+x86-64 and Arm64 agreed in every one of the nine columns named below, and so did
+the two ways to abort. "7.0.0, hosted" are `7.0.0-1020-azure`,
+`7.0.0-1021-aws` and `7.0.0-1024-azure`. "7.0.0, emulated" are
+`7.0.0-1027-azure`, on 24.04 and on 26.04, and `7.0.0-56-generic`. "6.8, 6.12,
+emulated" are `6.8.0-163-generic` and `6.12.122+deb13-amd64`.
 
 | Scenario | Seen | Rounds | 7.0.0, hosted | 7.0.0, emulated | 6.8, 6.12, emulated |
 |---|---|---|---|---|---|
 | control | The write was held until the release, then returned 4,112; the program got the marker | 9 of 9 | yes | yes | yes |
 | unknown id | The write failed with `ENOENT` while H withheld the page, and H was not asked for it | 9 of 9 | yes | yes | yes |
-| A | The abort call returned while the write was held. The write ended only after the release, with `ENOENT` | 18 of 18 | yes | yes | yes |
+| A | The write was still held about 0.3 s after the abort. The write ended only after the release, with `ENOENT` | 18 of 18 | yes | yes | yes |
 | B | The write was still held about 3 s after the abort. It ended only after the release, with `ENOENT` | 18 of 18 | yes | yes | yes |
 | D | The write failed with `ENOENT` | 18 of 18 | yes | yes | yes |
 | D, the page | H was not asked for the page | 18 of 18 | yes | not recorded | not recorded |
@@ -187,10 +202,11 @@ are `7.0.0-1027-azure`, on 24.04 and on 26.04, and `7.0.0-56-generic`. "6.8,
   GETATTR. No read sent one, before the abort or after it.
 - **Hosted against emulated.** For each pair of a hosted and an emulated kernel,
   the rows with the same run, scenario, way to abort and round were compared in
-  ten columns: `verdict`, `write`, `first_read`, `cached_read`, `later_read`,
+  nine columns: `write`, `first_read`, `cached_read`, `later_read`,
   `mapped_read`, `read_requests`, `attr_requests_in_fstat`,
-  `attr_requests_else` and `device_end`. That is 1,140 cells for each pair. The
-  times are left out, and `slow_page_asked`, which the emulated runs did not
+  `attr_requests_else` and `device_end`. That is 1,026 cells for each pair.
+  The times and the verdict are
+  left out, and `slow_page_asked`, which the emulated runs did not
   record everywhere. Against 6.8.0-163 and 6.12.122,
   72 cells differ because of the kernel: the two errors of a page cache read, in
   36 rows. In every pair 3 cells differ because of the probe: the later read of
@@ -200,18 +216,25 @@ are `7.0.0-1027-azure`, on 24.04 and on 26.04, and `7.0.0-56-generic`. "6.8,
   Among these builds it does not follow the architecture, the flavour or the
   Ubuntu release: 24.04 gave `EIO` on its 7.0.0 kernels and `ENOTCONN` on 6.8.0.
   Why it differs was not looked for.
-- In B the hosted runners held the write for 3.01 to 3.02 s after the
-  abort had returned. It ended less than 1 ms after the release.
+- After the abort had returned, the hosted runners held the write for 0.31 to
+  0.32 s in A and 3.01 to 3.02 s in B. It ended less than 1 ms after the release.
+- In the emulated rounds the last sample was noted 0.29 to 0.32 s after the
+  abort's return in A, and 2.99 to 3.01 s in B. When its reading began was not
+  noted. It is certain that the write was held for 0.17 s in every round of A and
+  for 1.52 s in every round of B.
 - The times in `rounds.tsv` come from emulation on a busy machine. They show the
   order of events and say nothing of how fast a kernel is.
 
 ### What rests on which machines
 
 - **On the hosted runners and on the emulated guests:** every row of the table
-  above, but for the two points that follow.
-- **On the hosted runners alone:** that H was not asked for the page in D, and
-  that the control's marker came from the very reply under test. The probe of the
-  emulated runs did not record the first, and gave every reply the same bytes.
+  above, but for the points that follow.
+- **On the hosted runners alone:** that H was not asked for the page in D, that
+  the control's marker came from the very reply under test, that no process of
+  the probe ended early, and that the held write was seen for the whole minimum
+  time. The probes of the emulated runs did not record these, and gave every
+  reply the same bytes.
+  Every result for an `-aws` kernel is from one hosted runner, on x86-64.
 - **On emulated guests alone:** everything said of `6.8.0-163-generic`,
   `6.12.122+deb13-amd64`, `7.0.0-56-generic` and `7.0.0-1027-azure`. So the
   `ENOTCONN` of a failed page cache read was seen only there, and so was every
@@ -253,13 +276,14 @@ nothing. So none is cited.
 
 ## The program and the kept results
 
-**The hosted rows were made by the probe kept here,** SHA-256 `7ad2281cd9`….
-Its 37 unit tests passed on each runner before it measured.
+**The hosted rows were made by the probe kept here,** SHA-256 `080b80cce9`….
+Its 54 unit tests passed on each runner before it measured.
 
 The emulated rows for Ubuntu were made by an earlier probe, `115fcc8afc`…, those
 for Debian by one before that, `df26d08aaf`…. Both had weaker conditions. The
 verdicts in [rounds.tsv](rounds.tsv) are those of the probe kept here:
-`reduce.py` applies its conditions to the complete files. No verdict changed.
+`reduce.py` applies its conditions to the complete files. Every line that the
+earlier probes called `reached` is now `older`, and none is `not observed`.
 
 **What the tables do not show.** They are a reduction. A table has the last
 sample that shows the held write, not every sample, and not the arguments of the
@@ -268,12 +292,13 @@ scenarios, because those probes did not record it. The complete files of the
 emulated runs are not public, so nobody outside the project can check those rows.
 Anybody can make the hosted rows again, as follows, while GitHub keeps the files.
 
-The complete files hold the samples, equal ones in a row as one entry with its
-first and last time and their number, and the arguments. Their SHA-256 digests are
+The complete files hold the samples, equal ones in a row as one entry with the
+times of the first and the last one and their number, and the arguments. Their
+SHA-256 digests are
 at the head of the two tables. Those of the hosted run are the artifacts
 `abort-probe-LABEL` of the workflow run, which GitHub keeps until
-2027-03-29. This command makes `rounds-hosted.tsv` from them, byte for byte, with each artifact
-unpacked into a folder of its own name:
+2027-03-29. This command makes `rounds-hosted.tsv` from them, byte for byte,
+with each artifact unpacked into a folder of its own name:
 
     python3 -B reduce.py \
       ubuntu-24.04=abort-probe-ubuntu-24.04 \
@@ -299,6 +324,8 @@ Columns of both tables, with times in ms from just before the reply write:
   any other time.
 - `device_end`: the error of the server's next read from the device.
 - `slow_page_asked`: whether H got a READ for the withheld page.
+- `held_at_least`: from the abort's end to the beginning of the last sample that
+  shows the write held. For an `older` row, the least that it can have been.
 
 C is the reader's side of round A. It repeats A's `release`; its other columns are
 empty. The reader's end is in the row of C.

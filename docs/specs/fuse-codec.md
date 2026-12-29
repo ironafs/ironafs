@@ -1110,11 +1110,11 @@ coreutils 9.7, called with `--cached=never`.
 
 **Later runs, for a reply write and an abort.** **EXECUTED** on 2026-12-29
 UTC, on the four GitHub-hosted runners of ADR 0004, L37, point 1, in workflow run
-[52495300969](https://github.com/ironafs/ironafs/actions/runs/52495300969),
-revision `fc49c51f5eb2b17a50d29b9d888610b5cdea9afc`. They ran:
+[52498741063](https://github.com/ironafs/ironafs/actions/runs/52498741063), revision `aa90fc8a3d74aab6b92b6dabef6da249a41ae645`. They ran:
 
 - Ubuntu 24.04, x86-64 and Arm64: `7.0.0-1020-azure`;
-- Ubuntu 26.04, x86-64 and Arm64: `7.0.0-1024-azure`.
+- Ubuntu 26.04, x86-64: `7.0.0-1021-aws`;
+- Ubuntu 26.04, Arm64: `7.0.0-1024-azure`.
 
 Beside them, nine kernel images were run, each in an emulated guest:
 `7.0.0-1027-azure` and `6.8.0-163-generic` of Ubuntu 24.04, `7.0.0-1027-azure`
@@ -1257,16 +1257,24 @@ another build.
 
 - **Q11. The other kernels.** FM1 to FM20 of 12.1 are one kernel, x86-64,
   at 7.39, and FM21 is one other. FM22 to FM26 were seen on more, but only for a
-  reply write and an abort. Before the Linux layer claims a row of ADR 0004,
-  L37 to L39, **all of 12.1, FM1 to FM26, is to be shown on that row's own
-  kernel**, on its own venue:
+  reply write and an abort. Before the Linux layer claims a Linux row of ADR
+  0004, L37 or L39, **each case of FM1 to FM26 that applies to the row is to be
+  shown on the row's own kernel, at the venue that the ADR gives the row.** A
+  case does not apply if the row's kernel cannot be brought to it. Then the
+  row's record says "does not apply", with the reason. FM21 is one: STATX is
+  defined from 7.39 (5.4, point 11), and the RHEL 7.9 row rests on 7.23 (L39,
+  point 3).
   - tier 1: Ubuntu 24.04 and 26.04, x86-64 and AArch64, with the hosted
     runners' kernel flavour (L37, point 1). FM22 to FM26 were seen there, on
-    the builds 12.1 names. FM1 to FM20 had a generic kernel,
-    `6.8.0-147-generic`, and FM21 a Fedora one;
-  - candidates: Ubuntu's `-generic` kernels, RHEL 9 and 10, Debian 12 and 13,
-    RHEL 8.10, and RHEL 7.9, whose kernel is the oldest. An emulated guest does
-    not stand in for one of them: FM22 to FM26 are still to be shown there.
+    the builds 12.1 names: three runners booted an `-azure` kernel and one an
+    `-aws` kernel, so they did not all have one flavour. FM1 to FM20 had a
+    generic kernel, `6.8.0-147-generic`, and FM21 a Fedora one;
+  - candidates: Ubuntu's `-generic` kernels, on a native kernel (L37, point 1);
+    RHEL 9 and 10 and Debian 13, on a booted kernel of a named self-hosted host
+    (L39, point 1); RHEL 8.10 and Debian 12, on booted release venues (point 2);
+    RHEL 7.9, in a named guest (point 3); static musl, on named guest kernels
+    (point 5). None of these venues has run yet. The emulated guests of 12.1
+    were not among them, so FM22 to FM26 are still to be shown there too.
 
   What the codec rests on there: FM1 to FM7 for a listing, FM12 and FM17
   for the requests that take no reply, and FM16 for CREATE. The contract
