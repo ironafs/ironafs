@@ -60,7 +60,7 @@ sentence:
 
 > - `ironafs-rx` knows nothing of AFS. Its workspace closure is limited
 >   to `ironafs-xdr`, `ironafs-time`, `ironafs-crypto` and
->   `ironafs-budget`. […]
+>   `ironafs-budget`;
 
 > - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
 >   through normal or build dependencies, directly or through other
