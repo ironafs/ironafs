@@ -368,6 +368,7 @@ jobs:
         linux_poll_read::tests::kernel::a_waiting_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole
+        linux_poll_read::tests::kernel::a_refused_connected_udp_peer_reports_socket_error_and_recovers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -778,6 +779,7 @@ jobs:
         linux_poll_read::tests::kernel::a_waiting_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole
+        linux_poll_read::tests::kernel::a_refused_connected_udp_peer_reports_socket_error_and_recovers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -920,8 +922,8 @@ jobs:
               linux_mount::tests::stand_in::mount_passes_fixed_flags_and_exact_c_strings \
               linux_mount::tests::stand_in::a_target_with_nul_is_refused_before_the_call \
               linux_mount::tests::stand_in::every_nonzero_result_returns_the_calls_errno \
-              linux_poll_read::tests::timeouts_outside_one_to_ten_ms_are_refused \
-              linux_poll_read::tests::stand_in::invalid_timeout_makes_no_poll_call \
+              linux_poll_read::tests::a_quiet_descriptor_times_out \
+              linux_poll_read::tests::stand_in::wrapper_passes_exact_borrowed_descriptor_and_one_ms_timeout \
               linux_poll_read::tests::stand_in::readable_and_mixed_pollin_return_readable \
               linux_poll_read::tests::stand_in::interrupted_returns_without_retrying \
               linux_poll_read::tests::stand_in::error_flags_without_pollin_return_socket_error \

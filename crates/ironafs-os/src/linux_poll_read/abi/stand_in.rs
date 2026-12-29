@@ -3,24 +3,28 @@
 
 //! The Miri stand-in for `poll` (ADR 0005, point 6.5), built only under
 //! Miri, which cannot call the C library. It counts every call on entry,
-//! checks `nfds == 1`, `events == POLLIN`, `revents == 0` and `timeout` in
-//! `1..=10`, reads the entry and writes only its updated `revents` back
-//! through `fds` so Miri checks the pointer. A test can [`plan`] the next
-//! call's answer instead, and [`calls`] counts calls made on this thread.
+//! checks `nfds == 1`, `events == POLLIN`, `revents == 0` and
+//! `timeout == 1`, records the observed descriptor, and on a planned
+//! result writes just the `revents` field through the original pointer,
+//! keeping `fd` and `events` untouched. A test can [`plan`] the next
+//! call's answer, and inspect [`calls`], [`errno_calls`] and [`last_fd`]
+//! on this thread.
 //!
 //! A call of a shape a stand-in does not model is refused with -1 and
 //! `EINVAL`, so no earlier errno is reported for it.
 
 use core::ffi::{c_int, c_short};
 use std::cell::Cell;
+use std::io;
 
 use super::{POLLIN, nfds_t, pollfd};
-pub(in crate::linux_poll_read) use crate::stand_in_errno::last_error;
 use crate::stand_in_errno::{failed, refused, set_errno};
 
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::TimedOut) };
     static CALLS: Cell<usize> = const { Cell::new(0) };
+    static ERRNO_CALLS: Cell<usize> = const { Cell::new(0) };
+    static LAST_FD: Cell<Option<c_int>> = const { Cell::new(None) };
 }
 
 /// `EINTR`.
@@ -49,17 +53,33 @@ pub(in crate::linux_poll_read) fn plan(next: Plan) {
     PLAN.with(|plan| plan.set(next));
 }
 
-/// The calls made on this thread (counted on entry).
+/// The `poll` calls made on this thread (counted on entry).
 pub(in crate::linux_poll_read) fn calls() -> usize {
     CALLS.with(Cell::get)
+}
+
+/// The `last_error` invocations made on this thread.
+pub(in crate::linux_poll_read) fn errno_calls() -> usize {
+    ERRNO_CALLS.with(Cell::get)
+}
+
+/// The last descriptor observed by `poll` on this thread.
+pub(in crate::linux_poll_read) fn last_fd() -> Option<c_int> {
+    LAST_FD.with(Cell::get)
+}
+
+/// Returns this thread's planned errno and counts the accessor call.
+pub(in crate::linux_poll_read) fn last_error() -> io::Error {
+    ERRNO_CALLS.with(|calls| calls.set(calls.get() + 1));
+    crate::stand_in_errno::last_error()
 }
 
 /// Models one single-descriptor `poll` call on `fds`.
 ///
 /// # Safety
 ///
-/// As the foreign function's: `fds` is valid for reading and writing
-/// `nfds` `struct pollfd` entries.
+/// As the foreign function's: `fds` is valid for reading one `struct
+/// pollfd` and writing its `revents` field.
 #[expect(unsafe_code, reason = "linux-poll-read: Miri stand-in")]
 pub(in crate::linux_poll_read) unsafe fn poll(
     fds: *mut pollfd,
@@ -67,13 +87,14 @@ pub(in crate::linux_poll_read) unsafe fn poll(
     timeout: c_int,
 ) -> c_int {
     CALLS.with(|calls| calls.set(calls.get() + 1));
-    if fds.is_null() || nfds != 1 || !(1..=10).contains(&timeout) {
+    if fds.is_null() || nfds != 1 || timeout != 1 {
         return refused();
     }
     #[expect(unsafe_code, reason = "linux-poll-read: Miri stand-in")]
     // SAFETY: the caller promises `fds` is valid for reading one aligned
     // `struct pollfd`; Miri checks it.
-    let mut entry = unsafe { core::ptr::read(fds) };
+    let entry = unsafe { core::ptr::read(fds) };
+    LAST_FD.with(|slot| slot.set(Some(entry.fd)));
     if entry.events != POLLIN || entry.revents != 0 {
         return refused();
     }
@@ -89,10 +110,13 @@ pub(in crate::linux_poll_read) unsafe fn poll(
             (status, revents)
         }
     };
-    entry.revents = revents;
+    let revents_ptr: *mut c_short = fds
+        .wrapping_byte_add(core::mem::offset_of!(pollfd, revents))
+        .cast();
     #[expect(unsafe_code, reason = "linux-poll-read: Miri stand-in")]
-    // SAFETY: the caller promises `fds` is valid for writing one aligned
-    // `struct pollfd`; Miri checks it.
-    let () = unsafe { core::ptr::write(fds, entry) };
+    // SAFETY: the caller promises `fds` is valid for writing the `revents`
+    // field of one aligned `struct pollfd`; Miri checks it, leaving `fd`
+    // and `events` untouched.
+    let () = unsafe { core::ptr::write(revents_ptr, revents) };
     status
 }

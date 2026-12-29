@@ -626,7 +626,7 @@ header here. The cell does not replace any platform proof.
 | 25 | `linux-role-ids` | `targets(linux)` | `decl(setgroups, "int(size_t, const gid_t *)")`, `decl(setresgid, "int(gid_t, gid_t, gid_t)")`, `decl(setresuid, "int(uid_t, uid_t, uid_t)")`, `decl(getgroups, "int(int, gid_t *)")`, `decl(getresgid, "int(gid_t *, gid_t *, gid_t *)")`, `decl(getresuid, "int(uid_t *, uid_t *, uid_t *)")`, `arity(clear_groups, 2)`, `arg(clear_groups, 0, eq(0))`, `pointee(clear_groups, 1, type(gid_t))`, `arity(set_gids, 3)`, `arg(set_gids, 0, at_least(1))`, `arg(set_gids, 0, at_most(4294967294))`, `arg(set_gids, 1, at_least(1))`, `arg(set_gids, 1, at_most(4294967294))`, `arg(set_gids, 2, at_least(1))`, `arg(set_gids, 2, at_most(4294967294))`, `arity(set_uids, 3)`, `arg(set_uids, 0, at_least(1))`, `arg(set_uids, 0, at_most(4294967294))`, `arg(set_uids, 1, at_least(1))`, `arg(set_uids, 1, at_most(4294967294))`, `arg(set_uids, 2, at_least(1))`, `arg(set_uids, 2, at_most(4294967294))`, `arity(count_groups, 2)`, `arg(count_groups, 0, eq(0))`, `pointee(count_groups, 1, type(gid_t))`, `arity(read_gids, 3)`, `pointee(read_gids, 0, type(gid_t))`, `pointee(read_gids, 1, type(gid_t))`, `pointee(read_gids, 2, type(gid_t))`, `arity(read_uids, 3)`, `pointee(read_uids, 0, type(uid_t))`, `pointee(read_uids, 1, type(uid_t))`, `pointee(read_uids, 2, type(uid_t))`, `proof(role_id_transition)`, `proof(role_id_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(setgroups, clear_groups, 1)`, `call(setresgid, set_gids, 1)`, `call(setresuid, set_uids, 1)`, `call(getgroups, count_groups, 1)`, `call(getresgid, read_gids, 1)`, `call(getresuid, read_uids, 1)` | `grp.h`, `unistd.h` |
 | 26 | `linux-capabilities` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)` | `unistd.h`, `sys/syscall.h`, `linux/capability.h` |
 | 29 | `linux-userns-probe` | `targets(linux)` | `decl(unshare, "int(int)")`, `arity(probe_userns, 1)`, `arg(probe_userns, 0, eq(CLONE_NEWUSER))`, `abi_names(EPERM)`, `proof(userns_result)` | `items(c_library)` | `items(C, unsafe)` | `call(unshare, probe_userns, 1)` | `sched.h`, `errno.h` |
-| 30 | `linux-poll-read` | `targets(linux)` | `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(poll, 1, eq(1))`, `arg(poll, 2, at_least(1))`, `arg(poll, 2, at_most(10))`, `pointee(poll, 0, type(pollfd))`, `pointee(poll, 0, fields(events, POLLIN, revents, 0))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)` | `items(c_library)` | `items(C, unsafe)` | `call(poll, 1)` | `poll.h` |
+| 30 | `linux-poll-read` | `targets(linux)` | `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(poll, 1, eq(1))`, `arg(poll, 2, eq(1))`, `pointee(poll, 0, type(pollfd))`, `pointee(poll, 0, fields(events, POLLIN, revents, 0))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)`, `proof(poll_read_call_and_result)` | `items(c_library)` | `items(C, unsafe)` | `call(poll, 1)` | `poll.h` |
 
 - **The boot clock** is `CLOCK_BOOTTIME`, `CLOCK_MONOTONIC_RAW` and
   `GetTickCount64`. **The awake clock** is `CLOCK_MONOTONIC`,
@@ -1882,44 +1882,77 @@ before their own rows or sheets can be included.
     *Revisit if:* a safe equivalent ships, the operation or denial
     semantics change, or a probe control fails.
 
-30. **`linux-poll-read`** (proposed for owner decision).
-    *Interface:* `pub fn poll_read(socket: BorrowedFd<'_>, timeout_ms: u8) -> Result<PollRead, PollReadError>`
+30. **`linux-poll-read`.**
+    *Why this row is needed:* For replies delayed by 0.24 ms in closed
+    Linux Arm64 container tests (kernel 7.1.4, busy machine, three
+    alternating rounds of 1,500 exchanges), median detection was 1.267,
+    1.183 and 1.177 ms with 1 ms clock sleeps and 0.333, 0.268 and
+    0.267 ms with 1 ms `poll` (small exchanges on one host, not the
+    mount's gain; issue #626). Under a checksum-rejection load on that
+    host, a blocking receive requested for 1 ms returned after 3,303 ms;
+    `poll` did not renew its time in the same test. An idle 1 ms `poll`
+    returned after median 1.24 ms and max 3.5 ms over 1,000 waits, with
+    49 ms seen in an earlier run. The pinned standard library supplies
+    no readiness wait for this UDP descriptor, and this crate stays
+    dependency-free under point 1.4.
+    *Interface:* `pub fn poll_read(socket: BorrowedFd<'_>) -> Result<PollRead, PollReadError>`,
     with `PollRead::{Readable, TimedOut, Interrupted}`,
     `PollFlags { err: bool, hup: bool, nval: bool }` and
-    `PollReadError::{InvalidTimeout(u8), Socket(PollFlags), Failed(io::Error), Unexpected { status: i32, revents: i16 }}`.
-    *Obligations:* Wait on one borrowed descriptor for readability
-    through a single `poll(2)` call (Context) on one wrapper-owned
-    `struct pollfd` local with `events = POLLIN`, `revents = 0`,
-    `nfds = 1` and `timeout` validated in `1..=10` ms before the call (zero and values above 10 are refused with
-    `InvalidTimeout`; a negative timeout is never passed). No second
-    descriptor, no `eventfd` and no writable event are polled. The
-    socket stays non-blocking and no payload is consumed. On a negative
-    return, read errno at once: `EINTR` returns `Interrupted` with no
-    internal retry loop, and any other errno returns `Failed`. Zero
-    returns `TimedOut`. A return of `1` with `POLLIN` set in `revents`
-    returns `Readable`, whatever else is set in `revents`; `1` without
-    `POLLIN` and with `POLLERR`, `POLLHUP` or `POLLNVAL` returns
-    `Socket(PollFlags)`; any other status or `revents` returns
-    `Unexpected`. Every result is a hint only; `poll(2)` ends in its
-    time although every datagram is thrown away, and the kernel may
-    still overrun the requested timeout. Reuses row 23's Linux
-    `<poll.h>` ABI items: `struct pollfd` (`int fd; short events; short
-    revents`, 8 bytes, alignment 4), `nfds_t` (64-bit unsigned integer
-    on all allowlisted 64-bit Linux targets in glibc and musl, proved
-    per C library by point 5.6's `check-abi`), and `POLLIN`, `POLLERR`,
-    `POLLHUP`, `POLLNVAL`.
-    *Test:* Cross-target unit tests of status and flag classification;
-    Miri stand-in tests for readable, mixed `POLLIN` with error flags,
-    timed out, `EINTR` without retry, error flags, errno failure,
-    unexpected status or `revents`, and invalid timeout; Linux loopback
-    kernel tests for timeout, a waiting datagram (payload unconsumed),
-    an empty datagram (payload unconsumed), and a closed descriptor
-    (`POLLNVAL`). Fuzz classification is `none` (return status and
-    bitmask flags only).
-    *Revisit if:* a safe standard-library readiness wait bounded under
-    rejected ingress ships, the timeout range changes, or `check-abi`
-    finds a `struct pollfd` or `nfds_t` divergence between glibc and
-    musl.
+    `PollReadError::{Socket(PollFlags), Failed(io::Error), Unexpected { status: i32, revents: i16 }}`.
+    *Obligations, `poll_read_call_and_result`:* Derive `fd` from the
+    input `BorrowedFd`, retain its borrow for the entire synchronous
+    call, and do not duplicate, retain, close or replace the descriptor.
+    Call `poll(2)` (Context) at most once per public call on one local,
+    initialized, writable, unaliased `struct pollfd` (`events = POLLIN`,
+    `revents = 0`, `nfds = 1`, `timeout = 1`); the C call does not
+    retain its address. Poll no second descriptor, no `eventfd` and no
+    writable event. The wrapper leaves the borrowed descriptor's mode
+    unchanged and consumes no payload; the direct IPv4 caller supplies
+    its owned nonblocking UDP socket. Read errno immediately on the same
+    thread only on `-1`; `EINTR` reports `Interrupted` with no retry
+    loop, and any other errno reports `Failed`. Pass every non-`-1`
+    `(status, revents)` pair to safe
+    `poll_read::checked(status: i32, revents: i16)`: `0` with zero
+    returned events reports `TimedOut`; `1` with `POLLIN` reports
+    `Readable`, whatever else is set in `revents`; `1` with `POLLIN`
+    clear and `POLLERR`, `POLLHUP` or `POLLNVAL` set reports `Socket`;
+    every other pair reports `Unexpected`. A rejected datagram can
+    produce readiness without a successful receive; it was measured not
+    to restart a `poll` timeout (Linux Arm64, 2026-12-28; repeated on
+    x86_64 or recorded as MISSING). Kernel rounding and scheduling can
+    delay the return. `<poll.h>` types and constants (`struct pollfd`,
+    `nfds_t`, `POLLIN`, `POLLERR`, `POLLHUP`, `POLLNVAL`) require
+    point 5.6's native check on each allowlisted Linux target.
+    *What the caller must do with the wait:* Every outcome is a hint
+    only and invites the existing bounded nonblocking receive. After
+    every result the caller samples its clocks, checks cancellation and
+    deadlines, and computes any next wait from the deadline, never from
+    the last timeout. Readiness supplies no datagram, time stamp, peer
+    authority or right to send or publish, consumes no callback, and
+    replaces no drain. If a wake takes no datagram off the socket, the
+    next actual pause goes through the due-bounded clock wait; a
+    standing `Socket`, `Failed` or `Unexpected` never leads to a loop
+    without a wait.
+    *Test:* Validate the returned status and kernel-written `revents` as
+    owned values in safe Rust (`poll_read::checked`). Fuzz target
+    `ironafs-os_poll_read`, `fixed_width 6` (4-byte `status` and 2-byte
+    `revents`; errno stays at the wrapper with its own tests), under
+    point 6.5. Cross-target unit tests for the full outcome table. Miri
+    stand-in tests on the Linux Miri targets for readable, mixed
+    `POLLIN` with error flags, timeout, `EINTR` without retry (one
+    attempt), `POLLERR`/`POLLHUP` without `POLLIN`, injected `POLLNVAL`
+    while the wrapper holds a live borrow, errno failure, `-2` with
+    stale `EINTR`, `0` with nonzero `revents`, unknown-only `revents`
+    and a planted wrong descriptor. Native Linux loopback kernel tests
+    and point 5.6's ABI checks on all four allowlisted Linux targets for
+    timeout, a waiting datagram (including the drain-to-wait gap,
+    payload unconsumed), an empty datagram (payload unconsumed), and a
+    pending socket error without `POLLIN` on a connected loopback
+    socket. `EINTR` on the OS is UNVERIFIED (no signal handler,
+    point 1.2).
+    *Revisit if:* a safe standard-library readiness wait that does not
+    restart its timeout under rejected ingress ships, or another timeout
+    value is needed.
 
 - **Two callbacks, both for DNS.** No other site passes a function
   pointer to foreign code, and no other foreign code calls into Rust. The
@@ -2556,10 +2589,11 @@ decision and a change to this point (point 7).
    msghdr` and `struct cmsghdr` are declared per C library: glibc and musl
    give the same sizes and offsets on these targets but different field
    types and musl's padding fields (Context), which the wrapper zeroes.
-   `struct pollfd` and `nfds_t` are declared per target: row 7's on
-   macOS, and rows 23 and 30's on Linux (per C library where they
-   differ), since `nfds_t`'s type differs from macOS's and its width in
-   glibc and musl is settled by point 5.6's check (Context). No
+   Each implementation declares `struct pollfd` and `nfds_t` for its
+   target: row 7's on macOS, and rows 23 and 30's per C library on
+   Linux, as `struct msghdr` is, since `nfds_t`'s type differs from
+   macOS's and each Linux declaration requires point 5.6's native check
+   on each allowlisted Linux target (Context). No
    upstream crate's tests stand behind them.
 3. **A target allowlist.** For Cargo builds that select a built-in
    triple, the crate compiles for these targets only, all 64-bit, and

@@ -4,15 +4,23 @@
 //! Tests of `linux-poll-read` (ADR 0005, sheet 30) that need the running
 //! Linux kernel, so Miri does not build them: timeout on a quiet loopback
 //! UDP socket, a waiting datagram left unconsumed, an empty datagram left
-//! unconsumed, and a datagram arriving between an empty non-blocking
-//! receive and the wait still reaching ordinary receive whole.
+//! unconsumed, a datagram arriving between an empty non-blocking receive
+//! and the wait still reaching ordinary receive whole, and an isolated
+//! connected loopback UDP refused-peer error reported through `poll_read`,
+//! preserved for normal I/O, and followed by working ordinary I/O.
 
 use std::io::ErrorKind;
 use std::net::UdpSocket;
 use std::os::fd::AsFd;
 
 use super::super::poll_read;
-use crate::poll_read::PollRead;
+use crate::clock::OsClock;
+use crate::linux_clock::read_clock;
+use crate::poll_read::{PollRead, PollReadError};
+
+/// Upper bound (2 seconds in nanoseconds) for bounded loopback polls under
+/// CI load.
+const LOOPBACK_DEADLINE_NANOS: u64 = 2_000_000_000;
 
 fn loopback_udp() -> UdpSocket {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -20,10 +28,25 @@ fn loopback_udp() -> UdpSocket {
     socket
 }
 
+fn awake_now() -> u64 {
+    read_clock(OsClock::Awake).unwrap()
+}
+
+fn wait_until_readable(socket: &UdpSocket) {
+    let deadline = awake_now().saturating_add(LOOPBACK_DEADLINE_NANOS);
+    loop {
+        match poll_read(socket.as_fd()) {
+            Ok(PollRead::Readable) => return,
+            Ok(PollRead::TimedOut | PollRead::Interrupted) if awake_now() < deadline => {}
+            other => panic!("expected PollRead::Readable within deadline, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_quiet_udp_socket_times_out() {
     let socket = loopback_udp();
-    assert_eq!(poll_read(socket.as_fd(), 1).unwrap(), PollRead::TimedOut);
+    assert_eq!(poll_read(socket.as_fd()).unwrap(), PollRead::TimedOut);
 }
 
 #[test]
@@ -34,7 +57,7 @@ fn a_waiting_datagram_reports_readable_without_consuming_it() {
         .send_to(b"hello", receiver.local_addr().unwrap())
         .unwrap();
     assert_eq!(sent, 5);
-    assert_eq!(poll_read(receiver.as_fd(), 10).unwrap(), PollRead::Readable);
+    wait_until_readable(&receiver);
     let mut buffer = [0_u8; 16];
     let length = receiver.recv(&mut buffer).unwrap();
     assert_eq!(&buffer[..length], b"hello");
@@ -46,7 +69,7 @@ fn an_empty_datagram_reports_readable_without_consuming_it() {
     let sender = loopback_udp();
     let sent = sender.send_to(&[], receiver.local_addr().unwrap()).unwrap();
     assert_eq!(sent, 0);
-    assert_eq!(poll_read(receiver.as_fd(), 10).unwrap(), PollRead::Readable);
+    wait_until_readable(&receiver);
     let mut buffer = [0_u8; 16];
     let length = receiver.recv(&mut buffer).unwrap();
     assert_eq!(length, 0);
@@ -66,7 +89,54 @@ fn a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole() {
         .unwrap();
     assert_eq!(sent, payload.len());
 
-    assert_eq!(poll_read(receiver.as_fd(), 10).unwrap(), PollRead::Readable);
+    wait_until_readable(&receiver);
     let length = receiver.recv(&mut buffer).unwrap();
     assert_eq!(&buffer[..length], payload);
+}
+
+#[test]
+fn a_refused_connected_udp_peer_reports_socket_error_and_recovers() {
+    let closed_peer = loopback_udp();
+    let refused_addr = closed_peer.local_addr().unwrap();
+    drop(closed_peer);
+
+    let socket = loopback_udp();
+    socket.connect(refused_addr).unwrap();
+    let sent = socket.send(b"probe").unwrap();
+    assert_eq!(sent, 5);
+
+    let deadline = awake_now().saturating_add(LOOPBACK_DEADLINE_NANOS);
+    let flags = loop {
+        match poll_read(socket.as_fd()) {
+            Err(PollReadError::Socket(flags)) => break flags,
+            Ok(PollRead::TimedOut | PollRead::Interrupted) if awake_now() < deadline => {}
+            other => {
+                panic!(
+                    "expected PollReadError::Socket for refused peer within deadline, got {other:?}"
+                )
+            }
+        }
+    };
+    assert!(flags.err, "expected POLLERR on refused peer: {flags:?}");
+    assert!(!flags.nval, "live descriptor must not report POLLNVAL");
+
+    // Verify the pending asynchronous error was preserved by poll_read and
+    // is observed and cleared through normal non-blocking I/O.
+    let mut buffer = [0_u8; 32];
+    let pending = socket.recv(&mut buffer).unwrap_err();
+    assert_eq!(pending.kind(), ErrorKind::ConnectionRefused);
+
+    // Prove subsequent ordinary send and receive still work on the same
+    // socket once reconnected to a live loopback peer.
+    let live_peer = loopback_udp();
+    socket.connect(live_peer.local_addr().unwrap()).unwrap();
+    assert_eq!(socket.send(b"ping").unwrap(), 4);
+    wait_until_readable(&live_peer);
+    let (request_len, from) = live_peer.recv_from(&mut buffer).unwrap();
+    assert_eq!(&buffer[..request_len], b"ping");
+
+    assert_eq!(live_peer.send_to(b"pong", from).unwrap(), 4);
+    wait_until_readable(&socket);
+    let reply_len = socket.recv(&mut buffer).unwrap();
+    assert_eq!(&buffer[..reply_len], b"pong");
 }

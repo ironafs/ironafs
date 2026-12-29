@@ -1,75 +1,59 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests of `poll_read` (ADR 0005, sheet 30): every classification branch
-//! and error formatting from one mask representation, running on every
-//! target without a socket.
+//! Tests of `poll_read` (ADR 0005, sheet 30; ADR 0017): every
+//! classification branch, error formatting, wrapper errno classification
+//! and seed replay, running on every target without a socket.
 
 use std::error::Error;
 use std::io;
 
-use super::{EventBits, PollFlags, PollRead, PollReadError, classify};
-
-const BITS: EventBits = EventBits {
-    readable: 0x0001,
-    err: 0x0008,
-    hup: 0x0010,
-    nval: 0x0020,
+use super::{
+    POLLERR, POLLHUP, POLLIN, POLLNVAL, PollFlags, PollRead, PollReadError, checked, classify_error,
 };
+
+#[cfg(not(miri))]
+mod invariants;
+// The replay reads files from the checkout. The tests below run under Miri
+// isolation with in-memory inputs.
+#[cfg(not(miri))]
+mod seed_replay;
 
 const UNKNOWN_FLAG: i16 = 0x0004;
 
 #[test]
 fn readable_wins_even_when_error_flags_are_also_set() {
-    assert_eq!(
-        classify(1, BITS.readable, BITS, None).unwrap(),
-        PollRead::Readable
-    );
-    let mixed = BITS.readable | BITS.err | BITS.hup | BITS.nval;
-    assert_eq!(classify(1, mixed, BITS, None).unwrap(), PollRead::Readable);
+    assert_eq!(checked(1, POLLIN).unwrap(), PollRead::Readable);
+    let mixed = POLLIN | POLLERR | POLLHUP | POLLNVAL;
+    assert_eq!(checked(1, mixed).unwrap(), PollRead::Readable);
 }
 
 #[test]
 fn zero_status_with_zero_revents_is_timed_out() {
-    assert_eq!(classify(0, 0, BITS, None).unwrap(), PollRead::TimedOut);
+    assert_eq!(checked(0, 0).unwrap(), PollRead::TimedOut);
 }
 
 #[test]
 fn zero_status_with_nonzero_revents_is_unexpected() {
     assert!(matches!(
-        classify(0, BITS.readable, BITS, None),
+        checked(0, POLLIN),
         Err(PollReadError::Unexpected {
             status: 0,
             revents
-        }) if revents == BITS.readable
+        }) if revents == POLLIN
     ));
 }
 
 #[test]
-fn minus_one_interrupted_is_returned_not_failed() {
+fn interrupted_errno_is_returned_not_failed() {
     let eintr = io::Error::from(io::ErrorKind::Interrupted);
-    assert_eq!(
-        classify(-1, 0, BITS, Some(eintr)).unwrap(),
-        PollRead::Interrupted
-    );
-}
-
-#[test]
-fn minus_two_is_unexpected_even_with_stale_interrupted() {
-    let eintr = io::Error::from(io::ErrorKind::Interrupted);
-    assert!(matches!(
-        classify(-2, 0, BITS, Some(eintr)),
-        Err(PollReadError::Unexpected {
-            status: -2,
-            revents: 0
-        })
-    ));
+    assert_eq!(classify_error(eintr).unwrap(), PollRead::Interrupted);
 }
 
 #[test]
 fn other_errno_is_failed_with_source() {
     let error = io::Error::from(io::ErrorKind::InvalidInput);
-    let result = classify(-1, 0, BITS, Some(error)).unwrap_err();
+    let result = classify_error(error).unwrap_err();
     assert!(matches!(
         result,
         PollReadError::Failed(ref inner) if inner.kind() == io::ErrorKind::InvalidInput
@@ -79,16 +63,23 @@ fn other_errno_is_failed_with_source() {
 }
 
 #[test]
-fn minus_one_without_error_still_fails() {
-    let result = classify(-1, 0, BITS, None).unwrap_err();
-    assert!(matches!(result, PollReadError::Failed(_)));
+fn negative_statuses_passed_to_checked_are_unexpected() {
+    for status in [-1, -2, i32::MIN] {
+        assert!(matches!(
+            checked(status, 0),
+            Err(PollReadError::Unexpected {
+                status: got,
+                revents: 0
+            }) if got == status
+        ));
+    }
 }
 
 #[test]
 fn socket_error_flags_without_pollin_return_socket_error() {
     for (mask, expected) in [
         (
-            BITS.err,
+            POLLERR,
             PollFlags {
                 err: true,
                 hup: false,
@@ -96,7 +87,7 @@ fn socket_error_flags_without_pollin_return_socket_error() {
             },
         ),
         (
-            BITS.hup,
+            POLLHUP,
             PollFlags {
                 err: false,
                 hup: true,
@@ -104,7 +95,7 @@ fn socket_error_flags_without_pollin_return_socket_error() {
             },
         ),
         (
-            BITS.nval,
+            POLLNVAL,
             PollFlags {
                 err: false,
                 hup: false,
@@ -112,7 +103,7 @@ fn socket_error_flags_without_pollin_return_socket_error() {
             },
         ),
         (
-            BITS.err | BITS.hup,
+            POLLERR | POLLHUP,
             PollFlags {
                 err: true,
                 hup: true,
@@ -120,7 +111,7 @@ fn socket_error_flags_without_pollin_return_socket_error() {
             },
         ),
     ] {
-        let err = classify(1, mask, BITS, None).unwrap_err();
+        let err = checked(1, mask).unwrap_err();
         assert!(matches!(err, PollReadError::Socket(got) if got == expected));
         assert!(err.source().is_none());
         assert!(err.to_string().contains("without POLLIN"));
@@ -130,29 +121,26 @@ fn socket_error_flags_without_pollin_return_socket_error() {
 #[test]
 fn unexpected_status_or_revents_returns_unexpected() {
     assert!(matches!(
-        classify(1, 0, BITS, None),
+        checked(1, 0),
         Err(PollReadError::Unexpected {
             status: 1,
             revents: 0
         })
     ));
     assert!(matches!(
-        classify(1, UNKNOWN_FLAG, BITS, None),
+        checked(1, UNKNOWN_FLAG),
         Err(PollReadError::Unexpected {
             status: 1,
             revents
         }) if revents == UNKNOWN_FLAG
     ));
     assert!(matches!(
-        classify(2, BITS.readable, BITS, None),
+        checked(2, POLLIN),
         Err(PollReadError::Unexpected {
             status: 2,
             revents
-        }) if revents == BITS.readable
+        }) if revents == POLLIN
     ));
-    let invalid = PollReadError::InvalidTimeout(0);
-    assert!(invalid.source().is_none());
-    assert!(invalid.to_string().contains("0 ms"));
     let unexpected = PollReadError::Unexpected {
         status: 2,
         revents: 0,

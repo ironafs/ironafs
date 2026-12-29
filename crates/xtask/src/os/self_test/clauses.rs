@@ -2641,8 +2641,7 @@ linux|linux-mount|linux_mount::mount|call mount|1|3|arg(mount, 3, bits(MS_NOSUID
 linux|linux-mount|linux_mount::mount|call mount|1|2|pointee(mount, 2, c_string(\"fuse\"))
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|-|-
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|1|arg(poll, 1, eq(1))
-linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|2|arg(poll, 2, at_least(1))
-linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|2|arg(poll, 2, at_most(10))
+linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|2|arg(poll, 2, eq(1))
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|0|pointee(poll, 0, type(pollfd))
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|0|pointee(poll, 0, fields(events, POLLIN, revents, 0))
 linux|linux-random|linux_random::getrandom|call syscall|1|-|-
