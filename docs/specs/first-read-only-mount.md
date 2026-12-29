@@ -506,6 +506,17 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    refusal during replay before the second name is reached leaves that
    name unexamined. A second-name difference or other checked location
    refusal needs the selecting edge's proof (5.2, point 7).
+   **Advance for an owner with idle service.** Compare a qualified
+   entry against this request's earlier checked evidence and the
+   current handle's open evidence for the named volume. Use
+   [volume-incarnation.md](volume-incarnation.md), 5.4, point 3 and
+   5.6's T1 to T4, only for values that both observations establish.
+   The handle comparisons above still apply. After checking the entry's
+   own ticket, raise the run-wide count once for any known difference
+   before using the new location, including when the request will
+   fail. A change of address for the same site, ranking alone, a failed
+   or unqualified lookup and a missing value supply no difference.
+   Handle retirement is as above.
 6. **Missing evidence** `[ADR 0016, point 1: Firm]` is neither a match nor a
    difference: a lookup that failed or was refused, a value that is not known,
    no usable site or address. It fails the operation and finishes nothing. The
@@ -1041,16 +1052,16 @@ this page's `[OWN]` where no other tag stands.
    server has given the connection up, requests go on failing until one gets no
    answer.
 
-   Settle each call in the direct owner's order (seams-and-scheduling.md,
-   5.4, point 4), including any allowed final ACK, before using the reply.
+   Use [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface)
+   for each turn and settle before using the reply.
    In two-volume mode a failed required call ends the request
    without a retry, except for one crossed first root status at startup.
    In all four answered first contacts ([rx.md](rx.md), 12.1, SR5), the server sent
    65538 and then 213 before its opening reply. The reset makes that
    reply suspect. Repeat the first root status once if its decoded reply
    is stale at settlement, under the original deadline and with the same
-   cancellation watch, location tickets and send guards. A crossed repeat
-   refuses startup.
+   cancellation watch, location tickets and send guards. Discard only
+   the crossed fileserver ticket. A crossed repeat refuses startup.
    An abort keeps its link under the rules above. For a required call,
    retire its own link immediately on detecting a broken frame, a reply over
    the transport cap, an undecodable status or invalid location reply,
@@ -1070,9 +1081,9 @@ this page's `[OWN]` where no other tag stands.
    or handed Rx `NoReply(ProtocolViolation)`. Also defer it after silence.
    Silence requires hand-off and a timeout without a complete reply or
    matched abort, including at the kind deadline. Classify the underlying
-   end of the call. A local cancel, clock fault or doubt, policy or permit loss,
-   admission loss or link closure follows the ordinary checks and records
-   no kind failure for that event, even if reported as a protocol violation.
+   end of the call. Local cancel, clock fault or doubt, `NotSent(SocketGap)`,
+   policy or permit loss, admission loss or link closure follow the
+   ordinary checks with no kind failure record, even on protocol violation.
    The mount returns the refusal for the driver to hold as the page's error,
    even if later samples are good. The held error still claims the deadline
    and applies the process cutoff at the last check.
@@ -1130,10 +1141,22 @@ this page's `[OWN]` where no other tag stands.
    advance before the request's first ticket does not cross it. The
    isolated lab mount accepts those refusals under the same fence it
    already uses for single status calls.
-4. **A server's call that comes again** in a later request can look like a new
-   one, since rx.md's record of call numbers ends with the sponsoring. That can
-   only refuse: the suspect count is raised before the record is looked at
-   `[OWN]`.
+   For an owner qualified to serve while idle, use
+   [callbacks.md](callbacks.md#the-single-threaded-mount) and Rx 5.10,
+   point 11 in place of this point's silence and point 7's discard.
+   Its receive-loss rule also applies during point 5's drain.
+   If a sample fails, advance the count before discard and give both
+   Rx roles ClockFault. A failed sample or exhausted count or period latches
+   the veto. On either fault or a needed rebind, end the owner and serving
+   process without any further hand-off or reply, closing the device.
+   For the idle-service owner only, this replaces the fault outcomes
+   of 5.2, points 2 and 7.2 and 5.4, point 4.
+   Require exit without a reply for sample failure in F1 and F2 or count
+   exhaustion in F36.
+
+4. **A server's call that comes again** can look new on the sponsored
+   path, where the call-number record ends with the sponsor. Apply the
+   before-drop fence before looking up the record `[OWN]`.
 5. **The drain,** before a request's first call and at its last check `[OWN]`.
    Subject to the lab cutoff (5.11), the owner reads its sockets until each
    would block, and counts each datagram
@@ -1143,11 +1166,16 @@ this page's `[OWN]` where no other tag stands.
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
    break counted in the first drain does no harm: no ticket exists yet.
+   A receive error leaves the silent mount's suspect count unchanged, an
+   allowance for the isolated lab only.
 6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
    destination other than the two model endpoints before hand-off, whatever
    a location reply says. The model transport refuses it again as a last
-   guard. In the lab the checks are those of 5.11. A refusal ends an unsent
-   call as `NotSent` and a call that may have sent as `NoReply`.
+   guard. In the lab use 5.11. Refusal ends an unsent call as `NotSent`
+   or a call that may have sent as `NoReply`. `NotSent(SocketGap)` gives
+   `Stale` without closing the link or changing point 2's retry rule.
+   On the startup repeat this is still `NotSent(SocketGap)` despite
+   the earlier hand-off. Refuse startup with `Stale`.
 7. **What arrived in the idle interval** `[OWN]`. In the lab mount, count and
    discard queued calls from the server before the next request can start a
    call of its own. Apply the before-drop fence even to these packets. No
@@ -1266,9 +1294,10 @@ this page's `[OWN]` where no other tag stands.
      quota. A refusal for the mark, including doubt about time, fixes a live
      call's cause at `Deadline` and starts process cutoff. An invalid clock
      does the same. These verdicts govern owner accounting, without delaying
-     exit to deliver them. `WouldBlock` leaves the first DATA queued for a
-     fresh attempt and other sends follow rx.md, 5.12, point 4. An OS send
-     error may already have handed over the packet. Apply rx.md's error rules,
+     exit to deliver them. Incoming answers use Rx 5.10, point 11.
+     Outgoing first DATA waits for a fresh attempt on `WouldBlock`;
+     other outgoing sends follow Rx 5.12, point 4. An OS send error may
+     already have handed over the packet. Apply rx.md's error rules,
      including the one permitted repeat for outgoing sends, under the checks
      above.
    - **After each socket attempt**, including an error or interruption, read
@@ -1453,7 +1482,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F16 | many requests that succeed, are refused, come from another uid or uid 0, or fail between `attest` and `answer`. Include a search of a directory whose status would grant it | `Access` for the other uids, nothing minted, no call; never more than one caller record, none after the end | `one_caller_record` | mint for every uid; let search bypass admission; empty the slot after a success only |
 | F17 | an unknown critical extension; an unknown other one, on a success and on a failure (the core called directly) | `NotSupported`; its tag is named both times | `extensions_are_walked` | skip the walk; name tags on success only |
 | F18 | a break waiting since before the request; between status and data; between the parent's contents and the child's status; in the socket at the last check | the count has risen before the first packet leaves, and the request succeeds; then `Stale` each, with no data call, no reference, no answer | `break_at_each_point` | skip either drain; send the data call without its planning ticket; compare the last ticket only |
-| F19 | in each drain: 1,023 receives, then "would block"; 1,024 datagrams, 1,024 errors, or a mixture; the deadline passes in the batch that reaches 1,024. A break behind 1,024 datagrams | goes on; `Stale` with no further receive, and no call if it was the first drain; `TimedOut`. The next request counts the break | `drains_are_bounded` | count datagrams only; read one more to look; look at the number first |
+| F19 | in each drain: 1,023 receives (exempt datagrams in the second drain), then "would block"; 1,024 datagrams, 1,024 errors, or a mixture; the deadline passes in the batch that reaches 1,024. A break behind 1,024 datagrams | goes on; `Stale` with no further receive, and no call if it was the first drain; `TimedOut`. The next request counts the break | `drains_are_bounded` | count datagrams only; read one more to look; look at the number first |
 | F20 | the file changes, its break lost: between two requests, two READs among them | the later one shows the new version whole | `next_request_next_version` | plan from the last request's status |
 | F21 | an absent name, a wrong kind, a link, an unknown kind and a file over the bound, each with a break before the last check, and without. Include search on a file, link and unknown kind | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
 | F22 | listing denied, and undecided: at `open_directory`, and in the contents' status of a `lookup` of a present and an absent name, a page and the empty last page | `Access`, no handle, no name shown or denied | `names_need_grant` | let "undecided" pass |
