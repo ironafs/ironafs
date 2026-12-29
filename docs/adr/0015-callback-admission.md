@@ -135,12 +135,16 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 **Working.** Revisit if: the evidence program comes to keep anything or to reach
 a host outside the lab, or the lab mount comes to keep a server's answer, a
 grant or trust between requests, to keep state for idle service that the rules
-below do not name, to answer another call or assemble one while idle, to use a
-second local endpoint, to serve another context, a login or a volume outside
+below do not name, to answer while idle any call outside the two permitted
+forms or to assemble one, to use a second socket or local endpoint or to go on
+after a needed rebind, to serve another context, a login or a volume outside
 the lab mount's scope below,
 to show data that is not synthetic, to send to another server or port, to run
 longer than 120 seconds, or to reach a host outside the lab, or a lab run shows
-an old answer from a read that began after a loss, or D and A supply
+an old server-backed answer outside the residual stated below (from a request
+begun after the change took effect at the server, or from one for which the
+mount counted a break, a reset, a loss report or a gap of one second or more
+before its last check), or D and A supply
 the full evidence for rows 1, 1a and 2 (with G for rxkad and the host's FIPS
 switch), or any row's supplier changes.
 
@@ -175,8 +179,9 @@ evidence program counts only if it is shown again on that revision. The
 evidence covers every input, event, failure and kind of server that the lab
 mount can meet, and each of its tests is shown to fail on a planted fault. It
 also covers its one binding: the start, the last check before each reply, the
-time between two requests, with the fileserver's calls answered and unanswered,
-and every way the mount can end. A supplier that covers only what the lab
+time between two requests and every way the mount can end. Without idle service
+it shows that no call of the fileserver is answered between requests. With
+idle service it shows such calls both answered and unanswered. A supplier that covers only what the lab
 mount does not have does not hold it back: cached entries, reusable grants, a
 reload of the configuration, the wider callback service, rxkad and the host's
 FIPS switch.
@@ -196,25 +201,44 @@ needs the owner's approval. Rows 3 to 7 do not change.
 
 The lab mount may also answer the fileserver while no request of its own runs,
 by the rules of [callbacks.md](../specs/callbacks.md), "The single-threaded
-mount", and [seams-and-scheduling.md](../specs/seams-and-scheduling.md), 5.4,
-point 4. All of the paragraph above holds for it, and its evidence covers
-every case in the table of that section of callbacks.md. While idle it answers only the
-single-packet identity question (65538) and reset (213) of callbacks.md,
-5.1.1, point 2, as [rx.md](../specs/rx.md), 5.7, point 14, and 5.10, point 11,
+mount", [seams-and-scheduling.md](../specs/seams-and-scheduling.md), 5.4,
+points 4 and 5, and first-read-only-mount.md, 5.10, point 3. All of the
+paragraph above holds for it. Its evidence then also covers both tables of
+that section of callbacks.md, the idle reply cases of
+[rx.md](../specs/rx.md), A33, and the terminal stops of 5.10, point 3, and it
+names the build's loss source and network observer. While idle the mount
+answers only the single-packet identity question (65538) and reset (213) of
+callbacks.md, 5.1.1, point 2, as rx.md, 5.7, point 14, and 5.10, point 11,
 say. It answers no other call and assembles none. It uses one socket and one
 local endpoint for the run, and a needed rebind ends the run. Between requests
-it also keeps the bounded state that those rules name, and no other. That is
-counts, clock samples, a veto, and what answering the fileserver needs: slots,
-queued replies of the mount's own and send quotas. None of it is a server's
-answer, a grant or trust.
+it also keeps the bounded state that those rules name, and no other. Its slots
+hold the peer's Rx wire identity, call number and watermark, at most one live
+incoming call, and a link to the mount's outgoing connection that decides
+eligibility alone. None of that state is a caller's identity, a credential,
+AFS data, a server's answer, a grant or trust.
 
 The lab mount sends no keepalive and holds no callback trust. With idle
-service, the count and socket-gap rules of that section stand in their place. A loss
-that the mount cannot see, a break dropped before Rx without a report or a
-suspend of under one second, may let one read then under way return what the
-server held before the change, no later than that read's deadline
-(first-read-only-mount.md, 5.3). Every later read fetches afresh or fails. An
-approved run may measure such loss against real servers. It records both ends
+service, the count and socket-gap rules of that section stand in their place.
+This remains. A break or a reset that tells of a change may fail to reach the
+mount's count before a request's last check. It is lost before Rx without a
+report, as at a full receive buffer where no drop counter exists. Or the host
+sleeps, or the process is stopped, for under one second and no sample shows
+it. Or the mount's own address or route changes unseen. Or the packet arrives
+after the last drain and lies unread (first-read-only-mount.md, 5.2). The one
+server-backed request in progress when the change takes effect at the server
+may then answer from what the server held before it, whatever the request is:
+contents, a listing page, a name, a status, a decision on rights or an open.
+Its last check passes before its deadline (5.3, point 1). The write comes
+after that check, so a stopped process or a sleeping host can deliver the
+answer later. Two limits end the process: the helper, 30 seconds of running
+time after the request was received, on a clock that stops while the host
+sleeps (5.3, points 4 and 5), and the lab watcher, when it sees the run's
+sending mark, at most 90 seconds after the start by the boot clock (5.11,
+point 5). Neither acts while the process is stopped or the host sleeps, and
+afterwards the write may come before either does. A run that this carries
+past its end has failed (5.11, point 5). Every server-backed request begun after the change took effect at the
+server fetches afresh or fails. An approved run may measure such loss against
+real servers. It records both ends
 through the next completed call, and what the server then shows, or that it
 shows nothing. That measurement is no condition of a run, and its record opens
 no gate: row 5 and TC2 still decide trust without a cap.
@@ -868,7 +892,7 @@ the fileserver while no request of its own runs. Until now it answered only
 while a call of its own was under way, so a server's question between two
 requests met silence. The amendment adds two paragraphs after the lab-mount
 paragraph and changes four things in what was there: the binding evidence now
-covers the idle time "with the fileserver's calls answered and unanswered";
+says what the idle time shows without idle service and with it;
 the sentence on kept state names ADR 0016, point 3, as the limit and says "no
 answer of a server", since the mount now queues answers of its own; "these two
 paragraphs" became four; and the "Revisit if" trigger follows the new limits.
@@ -877,16 +901,18 @@ approval of the merge.
 
 Every changed line is Working: "Prerequisites" and its trigger here, and the
 specification passages of the sweep. No Firm line changes, so there is no
-superseding ADR. Points 1 to 6 already let the client answer on an incoming
-connection whenever admission is open, and "Consequences" says so for a
-connection on which no call is sent. Point 6 still limits what is answered,
-and the rules raise the run's count before any reply or drop. ADR 0016, point
+superseding ADR. Points 1 to 6 permit incoming replies while admission is
+open, and "Consequences" says so for a connection on which no call is sent.
+The lab mount also requires the eligible outgoing connection of rx.md, 5.10,
+point 11. While Open or Closing, it counts every possible initiator DATA
+before classification or discard, except the exact 65538 question defined in
+callbacks.md, 5.1.1, point 2. ADR 0016, point
 3 (Working), is not changed: the idle state is the client's own and Rx's, and
 none of it is data from a call of the client (ADR 0004, C20, point 1).
 
 The mount holds no callback trust and sends no keepalive, so rows 5, 6a and 6b
-close nothing that it uses. What it may still get wrong is stated in the text:
-one read under way, for at most its deadline, after a loss it cannot see. The
+close nothing that it uses. What it may still get wrong is the residual stated
+in the text, and nothing here restates it. The
 owner accepts that for synthetic data in the cut-off lab. What real servers do
 after such a loss is not measured. A run may measure it, and that opens
 nothing.
@@ -904,18 +930,19 @@ The sweep searched for "0015", "Prerequisites", "idle", "silent", "nothing
 answers", "no answer, grant", "between requests", "own paragraph", "two
 paragraphs", "keepalive" and "Rows 3 to 7", and read the passages that state
 the lab mount's limits in full. It updated the ADR index; callbacks.md, 5.1.1,
-point 2 (kept state) and the opening of "The single-threaded mount";
-first-read-only-mount.md, 5.10, point 3, 5.11, points 1, 6 and 7, and the row
-for this ADR in section 9; and rx.md, Q28. Point 6 of 5.11 had also lacked the
+point 2 (kept state), the opening of "The single-threaded mount" and section
+7, point 5; first-read-only-mount.md, sections 2, 3 and 4, 5.10, point 3, 5.11,
+points 1, 6 and 7, case F58 and the row for this ADR in section 9; and rx.md,
+Q1, row 8, Q6 and Q28, which now points here for the residual. Point 6 of 5.11 had also lacked the
 kind-call failure records since #625. It left as written: ADR 0016 and the
 note at C20, for the reason above; the rest of first-read-only-mount.md, 5.10,
 points 3, 5 and 7, which describe the mount without idle service and name the
-idle owner's rules; rx.md, 5.10, point 11, and seams-and-scheduling.md, 5.4, point 4, which
-are the rules; the user page, which says nothing on this; and the dated review
+idle owner's rules; rx.md, 5.10, point 11, and A33, and
+seams-and-scheduling.md, 5.4, points 4 and 5, which are the rules; the user page, which says nothing on this; and the dated review
 records.
 
-By actor: the maintainer's session checks the evidence, the idle cases
-included, on the exact revision and obtains the owner's approval for each run.
+By actor: the maintainer's session checks the evidence, with the idle cases
+when idle service is enabled, on the exact revision and obtains the owner's approval for each run.
 Contributors and their agents specify, implement, test or review the idle
 rules and their planted faults as their roles require. The lab operator uses
 one endpoint for a run and treats a needed rebind as its end. Bots run

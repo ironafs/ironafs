@@ -668,7 +668,7 @@ is broken.
 
 #### The single-threaded mount
 
-An idle-service owner keeps no answer, grant or callback trust between
+An idle-service owner keeps no server answer, grant or callback trust between
 requests. The lab mount uses this path only as ADR 0015, "Prerequisites",
 allows.
 Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
@@ -1666,7 +1666,7 @@ Every value read from a request is untrusted (coding standards rule 2).
    0015, "Prerequisites" says, on the closing of [seams](seams-and-scheduling.md#54-the-rpc-interface),
    points 4 and 5. The lab mount shows the cutoff and bounded closing on
    its own revision, including at its binding and while idle, under its
-   paragraph in ADR 0015 and first-read-only-mount.md, 5.11.
+   paragraphs in ADR 0015 and first-read-only-mount.md, 5.11.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
