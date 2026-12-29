@@ -257,7 +257,7 @@ no gate: row 5 and TC2 still decide trust without a cap.
 ADR 0019 gives the residual and revisit trigger for local kept pages.
 The idle-service permission above still governs.
 
-No other build uses these four paragraphs.
+No other build uses these five paragraphs.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|

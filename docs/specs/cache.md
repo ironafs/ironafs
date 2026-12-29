@@ -179,7 +179,7 @@ bounded cookie and clock arithmetic.
 `[OWN]` A denied listing grant gives `Access`. An undecided planning
 status or fetch status on kept revalidation gives `Stale` at the deciding
 reply. A kept continuation that runs out of its deadline in
-revalidation gives `Stale`. The mount's terminal clock and cutoff rules
+revalidation gives `TimedOut`. The mount's terminal clock and cutoff rules
 apply. Use its other errors, including a generic early call failure and
 `Offline` for missing incarnation evidence. Call failure alone leaves
 the snapshot.

@@ -67,7 +67,7 @@ own incarnation check. It sets no limit on which handles may end.
 | ADR 0004 O23, “What remains” for network attackers and hostile fileservers (Firm) | State the extra residual for unauthenticated trial proof in Consequences. The threat scope and defences stand. |
 | ADR 0004 O27, points 1 and 3 (Working), OS storage protection | Allow retention of synthetic data without qualifying paging, hibernation and dump protection on the lab machine. |
 | ADR 0004 O50, point 1 (Working), fresh anonymous acceptance line | Add this isolated kept-listing trial. |
-| [ADR 0016](0016-uncached-mount-listings-and-times.md#decision), point 1 (Firm), snapshot contents, fresh pages, Start comparison and kept-contents lines | Permit the pinned image, compare checked whole fetches even at Start, and apply the trial endings. |
+| [ADR 0016](0016-uncached-mount-listings-and-times.md#decision), point 1 (Firm), snapshot contents, fresh pages, Start comparison, failed-Start snapshot preservation and kept-contents lines | Permit the pinned image, compare checked whole fetches even at Start, and apply the trial endings. |
 | ADR 0016, point 3 (Working), closed handle-contents list, current-rights freshness, lifetime and purpose | Add the trial location record, the open's retained proof and the bounded images and grants, including beyond the filling handle. |
 | ADR 0015, Prerequisites (Working), lab retention limit, evidence waiver, fresh-answer residual and revisit trigger | Add only the trial's retained state and the evidence and residual below. Idle service follows the existing permission. |
 
