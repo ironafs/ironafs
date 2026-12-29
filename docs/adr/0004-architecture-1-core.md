@@ -171,7 +171,7 @@ specification fixes (5.2, point 4).
    | `ironafs-rxkad`, `ironafs-rxgk` | the security classes |
    | `ironafs-proto` | volume location, file service, callback and protection types and their generated codecs; the AFS directory format; wire time conversion (C38) |
    | `ironafs-vfs` | the contract (C7), including the name codec (L24, L25, L29) |
-   | `ironafs-budget` | the process byte account and its reservations; no dependencies, I/O or filesystem vocabulary |
+   | `ironafs-budget` | the process byte account and its reservations; no production dependencies, I/O or filesystem vocabulary |
    | `ironafs-cache` | pure state: coherency, fencing, rights, chunk map, location entries, lock table, node table, eviction, journal records |
    | `ironafs-auth` | token types and the token store; `aklog` logic behind a Kerberos interface |
    | `ironafs-ipc` | the IPC framework and both roles (C44, C45) |

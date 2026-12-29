@@ -9,192 +9,189 @@ Kind: behaviour. Class: S.
 
 ## 1. What this implements
 
-| Decision | Status | Invariant |
-|---|---|---|
-| ADR 0004 C4.1, C4.4, C7.1 and L1 | Working, except Firm L1 | “Pure crates have no I/O and no `unsafe`, and are fuzzed where they decode.” “`ironafs-rx` knows nothing of AFS.” A layer is a translator. |
-| ADR 0004 C11.10 | Working | “Each node a layer pins is charged to the pinning context's budget (C27, point 4).” “Pinned nodes are never evicted to make room.” |
-| ADR 0004 C27.4 and C39.3 | Working | “Every physical byte is counted once and charged to a local account or to the pool.” “Each is reserved before the resource is allocated.” “Every queue is bounded in bytes.” |
-| ADR 0015 point 6 | Firm | “Before all that a break or a reset covers is suspect, it is neither answered as done nor dropped for a limit of ours, whatever address it comes from.” |
-| ADR 0004 C16.6 | Firm | “An epoch advance is never dropped: space for it is kept free.” |
-| ADR 0004 O10.1 | Working | “Audit has reserved queue capacity apart from diagnostics. When that is exhausted, the daemon emits a gap event with the count lost.” |
+| Decision | Status | Invariant | Kept in | Acceptance case |
+|---|---|---|---|---|
+| ADR 0004 C4.1, C4.4 | Working | “**Pure crates** have no I/O and no `unsafe`, and are fuzzed where they decode” and “`ironafs-rx` knows nothing of AFS.” | 2.3 | A1 |
+| ADR 0004 C7.1 | Working | “The core's interface and its types live in `ironafs-vfs`: callers, handles, node ids, attributes, ACLs, errors, invalidations and the name codec.” “Composition supplies the same account to the layer and the core when they share a process.” | 2.3, 3.2 | A1, A4 |
+| ADR 0004 L1 | Firm | “A layer depends only on the crates C4, point 4, allows (the contract crate, C7; `ironafs-events`; `ironafs-ipc`; its own operating-system bindings under their ADR; and `ironafs-crypto` for cryptography), never on the cache or the protocol clients.” | 2.3 | A1 |
+| ADR 0004 C11.10 | Working | “Each node a layer pins is charged to the pinning context's budget (C27, point 4).” “Pinned nodes are never evicted to make room.” | 2.1, 4.1 | A2, A3 |
+| ADR 0004 C27.4, C39.3 | Working | “Every physical byte is counted once and charged to a local account or to the pool.” “Each is reserved before the resource is allocated.” “Every queue is bounded in bytes.” | 2.1–2.2, 3, 4.2 | A2, A3, A4 |
+| ADR 0015 point 6 | Firm | “Before all that a break or a reset covers is suspect, it is neither answered as done nor dropped for a limit of ours, whatever address it comes from.” | 4.2–4.3 | A3 |
+| ADR 0004 C16.6 | Firm | “An epoch advance is never dropped: space for it is kept free.” | 4.2–4.3 | A3 |
+| ADR 0004 O10.1 | Working | “Audit has reserved queue capacity apart from diagnostics. When that is exhausted, the daemon emits a gap event with the count lost.” | 4.2–4.3 | A3 |
 
-[ADR 0004](../adr/0004-architecture.md) and [ADR 0015](../adr/0015-callback-admission.md)
-define the boundaries. Coding standards rules 2, 3 and 5 govern arithmetic,
-byte caps and safe Rust.
+Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
 
 ## 2. Scope and home
 
-1. Composition creates one account before admitting work and lends it to
-   every participating component in that process. The one-reader mount
-   has one context and no pool. The account is its context's budget, and
-   the existing caps on tables, depths, calls, queues and byte ranges
-   apply independently. The first kept answers still use this account
-   under the same conditions. They need their own bounded admission and
-   eviction. See C11.10 and C27.4 for the transition to separate quotas.
-2. The working constant `PROCESS_BYTES` is 134,217,728 bytes (128 MiB).
-   A future setting may change it. `cache.size_max` governs clean cache
-   bytes. The account counts allocation capacity usable by its owner,
-   including unused slots, padding in layouts and queue bookkeeping.
-   Allocator headers, rounding unusable by the owner, kernel memory,
-   fixed program image and ordinary fixed call stacks are outside this
-   capacity. Fixed workspaces that hold ingress or retained work are
-   included in the applicable capacity. This ceiling is a bound on
-   accounted capacity and provides no RSS guarantee.
-3. `ironafs-budget` is a dependency-free `no_std` pure leaf. It exports
-   the types and the working constant. Rx and the cache use it directly,
-   and composition uses it to instantiate the account. `ironafs-vfs`
-   depends on the leaf and re-exports its account, reservation and error
-   types. The FUSE manifest continues to name `ironafs-vfs`. Composition
-   supplies its driver the shared account when it starts. VFS operations
-   gain no budget argument, and an account conveys no filesystem authority.
+1. **One account** [ADR 0004 C11.10, C27.4: Working]. Composition creates
+   an account before admitting work. The one-reader mount has one context
+   and no pool. Its process account serves as the context's budget, alongside
+   the table, call and queue caps. The first kept answers need their own capped
+   admission and eviction. C11.10 and C27.4 govern separate quotas.
+2. **Ceiling** [OWN]. The working constant `PROCESS_BYTES` is 134,217,728
+   bytes (128 MiB). The ceiling is fixed for the account's lifetime.
+   `cache.size_max` governs clean cache bytes. Charge usable allocation capacity,
+   including unused slots, padding within records and queue bookkeeping.
+   Allocator headers, rounding unusable by the owner, kernel memory, the
+   program image and ordinary fixed call stacks are outside this capacity.
+   The ceiling covers admitted capacity. See 3.4 for allocator excess during
+   a failed admission, and 5 for the scope of the sizing evidence.
+3. **Home** [ADR 0004 C4.1, C4.4, C7.1: Working; L1: Firm]. Use
+   `ironafs-budget`, a `no_std` pure leaf. Rx, the cache and the composition
+   use it directly. Composition supplies the same account to core and driver.
+   VFS re-exports the account, reservation and error types for in-process
+   setup. The pass-through re-export requires the owner's sign-off.
 
-| User | Normal dependency path under C4 | L1 |
+| User | Normal dependency path under C4 | L1 consequence |
 |---|---|---|
-| Rx | `ironafs-rx → ironafs-budget`, plus the existing `ironafs-rx → ironafs-time` | Rx is below the layer; its new leaf carries only bytes |
-| Cache | `ironafs-cache → ironafs-budget` | No path from a layer reaches the cache |
-| Composition | `ironafs-client → ironafs-budget`; it also reaches the leaf through Rx, VFS and, when used, the cache | The driver receives a reference, with no dependency on composition |
-| FUSE | `ironafs-fuse → ironafs-vfs → ironafs-budget`; VFS also reaches `ironafs-time` | The only direct edge in this path is to the named contract crate. Neither leaf reaches the core, cache or protocol clients |
+| Rx | `ironafs-rx → ironafs-budget` | The leaf carries only byte accounting. |
+| Cache and core | `ironafs-cache → ironafs-budget`; `ironafs-client → ironafs-budget` | No layer path reaches the cache or core. |
+| FUSE | `ironafs-fuse → ironafs-vfs → ironafs-budget` | The direct edge is to the named contract crate. The leaf reaches neither the cache nor protocol clients. |
 
-The comparison uses the [crate manifests](../../crates/) and
-[`check-deps`](../../crates/xtask/src/deps.rs). Hosting in the existing
-`ironafs-time` also fits the graph. Rx, composition and VFS already
-depend on it, the cache could add the pure edge, and FUSE would see the
-types through VFS. That would place byte ownership in a crate whose
-responsibility is clocks, randomness and time. Hosting in the cache or
-VFS would put a client-side crate in Rx's closure. A direct FUSE edge to
-a new home would leave the L1 list. The pure leaf keeps the separate
-responsibilities and uses the existing L1 route.
+[OWN] Using `ironafs-time` would fit the current Rx, client and VFS edges
+and put byte ownership in the home of clocks, randomness and time.
+Hosting in cache or VFS would put a client-side crate in Rx's closure.
+A direct layer edge to a new home would leave L1's list.
 
-C4's checker registers the new crate as pure, applies the rule against
-dependency declarations, gives it an empty third-party allowance and
-adds it to Rx's transitive allowlist. The implementation verifies the
-VFS path and plants a transitive path to the cache for the checker to
-reject. C4.1's workspace lints apply. The crate's `clippy.toml` may allow
-the existing test-only exceptions and carries every applicable boundary
-ban.
+[OWN] Register the leaf as pure, with an empty third-party allowance and
+`DependencyScope::Production` as for `ironafs-xdr`. A development dependency
+on `ironafs-test-support` can run the seeded tests. Extend Rx's transitive
+allowlist and test the VFS route and a forbidden route to cache. Apply the
+workspace lints and the applicable bans in the crate's `clippy.toml`.
+
+[OWN] Net has no direct edge or API through which it can name the account.
+Its graph reaches the leaf via Rx, which exports no account types to net.
+Events, IPC, protocol codecs and configuration also use caller-paid bounds
+without an account API. Rx or composition charges the published bound before
+calling such a component and keeps the charge until the storage is freed.
 
 ## 3. Interface and allocation
 
-1. `Account::new(ceiling: usize) -> Account` constructs an empty counter
-   without allocation. `Account::reserve(&self, bytes: usize) ->
-   Result<Reservation<'_>, ReserveError>` charges the whole size or leaves
-   the counter unchanged. `Reservation::bytes(&self) -> usize` reports
-   that charge. `Account::ceiling(&self) -> usize` and
-   `Account::reserved(&self) -> usize` report the ceiling and current
-   charge. The latter is an observation for tests and diagnostics.
-2. A reservation is a private, non-copying, non-clonable value tied to
-   the account's lifetime. Dropping it returns the charge once. The
-   owning component keeps it with the allocation, drops the allocation
-   first, and moves the reservation with the allocation when handing it
-   off. For shared data, the final owner returns the single charge.
-   A borrower acquires no second charge. An independent copy does.
-   A container's inline fields are charged as part of the allocation
-   containing them. Separately allocated keys, values and buffers have
-   their own charge.
-3. Compute the full layout or a proven upper bound before calling the
-   allocator. Use checked addition for sums, checked multiplication for
-   capacities times layout sizes, and checked conversion to `usize`.
-   Check the allocation layout, including padding and the allocator
-   interface's size limit. Zero bytes succeed with zero charge. Exceeding
-   the ceiling gives `ReserveError::Busy`; an unrepresentable calculation
-   gives an overflow error (including `ReserveError::Overflow` for an
-   overflowing account sum). A refused reservation does no allocation.
-   The account allocates nothing and never waits.
-4. Use a fallible allocation with a proven upper bound on usable
-   capacity. A length, a requested minimum and an after-the-fact
-   `capacity()` check each leave that upper bound unproved on their own.
-   For a vector, bound the maximum requested capacity, use exact
-   reservation under a proved backing allocation contract and prohibit
-   operations that can grow outside that path. Reserve the full upper
-   bound even when part of it remains unused. Keep the old reservation
-   during allocation of the full new capacity and throughout the move.
-   Drop old storage before returning its charge. On failure release
-   the new reservation and leave the old contents valid. An operation
-   that reserves multiple tables publishes only after every reservation
-   succeeds. Any capacity it still holds after failure stays charged.
-5. A map that exposes no usable capacity needs an upper bound on its
-   actual allocation layouts, including index nodes, unused slots,
-   metadata and transient allocations. A count of entries times the
-   key and value sizes is insufficient. With no portable fallible
-   allocation bound, use the existing sorted-vector table pattern
-   (`mount_tables/sorted_map.rs`) or fixed slots with an explicit capacity.
-   Reserve for the indexes too. Reserve distinct replacement capacity
-   for rebuilding or shrinking; capacity retained after removal remains
-   charged. The first code change proves a buffer and a map through their
-   real allocation paths.
-6. The first counter may use `Cell<usize>` and is confined to one
-   thread. A later implementation that crosses threads makes the
-   check-and-charge and return linearizable against the same counter
-   before sharing the account. A checked compare-and-exchange loop or a
-   short lock suffices. The account's critical section covers arithmetic
-   and the counter update. Allocation, I/O, waiting, and callbacks run
-   outside it. No per-thread copy grants independent room.
+1. **Interface** [OWN]. `Account::new(ceiling: usize) -> Account` starts
+   an empty counter without allocation. `Account::reserve(&self, bytes:
+   usize) -> Result<Reservation<'_>, ReserveError>` either charges or
+   leaves the counter unchanged. `Reservation::bytes(&self) -> usize`
+   reports its charge. `Account::ceiling(&self) -> usize` and
+   `Account::reserved(&self) -> usize` report the ceiling and current charge.
+2. **Ownership** [OWN]. A reservation is a `#[must_use]`, non-copying,
+   non-clonable value borrowed from its account. Drop storage before dropping
+   its receipt. For a shared allocation the final owner returns the single
+   charge. A borrower acquires no charge, and an independent copy does.
+   A leaked receipt keeps its charge. If a return would go below zero,
+   saturate the refund to zero, count the fault, and leave existing charges in place.
+   When an Rx or core buffer leaves its owner in a reply, the core's
+   request workspace holds its receipt through settlement and disposal of
+   the buffer, whichever is later. The FUSE driver pays for its encoded
+   copy through write or discard. VFS operations and result types stay
+   as they are. Decide how a receipt follows a cross-thread reply with the IPC binding.
+3. **Arithmetic and errors** [ADR 0004 C27.4: Working; OWN]. Check byte
+   addition, multiplication, conversions to `usize`, and allocation layout
+   before reserving. `reserve(0)` succeeds with a zero receipt.
+   An unrepresentable local layout or `ReserveError::Overflow` maps to
+   `VfsError::OutOfRange`. Exceeding the ceiling gives `ReserveError::Busy`.
+   A refused initial reservation does no allocation. The account never waits.
+4. **Vectors and growth** [OWN; E2]. Reserve the checked request before
+   fallible allocation, then read `capacity()` and immediately reserve
+   any byte difference before use, publication or another allocation.
+   If the difference is refused, drop the allocation and return Busy.
+   Excess allocator-granted capacity can live briefly during that check.
+   Retain the old buffer and its charge during the entire attempt. Allocate
+   a distinct replacement and move contents only after reconciliation.
+   Drop old storage before returning its charge. Keep any actually retained
+   capacity charged on failure. Publish a change to several tables only after
+   every required reservation succeeds. In the accounted FUSE encoder,
+   reserve explicit doubling targets for directory-record scratch before each
+   append and charge the final frame separately.
+5. **Maps and shrinking** [OWN]. An opaque map needs a safe bound including
+   nodes, spare slots, keys, values and temporary allocations. The idle
+   service loop (not filed) must convert `Machine::{live,handles,pairs}`
+   and `Owner::links` from B-trees to capped tables with visible capacity
+   before relying on section 5. Use the existing sorted-vector table pattern.
+   Charge index growth like record growth. A shrink by copy is ordinary
+   work. Emptying and freeing a whole allocation needs no reservation.
+6. **One thread** [OWN]. Use a thread-confined `Cell<usize>` for one reader.
+   Before sharing it across threads, make each charge or return atomic against the same counter.
 
-## 4. Refusals and capacity held back
+## 4. Refusals and safety storage
 
-1. Exhaustion of ordinary bytes refuses new growth, pins, opens, fetches,
-   queued work, or a result that needs a new copy with the existing
-   retryable busy outcome. At VFS this is `VfsError::Busy` (the lab's
-   FUSE mapping is `EAGAIN`). Peer input keeps its protocol errors and
-   caps. Checked size failure is distinct from pressure. A backing
-   allocation failure unwinds safely and follows its caller's allocation
-   error path. No partial answer or published effect survives a refused
-   admission.
-2. Charge the independent safety workspaces before the binding or
-   callback service admits work. Keep each owner's charge until its last
-   use at teardown. These bytes are inside the ceiling and unavailable to
-   ordinary callers. At each ceiling in the sizing evidence the same
-   reservations apply. A future binding or service buys its own fixed
-   workspace before it becomes reachable.
+1. **Busy** [OWN]. Ordinary pressure can refuse allocation, growth, a
+   pin, open, fetch, queued request or reply copy. At VFS, Busy maps to
+   `EAGAIN` in the lab. Keep peer protocol errors and local caps. On
+   refusal publish neither an effect nor a partial answer.
+2. **Startup** [OWN; ADR 0004 C16.6: Firm, O10.1: Working]. Every owner
+   reserves **and allocates** its own fixed safety storage before it can
+   admit work. Keep those receipts until teardown. Refuse the whole start
+   if any reservation or allocation fails. Once started, no safety path
+   allocates. Open layouts must have fixed, funded storage before their
+   service starts.
 
-| Name | Bytes | Owner and purpose |
-|---|---:|---|
-| `RECEIVE_BUFFER_SIZE` | 1,052,672 | FUSE driver, one receive workspace, including cleanup and interrupt ingress |
-| `RX_HELD_BYTES` | 524,288 | Rx incoming path, held overload datagrams inside its 8 MiB role allowance, as specified in rx.md §5.10 |
-| `SAFETY_BYTES` | 65,536 | Composition, bounded break/reset and service-loss handling, drain, cancellation, shutdown, and terminal/refusal framing. State changes, release and terminal signalling reuse inline or preallocated storage |
-| `AUDIT_BYTES` | 65,536 | Audit owner, whole queue occupancy including encoding and bookkeeping of admitted audit events |
-| `AUDIT_GAP_BYTES` | 16,384 | Audit owner, fixed loss count and gap frame workspace, separate from ordinary audit entries and diagnostics |
-| In-process epoch advances | 0 additional | Core and in-process layer apply the fence in their already charged state before submission |
-| Out-of-process epoch advances | endpoint's generated `M` per connection | IPC output owner, mandatory framed occupancy including queue entries, reserved at connection admission per local-ipc-resources.md §5.2.1 |
+| Owner and storage | Existing bound and source |
+|---|---|
+| FUSE receive buffer | 1,052,672 B, `RECEIVE_BUFFER_SIZE`, [driver.rs:56](../../crates/ironafs-fuse/src/driver.rs). |
+| FUSE pending-token table | 4,096 fixed ID slots at 8 B each, 32,768 B, `MAX_PENDING` [session.rs:29,47](../../crates/ironafs-fuse/src/session.rs). Keep one slot for serial safety/refusal ingress. Ordinary work cannot occupy it. |
+| FUSE terminal success and refusal | One 16 B workspace for the serial reader, `HEADER_SIZE` and empty encoder [reply.rs:143,514,857](../../crates/ironafs-fuse/src/reply.rs). In a binding with overlapping requests reserve terminal room at admission as well. |
+| Rx ACK queue and packet scratch | 4,160 ACK slots (identities + read batch), 632,320 B at 152 B per slot on x86-64 Linux, [machine.rs:28,30,99,115](../../crates/ironafs-rx/src/machine.rs). A 1,444 B send buffer, [packet.rs:13](../../crates/ironafs-rx/src/packet.rs). |
+| Rx held datagrams and safety events | 524,288 B inside the 8 MiB acceptor allowance, [rx.md:546–548](rx.md). Fixed slots for 64 overload IDs plus one unknown, one pause per family, one drop marker and two ABORT events per identity, [rx.md:2172–2183](rx.md). **Open, Rx** sizes the event layouts and accounts each once. |
+| Core break/reset storage and fence state | Callback request/reply caps 65,536/1,024 B, [callbacks.md:827–828](callbacks.md). Update existing suspect state in place. **Open, core** sizes decoded/suspect records and pending reset/advance state before the callback service can keep them. |
+| Core drain, cancel and cleanup | 1,445 B receive/drain buffer, [transport.rs:445](../../crates/ironafs-client/src/owner/transport.rs). Drain uses a borrowed list and counters under the 1,024-datagram cap, [calls.rs:24,643–674](../../crates/ironafs-client/src/owner/calls.rs). Cancel checks the single active call in place, [transport.rs:78–86](../../crates/ironafs-client/src/owner/transport.rs). **Open, core** bounds any future drain/cancel lists before enabling overlapping work. |
+| Composition shutdown | One lab serving process/binding, [first-read-only-mount.md:109–113](first-read-only-mount.md). Owner teardown scans existing links, [owner.rs:425–449,475–499](../../crates/ironafs-client/src/owner.rs). **Open, composition** bounds any shutdown coordinator storage when adding the idle service. |
+| Audit queue and gap | Separate queue and gap required, [ADR 0004 O10.1:385–386](../adr/0004-architecture-3-operations.md). **Open, audit owner** sizes queue occupancy and dedicated gap workspace. |
+| Epoch advance | In-process advances use the core's fence state. IPC output owner preallocates generated `M` per connection, [local-ipc-resources.md:332–339](local-ipc-resources.md). **Open, IPC binding** supplies the endpoint's `M` before it starts. |
 
-3. Forget/drop of a node, release of either handle kind, cancellation,
-   break and reset recording, fencing, and shutdown never require an
-   ordinary reservation. Release or cancel uses the state already
-   associated with admitted work and frees only what it owns. Bake
-   terminal room into any queue whose admitted requests can overlap.
-   Once a break or reset is known, mark its covered state suspect before
-   answering or dropping it. If precise work cannot be staged, mark the
-   whole affected server suspect in place, or all if the source is
-   uncertain. Exhaustion of a transport holding area invokes the
-   existing overload/close rules after the required trust reduction.
-   Emit or retain the audit gap count using the dedicated workspace when
-   the audit queue fills. These rules promise progress through ordinary
-   memory pressure. Transport failure and unavailable backing storage
-   still follow their own contracts.
+3. **Progress under pressure** [ADR 0015 point 6 and ADR 0004 C16.6: Firm;
+   OWN]. Forget, either release, interrupt/cancel, ACK, refusal, break/reset
+   and shutdown use only existing state and the owner's startup storage.
+   Forget batches are walked in place. Record suspicion before answering
+   or dropping a break or reset. If precise work cannot be staged, mark
+   the affected server suspect in place, or all if uncertain. Reuse the
+   audit gap workspace when that queue fills. Transport faults and local
+   protocol limits keep their own rules.
 
-## 5. Proof and revisiting
+## 5. Sizing and proof
 
-1. Check reservations, allocation and release independently, including
-   overlapping reservations, failed growth, both copies, untracked
-   allocation, a repeated return and final zero. Exercise a real bounded
-   buffer and map with the same seeded run. For each safety operation
-   test ordinary exhaustion while other consumers compete. Test that
-   recording and fencing precede notification or reply. Measure
-   anonymous memory on a named Linux system at rest and at peak before
-   drawing a conclusion about process overhead. The sizing arithmetic in
-   the review record is capacity evidence.
-2. Revisit C4 if a dependency boundary needs changing, a crate loses its
-   own purpose, the account needs a dependency, or the log-sink or disk
-   circumstances in C4 change. Revisit C7 for a missing operation kind
-   or caller, or sharing across processes. Revisit C11 at the second
-   binding or context, or if kernel aliases or ids across daemon runs
-   require it. Revisit C27 if filesystem measurements miss their goals,
-   resident quotas or a pool become necessary, or a deferred resource
-   appears. Revisit C39 on starvation or an unavoidable lock/RPC wait,
-   and O10 on measured checkpoint cost or a better sink acknowledgement.
-3. Before enabling the long-lived loop, confirm the exact safety layouts
-   and measure anonymous memory. Before keeping answers, the core must
-   show the bound for its kept values, indexes, invalidation work and
-   overlap with temporary storage. The working ceiling is revisited if
-   those bounds or the measured process overhead require it. See the
-   [charge inventory](../memory-charge-inventory.md).
+[OWN] The layout calculation uses x86-64 Linux and the one-reader lab caps.
+It models the capped replacements in 3.5, fixed pending IDs and power-of-two
+growth of FUSE directory-record scratch before its copy into the frame.
+Known safety bytes total 2,244,953 B. The full chain and node tables during
+chain replacement need 36.750 MiB on their own. Growth of the two indexes
+is sequential. The largest full modeled peak combines chain replacement
+with retained tables, Rx and one crossing lookup.
+
+| Ceiling | Modeled peak for sized items | What completes | What is refused |
+|---|---:|---|---|
+| 32 MiB | 31,359,921 B | A 1 MiB read or listing, including a 768-name listing, with full non-chain tables and 8,192 chain slots under this load | The next chain-table growth under that load |
+| 128 MiB | 55,487,273 B | Full modeled lab table caps and one maximal request | Ordinary growth past a local cap or the remaining bytes |
+| 1 GiB | 55,487,273 B | The same lab work | The same local caps |
+
+[OWN] 128 MiB is the smallest evaluated ceiling that fits the sized full
+lab workload. Open safety layouts in 4.2, allocator excess, simultaneous
+requests, startup and reload, long-lived queues, first kept answers and
+RSS need separate evidence. A service start depends on the actual fixed
+allocations fitting together.
+
+| Case | Evidence to add |
+|---|---|
+| A1 | Dependency and pure checks, including a planted path from FUSE through the leaf to cache. |
+| A2 | Seeded buffer and map run with overlapping reservations, both copies, allocation failure, injected capacity excess and refusal, leaked and repeated return cases, and zero after normal teardown. Observe allocations independently, including the excess interval in 3.4. Verify rejected growth leaves the old buffer and charge. |
+| A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement, and cleanup takes no allocation. |
+| A4 | Settle, refuse, cancel and close with an owned buffer outside its original owner. Check charges survive to disposal and settlement. Measure anonymous memory on a named Linux system at rest and peak. |
+
+## 6. Sources and revisiting
+
+| Source | Label | Use |
+|---|---|---|
+| [ADR 0004](../adr/0004-architecture.md), points in section 1 | Working or Firm as marked | Dependencies, scope, quota and safety invariants |
+| [ADR 0015](../adr/0015-callback-admission.md), point 6 | Firm | Break and reset ordering |
+| [E2](README.md), Rust 1.100.0 library documentation for `Vec` | DOCUMENTATION | Fallible exact reservation and the reported usable capacity, 3.4 |
+| [Coding standards](../coding-standards.md), rules 2, 3 and 5 | DECISION | Checked arithmetic, byte limits and safe Rust |
+| Code and specifications in 4.2, plus the [charge inventory](../memory-charge-inventory.md) | SOURCE / OWN | Existing caps and proposed workspaces and charge ownership |
+
+Revisit C4 if a boundary needs changing, a crate loses its purpose, the
+account needs a dependency or the log-sink or disk triggers in C4 fire.
+Revisit C7 for a missing kind/caller or sharing across processes. Revisit
+C11 before a second binding/context or if alias behaviour or durable ids
+require it. Revisit C27 if filesystem measurements miss their goals or
+quotas, pooling or another resource becomes necessary. Revisit C39 on
+starvation or an unavoidable lock/RPC wait and O10 on measured checkpoint
+cost or a better acknowledgement. Resolve the open layouts before use.

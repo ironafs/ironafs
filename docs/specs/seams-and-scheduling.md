@@ -58,7 +58,9 @@ sentence:
 
 > - no pure crate depends on a driver or on `ironafs-client`;
 
-> - `ironafs-rx` knows nothing of AFS;
+> - `ironafs-rx` knows nothing of AFS. Its workspace closure is limited
+>   to `ironafs-xdr`, `ironafs-time`, `ironafs-crypto` and
+>   `ironafs-budget`. […]
 
 > - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
 >   through normal or build dependencies, directly or through other
@@ -358,10 +360,9 @@ encoding is the simulator's specification's.
    a counting type from another crate.
 
    **Pure crates name no waiting primitive.** A pure crate is `no_std`,
-   and its dependencies are pure crates only; `xtask`'s dependency check
-   allows `ironafs-rx` only `ironafs-xdr`, `ironafs-time`,
-   `ironafs-crypto` and `ironafs-budget` [ADR 0004 C4.1 and C4.4: Working; the owner's `no_std`
-   decision, which `xtask`'s pure-crate check enforces]. So `Rpc` takes
+   and its dependencies are pure crates only. The dependency checker will
+   also permit `ironafs-budget` in Rx's closure once the crate lands
+   [ADR 0004 C4.1 and C4.4: Working]. So `Rpc` takes
    its cancel token as a `WatchRef`, a shared handle on `ironafs-time`'s
    `Watch` trait, exactly as `Clock::wait` takes a `&dyn Watch`; the
    concrete `Cancel` stays in `ironafs-sync` and hands out that handle
@@ -3087,8 +3088,9 @@ real platforms.
   `ironafs-sim` do not depend on one another (issue #213) [ADR 0004 C4.3,
   C4.4: Working]. Still open: `ironafs-sync` (5.2, point 2) needs a row
   in C4 as shared standard-library support that is neither pure nor a
-  driver. No pure crate depends on `ironafs-sync` (5.2, point 1), so the
-  pure set and `ironafs-rx`'s allowed dependencies are unchanged. The
+  driver. No pure crate depends on `ironafs-sync` (5.2, point 1). Adding
+  `ironafs-sync` therefore needs no further change to the pure set or
+  `ironafs-rx`'s allowed dependencies. The
   same amendment names the crate that holds the call owner's code (5.4,
   point 7). `ironafs-sync` cannot, since it would need `ironafs-rx`'s
   types. The options are a small standard-library crate over

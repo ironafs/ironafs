@@ -63,7 +63,9 @@ ADR 0004, C4, point 4, the items that apply (**Working**):
 
 > - no pure crate depends on a driver or on `ironafs-client`;
 > […]
-> - `ironafs-rx` knows nothing of AFS.
+> - `ironafs-rx` knows nothing of AFS. Its workspace closure is limited
+>   to `ironafs-xdr`, `ironafs-time`, `ironafs-crypto` and
+>   `ironafs-budget`. […]
 
 ADR 0004, C5, point 1 (**Working**), the part that applies:
 

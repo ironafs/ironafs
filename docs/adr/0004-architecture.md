@@ -632,14 +632,21 @@ invariant.
   `ironafs-time` would keep the current edges but join unrelated
   responsibilities. A direct layer edge to a new crate needs a change
   to L1. The VFS path uses an allowed direct edge and a pure leaf.
-  The sweep covers the live crate table and rules (C4 and C7), the Rx
-  allowlist in the seams specification, the pin and handle budget in the
-  VFS contract, the clean-cache key in the configuration schema, the
-  mount limits, and the new specification's index. Composition supplies
-  the account, contributors pass its types through permitted edges, and the
-  checker changes with the crate in the implementation. Historical review
-  records describe the diffs they reviewed. The two independent reviews
-  and security review are pending.
+  The re-export of account types through VFS is a point for the owner's
+  sign-off. Sweep terms were `ADR 0004`, `C4.4`, `knows nothing of AFS`,
+  `allowed dependencies`, `C7, point 1`, `pinning context's budget`,
+  `Every physical byte`, `cache.size_max`, `coverage` and `MAX_PENDING`.
+  Checked the core and layer ADRs, crate manifests and `deps.rs`, plus the
+  Rx, seams, VFS, configuration, FUSE codec, mount, testing and index
+  specifications. Composition supplies the account. Contributors pass its
+  types through permitted edges. The dependency and coverage checkers
+  gain the new crate's rows in the implementation. Historical review
+  records describe the diffs they reviewed.
+  At 96bfe4ff, Mythos found a shared safety reserve and eight minors.
+  Neon found six majors and one minor and returned Security FAIL.
+  The revision requires each owner to allocate safety storage at startup,
+  corrects the sizing and dependency rules, and closes the interface and
+  inventory gaps in the design. The revised text awaits re-review.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).
