@@ -33,3 +33,14 @@ pub(super) fn time_error_enum() -> Result<SourceFile, Violation> {
         "pub enum DeadlineError { Clock(u8), Overflow }\n",
     )
 }
+
+/// A test item that builds a deadline, written on one line.
+pub(super) const TEST_ITEM: &str = "#[cfg(test)] fn hidden(now: &Stamp) { let _ = Deadline::boot_after(now, now, Duration::ZERO); }";
+
+/// [`TEST_ITEM`] with an allowance before its gate, then a production
+/// module: an allowance left behind would stand on the module.
+pub(super) fn test_allowance() -> String {
+    format!(
+        "#[expect(clippy::disallowed_methods, reason = \"a test helper\")]\n{TEST_ITEM}\nmod production {{}}\n"
+    )
+}
