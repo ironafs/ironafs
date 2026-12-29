@@ -48,7 +48,7 @@ Points 1 and 3 to 6:
 
 ADR 0004, C4 (**Working**), point 1, its first sentence; point 3, the
 first sentence of its `ironafs-disk` paragraph; point 4, its first, third,
-sixth and seventh items, the seventh's first sentence; point 7, its third
+sixth and seventh items, the seventh's first sentence; point 7, its fourth
 sentence:
 
 > **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
@@ -422,9 +422,10 @@ encoding is the simulator's specification's.
    `ironafs-net` supplies the Linux IPv4 UDP sockets.
    The unpublished test-only `ironafs-rx-lab` joins them. Its clock
    adapter and scripted tests move under C37.8 with checked doubt and
-   episode increments (§6, point 6). Test that overflow preserves the
-   prior counts and history and latches the instance failed, so good raw
-   reads still give no stamp and an uncancelled wait fails. The driver's pause
+   episode increments (§6, point 6). Test that on overflow and thereafter
+   `boot`, `awake`, `wall` and `sample` return a clock error and `wait`
+   returns `ClockFailed` unless cancelled, with counts and history
+   unchanged. The driver's pause
    replaces the lab's `OsTime.sleep` calls. Keep the short
    sample-state lock for `Send + Sync` and release it before a pause
    or watch operation. The lab holds the 65538 and 213 descriptors, the
@@ -2772,11 +2773,17 @@ The row affects only pure-source checks. Apply three separate rules:
   through a re-export and a wrapper, `pub use ironafs_os::*`, an extra
   public helper, and a public raw read with a lab caller. The binding
   tests pass. The Linux-only function stays out of the shared `clippy.toml`.
-- Scan non-test source for references to `SystemTime::now` and `SystemTime::elapsed`,
-  allowed only at the driver's private wall read and in `ironafs-bans-canary`.
-  Non-reading uses pass. Plant direct reads under item and statement allowances,
-  a renamed import, a glob import and a second driver read. Keep the shared
-  lint and its other allowances, with an existing one as a passing control.
+- Clippy resolves wall reads by type. Extend the deadline allowance check
+  (5.3, point 2) with an exact `clippy::disallowed_methods` list by file and
+  item or table, pinning the allowance site and scope. Include benches and
+  examples, excluding test targets and `cfg(test)` modules. Count allowances
+  on items, statements, modules, crate roots and crate or workspace lint
+  tables, including a lint group or `warnings` covering this lint. New, moved
+  or widened entries fail until the list changes in review. Only the driver's
+  private wall read has a wall-clock entry. Review catches extra wall reads
+  inside a listed item. The canary stays under `check-bans`. Plant item,
+  statement, group, crate-root, manifest and second driver-item allowances.
+  Pass the starting list as control.
 
 Keep the census entries for the test roles and review the forwarding
 adapter's delegation. These source checks do not expand macros, so

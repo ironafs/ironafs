@@ -1959,7 +1959,8 @@ the watch protocol and bounded resampling.
    Only the driver may bypass it to read raw clocks for client use. The
    clock type and host constructors exist only on targets with a raw pair
    (Linux first). The polling constructor comes first. The threaded wait
-   adds a second constructor and a per-instance count of refused registrations.
+   adds a second constructor and the public method `refused_registrations`
+   on the clock type, returning the threaded instance's refusal count.
    Construction fixes the wait without a feature or runtime switch.
    Constructors take no sample and cannot fail. The composing program
    must obtain C37.5's valid sample to start. On all targets the driver
