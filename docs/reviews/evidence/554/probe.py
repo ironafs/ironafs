@@ -132,37 +132,59 @@ def same_write(sample, expect):
 # ---- the verdict: from the values of one result line alone ---------------------
 #
 # Each function gives the reason why the moment under test was not reached, or None.
+# A sample has two times: from just before it was read ("from") and from just after. The
+# first one must be after the abort's end, the second one before the abort or the release.
 
 ABORTED = {"umount": 0, "file": 1}  # what a complete abort call returns
-HELD_FOR = {"A": 0, "B": 2900}  # ms from the abort's return to the last sample
+WATCH = {"A": 0.3, "B": 3}  # s from the abort's received end, then the page is released
+HELD_FOR = {"A": 290, "B": 2900}  # ms at least from the abort's end to the last sample
+STEP = 0.01  # s of sleep between two samples
 
 
 def shows_write(r, row):
     return same_write(row["sample"], {"nr": r["expect"][0], "args": r["expect"][1]})
 
 
+def last_from(row):
+    """When the reading of a row's last sample began. Older files do not say it. But the
+    program slept between two samples, so it was not before the time given here."""
+    return row.get("last_from", row["first"] + STEP * 1000 * (row["n"] - 1))
+
+
 def held_before(r):
-    """Two samples of the same write, 50 ms apart, the later one the last before the abort."""
-    times = [(t, row) for row in r["before"]
-             for t in ([row["first"], row["last"]] if row["n"] > 1 else [row["first"]])][-2:]
-    if len(times) < 2:
+    """Two samples of the same write, 50 ms apart, the later one the last before the abort
+    (in the control, before the release)."""
+    limit = r["release"] if r["scenario"] == "control" else r["abort_call"]["start"]
+    rows = r["before"]
+    if sum(row["n"] for row in rows) < 2:
         return "fewer than two samples before the abort"
-    if times[1][0] - times[0][0] < 50:
+    pair = rows[-2:] if rows[-1]["n"] == 1 else rows[-1:]
+    earlier = pair[0]["last"] if len(pair) == 2 else pair[0]["first"]
+    if rows[-1].get("last_from", rows[-1]["last"]) - earlier < 50:
         return "samples less than 50 ms apart"
-    if not all(shows_write(r, row) for _, row in times):
+    if not all(shows_write(r, row) for row in pair):
         return "the write was not in flight before the abort"
+    if rows[-1]["last"] > limit:  # one process noted both in order: equal is only rounding
+        return "the last sample before the abort came too late"
     asked = r["slow_page_asked_for"]
-    if asked is None or asked is False or asked >= r["release"]:
-        return "H did not get the READ for the page before the release"
+    if asked is None or asked is False or asked >= limit:
+        return "H did not get the READ for the page before the abort"
+    if any(e["opcode"] == READ for e in r["slow_reply_errors"]):
+        return "H could not give the page"
     return None
 
 
 def held_after(r):
-    """The last sample before the release shows the write, after the abort had returned."""
+    """The last sample before the release shows the write, long enough after the abort had
+    returned. For an older file, reduce.py gives the time that is certain."""
     if not r["after"] or not shows_write(r, r["after"][-1]):
         return "the last sample before the release does not show the write"
-    if r["after"][-1]["last"] <= r["abort_call"]["end"] + HELD_FOR[r["scenario"]]:
+    last = r["after"][-1]
+    least = HELD_FOR[r["scenario"]] if "last_from" in last else 0
+    if last_from(last) <= r["abort_call"]["end"] + least:
         return "no sample shows the write long enough after the abort had returned"
+    if last["last"] > r["release"]:
+        return "the last sample came after the release"
     if r["write"]["end"] <= r["release"]:
         return "the write ended before the release"
     if not r["returned_before_release"]["first_read"]:
@@ -189,6 +211,8 @@ def control(r):
 def abort_first(r):
     if r["abort_call"]["end"] >= r["write"]["start"]:
         return "the write did not start after the abort"
+    if r["first_read"]["end"] <= r["abort_call"]["start"]:
+        return "the waiting read ended before the abort"
     return None
 
 
@@ -198,10 +222,14 @@ def cached(r):
     the abort had returned and the server had seen the connection's end."""
     if r["cached_read"].get("content") != "marker" or r["read_requests"] != 1:
         return "the page was not shown to be cached before the abort"
-    if r["later_read"]["start"] <= max(r["abort_call"]["end"], r["device_end"]["t"]):
-        return "the later read did not start after the abort"
+    if r["cached_read"]["end"] >= r["abort_call"]["start"]:
+        return "the cached read did not end before the abort"
+    if r["later_read"]["start"] <= r["device_end"]["t"]:
+        return "the later read did not start after the end of the connection"
     if "mapped_read" in r:  # only the first runs had no mapping
         touch = r["mapped_read"]
+        if touch["start"] <= max(r["abort_call"]["end"], r["device_end"]["t"]):
+            return "the mapping was not touched after the abort"
         # SIGALRM is the time limit of the process that touches the mapping.
         if touch["signal"] == "SIGALRM":
             return "the mapped read did not end in time"
@@ -213,10 +241,16 @@ def cached(r):
 def judge(r, held=None):
     """(verdict, reason) of one result line. `held` is the line of A that a line of C
     belongs to. `reached` says that the moment under test was reached and that all calls
-    ended. What the calls returned is a result, except in the control."""
+    ended. What the calls returned is a result, except in the control. `older` is for a
+    line of an earlier probe: it passes every rule that it can answer, but does not record
+    whether a process of the probe ended early, nor when the reading of a sample began."""
     scenario, source = r["scenario"], held if r["scenario"] == "C" else r
+    if source.get("ended_early") or source.get("stuck"):
+        return "failed", "a process of the probe ended early, or could not be ended"
+    passed = ("reached", "") if "ended_early" in source else (
+        "older", "the file does not record all that the rules ask for")
     if scenario == "unknown id":
-        return ("reached", "") if r["write"] else (
+        return passed if r["write"] else (
             "not observed", "the write did not end while the page was withheld")
     if any(row["sample"]["state"] == "denied" for row in source["before"] + source["after"]):
         return "failed", "a sample was denied"
@@ -234,8 +268,10 @@ def judge(r, held=None):
             return "not observed", "the %s did not end in time" % name
     if scenario != "control":
         seen = source["device_end"]
-        if not seen or seen["errno"] != "ENODEV":
+        if not seen or seen["errno"] != "ENODEV" or seen["t"] <= end["start"]:
             return "not observed", "the server did not see the end of the connection"
+        if scenario != "A" and r["later_read"]["start"] <= end["end"]:
+            return "not observed", "the later read did not start after the abort"
     if scenario == "control":
         reason = held_before(r) or control(r)
     elif scenario == "D":
@@ -246,7 +282,7 @@ def judge(r, held=None):
         reason = held_before(source) or held_after(source)
         if scenario != "A":
             reason = reason or waiting_read(r, source)
-    return ("not observed", reason) if reason else ("reached", "")
+    return ("not observed", reason) if reason else passed
 
 
 def exit_code(held, verdicts):
@@ -284,6 +320,7 @@ class Child:
     """A process with a line of commands to it and a line of events from it."""
 
     def __init__(self, body, *args):
+        self.name = body.__name__
         event_r, self.event_w = os.pipe()
         self.command_r, command_w = os.pipe()
         self.pid = os.fork()
@@ -327,13 +364,19 @@ class Child:
             self.poll(0.01)
         return self.all(name)[nth]
 
+    def ended_early(self):
+        """Every child waits for commands until it is killed. So an end is a fault."""
+        return bool(self.all("crash")) or os.waitid(
+            os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
     def sample(self):
+        begin = time.monotonic_ns()
         try:
             with open("/proc/%d/task/%d/syscall" % (self.pid, self.pid)) as f:
                 found = parse_sample(f.read())
         except OSError as e:
             found = {"state": "denied", "errno": errname(e.errno)}
-        return dict(found, t=time.monotonic_ns())
+        return {**found, "from": begin, "t": time.monotonic_ns()}
 
 
 def timed_write(child, call, *args):
@@ -460,6 +503,8 @@ def abort(child, way, target, connection):
         got = libc.write(f, b"1", 1)
     code = ctypes.get_errno() if got < 0 else 0
     child.emit("abort_end", start=begin, end=time.monotonic_ns(), ret=got, errno=errname(code))
+    os.close(f)
+    child.command()  # stays until it is killed
 
 
 # ---- a round -------------------------------------------------------------
@@ -475,16 +520,29 @@ def new_mount(target):
 
 
 def squeeze(samples, origin):
-    """Runs of equal samples become one row: first and last time, and the count."""
+    """Runs of equal samples become one row: the count, and for the first and the last one
+    the times just before (`_from`) and just after it was read."""
     rows = []
     for s in samples:
-        key = {k: v for k, v in s.items() if k != "t"}
-        at = round((s["t"] - origin) / MS, 3)
-        if rows and rows[-1]["sample"] == key:
-            rows[-1]["last"], rows[-1]["n"] = at, rows[-1]["n"] + 1
-        else:
-            rows.append({"first": at, "last": at, "n": 1, "sample": key})
+        key = {k: v for k, v in s.items() if k not in ("t", "from")}
+        begin, at = (round((s[k] - origin) / MS, 3) for k in ("from", "t"))
+        if not rows or rows[-1]["sample"] != key:
+            rows.append({"first_from": begin, "first": at, "n": 0, "sample": key})
+        rows[-1].update(last_from=begin, last=at, n=rows[-1]["n"] + 1)
     return rows
+
+
+def watch(sample, returned, hold, limit):
+    """Samples until one began `hold` s after the abort's return was seen, however late
+    that was. If it never returns: until one began after `limit` s."""
+    samples, stop, seen = [], time.monotonic_ns() + limit * 1e9, False
+    while not samples or samples[-1]["from"] <= stop:
+        if samples:
+            time.sleep(STEP)
+        if not seen and returned():
+            seen, stop = True, time.monotonic_ns() + hold * 1e9
+        samples.append(sample())
+    return samples
 
 
 def one_round(where, arrangement, scenario, way, number, wait, direct):
@@ -545,7 +603,6 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
             ended = server.wait("write_end", 3)
             record.update(slow_page_asked_for=bool(holder.all("read_request")),
                           write=ended and {k: ended[k] for k in ("ret", "errno")})
-            record.update(zip(("verdict", "reason"), judge(record)))
             return lines
         else:
             server.go()
@@ -560,19 +617,17 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
             before = [first, server.sample()]
         if scenario in "AB":
             aborter.go()
-            limit, returned = time.monotonic() + wait, None
-            while True:  # 0.3 s or 3 s from when the abort's return was seen
-                if returned is None and aborter.all("abort_end"):
-                    returned = time.monotonic()
-                call = aborter.sample()
-                wanted = {"nr": SYS_UMOUNT2, "args": []} if way == "umount" \
-                    else {"nr": SYS_WRITE, "args": [abort_fd]}
-                begun = bool(aborter.all("abort_end")) or same_write(call, wanted)
-                after.append(dict(server.sample(), begun=begun))
-                now = time.monotonic()
-                if now > limit or (returned and now - returned > (0.3 if scenario == "A" else 3)):
-                    break
-                time.sleep(0.01)
+            wanted = {"nr": SYS_UMOUNT2, "args": []} if way == "umount" \
+                else {"nr": SYS_WRITE, "args": [abort_fd]}
+
+            def returned():
+                return bool(aborter.all("abort_end"))
+
+            def sample():
+                begun = same_write(aborter.sample(), wanted) or returned()
+                return dict(server.sample(), begun=begun)
+
+            after = watch(sample, returned, WATCH[scenario], wait)
             record["returned_before_release"] = {
                 "write": bool(server.all("write_end")), "abort": bool(aborter.all("abort_end")),
                 "first_read": bool(reader.all("read_end"))}
@@ -623,11 +678,10 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
                               scenario="C", **reads))
         else:
             record.update(reads)
-        for line in lines:
-            line.update(zip(("verdict", "reason"), judge(line, record)))
     except (OSError, RuntimeError, ValueError) as e:
         record.update(verdict="failed", reason=repr(e))
     finally:
+        record["ended_early"] = [c.name for c in children if c.ended_early()]
         for conn in connections:
             try:
                 with open("%s/%s/abort" % (CONNECTIONS, conn), "w") as f:
@@ -667,6 +721,8 @@ def rounds(out, arguments):
         lines = one_round(where, arrangement, scenario, way, number, arguments.wait,
                           arguments.direct)
         for line in lines:
+            if "verdict" not in line:  # else the round broke off
+                line.update(zip(("verdict", "reason"), judge(line, lines[0])))
             os.write(out, json.dumps(line).encode() + b"\n")
             verdicts.append(line["verdict"])
         return lines[0]["verdict"] == "reached"
