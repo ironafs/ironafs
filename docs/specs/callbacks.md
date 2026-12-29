@@ -535,7 +535,9 @@ is broken.
    its open's location evidence for each volume on that chain. For the lab
    mount under ADR 0015, ADR 0016 point 3 also permits the bounded table of kind-call
    failure records of first-read-only-mount.md, 5.10, point 1. The records
-   only suppress optional kind calls.
+   only suppress optional kind calls. With idle service the lab mount also
+   keeps the bounded state of [the single-threaded mount](#the-single-threaded-mount),
+   as ADR 0015, "Prerequisites", allows.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew
@@ -688,8 +690,9 @@ procedure in a jumbo body or later sequence prove none of that.
 
 #### The single-threaded mount
 
-An idle-service owner keeps no answer, grant or callback trust between
-requests. The lab mount needs an ADR 0015 amendment to use this path.
+An idle-service owner keeps no server answer, grant or callback trust between
+requests. The lab mount uses this path only as ADR 0015, "Prerequisites",
+allows.
 Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
 and one local endpoint per run. Rebind requires first mount 5.10,
 point 3's terminal stop. Rx 5.10, point 11 covers idle replies.
@@ -1682,7 +1685,7 @@ Every value read from a request is untrusted (coding standards rule 2).
    0015, "Prerequisites" says, on the closing of [seams](seams-and-scheduling.md#54-the-rpc-interface),
    points 4 and 5. The lab mount shows the cutoff and bounded closing on
    its own revision, including at its binding and while idle, under its
-   paragraph in ADR 0015 and first-read-only-mount.md, 5.11.
+   paragraphs in ADR 0015 and first-read-only-mount.md, 5.11.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
