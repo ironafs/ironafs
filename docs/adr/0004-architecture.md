@@ -23,6 +23,7 @@ records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
 Amended 2026-12-29 (#632): C5, point 5.
 Amended 2026-12-29 (#633): C4, C7, C11 and C27.
+Proposed amendment @@OWNER@@ (#498): C4 and C37. Owner approval @@OWNER@@.
 
 ## Context
 
@@ -413,7 +414,7 @@ Each decision's mark is in its part.
 - C34: Addresses and IPv6
 - C35: Security classes and their order
 - C36: Performance choices made at the start
-- C37: Three clocks behind one seam
+- C37: Three clocks behind one seam, and the production clock's home
 - C38: Time is 64-bit inside; wire times are converted in one place
 - C39: Threads and locking
 - C40: One credential context, built from what the OS attests
@@ -622,6 +623,25 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment @@OWNER@@ (#498): C4.3, C4.7 and C37.** A safe
+  driver reuses the lab adapter without giving the OS bindings a dependency
+  or adding host time to #239's shared primitives. Keeping the adapter in
+  the executable would require sharing or moving it when the daemon arrives.
+  Evidence inspected at `6a2e969b`: the lab adapter, `ironafs-time`'s
+  seam and #497 wait evaluation, the Linux raw reads and the xtask checks.
+  Sweep terms: `0004`, `C4.7`, `C37`, production clock, clock adapter,
+  `read_clock`, `Waker`, condition variable, `IMPLEMENTERS` and the wake tests. Updated the
+  ADR index, seams, first mount, testing and opaque-reference specs.
+  ADR 0005 still describes the raw bindings. Historical evidence still
+  names its original implementation. The maintainer supplies the driver
+  at composition. Contributors and their agents use the seam and keep
+  host reads in the driver. The checks gain the graph and source rules
+  when the driver is built (seams §9).
+  Class S, strongest tier. Review rounds pending from two independent
+  families that wrote neither the decision nor the amendment, plus the
+  security review under [workflow §2](../workflow.md#2-roles-and-lanes).
+  Owner approval @@OWNER@@.
 
 - **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
   the process account in the future pure leaf `ironafs-budget`. C7.1

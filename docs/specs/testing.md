@@ -1321,7 +1321,7 @@ The status of each part is listed below.
 | Timed-benchmark harness | The [injected-clock timing module](../../crates/ironafs-test-support/src/timing.rs) landed in #155. | Harness, including warm-up, iterations, statistics and JSON Lines records (#38). |
 | Pure-crate test-support source check | The [source check](../../crates/xtask/src/pure.rs) and its [self-test](../../crates/xtask/src/pure/self_test.rs) landed in #155, an addition to #46. | — |
 | Pull-request workflow check | — | Check that every workflow triggered by a pull request uses hosted runner labels and runs no timed benchmark (#155, an addition to #1). |
-| Seam conformance bodies | — | Conformance bodies for the seams of #71 and #99, fault runs and the fault feature (#156). |
+| Seam conformance bodies | — | Conformance bodies for the seams of #71 and #99, fault runs and the fault feature (#156). The production clock body and Linux wake-after-fault run use the driver of #498 (seams 5.9 and 10.5). |
 | Refusal-coverage check | — | Refusal-coverage check. No supplier has been filed. |
 | Differential listing check | — | Differential listing check. No supplier has been filed. |
 | Release-build check of the fault feature | — | Prove the fault entry points absent from shipped release builds (#238). |
