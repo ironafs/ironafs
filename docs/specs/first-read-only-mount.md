@@ -303,6 +303,9 @@ a server snapshot.
 1. **The deadline is 20 s** for each request, from the moment it was received
    `[OWN]`, capped in the lab by 5.11. The contract's default is 60 s (its
    5.8, point 3); here others wait behind a request, so the value is low.
+   For the owner's loop the child supplies `ironafs-clock` under C37.
+   [Seams 5.7a](seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
+   governs the descriptor wait and bounded pauses on the serving thread.
 2. **The time allowed for requests** `[OWN]`. The deadline does not count the
    time a request lies in the kernel. With n requests before it, the
    request may wait through n + 1 deadlines of 20 s each, plus the work between
@@ -349,7 +352,9 @@ a server snapshot.
      with the same bound. It reports success only if the mount is gone.
 2. **The child** serves `[OWN]`. First it looks at its own ids, groups and
    capabilities, and ends if any privilege is left. In the lab it validates the
-   handoff and starts its watchers before serving (5.11). It makes the start's
+   handoff and starts its watchers before serving (5.11). The serving
+   clock must obtain a valid startup sample (C37.5). The independent
+   helper and cutoff retain their own timing. The child makes the start's
    calls (5.6, point 1), with one deadline of 20 s for all, capped in the lab
    by 5.11, and only then receives from the device. If the start fails, it
    ends. The helper and, in model mode, the model servers are in this process.

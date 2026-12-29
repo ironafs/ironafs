@@ -23,6 +23,7 @@ records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
 Amended 2026-12-29 (#632): C5, point 5.
 Amended 2026-12-29 (#633): C4, C7, C11 and C27.
+Amended 2026-12-29 (#498): C4 and C37.
 
 ## Context
 
@@ -622,6 +623,33 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amended 2026-12-29 (#498): C4.3, C4.7 and C37.** A safe
+  driver reuses the lab adapter without giving the OS bindings a dependency
+  or adding host time to #239's shared primitives. Keeping the adapter in
+  the executable would require sharing or moving it when the daemon arrives.
+  Evidence inspected at `6a2e969b`: the lab adapter, `ironafs-time`'s
+  seam and #497 wait evaluation, the Linux raw reads and the xtask checks.
+  C4.3 adds the driver row and its edges, with the OS edge target-gated. C4.7 names the production
+  `Clock`'s home. C37.2 states the raw pairs and wall conversion. C37.8
+  adds the wrapper's surface, instance rules, wait constructors, startup
+  and refusal count. C4 and C37 add triggers.
+  The sweep searched `0004`, `C4.7`, `C37`, production clock, clock adapter,
+  `read_clock`, `Waker`, condition variable, `IMPLEMENTERS` and the wake
+  tests, and `SystemTime`. It covers the ADR index, seams and its trigger links and Q16,
+  first mount, testing's benchmark edge and trigger link, and the
+  opaque-reference quote. DNS, keepalive, VFS and wire-time link to C37's
+  triggers. ADR 0005 covers the raw bindings. Historical
+  evidence retains its original implementation. The driver change updates
+  `crates/ironafs-time/src/lib.rs`'s crate documentation,
+  `crates/xtask/src/seams.rs`'s `IMPLEMENTERS` row and
+  `crates/ironafs-rx-lab/src/clock.rs`'s adapter header as the code moves.
+  The maintainer supplies the driver at composition. Contributors and
+  their agents use the seam. Bots enforce the graph and source rules when
+  the driver is built (seams §9).
+  C4 and C37 stay Working. The owner accepts the amendment by approving
+  its merge. The [review record](../reviews/2026-12-29-498-clock-home.md)
+  gives the seats, each round and its dispositions.
 
 - **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
   the process account in the pure leaf `ironafs-budget`. C7.1

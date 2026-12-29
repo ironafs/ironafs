@@ -1650,9 +1650,7 @@ Copied from the working decisions this page rests on:
 - **C17:** "measurements in M2a show coalescing per node loses an event a
   layer needs, or a layer's operating system offers a purge that cannot
   fail."
-- **C37:** "the M2 sleep, hibernation, Modern Standby and VM-pause tests
-  show a clock below does not behave as its documentation says, or a
-  supported target lacks a valid pair."
+- [C37 clock and wake triggers](../adr/0004-architecture-1-core.md#c37-three-clocks-behind-one-seam).
 - **C39:** "M2 load tests show the fixed set starves a class of work, or
   lock-order checks find an RPC wait under a lock that cannot be
   restructured."

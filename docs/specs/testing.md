@@ -36,7 +36,7 @@ ADR 0004, C3 (**Working**), points 2 and 6:
 >    interfaces. It is a deliverable of M2a (O45).
 
 ADR 0004, C4 (**Working**), point 3, the first sentence of its
-`ironafs-disk` paragraph; point 4, its fifth item; point 7, its third
+`ironafs-disk` paragraph; point 4, its sixth item; point 7, its fourth
 sentence:
 
 > `ironafs-disk` is the one home of the Cargo feature `fault`.
@@ -1131,9 +1131,10 @@ by nature.
    median and spread over repeated samples, written as one JSON line per
    benchmark (name, revision, toolchain, an opaque machine label,
    iterations, median, 10th and 90th percentiles). The harness reads time
-   only through an injected `Clock` (rule 7); the benchmark binary passes
-   the production awake clock, so the harness needs no exception to
-   rule 7. Each binary is `benches/<name>/main.rs` with `harness = false`.
+   only through an injected `Clock` (rule 7). The benchmark binary passes
+   the production awake clock via the development edge in
+   [C4.3](../adr/0004-architecture-1-core.md#c4-crates-and-their-dependency-rules).
+   Each binary is `benches/<name>/main.rs` with `harness = false`.
 3. **Pull requests never run timed benchmarks:** times on shared runners
    are not stable (O49).
 4. **Records.** Results are kept as dated records with their input
@@ -1321,7 +1322,7 @@ The status of each part is listed below.
 | Timed-benchmark harness | The [injected-clock timing module](../../crates/ironafs-test-support/src/timing.rs) landed in #155. | Harness, including warm-up, iterations, statistics and JSON Lines records (#38). |
 | Pure-crate test-support source check | The [source check](../../crates/xtask/src/pure.rs) and its [self-test](../../crates/xtask/src/pure/self_test.rs) landed in #155, an addition to #46. | — |
 | Pull-request workflow check | — | Check that every workflow triggered by a pull request uses hosted runner labels and runs no timed benchmark (#155, an addition to #1). |
-| Seam conformance bodies | — | Conformance bodies for the seams of #71 and #99, fault runs and the fault feature (#156). |
+| Seam conformance bodies | — | Conformance bodies for the seams of #71 and #99, fault runs and the fault feature (#156). The production clock body and Linux wake-after-fault run use the driver of #498 (seams 5.9 and 10.5). |
 | Refusal-coverage check | — | Refusal-coverage check. No supplier has been filed. |
 | Differential listing check | — | Differential listing check. No supplier has been filed. |
 | Release-build check of the fault feature | — | Prove the fault entry points absent from shipped release builds (#238). |
@@ -1336,15 +1337,8 @@ From the working decisions this page rests on:
 - **C3:** "the M2a simulator cannot replay a failing schedule from its
   seed, or a measured workload needs more concurrent waits than a bounded
   pool of threads can hold."
-- **C4:** "a boundary below forces a dependency that point 4 forbids, the
-  first implementation of a crate shows it has no content of its own, or
-  no log sink outside Linux still needs a site in `ironafs-os` (then the
-  safe log transport could live in a crate without `unsafe`). For
-  `ironafs-disk` (point 3), also revisit if: a second production driver
-  needs fault or crash-point entry points (then a fault-provider crate
-  shared by the drivers is reconsidered), the `Disk` driver needs an edge
-  point 3 does not list, or #99 closes with the crate still in its
-  gate-only phase."
+- [**C4**](../adr/0004-architecture-1-core.md#c4-crates-and-their-dependency-rules)
+  gives the crate boundary triggers, including the clock driver's home.
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
   costs more than the tests return."

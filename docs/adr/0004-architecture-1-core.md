@@ -160,6 +160,8 @@ edge point 3 does not list, or #99 closes with the crate still in its
 gate-only phase. The gate-only phase does not fire the "no content of its
 own" trigger: it is the first phase of a crate whose content the seams
 specification fixes (5.2, point 4).
+Revisit the clock driver's home if a supported target needs a wait
+mechanism that cannot sit behind the existing seam.
 
 1. **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
    decode:
@@ -215,8 +217,24 @@ specification fixes (5.2, point 4).
    | `ironafs-cloudfiles` | the Windows replica, later and optional (L27) |
    | `ironafs-gss` | Kerberos and GSS through each system's own library |
    | `ironafs-os` | small operating-system bindings (C5), and the safe transport that carries encoded events to the operating system's log sinks (O8) |
+   | `ironafs-clock` | the safe production `Clock` driver, first for the one-thread Linux mount (C37) |
    | `ironafs-disk` | the `Disk` driver over `std::fs` ([seams specification](../specs/seams-and-scheduling.md), 5.2, point 4), built in two phases (below) |
    | `ironafsd`, `ironafs-cli` (the `afs` binary), `xtask` | the binaries and the repository's automation, including the generators for `ironafs-proto`, `ironafs-ipc` and `ironafs-events` |
+
+   The clock driver inherits the workspace's unsafe ban and has no build
+   script or features. Its only normal dependencies are `ironafs-time`
+   and, under `cfg(target_os = "linux")` first, `ironafs-os`. Later targets
+   join with their raw pairs. It has no build dependencies. For its own
+   tests and #156 conformance it may use `ironafs-test-support` as its sole
+   development dependency.
+
+   Only the composing programs `ironafs-rx-lab` and, later, `ironafsd`
+   may declare a normal edge to the clock driver. No crate declares a
+   build edge to it. A development edge to it is allowed only for a
+   timed-benchmark target, which passes the production awake clock to the
+   harness ([test strategy](../specs/testing.md#56-benchmarks), 5.6, point 2).
+   Review keeps that purpose. `ironafs-test-support`, `ironafs-sim`,
+   `ironafs-cli` and `xtask` declare no edge to it of any kind.
 
    The transport that carries encoded events to the operating system's
    log sinks (O8) is one small safe module in `ironafs-os`, shared by
@@ -378,10 +396,11 @@ specification fixes (5.2, point 4).
    specification; we propose a pure codec beside `ironafs-proto` and its
    socket in `ironafs-net`.
 7. The `Clock` and `Rng` interfaces and the time types are in
-   `ironafs-time` (point 1). The production clocks are in `ironafs-os`
-   (C37), and the production `Rng` is the cryptographic random source
-   behind `ironafs-crypto` (C5, point 1). The simulator is a test-only
-   workspace crate, `ironafs-sim`, which is never shipped. The state
+   `ironafs-time` (point 1). The production `Clock` is in `ironafs-clock`
+   over raw reads from `ironafs-os` (C37). The production `Rng` is the
+   cryptographic random source behind `ironafs-crypto` (C5, point 1).
+   The simulator is a test-only workspace crate, `ironafs-sim`, which
+   is never shipped. The state
    directory's format marker (N8) is in `ironafs-cache`, beside the
    journal record formats (N32).
 
@@ -1885,6 +1904,8 @@ bypass the daemon `[DRV-008]`, which would defeat revocation (C15).
 **Working.** Revisit if: the M2 sleep, hibernation, Modern Standby and
 VM-pause tests show a clock below does not behave as its documentation
 says, or a supported target lacks a valid pair.
+Revisit the wait mapping if the daemon cannot meet its wake bound with
+the watch protocol and bounded resampling.
 
 1. The `Clock` interface gives three clocks:
    - a **boot clock that counts suspend,** for every deadline a server
@@ -1893,12 +1914,18 @@ says, or a supported target lacks a valid pair.
      retransmission timers;
    - **wall time,** only for AFS timestamps and for token expiry as the
      protocol states it.
-2. The pairs, behind `ironafs-os` (C5):
+2. The raw pairs, read and converted to checked nanoseconds by
+   `ironafs-os` (C5 and [ADR 0005](0005-ironafs-os.md#2-the-closed-list)):
    - Linux: `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` `[DES-012]`;
    - macOS: `CLOCK_MONOTONIC_RAW` and `CLOCK_UPTIME_RAW`, read with
      `clock_gettime_nsec_np` `[DES-013]` `[DES-014]`;
    - Windows: `GetTickCount64` `[DES-016]` and
      `QueryUnbiasedInterruptTimePrecise` `[DES-015]`.
+   Linux supplies the first pair. The macOS reads give nanoseconds.
+   Windows must check the conversion from milliseconds and 100 ns
+   units respectively. Those targets need their own binding and
+   behaviour evidence before use. The driver takes wall time from
+   `std::time::SystemTime` with checked conversion to `WallTime`.
 3. Rust's `Instant` is used for neither.
 4. **Suspend detection.** Each awake-clock sample is bracketed by two
    boot-clock reads, in 64-bit nanoseconds with checked arithmetic. If
@@ -1918,6 +1945,32 @@ says, or a supported target lacks a valid pair.
 6. The client never sets the system clock.
 7. Documented residual: a VM restore that rolls back every observable
    clock together can escape detection.
+8. A local wrapper in `ironafs-clock` implements `Clock`. It owns the
+   sample history, failure episode and doubt counts per instance. The
+   pure deadline records its own latch. One client shares one instance
+   across its serving threads. Judge a `Stamp` or `Deadline` only on the
+   instance that made it, including both stamps when building a deadline.
+   The lab's independent watcher and cutoff use plain instants across
+   instances and end the process on a fault they see. Separate processes
+   share no clock state. Review of each composing program keeps these
+   rules. The types carry no instance guard.
+
+   The core applies the trust and deadline consequences through the seam.
+   Only the driver may bypass it to read raw clocks for client use. The
+   clock type and host constructors exist only on targets with a raw pair
+   (Linux first). The polling constructor comes first. The threaded wait
+   adds a second constructor and the public method `refused_registrations`
+   on the clock type, returning the threaded instance's refusal count.
+   Construction fixes the wait without a feature or runtime switch.
+   Constructors take no sample and cannot fail. The composing program
+   must obtain C37.5's valid sample to start. On all targets the driver
+   exposes one pause of the length asked for a composing
+   program's helper threads, which reads no clock, moves no count and
+   judges no deadline. The raw source, host reads and wall read are private. Scripted
+   cases are unit tests in their own file (coding standards rule 15).
+   The bindings and their tests retain their raw reads for binding evidence.
+   The [seams specification](../specs/seams-and-scheduling.md#53-waiting-the-one-blocking-primitive)
+   gives the single-thread and daemon wait mappings.
 
 Why: a callback or a token granted for an hour is not valid after a night
 asleep, and a retransmission timer must not fire a burst on waking. No
