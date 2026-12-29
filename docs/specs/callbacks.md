@@ -668,8 +668,8 @@ is broken.
 
 These rules cover an owner that services calls between requests and keeps
 no answer, grant or callback trust between them. Lab permission remains
-under ADR 0015, Prerequisites. The owner alone receives, expires and answers
-calls on one socket. Rebind stops this owner before replacing its socket.
+under ADR 0015, Prerequisites. One owner uses one local endpoint per run.
+If rebind is needed, stop. A new process starts a new run.
 Use Rx 5.10, point 11 for idle replies. The daemon's loss, overload
 and submission rules stay under Rx Q28.
 
@@ -681,37 +681,43 @@ refusing, discarding or freeing the affected input. Count repeated events separa
 |---|---|
 | Receive | While Open or Closing, before Rx classifies or drops input, count possible initiator DATA from any address, including malformed or truncated input whose type or direction is missing. Exempt only the exact 65538 question of 5.1.1, point 2, by its full shape, also on refusal. This advance records suspicion for every possible break or reset, including silent 205, before any reply or drop. |
 | Loss | On a receive-loss report, before freeing an incomplete call, and before disabling reads while input can still arrive. These are separate events from the original receive. On resumption drain before sending a new validation or claiming an answer. |
-| Time | Compare every owner clock sample with the last checked sample, including at turn entry, after waits and receives, at each send guard and after attempts, and at claim. The first good sample sets the baseline. A rise in `Stamp.episodes` or `Stamp.doubt.boot` advances before work or expiry. The monotone fields include changes seen by a helper that returned no sample. Advance once on reaching 1 s of boot time since turn entry, including when first noticed on resuming at the next entry. Check the old turn before resetting its age at entry. |
+| Time | Compare every sample with the last checked sample. A rise in `Stamp.episodes` or `Stamp.doubt.boot` advances before work or expiry. These fields include changes detected by helpers. Apply the socket-gap rule below on every sample. |
 | Change | On observed changes to the client's own addresses or routes, a [checked incarnation difference](first-read-only-mount.md#56-where-the-volume-is), entry to Closing or service stop. |
 
-Apply each successful sample's due expiry before accepting input or
-sending. At the last check also require the owner ready and the current
-turn less than 1 s old on the boot clock. A fresh turn can recover from a
-gap after its advance. This owner uses the turn check in place of the
-daemon heartbeat of section 7, point 5. A failed sample fences and
-stops the owner before the affected input or queued work is discarded.
-Count exhaustion latches the veto and stops it without wrap. On either
-stop, no more hand-off, successful settlement or device reply is allowed.
+A receive-loss report is a receive error other than `WouldBlock` or
+`Interrupted`, counted once per error, or a new loss reported by the
+driver's drop counter where available. Without a report a full receive
+buffer is loss before Rx. A report carried on a later datagram takes
+effect on receipt. Name the loss source and network observer in the
+build's evidence. Without a network observer local changes go unseen (#97).
+
+**Socket gap.** Sample before receive. The counting reference is the
+later of the sample before the last receive that found the socket empty
+(initially the open sample) and the last advance made by this rule.
+Every sample at least 1 boot second past that reference advances the
+count and becomes the counting reference. Every hand-off and final
+claim also requires a receive that found the socket empty less than
+1 boot second ago, measured at its own guard sample. Advancing the count
+does not refresh that evidence. Apply due expiry before input or send
+and check readiness at claim. This replaces the daemon heartbeat for
+this owner. For a terminal clock or counter failure see first mount
+5.10, point 3.
+
 An ACK, PING, ABORT, BUSY, duplicate reply, silence or loss of trust alone
 raises nothing when identified as such. Separate observations of loss
 or change still count.
 
-**Request checks.** Bind each fileserver validation to the count and
-admission period after the send sample and before its first possible
-hand-off. Keep them through the post-send sample and retransmissions.
-Check after the fresh sample at every send that uses an earlier plan,
-on return before use, and at request-local install. Compare every
-fileserver ticket used for an object-dependent reply, even an error,
-at claim. Plain location tickets keep their own checks (first mount 5.6,
-point 7). The request owns its tickets and one claim. Another call cannot
-replace an earlier ticket. Before claim, drain to `WouldBlock` without
-sending within first mount 5.10, point 5's budget. Apply the count rule
-to the final sample, then compare and claim before the one write, without
-another input or wait. Check the original deadline, permit, admission,
-cancellation, live binding and grant as well. A retry starts fresh
-validation of the crossed proof before claim, within the original
-deadline and retry bound. A full drain or exhausted retries fails the
-request.
+**Request checks.** Each fileserver ticket binds the count, period,
+connection, permit, deadline and doubt before the first possible
+hand-off, after the guard sample. Keep tickets through post-send and
+retransmission. A planned send checks every earlier request ticket. Check tickets again on return before use and at claim, including
+for object-dependent errors. Plain location tickets use first mount
+5.6, point 7. Before claim drain to `WouldBlock` without sending, within
+first mount 5.10, point 5's budget. Apply the count rule to the final
+sample, then check tickets, authority and the live binding and claim
+before the one write, without another input or wait. A full drain
+fails the request. The retry rules are first mount 5.6, point 3 and
+5.10, point 2. A retry discards all proof of the crossed request.
 
 | Case | Required result | Planted fault |
 |---|---|---|
@@ -719,11 +725,11 @@ request.
 | In flight | Reject a result crossed by a break or a clock change first seen after hand-off, also on a repeat. | Replace the original ticket. |
 | Refused input | A refused multipart start, malformed break, 65538 on channel 1, missing type or missing direction crosses a held ticket. | Count only admitted calls. |
 | Quiet server | Discard or purge exact 65538 without an advance. Late ACK, PING, ABORT, BUSY, duplicate reply and silence leave the count unchanged. | Count every drop or failed call. |
-| Loss | A reported loss, expiry of an incomplete call while idle, or a pause crosses a held ticket before release or pause. | Wait for a complete request or a daemon event. |
+| Loss | A receive error other than `WouldBlock` or `Interrupted` advances before a later empty receive. During a request it crosses a held ticket. Between requests compare the count. | Ignore a receive error. |
 | Flood | A full drain cannot claim a reply. | Treat the limit as empty. |
-| Clock gap | At wake, send or claim, a new episode, boot doubt alone or a turn gap crosses the ticket before work. Recover on a fresh turn. | Check only at entry or use the stamp from preparation. |
+| Clock gap | Count an episode or boot doubt. Sample after two steps of 0.99 s without a receive and count the gap. After a gap advance refuse hand-off until an empty receive, then hand off and stall again. The second gap crosses the ticket. | Reset at step entry or let an advance refresh empty-receive evidence. |
 | Clock fault | Fail a sample before work, at a send guard or during idle wait. Stop before discard and send no further packet. | Retry the wait or send. |
-| Change | After staging, observe each qualified incarnation difference, a local route change, closing or stop. Reject the staged result. An equal or missing VL value raises nothing. A replacement owner inherits nothing. | Wait for another datagram. |
+| Change | Observe a qualified incarnation difference at the location reply before staging. An equal or missing value raises nothing. Exercise route change where observed, and closing and stop with a result staged. | Advance on an equal or missing location value. |
 
 #### 5.1.2 The allowlist
 
@@ -1159,9 +1165,10 @@ The daemon uses these records and steps. The direct owner uses
    fetch, and an earlier one fails.
    The first-read lab path uses its run-wide ticket and the location
    values of first-read-only-mount.md, 5.2 and 5.6. For the wider tuple,
-   reserve live object and volume fence records before sending, even
-   if there is no node. Return `Busy` if reservation fails. Keep the
-   reservation through submission or discard.
+   reserve object and volume fence records before sending, even with
+   no node. Temporary records use the same table, keys and caps. The
+   call holds them through submission or discard. They cannot be
+   evicted while held. Refuse admission with `Busy` if no record fits.
 
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
    - **Write path.** The incarnation specification (#78) writes a
@@ -1319,7 +1326,7 @@ The daemon uses these records and steps. The direct owner uses
 
    This table is for the wider service. B2 replies and U1 refusals to
    unmatched sources use Rx's unverified-source budget (5.5). The
-   first-read evidence path answers only the sponsor's exact endpoint
+   sponsored first-read path answers only the sponsor's exact endpoint
    ([rx.md](rx.md), 5.10, point 11).
 
    | Row | Received | Effect | Reply |
@@ -1493,8 +1500,8 @@ wider service uses the following rules.
    the advance tick (5.6, point 7). A refusal given to Rx sends
    an ABORT whenever Rx's budget allows one, and Rx has no other action
    that ends a call at once (section 13, Q8). Until it has, the service
-   submits no reply and Rx ends the call at `rx.in.reply_deadline`, its
-   charge released then ([rx.md](rx.md), 5.7, point 14).
+   submits no reply. Rx ends the call at `rx.in.reply_deadline` and releases
+   its reply charge. Release the request charge as Rx 5.10, point 2 says.
 4. **Required traffic under diagnostic load** `[ADR 0004 O15.5:
    Working]`. Diagnostic refusals and discards never take work units
    from the break buckets, never enter the break-class queue, and never use a
@@ -2036,16 +2043,17 @@ with a callback state record on the family named.
   reply fails its fence on the local volume epoch, is not handed to its
   request, and a retry is installed. A fetch sent while the context held
   no copy: its install adopts the epoch its own observation wrote; the
-  same after the table has evicted a record holding a copy, or after the
-  volume's counter rose meanwhile, refuses the adoption and the fetch is
-  retried. A copy evicted while its evidence record lives is written
+  same with a missing copy at adoption or after the volume's counter
+  rose refuses adoption and retries. A copy evicted while its evidence
+  record lives is written
   again by the next "confirmed" outcome. An anonymous read, and a read
   of an unrecorded volume, succeed with no copy, and fail on a break of
   the object. Another observation writing an epoch with no break between
   a fetch's send and its install is open (section 13, Q11).
-  Evict a temporary object or volume fence record before a check:
-  the old tuple fails, including an uncached reply. Check the bounded
-  retry and final `Stale` under repeated named breaks.
+  Apply table pressure and verify that held object and volume records
+  survive through submission or discard. In a separate check with a
+  missing record, reject even an uncached reply. Check bounded retry
+  and final `Stale` under repeated named breaks.
   With two parallel uncached attempts, open a volume record from
   equal VL evidence. Both pass at the first attempt. Change the
   qualified route in a separate run and reject the crossed result.
@@ -2351,11 +2359,11 @@ release, date, scenario and evidence label EXECUTED.
   the wider path Rx lets a service refuse a call (5.7, point 15), which sends an ABORT whenever
   the budget allows one, but names no action that ends an incoming call
   at once and never sends. Until it has one, a discarded call (5.7,
-  point 3) holds its Rx charge until `rx.in.reply_deadline`, and Rx
-  drops a higher start on its channel meanwhile (5.1.1, point 2).
+  point 3) ends at `rx.in.reply_deadline` and drops higher starts until
+  then. Request charge follows Rx 5.10, point 2.
   Recommendation: an rx.md amendment (class S) adding a `Discard`
-  action: the call ends at once, its queued sends are dropped and its
-  charge released, and nothing is sent.
+  action: the call ends at once and drops queued sends. The request
+  charge follows Rx 5.10, point 2.
 - **Q9. The host UUID.** C26, point 5, and O42, point 5, say it persists
   and when it is replaced; no specification yet says how it is created
   and stored. This service only reads it. Blocks: the identity replies'

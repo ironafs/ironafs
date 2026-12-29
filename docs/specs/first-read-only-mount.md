@@ -1141,15 +1141,22 @@ this page's `[OWN]` where no other tag stands.
    advance before the request's first ticket does not cross it. The
    isolated lab mount accepts those refusals under the same fence it
    already uses for single status calls.
-   For an owner qualified to serve while idle, replace this point's
-   silence and point 7's discard with
+   For an owner qualified to serve while idle, use
    [callbacks.md](callbacks.md#the-single-threaded-mount) and Rx 5.10,
-   point 11. The current lab mount uses the silence and discard rules.
+   point 11 in place of this point's silence and point 7's discard.
+   Its receive-loss rule also applies during point 5's drain.
+   If a sample fails, advance the count before discard and give both
+   Rx roles ClockFault. A failed sample or exhausted count or period latches
+   the veto. End the owner and serving process without any further
+   hand-off or device reply, closing the device. This replaces the
+   fault outcomes of 5.2, points 2 and 7.2 and 5.4, point 4 on this
+   path. In the sample-failure cases of F1 and F2 require process exit.
+   The startup repeat of point 2 keeps its deadline and cancellation
+   watch and rebuilds its proof, including its location tickets.
 
-4. **A server's call that comes again** in a later request can look like a new
-   one, since rx.md's record of call numbers ends with the sponsoring. That can
-   only refuse: the suspect count is raised before the record is looked at
-   `[OWN]`.
+4. **A server's call that comes again** can look new on the sponsored
+   path, where the call-number record ends with the sponsor. Apply the
+   before-drop fence before looking up the record `[OWN]`.
 5. **The drain,** before a request's first call and at its last check `[OWN]`.
    Subject to the lab cutoff (5.11), the owner reads its sockets until each
    would block, and counts each datagram

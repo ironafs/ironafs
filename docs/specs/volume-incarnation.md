@@ -522,10 +522,9 @@ in this order `[OWN]`:
 1. **Admission.** Only an observation is compared (section 4): a reply on
    the observing context's own connection that passed every check of
    vl-fs-read.md, 5.4. An unauthenticated call is not an observation for
-   cached data, because its data is never cached (C20, point 1); its
-   values are compared with nothing and kept nowhere, and its replies are
-   fenced on the fence tuple's other five values (5.6, point 1, "A reply
-   that is never cached"). **One exception:** where
+   cached data (C20, point 1). Compare its location values only within
+   that attempt and discard them at its end. Its replies use the other
+   five fence values (5.6, point 1). **Handle evidence under ADR 0016:** where
    nothing may be kept between requests, a handle is still bound to the
    volume's incarnation at its open (C13, point 1), by the location evidence
    it keeps itself
@@ -562,11 +561,10 @@ in this order `[OWN]`:
    Qualify the existing record's provenance against the current route
    and protection profile before reuse; otherwise use a fresh uncached
    attempt. Use the evidence record's key (5.1.2) for its epoch copy.
-   A file-service reply supplies no compared VL values. For T2 require
-   a newer qualified VL reply under VL/FS 5.6, point 3 that drops
-   the recorded site or shows it moved. Keep the recorded site while
-   listed and usable. Rank sites only when choosing the first one or
-   replacing a site the qualified evidence no longer offers.
+   A file-service reply supplies no compared VL values. Keep the
+   recorded site while listed and usable. Rank sites for the first
+   selection or a qualified replacement of a site dropped, moved or
+   made unusable (T2; VL/FS 5.6, point 3).
    Compare carried values exactly in decoded form (VL/FS 5.1.3);
    identity and address are different forms. An observation supplies
    no match for a compared value previously marked "not observed".
@@ -637,11 +635,11 @@ Not applicable: nothing is encoded or sent.
    Working]`. The local volume epoch is the sixth value of the fence
    tuple (the callback specification, 5.6, point 2), compared from a copy
    the fence table keeps for the qualified evidence record (its 5.6,
-   point 3). An uncached attempt records its qualified route and
-   compared VL values. If a later qualified observation differs from
-   that evidence, raise the affected temporary volume counter before
-   accepting the result. Equal evidence leaves the counter unchanged,
-   including when a slot opens and the evidence acquires an epoch.
+   point 3). An uncached attempt records its route and VL values.
+   A differing qualified observation raises its held volume counter
+   before use. Equal evidence leaves it unchanged, even when an epoch
+   is first set. Compare unauthenticated location values only within
+   their attempt and discard them at its end (5.4, point 1).
 
    - **Write.** Each outcome that sets, confirms or changes the epoch
      writes the record's `epoch` into that copy, in the same step, under
@@ -681,7 +679,7 @@ Not applicable: nothing is encoded or sent.
    | Id | Trigger | C25, point 3's case |
    |---|---|---|
    | T1 | a VL version id differs, including a release clone id that appears, changes or goes (5.4, point 3) | a release (the release clone id); a re-creation that did not choose every id is `[OWN]`, from 5.1.1's reason 2 |
-   | T2 | a newer qualified VL reply drops or moves the recorded site (5.4, point 3) | a move |
+   | T2 | newer qualified VL evidence drops or moves the recorded site, or a qualified selection replaces the recorded site after it becomes unusable (5.4, point 3) | a move or change of serving site |
    | T3 | the serving site's release state differs from the record's: a release flag appears, changes or clears (5.4, point 4) | a release |
    | T4 | the volume's type differs | `[OWN]`: a type change can only be a new volume under the id |
    | T5 | not a trigger: a volume with no record (never seen, evicted, or after a restart) takes the outcome "new" or "unrecorded" (5.4, point 2), and nothing cached under an earlier epoch is reachable (5.2, point 4; 5.8) | a restart of the client, and `[OWN]` for an evicted record |
@@ -1060,9 +1058,9 @@ None: nothing is encoded or decoded here.
   only if every compared value the observation carries equals the
   record's and none of them is "not observed" (5.4). A changed compared
   value is ambiguous; a release flag still prevents caching. A newer
-  qualified VL reply moving the recorded site is T2. Reverse the
-  ranking with equal VL evidence: the original usable site is still
-  selected and no fence changes.
+  qualified VL reply moving the recorded site is T2. With equal listings,
+  keep the usable site when rankings reverse. If it becomes unusable,
+  require T2 at a qualified replacement selection.
 - **Epochs never repeat:** over random sequences of observations, outcomes,
   evictions and restarts, no two records ever hold the same `epoch`, and
   no `epoch` is reused after its record is replaced or evicted (N38,

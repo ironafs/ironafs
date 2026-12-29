@@ -343,9 +343,9 @@ is broken.
 
 ## 3. The design in short
 
-1. The keepalive is the file service's time procedure, called with the
-   null security class on a connection of its own per server key, each
-   call on a channel that has carried no call, with a call number drawn
+1. The keepalive calls the file service's time procedure on a permitted
+   connection keyed by credential context (5.6, point 4 and Q6). Each
+   call takes an unused channel, with a call number drawn
    from `Rng`. The connection's epoch and connection id are random too,
    so an off-path sender must guess the whole identity to forge a reply.
 2. A server key is **active** while the client holds a promise from it,

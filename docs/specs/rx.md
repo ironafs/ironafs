@@ -1871,8 +1871,8 @@ Q28. The first anonymous read uses points 1 and 11.
    and charging it there could only refuse it again. So one source can
    fill the held allowance and cause point 6's pause; the cost is the
    fence that pause raises for every server on the socket. While paused,
-   the kernel may drop any server's datagrams, but none before that
-   server's suspect epoch has moved (point 6; section 8). While held,
+   the kernel may drop any server's datagrams, but only after the
+   socket's pause generation has risen (point 6; section 8). While held,
    the datagram is not processed further, acknowledged or answered.
    When the user **confirms** an
    event (the callback service confirms only after the suspect epoch of
@@ -1893,7 +1893,7 @@ Q28. The first anonymous read uses points 1 and 11.
    - only then stops reading the socket;
    - and hands the machine a `Paused` notice, from which the machine
      hands the user a `Pause` event naming the socket.
-   A pause is loss of unknown origin. Its event covers both families
+   The unknown-source `Overload` event of point 4 covers both families
    (callbacks.md, 5.6, point 7). On the paused socket, the driver
    generation is a separate fence value, visible before the unread
    interval without waiting for the event. Reachable coverage before
@@ -1971,8 +1971,8 @@ Q28. The first anonymous read uses points 1 and 11.
     [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6.
     Register service 1 and publish its known server addresses on the
     endpoint generation before the first permitted fileserver request
-    can leave. A reply needs an open admission and a live, still
-    permitted anonymous fileserver call whose request DATA the socket
+    can leave. On the sponsored path a reply needs open admission and a
+    live, still permitted anonymous fileserver call whose request DATA the socket
     actually accepted on that local generation to the exact normalised
     peer address **and UDP port**. An attempted send or `sent_any`
     inferred after an error does not suffice. This condition confers no
@@ -1989,12 +1989,12 @@ Q28. The first anonymous read uses points 1 and 11.
       question does not silence the client towards that server for the
       rest of the connection. A repeat of a number already used stays
       unanswered, also after a failed send or a lost reply, and the read
-      can then fail (TC1). Count across ports, local endpoints, rebinds and admission periods
-      within the run. All replies together are capped at four per such
+      can then fail (TC1). Count across ports and admission periods, and
+      across endpoints and rebinds in builds that use them, within the run. All replies together are capped at four per such
       second per address and 32 globally. Immediately before the one
       nonblocking send, sample the clock and check admission, generation,
-      sponsor and quotas. Hold the admission, generation and live-call checks
-      through the socket call. A quota refusal ends the call. At the
+      eligibility and quotas. Use the sponsor on the sponsored path.
+      Hold those checks through the socket call. A quota refusal ends the call. At the
       socket attempt, subject to the lab's refusal rule in 5.11 of the
       mount spec, commit the call's wire identity and number as
       the slot's identity and watermark and spend its quotas. An error
@@ -2003,8 +2003,9 @@ Q28. The first anonymous read uses points 1 and 11.
     - **Clock doubt.** A failed `Clock::sample` or a rise in
       `Stamp.doubt.boot` (seams 5.3, point 2) ends all live first-read
       incoming calls and purges their queued replies without spending.
-      Start the wait at the first good `Stamp` after a failed sample,
-      or at the `Stamp` that reports the rise. Refuse starts and sends
+      Start the wait at the `Stamp` that reports the rise or, on the
+      sponsored path, at the first good `Stamp` after a failed sample.
+      An idle-service owner follows first mount 5.10, point 3 on failure. Refuse starts and sends
       until one boot-clock second elapses at that same doubt count,
       then remove all older rate entries. Further doubt restarts the
       wait.
@@ -2024,9 +2025,8 @@ Q28. The first anonymous read uses points 1 and 11.
     - **State.** Keep one slot per eligible endpoint, with the last
       attempted reply's wire identity and channel watermark, if any,
       and at most one live incoming call. Match that live call by its
-      own wire identity and number. On the first-read path its sponsor is
-    one eligible outgoing
-      call. For a new slot take the call with the earliest socket-accepted
+      own wire identity and number. On the sponsored path its sponsor is
+      one eligible outgoing call. For a new slot take the call with the earliest socket-accepted
       request (machine input order breaks ties). For the next start on
       an existing slot, choose the sponsor on the same outgoing
       connection by that order.
@@ -2050,10 +2050,10 @@ Q28. The first anonymous read uses points 1 and 11.
       and run timers and outgoing sends every `rx.read_batch` (5.12,
       point 3). This bounds the work once a packet is read. Shared
       socket loss under load still needs the proof in ADR 0015, row 3.
-    - **Lifetime.** Any end of the sponsor, including completion, ends
-      the live incoming call and purges its queued reply. Keep the slot
-      and watermark only while that outgoing connection has an eligible
-      call. Rebind ends all slots on the old local generation. Closing under
+    - **Lifetime.** On the sponsored path the end of the sponsor ends
+      the incoming call and purges its reply. Keep the slot and watermark
+      while that outgoing connection has an eligible call. Rebind, where
+      supported, ends all slots on the old generation. Closing under
       ADR 0015 ends all of this period's incoming state and sends
       by its end. A later packet with the old peer numbers has no
       standing from the earlier period. If it passes fresh eligibility,
@@ -2072,13 +2072,13 @@ Q28. The first anonymous read uses points 1 and 11.
     context, grant or token.
     Ending an outgoing call alone leaves the slot eligible. Retirement
     of its connection or end of its period or generation purges the slot
-    and queued reply. Keep a boot-clock reply deadline even while idle.
+    and queued reply. The same forged-source cost and caps apply at
+    any time while the connection is eligible.
 
-    For each reply, sample the boot clock inside the owner's send guard
-    (seams 5.4, point 4), including any stricter venue sample. Apply the
-    mount count rule to each sample. After the last sample, tick expiry
-    and check doubt wait, stop, cutoff, Open admission, incoming identity
-    and outgoing eligibility, destination and quotas. Hold the guard
+    Inside the owner's send guard take one full `Clock::sample()`.
+    Use that stamp for the mount count and socket-gap checks, the reply
+    deadline, doubt and awake ticks. Then check stop, cutoff, Open
+    admission, live incoming identity, outgoing eligibility, destination and quotas. Hold the guard
     through the nonblocking attempt without a wait or other input.
     A refusal spends nothing. A full socket (`WouldBlock`) or any socket
     error at the attempt spends the number and
@@ -2387,8 +2387,9 @@ call, so an event the queue does not hold never loses an outcome.
    reports the next instant it waits for on each clock.
    - **Which clock.** A call's deadline is on the clock on which its
      user set it. R (5.6, point 2) and the first-read send budget and
-     clock-doubt wait (5.10, point 11) use the boot clock. Other times
-     on this page use the awake clock, as the seams
+     clock-doubt wait (5.10, point 11) use the boot clock, as does
+     `rx.in.reply_deadline` for a mount with idle service. Other times
+     use the awake clock, as the seams
      specification, 5.4, point 3, has it for Rx's timers `[OWN]`.
    - **When a deadline has come.** When its instant is at or before the
      stamp's on its clock, or when the stamp's doubt count for that
@@ -2591,8 +2592,8 @@ this section differs.
 | Forged or hostile DATA on a live outgoing call | Require the call and endpoint match and the DATA checks (5.4). Each accepted datagram can account for at most one ACK, including timer ACKs (section 6, point 10). Each first-read ACK is 65 Rx octets, even for a shorter DATA datagram. The wider outgoing form is bounded by 5.5, point 4. First-read duplicates and exceeds-window DATA draw no ACK. Send attempts follow 5.12, point 4. |
 | Exhausting memory with new connections or calls | per-peer and total byte caps, a per-peer connection limit, all checked before state is made (5.10, points 2 and 3); the identity bound (5.6, point 1) |
 | Exhausting memory with large requests or replies | outgoing calls use caps and the receive window (5.2 and 5.7). Incoming calls use the service caps and either the flat slot charge (first read, 5.10, point 11) or request and reply byte charges (wider acceptor, 5.10, points 1 and 2) |
-| Holding reply state by withholding ACKs | `rx.in.reply_deadline` or an earlier end of the first-read sponsor drops the call and its queued sends. The flat charge ends with the slot (5.7, point 14; 5.10, point 11; 5.12, point 4) |
-| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
+| Holding reply state by withholding ACKs | `rx.in.reply_deadline` or earlier loss of eligibility drops the call and its queued sends. The flat charge ends with the slot (5.7, point 14; 5.10, point 11; 5.12, point 4) |
+| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), after the socket's pause generation has risen (5.10, point 6) |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
 | Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). A start dropped under 5.7, point 14 and a request that ends incomplete (5.10, point 9) raise no event. How cached data is fenced after a loss is open: section 13, Q28 |
 | Breaks lost in the kernel during a flood, without a pause | not detected by Rx in this version: the operating system's own drop counters are not read (section 13, Q6). C32 bounds the effect: trust lapses when keepalive replies stop arriving |
@@ -2791,7 +2792,7 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20; where
 3. `ironafs-rx_acceptor`: first-read calls with an independent model of
    slots, watermarks and rolling quotas. Mix synthetic whole exchanges,
    faults, timer steps and arbitrary datagrams. Assert exact matching
-   for ABORT, live sponsorship at each hand-off, and that no attempt
+   for ABORT, path-specific eligibility at hand-off, and that no attempt
    follows the end of its call or exceeds the first-read caps. The wider
    acceptor's incoming byte-cap and receive-window coverage waits for Q28.
 
@@ -3033,11 +3034,11 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   null-class response (SA17, SA25). Each PING is 46 bytes, with no
   trailers (5.5, point 4).
   One is sent after a single 28-byte request. With no PING-RESPONSE,
-  the reply never leaves and the call fails at `rx.in.reply_deadline` (`reply_expired`), its
-  charge released. Total bytes sent before verification never exceed
+  the reply never leaves. The deadline ends the call (`reply_expired`) and
+  releases its reply charge. Total bytes sent before verification never exceed
   twice those received. A verified peer that never acknowledges the
   reply: retransmissions stop and the call fails at
-  `rx.in.reply_deadline`, its charge released.
+  `rx.in.reply_deadline`. The request charge follows 5.10, point 2.
 - **A24 Retransmission and flow control.** A lossy simulated link: lost
   packets are retransmitted with new serials and the same sequence;
   packets in flight never exceed the windows; an ACK with a first
@@ -3308,8 +3309,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   Q1, row 8). Use SR4's first-contact forms and a simulator socket
   that reports actual acceptance. Use the 65538 and 213 results of
   callbacks.md 5.1.1, point 2. Each row fails with its named
-  guard removed. The wider acceptor's cases exercise a separate
-  path.
+  guard removed. The table covers the sponsored path.
 
   | Start and inputs | Result |
   |---|---|
@@ -3333,8 +3333,8 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   its answer. The answer can leave while the same connection remains
   eligible. Repeat with a different port, a new connection to the same
   peer before its first accepted request, deferred retirement, Closing,
-  reply expiry, boot doubt or a failed guard sample. Require no send in those
-  cases. Force a full socket with a valid guard. Require one spent
+  reply expiry across suspend, boot doubt or a failed guard sample.
+  Require no send in those cases. Force a full socket with a valid guard. Require one spent
   attempt and no retry. Plant sponsorship by an ended connection,
   use of the preparation stamp and retry on a full socket.
 
@@ -4632,18 +4632,16 @@ fields and comparisons.
     reachable real-server read.
   - **Single-threaded mount.** The run-wide count in
     [callbacks.md](callbacks.md#the-single-threaded-mount) covers
-    observed loss. A fresh mount with a run limit needs loss evidence
-    on its own path. With no keepalives, drop a break and every repeat
-    before Rx, and separately force a receive loss reported to the
-    owner. Include an idle gap, a read in flight, loss at the last
-    drain, and a suspend shorter than the owner's gap threshold.
-    Capture both ends through the next completed call. An observed
-    loss must defeat proof that crossed it before claim. For blind loss,
-    record whether and when that call shows a reset or an error. Hold
-    an old reply across the lost break and measure what a concurrent
-    read can return up to its own deadline. After the change, a new
-    request must obtain its data and authority afresh from the server
-    or fail by its deadline. Verify bounded service and cutoff under load. Evidence is open for each release, mode and path used.
+    observed loss. In the fresh path without keepalives, drop a break
+    and every repeat before Rx, including at a full receive buffer, and
+    separately exercise the loss reports the build can receive. Include
+    idle and in-flight loss, the last drain and a short suspend. Capture
+    both ends through the next completed call. Unreported loss before Rx
+    and an unobserved suspend under 1 s leave the read in progress
+    unfenced, and it can return an old answer up to its deadline.
+    An observed loss must cross earlier proof before claim. Record a
+    missing reset or error as a residual for the owner to accept.
+    A new server-backed request fetches its evidence afresh or fails.
     TC2 still supplies A14 and ADR 0015, row 5 for trust without a cap.
     Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. Idle service,
     reachable admission and further wire forms each need their own

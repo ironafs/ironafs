@@ -1151,16 +1151,14 @@ encoding is the simulator's specification's.
 
    **Direct owner** `[OWN]`. In the evidence program and lab mount,
    `begin(call)`, `turn()` and `take()` are separate owner steps.
-   `begin(call)` queues without sending. `turn()` hands off the request
-   before reading. `take()` finishes the staged outcome.
+   `begin(call)` queues without sending. `turn()` hands off eligible
+   work before reading. `take()` finishes the staged outcome.
    When the owner services calls while idle, it runs turns even with no
    request, and before completing local requests. Apply the
    [mount's count rule](callbacks.md#the-single-threaded-mount) to all
-   owner samples. A failed sample fences before discard, gives both Rx
-   roles ClockFault and enters the stop path of point 5. Report a
-   helper or venue guard's failed sample to the owner in that step.
-   The completion ACK also
-   requires a fresh guard sample on this path.
+   owner samples, including at each hand-off. Report a helper or venue
+   guard's failed sample in that step. Follow first mount 5.10, point 3
+   for terminal faults.
    `fetch` drives these steps and refuses a connection of the wrong
    server kind before any send. The owner's steps provide the exclusion
    of the call guard and send lock below. The caller runs `close`
@@ -1202,10 +1200,12 @@ encoding is the simulator's specification's.
      Always register that server's addresses there before returning.
    - For outgoing DATA, ACKs and staged replies or ABORTs, apply the
      row, then check cancel, a fresh sample, doubt and deadline.
-     Only the completion ACK of reason 8 skips the call's cancel and
-     clock checks. The mount's send checks still apply. Any failed
-     sample in these checks gives both machines ClockFault before any later
-     action, including pre, post and blocked-send samples. Check the
+     The reason-8 completion ACK skips the call's cancel, deadline and
+     doubt checks. With idle service it needs a good guard sample for
+     the count rule, cutoff and stop. A failed sample stops the owner
+     under first mount 5.10, point 3. The venue checks still apply.
+     Give both machines ClockFault on a failed pre, post or blocked-send
+     sample before any later action. Check the
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
      5.1.1, point 2). For DATA apply the send bracket and margin below.
@@ -1227,8 +1227,8 @@ encoding is the simulator's specification's.
      For the lab mount, apply 5.11's checks and refusal outcome.
      An owner that services calls while idle uses the send rule in Rx
      5.10, point 11, with the same exclusion against close as outgoing
-     sends. Apply the outgoing tick and any cancellation or retirement
-     before the final checks; no stale sponsor or sample supplies a permit.
+     sends. Tick both roles from that guard's stamp and apply any
+     cancellation or retirement before the final checks.
    - At `take()`, drain the call's allowed queued ACKs in order before
      returning or retrying. The lab mount follows 5.11 on refusal,
      including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
@@ -1452,9 +1452,8 @@ encoding is the simulator's specification's.
    suspicion for received breaks and resets before discarding, with no
    new fileserver connection, reply to the binding or incoming send.
    End the period's incoming calls and queued replies before Closed.
-   A sample failure or known stop forbids further I/O for results or
-   replies, and finishes the purge without waiting on the failed clock
-   or a socket. These transitions use owner exclusion, with no cache
+   On terminal fault follow first mount 5.10, point 3. On fault or stop
+   finish the purge without waiting on a clock or socket. These transitions use owner exclusion, with no cache
    lock or separate callback thread (C30, point 2; C39, point 1).
    An idle wait is due no later than the earliest incoming expiry or
    run cutoff. Take a new sample before processing the wake.
@@ -2447,10 +2446,13 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    `binding.submit`. Between them, other tasks and world events run in an
    order drawn from the seed, breaks included.
 
-2. **The fence goes to the binding.** Compare the recorded callback
-   tuple and authority under [vfs-contract.md](vfs-contract.md), 5.9,
-   points 2, 3 and 7. The direct mount uses its ticket under
-   [callbacks.md](callbacks.md#the-single-threaded-mount).
+2. **The fence goes to the binding.** In the simulator, `binding.submit`
+   yields first. With the baton again, check and claim in one step
+   with no yield. In process, use [vfs-contract.md](vfs-contract.md),
+   5.9, points 2, 3 and 7. Out of process, the model front end compares
+   the reply's fence epoch to the latest it applied and records
+   submission start in that step only on a match. The direct mount uses
+   [its own ticket](callbacks.md#the-single-threaded-mount).
 
 3. **A failed fence,** at the install or at submission, discards the
    reply; the read is retried, at most `fence_retries` times in all, then
@@ -2565,7 +2567,7 @@ listed with its crate.
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
 | C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
-| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
+| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | 10.5, point 9 (Callbacks C6, C7 and direct mount cases, and VFS Q9) |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |
