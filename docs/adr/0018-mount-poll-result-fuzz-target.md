@@ -44,7 +44,7 @@ that same change.
 ## Review
 
 - Class S repair verification pending. See ADR 0005's Review for the
-  Mythos and Neon verdicts on the initial proposal.
+  two verdicts on the initial proposal.
   - **Sweep.** Searched `point 6.5`, `appendix supplement`, `0017`,
     `0018` and `linux-poll-mount`. ADR 0005, sheet 31, ADRs 0008, 0010
     and 0017, and the index point to the proposed extension. The

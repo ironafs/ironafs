@@ -2401,7 +2401,9 @@ the wait. Use it only on a turn that can serve every included role.
 1. **Idle bound.** Request at most 250 ms. The proposed #476 socket-gap
    rule counts a gap after 1 boot second without an empty receive.
    Schedule a nonblocking UDP receive check every 250 boot ms while
-   idle. Keep this due time across wakes from other roles. An empty
+   idle. Keep this due time across wakes from other roles. Run the
+   check up to 1 ms early, so that its fraction needs no wait of its
+   own (point 3). An empty
    receive sampled at entry leaves
    750 ms for overrun and service. Evidence age at entry, requested
    wait, overrun and time to the next receive sample must total less
@@ -2419,7 +2421,7 @@ the wait. Use it only on a turn that can serve every included role.
    (5.3). The lab request and cutoff use boot time. Rx pacing and
    retransmission use awake time. Re-sample before waiting after due
    work and after every return. Interruption keeps the original due
-   times. Apply stop and expiry before read, send or claim. While the
+   times. While a request runs, cap any wait at 1 ms. Apply stop and expiry before read, send or claim. While the
    direct mount waits for a server answer, use row 30 as in 5.4,
    point 5, including its existing fallback. Check the stop latch each
    turn. The direct loop reads the next device frame only after settling
@@ -2466,8 +2468,8 @@ the wait. Use it only on a turn that can serve every included role.
    hangup or invalidity, and socket hangup or invalidity are terminal.
    Record a stop-channel error as failure. On a live UDP socket's
    error flag without readability, attempt one nonblocking receive to
-   take the pending error. A repeat without progress either ends
-   service or takes the bounded pause below.
+   take the pending error. A receive that returns the error is
+   progress. A repeat without progress takes the bounded pause below.
 
    Serve ready work in bounded batches with due and stop checks between
    them. If readiness persists without progress, take a `Clock::wait`

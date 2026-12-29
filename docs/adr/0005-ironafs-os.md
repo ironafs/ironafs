@@ -3358,8 +3358,8 @@ no macOS or Windows component's status: that is the owner's (below).
 
 - **Proposed (#632): points 1.3, 2, 5.2 and 5.5, row and sheet 31.**
   Class S, strongest tier. The owner accepts by approving the merge.
-  Mythos 5.2 (0 blockers, 2 majors, 6 minors) and Neon (0 blockers,
-  3 majors, 2 minors) both returned FAIL and SECURITY FAIL on the
+  `claude-code:claude-mythos-5-2` (0 blockers, 2 majors, 6 minors) and
+  `gemini:gemini-4-neon-high` (0 blockers, 3 majors, 2 minors) both returned FAIL and SECURITY FAIL on the
   initial proposal. All findings were accepted. The repair bounds
   the pause, keeps row 30 for active calls, ties the idle interval to
   the proposed #476 rule, makes the device flag an open caller proof,
