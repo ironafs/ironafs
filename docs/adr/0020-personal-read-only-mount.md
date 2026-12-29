@@ -68,8 +68,8 @@ respective formats. **OPEN.** The order below needs its own kernel evidence.
    for a call. Use the result in the same turn for the policy in force
    under N7. On presence or uncertainty, withdraw policy, fence sends
    and replies, retire the generation and close under ADR 0015.2 and
-   .4–6. The worker exits and the parent unmounts. The filesystem check
-   and the protected action are separate. See decision 18.
+   .4–6. The worker exits and the parent follows decision 4. The filesystem
+   check and the protected action are separate. See decision 18.
 
 3. **Firm. Model traffic.** Pin separate IPv4 address/port sets per build
    for location and file model peers. Use the in-process model transport.
@@ -78,77 +78,95 @@ respective formats. **OPEN.** The order below needs its own kernel evidence.
    at opening, each hand-off and again in the transport. Allow only
    location and read-only file calls, ADR 0015 callback replies to file
    model peers, and their Rx control traffic. The transport has no
-   network socket. A fatal model transport failure requests stop. Outside
-   the process, a disposable fixture signals the parent to stop on
-   fixture failure and enforces teardown.
+   network socket. On fatal transport failure the worker fences under
+   decision 2 and exits with failure. A disposable fixture signals the
+   parent on fixture failure and enforces teardown.
 
    The ordinary gate can lift disposable hosting and fixture session
    control. Actual network traffic needs a new reviewed destination
    boundary. ADR 0015's gates and the separate real-server lab permission
    retain their own scope.
 
-4. **Working. Launch and end.** One `sudo` invocation starts the small
-   parent under an `env_reset`, `NOSETENV` entry for the installed launcher.
-   The parent treats SIGINT, SIGTERM and SIGHUP as stop and ignores
-   SIGTSTP. The worker has its own process group to keep terminal signals
-   on the parent’s side. Revisit if the root-step evidence fails.
-   1. Take numeric `SUDO_UID` and `SUDO_GID`, refusing missing, invalid or
-      zero IDs. Check decision 2. Require a target directly below
-      `/mnt/ironafs-personal/<uid>/`. Its ancestors must be root-owned and
-      writable only by root, without symlinks or dot components. Lock the
-      uid directory through cleanup and refuse a busy lock. Read
-      `/proc/self/mountinfo` before touching the target and refuse an
-      existing mount. Then require an empty directory with the same
-      ownership and path checks.
-   2. Open the FUSE device. Start the fixed worker using safe `std`, with
-      the device on standard input and one end of a local stream socket
-      pair on standard output for two-way control. The parent retains the
-      other end only. User messages go to standard error. Prove that
-      `std` opens its own descriptors close-on-exec and sudo’s default
-      `closefrom` (sudoers(5)) closes inherited descriptors above standard
-      error. At entry the worker lists `/proc/self/fd` once and refuses any
-      extra descriptor apart from the one it opens and closes for the listing.
-      Both processes apply sheet 11’s dump controls first after exec. The
-      worker checks `Threads: 1` in `/proc/self/status` before and after
-      the sheet 25 drop. It verifies dump suppression, clears capabilities
-      and sets and verifies no-new-privileges before reading settings.
-      Prove dump, trace and device protection across exec and ID resets.
-   3. Under the user’s rights, the worker validates settings and sends the
-      fixed ready octet. A missing or wrong octet, startup error, timeout
-      or cancellation fails launch. Send SIGKILL to any live worker before
-      reaping, and close the device copies. Nothing is mounted yet.
-   4. Recheck absence and mount with the open device under sheet 15
-      without `allow_other`. Keep L3’s flags and 5.12’s write refusals.
-      Verify identity and flags in mountinfo, close the parent’s device
-      copy and send the serve octet. The worker waits for it before any
-      call or request. On mount, read-back or hand-off failure or
-      uncertainty, close the parent’s device copy, kill and reap the worker
-      and apply step 5’s unmount checks. A worker started by hand has no
-      mount. The root step must prove mount-after-inheritance, signal
-      routing through sudo and descriptor handling on the target.
-   5. On stop the parent sends the third fixed octet, stop. The worker
-      watches for that octet or EOF from parent death, fences and exits.
-      At the bound the parent sends SIGKILL to a live worker, then reaps.
-      This also ends a stopped worker. The parent otherwise leaves it stopped.
-      After reaping, verify mount identity and use `umount2(target, 0)`.
-      Report `EBUSY`, a missed cleanup bound or uncertain cleanup as failure.
-      Do not detach lazily. On an ordinary machine, a mount left by parent
-      death or a busy unmount needs an administrator to unmount it.
-      In disposable tests, verify the mount and holders are gone before
-      ending the session or reusing the uid. On failed cleanup, discard the
-      system and verify its kernel and holders are gone before releasing
-      the session record. Q1 and Q7 gate ordinary teardown and retirement.
+4. **Working. Launch and end.** The installed launcher has one `sudo`
+   entry with `env_reset` and `NOSETENV`. The parent applies sheet
+   11’s dump control first, then masks SIGINT, SIGTERM, SIGHUP and SIGTSTP
+   before opening anything or spawning. It takes the first three as stop
+   signals from a descriptor or equivalent handler-free wait. SIGTSTP
+   stays masked. Neither process installs a signal handler (ADR 0005.1.2).
+   The worker has its own process group and inherits the mask. The parent
+   stops it through the control channel or with SIGKILL. Revisit if the
+   root-step evidence fails.
 
-   The parent reads only fixed octets and child status from the worker.
-   The serving thread uses 5.13’s ordering, finite waits and a callback
-   turn during calls. Check stop before handing off packets or submitting
-   replies.
+   1. Check `SUDO_UID`, `SUDO_GID` and decision 2. Refuse missing, invalid
+      or zero IDs. Require a target directly below
+      `/mnt/ironafs-personal/<uid>/`. Check root-owned ancestors writable
+      only by root, without symlinks or dot components. Lock the uid
+      directory through cleanup. Read `/proc/self/mountinfo` before
+      touching the target. Refuse a mount there and require an empty
+      directory with the same ownership and path checks.
+   2. Open the FUSE device. Spawn the fixed worker with safe `std`.
+      Pass the device on stdin and one end of a local stream socket pair
+      on stdout for two-way control. The parent keeps only its end of
+      the socket. User output goes to stderr. On entry the worker applies
+      sheet 11’s dump control, then checks `/proc/self/fd` for exactly
+      descriptors 0, 1 and 2 plus the listing descriptor, which must be
+      greater than 2 and is then closed. This precedes cloning stdio or
+      dropping privilege. Check `Threads: 1` in `/proc/self/status`
+      immediately before and after the sheet 25 drop. Verify dump suppression,
+      clear capabilities and set and verify no-new-privileges before settings.
+   3. The control channel uses one fixed octet each for ready, serve and
+      stop. Within the startup bound the worker reads settings as the
+      user, sends ready and waits for serve before any call or request.
+      Send error, wrong octet or EOF ends startup. A worker started by
+      hand has no mount.
+   4. Recheck absence, mount under sheet 15 without `allow_other`, and
+      check identity and flags in mountinfo. Keep L3’s flags and 5.12’s
+      write refusals. Close the parent’s device copy and send the serve
+      octet. During startup, a stop cancels launch. Check before spawning,
+      mounting and sending serve.
+   5. Wait for worker exit or a stop signal, whichever comes first.
+      The worker’s 5.13 loop checks the channel while idle, while waiting
+      for a call, and before handing off packets or submitting replies.
+      The stop octet or EOF makes it fence and exit. Keep finite waits
+      and the callback turn during calls.
+
+   | Failure or end | Parent action | Try unmount? | Report |
+   |---|---|---|---|
+   | Before spawn succeeds | Close launch descriptors. | No. | Launch failed or cancelled. |
+   | Before ready (bad octet, EOF, error, timeout or stop) | Close the device copy, kill if live and reap. | No. | Launch failed or cancelled. |
+   | Pre-mount check fails or stop cancels mount | Close the device copy, kill if live and reap. | No. | Launch refused or cancelled. |
+   | Mount refused for certain | Close the device copy, kill if live and reap. | No. | Mount refused. |
+   | Uncertain mount or failed read-back | Close the device copy, kill if live and reap. | If verified. | Mount setup failed and cleanup result. |
+   | Serve octet not delivered or cancelled | Kill if live and reap. | If verified. | Start failure or cancellation and cleanup result. |
+   | Worker ends by itself | Reap and check mountinfo. | If verified. | Worker outcome and cleanup result. |
+   | Stop requested while serving | Send stop. Kill on timeout, including a stopped worker. Reap. | If verified. | Stop outcome, forced kill if used, and cleanup result. |
+   | Stop octet not delivered, including `EPIPE` | Skip the cooperative wait. Kill if live and reap. | If verified. | Stop delivery failed and cleanup result. |
+   | Worker not reaped within the cleanup bound | End cleanup. | No. | Worker and mount cleanup unconfirmed. |
+   | Mount already gone | Confirm absence in mountinfo. | No. | Mount absent. Preserve any prior failure. |
+   | Mount identity uncertain | Leave the target alone. | No. | Mount cleanup unconfirmed. |
+   | Mount busy | Leave the mount in place. | `umount2(target, 0)` already failed with `EBUSY`. | Cleanup failed. |
+   | Parent dies | None. The worker fences on EOF when it can run. | No. | No parent result. |
+
+   “Kill” means SIGKILL. All following waits share a cleanup deadline.
+   Unmount only after reaping and verifying this run’s mount in mountinfo.
+   Use `umount2(target, 0)` and confirm absence. Any error, uncertainty or
+   missed cleanup deadline is failure. On an ordinary machine an administrator
+   clears a mount left by parent death or failed cleanup. A disposable
+   fixture ends the session or reuses the uid only after the mount and
+   holders are gone. On failed cleanup, discard the system and verify
+   its kernel and holders are gone first. Q1 and Q7 gate ordinary use.
+
+   The root step must show mount-after-inheritance and sudo signal
+   routing, close-on-exec and sudo’s default `closefrom` (sudoers(5)),
+   closed-peer control writes returning errors without killing either
+   process, and dump, trace and device protection across exec and ID
+   resets. No settings, FUSE or network data go to the parent.
 
 | OS operation | Accepted route or approval needed before code | Supplier |
 |---|---|---|
 | Clocks, fresh randomness, dumps, mount, role IDs and capability clearance | ADR 0005 sheets 1, 8, 11, 15, 25 and 26. Qualify the personal launch and reset gaps. | Root-step and worker changes, with the #394 holds |
 | File metadata, mountinfo, lock, control stream and stdio spawn/reap/kill | Safe `std` APIs with the native checks in decision 4. | Root-step change |
-| Linux open flags and no-follow path opens, no-new-privileges, parent stop wait and unmount | Site approval and target ABI evidence under ADR 0011 before code. Includes `O_NOFOLLOW`, `O_DIRECTORY` and `O_NONBLOCK`. #394 holds remain. | Settings reader and root-step changes |
+| Linux open flags and no-follow path opens, no-new-privileges, signal masking and handler-free stop wait, unmount | Site approval and target ABI evidence under ADR 0011 before code. Includes `O_NOFOLLOW`, `O_DIRECTORY` and `O_NONBLOCK`. #394 holds remain. | Settings reader and root-step changes |
 | Worker wait on device and stop with a deadline | Site approval needed. Sheet 30 is a one-fd UDP wait. | Idle-loop change (#632 for related wait work) |
 
 ### Firm lines for this build
@@ -303,9 +321,9 @@ on missing or inconclusive evidence.
 | Disposable models and confinement (3) | Trace calls, callback replies and Rx control at each boundary. Try wrong roles, addresses and ports, then stop the fixture and fail the model transport. | Bypass a tuple check or ignore fixture stop or fatal transport failure. |
 | Unmanaged and one run (2) | Plant each path, an empty policy directory, an intermediate symlink and a boot record without state. Check startup, idle, packets and reply submission. Verify exit, no resumption and fresh identity after teardown. | Follow a symlink, skip a callback or control check, or reuse a permit. |
 | One file and written choices (1) | Check uid, type, mode, ACL mask, absolute path, final symlink, read limit and ancestor redirect. Reject IPv6, two cells, missing DNS-off and extra keys. Inspect startup notice. | Read as root, reopen after checking, accept group write or an extra byte, use DNS by default, or omit the notice. |
-| Root order and L3 (4) | Trace flags, descriptor and thread checks, competing starts and startup timeouts. Run 10.5’s set-id and write refusal cases. | Touch an occupied target before mountinfo, mount before ready, skip lock or read-back, inherit an extra descriptor, skip a thread check, reap before killing or set `allow_other`. |
+| Root order and L3 (4) | Trace flags, descriptor and thread checks, competing starts and startup timeouts. Run 10.5’s set-id and write refusal cases. | Touch an occupied target before mountinfo, mount before ready, skip lock or read-back, accept missing stderr or an extra descriptor, skip a thread check, reap before killing or set `allow_other`. |
 | O25 and O26 (4) | Test dump collector positive control, reset windows, same-uid trace and device access across exec and drop. | Omit dump disable or read-back after a reset. |
-| Fence, path, delegation and session (4, 19–22) | Test terminal signals, parent EOF, stopped worker, blocked write, busy unmount and live mappings. Test path denial apart from passed handles. Verify fixture teardown before session end. | Ship data after stop, reap a stopped child without killing it, admit extra path authority or hide a busy mount with lazy detach. |
+| Fence, path, delegation and session (4, 19–22) | Exercise Decision 4’s failure rows, masked signals, closed control channel, blocked write and live mappings. Test path denial apart from passed handles and fixture teardown before session end. | Install a handler, wait unbounded after SIGKILL, skip cleanup on worker exit or `EPIPE`, or hide a busy mount with lazy detach. |
 
 ADR 0015's [Prerequisites](0015-callback-admission.md#prerequisites) define
 the row triggers, suppliers and only evidence-gathering exceptions. Each row
@@ -344,6 +362,9 @@ mount flags, launcher, fixture and client revision for every target.
 - Second review by Gemini 4 Neon on `f7f98ae2`: four majors and two minors.
   Specified stop, descriptor and policy checks, completed the coupling
   table and audit price, preserved the lab option and restored the base pin.
+- Third review by Gemini 4 Neon on `7a2044ee`: two majors and one minor.
+  Made signal handling handler-free, specified bounded failure paths and
+  ordered the parent and worker entry checks.
 - Before merge, record two independent strongest-tier reviews by families
   that wrote neither the ADR nor the changed lines, and a security review.
   Run `reuse lint` and `cargo xtask check`.
