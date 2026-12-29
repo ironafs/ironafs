@@ -557,27 +557,25 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    Handle retirement is as above.
 
    **Lab trial of ADR 0019** `[ADR 0019, point 2: Firm]`. Keep one
-   immutable location record: read/write, read-only, backup and release
-   clone ids, volume type, site server, partition and release state.
-   Start only from an accepted, ticket-checked entry with every value
-   established and no site release flag. Read-only id zero is unknown. Zero backup
-   or release clone ids mean absence. Images and eligible opens require
-   this record. Without it answer fresh. Drop it when the last of these
-   goes, or at request end if neither was kept.
+   fixed location record: the 197 raw words after the name (w65 to w261)
+   from an accepted, ticket-checked entry, with its checked site address
+   route. Only the layouts that [VL/FS §5.4 point 11](vl-fs-read.md#54-decoding)
+   qualifies for read/write can start it. Their selected site carries
+   no release flag. Without the record, answer fresh and keep neither
+   images nor eligible opens. Drop it when the last of these goes, or
+   at request end if neither was kept. See B12 for observed stability.
 
-   Before any missing-value, site or address refusal, compare all known
-   values of every accepted entry with a valid ticket against the
-   record, all live handle copies and earlier checked entries of the
-   request. The comparison ignores retained proof's count and period.
-   A release flag differs from `none`. Missing evidence follows point 6
-   and supplies no new retained proof.
+   Before any missing-value, site or address refusal, compare every
+   accepted, ticket-checked entry with the record word for word,
+   including entries in other layouts. Separately compare all known
+   values from point 4 with all live handle copies and earlier checked
+   entries of the request. Neither comparison depends on count or period.
 
-   For checked T1–T4, T7 or T8, including point 2's read/write id
-   mismatch, replace single-handle retirement. Advance the run-wide
-   count once, discard the record and all images, and finish every
-   handle and snapshot before replying. The finder gives `Stale`
-   without retry. Preserve release cleanup. Only a later request's
-   own entry can start a new record.
+   Any differing word or checked T1–T4, T7 or T8, including point 2's
+   read/write id mismatch, advances the run-wide count once. Discard the
+   record and all images and finish every handle and snapshot before
+   replying. The finder gives `Stale` without retry. Preserve release
+   cleanup. Only a later request's own entry can start a new record.
 6. **Missing evidence** `[ADR 0016, point 1: Firm]` is neither a match nor a
    difference: a lookup that failed or was refused, a value that is not known,
    no usable site or address. It fails the operation and finishes nothing. The
@@ -1862,6 +1860,7 @@ induced failed item.
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
 | B11 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28, 12.1 | 5.4, 5.8, 6, 10.5, Q6, Q8 |
+| B12 | OBSERVED | Kept lab recordings, including the speed run of 2026-12-29, 12.1 | 5.6 |
 | O2 | OWN | #625, command counts used to set the kernel test bounds | 10.5 |
 | E73 | DOCUMENTATION | `fuse(4)`, Linux man-pages 6.19, 2026-02-08, register row E73, FUSE_ACCESS | 5.8 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
@@ -1946,6 +1945,14 @@ exact ranges and read proofs, crossed between two volumes on the same
 file server, and admitted `cd` through that crossing. It also ended by
 itself near the sending mark in a separate recording. See the
 [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
+
+**B12. Location reply stability.** In one direction of the kept
+2026-12-29 speed-run capture, 8,227 replies for one volume had the same
+197 words after the name. Every volume in the other kept recordings
+examined had one version of those words per recording, including a run
+in which files changed on the server. The counts used hashes alone.
+MISSING: whether a move, a release, a restore or a re-creation of the
+volume always alters those words.
 
 ## 13. Open questions
 

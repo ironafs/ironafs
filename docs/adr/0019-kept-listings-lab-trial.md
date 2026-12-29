@@ -115,6 +115,8 @@ Reusing locations to choose a server needs its own ADR.
   the last check.
 - One checked incarnation difference in an unauthenticated reply ends
   every trial handle, including open files, and gives the finder `Stale`.
+- A changed location word can end all trial handles and kept listings
+  even when the change has no meaning for the volume.
 - Synthetic bytes can reach swap, a hibernation image or a dump. The
   trial keeps no disk cache or journal. Capacity can force a fresh Start.
 - Without keepalives another writer may wait, as ADR 0015 row 7 records.
