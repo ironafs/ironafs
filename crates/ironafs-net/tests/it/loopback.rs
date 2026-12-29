@@ -394,6 +394,14 @@ fn recover_datagram(
 fn recover_datagram_keeps_datagram_after_wait_error_hint_and_rejects_other_errors() {
     let mut bytes = [0; RECEIVE_SIZE];
     let peer = at(7000);
+    let deliver_alive = |buf: &mut [u8; RECEIVE_SIZE]| {
+        buf[..5].copy_from_slice(b"alive");
+        Ok(Some(Received {
+            len: 5,
+            cut: false,
+            peer,
+        }))
+    };
     let mut waits = 0;
     let mut receives = 0;
     let read = recover_datagram(
@@ -409,12 +417,7 @@ fn recover_datagram_keeps_datagram_after_wait_error_hint_and_rejects_other_error
         |buf| {
             receives += 1;
             if receives == 1 {
-                buf[..5].copy_from_slice(b"alive");
-                Ok(Some(Received {
-                    len: 5,
-                    cut: false,
-                    peer,
-                }))
+                deliver_alive(buf)
             } else {
                 Ok(None)
             }
@@ -437,12 +440,7 @@ fn recover_datagram_keeps_datagram_after_wait_error_hint_and_rejects_other_error
             if step == 1 {
                 Err(Udp4Error::System(ErrorKind::ConnectionRefused.into()))
             } else {
-                buf[..5].copy_from_slice(b"alive");
-                Ok(Some(Received {
-                    len: 5,
-                    cut: false,
-                    peer,
-                }))
+                deliver_alive(buf)
             }
         },
         || {},
@@ -459,12 +457,7 @@ fn recover_datagram_keeps_datagram_after_wait_error_hint_and_rejects_other_error
                 if bad_receives == 1 {
                     Err(Udp4Error::System(ErrorKind::InvalidInput.into()))
                 } else {
-                    buf[..5].copy_from_slice(b"alive");
-                    Ok(Some(Received {
-                        len: 5,
-                        cut: false,
-                        peer,
-                    }))
+                    deliver_alive(buf)
                 }
             },
             || {},
