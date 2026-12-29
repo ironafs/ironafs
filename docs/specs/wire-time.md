@@ -751,9 +751,7 @@ From the working decisions this rests on:
 
 - ADR 0004, C26: "the specification gate of C25 shows a restore
   discriminator."
-- ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
-  tests show a clock below does not behave as its documentation says,
-  or a supported target lacks a valid pair."
+- [C37 clock and wake triggers](../adr/0004-architecture-1-core.md#c37-three-clocks-behind-one-seam).
 - ADR 0004, C38: "the wire time table (C6) shows a field whose published
   definition this rule cannot represent."
 - ADR 0004, C46: "a layer's error mapping cannot express a contract

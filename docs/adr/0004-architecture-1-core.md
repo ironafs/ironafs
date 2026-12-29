@@ -223,11 +223,10 @@ mechanism that cannot sit behind the existing seam.
 
    The clock driver inherits the workspace's unsafe ban and has no build
    script or features. Its only normal dependencies are `ironafs-time`
-   and, declared for the targets whose raw pair it supplies (Linux
-   first), `ironafs-os`. On other targets the driver builds without a
-   host source. It has no build dependencies. For its own tests and #156
-   conformance it may use `ironafs-test-support` as its sole development
-   dependency.
+   and, under `cfg(target_os = "linux")` first, `ironafs-os`. Later targets
+   join with their raw pairs. It has no build dependencies. For its own
+   tests and #156 conformance it may use `ironafs-test-support` as its sole
+   development dependency.
 
    Only the composing programs `ironafs-rx-lab` and, later, `ironafsd`
    may declare a normal edge to the clock driver. No crate declares a
@@ -1958,8 +1957,13 @@ the watch protocol and bounded resampling.
 
    The core applies the trust and deadline consequences through the seam.
    Only the driver may bypass it to read raw clocks for client use. The
-   driver's public items are the clock type, its constructor over the
-   host's clocks and one pause of the length asked for a composing
+   clock type and host constructors exist only on targets with a raw pair
+   (Linux first). The polling constructor comes first. The threaded wait
+   adds a second constructor and a per-instance count of refused registrations.
+   Construction fixes the wait without a feature or runtime switch.
+   Constructors take no sample and cannot fail. The composing program
+   must obtain C37.5's valid sample to start. On all targets the driver
+   exposes one pause of the length asked for a composing
    program's helper threads, which reads no clock, moves no count and
    judges no deadline. The raw source, host reads and wall read are private. Scripted
    cases are unit tests in their own file (coding standards rule 15).

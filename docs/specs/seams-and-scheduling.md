@@ -421,7 +421,10 @@ encoding is the simulator's specification's.
    procedure descriptors, caps and a reply template and knows no AFS.
    `ironafs-net` supplies the Linux IPv4 UDP sockets.
    The unpublished test-only `ironafs-rx-lab` joins them. Its clock
-   adapter and scripted tests move under C37.8. The driver's pause
+   adapter and scripted tests move under C37.8 with checked doubt and
+   episode increments (§6, point 6). Test that overflow preserves the
+   prior counts and history and latches the instance failed, so good raw
+   reads still give no stamp and an uncancelled wait fails. The driver's pause
    replaces the lab's `OsTime.sleep` calls. Keep the short
    sample-state lock for `Send + Sync` and release it before a pause
    or watch operation. The lab holds the 65538 and 213 descriptors, the
@@ -2347,16 +2350,17 @@ encoding is the simulator's specification's.
 
 1. **`Clock::wait`** uses the full evaluation of 5.3, point 4 and
    `Deadline::evaluate_wait` in the one-thread mapping and the daemon's.
-   The one-thread programs request the smaller of 1 ms and the time left.
+   The polling constructor selects a wait without registration and pauses
+   capped by 1 ms and the time left, even after the threaded constructor arrives.
    For a bounded pause in 5.7a the mount passes the stop watch as
    `cancel` and leaves `signal` unset. A stop during the pause is seen
    when it returns, subject to host delay. If the awake clock itself
    runs backwards, an awake wait can last until its deadline by that
    clock, bounded in the lab by the independent cutoff.
 
-   Add the condition variable, wake generation,
-   registration and deregistration, and registration-full fallback
-   of 5.3, point 3 with the threaded daemon. Each daemon block lasts at
+   The daemon constructor selects the threaded protocol of 5.3, point 3.
+   The daemon reads C37.8's refusal count and logs the defect on an
+   increase, outside the wait and with no callback. Each daemon block lasts at
    most the smaller of the time left on the deadline's clock and one
    slice (an initial setting of one second, measured on resume and under
    idle load), then the wait evaluates again. The time left comes from
@@ -2731,11 +2735,11 @@ listed with its crate.
 
 `check-deps` classifies `ironafs-clock` as a driver and checks C4.3 with
 one dedicated rule over its targets, features and dependency declarations
-in both directions, by kind and package identity, including declarations
+in both directions, by kind, package identity and target predicate, including declarations
 Cargo leaves unresolved. Plant each break of the rule in its own fixture:
 
 - New member with the lab's normal edge under the old policy.
-- A build script, a feature, an unconditional OS dependency and an
+- A build script, a feature, an OS edge ungated or under `cfg(all())`, and an
   `ironafs-clock`-to-`ironafs-sync` normal edge (classify sync in the fixture).
 - A driver build dependency, a second development dependency and test
   support in a normal or build table. Keep the OS-to-time refusal.
@@ -2761,13 +2765,18 @@ The row affects only pure-source checks. Apply three separate rules:
   trait rename, glob and cfg-gated import) and a second provider in the
   lab's library, with passing controls for these roles, test targets and
   `cfg(test)` modules.
-- A source scan permits naming `ironafs_os::read_clock` only in
-  `ironafs-os` and `ironafs-clock` and keeps the driver's raw reads private,
-  with plants through a re-export and a wrapper plus a public raw read
-  in the driver and a lab call of it (the Linux-only function cannot
-  go in the shared `clippy.toml`).
-- Accept the allowance for `SystemTime::now` only at the driver's one
-  wall read, with a misplaced allowance planted in another crate.
+- Scan every target of every crate, including tests, benchmarks, examples
+  and binaries. Only `ironafs-os` and `ironafs-clock` may name
+  `ironafs_os::read_clock`. Reject driver re-exports of OS items and public
+  items beyond C37.8. Plant a raw read in an outside test target, reads
+  through a re-export and a wrapper, `pub use ironafs_os::*`, an extra
+  public helper, and a public raw read with a lab caller. The binding
+  tests pass. The Linux-only function stays out of the shared `clippy.toml`.
+- Scan non-test source for references to `SystemTime::now` and `SystemTime::elapsed`,
+  allowed only at the driver's private wall read and in `ironafs-bans-canary`.
+  Non-reading uses pass. Plant direct reads under item and statement allowances,
+  a renamed import, a glob import and a second driver read. Keep the shared
+  lint and its other allowances, with an existing one as a passing control.
 
 Keep the census entries for the test roles and review the forwarding
 adapter's delegation. These source checks do not expand macros, so

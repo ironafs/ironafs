@@ -630,14 +630,16 @@ invariant.
   the executable would require sharing or moving it when the daemon arrives.
   Evidence inspected at `6a2e969b`: the lab adapter, `ironafs-time`'s
   seam and #497 wait evaluation, the Linux raw reads and the xtask checks.
-  C4.3 adds the driver row and its edges. C4.7 names the production
+  C4.3 adds the driver row and its edges, with the OS edge target-gated. C4.7 names the production
   `Clock`'s home. C37.2 states the raw pairs and wall conversion. C37.8
-  adds the wrapper's surface and instance rules. C4 and C37 add triggers.
+  adds the wrapper's surface, instance rules, wait constructors, startup
+  and refusal count. C4 and C37 add triggers.
   The sweep searched `0004`, `C4.7`, `C37`, production clock, clock adapter,
   `read_clock`, `Waker`, condition variable, `IMPLEMENTERS` and the wake
-  tests. It covers the ADR index, seams and its trigger links and Q16,
+  tests, and `SystemTime`. It covers the ADR index, seams and its trigger links and Q16,
   first mount, testing's benchmark edge and trigger link, and the
-  opaque-reference quote. ADR 0005 covers the raw bindings. Historical
+  opaque-reference quote. DNS, keepalive, VFS and wire-time link to C37's
+  triggers. ADR 0005 covers the raw bindings. Historical
   evidence retains its original implementation. The driver change updates
   `crates/ironafs-time/src/lib.rs`'s crate documentation,
   `crates/xtask/src/seams.rs`'s `IMPLEMENTERS` row and
