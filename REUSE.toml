@@ -23,6 +23,7 @@ path = [
   "crates/ironafs-os/sites.json",
   "docs/reviews/evidence/269/macos-baseline.txt",
   "docs/reviews/evidence/269/measure-356.txt",
+  "docs/reviews/evidence/632/hosted-results/*/fuse-readiness.jsonl",
   "crates/xtask/tests/fixtures/cell/apt-update-*.txt",
   "crates/xtask/tests/fixtures/cell/dpkg-query-*.txt",
   "crates/xtask/tests/fixtures/cell/print-uris-*.txt",
