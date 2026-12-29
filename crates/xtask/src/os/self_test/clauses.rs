@@ -1443,6 +1443,17 @@ const POINTER_PLANTS: &[(&str, &str, &[Edit], &str, &str)] = &[
         "call poll occurrence 1, operand 0,",
         VALUE_PROOF,
     ),
+    (
+        "preset_mount_poll_excluded_output",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 0,",
+            "fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 1,",
+        )],
+        "call poll occurrence 1, operand 0,",
+        PREDICATE,
+    ),
 ];
 
 fn object_cases(
@@ -2639,6 +2650,13 @@ linux_gnu|linux-fdpass|linux_fdpass::send_message|call sendmsg|1|1|pointee(sendm
 linux|linux-mount|linux_mount::mount|call mount|1|-|-
 linux|linux-mount|linux_mount::mount|call mount|1|3|arg(mount, 3, bits(MS_NOSUID, MS_NODEV))
 linux|linux-mount|linux_mount::mount|call mount|1|2|pointee(mount, 2, c_string(\"fuse\"))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|-|-
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|1|arg(poll, 1, one_of(3, 4))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|2|arg(poll, 2, at_least(1))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|2|arg(poll, 2, at_most(250))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|0|pointee(poll, 0, length(4))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|0|pointee(poll, 0, every_field(events, eq(POLLIN)))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|0|pointee(poll, 0, every_field(revents, eq(0)))
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|-|-
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|1|arg(poll, 1, eq(1))
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|2|arg(poll, 2, eq(1))

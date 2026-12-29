@@ -330,7 +330,7 @@ jobs:
       contents: read
     env:
       TARGET: ${{ matrix.target }}
-      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-mount linux-poll-read
+      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-mount linux-poll-read linux-poll-mount
       WITHHELD: ${{ matrix.withheld }}
       NATIVE_TESTS: >-
         linux_clock::tests::read_clock_boot_advances_and_never_goes_back
@@ -356,6 +356,8 @@ jobs:
         linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole
         linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived
+        linux_poll_mount::tests::kernel::closed_stop_reports_hangup
+        linux_poll_mount::tests::kernel::native_wrapper_refuses_out_of_range_intervals
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -740,7 +742,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.arch }}
-      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-mount linux-poll-read
+      SITES: linux-clock linux-random unix-nodump linux-dontdump linux-peercred linux-fdpass linux-udp6 linux-statvfs linux-mount linux-poll-read linux-poll-mount
       NATIVE_TESTS: >-
         linux_clock::tests::read_clock_boot_advances_and_never_goes_back
         linux_clock::tests::read_clock_awake_advances_and_never_goes_back
@@ -765,6 +767,8 @@ jobs:
         linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole
         linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived
+        linux_poll_mount::tests::kernel::closed_stop_reports_hangup
+        linux_poll_mount::tests::kernel::native_wrapper_refuses_out_of_range_intervals
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -909,6 +913,10 @@ jobs:
               linux_poll_read::tests::stand_in::interrupted_returns_without_retrying \
               linux_poll_read::tests::stand_in::error_flags_without_pollin_return_socket_error \
               linux_poll_read::tests::stand_in::failed_and_unexpected_results_surface_with_details \
+              linux_poll_mount::tests::stand_in::wrapper_passes_matching_descriptors_and_routes_results \
+              linux_poll_mount::tests::stand_in::invalid_waits_are_refused_before_poll \
+              linux_poll_mount::tests::stand_in::interruption_uses_errno_once_and_never_retries \
+              linux_poll_mount::tests::stand_in::only_minus_one_reads_errno \
               mem_wipe::tests::wipe_zeroes_every_byte_of_every_length_from_0_to_257; do
               grep -q "^test $test \.\.\. ok$" "miri-$target.log"
             done
