@@ -11,12 +11,14 @@ Class S, text only: `docs/specs/callbacks.md` 5.1.1 and Q12,
 
 | Round | Revision | Seat | Verdict | Security |
 |---|---|---|---|---|
-| 1 | `7e58324b` | `gemini:gemini-4-neon-high` | FAIL 2/2/2 | not given |
+| 1 | `7e58324b` | `gemini:gemini-4-neon-high` | FAIL 2/2/2 | FAIL* |
 | 1 | `7e58324b` | `claude-code:claude-mythos-5-2`* | FAIL 0/1/6 | PASS* |
 | 2, fix round 1 | `8efac0f3` | `gemini:gemini-4-neon-high`* | PASS 0/0/0 | not given |
 | 2, fix round 1 | `8efac0f3` | `claude-code:claude-mythos-5-2`* | PASS 0/0/2 | PASS* |
-| 3, whole change after the join with #476 | base `2403a7e639382a1af667bbe0d660481e7c0ad078`, head `9f3209165b7dbe22eca3d18dca38a2f7b796dba0` | `gemini:gemini-4-neon-high`*, fresh session | FAIL 0/5/2 | PASS* |
-| 4, fix round 2 | @@FIX@@ | `gemini:gemini-4-neon-high`* | @@LAST@@ | @@LASTS@@ |
+| 3, whole change after the join with #476 | base `2403a7e639382a1af667bbe0d660481e7c0ad078`, head `9f3209165b7dbe22eca3d18dca38a2f7b796dba0`, tree `0cac437991a9fceb63f31fa79623608335e2bd4e` | `gemini:gemini-4-neon-high`*, fresh session | FAIL 0/5/2 | PASS* |
+| 4, fix round 2 | `2918e886`, tree `9855e75b6ca0ef2012864f18112c5741fa17d370` | `gemini:gemini-4-neon-high`* | FAIL 0/4/1, all on this record | PASS* |
+| 4, fix round 2, specifications only | `2918e886` | `claude-code:claude-mythos-5-2`* | PASS 0/0/1 | PASS* |
+| 5, fix round 3: this record and one sentence of the mount page | @@FIX@@ | `gemini:gemini-4-neon-high`* | @@LAST@@ | @@LASTS@@ |
 
 Counts are blockers, majors and minors. `*` marks a use that is
 uncalibrated on IronAFS. Every seat read the repository. Quota headroom was
@@ -25,16 +27,36 @@ not reported.
 - **Authors.** `codex:gpt-6.2-sol` (xhigh, codex CLI) wrote the text. The
   maintainer's session, `claude-code:claude-opus-5-6`, wrote the issue's
   brief, which was reviewed before it was filed, decided on the findings, and
-  wrote the wording at `4acacd05`, the repairs of round 3 and this record.
+  wrote the wording at `4acacd05`, the repairs of rounds 3 and 4 and this record.
 - **First seat and security review.** `gemini:gemini-4-neon-high` (high). Its
   family wrote none of this change.
 - **A departure for the owner to accept.** Criterion 5 of the issue asks for
-  two families that did not write the text. Gemini is one. The second read is
-  by `claude-code:claude-mythos-5-2`, at its lane's default effort (not
-  reported). It ran before `4acacd05`, but its family has since written the
-  wordings named above, so it is not independent of the final text and is not
-  listed in `AI-Reviewed-by:`. GLM had scarce quota until 2026-12-31, and
-  DeepSeek is used only when the owner asks for it.
+  two families that did not write the final text. Gemini is the only one that
+  has reviewed it. The second read is by `claude-code:claude-mythos-5-2`, at
+  its lane's default effort (not reported). Its family wrote the wording at
+  `4acacd05`, the repairs at `2918e886`, two of them of major findings, and
+  the sentence added after round 4, so
+  it is not independent of the final text and is not listed in
+  `AI-Reviewed-by:`. Where an issue's own plan is stricter, the workflow keeps
+  both seats independent and the change waits (`docs/workflow.md`, section 2,
+  "The second seat"). GLM had little quota before 2026-12-31, and DeepSeek was
+  not run. Landing with Gemini alone needs the owner's acceptance.
+
+## Whole-change read
+
+`gemini:gemini-4-neon-high`, high, in a fresh session, at the base, head and
+tree of round 3 above. It read the full difference, this record, the records
+of #476 and of the mount's issue briefs, and the review index; `callbacks.md`,
+`rx.md`, `first-read-only-mount.md` and `seams-and-scheduling.md`; ADR 0006,
+0015 and 0016; `docs/workflow.md`; the client's `owner/transport.rs` with its
+tests; and `packet.rs` of the Rx crate.
+
+Round 4 checked the repairs at `2918e886` against the same base and passed
+the specifications: no finding there and SECURITY PASS for the whole change.
+Its five findings are about this record. After it only one sentence of the
+specifications changed, in `first-read-only-mount.md` 5.2, point 7.3, and
+round 5 checked it. On that basis the read of the specifications is carried
+forward.
 
 ## Findings and what became of them
 
@@ -42,24 +64,39 @@ not reported.
 |---|---|---|---|
 | 1, Gemini, blocker · packet types that no evidence settles were exempt | pre-existing | contract | Only ACK and ABORT are exempt, each with its own observations. |
 | 1, Gemini, blocker, and Mythos, major · jumbo-marked data was exempt on the sponsored path | pre-existing | contract | It counts in both directions on both paths. |
-| 1, Gemini, major · the identity exception left user status and bytes 24 and 25 unchecked | pre-existing | contract | Both must be zero. |
-| 1, Gemini, major · data from a server passed with unassigned flag bits set | pre-existing | contract | Bits `0x10`, `0x20`, `0x40` and `0x80` must be clear. |
-| 1 · a complete packet too short to hold a type was exempt on the sponsored path | pre-existing | contract | It counts on both paths. |
-| 1, both · failure rates were called upper bounds | pre-existing | correctness | Corrected in the note on #631, outside this change: estimates, acknowledgement rounds charged, two strict bounds with their conditions. |
+| 1, Gemini, major, first half · the identity exception left user status and bytes 24 and 25 unchecked | pre-existing | contract | Both must be zero. |
+| 1, Gemini, the same major, second half · data from a server passed with unassigned flag bits set | pre-existing | contract | Bits `0x10`, `0x20`, `0x40` and `0x80` must be clear. |
+| 1, the controller's decision, no reviewer's finding · a complete packet too short to hold a type was exempt on the sponsored path | pre-existing | contract | It counts on both paths. |
+| 1, Gemini, major, and Mythos, minor · failure rates were called upper bounds | pre-existing | correctness | Corrected in the note on #631, outside this change: estimates, acknowledgement rounds charged, two strict bounds with their conditions. |
 | 1, Mythos, minor · the check after a reported loss had no checkable result | pre-existing | consistency between parts | Restored, with the model's verdict for a loss that nobody reports. |
-| 1, both, minors · the comparison after the final drain, a citation, F92 missing from section 9, one number | pre-existing | other | Repaired. |
+| 1, both, minors · the comparison after the final drain, two citations, a near miss the driver cannot produce, F92 missing from section 9 | pre-existing | other | Repaired. |
+| 1, both, minors · in the note on #631, outside this change: one number, and the assumed file tree and kernel | pre-existing | other | The number is corrected. The assumption is stated, and a pinned run is owed below. |
 | 2, Mythos, minor · a planted fault no longer named the jumbo reading | introduced by fix round 1 | other | Named, `4acacd05`. |
 | 2, Mythos, minor · the author's report called the owed code work "sponsored" only | introduced by fix round 1 | other | "What is owed" below names the owner's receive check, which both paths use. |
-| 3, major · F92 asked today's silent mount for a loss report that 5.10, point 5 does not count | introduced by the join with #476 | consistency between parts | The loss cases run on an owner with idle service. |
-| 3, major · 5.2, point 7.3 implied object, volume and server counters on this mount | introduced by the join with #476 | correctness | The run-wide count stands in for them. |
+| 3, major · F92 asked today's silent mount for a loss report that 5.10, point 5 does not count | pre-existing, sharpened in fix round 1 | consistency between parts | The loss cases run on an owner with idle service. |
+| 3, major · 5.2, point 7.3 implied object, volume and server counters on this mount | pre-existing | correctness | The run-wide count stands in for them. |
 | 3, major · this record left out authorship, calibration, route and effort | pre-existing in the record | contract | Added above. |
 | 3, major · "What is owed" left out two gaps of the code | pre-existing in the record | contract | Added below. |
 | 3, major · this table mixed two findings, left out one, and gave no origins | pre-existing in the record | contract | Corrected. |
 | 3, minor · the glossary's suspect count was out of date | introduced by fix round 1 | consistency between parts | Points to the rule. |
 | 3, minor · the scope line left out edited sections | pre-existing in the record | other | Added. |
+| 4, major · this record blamed the join with #476 for two majors of round 3 | introduced by fix round 2 | correctness | The join changed no file. Both stood in the text of `7e58324b`, and rounds 1 and 2 missed them. |
+| 4, major · round 1's security verdict was recorded as not given | pre-existing in the record | correctness | It was FAIL. |
+| 4, major · the whole-change read lacked its tree and the files read | pre-existing in the record | contract | Added above. |
+| 4, major · the departure misstated the workflow's rule for DeepSeek and what Anthropic wrote | introduced by fix round 2 | contract | Rewritten above. |
+| 4, minor · round 1's findings were attributed wrongly | introduced by fix round 2 | correctness | Corrected. |
+| 4, Mythos, minor · 5.2, point 7.3 no longer said that a read keeps the other checks of callbacks.md, 5.1.1 | introduced by fix round 2 | contract | Said, in words that fit the sentence before it: the count stands in for the daemon's counters only. |
 
-Majors and blockers by reading: Gemini 4, 0, 5; Mythos 1, 0. Of the five, two
-came from the join with newer rules and three concern this record.
+Blockers and majors by reading: Gemini 4, 0, 5, 4; Mythos 1, 0, 0. Of round 3's
+five, two were defects of the specification that the earlier rounds had missed
+and three were in this record. All four of round 4 are in this record. The
+specifications have had no blocker or major since `2918e886`.
+
+Fix round 3 corrects this record and adds that one sentence. For it the maintainer's session relies
+on what the owner wrote on 2026-12-24: "if we need more then 2, you can decide
+if you think a few more rounds might get us there or we need to do something
+else". That is a standing permission. It names no change and was not given for
+this one, so the owner accepts its use here with the merge.
 
 ## What is owed
 

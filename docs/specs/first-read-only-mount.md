@@ -226,7 +226,8 @@ purges, writes, other systems or layers in their own process.
       applies through that drain. On this mount the run-wide count
       stands in for the daemon's object, volume and server counters in
       callbacks.md, 5.1.1, beside this section's ticket, policy, rights
-      and submission checks.
+      and submission checks. Every other check that callbacks.md, 5.1.1
+      asks of a reachable read stays.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
 
