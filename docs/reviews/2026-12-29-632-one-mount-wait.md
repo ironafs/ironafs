@@ -12,9 +12,9 @@ target follow owner acceptance and the ADR 0011 pin.
   and the evidence page. The controller, `claude-code:claude-opus-5-6`, wrote
   the four wording changes at `826c0307`, small edits inside `93ab0623` and
   `89abc118`, and the corrections after the last read: in this record, in
-  ADR 0005's Review entry, in the evidence page and, when joining `main` at
-  `4dbbe46b` and after the read of that join, in `seams-and-scheduling.md`,
-  5.7a. Its family also wrote parts of ADR 0005 as it stood before, among
+  the Review entries of ADR 0005 and ADR 0018, in the evidence page and, when
+  joining `main` at `4dbbe46b` and after the read of that join, in
+  `seams-and-scheduling.md`, 5.7a and section 14. Its family also wrote parts of ADR 0005 as it stood before, among
   them points that this change amends. The join at `f3226ccc` adds the mount
   brief review record; the join at `4dbbe46b` brings in the common callback
   rules (#476, `2403a7e6`).
@@ -115,11 +115,18 @@ Read: the issue; ADR 0004 and its first part, 0005, 0008, 0010, 0011, 0017,
 modules and the fuzz manifest reader; this record, five earlier review
 records or evidence pages; and all of `evidence/632`.
 
-The same family then checked the corrected record at `96e3e3e5` and
-`885a3044`, and read the whole change again, in a fresh session, after the
-join with #476: base `2403a7e639382a1af667bbe0d660481e7c0ad078`, head
-`4dbbe46b612a774e2efb58ff9c805c874ede7ba3`. **FAIL 0/2/3, SECURITY FAIL**:
+The same family then checked the corrected record at `96e3e3e5`
+(FAIL 0/1/3, SECURITY PASS) and `885a3044` (FAIL 0/1/2, SECURITY PASS), and
+read the whole change again, in a fresh session, after the join with #476:
+base `2403a7e639382a1af667bbe0d660481e7c0ad078`, head
+`4dbbe46b612a774e2efb58ff9c805c874ede7ba3`, candidate tree
+`c311487fc2f3d3d8b9d52ec5db4417cff0409b91`. **FAIL 0/2/3, SECURITY FAIL**:
 the join left one rule of the wait against the rule that had just landed.
+
+It read the full difference and the branch's history, the files above, and
+`callbacks.md`, `fuse-codec.md`, `testing.md`, the review index, the records of
+#476 and of the mount's issue briefs, `poll_read.rs`, `fuzz/decoders.tsv` and
+the remaining `xtask` modules for the operating system.
 
 | Pin | Grade | Origin | Kind | Finding and disposition |
 |---|---|---|---|---|
@@ -139,7 +146,12 @@ the join left one rule of the wait against the rule that had just landed.
 | `4dbbe46b` | minor | pre-existing | contract | ADR 0005 and ADR 0018 called the final read still due. Corrected. |
 | `4dbbe46b` | minor | pre-existing in the record | contract | The comparison by hand left out `REUSE.toml` and the scripts. Added. |
 
-The repairs of the last five were checked by the same family: @@LAST@@
+The repairs of the last five were checked by the same family at
+`56f4b4c7130ba9d29e29a65c462468531e87f4a4`: **PASS 0/0/2, SECURITY PASS**. It
+closes all five and holds the whole-change read for this head, tree
+`c01bcffe536773652541b527066de162c2ef040d`, as passed. Its two minor findings
+were gaps in this record: the tree, the files read and two verdicts above, and
+two one-line edits missing under Authors. Both are filled in.
 
 ### Convergence and permission
 
