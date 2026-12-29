@@ -94,9 +94,9 @@ purges, writes, other systems or layers in their own process.
   **parent** that mounts and unmounts and a **child** that serves (5.4).
 - **Ticket:** what the owner notes when it hands a call to the transport, and
   compares when the reply is used.
-- **Suspect count:** the owner's one number for the whole run, raised by every
-  packet that may start a server's call, but for the one exact question that
-  callbacks.md, 5.1.1, exempts.
+- **Suspect count:** the owner's one number for the whole run, raised as
+  callbacks.md, 5.1.1 requires ("Which datagrams raise the count" and, with
+  idle service, "The single-threaded mount").
 - **Accepted:** said of a reply that the kernel took whole (5.2, point 8).
 - **Finished:** said of a handle with a known location difference in any
   of its bound volumes (5.6). Only a release is left for it.
@@ -223,8 +223,10 @@ purges, writes, other systems or layers in their own process.
       Compare the count now, after the final drain in point 7.1,
       with the count bound at first hand-off.
       The [receive rule](callbacks.md#which-datagrams-raise-the-count)
-      applies through that drain. The count supplements the object,
-      volume, server and submission checks in callbacks.md, 5.1.1.
+      applies through that drain. On this mount the run-wide count
+      stands in for the daemon's object, volume and server counters in
+      callbacks.md, 5.1.1, beside this section's ticket, policy, rights
+      and submission checks.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
 
@@ -1565,7 +1567,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F89 | give the request 1,750 ms left at the fit sample and keep a handed batch silent. Separately set the send margin above an otherwise eligible kind interval or make each deadline calculation fail alone. Observe the decision at fit, before submission to the owner | the kind deadline is 750 ms after the fit sample and bounds the silent call. The margin fails at fit. Each arithmetic failure rejects deadline construction before the interval or send checks. The refusal cases leave all kinds unknown with no submission, hand-off or kind failure recorded | kind deadline construction | use a full second despite the request deadline, rely on the owner's later margin check or use unchecked arithmetic |
 | F90 | cross a held fileserver page ticket while Batch 1 is active. Separately cross it after fit and before Batch 1 starts, and after Batch 1 settles cleanly but before Batch 2 starts, so the next kind call has no crossed ticket of its own. In each case keep the next batch ready within the send bounds | no hand-off for Batch 1 when crossed before it starts, or for Batch 2 in either of the other cases. The original page fails the last check with `Stale` | held page tickets before each batch | defer the page ticket check until claim or check only the kind call's ticket |
 | F91 | make the driver fit zero entries on a `Continues` page | `EINVAL` with no call to `directory_kinds` | D zero fit | ask for kinds at zero fit or encode an empty success |
-| F92 | run callbacks.md 5.1.1's packet and loss cases in the model and on the service loop. Repeat with a break, a loss report or just the harmless control in the final drain. Fill a drain with uncounted input | the break or report crosses the ticket. The control succeeds if the drain rests. A full drain refuses. The model marks unreported loss as lost and refuses success (Rx Q28) | receive through claim | compare before draining, treat the limit as empty, or equate drained with loss-free |
+| F92 | run callbacks.md 5.1.1's packet cases in the model and on the service loop, and its loss cases on an owner with idle service (5.10, point 3). Repeat with a break, a loss report (idle service only) or just the harmless control in the final drain. Fill a drain with uncounted input | the break crosses the ticket, and so does the loss report with idle service (the silent mount keeps 5.10, point 5's allowance). The control succeeds if the drain rests. A full drain refuses. The model marks unreported loss as lost and refuses success (Rx Q28) | receive through claim | compare before draining, treat the limit as empty, or equate drained with loss-free |
 
 ## 8. Security
 
