@@ -652,9 +652,10 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
    - Results: a list of status records and a list of callback promises,
      and a volume sync record; that the plain variant returns this
      composition is UNVERIFIED (Q1, Q5). That the lists stay positional
-     when an item fails is UNVERIFIED (Q5); whether the inline variant
-     reports a
-     per-item failure inside the item, and how, is MISSING (Q5). The
+     when an item fails is UNVERIFIED (Q5); the
+   inline variant reported per-item failures inside its results in one run
+   (12.1, B11), while good-item alignment, other errors and other releases
+   remain open (Q5). The
      release notes of one implementation record a correction of the
      inline variant's reply in error cases `[V5: UNVERIFIED]`, which is
      why one failed item discards the whole reply (5.4, point 10).
@@ -1007,8 +1008,8 @@ rules below state when an unresolved value stops an operation.
     Accept the variable callback w1 and volume sync w0 as raw words
     (L8). They decide no lifetime or incarnation here.
 
-    A failed check in the table discards the whole reply. A failed
-    item's encoding is unknown. Accept no short record, alternative
+    A failed check in the table discards the whole reply. Per-item failure decoding
+    stays closed (12.1, B11; Q5). Accept no short record, alternative
     form or per-item error arm. An unsupported kind in a complete
     record gives `UnknownFileType`, a decoded success-check refusal.
     See first-read-only-mount.md, 5.10, point 2 for settlement.
@@ -1917,7 +1918,7 @@ This specification's own choices are reopened if:
 | B8 | OBSERVED | #80, 2026-12-27, isolated lab comparison of links and mount points (12.1) | 5.7, 12.1, 13 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, isolated lab mount `mount-read-1`, scenario `read` (12.1) | 5.1.4, 5.7, 12.1, 12.2, 13 |
 | B10 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28 (12.1) | 5.1.4, 12.2, 13 |
-| B11 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced inline bulk status replies (12.1 below) | 5.1.1, 12.1, 12.2, 13 |
+| B11 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced inline bulk status replies (12.1 below) | 5.1.1, 5.1.4, 5.4, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N19 points 1 to 3, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
