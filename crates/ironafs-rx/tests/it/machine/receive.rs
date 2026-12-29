@@ -25,6 +25,16 @@ fn call(cap: usize) -> (Script, Vec<u8>) {
     (script, req)
 }
 
+const READ_INPUTS: [fn(&[u8]) -> Input<'_>; 2] = [raw, routed];
+
+fn raw(bytes: &[u8]) -> Input<'_> {
+    Input::Read {
+        local: LOCAL,
+        peer: PEER,
+        bytes,
+    }
+}
+
 #[track_caller]
 fn routed(bytes: &[u8]) -> Input<'_> {
     Input::ReadFrame {
@@ -321,71 +331,75 @@ fn abort_matches_the_whole_live_tuple_and_purges_ack_only_for_its_call() {
 }
 
 #[test]
-fn time_wins_over_routed_abort_and_cancelled_or_closed_calls_do_not_match() {
-    for control in [Input::Tick, Input::Cancel(CALL), Input::Close(HANDLE)] {
-        let mut script = Script::opened();
-        script.at(
-            0,
-            Input::Start(Start {
-                deadline: deadline(10_000),
-                timeout: Some(Duration::from_secs(10)),
-                ..start(HANDLE, CALL)
-            }),
-        );
-        let req = script.handed(0, 0);
-        script.read(0, &data(&req, 1, 2, b"a"));
-        let (cause, count) = match control {
-            Input::Cancel(_) => (Failure::Cancelled, Some(0)),
-            Input::Close(_) => (Failure::Fenced, None),
-            _ => (
-                Failure::DeadlineExceeded {
-                    clock_failed: false,
-                },
-                Some(1),
-            ),
-        };
-        if !matches!(control, Input::Tick) {
-            script.at(10_000, control);
+fn time_wins_over_abort_and_cancelled_or_closed_calls_do_not_match() {
+    for read_input in READ_INPUTS {
+        for control in [Input::Tick, Input::Cancel(CALL), Input::Close(HANDLE)] {
+            let mut script = Script::opened();
+            script.at(
+                0,
+                Input::Start(Start {
+                    deadline: deadline(10_000),
+                    timeout: Some(Duration::from_secs(10)),
+                    ..start(HANDLE, CALL)
+                }),
+            );
+            let req = script.handed(0, 0);
+            script.at(0, read_input(&data(&req, 1, 2, b"a")));
+            let (cause, count) = match control {
+                Input::Cancel(_) => (Failure::Cancelled, Some(0)),
+                Input::Close(_) => (Failure::Fenced, None),
+                _ => (
+                    Failure::DeadlineExceeded {
+                        clock_failed: false,
+                    },
+                    Some(1),
+                ),
+            };
+            if !matches!(control, Input::Tick) {
+                script.at(10_000, control);
+            }
+            script.at(10_000, read_input(&abort(&req, -7)));
+            script.outcome(CALL, Outcome::Failed(cause, true));
+            assert_eq!(script.machine.matched_aborts(HANDLE), count);
+            assert!(script.send().is_none());
         }
-        script.at(10_000, routed(&abort(&req, -7)));
-        script.outcome(CALL, Outcome::Failed(cause, true));
-        assert_eq!(script.machine.matched_aborts(HANDLE), count);
-        assert!(script.send().is_none());
     }
 }
 
 #[test]
-fn full_routed_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
-    let (mut script, req) = call(256);
-    for seq in 1..=64 {
-        // Repeated ordinary ticks with an undrained ACK can only use a
-        // new timer that a separate read armed.
-        let ms = u64::from(seq) * 100;
-        script.at(ms, routed(&data(&req, seq, 0, b"x")));
-        script.at(ms + 100, Input::Tick);
-        script.at(ms + 100, Input::Tick);
+fn full_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
+    for read_input in READ_INPUTS {
+        let (mut script, req) = call(256);
+        for seq in 1..=64 {
+            // Repeated ordinary ticks with an undrained ACK can only use a
+            // new timer that a separate read armed.
+            let ms = u64::from(seq) * 100;
+            script.at(ms, read_input(&data(&req, seq, 0, b"x")));
+            script.at(ms + 100, Input::Tick);
+            script.at(ms + 100, Input::Tick);
+        }
+        let bytes = data(&req, 65, 4, b"x");
+        let read = || read_input(&bytes);
+        assert_eq!(
+            script
+                .machine
+                .step(Some(stamp(6500)), read(), &mut |_| panic!("full batch")),
+            Err(DrainRequired)
+        );
+        script.at(6500, Input::Tick);
+        for first in 2..=65 {
+            ack_fields(&script.ack(AckResult::Accepted), 8, first, first - 1, 0);
+        }
+        assert_eq!(
+            script
+                .machine
+                .step(Some(stamp(6500)), read(), &mut |_| panic!("partial drain")),
+            Err(DrainRequired)
+        );
+        assert!(script.send().is_none());
+        script.at(6500, read());
+        completed(&mut script, &[b'x'; 65], 6500);
     }
-    let bytes = data(&req, 65, 4, b"x");
-    let read = || routed(&bytes);
-    assert_eq!(
-        script
-            .machine
-            .step(Some(stamp(6500)), read(), &mut |_| panic!("full batch")),
-        Err(DrainRequired)
-    );
-    script.at(6500, Input::Tick);
-    for first in 2..=65 {
-        ack_fields(&script.ack(AckResult::Accepted), 8, first, first - 1, 0);
-    }
-    assert_eq!(
-        script
-            .machine
-            .step(Some(stamp(6500)), read(), &mut |_| panic!("partial drain")),
-        Err(DrainRequired)
-    );
-    assert!(script.send().is_none());
-    script.at(6500, read());
-    completed(&mut script, &[b'x'; 65], 6500);
 }
 
 #[test]

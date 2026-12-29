@@ -406,17 +406,20 @@ fn check_flood_output(output: &Output, report: &str, kind: Flood, silent: bool, 
             .unwrap()
             .strip_prefix("failed: ")
             .unwrap();
-        let crossed = [
-            ListingError::Stale(Procedure::FetchStatus),
-            ListingError::Stale(Procedure::FetchData64),
-            ListingError::Publish(PublishError::Stale),
-        ];
-        let peer_lost = ListingError::NoReply(Procedure::FetchData64, NoReplyCause::PeerLost);
-        assert!(
-            crossed.iter().any(|err| refusal == err.to_string())
-                || (silent && refusal == peer_lost.to_string()),
-            "{kind:?}: {report}"
-        );
+        if silent {
+            let peer_lost = ListingError::NoReply(Procedure::FetchStatus, NoReplyCause::PeerLost);
+            assert_eq!(refusal, peer_lost.to_string(), "{kind:?}: {report}");
+        } else {
+            let crossed = [
+                ListingError::Stale(Procedure::FetchStatus),
+                ListingError::Stale(Procedure::FetchData64),
+                ListingError::Publish(PublishError::Stale),
+            ];
+            assert!(
+                crossed.iter().any(|err| refusal == err.to_string()),
+                "{kind:?}: {report}"
+            );
+        }
     }
 }
 
@@ -451,7 +454,8 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
         let sent = AtomicU32::new(0);
         let mut model = Model::new(FILESERVER, Reply::Directory);
         if silent {
-            model.interrupt(3, Reply::Silent);
+            // The first FetchStatus has no planning ticket or earlier fileserver result.
+            model.interrupt(2, Reply::Silent);
         }
         let file;
         let expected = match prefix.first() {
@@ -491,8 +495,14 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
         println!("{kind:?} silent={silent}: {elapsed:?}, {sent} sent, {report}");
         assert!(sent > 100, "{kind:?}");
         check_flood_output(&output, report, kind, silent, expected);
-        // Silence ends the call after a minute, and the deadline after two.
-        assert!(elapsed < Duration::from_secs(if silent { 65 } else { 20 }));
+        if silent {
+            assert!(
+                (Duration::from_secs(60)..Duration::from_secs(65)).contains(&elapsed),
+                "{kind:?}: silence ended after {elapsed:?}"
+            );
+        } else {
+            assert!(elapsed < Duration::from_secs(20), "{kind:?}: {elapsed:?}");
+        }
         let answered = stranger.recv_from(&mut [0; 64]).map(|(len, _)| len);
         assert_eq!(answered.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
