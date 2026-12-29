@@ -558,12 +558,13 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 
    **Lab trial of ADR 0019** `[ADR 0019, point 2: Firm]`. Keep one
    fixed location record: the 197 raw words after the name (w65 to w261)
-   from an accepted, ticket-checked entry, with its checked site address
-   route. Only the layouts that [VL/FS §5.4 point 11](vl-fs-read.md#54-decoding)
+   from an accepted, ticket-checked entry. Only the layouts that [VL/FS §5.4 point 11](vl-fs-read.md#54-decoding)
    qualifies for read/write can start it. Their selected site carries
    no release flag. Without the record, answer fresh and keep neither
-   images nor eligible opens. Drop it when the last of these goes, or
-   at request end if neither was kept. See B12 for observed stability.
+   images nor eligible opens. Drop it when the last image is freed and
+   the last eligible open record is released
+   ([cache §5.6.1](cache.md#561-state-and-room), point 2), or at request
+   end if neither was kept. See B12 for observed stability.
 
    Before any missing-value, site or address refusal, compare every
    accepted, ticket-checked entry with the record word for word,
@@ -571,8 +572,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    values from point 4 with all live handle copies and earlier checked
    entries of the request. Neither comparison depends on count or period.
 
-   Any differing word or checked T1–T4, T7 or T8, including point 2's
-   read/write id mismatch, advances the run-wide count once. Discard the
+   Any differing word, any difference with a handle's copy or an earlier
+   entry, T7 or T8, including point 2's read/write id mismatch, advances
+   the run-wide count once. In place of the base rule that other handles
+   are not touched, discard the
    record and all images and finish every handle and snapshot before
    replying. The finder gives `Stale` without retry. Preserve release
    cleanup. Only a later request's own entry can start a new record.
