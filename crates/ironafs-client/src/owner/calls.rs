@@ -150,6 +150,14 @@ pub(super) struct Active<'a> {
     pub(super) kind_hand_off: Option<KindHandOff>,
 }
 
+impl Active<'_> {
+    pub(super) fn failure(&self, failure: Failure, sent: bool) -> CallError {
+        self.refusal
+            .clone()
+            .unwrap_or_else(|| CallError::Rpc(failed(failure, sent || self.handed || self.retried)))
+    }
+}
+
 impl<'a, D: Datagram> Owner<'a, D> {
     /// Queues one read without sending a datagram.
     ///
@@ -285,7 +293,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.drain_sends();
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
-        let no_reply = matches!(outcome, Outcome::Failed(..));
         let verdict = self.verdict(&call, &outcome);
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
@@ -317,12 +324,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Err(_) => return Some(Err(CallError::Stale)),
             }
         }
-        if bad_discard
-            || (call.handed
-                && no_reply
-                && matches!(verdict, Err(CallError::Rpc(RpcError::NoReply(_)))))
-        {
-            let _ = self.retire(call.link.wire.handle);
+        if let Err(error) = &verdict {
+            self.retire_refused_call(&call, &outcome, error, bad_discard);
         }
         Some(verdict.and_then(|()| match outcome {
             Outcome::Completed(reply) => Ok(ResultReply {
@@ -333,16 +336,29 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }))
     }
 
+    pub(super) fn retire_refused_call(
+        &mut self,
+        call: &Active<'_>,
+        outcome: &Outcome,
+        error: &CallError,
+        bad_discard: bool,
+    ) {
+        if bad_discard
+            || (call.handed
+                && matches!(outcome, Outcome::Failed(..))
+                && matches!(error, CallError::Rpc(RpcError::NoReply(_))))
+        {
+            let _ = self.retire(call.link.wire.handle);
+        }
+    }
+
     fn verdict(&mut self, call: &Active<'_>, outcome: &Outcome) -> Result<(), CallError> {
         let handed = call.handed || call.retried;
         let stale = matches!(call.refusal, Some(CallError::Stale));
         if let Outcome::Failed(failure, sent) = outcome
             && !stale
         {
-            return Err(call
-                .refusal
-                .clone()
-                .unwrap_or_else(|| CallError::Rpc(failed(*failure, *sent || handed))));
+            return Err(call.failure(*failure, *sent));
         }
         self.check(call.link.kind, Some(call.link.wire), false)
             .map_err(|cause| rpc(cause, handed))?;

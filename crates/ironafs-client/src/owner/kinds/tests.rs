@@ -8,6 +8,8 @@ use ironafs_time::Clock;
 use super::*;
 use crate::owner::{calls::check_time, tests::Site};
 
+use crate::owner::listing::tests::prepared::{fixture, script};
+
 #[test]
 fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
     let site = Site::new();
@@ -373,6 +375,7 @@ fn f88_local_ends_do_not_record_a_kind_failure() {
             "{cause}: no staged end"
         );
         assert!(matches!(take(&mut owner), Batch::Local(_)), "{cause}");
+        assert!(!owner.machine.is_open(connection), "{cause}");
         assert!(owner.kind_records.0.is_empty(), "{cause}");
         assert_eq!(owner.deferred_file_retirement, None, "{cause}");
     }
@@ -403,6 +406,89 @@ fn f88_lost_permit_does_not_record_silence() {
         take(&mut owner),
         Batch::Local(NotSentCause::Closed)
     ));
+    assert!(!owner.machine.is_open(connection));
+}
+
+#[test]
+fn f74_f88_local_end_keeps_only_well_framed_completed_replies() {
+    for (clock, malformed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let site = Site::new();
+        let (mut owner, connection) = setup(&site);
+        let cancel = Arc::new(Flag::default());
+        queue_kind(&mut owner, &site, connection, cancel.clone());
+        owner.turn();
+        let mut reply = one_reply();
+        if malformed {
+            reply[3] = 2;
+        }
+        stage_reply(&mut owner, &reply);
+        assert!(matches!(
+            owner.active.as_ref().unwrap().outcome,
+            Some(Outcome::Completed(_))
+        ));
+        if clock {
+            site.clock.set_failing(ClockKind::Boot, true);
+        } else {
+            cancel.fire();
+        }
+        assert!(matches!(take(&mut owner), Batch::Local(_)));
+        assert_eq!(
+            owner.machine.is_open(connection),
+            !malformed,
+            "clock {clock}, malformed {malformed}"
+        );
+        assert!(owner.kind_records.0.is_empty());
+        assert_eq!(owner.deferred_file_retirement, None);
+    }
+}
+
+#[test]
+fn f74_f77_internal_kind_cancel_records_the_refusal() {
+    use crate::owner::calls::rpc;
+
+    for (cause, skip) in [
+        (NotSentCause::Deadline, false),
+        (NotSentCause::ProtocolViolation, true),
+    ] {
+        let site = Site::new();
+        let (mut owner, connection) = setup(&site);
+        queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
+        owner.turn();
+        let call = owner.active.as_mut().unwrap();
+        assert!(call.handed);
+        // The transport stores the refusal before cancelling the Rx call.
+        call.refusal = Some(rpc(cause, true));
+        let id = call.id;
+        let now = site.clock.sample().unwrap();
+        owner.step(Input::Cancel(id), Some(now));
+        assert_eq!(
+            owner.deferred_file_retirement,
+            Some(connection),
+            "{cause:?}"
+        );
+        let key = owner.links[&connection].into();
+        assert_eq!(owner.kind_records.0.len(), 1);
+        assert_eq!(owner.kind_records.skips(key, now.boot), skip);
+        assert!(matches!(take(&mut owner), Batch::Stop));
+        assert!(owner.machine.is_open(connection));
+        owner.settle_crossing();
+        assert!(!owner.machine.is_open(connection));
+    }
+}
+
+#[test]
+fn f78_crossed_late_batch_does_not_count_as_completed() {
+    let site = Site::new();
+    let (mut owner, connection) = setup(&site);
+    queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
+    owner.turn();
+    site.advance(Duration::from_millis(999));
+    stage_reply(&mut owner, &one_reply());
+    owner.count += 1;
+    site.advance(Duration::from_millis(1));
+    assert!(matches!(take(&mut owner), Batch::Stop));
+    assert!(owner.machine.is_open(connection));
+    assert_eq!(owner.deferred_file_retirement, None);
 }
 
 #[test]
@@ -537,4 +623,173 @@ fn f86_would_block_retry_rechecks_half_interval_without_handoff() {
     assert_eq!(owner.io.0, [] as [Vec<u8>; 0]);
     assert_eq!(owner.deferred_file_retirement, None);
     assert_eq!(owner.kind_records.0.len(), 0);
+}
+
+#[test]
+fn f78_noncompletion_ack_at_kind_deadline_records_silence() {
+    let site = Site::new();
+    let (mut owner, connection) = setup(&site);
+    queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
+    owner.turn();
+    let wire = owner.links[&connection].wire;
+    let mut partial = owner.io.0[0][..HEADER_SIZE].to_vec();
+    partial[15] = 1;
+    partial[19] = 9;
+    partial[21] = 2; // REQUEST_ACK without LAST_PACKET.
+    partial.extend_from_slice(&one_reply()[..64]);
+    site.advance(Duration::from_millis(999));
+    owner.step(
+        Input::Read {
+            local: wire.local,
+            peer: wire.peer,
+            bytes: &partial,
+        },
+        Some(site.clock.sample().unwrap()),
+    );
+    assert!(owner.active.as_ref().unwrap().outcome.is_none());
+    site.advance(Duration::from_millis(1));
+    owner.drain_sends();
+    assert_eq!(owner.io.0.len(), 1, "deadline ACK must not be handed off");
+    assert_eq!(owner.deferred_file_retirement, Some(connection));
+    let key = owner.links[&connection].into();
+    let record = owner
+        .kind_records
+        .take_live(key, site.clock.sample().unwrap().boot)
+        .unwrap();
+    assert_eq!(record.failure, KindFailure::Silence);
+    assert!(matches!(take(&mut owner), Batch::Stop));
+    assert!(owner.machine.is_open(connection));
+    owner.settle_crossing();
+    assert!(!owner.machine.is_open(connection));
+}
+
+fn bulk_reply(count: usize) -> Vec<u8> {
+    let one = one_reply();
+    let count_word = u32::try_from(count).unwrap().to_be_bytes();
+    let mut body = count_word.to_vec();
+    for _ in 0..count {
+        body.extend_from_slice(&one[4..88]);
+    }
+    body.extend(count_word);
+    for _ in 0..count {
+        body.extend_from_slice(&one[92..104]);
+    }
+    body.extend_from_slice(&one[104..]);
+    body
+}
+
+fn scripted_page(
+    verify: impl FnOnce(&std::rc::Rc<script::Time>, &mut Owner<'_, script::Script>, ConnId, Ticket),
+) {
+    let time = std::rc::Rc::new(script::Time::new());
+    let (draw, cell, io) = (
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let mut owner = script::owner(&time, &draw, &cell, io.clone());
+    let connection = script::open(&mut owner, Server::File);
+    io.read(script::reply(1, b"page"));
+    let ticket = owner
+        .fetch(script::call(connection, time.deadline(), None))
+        .unwrap()
+        .ticket
+        .unwrap();
+    verify(&time, &mut owner, connection, ticket);
+}
+
+#[test]
+fn f78_only_a_final_late_batch_completes_a_clean_page() {
+    for (count, crossed) in [(33, false), (65, false), (33, true)] {
+        scripted_page(|time, owner, connection, ticket| {
+            let key = owner.links[&connection].into();
+            owner
+                .kind_records
+                .record(key, KindFailure::Silence, time.sample().unwrap().boot);
+            let io = owner.io.clone();
+            io.would_block();
+            fixture::queue_body(&io, 2, (script::peer(), 1, 4), &bulk_reply(32));
+            io.would_block();
+            if crossed {
+                io.read(script::packet(
+                    [81, 12, 1, 1, 1],
+                    1,
+                    5,
+                    1,
+                    &204_u32.to_be_bytes(),
+                ));
+            }
+            fixture::queue_body(
+                &io,
+                3,
+                (script::peer(), 1, 4),
+                &bulk_reply(if count == 33 { 1 } else { 32 }),
+            );
+            // The initial page read is read 1; drains are 2 and 6. The
+            // final packet of batch 2 is read 7 (one item) or 9 (32),
+            // with one extra read if a break precedes that reply.
+            let clock = time.clone();
+            let sends = io.clone();
+            io.before_read(
+                if count == 33 {
+                    7 + usize::from(crossed)
+                } else {
+                    9
+                },
+                move || {
+                    clock.advance(Duration::from_millis(999));
+                    sends.after_next_send(move || clock.advance(Duration::from_millis(1)));
+                },
+            );
+            let cancel: WatchRef = Arc::new(Flag::default());
+            let (hints, local) =
+                owner.page_kinds(&vec![FID; count], &[ticket], time.deadline(), &cancel);
+            assert_eq!(local, None);
+            assert_eq!(&hints[..32], &[Some(NodeKind::File); 32]);
+            assert!(hints[32..].iter().all(Option::is_none));
+            assert_eq!(owner.kind_records.0.is_empty(), count == 33 && !crossed);
+            assert!(owner.machine.is_open(connection));
+            assert_eq!(owner.deferred_file_retirement, None);
+        });
+    }
+}
+
+#[test]
+fn f90_each_batch_checks_the_original_page_tickets() {
+    for during in [true, false] {
+        scripted_page(|time, owner, _, ticket| {
+            let io = owner.io.clone();
+            io.would_block();
+            let reset = script::packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes());
+            if during {
+                io.read(reset.clone());
+            }
+            fixture::queue_body(&io, 2, (script::peer(), 1, 4), &bulk_reply(32));
+            if !during {
+                io.read(reset);
+            }
+            io.would_block();
+            fixture::queue_body(&io, 3, (script::peer(), 1, 4), &bulk_reply(1));
+            let cancel: WatchRef = Arc::new(Flag::default());
+            let (_, local) = owner.page_kinds(
+                &[FID; 33],
+                std::slice::from_ref(&ticket),
+                time.deadline(),
+                &cancel,
+            );
+            assert_eq!(local, None);
+            let kinds = io
+                .writes()
+                .into_iter()
+                .filter(|bytes| {
+                    bytes.get(HEADER_SIZE..HEADER_SIZE + 4) == Some(&65_536_u32.to_be_bytes())
+                })
+                .count();
+            assert_eq!(kinds, 1, "cross during batch 1: {during}");
+            assert_eq!(
+                owner.drain(&[ticket], cancel.as_ref(), None),
+                Err(PublishError::Stale)
+            );
+        });
+    }
 }

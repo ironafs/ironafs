@@ -92,3 +92,14 @@ pub use source::Source;
 pub use splitmix64::SplitMix64;
 pub use sweep::{Exhaustive, FailedInput, SweepFailure};
 pub use timing::{TimingError, measure_awake};
+
+/// Returns the octet at a file offset in the nonzero, 251-octet test pattern.
+#[must_use]
+pub fn pattern_byte(offset: u64) -> u8 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "rule 2: the remainder plus one is at most 251"
+    )]
+    let byte = (1 + offset % 251) as u8;
+    byte
+}

@@ -15,6 +15,14 @@ use crate::{Call, CallError, Io, Received, time::deadline_after};
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
 
+pub(super) struct Stop;
+
+impl crate::Cutoff for Stop {
+    fn stop(&self, reason: crate::SendCutoff) -> ! {
+        std::panic::resume_unwind(Box::new(reason))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Socket(
     pub(super) Vec<Vec<u8>>,

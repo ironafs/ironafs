@@ -623,39 +623,25 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 /// Where the compatibility job starts in the PR workflow.
 const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
+pub(super) const LISTING_KIND_CASES: &str = r"
+            acceptance::f80_nested_kernel_commands_get_kinds_within_call_bounds
+            acceptance::f87_kernel_listing_continues_after_one_lost_kind_request
+";
 
-/// Removes the crossing cases to recover the pinned lab-mount base.
+/// Removes the listing-kind cases to recover the pinned small-read base.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
     replace(
-        "approved base without the crossing cases",
+        "approved base without listing-kind kernel cases",
         source,
-        r"            lab::mount_lab_crosses_to_the_second_model_over_loopback
-            lab::sending_mark_ends_a_pending_crossing_and_detaches
-            crossing::crossed_model_lists_reads_and_keeps_links
-            crossing::crossed_entrances_keep_linux_parents
-            crossing::both_locations_precede_roots_and_replacements_are_requalified
-            crossing::crossing_rights_and_text_refuse_before_the_target
-            crossing::checked_refusals_and_call_failures_settle_their_own_links
-            crossing::full_holders_replay_thirty_two_edges_and_refuse_the_next
-            crossing::crossed_handles_replay_and_release_independently
-            crossing::an_uncertain_crossed_open_write_ends_the_mount
-            crossing::a_reached_incarnation_difference_finishes_only_its_handle
-",
-        "",
+        LISTING_KIND_CASES,
+        "\n",
     )
 }
 
 /// Approved base workflows pass in base and default inventories and are refused as candidates.
 fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
     let [pr, main] = SPLIT;
-    let base = replace(
-        "approved PR base without listing-kind kernel cases",
-        PR,
-        r"            acceptance::f80_nested_kernel_commands_get_kinds_within_call_bounds
-            acceptance::f87_kernel_listing_continues_after_one_lost_kind_request
-",
-        "",
-    )?;
+    let base = approved_base(PR)?;
     let base_main = approved_base(MAIN)?;
     let base_main = ("ci-main.yml", base_main.as_str());
     let (base_without_ci_ok, _) = base

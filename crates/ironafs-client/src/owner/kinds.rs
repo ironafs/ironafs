@@ -16,7 +16,7 @@ use ironafs_vfs::NodeKind;
 
 use super::{
     Connection, Owner,
-    calls::{Call, CallError, PublishError, Ticket, check_time},
+    calls::{Active, Call, CallError, PublishError, Ticket, check_time, rpc},
 };
 use crate::{Context, Datagram, Server};
 
@@ -294,23 +294,86 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.drain_sends();
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
-        if call.cancel.is_set() {
-            return Some(Batch::Local(NotSentCause::Cancelled));
-        }
-        if let Err(cause) = self.check(Server::File, Some(call.link.wire), true) {
-            return Some(Batch::Local(cause));
-        }
-        let now = match self.observe() {
-            Ok(now) => now,
-            Err(cause) => return Some(Batch::Local(cause)),
+        let now = self.kind_settlement(&call, &outcome);
+        let decoded = match &outcome {
+            Outcome::Completed(reply) => Some(request.decode(&reply.bytes)),
+            _ => None,
         };
+        let (now, late) = match now {
+            Ok(settled) => settled,
+            Err(cause) => {
+                self.retire_refused_call(
+                    &call,
+                    &outcome,
+                    &rpc(cause, call.handed),
+                    decoded.as_ref().is_some_and(Result::is_err),
+                );
+                return Some(Batch::Local(cause));
+            }
+        };
+        let batch = match decoded {
+            Some(Err(_)) => {
+                self.defer_kind_failure(call.link, KindFailure::Skip, Some(now));
+                Batch::Stop
+            }
+            Some(Ok(_))
+                if call
+                    .ticket
+                    .as_ref()
+                    .is_none_or(|ticket| self.fence_ticket(ticket).is_err()) =>
+            {
+                Batch::Stop
+            }
+            Some(Ok(_)) if late => Batch::Late,
+            Some(Ok(Ok(kinds))) => Batch::Accepted(kinds),
+            Some(Ok(Err(_))) => Batch::Doubtful,
+            None => {
+                if matches!(outcome, Outcome::Aborted(-455, _)) && !late {
+                    self.kind_records
+                        .record(call.link.into(), KindFailure::Skip, now.boot);
+                }
+                if let Outcome::Failed(failure, sent) = outcome
+                    && self.deferred_file_retirement != Some(call.link.wire.handle)
+                {
+                    self.retire_refused_call(&call, &outcome, &call.failure(failure, sent), false);
+                }
+                Batch::Stop
+            }
+        };
+        Some(batch)
+    }
+
+    fn kind_settlement(
+        &mut self,
+        call: &Active<'_>,
+        outcome: &Outcome,
+    ) -> Result<(Stamp, bool), NotSentCause> {
+        if call.cancel.is_set() {
+            return Err(NotSentCause::Cancelled);
+        }
+        self.check(Server::File, Some(call.link.wire), true)?;
+        let now = self.observe()?;
         let time = check_time(call.deadline, now, Duration::ZERO);
-        if matches!(time, Err(NotSentCause::ClockFailed)) {
-            return Some(Batch::Local(NotSentCause::ClockFailed));
+        if matches!(time, Err(NotSentCause::ClockFailed))
+            || matches!(
+                outcome,
+                Outcome::Failed(Failure::DeadlineExceeded { clock_failed: true }, _)
+            )
+        {
+            return Err(NotSentCause::ClockFailed);
         }
         match call.refusal {
             Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))) => {
-                return Some(Batch::Local(NotSentCause::ClockFailed));
+                Err(NotSentCause::ClockFailed)
+            }
+            Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Cancelled))) => {
+                Err(NotSentCause::Cancelled)
+            }
+            Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed))) => {
+                Err(NotSentCause::Closed)
+            }
+            Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Security(reason)))) => {
+                Err(NotSentCause::Security(reason))
             }
             Some(CallError::Rpc(RpcError::NotSent(cause)))
                 if matches!(
@@ -321,39 +384,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
                         | NotSentCause::Security(_)
                 ) =>
             {
-                return Some(Batch::Local(cause));
+                Err(cause)
             }
-            _ => {}
+            _ => Ok((now, time.is_err())),
         }
-        let batch = match outcome {
-            Outcome::Completed(reply) => match request.decode(&reply.bytes) {
-                Err(_) => {
-                    self.defer_kind_failure(call.link, KindFailure::Skip, Some(now));
-                    Batch::Stop
-                }
-                Ok(_) if time.is_err() => Batch::Late,
-                Ok(_)
-                    if call
-                        .ticket
-                        .as_ref()
-                        .is_none_or(|ticket| self.fence_ticket(ticket).is_err()) =>
-                {
-                    Batch::Stop
-                }
-                Ok(Ok(kinds)) => Batch::Accepted(kinds),
-                Ok(Err(_)) => Batch::Doubtful,
-            },
-            Outcome::Aborted(-455, _) if time.is_ok() => {
-                self.kind_records
-                    .record(call.link.into(), KindFailure::Skip, now.boot);
-                Batch::Stop
-            }
-            Outcome::Failed(Failure::DeadlineExceeded { clock_failed: true }, _) => {
-                Batch::Local(NotSentCause::ClockFailed)
-            }
-            Outcome::Aborted(..) | Outcome::Failed(..) => Batch::Stop,
-        };
-        Some(batch)
     }
 
     pub(super) fn kind_transport_failure(
@@ -365,7 +399,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if call.id != id
             || call.kind_hand_off.is_none()
             || !call.handed
-            || call.refusal.is_some()
             || call.cancel.is_set()
             || self
                 .check(Server::File, Some(call.link.wire), true)
@@ -373,17 +406,26 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             return None;
         }
-        let failure = match result {
-            Outcome::Failed(
-                Failure::Timeout
-                | Failure::DeadlineExceeded {
-                    clock_failed: false,
-                },
-                _,
-            ) => KindFailure::Silence,
-            Outcome::Failed(Failure::ReplyTooLarge | Failure::ProtocolViolation, _) => {
-                KindFailure::Skip
+        let Outcome::Failed(
+            failure @ (Failure::Timeout
+            | Failure::DeadlineExceeded {
+                clock_failed: false,
             }
+            | Failure::ReplyTooLarge
+            | Failure::ProtocolViolation
+            | Failure::Cancelled),
+            sent,
+        ) = result
+        else {
+            return None;
+        };
+        let failure = match call.failure(*failure, *sent) {
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost | NoReplyCause::Deadline)) => {
+                KindFailure::Silence
+            }
+            CallError::Rpc(RpcError::NoReply(
+                NoReplyCause::ReplyTooLarge | NoReplyCause::ProtocolViolation,
+            )) => KindFailure::Skip,
             _ => return None,
         };
         Some((call.link, failure))

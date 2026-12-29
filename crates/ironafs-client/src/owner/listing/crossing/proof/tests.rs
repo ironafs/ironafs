@@ -50,18 +50,30 @@ fn prepared_case(
     retirement: bool,
     verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck, Result<(), ListingError>),
 ) {
-    prepared_listing(retirement, None, 0, verify);
+    prepared_operation(
+        retirement,
+        CrossingOperation::ReadDirectory(None),
+        0,
+        verify,
+    );
 }
 
-fn prepared_listing(
+fn range_file() -> FileId {
+    FileId {
+        vnode: Vnode(100),
+        ..super::super::volume_root(VolumeId(VOLUME))
+    }
+}
+
+fn prepared_operation(
     retirement: bool,
-    snapshot: Option<(DataVersion, usize)>,
+    operation: CrossingOperation,
     cancel_after_samples: usize,
     verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck, Result<(), ListingError>),
 ) {
     let frames = Frames::new(0);
     let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
-    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 300_000);
     let root = super::super::volume_root(VolumeId(VOLUME));
     let second = super::super::volume_root(VolumeId(VOLUME + 2));
     let [binding, second_entry] = crossing_entries(&frames);
@@ -105,12 +117,7 @@ fn prepared_listing(
             .unwrap(),
         );
     }
-    queue_body(&io, call + 1, endpoint(2), &holder);
-    let mut final_contents = contents.clone();
-    if retirement {
-        patch(&mut final_contents, 8 + 51_200 + 4, 1);
-    }
-    queue_body(&io, call + 2, endpoint(2), &final_contents);
+    queue_operation(&io, &frames, call, operation, &holder, contents, retirement);
     let cancel = Arc::new(Flag::default());
     let remaining = AtomicUsize::new(cancel_after_samples);
     let clock = CancelOnSample {
@@ -119,28 +126,137 @@ fn prepared_listing(
         remaining: &remaining,
     };
     let request = inputs(&time, &frames, cancel.clone());
+    let file = if matches!(operation, CrossingOperation::Read { .. }) {
+        range_file()
+    } else {
+        root
+    };
     let outcome = owner.prepare_crossing(
         &request,
         CrossingInput {
             second: SECOND,
             binding_root: root,
-            file: root,
-            operation: CrossingOperation::ReadDirectory(snapshot),
+            file,
+            operation,
             replay,
             opening: false,
             handle: None,
         },
-        |owner, read| read.mount_directory(owner, root).map(|_| ()),
+        |owner, read| {
+            if let CrossingOperation::Read { offset, length } = operation {
+                read.file(
+                    owner,
+                    file,
+                    super::super::super::FileRead::Range { offset, length },
+                )
+                .map(|_| ())
+            } else {
+                read.mount_directory(owner, root).map(|_| ())
+            }
+        },
     );
     if retirement {
         assert!(outcome.answer.is_err());
-    } else if snapshot.is_none() {
+    } else if !matches!(operation, CrossingOperation::ReadDirectory(Some(_))) {
         outcome.answer.unwrap();
     }
     if cancel_after_samples != 0 {
         owner.clock = &clock;
     }
     verify(&mut owner, outcome.check.unwrap(), outcome.answer);
+}
+
+fn queue_operation(
+    io: &Script,
+    frames: &Frames,
+    call: u32,
+    operation: CrossingOperation,
+    holder: &[u8],
+    mut contents: Vec<u8>,
+    retirement: bool,
+) {
+    if matches!(operation, CrossingOperation::Read { .. }) {
+        let status = status_body(frames, 1, 524_293, [8; 2]);
+        queue_body(io, call + 1, endpoint(2), &status);
+        queue_body(
+            io,
+            call + 2,
+            endpoint(2),
+            &data_body(&vec![b'a'; 262_144], &status),
+        );
+        queue_body(io, call + 3, endpoint(2), &data_body(b"bc", &status));
+    } else {
+        queue_body(io, call + 1, endpoint(2), holder);
+        if retirement {
+            patch(&mut contents, 8 + 51_200 + 4, 1);
+        }
+        queue_body(io, call + 2, endpoint(2), &contents);
+    }
+}
+
+#[test]
+fn range_claim_binds_each_exact_span_to_its_plan_call_count_ticket_and_volume() {
+    let operation = CrossingOperation::Read {
+        offset: 17,
+        length: 262_146,
+    };
+    for change in [
+        "none", "offset", "wanted", "count", "planning", "ticket", "volume", "missing",
+    ] {
+        prepared_operation(false, operation, 0, |owner, mut check, answer| {
+            assert_eq!(answer, Ok(()));
+            let index = check.tickets.len() - 1;
+            let evidence = &mut check.ledger.observations[index].evidence;
+            let Evidence::File(file) = evidence else {
+                panic!("expected final data observation");
+            };
+            let fetch = file.data.as_mut().unwrap();
+            let status = status_body(&Frames::new(0), 1, 524_293, [8; 2]);
+            let status = ironafs_proto::fs::FetchStatus::new(file.fid)
+                .unwrap()
+                .decode(&status)
+                .unwrap();
+            match change {
+                "offset" => fetch.plan = FetchPlan::exact(status, 262_162, 2).unwrap(),
+                "wanted" => fetch.plan = FetchPlan::exact(status, 262_161, 3).unwrap(),
+                "count" => fetch.count = 1,
+                "planning" => fetch.planning = check.tickets[index - 1].call,
+                "ticket" => check.tickets[index] = check.tickets[index - 1].clone(),
+                "volume" => file.fid.volume = VolumeId(VOLUME + 2),
+                "missing" => {
+                    check.ledger.observations.pop();
+                }
+                _ => (),
+            }
+            let deadline = check.deadline;
+            let result = owner.check_crossing(
+                check,
+                deadline,
+                (b"vol.only1", b"vol.only2"),
+                fixture::FILE,
+                &CrossingClaim {
+                    decision: CrossingDecision {
+                        file: range_file(),
+                        operation,
+                        outcome: answer,
+                        component: None,
+                    },
+                    opening: false,
+                    handle: None,
+                },
+                || Ok(()),
+            );
+            assert_eq!(
+                result,
+                if change == "none" {
+                    Ok(())
+                } else {
+                    Err(PublishError::Stale)
+                },
+                "{change}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -150,28 +266,33 @@ fn continuation_claim_checks_the_fresh_directory_version_and_count() {
         ((DataVersion(22), 34), Err(ListingError::VolumeMismatch)),
         ((DataVersion(21), 35), Err(ListingError::VolumeMismatch)),
     ] {
-        prepared_listing(false, Some(snapshot), 0, |owner, check, answer| {
-            let deadline = check.deadline;
-            let result = owner.check_crossing(
-                check,
-                deadline,
-                (b"vol.only1", b"vol.only2"),
-                fixture::FILE,
-                &CrossingClaim {
-                    decision: CrossingDecision {
-                        file: super::super::volume_root(VolumeId(VOLUME)),
-                        operation: CrossingOperation::ReadDirectory(Some(snapshot)),
-                        outcome: expected,
-                        component: None,
+        prepared_operation(
+            false,
+            CrossingOperation::ReadDirectory(Some(snapshot)),
+            0,
+            |owner, check, answer| {
+                let deadline = check.deadline;
+                let result = owner.check_crossing(
+                    check,
+                    deadline,
+                    (b"vol.only1", b"vol.only2"),
+                    fixture::FILE,
+                    &CrossingClaim {
+                        decision: CrossingDecision {
+                            file: super::super::volume_root(VolumeId(VOLUME)),
+                            operation: CrossingOperation::ReadDirectory(Some(snapshot)),
+                            outcome: expected,
+                            component: None,
+                        },
+                        opening: false,
+                        handle: None,
                     },
-                    opening: false,
-                    handle: None,
-                },
-                || Ok(()),
-            );
-            assert_eq!(answer, expected, "{snapshot:?}");
-            assert_eq!(result, Ok(()), "{snapshot:?}");
-        });
+                    || Ok(()),
+                );
+                assert_eq!(answer, expected, "{snapshot:?}");
+                assert_eq!(result, Ok(()), "{snapshot:?}");
+            },
+        );
     }
 }
 
@@ -593,6 +714,61 @@ fn held_crossing_stops_on_policy_or_permit_loss() {
                     .1 += 1;
             }
             assert!(matches!(claim(owner, check), Err(PublishError::Refused(_))));
+        });
+    }
+}
+
+#[test]
+fn f78_crossing_claim_after_kind_retirement_still_checks_page_tickets() {
+    for fault in [
+        "none",
+        "reset",
+        "closed",
+        "permit",
+        "admission",
+        "cancel",
+        "policy",
+    ] {
+        prepared(|owner, mut check| {
+            let connection = check.tickets.last().unwrap().connection();
+            owner.defer_kind_failure(
+                owner.links[&connection],
+                crate::owner::kinds::KindFailure::Silence,
+                Some(owner.clock.sample().unwrap()),
+            );
+            let expected = match fault {
+                "none" => Ok(()),
+                "reset" => {
+                    owner.io.read(script::callback(2));
+                    Err(PublishError::Stale)
+                }
+                "closed" => {
+                    owner.close(Close::Connection(connection));
+                    Err(PublishError::Refused(NotSentCause::Closed))
+                }
+                "permit" => {
+                    owner.links.get_mut(&connection).unwrap().wire.permit += 1;
+                    Err(PublishError::Refused(NotSentCause::Closed))
+                }
+                "admission" => {
+                    owner.admission = crate::owner::Admission::Closed;
+                    Err(PublishError::Refused(NotSentCause::Closed))
+                }
+                "cancel" => {
+                    let cancel = Arc::new(Flag::default());
+                    cancel.fire();
+                    check.cancel = cancel;
+                    Err(PublishError::Refused(NotSentCause::Cancelled))
+                }
+                "policy" => {
+                    owner.close(Close::Policy(None));
+                    Err(PublishError::Refused(NotSentCause::Closed))
+                }
+                _ => panic!("unexpected fault"),
+            };
+            assert_eq!(claim(owner, check), expected, "{fault}");
+            owner.settle_crossing();
+            assert!(!owner.machine.is_open(connection));
         });
     }
 }
@@ -1122,13 +1298,18 @@ fn claim_deadline_outranks_a_simultaneous_drain_refusal() {
 #[test]
 fn cancel_during_claim_deadline_refuses_crossing() {
     // The empty drain samples at entry and exit, then the claim samples.
-    prepared_listing(false, None, 3, |owner, check, _| {
-        assert_eq!(owner.io.unread(), 0);
-        assert_eq!(
-            claim(owner, check),
-            Err(PublishError::Refused(NotSentCause::Cancelled))
-        );
-    });
+    prepared_operation(
+        false,
+        CrossingOperation::ReadDirectory(None),
+        3,
+        |owner, check, _| {
+            assert_eq!(owner.io.unread(), 0);
+            assert_eq!(
+                claim(owner, check),
+                Err(PublishError::Refused(NotSentCause::Cancelled))
+            );
+        },
+    );
 }
 
 #[test]

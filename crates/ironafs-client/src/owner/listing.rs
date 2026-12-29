@@ -25,7 +25,7 @@ use crate::mount_tables::chains::VolumeSlot;
 pub(super) mod crossing;
 mod error;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub use error::ListingError;
 

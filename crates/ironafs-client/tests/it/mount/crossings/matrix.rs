@@ -31,7 +31,7 @@ fn file_open(rig: &Rig, mount: &mut Runner<'_, '_>, root: NodeId) -> (NodeId, Ha
     queue_edge(rig, &second_entry(rig, VOLUME + 2));
     let file = rig.file_status(4);
     rig.fs(&file);
-    rig.fs(&data_body(b"data", &file));
+    rig.fs(&data_body(b"d", &file));
     (node, rig.open_prepared_file(mount, node))
 }
 
@@ -445,7 +445,7 @@ fn failed_open_nonce_needs_only_the_deadline() {
                 finish(&mut mount, HeldReply::Answer, ACCEPTED);
                 queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
                 rig.fs(&file);
-                rig.fs(&data_body(b"data", &file));
+                rig.fs(&data_body(b"d", &file));
                 node
             };
             let (env, caller) = rig.caller(&mut mount);

@@ -659,8 +659,11 @@ record the real-server items below.
   attributes, and the digests of the 40- and 65,536-octet files twice.
   Record what the servers sent in the pause, both endpoints, exit and
   detach.
-- **#592 large file on the lab servers.** Pending. Record the full digest
-  of a file over 4 MiB and a read at the largest offset in the profile.
+- **#592 large file on the lab servers.** The plan called for the full
+  digest of a file over 4 MiB and a read at the top of the profile.
+  The [#613 lab run](2026-12-28-613-lab-mount-evidence-renewal.md#files-and-direct-reads)
+  on 2026-12-28 matched the full digest of a 4,500,011-octet file and
+  answered the high-offset read at 2,147,090,432.
 - **#593 links on the lab servers.** Pending. Record exact targets from
   links made with the standard client, including text that resembles a
   mount point. Record the refusal or result for each classification

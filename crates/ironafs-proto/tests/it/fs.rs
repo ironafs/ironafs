@@ -777,19 +777,52 @@ fn range_assembly_clips_max_length_from_inside_file() {
     assert_eq!(FileAssembly::range_buffer_len(plan, 7, u64::MAX), Ok(3));
     let mut buffer = [0; 3];
     let mut assembly = FileAssembly::new_range(plan, 7, u64::MAX, &mut buffer).unwrap();
-    let frame = encode_fetch(b"0123456789", &status(1, 10, 3));
+    let frame = encode_fetch(b"789", &status(1, 10, 3));
     assembly.push(&frame).unwrap();
     assert_eq!(assembly.finish(), Ok((&b"789"[..], DataVersion(3))));
 }
 
 #[test]
-fn range_assembly_refuses_finish_before_last_piece() {
-    let length = CHUNK + 1;
-    let offset = u64::from(CHUNK - 1);
-    let mut buffer = [0; 2];
-    let mut assembly = FileAssembly::new_range(planning(length), offset, 2, &mut buffer).unwrap();
+fn exact_plan_checks_bounds_and_proof_keeps_its_cap_at_zero() {
+    let status = planning(524_293);
+    for (offset, wanted, expected) in [
+        (17, 0, ErrorKind::RequestInvalid),
+        (17, 262_145, ErrorKind::RangeNotSupported),
+        (524_290, 4, ErrorKind::RangeNotSupported),
+        (u64::MAX, 1, ErrorKind::RequestInvalid),
+    ] {
+        assert_eq!(
+            FetchPlan::exact(status, offset, wanted).unwrap_err().kind,
+            expected
+        );
+    }
+    let exact = FetchPlan::exact(status, 524_290, 3).unwrap();
+    assert!(exact.matches_status(status));
+    assert!(!exact.matches_status(planning(524_294)));
+    assert_eq!((exact.data_cap(), exact.reply_cap()), (3, 2051));
+    assert_eq!(
+        exact.encode().unwrap(),
+        fixture("0001000120000007000000010000000100000000000800020000000000000003")
+    );
+    let empty = planning(0);
+    let proof = FetchPlan::read_proof(empty).unwrap();
+    assert!(proof.matches_status(empty));
+    assert!(!proof.matches_status(status));
+    assert_eq!((proof.data_cap(), proof.reply_cap()), (1, 2049));
+    assert_eq!(
+        proof.encode().unwrap(),
+        fixture("0001000120000007000000010000000100000000000000000000000000000001")
+    );
+}
+
+#[test]
+fn range_assembly_refuses_finish_before_last_span() {
+    let length = 2 * CHUNK + 5;
+    let mut buffer = vec![0; CHUNK as usize + 2];
+    let mut assembly =
+        FileAssembly::new_range(planning(length), 17, u64::from(CHUNK) + 2, &mut buffer).unwrap();
     assembly.push(&reply(1, length, 3, CHUNK)).unwrap();
-    assert_eq!(assembly.next_fetch().unwrap().unwrap().data_cap(), 1);
+    assert_eq!(assembly.next_fetch().unwrap().unwrap().data_cap(), 2);
     assert_eq!(
         assembly.finish().unwrap_err().kind,
         ErrorKind::FetchLengthMismatch
@@ -797,15 +830,18 @@ fn range_assembly_refuses_finish_before_last_piece() {
 }
 
 #[test]
-fn range_assembly_refuses_reuse_after_an_error() {
-    let mut buffer = [0; 2];
-    let mut assembly = FileAssembly::new_range(planning(10), 5, 2, &mut buffer).unwrap();
+fn range_assembly_refuses_reuse_after_a_changed_second_span() {
+    let length = 2 * CHUNK + 5;
+    let mut buffer = vec![0; CHUNK as usize + 2];
+    let mut assembly =
+        FileAssembly::new_range(planning(length), 17, u64::from(CHUNK) + 2, &mut buffer).unwrap();
+    assembly.push(&reply(1, length, 3, CHUNK)).unwrap();
     assert_eq!(
-        assembly.push(&reply(1, 10, 4, 10)).unwrap_err().kind,
+        assembly.push(&reply(1, length, 4, 2)).unwrap_err().kind,
         ErrorKind::FetchObjectMismatch
     );
     let next = assembly.next_fetch().unwrap_err().kind;
-    let push = assembly.push(&reply(1, 10, 3, 10)).unwrap_err().kind;
+    let push = assembly.push(&reply(1, length, 3, 2)).unwrap_err().kind;
     let finish = assembly.finish().unwrap_err().kind;
     assert_eq!([next, push, finish], [ErrorKind::FetchLengthMismatch; 3]);
 }
@@ -814,13 +850,58 @@ fn range_assembly_refuses_reuse_after_an_error() {
 fn range_assembly_refuses_push_after_end() {
     let mut buffer = [0; 2];
     let mut assembly = FileAssembly::new_range(planning(10), 5, 2, &mut buffer).unwrap();
-    let frame = reply(1, 10, 3, 10);
+    let frame = reply(1, 10, 3, 2);
     assembly.push(&frame).unwrap();
     assert_eq!(assembly.next_fetch(), Ok(None));
     assert_eq!(
         assembly.push(&frame).unwrap_err().kind,
         ErrorKind::RequestInvalid
     );
+    assert_eq!(
+        assembly.finish().unwrap_err().kind,
+        ErrorKind::FetchLengthMismatch
+    );
+}
+
+#[test]
+fn range_proof_compares_qualified_extent_at_every_length() {
+    for (length, kind, fetched, version, count, expected) in [
+        (4, 1, 5, 3, 1, Err(ErrorKind::FetchObjectMismatch)),
+        (
+            CHUNK + 4,
+            1,
+            CHUNK + 3,
+            3,
+            1,
+            Err(ErrorKind::FetchObjectMismatch),
+        ),
+        (4, 1, 0, 3, 0, Err(ErrorKind::FetchObjectMismatch)),
+        (4, 1, 4, 4, 1, Err(ErrorKind::FetchObjectMismatch)),
+        (0, 1, 1, 3, 1, Err(ErrorKind::FetchObjectMismatch)),
+        (0, 1, 0, 4, 0, Err(ErrorKind::FetchObjectMismatch)),
+        (4, 1, 4, 3, 0, Err(ErrorKind::FetchLengthMismatch)),
+        (0, 1, 0, 3, 1, Err(ErrorKind::FetchLengthMismatch)),
+        (0, 1, 2, 3, 2, Err(ErrorKind::FetchLengthMismatch)),
+        (0, 2, 0, 3, 0, Err(ErrorKind::FetchObjectMismatch)),
+        (0, 1, 1 << 31, 3, 0, Err(ErrorKind::ReplyInvalid)),
+        (4, 1, 4, 3, 1, Ok(())),
+        (0, 1, 0, 3, 0, Ok(())),
+    ] {
+        let mut proof = FileAssembly::new_range(planning(length), u64::MAX, 1, &mut []).unwrap();
+        assert_eq!(
+            proof
+                .push(&reply(kind, fetched, version, count))
+                .map(|_| ())
+                .map_err(|err| err.kind),
+            expected
+        );
+        assert_eq!(
+            proof.finish().map(|(data, _)| data).map_err(|err| err.kind),
+            expected
+                .map(|()| &[][..])
+                .map_err(|_| ErrorKind::FetchLengthMismatch)
+        );
+    }
 }
 
 #[test]

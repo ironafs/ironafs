@@ -590,7 +590,10 @@ jobs:
             crossing::an_uncertain_crossed_open_write_ends_the_mount
             crossing::a_reached_incarnation_difference_finishes_only_its_handle
             acceptance::listings_keep_kernel_order
+            acceptance::f80_nested_kernel_commands_get_kinds_within_call_bounds
+            acceptance::f87_kernel_listing_continues_after_one_lost_kind_request
             acceptance::file_sizes_match_digests
+            acceptance::small_reads_fetch_each_content_octet_once
             acceptance::middle_read_crosses_four_mib
             acceptance::oversized_file_fails_without_bytes
             acceptance::mutations_are_refused_without_model_calls

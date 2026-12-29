@@ -14,7 +14,7 @@ fn entry(name: &[u8], vnode: u32) -> DirectoryEntry<'_> {
         id: FileId {
             volume: VolumeId(4),
             vnode: Vnode(vnode),
-            uniquifier: Uniquifier(1),
+            uniquifier: Uniquifier(vnode + 7),
         },
     }
 }

@@ -201,24 +201,26 @@ fn held_object_refusals_check_breaks_after_preparation() {
 
 #[test]
 fn held_check_samples_again_after_drain() {
-    let tree = Read::Status.tree();
-    for (sample, cause) in [
-        (None, NotSentCause::ClockFailed),
-        (Some(Duration::from_secs(120)), NotSentCause::Deadline),
-    ] {
-        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
-        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
-        tree.queue(&script, 0);
-        let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
-        let (answer, check) = Read::Status.prepare(&mut owner, &request);
-        assert_eq!(answer, Ok(()));
-        // Start and end of an empty drain see good time. Submission samples again.
-        time.samples([Some(Duration::ZERO), Some(Duration::ZERO), sample]);
-        assert_eq!(
-            owner.check_read(check),
-            refused(PublishError::Refused(cause))
-        );
-        tree.assert_sent(&script, 3);
+    for read in [Read::Status, Read::Range] {
+        let tree = read.tree();
+        for (sample, cause) in [
+            (None, NotSentCause::ClockFailed),
+            (Some(Duration::from_secs(120)), NotSentCause::Deadline),
+        ] {
+            let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
+            let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 300_000);
+            tree.queue(&script, 0);
+            let request = inputs(&time, &tree.root, Arc::new(Flag::default()));
+            let (answer, check) = read.prepare(&mut owner, &request);
+            assert_eq!(answer, Ok(()));
+            // Start and end of an empty drain see good time. Submission samples again.
+            time.samples([Some(Duration::ZERO), Some(Duration::ZERO), sample]);
+            assert_eq!(
+                owner.check_read(check),
+                refused(PublishError::Refused(cause))
+            );
+            tree.assert_sent(&script, 2 + tree.fs.len());
+        }
     }
 }
 

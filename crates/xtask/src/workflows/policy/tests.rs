@@ -82,7 +82,13 @@ fn main_events_refuse_extra_push_filters_or_branches() {
 
 #[test]
 fn classify_refuses_changed_mount_test_steps() {
-    use crate::workflows::{Workflow, self_test::inventory};
+    use crate::workflows::{
+        Workflow,
+        self_test::{LISTING_KIND_CASES, inventory},
+    };
+
+    const SMALL_READ_CASE: &str =
+        "\n            acceptance::small_reads_fetch_each_content_octet_once\n";
 
     let inventory = inventory(Role::Candidate, &[]).unwrap();
     let sources = std::slice::from_ref(&inventory);
@@ -102,6 +108,12 @@ fn classify_refuses_changed_mount_test_steps() {
                 r#""$fixture/lab-tests" --ignored --exact"#,
                 r#""$fixture/lab-tests" --exact"#,
             ),
+            (
+                SMALL_READ_CASE,
+                "\n            acceptance::small_reads_fetch_each_content_octet_once_changed\n",
+            ),
+            (SMALL_READ_CASE, "\n"),
+            (LISTING_KIND_CASES, "\n"),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

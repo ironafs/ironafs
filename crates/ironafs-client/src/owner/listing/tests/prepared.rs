@@ -5,19 +5,20 @@
 
 use super::*;
 use crate as client;
+use ironafs_time::Clock;
 
 #[path = "../../../../tests/it/vl_fs.rs"]
 #[expect(
     dead_code,
     reason = "rule 15: the shared listing fixture also serves integration tests"
 )]
-pub(in crate::owner::listing) mod fixture;
+pub(in crate::owner) mod fixture;
 #[path = "../../../../tests/it/script.rs"]
 #[expect(
     dead_code,
     reason = "rule 15: the shared transport also scripts low-level integration cases"
 )]
-pub(in crate::owner::listing) mod script;
+pub(in crate::owner) mod script;
 
 use fixture::{Frames, STATUS_START, VOLUME, driver, endpoint, inputs, patch, queue_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
@@ -38,6 +39,14 @@ enum DirectoryRead {
 fn with_prepared_directory(
     read: DirectoryRead,
     verify: impl FnOnce(&mut Owner<'_, Script>, ReadCheck),
+) {
+    with_prepared_directory_time(read, |_, owner, check| verify(owner, check));
+}
+
+#[track_caller]
+fn with_prepared_directory_time(
+    read: DirectoryRead,
+    verify: impl FnOnce(&Time, &mut Owner<'_, Script>, ReadCheck),
 ) {
     let mut frames = Frames::new(0);
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
@@ -139,7 +148,137 @@ fn with_prepared_directory(
             check
         }
     };
-    verify(&mut owner, check);
+    verify(&time, &mut owner, check);
+}
+
+#[test]
+fn f78_deferred_kind_retirement_keeps_every_last_check() {
+    use crate::{
+        Close,
+        owner::{Admission, kinds::KindFailure},
+    };
+
+    for fault in [
+        "none",
+        "cancel",
+        "clock",
+        "doubt",
+        "deadline",
+        "policy",
+        "permit",
+        "admission",
+        "closed",
+        "veto",
+        "reset",
+    ] {
+        with_prepared_directory_time(DirectoryRead::List, |time, owner, mut check| {
+            let link = owner.links[&check.tickets.last().unwrap().connection()];
+            let connection = link.wire.handle;
+            owner.defer_kind_failure(link, KindFailure::Silence, Some(time.sample().unwrap()));
+            assert!(owner.machine.is_open(connection));
+            let writes = owner.io.writes();
+            let expected = match fault {
+                "none" => None,
+                "cancel" => {
+                    let cancel = Arc::new(Flag::default());
+                    cancel.fire();
+                    check.cancel = cancel;
+                    Some(PublishError::Refused(NotSentCause::Cancelled))
+                }
+                "clock" => {
+                    time.samples([None]);
+                    Some(PublishError::Refused(NotSentCause::ClockFailed))
+                }
+                "doubt" => {
+                    time.advance(Duration::from_nanos(1));
+                    time.regress(Duration::from_nanos(1));
+                    Some(PublishError::Refused(NotSentCause::ClockFailed))
+                }
+                "deadline" => {
+                    time.advance(Duration::from_secs(120));
+                    Some(PublishError::Refused(NotSentCause::Deadline))
+                }
+                "policy" => {
+                    owner.close(Close::Policy(None));
+                    Some(PublishError::Refused(NotSentCause::Closed))
+                }
+                "permit" => {
+                    owner.links.get_mut(&connection).unwrap().wire.permit += 1;
+                    Some(PublishError::Refused(NotSentCause::Closed))
+                }
+                "admission" => {
+                    owner.admission = Admission::Closed;
+                    Some(PublishError::Refused(NotSentCause::Closed))
+                }
+                "closed" => {
+                    owner.close(Close::Connection(connection));
+                    Some(PublishError::Refused(NotSentCause::Closed))
+                }
+                "veto" => {
+                    owner.veto = true;
+                    Some(PublishError::Refused(NotSentCause::Closed))
+                }
+                "reset" => {
+                    owner.io.read(script::callback(2));
+                    Some(PublishError::Stale)
+                }
+                _ => panic!("unexpected fault"),
+            };
+            let evidence = check.evidence;
+            assert_eq!(
+                owner.check_read(check),
+                expected.map_or(Ok(()), |error| Err(LocatedError {
+                    error: ListingError::Publish(error),
+                    evidence: Some(evidence)
+                })),
+                "{fault}"
+            );
+            assert_eq!(owner.io.writes(), writes, "claim must not send: {fault}");
+            owner.settle_crossing();
+            assert!(!owner.machine.is_open(connection), "{fault}");
+        });
+    }
+}
+
+#[test]
+fn f78_deferred_kind_retirement_does_not_bypass_process_cutoff() {
+    use crate::{
+        SendCutoff, SendLimit,
+        owner::{kinds::KindFailure, tests::Stop},
+    };
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for clock in [false, true] {
+        with_prepared_directory_time(DirectoryRead::List, |time, owner, check| {
+            let link = owner.links[&check.tickets.last().unwrap().connection()];
+            let now = time.sample().unwrap();
+            owner.defer_kind_failure(link, KindFailure::Silence, Some(now));
+            owner.send_limit = Some(
+                SendLimit::new(
+                    std::net::SocketAddrV4::new(fixture::VL, 7003),
+                    std::net::SocketAddrV4::new(fixture::FILE, 7000),
+                    now.boot.checked_add(Duration::from_secs(1)).unwrap(),
+                    now.boot.checked_add(Duration::from_secs(2)).unwrap(),
+                    now,
+                    &Stop,
+                )
+                .unwrap(),
+            );
+            if clock {
+                time.samples([None]);
+            } else {
+                time.advance(Duration::from_secs(1));
+            }
+            let stopped = catch_unwind(AssertUnwindSafe(|| owner.check_read(check))).unwrap_err();
+            assert_eq!(
+                *stopped.downcast::<SendCutoff>().unwrap(),
+                if clock {
+                    SendCutoff::Clock
+                } else {
+                    SendCutoff::Mark
+                }
+            );
+        });
+    }
 }
 
 #[test]

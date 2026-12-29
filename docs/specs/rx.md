@@ -4414,14 +4414,15 @@ fields and comparisons.
   In SR3 the fileserver continued the prototype's 47-packet reply
   after three reason-8 ACKs sent about 103 ms after the first
   unacknowledged DATA of each group. That timing is the prototype's.
-  IronAFS's pace and delay rules are in 5.7, point 16. A later approved
-  real-server run checks a 65,536-octet fetch. Record DATA and ACK order,
-  counts and times. Check that the fetch completes without the sender
-  waiting through `rx.ack_delay` for a client ACK at a full window. A
-  sender with a window of one packet can still need the timer after an
-  unflagged non-final packet, as can a sender that pauses with just one
-  packet of advance. This check leaves the stock triggers and
-  completion questions above open.
+  IronAFS's pace and delay rules are in 5.7, point 16.
+  OBSERVED on 2026-12-28. The 65,536-octet lab fetch waited at most
+  1.4 ms for the client. The longest wait in 44 fetches of 131,072
+  octets was 1.9 ms. See the [lab evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md#acknowledgements).
+  Detailed DATA and ACK order, counts and times are MISSING from the
+  reduced tables. A sender with a window of one packet can still need
+  the timer after an unflagged non-final packet, as can a sender that
+  pauses with just one packet of advance. The standard client's
+  triggers and the completion questions above remain open.
 - **Q16. Live-call keepalive and give-up.** Keep a call open and
   silent for multiple intervals. Compare answered and unanswered
   pings through the timeout with the active pairs in SA25. Cut each
@@ -4587,7 +4588,7 @@ fields and comparisons.
     lost, and whether IronAFS must answer the copies it then sends, is
     not observed. Settled by a run in which the hop drops that ACK;
   - the pace of ACKs inside a long reply is set by 5.7, point 16.
-    Q15 gives the real-server check and the open peer questions;
+    Q15 gives the observed lab waits and the remaining peer questions;
   - an ABORT for a cancelled call. The seam's cancel carries no code
     (seams specification, 5.4, point 1), so none is sent. Blocks: nothing.
 

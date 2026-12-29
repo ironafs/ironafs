@@ -100,12 +100,23 @@ impl Tree {
     }
 
     fn piece(&mut self, id: [u32; 2], offset: u32, count: u32, status: &[u8]) -> Vec<u8> {
+        self.span(id, offset, CHUNK, count, status)
+    }
+
+    fn span(
+        &mut self,
+        id: [u32; 2],
+        offset: u32,
+        wanted: u32,
+        count: u32,
+        status: &[u8],
+    ) -> Vec<u8> {
         let payload = (offset..offset + count)
-            .map(|position| (position % 251) as u8)
+            .map(|position| ironafs_test_support::pattern_byte(u64::from(position)))
             .collect::<Vec<_>>();
         let reply = data_body(&payload, status);
         self.fs.push(Exchange {
-            request: wire_words(&[65537, VOLUME, id[0], id[1], 0, offset, 0, CHUNK]),
+            request: wire_words(&[65537, VOLUME, id[0], id[1], 0, offset, 0, wanted]),
             reply,
         });
         payload

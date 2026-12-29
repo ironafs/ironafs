@@ -253,21 +253,20 @@ impl Object {
                 length
             }
             ObjectKind::File
-                if wanted == PIECE
+                if (1..=PIECE).contains(&wanted)
                     && length <= RANGE_FILE_MAX
-                    && offset.is_multiple_of(PIECE)
                     && (offset == 0 || offset < length) =>
             {
-                length.checked_sub(offset)?.min(PIECE)
+                length.checked_sub(offset)?.min(wanted)
             }
             _ => return None,
         };
         let end = offset.checked_add(count)?;
         match &self.data {
             Contents::Stored(bytes) => Some(Cow::Borrowed(bytes.get(offset..end)?)),
-            // Each piece starts at its position in the file-wide cycle.
+            // Each span starts at its position in the file-wide cycle.
             Contents::Pattern(_) => Some(Cow::Owned(
-                (0_u8..=250)
+                (1_u8..=251)
                     .cycle()
                     .skip(offset % 251)
                     .take(count)
@@ -295,6 +294,8 @@ pub struct Models {
     second: Option<SecondVolume>,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     calls: Option<std::fs::File>,
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    trace_counts: bool,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     crossing: kernel::CrossingControls,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -328,6 +329,8 @@ impl Models {
             second: None,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             calls: None,
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            trace_counts: false,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             crossing: kernel::CrossingControls::default(),
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -434,8 +437,9 @@ impl Models {
     }
 
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
-    pub(crate) fn trace_calls(&mut self, file: std::fs::File) {
+    pub(crate) fn trace_calls(&mut self, file: std::fs::File, trace_counts: bool) {
         self.calls = Some(file);
+        self.trace_counts = trace_counts;
     }
 
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -480,6 +484,12 @@ impl Models {
         } else {
             return None;
         };
+        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+        if self.trace_counts
+            && let Some(calls) = self.calls.as_ref()
+        {
+            kernel::trace_data_reply(calls, body, &answer)?;
+        }
         let key = SendHeader {
             epoch: head.epoch,
             connection: head.connection,

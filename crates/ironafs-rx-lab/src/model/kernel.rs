@@ -84,18 +84,44 @@ impl Models {
             fs::InlineBulkStatus::OPCODE => {
                 writeln!(calls, "kinds {} {connection}", word(body, 4)?)
             }
-            65_537 => writeln!(
-                calls,
-                "fetch {:x} {} {} {} {connection}",
-                word(body, 4)?,
-                word(body, 8)?,
-                word(body, 20)?,
-                word(body, 28)?
-            ),
+            65_537 => {
+                let (volume, vnode, offset, wanted) = fetch_fields(body)?;
+                writeln!(
+                    calls,
+                    "fetch {volume:x} {vnode} {offset} {wanted} {connection}"
+                )
+            }
             _ => return None,
         }
         .ok()
     }
+}
+
+fn fetch_fields(request: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    Some((
+        word(request, 4)?,
+        word(request, 8)?,
+        word(request, 20)?,
+        word(request, 28)?,
+    ))
+}
+
+/// Records the request geometry and the count in its model reply.
+pub(super) fn trace_data_reply(
+    mut calls: &std::fs::File,
+    request: &[u8],
+    answer: &[u8],
+) -> Option<()> {
+    if word(request, 0)? == 65_537 {
+        let (volume, vnode, offset, wanted) = fetch_fields(request)?;
+        writeln!(
+            calls,
+            "data {volume:x} {vnode} {offset} {wanted} {}",
+            word(answer, 4)?,
+        )
+        .ok()?;
+    }
+    Some(())
 }
 
 impl CrossingControls {
