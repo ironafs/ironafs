@@ -351,6 +351,7 @@ encoding is the simulator's specification's.
    |---|---|---|
    | `Clock` (with `sample` and `wait`), `Rng`, instants, deadlines, `Deadline`, `Waited`, `Stamp`, `Doubt`, the `Watch` and `Waker` traits, `WatchRef`, `Registration`, `WatchFull` | `ironafs-time` | C4, points 1 and 7. Traits and values only, so the crate stays pure, `no_std` and free of dependencies [ADR 0004 C4.1: Working] |
    | `Rpc`, `RpcError`, `Reply`, `ReplyEvidence`, `Incoming`, `Response`, `Peer`, `ServiceId`, `ConnId`, `AddrFamily`, `EndpointGeneration`, `SecurityObject` | `ironafs-rx` | its vocabulary is peers, services, connections, security objects and bytes, so "`ironafs-rx` knows nothing of AFS" holds [ADR 0004 C4.4: Working] |
+   | `Account`, `Reservation`, `ReserveError` | `ironafs-budget` | Pure byte accounting, with no production dependencies. FUSE reaches it through `ironafs-vfs` [ADR 0004 C4.1, C4.4 and C7.1: Working, L1: Firm]. |
    | `Disk`, `DiskError`, `DiskOp`, `EntryKind`, `StorePath`, `StoreDir`, `StoreName`, `ReadRange`, `Durability`, `Space`, `Plan` | `ironafs-cache` | the state directory's owner (C4, point 7), beside the plans that use it [ADR 0004 C4.7: Working] |
 
    A trait in a pure crate is a definition, not a call: `Clock` already
@@ -361,8 +362,8 @@ encoding is the simulator's specification's.
    a counting type from another crate.
 
    **Pure crates name no waiting primitive.** A pure crate is `no_std`,
-   and its dependencies are pure crates only. The dependency checker will
-   also permit `ironafs-budget` in Rx's closure once the crate lands
+   and its dependencies are pure crates only. The dependency rules
+   permit `ironafs-budget` in Rx's closure and keep it a leaf
    [ADR 0004 C4.1 and C4.4: Working]. So `Rpc` takes
    its cancel token as a `WatchRef`, a shared handle on `ironafs-time`'s
    `Watch` trait, exactly as `Clock::wait` takes a `&dyn Watch`; the

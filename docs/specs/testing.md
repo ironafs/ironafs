@@ -713,11 +713,11 @@ Everything in 5.2.1, plus:
    - The report has four tables. The first is the hand-written code of the
      pure decoder and state-machine crates: `ironafs-xdr`, `ironafs-rx`,
      `ironafs-rxkad`, `ironafs-rxgk`, `ironafs-proto`, `ironafs-vfs`,
-     `ironafs-cache`, `ironafs-auth`, `ironafs-ipc`, `ironafs-config` and
-     `ironafs-events` and, once it lands, `ironafs-budget` for reservation
-     transitions. The second is generated codec files. The third is
-     `ironafs-client`, the drivers, `ironafs-os`, `ironafs-gss` and the
-     operating-system layers, per target. The fourth is everything else:
+     `ironafs-cache`, `ironafs-auth`, `ironafs-ipc`, `ironafs-config`,
+     `ironafs-events` and `ironafs-budget` (reservation transitions). The
+     second is generated codec files. The third is `ironafs-client`, the
+     drivers, `ironafs-os`, `ironafs-gss` and the operating-system layers,
+     per target. The fourth is everything else:
      the pure crates that neither decode nor hold a state machine
      (`ironafs-time`, `ironafs-crypto`), `xtask`, `ironafs-sim`,
      `ironafs-test-support`, and any library target of `ironafsd` or

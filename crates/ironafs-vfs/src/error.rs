@@ -59,8 +59,8 @@ pub enum VfsError {
     /// The handle or node no longer names what it named (C13; C14, point 3;
     /// N27, point 6).
     Stale,
-    /// The executor or the server is busy; the request may be retried
-    /// (C39, point 2).
+    /// The executor, byte account or server is busy; the request may be
+    /// retried (C39, point 2 and process byte account, 3.3).
     Busy,
     /// The cell is offline.
     Offline,
@@ -80,8 +80,8 @@ pub enum VfsError {
     Unreachable,
     /// A conflicting lock, share access or change.
     Conflict,
-    /// A value the caller supplied is outside what the protocol can carry
-    /// (C38, point 3).
+    /// A value exceeds the protocol's range or a local layout is
+    /// unrepresentable (C38, point 3 and process byte account, 3.3).
     OutOfRange,
     /// A path component is not a directory.
     NotADirectory,
@@ -193,3 +193,12 @@ impl fmt::Display for VfsError {
 }
 
 impl Error for VfsError {}
+
+impl From<crate::ReserveError> for VfsError {
+    fn from(error: crate::ReserveError) -> Self {
+        match error {
+            crate::ReserveError::Busy => Self::Busy,
+            crate::ReserveError::Overflow => Self::OutOfRange,
+        }
+    }
+}
