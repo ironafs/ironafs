@@ -1390,8 +1390,10 @@ wire fact, since it governs only what IronAFS sends.
     Its request DATA is received by point 8, up to the service's request cap. Rx moves contiguous
     request packets into the assembled request, charged under 5.10,
     point 2. It gives the request to the service once, whole, when
-    complete. The window bounds the DATA held beyond the contiguous
-    prefix. While the call is live and the socket has yet to accept its
+    complete. Its effects belong to the service at completion.
+    Keep the request charged until the call ends or its effect is
+    recorded, whichever is later. The window bounds the DATA held
+    beyond the contiguous prefix. While the call is live and the socket has yet to accept its
     last reply DATA, a higher start on the same channel that passes 5.4,
     point 15 draws one BUSY for that call number, sent within the
     unverified budget (5.10, point 7), and is dropped `[X1 "Packet
@@ -1415,8 +1417,8 @@ wire fact, since it governs only what IronAFS sends.
     after the request was complete if by then the reply is not submitted
     or not every reply packet is acknowledged (`reply_expired`) `[OWN]`:
     the service's effects stand, the reply and its retransmissions stop,
-    its queued sends are dropped (5.12, point 4), its charge is released,
-    and no ABORT is sent (point 15). A peer that withholds its ACKs so
+    its queued sends are dropped (5.12, point 4), and its reply charge
+    is released. The request follows the charge rule above. No ABORT is sent (point 15). A peer that withholds its ACKs so
     holds reply state for at most `rx.in.reply_deadline`.
 
 **Aborts IronAFS sends.**
@@ -1733,8 +1735,8 @@ Q1 and Q22 give the limits of the observations.
      whose effects stand; the ABORT never suppresses, delays or undoes
      them. The call then ends: its reply, whether queued, in flight or
      not yet submitted, is never sent or sent again, its queued sends are
-     dropped (5.12, point 4), and its charge is released `[OWN]`, so the
-     call holds no state without a timer;
+     dropped (5.12, point 4), and its reply charge is released. A
+     complete request remains charged under 5.10, point 2;
    - if the request was incomplete, the call is kept until
      `rx.in.request_deadline` and given to the service if it completes.
 
@@ -1808,7 +1810,8 @@ Q28. The first anonymous read uses points 1 and 11.
    The wider acceptor charges `rx.in.conn_charge` per connection and
    `rx.in.call_charge` per call plus the payload bytes it
    holds: its request, in order or held in the window, until the call
-   ends, and its reply from submission until the reply is acknowledged
+   ends and any completed request's effect is recorded, and its reply
+   from submission until the reply is acknowledged
    or the call ends (5.7, point 14); each held datagram (point 5) its
    length. Every charge but a held datagram's is made to the peer
    address (its normalised address, any port) and to the total; a held
@@ -1887,14 +1890,11 @@ Q28. The first anonymous read uses points 1 and 11.
    - only then stops reading the socket;
    - and hands the machine a `Paused` notice, from which the machine
      hands the user a `Pause` event naming the socket.
-   A pause is an overload from an unknown source for every server whose
-   traffic arrives on that socket, because the kernel may then drop a
-   packet from any of them. The pause generation is part of the suspect
-   epoch of each such server, under the callback service's
-   specification, so raising it advances all those epochs at once,
-   before any datagram can be dropped by the kernel. No user action is
-   awaited for that: the fence holds before the first unread interval,
-   however late the user handles any event.
+   A pause is loss of unknown origin. Its event covers both families
+   (callbacks.md, 5.6, point 7). On the paused socket, the driver
+   generation is a separate fence value, visible before the unread
+   interval without waiting for the event. Reachable coverage before
+   both edges still needs Q28.
    **Resume.** When confirmations leave at least half of
    `rx.in.held_bytes` free, the machine tells the driver to resume. The
    driver raises the pause generation by 1 again, itself, before its
@@ -1957,7 +1957,8 @@ Q28. The first anonymous read uses points 1 and 11.
    ABORT is sent (5.7, point 15).
 10. **Retirement.** An incoming connection with no live call for
     `rx.in.conn_idle` is retired, every queued send on it is dropped, and
-    its charge released. A packet for it then matches nothing.
+    its connection charge released. A completed request keeps its
+   own charge under point 2. A packet for the connection then matches nothing.
 
 11. **First-read limits** `[OWN]`. Admission follows
     [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6.
@@ -4569,17 +4570,26 @@ fields and comparisons.
     first contact for one release on one IPv4 path.
     Callbacks 5.1.1, point 2 gives the core fence requirements for any
     reachable real-server read.
-  - **Still open.** The other server-role paths in 5.2, 5.4 to 5.12
-    and section 6, and every path that retains or serves
-    callback-dependent state, wait for the complete Q28. Settle
-    how breaks lost before Rx, dropped at a limit or left incomplete
-    fence an in-flight fetch, a cached serve and its binding submission,
-    with the known-server and before-drop rules of C31 and ADR 0015.
-    Also settle multipart receive and reply, higher starts and
-    completion under their ACK forms, and budgeting each possible
-    socket attempt on that wider path. Use A12, A13, A14 and the
-    callback specification's TC2, and measure real loss and multipart
-    behavior at both ends. An isolated run opens no ship gate on its own.
+  - **Single-threaded mount.** Use the run-wide count in
+    [callbacks.md](callbacks.md#the-single-threaded-mount) for the
+    qualified personal mount or isolated trial. This does not open
+    reachable admission or qualify more wire forms.
+  - **Open specification item: reachable daemon callback losses.**
+    The wider rules and admission stay gated. The hold, pause, tick
+    and reservations must establish these properties:
+    - Stopping reads on any socket covers every source and both
+      families, before the stop and before reading resumes.
+    - A second loss before the next advance fences kept answers
+      recorded since the first loss, including before confirmation.
+    - Strangers alone cannot stop reads of known servers.
+    - Feedback acknowledges no request whose effect is unrecorded.
+      On ingress without a valid clock sample, preserve the
+      before-discard fence and refuse time-dependent work.
+    - Scope inferred from an address requires a current map maintained
+      on the receiving thread. Unresolved scope widens.
+    Qualify loss before Rx through TC2, and qualify multipart and
+    higher-start wire behavior under Q1. These are requirements for
+    resolving Q28, not daemon implementation rules.
 
 - **Q29. Outgoing calls.**
   - when permitted by 5.7, point 16, the last ACK of a call is sent once.

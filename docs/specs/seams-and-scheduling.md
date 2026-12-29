@@ -1463,39 +1463,11 @@ encoding is the simulator's specification's.
    depend on `ironafs-client` (5.2, points 2 and 5), so that code lives in
    a crate both may use; which one is section 13, Q2's.
 
-   **Callback overload** (C31; C16, points 1 and 6). An incoming call for
-   the callback service that the endpoint has received but cannot hand
-   to `accept` (the service's accept queue is full in bytes, or the
-   source is over its rate limit) is dropped by the loop, never
-   acknowledged as accepted. Before the drop, in the same transition, the
-   loop records the overload in a shared overload record (an
-   `ironafs-sync` primitive, so no core `Lock`): a counter and the bounded
-   set of source addresses, which overflows to "unknown source".
-   - **The record is part of the fence from the drop.** A fetch's ticket
-     records the record's counter with the break counters (C16, point
-     2), and every comparison of a ticket, at the fetch's install and at
-     submission (5.8, point 2), reads the record: a counter moved since
-     the ticket, with a recorded source matching the ticket's server or
-     an unknown source, fails the comparison as a moved break counter of
-     that server would.
-   - **No ticket over a pending overload.** The core keeps the record's
-     counter as of its last fold. At a read's admission and at every
-     ticket's creation, before the ticket captures any counter or any
-     callback trust, the core reads the record: if its counter is ahead
-     of the last fold, the core folds it then, in the same step (the
-     matching servers' callbacks marked suspect), and only then takes the
-     ticket. So a ticket never pairs the record's new counter with
-     callback trust from before the drop [ADR 0004 C16.1: Firm].
-   - **Out of process** (C16, point 6). Moving the record raises the
-     callback service's signal. That task, at its next step, pushes a
-     fence-epoch advance on the ordered stream of every binding in its
-     own process that holds data from the matching servers (of every
-     binding, if a source is unknown); the stream keeps space for an
-     advance, so it is never dropped.
-
-   The record's exact form and its matching are the callback service
-   specification's. The production loop is tested on loopback and in the
-   interoperability cell (O48, point 1).
+   **Callback overload** (C31; C16, points 1 and 6). Use the
+   suspect epoch and pause generation in [callbacks.md](callbacks.md),
+   5.6, points 2 and 7. The daemon delivery and confirmation properties
+   are open in [Rx Q28](rx.md#13-open-questions). The direct mount uses
+   [its run-wide count](callbacks.md#the-single-threaded-mount).
 
 8. **Admission.** The ingress has lanes, each bounded in bytes (C39,
    point 3): status, data and stores separately (C30, point 3), and a
@@ -2387,27 +2359,10 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    `binding.submit`. Between them, other tasks and world events run in an
    order drawn from the seed, breaks included.
 
-2. **The fence goes to the binding.** `Fenced<T>` carries the ticket: the
-   break counters of object, volume and server, the overload record's
-   counter, and the credential and rights generations (C16, point 3).
-   Nothing before submission is the fence; an earlier check is only a
-   hint. `binding.submit` yields first; when the task next holds the
-   baton, in that one step and with no further yield:
-   - for a binding in the daemon's process: the core compares the clocks
-     (C32, point 5), compares the ticket with the current counters and
-     the overload record (5.4, point 7) under the object lock, releases
-     it, and, if they match, records the submission start, claiming the
-     request's entry (5.7, point 4);
-   - for a binding in its own process: the model front end compares the
-     reply's fence epoch with the latest it has applied (C16, point 6)
-     and, if they are equal, records the submission start.
-
-   A break recorded at any earlier step is effective and stops the reply;
-   a reply whose start is recorded counts as delivered (C16, point 3)
-   [ADR 0004 C16.3: Firm]. How a production binding makes the check and
-   the write to the kernel one serialised step, without holding a core
-   lock across the kernel write (C39, point 4), is the contract
-   specification's.
+2. **The fence goes to the binding.** Compare the recorded callback
+   tuple and authority under [vfs-contract.md](vfs-contract.md), 5.9,
+   points 2, 3 and 7. The direct mount uses its ticket under
+   [callbacks.md](callbacks.md#the-single-threaded-mount).
 
 3. **A failed fence,** at the install or at submission, discards the
    reply; the read is retried, at most `fence_retries` times in all, then
@@ -2896,20 +2851,10 @@ Mutations listed with a case are each run and must be caught.
    a regression that also fails awake deadlines; a wall jump not counted
    as an episode; trust compared on doubt counts only.
 
-9. **Callback overload.** A flood of callback calls from one known server
-   and from unknown sources, past the accept queue's cap and the rate
-   limit, with a real break among those dropped: no queue exceeds its
-   cap; no dropped call is acknowledged as accepted; the overload record
-   moves before the drop's step ends; no read reply that relies on the
-   affected servers' callbacks starts after that step without
-   revalidation. A fetch whose ticket predates the drop fails at its
-   install. For a binding in its own process, a fence-epoch advance is
-   pushed on its stream, and a reply sent before the drop and not yet
-   started is discarded. A read admitted, and its ticket taken, in the
-   step after the drop and before the core's scheduled fold revalidates.
-   Mutations: record the overload after the drop; compare tickets at
-   submission only; push no advance to a binding in its own process; take
-   a ticket without folding a pending overload.
+9. **Callback overload.** Exercise callbacks C6 and C7 at install and
+   submission and its single-threaded mount tests on the direct path.
+   Test the out-of-process ordering under VFS Q9. Plant dropping
+   before the fence or accepting an earlier ticket at submission.
 
 ### 10.6 Gaps
 
@@ -3002,7 +2947,7 @@ This page's own triggers:
 | S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
 | S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
-| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
+| S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the callback overload fence; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
 
 No outside document is cited for a fact this page relies on. Platform

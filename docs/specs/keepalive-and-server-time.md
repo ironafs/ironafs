@@ -667,14 +667,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    server makes to the client is needed before trust can be earned
    `[OWN]`: C24, point 7, makes the client's own call the only evidence.
 4. **The keepalive connection and the call** `[OWN]`:
-   - each K has at most one keepalive connection: an outgoing
-     connection to the file service (5.1.1, point 2), with the null
-     security class and no credential context. Its connection key
-     (C30, point 3) names the server, the service, the transport, the
-     null class, and in place of a credential context the value "none",
-     which no other connection uses; it is never shared with a
-     credential context's connections (C18), since trust is per K and
-     not per context (C32, point 1) (section 13, Q6);
+   - each K has at most one keepalive connection, an outgoing file
+     service connection keyed by a credential context (C40). Sending
+     and raising trust wait on ADR 0015, row 6a and Q6;
    - its wire identity is drawn as [rx.md](rx.md), 5.6, point 1, draws
      every outgoing connection's `[ADR 0006 D2.1, D2.4: Working]`;
    - each keepalive takes a channel of `ka_conn` that has carried no
@@ -1113,8 +1108,8 @@ and, once measured, the skew.
   the caller's own credential context observed it (O12, point 1): the
   callbacks that context holds, the revalidation mode over its own
   entries, and the last contact and round-trip time of its own calls
-  (not keepalives, which belong to no context; their definition is not
-  this specification's); a K that context has not called does not
+  (keepalive timing is in the administrator's projection);
+  a K that context has not called does not
   appear. It shows no skew in either projection: skew is a check of
   `afs diagnose` (O12, point 2).
 - **`afs diagnose`** (O12, points 2, 4 and 5, and O40, point 2; O12,
@@ -1664,12 +1659,9 @@ server release, date, scenario and the evidence label EXECUTED.
   cause (5.6, point 1), so the slot table does not wait on it. Until then a connection Rx retires early is a local
   outcome (5.6, point 8), which costs a new connection and never
   lowers trust.
-- **Q6. The keepalive's connection key.** C30, point 3, names a
-  credential context in every connection key; the keepalive belongs to
-  none (5.6, point 4). Recommendation: the client's connection
-  specification names the value "none" for the keepalive only, so no
-  credential context's connection can carry a keepalive and no keepalive
-  connection carries a context's call.
+- **Q6. Choosing a keepalive context.** Qualify selection of the
+  credential context and profile, its N7 permit on send and on trust
+  raise, and the contexts the raise may cover (ADR 0015, row 6a).
 - **Q7. Server time once the lab has reported.** In this version server
   time is "not measured" (5.7, point 1). If the capture-backed version
   qualifies all three of 5.7, point 1's items, it opens the gate, and the
