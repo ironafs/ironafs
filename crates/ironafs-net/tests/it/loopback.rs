@@ -286,83 +286,136 @@ fn wait_read_reports_readiness_without_consuming_and_unsupported_off_linux() {
 }
 
 #[cfg(unix)]
+fn record_unconnected_closed_port_observation(
+    waited: &Result<UdpWaitRead, Udp4Error>,
+    first_recv: &Result<Option<Received>, Udp4Error>,
+) {
+    if !cfg!(target_os = "linux") {
+        assert_eq!(waited.as_ref().unwrap(), &UdpWaitRead::Unsupported);
+        assert_eq!(first_recv.as_ref().unwrap(), &None);
+        return;
+    }
+    match (waited, first_recv) {
+        (Err(wait_err), Err(recv_err))
+            if wait_err.kind() == ErrorKind::Other
+                && recv_err.kind() == ErrorKind::ConnectionRefused =>
+        {
+            eprintln!(
+                "unconnected Q6: pending ConnectionRefused preserved across wait \
+                 (wait={waited:?}, first_recv={first_recv:?})"
+            );
+        }
+        (Err(wait_err), Err(recv_err)) => {
+            assert_eq!(wait_err.kind(), ErrorKind::Other);
+            eprintln!(
+                "unconnected Q6: wait error followed by receive error of kind {:?} \
+                 (wait={waited:?}, first_recv={first_recv:?})",
+                recv_err.kind()
+            );
+        }
+        (Err(wait_err), Ok(None)) => {
+            assert_eq!(wait_err.kind(), ErrorKind::Other);
+            eprintln!(
+                "unconnected Q6: wait reported error, first ordinary receive saw none \
+                 (wait={waited:?}, first_recv={first_recv:?})"
+            );
+        }
+        (Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted), Err(recv_err)) => {
+            assert_eq!(recv_err.kind(), ErrorKind::ConnectionRefused);
+            eprintln!(
+                "unconnected Q6: late ConnectionRefused arrived after {waited:?} \
+                 (first_recv={first_recv:?})"
+            );
+        }
+        (Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted), Ok(None)) => {
+            eprintln!(
+                "unconnected Q6: no pending error seen \
+                 (wait={waited:?}, first_recv={first_recv:?}); \
+                 pending-error preservation UNVERIFIED on unconnected socket \
+                 (connected OS-site test is the positive control)"
+            );
+        }
+        (Ok(UdpWaitRead::Ready), Err(recv_err)) => {
+            assert_eq!(recv_err.kind(), ErrorKind::ConnectionRefused);
+            eprintln!(
+                "unconnected Q6: Ready followed by ConnectionRefused \
+                 (wait={waited:?}, first_recv={first_recv:?})"
+            );
+        }
+        other => {
+            panic!("unexpected unconnected wait/receive pair before good traffic: {other:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn unconnected_wait_read_after_closed_port_keeps_receiving_and_sending() {
     let (a, b, at_a, at_b) = pair();
     let (_held, gone) = closed_port();
     let mut bytes = [0; RECEIVE_SIZE];
 
+    // Send only the closed-port burst here; no further sends to `gone` happen
+    // after this point so no fresh error can be introduced before recovery.
     for _ in 0..3 {
         assert!(a.send(gone, b"nobody").unwrap());
     }
 
-    // Record the exact wait outcome and the first ordinary receive and send
-    // BEFORE introducing any good traffic.
+    // Record the exact wait outcome and the first ordinary receive BEFORE any
+    // good traffic arrives.
     let waited = a.wait_read();
     let first_recv = a.receive(&mut bytes);
-    let first_send = a.send(gone, b"probe");
-    if cfg!(target_os = "linux") {
-        match (&waited, &first_recv) {
-            (Err(error), Err(_)) => {
-                assert_eq!(error.kind(), ErrorKind::Other);
-                eprintln!(
-                    "unconnected Q6: pending error observed and preserved \
-                     (wait={waited:?}, first_recv={first_recv:?}, first_send={first_send:?})"
-                );
-            }
-            (Err(error), Ok(None)) => {
-                assert_eq!(error.kind(), ErrorKind::Other);
-                eprintln!(
-                    "unconnected Q6: pending error observed at wait, not surfaced on first \
-                     ordinary receive (wait={waited:?}, first_recv={first_recv:?}, \
-                     first_send={first_send:?})"
-                );
-            }
-            (Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted), Ok(None)) => {
-                eprintln!(
-                    "unconnected Q6: no pending error supplied to unconnected socket \
-                     (wait={waited:?}, first_recv={first_recv:?}, first_send={first_send:?}); \
-                     pending-error preservation UNVERIFIED on unconnected socket \
-                     (connected OS-site test is the positive control)"
-                );
-            }
-            (Ok(UdpWaitRead::Ready), Err(_)) => {
-                eprintln!(
-                    "unconnected Q6: Ready accompanied pending receive error \
-                     (wait={waited:?}, first_recv={first_recv:?}, first_send={first_send:?})"
-                );
-            }
-            other => {
-                panic!(
-                    "unexpected unconnected wait/receive pair before good traffic: {other:?}, \
-                     first_send={first_send:?}"
-                );
-            }
-        }
-    } else {
-        assert_eq!(waited.unwrap(), UdpWaitRead::Unsupported);
-        assert_eq!(first_recv.unwrap(), None);
-        assert!(first_send.unwrap());
-    }
+    record_unconnected_closed_port_observation(&waited, &first_recv);
 
-    // After recording the closed-port outcomes, good traffic still recovers.
+    // Introduce good traffic and assert recovery; any late refusal still queued
+    // from the finished closed-port burst is consumed by bounded ordinary I/O.
     assert!(b.send(at_a, b"alive").unwrap());
     if cfg!(target_os = "linux") {
         let mut ready = false;
         for _ in 0..READS {
-            if a.wait_read().unwrap() == UdpWaitRead::Ready {
-                ready = true;
-                break;
+            match a.wait_read() {
+                Ok(UdpWaitRead::Ready) => {
+                    ready = true;
+                    break;
+                }
+                Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted) => {}
+                Ok(UdpWaitRead::Unsupported) => panic!("Linux wait_read returned Unsupported"),
+                Err(error) => {
+                    assert_eq!(error.kind(), ErrorKind::Other);
+                    let _ = a.receive(&mut bytes);
+                }
             }
         }
         assert!(ready, "wait_read did not recover after closed-port sends");
     }
-    let read = next(&a, &mut bytes);
+    let mut received = None;
+    for _ in 0..READS {
+        match a.receive(&mut bytes) {
+            Ok(Some(read)) => {
+                received = Some(read);
+                break;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(1)),
+            Err(error) => assert_eq!(error.kind(), ErrorKind::ConnectionRefused),
+        }
+    }
+    let read = received.expect("good datagram did not arrive after closed-port sends");
     assert_eq!(
         (read.len, read.peer, &bytes[..read.len]),
         (5, at_b, &b"alive"[..])
     );
-    assert!(a.send(at_b, b"reply").unwrap());
+    let mut sent = false;
+    for _ in 0..8 {
+        match a.send(at_b, b"reply") {
+            Ok(true) => {
+                sent = true;
+                break;
+            }
+            Ok(false) => thread::sleep(Duration::from_millis(1)),
+            Err(error) => assert_eq!(error.kind(), ErrorKind::ConnectionRefused),
+        }
+    }
+    assert!(sent, "good reply did not send after closed-port sends");
     let back = next(&b, &mut bytes);
     assert_eq!(
         (back.len, back.peer, &bytes[..back.len]),

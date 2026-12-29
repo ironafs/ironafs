@@ -393,10 +393,14 @@ fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() 
     owner_refuses(Server::File, endpoints[0], &mut location);
 }
 
+const MAX_SMOKE_WAITS: usize = 2_500;
+
 struct SleepingClock<'a> {
     inner: &'a SeededClock,
     waits: std::sync::atomic::AtomicUsize,
     entered: Arc<std::sync::atomic::AtomicBool>,
+    responder_failed: Arc<std::sync::atomic::AtomicBool>,
+    cancel: Arc<Flag>,
 }
 
 impl Clock for SleepingClock<'_> {
@@ -423,8 +427,11 @@ impl Clock for SleepingClock<'_> {
         cancel: &dyn ironafs_time::Watch,
     ) -> ironafs_time::Waited {
         use std::sync::atomic::Ordering;
-        self.waits.fetch_add(1, Ordering::SeqCst);
+        let count = self.waits.fetch_add(1, Ordering::SeqCst) + 1;
         self.entered.store(true, Ordering::SeqCst);
+        if self.responder_failed.load(Ordering::SeqCst) || count >= MAX_SMOKE_WAITS {
+            self.cancel.fire();
+        }
         thread::sleep(Duration::from_millis(1));
         self.inner.wait(signal, deadline, cancel)
     }
@@ -432,11 +439,15 @@ impl Clock for SleepingClock<'_> {
 
 /// Delegates to a real [`Link`] while signalling when the owner enters
 /// `wait_read` so the responder can hold its reply until the wait is active.
+/// Independently fires `cancel` if the responder exits without replying or
+/// after `MAX_SMOKE_WAITS` waits so a lost reply fails instead of hanging.
 struct WaitProbe {
     link: Link,
     waited: Arc<std::sync::atomic::AtomicUsize>,
     entered: Arc<std::sync::atomic::AtomicBool>,
     saw_unsupported: Arc<std::sync::atomic::AtomicBool>,
+    responder_failed: Arc<std::sync::atomic::AtomicBool>,
+    cancel: Arc<Flag>,
 }
 
 impl Datagram for WaitProbe {
@@ -465,13 +476,29 @@ impl Datagram for WaitProbe {
 
     fn wait_read(&mut self) -> Result<ironafs_client::WaitRead, ErrorKind> {
         use std::sync::atomic::Ordering;
-        self.waited.fetch_add(1, Ordering::SeqCst);
+        let count = self.waited.fetch_add(1, Ordering::SeqCst) + 1;
         self.entered.store(true, Ordering::SeqCst);
         let result = self.link.wait_read();
         if matches!(result, Ok(ironafs_client::WaitRead::Unsupported)) {
             self.saw_unsupported.store(true, Ordering::SeqCst);
         }
+        if self.responder_failed.load(Ordering::SeqCst) || count >= MAX_SMOKE_WAITS {
+            self.cancel.fire();
+        }
         result
+    }
+}
+
+struct FailOnDrop<'a> {
+    sent: bool,
+    failed: &'a std::sync::atomic::AtomicBool,
+}
+
+impl Drop for FailOnDrop<'_> {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.failed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }
 
@@ -480,9 +507,14 @@ fn serve_one_reply_after_wait(
     client_address: Peer,
     gate: &std::sync::atomic::AtomicBool,
     stop: &std::sync::atomic::AtomicBool,
+    responder_failed: &std::sync::atomic::AtomicBool,
 ) {
     use std::sync::atomic::Ordering;
 
+    let mut guard = FailOnDrop {
+        sent: false,
+        failed: responder_failed,
+    };
     let mut bytes = [0; PACKET_MAX + 1];
     for _ in 0..2_000 {
         if stop.load(Ordering::Relaxed) {
@@ -507,6 +539,7 @@ fn serve_one_reply_after_wait(
                 reply[21] = 4;
                 reply.extend_from_slice(b"pong");
                 assert_eq!(server.send(LOCAL, client_address, &reply), Io::Accepted(()));
+                guard.sent = true;
                 return;
             }
             Io::WouldBlock => thread::sleep(Duration::from_millis(1)),
@@ -535,14 +568,23 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
     let wait_entered = Arc::new(AtomicBool::new(false));
     let clock_entered = Arc::new(AtomicBool::new(false));
     let saw_unsupported = Arc::new(AtomicBool::new(false));
+    let responder_failed = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new(Flag::default());
     let gate = if cfg!(target_os = "linux") {
         Arc::clone(&wait_entered)
     } else {
         Arc::clone(&clock_entered)
     };
     let stop_responder = Arc::clone(&stop);
+    let failed_responder = Arc::clone(&responder_failed);
     let responder = thread::spawn(move || {
-        serve_one_reply_after_wait(server, client_address, &gate, &stop_responder);
+        serve_one_reply_after_wait(
+            server,
+            client_address,
+            &gate,
+            &stop_responder,
+            &failed_responder,
+        );
     });
 
     let seeded = SeededClock::starting_at(
@@ -554,6 +596,8 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
         inner: &seeded,
         waits: AtomicUsize::new(0),
         entered: Arc::clone(&clock_entered),
+        responder_failed: Arc::clone(&responder_failed),
+        cancel: Arc::clone(&cancel),
     };
     let random = SeededRng::new(11);
     let cell = CellName::new(b"test.example").unwrap();
@@ -569,6 +613,8 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
             waited: Arc::clone(&waited),
             entered: Arc::clone(&wait_entered),
             saw_unsupported: Arc::clone(&saw_unsupported),
+            responder_failed: Arc::clone(&responder_failed),
+            cancel: Arc::clone(&cancel),
         },
         &clock,
         &random,
@@ -591,13 +637,13 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
         request_cap: 4,
         reply_cap: 4,
         deadline,
-        cancel: Arc::new(Flag::default()),
+        cancel,
         planning: None,
     });
     stop.store(true, Ordering::Relaxed);
+    responder.join().unwrap();
     let reply = result.unwrap();
     assert_eq!(reply.reply.bytes, b"pong");
-    responder.join().unwrap();
 
     if cfg!(target_os = "linux") {
         assert!(waited.load(Ordering::SeqCst) >= 1);

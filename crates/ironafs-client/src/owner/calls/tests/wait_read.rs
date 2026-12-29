@@ -245,22 +245,7 @@ fn step1_saved_pre_tick_due_reached_returns_without_waiting() {
         let site = Site::new();
         let clock = ScriptClock::new(&site.clock);
         let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
-        // Feed one non-final reply DATA packet so Rx schedules its 100 ms
-        // delayed-ACK awake due; ticking at 100 ms consumes that due without
-        // ending the call, moving current due seconds into the future.
-        let mut partial = owner.io.sent.last().unwrap()[..28].to_vec();
-        partial[21] = 0;
-        partial.push(b'a');
-        owner.io.reads.push_back(Io::Accepted((
-            Received {
-                len: partial.len(),
-                cut: false,
-                local: LOCAL,
-                peer: Peer(FILE.into()),
-            },
-            partial,
-        )));
-        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+        schedule_delayed_ack(&mut owner);
         clock.reset_counts();
 
         let now = site.clock.sample().unwrap();
@@ -270,6 +255,40 @@ fn step1_saved_pre_tick_due_reached_returns_without_waiting() {
             .checked_duration_since(now.awake)
             .unwrap();
         assert_eq!(advance, Duration::from_millis(100));
+        owner.read_wait.pace_next = paced;
+        clock.push_sample(SampleStep::Advance(advance));
+
+        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(clock.samples(), 1);
+        assert_eq!(clock.waits(), 0);
+        assert_eq!(owner.io.wait_calls, 0);
+        assert!(owner.active.as_ref().unwrap().outcome.is_none());
+        assert_eq!(
+            owner.read_wait.pace_next, paced,
+            "due-now exit must not clear pacing"
+        );
+    }
+}
+
+#[test]
+fn step1_saved_boot_due_reached_returns_without_waiting() {
+    for paced in [false, true] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+        let base = site.clock.sample().unwrap();
+        // Put the acceptor into its 1 s boot wait so saved_boot is 1 s while
+        // the call's boot deadline (60 s) and awake due (12 s) stay far away.
+        let _ = owner.acceptor.tick(None);
+        let _ = owner.acceptor.tick(Some(base));
+        clock.reset_counts();
+
+        let (saved_boot, _) = owner.due();
+        let advance = saved_boot
+            .unwrap()
+            .checked_duration_since(base.boot)
+            .unwrap();
+        assert_eq!(advance, Duration::from_secs(1));
         owner.read_wait.pace_next = paced;
         clock.push_sample(SampleStep::Advance(advance));
 
@@ -638,6 +657,9 @@ fn step5_readable_without_consumption_paces_through_clock_wait_before_repolling(
     assert_eq!(clock.waits(), waits);
 }
 
+/// Feeds one non-final reply DATA packet so Rx schedules its 100 ms
+/// delayed-ACK awake due; ticking at 100 ms consumes that due without ending
+/// the call, moving current due seconds into the future.
 fn schedule_delayed_ack(owner: &mut Owner<'_, WaitSocket>) {
     let mut partial = owner.io.sent.last().unwrap()[..28].to_vec();
     partial[21] = 0;
@@ -922,4 +944,59 @@ fn step5_consecutive_timeouts_ask_socket_twice_with_checks_and_cancel_between_th
     assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert_eq!(clock.waits(), 1);
+}
+
+#[test]
+fn step2_and_step3_saved_only_near_due_blocks_socket_wait() {
+    // Tick replaces an unexpired near saved boot due (Acceptor's 1 s wait
+    // window) with a new 1 s wait far away when awake steps back without
+    // changing boot doubt, isolating the saved margin from the current pair.
+    for step3 in [false, true] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+        let t0 = site.clock.sample().unwrap();
+        let _ = owner.acceptor.tick(None);
+        let _ = owner.acceptor.tick(Some(t0));
+
+        // Step 2 case: saved_boot = 1_000 ms is 9 ms away at arrival (991 ms).
+        // Step 3 case: saved_boot = 1_000 ms is 20 ms away at arrival (980 ms),
+        // then 9 ms away at fresh (991 ms).
+        let start_ms = if step3 { 980 } else { 991 };
+        site.advance(Duration::from_millis(start_ms));
+        let last = site.clock.sample().unwrap();
+        let _ = owner.acceptor.tick(Some(last));
+        clock.reset_counts();
+
+        let (saved_boot, _) = owner.due();
+        assert_eq!(
+            saved_boot.unwrap().checked_duration_since(t0.boot),
+            Some(Duration::from_secs(1))
+        );
+
+        let mut arrival = last;
+        arrival.awake = AwakeInstant::from_nanos(last.awake.as_nanos() - 1);
+        clock.push_sample(SampleStep::Override(Ok(arrival)));
+        if step3 {
+            let mut fresh = arrival;
+            fresh.boot = BootInstant::from_nanos(t0.boot.as_nanos() + 991_000_000);
+            fresh.awake = AwakeInstant::from_nanos(t0.awake.as_nanos() + 991_000_000);
+            clock.push_sample(SampleStep::Override(Ok(fresh)));
+        }
+
+        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        // Current due was pushed to arrival.boot + 1 s (far away), while saved
+        // boot due stayed at t0 + 1 s (< 10 ms at the tested sample).
+        let (current_boot, _) = owner.due();
+        assert!(
+            current_boot
+                .unwrap()
+                .checked_duration_since(arrival.boot)
+                .unwrap()
+                >= Duration::from_millis(900)
+        );
+        assert_eq!(owner.io.wait_calls, 0);
+        assert_eq!(clock.waits(), usize::from(!step3));
+        assert_eq!(clock.samples(), 2);
+    }
 }

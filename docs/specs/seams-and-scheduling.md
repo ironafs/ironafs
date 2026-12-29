@@ -1465,7 +1465,11 @@ encoding is the simulator's specification's.
    truncated, discarded or refused) or when the clock wait returns
    without a clock fault; `WouldBlock`, an OS error, a due-now exit,
    a turn with no live handed call and
-   a publication or idle drain do not clear it. In the Linux Arm64
+   a publication or idle drain do not clear it. The `TimedOut` exemption
+   rests on the system keeping `poll(2)`'s documented timeout; a system
+   that answers `0` early costs processor time until the call's
+   deadline, while cancellation, due work, replies and the lab cutoff
+   are still served each turn. In the Linux Arm64
    rejected-ingress test, `poll` did not restart its requested timeout.
    Repeat on x86-64 or record MISSING under sheet 30. Kernel rounding
    and scheduling can delay return. The wait supplies no read stamp and

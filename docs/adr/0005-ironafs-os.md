@@ -1938,12 +1938,15 @@ before their own rows or sheets can be included.
     time or deadline. Use the readiness wait only if the full 1 ms
     request fits. Readiness supplies no datagram, time stamp, peer
     authority or right to send or publish. Use the existing bounded
-    nonblocking receive and keep the existing drains. If a wake takes no
-    datagram off the socket, the next actual pause goes through the
-    due-bounded clock wait; a standing `Socket`, `Failed` or
-    `Unexpected` never leads to a loop without a wait. Process due work
-    and settlement immediately. Persistent readiness or error without a
-    consumed datagram cannot cause immediate repolling.
+    nonblocking receive and keep the existing drains. After a supported
+    wait that ends without taking a datagram off the socket, use the
+    due-bounded clock wait for the next pause unless the result was
+    `TimedOut` from the fixed 1 ms poll. A timeout has already paid for
+    that pause. Apply cutoff, cancellation and due work before either
+    wait. A standing `Socket`, `Failed` or `Unexpected` never leads to a
+    loop without a wait. Process due work and settlement immediately.
+    Persistent readiness or error without a consumed datagram cannot
+    cause immediate repolling.
     *Test:* Validate the returned status and kernel-written `revents` as
     owned values in safe Rust (`poll_read::checked`). Fuzz target
     `ironafs-os_poll_read`, `fixed_width 6` (4-byte `status` and 2-byte

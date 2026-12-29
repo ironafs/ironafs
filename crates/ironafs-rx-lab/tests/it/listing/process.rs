@@ -309,6 +309,68 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool, sent: &AtomicU32) {
     }
 }
 
+fn serve_flood_replies(
+    socket: &UdpSocket,
+    model: &mut Model,
+    request: &[u8],
+    source: SocketAddr,
+    silent: bool,
+) {
+    let port = socket.local_addr().unwrap().port();
+    let replies = model.serve(port, request);
+    for reply in replies.iter().filter(|_| !silent) {
+        socket.send_to(reply, source).unwrap();
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "rule 7: ignored venue test runs the program against its real clock"
+)]
+fn run_flood_servers(
+    child: &mut Program,
+    servers: &[UdpSocket; 2],
+    model: &mut Model,
+    sent: &AtomicU32,
+    silent: bool,
+    begun: Instant,
+) {
+    let mut bytes = [0; 2048];
+    let mut held: Option<(u32, usize, SocketAddr, Vec<u8>)> = None;
+    let mut flooded = false;
+    while child.0.as_mut().unwrap().try_wait().unwrap().is_none()
+        && begun.elapsed() < Duration::from_secs(130)
+    {
+        // Hold the first legitimate request until >100 further flood sends
+        // arrive after the client is bound and waiting.
+        if let Some((baseline, index, source, request)) = &held {
+            if sent.load(Ordering::Relaxed).saturating_sub(*baseline) <= 100 {
+                thread::sleep(Duration::from_micros(200));
+                continue;
+            }
+            serve_flood_replies(&servers[*index], model, request, *source, silent);
+            held = None;
+            flooded = true;
+        }
+        for (index, socket) in servers.iter().enumerate() {
+            let Ok((len, source)) = socket.recv_from(&mut bytes) else {
+                continue;
+            };
+            if !flooded {
+                held = Some((
+                    sent.load(Ordering::Relaxed),
+                    index,
+                    source,
+                    bytes[..len].to_vec(),
+                ));
+                break;
+            }
+            serve_flood_replies(socket, model, &bytes[..len], source, silent);
+        }
+        thread::sleep(Duration::from_micros(200));
+    }
+}
+
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -356,28 +418,7 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             scope.spawn(|| flood(kind, &stranger, &done, &sent));
             let spawned = program(prefix).stdout(Stdio::piped()).spawn().unwrap();
             let mut child = Program(Some(spawned));
-            let mut bytes = [0; 2048];
-            while child.0.as_mut().unwrap().try_wait().unwrap().is_none()
-                && begun.elapsed() < Duration::from_secs(130)
-            {
-                // The first answer waits for the flood, so that no read is over
-                // before it.
-                if sent.load(Ordering::Relaxed) <= 100 {
-                    thread::sleep(Duration::from_micros(200));
-                    continue;
-                }
-                for socket in &servers {
-                    let Ok((len, source)) = socket.recv_from(&mut bytes) else {
-                        continue;
-                    };
-                    let port = socket.local_addr().unwrap().port();
-                    let replies = model.serve(port, &bytes[..len]);
-                    for reply in replies.iter().filter(|_| !silent) {
-                        socket.send_to(reply, source).unwrap();
-                    }
-                }
-                thread::sleep(Duration::from_micros(200));
-            }
+            run_flood_servers(&mut child, &servers, &mut model, &sent, silent, begun);
             done.store(true, Ordering::Relaxed);
             let mut child = child.0.take().unwrap();
             let _ = child.kill(); // Without effect on a program that ended.
