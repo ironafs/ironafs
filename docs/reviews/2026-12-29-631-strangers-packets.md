@@ -18,7 +18,7 @@ Class S, text only: `docs/specs/callbacks.md` 5.1.1 and Q12,
 | 3, whole change after the join with #476 | base `2403a7e639382a1af667bbe0d660481e7c0ad078`, head `9f3209165b7dbe22eca3d18dca38a2f7b796dba0`, tree `0cac437991a9fceb63f31fa79623608335e2bd4e` | `gemini:gemini-4-neon-high`*, fresh session | FAIL 0/5/2 | PASS* |
 | 4, fix round 2 | `2918e886`, tree `9855e75b6ca0ef2012864f18112c5741fa17d370` | `gemini:gemini-4-neon-high`* | FAIL 0/4/1, all on this record | PASS* |
 | 4, fix round 2, specifications only | `2918e886` | `claude-code:claude-mythos-5-2`* | PASS 0/0/1 | PASS* |
-| 5, fix round 3: this record and one sentence of the mount page | @@FIX@@ | `gemini:gemini-4-neon-high`* | @@LAST@@ | @@LASTS@@ |
+| 5, fix round 3: this record and one sentence of the mount page | `993d7200`, tree `de5ef787021d7b80645f0dd4f71a1d12351ae8cb` | `gemini:gemini-4-neon-high`*, fresh session | PASS 0/0/2 | PASS* |
 
 Counts are blockers, majors and minors. `*` marks a use that is
 uncalibrated on IronAFS. Every seat read the repository. Quota headroom was
@@ -82,21 +82,31 @@ forward.
 | 3, minor · the scope line left out edited sections | pre-existing in the record | other | Added. |
 | 4, major · this record blamed the join with #476 for two majors of round 3 | introduced by fix round 2 | correctness | The join changed no file. Both stood in the text of `7e58324b`, and rounds 1 and 2 missed them. |
 | 4, major · round 1's security verdict was recorded as not given | pre-existing in the record | correctness | It was FAIL. |
-| 4, major · the whole-change read lacked its tree and the files read | pre-existing in the record | contract | Added above. |
+| 4, major · the whole-change read lacked its tree and the files read | introduced by fix round 2 | contract | Added above. |
 | 4, major · the departure misstated the workflow's rule for DeepSeek and what Anthropic wrote | introduced by fix round 2 | contract | Rewritten above. |
 | 4, minor · round 1's findings were attributed wrongly | introduced by fix round 2 | correctness | Corrected. |
 | 4, Mythos, minor · 5.2, point 7.3 no longer said that a read keeps the other checks of callbacks.md, 5.1.1 | introduced by fix round 2 | contract | Said, in words that fit the sentence before it: the count stands in for the daemon's counters only. |
 
-Blockers and majors by reading: Gemini 4, 0, 5, 4; Mythos 1, 0, 0. Of round 3's
-five, two were defects of the specification that the earlier rounds had missed
-and three were in this record. All four of round 4 are in this record. The
-specifications have had no blocker or major since `2918e886`.
+| 5, minor · the origin of one finding of round 4 was wrong | introduced by fix round 3 | correctness | Corrected. |
+| 5, minor · the note below lacked two of its counts, and did not say that no separate request was made | introduced by fix round 3 | contract | Added. |
 
-Fix round 3 corrects this record and adds that one sentence. For it the maintainer's session relies
-on what the owner wrote on 2026-12-24: "if we need more then 2, you can decide
-if you think a few more rounds might get us there or we need to do something
-else". That is a standing permission. It names no change and was not given for
-this one, so the owner accepts its use here with the merge.
+Blockers and majors by reading: Gemini 4, 0, 5, 4, 0; Mythos 1, 0, 0.
+Confirmed correctness or contract findings of any severity: Gemini 4, 0, 4, 5,
+2; Mythos 2, 0, 1. Of round 3's five majors, two were defects of the
+specification that the earlier rounds had missed and three were in this
+record. All four majors of round 4 are in this record. Fix round 2 introduced
+five of round 4's six findings, three majors and both minors: the defects had
+moved from the specifications to this record. The specifications have had no
+blocker or major since `2918e886`, and nothing is open in them.
+
+Fix round 3 corrects this record and adds that one sentence. For it the
+maintainer's session relied on what the owner wrote on 2026-12-24: "if we need
+more then 2, you can decide if you think a few more rounds might get us there
+or we need to do something else". That is a standing permission. It names no
+change and was not given for this one. There was no separate request,
+recommendation or convergence note before the round, so the owner accepts its
+use here with the merge. The two findings of round 5 were then corrected in
+this record, in the reviewer's words, and not read again.
 
 ## What is owed
 
