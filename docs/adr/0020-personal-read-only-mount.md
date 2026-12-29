@@ -22,8 +22,9 @@ describes the lab launcher and records kernel questions. The configuration
 [syntax](../specs/config-syntax.md), [schema](../specs/config-schema.md) and
 [state-directory specification](../specs/state-directory.md) govern their
 respective formats. Use first mount 5.4a, 10.5, Q9 and Q10, reviewed at
-`b020b99d`, with the pending specification repairs. That text is a
-dependency of this profile. The stop bounds still need kernel evidence.
+`b020b99d`, with the bounded control drain and disposable host namespace
+repairs to 5.4a, 10.5 and Q9. This profile depends on that text. The stop
+bounds still need kernel evidence.
 
 ## Decision
 
@@ -91,36 +92,65 @@ dependency of this profile. The stop bounds still need kernel evidence.
 
 4. **Working. Launch and end.** Follow
    [first mount 5.4a](../specs/first-read-only-mount.md#54a-the-personal-mounts-stop-interface)
-   for hand-off, progress checks, stop and cleanup. One root parent may
-   mount, signal its own unreaped child and end its own mount (O24.1).
+   for hand-off, bounded control, progress checks, stop and cleanup. One
+   root parent may mount, signal its own unreaped child and end its own
+   mount (O24.1).
    It sees no settings, FUSE data or network data. Output cannot hold up
    the cut. Revisit if Q9 or Q10 fails.
 
    - **Entry.** Use one installed `sudo` entry with `env_reset` and
-     `NOSETENV`. The parent applies sheet 11’s dump control first and
-     masks SIGINT, SIGTERM, SIGHUP and SIGTSTP before opening or spawning.
-     Only the first three request stop, via a handler-free wait. The
-     worker inherits the mask in its own process group (ADR 0005.1.2).
+     `NOSETENV`. After sheet 11’s dump control and before opening or
+     spawning, install and verify the mask allowed by the approved
+     ADR 0005 site. It includes SIGINT, SIGTERM, SIGHUP, SIGQUIT,
+     SIGTSTP, SIGTTIN and SIGTTOU. Only SIGINT, SIGTERM and SIGHUP
+     request stop, through a handler-free wait. Cancel if stop is pending
+     before spawn. Block other signals the site can safely mask, including
+     I/O, timer and relay deliveries. Exclude synchronous fault signals
+     and platform-reserved signals. Keep the mask through cleanup. The
+     worker inherits it in its own process group. Neither installs a
+     handler (ADR 0005.1.2).
+   - **Parent protection.** Require all parent UIDs to be root and qualify
+     the sudo and terminal paths against caller delivery of any unmasked
+     signal that can kill or stop it. Refuse an unproved launch. SIGKILL
+     and SIGSTOP cannot be masked. The kernel or a permitted privileged
+     sender can deliver them to the parent, and a same-uid process can
+     deliver them to the dropped worker. Root-owned launch policy supplies
+     and verifies a parent with no CPU ceiling and enough descriptors
+     through cleanup. Its only file writes are foreground diagnostics;
+     file-size errors cannot delay cleanup. Sheet 11 sets both core limits
+     to zero.
    - **Target.** Verify root authority in the mount namespace and nonzero
      numeric `SUDO_UID` and `SUDO_GID` from sudo. Check decision 2 before
      launch and again before mounting.
      Require an empty, unmounted directory directly below
      `/mnt/ironafs-personal/<uid>/`. The target and ancestors are
      root-owned, writable only by root and free of links or dot components.
-     Hold the uid directory lock through cleanup and read mountinfo before
-     touching the target. Refuse propagation in either direction at the
-     target or its ancestors. The disposable fixture controls changes there
-     from preflight through detach. A lock alone proves no exclusivity.
-     Ordinary hosts need Q9 attachment authority through detach, including
-     a rule for failed read-back.
-   - **Worker.** Use safe `std` to pass only the device on stdin, the
+     Take the exclusive uid directory lock without waiting, refuse a busy
+     lock at once and hold it through cleanup. Read mountinfo before
+     touching the target. Decision 2 applies in both venues. In disposable
+     runs the fixture alone controls that system’s own mount namespace,
+     makes propagation private from the root through the target before
+     launch and allows no other changes through detach. Sole control and
+     checked empty preflight give 5.4a detach authority after a failed
+     first read-back without contradictory evidence. The launcher creates
+     no namespace and changes no propagation. Q9 blocks ordinary hosts,
+     where sole control is unavailable.
+   - **Worker.** Spawn one fixed worker by absolute path with safe `std`.
+     Require a regular executable and every path component, including the
+     executable, to be root-owned, writable only by root and free of links.
+     The installed launcher fixes the path independently of PATH, its
+     argument zero, the environment and the caller. Clear the child
+     environment and pass the verified invoking IDs as explicit arguments.
+     Pass only the device on stdin, the
      private control peer on stdout and diagnostics on stderr. Pass
      neither the device nor either peer to further descendants. After
-     dump control, require exactly fds 0, 1 and 2 and the temporary
-     listing fd above 2, before cloning or dropping. Check one thread
-     before and after the sheet 25 drop. Verify the invoking IDs, no
-     supplementary groups, dump protection, cleared capabilities and
-     no-new-privileges before settings or service.
+     sheet 11’s dump control, check `/proc/self/fd` for exactly fds 0, 1
+     and 2 and the listing fd above 2. Close the listing before cloning
+     stdio or dropping privilege. Check `Threads: 1` in `/proc/self/status`
+     immediately before and after the sheet 25 drop. Verify the invoking IDs,
+     no supplementary groups, dump protection, cleared capabilities and
+     no-new-privileges before settings or service. A worker alone creates
+     no mount.
    - **Options.** Approve ADR 0005 sheet 15’s typed personal choice for
      this profile. Set and read back the invoking `user_id` and
      `group_id`, `nosuid,nodev` and absence of `allow_other`. Apply 5.12’s
@@ -140,7 +170,7 @@ dependency of this profile. The stop bounds still need kernel evidence.
 |---|---|---|
 | Clocks, randomness, dump and role checks, mount | Sheets 1, 8, 11, 25 and 26. Sheet 15’s personal option above. | Native launch tests, #394 holds and option read-back |
 | Metadata, mountinfo, lock, stdio, process and stream control | Safe `std` as in 5.4a.8. Retain scoped child ownership. | Mount-after-inheritance, close-on-exec, sudo `closefrom`, process group and closed-peer tests |
-| Checked opens, no-new-privileges, signal mask and handler-free wait | Approve `openat` and no-follow, directory and nonblocking flags, no-new-privileges set and read-back, and the parent mask and wait sites. | Plant links, wrong types, failed privilege read-back and wait errors. Test signal routing. |
+| Checked opens, no-new-privileges, parent limits, signal mask and wait | Approve `openat` with relevant flags, no-new-privileges set and read-back, any direct limit read-back, and the parent mask and handler-free wait. | Plant links, wrong types, failed read-back and wait errors. Verify inherited limits and the effective mask. |
 | Model device/control wait | Approve a two-descriptor site. The UDP profiles in rows 30 and 31 give no model approval. | 10.5 Personal stop cases with no network socket |
 | Forced detach | Approve `umount2` for one attachment and the exact flags of 5.4a.6. | 10.5 Personal stop cases, Q9 identity and flags, Q10 bounds |
 | Propagation changes, new identity calls, explicit SIGPIPE control or `MSG_NOSIGNAL` | No route selected. Refuse unsuitable propagation or unqualified control writes. Q9 must qualify any future identity operation. New direct calls need ADR 0005 approval. | Q9 propagation and identity plants, 10.5 closed-peer controls |
@@ -226,9 +256,11 @@ keep their own rules.
     - **Local administrator and site management.** A missing policy can
       yield unmanaged at a fresh start (decision 10). Detection may take
       one second of loop time plus a blocked device write. A stopped worker
-      makes no checks and transient appearances can be missed. Parent loss,
-      ambiguous identity or failed detach can leave the mount behind.
-      Q9 and Q10 gate ordinary use. Decisions 16–17 give the audit price.
+      makes no checks and transient appearances can be missed. The kernel
+      or a privileged sender can still stop or kill the parent. Parent
+      loss, ambiguous identity or failed detach can leave the mount
+      behind. Q9 and Q10 gate ordinary use. Decisions 16–17 give the audit
+      price.
 
 19. **Firm, C15.2.** “On revocation the layer asks the kernel to drop the
     file's resident pages, so the next fault reaches the daemon and fails.”
@@ -295,7 +327,8 @@ on missing or inconclusive evidence.
 | Disposable models and confinement (3) | Trace calls, callback replies and Rx control at each boundary. Try wrong roles, addresses and ports, then stop the fixture and fail the model transport. | Bypass a tuple check or ignore fixture stop or fatal transport failure. |
 | Unmanaged and one run (2) | Plant each path, an empty policy directory, an intermediate symlink and a boot record without state. Check startup, idle, packets and reply submission. Verify exit, no resumption and fresh identity after teardown. | Follow a symlink, skip a callback or control check, or reuse a permit. |
 | One file and written choices (1) | Check uid, type, mode, ACL mask, absolute path, final symlink, read limit and ancestor redirect. Reject IPv6, two cells, missing DNS-off and extra keys. Inspect startup notice. | Read as root, reopen after checking, accept group write or an extra byte, use DNS by default, or omit the notice. |
-| Launcher and L3 (4) | Check privilege read-backs, descriptor and thread inventory, mount flags, target, lock and private ancestry. Run 10.5’s set-id and write refusal cases. | Touch an occupied target before mountinfo, skip the lock or a read-back, allow propagation, accept missing stderr or a leaked peer, retain a group or capability, or set `allow_other`. |
+| Launcher and L3 (4) | Check the fixed worker path and empty environment, privilege and descriptor inventories, flags, private ancestry and a competing start. Run 10.5’s set-id and write refusal cases. | Resolve the worker from PATH or caller input, allow a user-writable executable ancestor, pass caller variables, block on the lock, skip mountinfo or a read-back, leak a peer or set `allow_other`. |
+| Parent entry and signals (4) | Test the exact sudo launch with terminal job control, relay, timer expiry, closed peers and caller-set limits. Verify only the three stop signals stop service through the parent. | Leave SIGQUIT or SIGTTOU unmasked, allow a fatal relay outside the mask, or accept the caller’s hard CPU limit. |
 | O25 and O26 (4) | Test dump collector positive control, reset windows, same-uid trace and device access across exec and drop. | Omit dump disable or read-back after a reset. |
 | End, path, delegation and session (4, 19–22) | Run 10.5 Personal stop cases on the exact build, with caller failure, detach and reap observed separately. Prove fixture teardown before session end. | Use 10.5’s plants, including reap before detach, wrong mount, ignored identity failure and treating detach as purge. |
 
@@ -335,6 +368,9 @@ mount flags, launcher, fixture and client revision for every target.
 - 2026-12-29. Aligned decision 4 with the reviewed 5.4a at `b020b99d`.
   Checked the old stop table, L7, sheet 15 and the launch and session rules.
   The ADR keeps launcher policy and site choices. 5.4a owns the sequence.
+- Rechecked decision 4 against `50fc5c6e` and the stop page. Restored the
+  fixed worker and busy-lock refusal, made namespace ownership explicit,
+  and put signal delivery and inherited limits under the root-step gate.
 - Before merge, record two independent strongest-tier reviews by families
   that wrote neither the ADR nor the changed lines, and a security review.
   Run `reuse lint` and `cargo xtask check`.
