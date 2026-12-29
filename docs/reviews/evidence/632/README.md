@@ -47,6 +47,12 @@ Run [the reducer](reduce632.py) with `python3 -B reduce632.py hosted-results`
 from this directory. [Unit tests](test_probe.py) exercise the probe's
 pure and mocked parts without mounting.
 
+The issue says that the probe is never merged. The branch
+`measure-632-hosted` with its workflow, the only thing that runs it, stays
+unmerged. The script and its tests are kept here as evidence, so that the
+measurement can be checked and repeated. No crate, workflow or check of the
+repository runs them, and they add no Rust binding.
+
 **Limits.** These are two Azure builds of one kernel line, with 25 ms
 requested polls and no server load. Criterion 4 still owes the real
 site's wakes, timeout timing and quiet-idle cost. The service-loop issue

@@ -8,18 +8,28 @@ row 31 and an owned result validator in ADR 0018. The site and its fuzz
 target follow owner acceptance and the ADR 0011 pin.
 
 - Base of both rounds: `9cd9bcf48639ff97cf515ab4a7f8d412b847fdce`.
-- Authors: `codex:gpt-6.2-sol` wrote the proposal and repairs.
-  The controller, `claude-code:claude-opus-5-6`, made four wording changes
-  at `826c0307`. The join at `f3226ccc` adds the mount brief review record.
-- `gemini:gemini-4-neon-high`, high, holds the credited review and
-  security seats. This security pin is uncalibrated on IronAFS.
-- `claude-code:claude-mythos-5-2`, effort not separately recorded, supplied
-  an extra read in each round. It is the controller's family and receives
-  no required-seat or attribution credit. Quota headroom was unreported.
+- Authors: `codex:gpt-6.2-sol` wrote the proposal, the repairs, the probe and
+  the evidence page. The controller, `claude-code:claude-opus-5-6`, wrote the
+  four wording changes at `826c0307`, small edits inside `93ab0623` and
+  `89abc118`, and the corrections of this record after the last read. The
+  join at `f3226ccc` adds the mount brief review record.
+- **The first seat** and the security reviews are `gemini:gemini-4-neon-high`,
+  high. Its family wrote none of this change. It is uncalibrated on IronAFS
+  for the strongest tier, security reviews and fix verifications.
+- **The second seat** is `claude-code:claude-mythos-5-2`, in a session of its
+  own, by the fallback under "The second seat" in `docs/workflow.md`, §2,
+  which covers the second review of an ADR amendment. Its family wrote only
+  what the first point says. The one independent family left with a pin for
+  this tier, GLM, had scarce quota until 2026-12-31. The seat ran at its
+  lane's default effort, which was not reported. It is not listed in
+  `AI-Reviewed-by:`. Criterion 6 of the issue asks for two families that
+  wrote none of it; the fallback departs from that, and the owner sees this
+  with the merge.
+- Quota headroom was unreported.
 
 ## Rounds
 
-| Round | Reviewed pin | Gemini | Mythos (extra) |
+| Round | Reviewed pin | Gemini | Mythos (second seat) |
 |---|---|---|---|
 | 1 | `f945f878ed07a402a6093616699c6463f5d4ea16` | FAIL 0/3/2, SECURITY FAIL | FAIL 0/2/6, SECURITY FAIL |
 | 2 | `93ab0623ab30bc712aeb3487e0bce50ace536921` | PASS 0/0/1, SECURITY PASS | PASS 0/0/3, SECURITY PASS |
@@ -66,7 +76,7 @@ took the four wording repairs at `826c0307`.
 - **INSPECTED.** The approval adds row 31 to `EXPECTED` and mirrors
   `poll.h` in the approved inventory. The full-change reuse report has
   that one Rust definition and the manual inventory, licence and
-  evidence files. Consistency verification for the final tree: @@WHOLE@@.
+  evidence files. See "Consistency pass".
 - Criterion 4 still owes real site wake, timing and idle-cost evidence.
   #553 owns idle deadline startup and waiting through clock faults. The
   service-loop issue owns the nonblocking opener proof and the dispatch
@@ -74,8 +84,39 @@ took the four wording repairs at `826c0307`.
 
 ## Final whole-change read
 
-| Seat and effort | Base / head / candidate tree | Files read | Verdict and carry-forward |
-|---|---|---|---|
-| @@WHOLE@@ | @@WHOLE@@ | @@WHOLE@@ | @@WHOLE@@ |
+`gemini:gemini-4-neon-high`, high, in a fresh session. Base
+`569afcbd0d132c064dcfb22602f4a2528f19b86e`, head
+`bfcb96dfe9e7983322a6ed484c22363a99b8b45d`, candidate tree
+`94988808f8b546889b1d0248128316f35a496f05`. **FAIL 0/1/2, SECURITY PASS.**
+All three findings are about this record and the evidence page. It found
+nothing against the row, the ADRs, the rules of the wait or the measurement.
 
-Written by codex:gpt-6.2-sol.
+Read: the issue; ADR 0004 and its first part, 0005, 0008, 0010, 0011, 0017,
+0018 and the index; the specifications' index, `seams-and-scheduling.md` and
+`first-read-only-mount.md`; `coding-standards.md` and `workflow.md`;
+`sites.json`, `linux_poll_read.rs`, the inventory tests, three more `xtask`
+modules and the fuzz manifest reader; this record, five earlier review
+records or evidence pages; and all of `evidence/632`.
+
+| Grade | Kind | Finding and disposition |
+|---|---|---|
+| major | contract | The second seat was called an extra read, without the workflow's fallback, its reason, or all commits of its family. Corrected above and in ADR 0005's Review entry. |
+| minor | contract | The probe is in the change, although criterion 1 says it is never merged. The evidence page now says what stays unmerged, and why the script is kept. |
+| minor | contract | Uncalibrated uses, the second seat's effort and the results of the checks were missing. Added. |
+
+@@DELTA@@
+
+## Checks
+
+EXECUTED on macOS Arm64 on the corrected text: @@CHECKS@@
+
+## Consistency pass
+
+Commit: bfcb96dfe9e7983322a6ed484c22363a99b8b45d
+
+- [extends] crates/xtask/src/os/inventory/tests.rs:113 - EXPECTED	const	4214..5104 | Extends the existing independent list of row identities with ("31", "linux-poll-mount") in table order; compared rows 25, 26, 29 and 30 in EXPECTED and its readers in crates/xtask/src/os/inventory/tests.rs (complete_rows, Table::current, Table::extended, complete_rows_rejects_mirrored_removal), which stay unchanged.
+
+- **Writer and verifier.** `gemini:gemini-4-neon-high` (high) wrote the verdict. @@SECOND@@
+- **Report.** `cargo xtask reuse-report 569afcbd..bfcb96df`: one changed definition, floor 40, cap 5, no candidate and none cut.
+
+Written by codex:gpt-6.2-sol and claude-code:claude-opus-5-6 for the maintainer.
