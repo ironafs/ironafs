@@ -637,8 +637,8 @@ invariant.
   Checked the core and layer ADRs, crate manifests and `deps.rs`, plus the
   Rx, seams, VFS, configuration, FUSE codec, mount, testing and index
   specifications. Composition supplies the account. Contributors pass its
-  types through permitted edges. The dependency and coverage checkers
-  gain the new crate's rows in the implementation.
+  types through permitted edges. The dependency checker
+  and the coverage table of the testing specification carry the crate's rows.
   The [review record](../reviews/2026-12-29-633-byte-account.md) gives the
   seats, each round and disposition, the whole-change reads and the peak
   figures.
