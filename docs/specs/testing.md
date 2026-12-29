@@ -1131,9 +1131,10 @@ by nature.
    median and spread over repeated samples, written as one JSON line per
    benchmark (name, revision, toolchain, an opaque machine label,
    iterations, median, 10th and 90th percentiles). The harness reads time
-   only through an injected `Clock` (rule 7); the benchmark binary passes
-   the production awake clock, so the harness needs no exception to
-   rule 7. Each binary is `benches/<name>/main.rs` with `harness = false`.
+   only through an injected `Clock` (rule 7). The benchmark binary passes
+   the production awake clock via the development edge in
+   [C4.3](../adr/0004-architecture-1-core.md#c4-crates-and-their-dependency-rules).
+   Each binary is `benches/<name>/main.rs` with `harness = false`.
 3. **Pull requests never run timed benchmarks:** times on shared runners
    are not stable (O49).
 4. **Records.** Results are kept as dated records with their input
@@ -1336,15 +1337,8 @@ From the working decisions this page rests on:
 - **C3:** "the M2a simulator cannot replay a failing schedule from its
   seed, or a measured workload needs more concurrent waits than a bounded
   pool of threads can hold."
-- **C4:** "a boundary below forces a dependency that point 4 forbids, the
-  first implementation of a crate shows it has no content of its own, or
-  no log sink outside Linux still needs a site in `ironafs-os` (then the
-  safe log transport could live in a crate without `unsafe`). For
-  `ironafs-disk` (point 3), also revisit if: a second production driver
-  needs fault or crash-point entry points (then a fault-provider crate
-  shared by the drivers is reconsidered), the `Disk` driver needs an edge
-  point 3 does not list, or #99 closes with the crate still in its
-  gate-only phase."
+- [**C4**](../adr/0004-architecture-1-core.md#c4-crates-and-their-dependency-rules)
+  gives the crate boundary triggers, including the clock driver's home.
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
   costs more than the tests return."

@@ -394,13 +394,12 @@ encoding is the simulator's specification's.
    | `Rpc` | `RxRpc` in `ironafs-client`, over the `rx` thread in `ironafs-net` | the same `RxRpc`, over the simulated `rx` task |
    | `Disk` | `ironafs-disk` (point 4) | `ironafs-sim`'s simulated disk |
 
-   **Clock dependencies** (C4.3 and C4.7, Working). The proposed normal
-   edges are `ironafs-rx-lab → ironafs-clock` for the mount and listing
-   program, and later `ironafsd → ironafs-clock`. The driver points
-   only to `ironafs-time` and `ironafs-os`, both leaves. The lab keeps
-   its own OS edge for other sites. The core receives a `Clock` through
-   `ironafs-time`, its existing edge. When #239 supplies `ironafs-sync`,
-   it too points to `ironafs-time`. A `Watch` stores an `Arc<dyn Waker>`
+   **Clock dependencies** (C4.3 and C4.7, Working). The normal paths
+   from the lab and later the daemon through `ironafs-clock` end at the
+   leaves `ironafs-time` and, on supported targets, `ironafs-os`. The
+   lab keeps its OS edge for other sites. The core uses its existing
+   edge to `ironafs-time`, as does the future `ironafs-sync` of #239.
+   A `Watch` stores an `Arc<dyn Waker>`
    through that interface. The concrete waker owns only its wake state,
    with no reference back to the watch. Registration adds neither a
    crate edge nor an ownership cycle.
@@ -421,11 +420,11 @@ encoding is the simulator's specification's.
    machine and a second pure machine, the Acceptor. The Acceptor takes
    procedure descriptors, caps and a reply template and knows no AFS.
    `ironafs-net` supplies the Linux IPv4 UDP sockets.
-   The unpublished test-only `ironafs-rx-lab` joins them. Its current
-   clock adapter moves to `ironafs-clock` with its scripted tests. Keep
-   the implementation's short sample-state lock for `Send + Sync`.
-   Release it before a pause or watch operation. The lab
-   holds the 65538 and 213 descriptors, the
+   The unpublished test-only `ironafs-rx-lab` joins them. Its clock
+   adapter and scripted tests move under C37.8. The driver's bounded
+   pause replaces the lab's `OsTime.sleep` calls. Keep the short
+   sample-state lock for `Send + Sync` and release it before a pause
+   or watch operation. The lab holds the 65538 and 213 descriptors, the
    UUID reply template, the listing program and the mount program. Give it a `TestOnly`
    row in xtask's crate table, like `ironafs-bans-canary`. No shipped
    crate may depend on it, directly or through other crates.
@@ -925,8 +924,9 @@ encoding is the simulator's specification's.
    registered `Waker`s under its own internal mutex. The `Clock`
    implementation for the threaded daemon supplies one `Waker` per
    waiting thread in `ironafs-clock`, with its own condition variable.
-   The simulator uses a task record. The one-thread mount uses the
-   bounded polling path of 5.7, point 1 without registration.
+   The simulator uses a task record. The one-thread programs (the lab
+   mount and the listing program used for evidence) use bounded polling
+   without registration (5.7, point 1).
    - **The waker's latch.** Each `Waker` holds a wake generation, a
      counter under the waker's own mutex. A wake increments it and
      notifies, both under that mutex.
@@ -2346,19 +2346,25 @@ encoding is the simulator's specification's.
 ### 5.7 Production mapping
 
 1. **`Clock::wait`** uses the full evaluation of 5.3, point 4 and
-   `Deadline::evaluate_wait` in both forms. For its bounded pause (5.7a)
-   the one-thread mount requests the smaller of 1 ms and the remaining
-   deadline time. The descriptor wait and stop byte
-   remain the owner loop's. Add the condition variable, wake generation,
+   `Deadline::evaluate_wait` in the one-thread mapping and the daemon's.
+   The one-thread programs request the smaller of 1 ms and the time left.
+   For a bounded pause in 5.7a the mount passes the stop watch as
+   `cancel` and leaves `signal` unset. A stop during the pause is seen
+   when it returns, subject to host delay. If the awake clock itself
+   runs backwards, an awake wait can last until its deadline by that
+   clock, bounded in the lab by the independent cutoff.
+
+   Add the condition variable, wake generation,
    registration and deregistration, and registration-full fallback
    of 5.3, point 3 with the threaded daemon. Each daemon block lasts at
    most the smaller of the time left on the deadline's clock and one
    slice (an initial setting of one second, measured on resume and under
    idle load), then the wait evaluates again. The time left comes from
    one `Clock::sample`. A failed read ends every wait, on either clock,
-   as `ClockFailed` unless cancelled; a regression ends uncancelled
-   waits on boot deadlines as `ClockFailed` (5.3, point 2; C37,
-   points 4 and 5). Each waiting thread samples at least once per slice,
+   as `ClockFailed` unless cancelled. A regression ends uncancelled
+   waits on boot deadlines as `ClockFailed`, and no wait on an awake
+   deadline (5.3, point 2 and C37, points 4 and 5).
+   Each waiting thread samples at least once per slice,
    and each failure or regression moves the doubt counts that 5.3, point
    2, names, which the outstanding deadlines latch, so every wait affected
    learns of it within one slice. The `Clock` implementation counts each
@@ -2634,9 +2640,11 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    the production `rx` thread only), and
    shutdown with the call table and every connection full; for `Clock`,
    wait evaluation, counts, episodes and doubt latch (5.3, points 2
-   and 4), plus the registration protocol (5.3, point 3) where supplied; for
-   `Rng`, that a seeded source reproduces its sequence from its seed and
-   that a failed source fails the operation that asked.
+   and 4). The simulator and threaded driver also exercise the
+   registration protocol (5.3, point 3). The one-thread driver observes
+   a raise or fire at its next evaluation after one pause plus host
+   delay. For `Rng`, check that a seeded source reproduces its sequence
+   from its seed and that a failed source fails the operation that asked.
 
 ## 6. Arithmetic
 
@@ -2722,28 +2730,46 @@ listed with its crate.
 
 **Clock implementation checks (with the driver code).**
 
-- `check-deps` classifies `ironafs-clock` as a driver. Plant its member
-  and normal edge from the lab and show the old policy rejects them.
-  With the new row, accept the graph of 5.2 and the development edge in
-  5.9. Refuse wrong kinds and extra edges even when Cargo does not
-  resolve an optional or target-specific declaration. Plant pure, core,
-  layer and simulator callers, a driver-to-`ironafs-sync` edge, OS to
-  time, and a normal or build edge to test support.
-- `check-seams` changes the `Clock` row of `IMPLEMENTERS` to
-  `ironafs-clock`. That list grants an exception only in pure source.
-  Check production ownership separately using the census identities.
-  Require the driver's local `Clock` impl and reject another provider,
-  including in a lab binary after migration. Preserve the forwarding
-  `ironafs_client::owner::send_limit::DeadlineClock` by exact census
-  identity and review of its delegation to the injected clock. Keep it,
-  the simulator, seeded fake and genuine test targets in the census.
-  Plant the misplaced impl via a renamed import, with these roles as
-  passing controls.
-- Confine raw reads to the driver and binding tests (C37.8). Plant a
-  raw use in another OS consumer through a re-export and a wrapper.
-  Keep the resolved wall-clock ban and scope the allowance to the
-  driver's read. Record unresolved identities and cover macro expansion
-  and unresolved paths in review. Run both checks and their self-tests.
+`check-deps` classifies `ironafs-clock` as a driver and checks C4.3 with
+one dedicated rule over its targets, features and dependency declarations
+in both directions, by kind and package identity, including declarations
+Cargo leaves unresolved. Plant each break of the rule in its own fixture:
+
+- New member with the lab's normal edge under the old policy.
+- A build script, a feature, an unconditional OS dependency and an
+  `ironafs-clock`-to-`ironafs-sync` normal edge (classify sync in the fixture).
+- A driver build dependency, a second development dependency and test
+  support in a normal or build table. Keep the OS-to-time refusal.
+- Normal callers from pure code, core, a layer, another driver and each
+  excluded crate. Refuse build edges and non-benchmark development edges
+  even from the lab. Plant benchmark development edges from each excluded
+  crate and a forbidden edge hidden behind an unresolved declaration.
+
+The allowed graph passes, including a development edge from an eligible
+crate with a timed-benchmark target.
+
+`check-seams` changes the `Clock` row of `IMPLEMENTERS` to `ironafs-clock`.
+The row affects only pure-source checks. Apply three separate rules:
+
+- In non-test production source, only `ironafs-clock`, `ironafs-sim`,
+  `ironafs-test-support` and the forwarding
+  `ironafs_client::owner::send_limit::DeadlineClock` by exact identity
+  may implement `Clock`, and an impl with an unresolved trait name fails,
+  with plants for a misplaced impl (direct and through crate alias,
+  trait rename, glob and cfg-gated import) and passing controls for these
+  roles, test targets and `cfg(test)` modules.
+- A source scan permits naming `ironafs_os::read_clock` only in
+  `ironafs-os` and `ironafs-clock` and keeps the driver's raw reads private,
+  with plants through a re-export and a wrapper plus a public raw read
+  in the driver and a lab call of it (the Linux-only function cannot
+  go in the shared `clippy.toml`).
+- Accept the allowance for `SystemTime::now` only at the driver's one
+  wall read, with a misplaced allowance planted in another crate.
+
+Keep the census entries for the test roles and review the forwarding
+adapter's delegation. These source checks do not expand macros, so
+review covers what expansion can introduce. Run both checks and their
+self-tests.
 
 ## 10. Tests
 
@@ -3053,18 +3079,25 @@ Mutations listed with a case are each run and must be caught.
      supervisor reports a simulator error with the seed.
 
 8. **Clock.** The driver change for #498 moves the lab's scripted cases
-   with the adapter. #57 supplies Linux raw-read evidence and its guest.
+   with the adapter. They include a failed sample ending a wait on each
+   clock as `ClockFailed`, a scripted regression ending a boot wait as
+   `ClockFailed` and no awake wait, and a cancelled wait reading no clock.
+   #57 supplies Linux raw-read evidence and its guest.
    #156 supplies S1 and `production_wake_after_fault` in the driver on
    that guest once the threaded wait exists. With pending boot and awake
    waits, fail a read and recover before a peer's sample. Both old waits
    must end as `ClockFailed` on resampling within one slice plus host
    delay. Also raise the signal and fail a read on a clock other than the
    deadline's. Plant reading only the deadline's clock and clearing doubt
-   at recovery. Use a private test source with the real wait.
-   The threaded clock and #239 watches supply the boundary test in §9:
-   raise just before the block and just after it starts, ending
-   `Signalled` by the wake within the measured bound. Plant a dropped
-   wake generation. #553 owns the mount-loop startup, fault-stop, wake and
+   at recovery. With boot and awake waits pending, script a regression.
+   The boot wait ends as `ClockFailed` on resampling within one slice
+   plus host delay. The awake wait runs on to its own outcome.
+   Use a private test source with the real wait.
+   For §9's boundary test, `ironafs-clock` uses a local waking `Watch`.
+   Raise just before the block and just after it starts, ending
+   `Signalled` by the wake, well inside one slice. Plant a dropped wake
+   generation. Test integration with #239's watches in `ironafsd`.
+   #553 owns the mount-loop startup, fault-stop, wake and
    resume evidence of 5.7a. Later OS clock issues supply their raw pairs
    and venue evidence. On each production venue, a boot-deadline wait
    across a longer suspend ends within one slice plus host delay. Under the
@@ -3135,17 +3168,8 @@ From the working decisions this page rests on:
 - **C3:** "the M2a simulator cannot replay a failing schedule from its
   seed, or a measured workload needs more concurrent waits than a bounded
   pool of threads can hold."
-- **C4:** "a boundary below forces a dependency that point 4 forbids, the
-  first implementation of a crate shows it has no content of its own, or
-  no log sink outside Linux still needs a site in `ironafs-os` (then the
-  safe log transport could live in a crate without `unsafe`). For
-  `ironafs-disk` (point 3), also revisit if: a second production driver
-  needs fault or crash-point entry points (then a fault-provider crate
-  shared by the drivers is reconsidered), the `Disk` driver needs an edge
-  point 3 does not list, or #99 closes with the crate still in its
-  gate-only phase."
-- For the clock driver and wait mapping, see the triggers in
-  [C4 and C37](../adr/0004-architecture-1-core.md#c4-crates-and-their-dependency-rules).
+- [**C4**](../adr/0004-architecture-1-core.md#c4-crates-and-their-dependency-rules)
+  gives the crate boundary triggers, including the clock driver's home.
 - **C39:** "M2 load tests show the fixed set starves a class of work, or
   lock-order checks find an RPC wait under a lock that cannot be
   restructured."
@@ -3170,9 +3194,8 @@ From the working decisions this page rests on:
   cell shows a callback procedure this table lacks."
 - **C32:** "M2 measurements against the test cell and through NAT show
   the intervals below serve stale data or cost too many revalidations."
-- **C37:** "the M2 sleep, hibernation, Modern Standby and VM-pause tests
-  show a clock below does not behave as its documentation says, or a
-  supported target lacks a valid pair."
+- [**C37**](../adr/0004-architecture-1-core.md#c37-three-clocks-behind-one-seam)
+  gives the triggers for clock pairs and the daemon wake bound.
 - **C46:** "a layer's error mapping cannot express a contract error
   without losing what the user needs to act on it."
 - **O41:** "crash and power-loss tests fail on a file system the matrix
@@ -3360,8 +3383,9 @@ observations in 10.5, points 1, 4 and 8, remain due.
   and a stack overflow abort; `cfg(panic = "abort")` is available to
   refuse a build). Blocks: each driver that relies on one. Tracked in
   issues #99 (the disk facts) and #79 (the Rust rules and datagram
-  acceptance). The threaded clock driver measures condition-variable
-  timeouts for the #156 production venue cases of 10.5, point 8.
+  acceptance). The issue that adds the threaded wait to `ironafs-clock`
+  (unfiled) registers the condition-variable fact before #156's production
+  venue cases of 10.5, point 8.
 - **Q17. `ironafs-os` sites for `ironafs-disk`.** ADR 0005's closed list
   has the free-space query on Linux only. `ironafs-disk` also needs, per
   platform where the standard library has no safe route: the stronger

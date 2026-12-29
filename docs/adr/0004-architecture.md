@@ -414,7 +414,7 @@ Each decision's mark is in its part.
 - C34: Addresses and IPv6
 - C35: Security classes and their order
 - C36: Performance choices made at the start
-- C37: Three clocks behind one seam, and the production clock's home
+- C37: Three clocks behind one seam
 - C38: Time is 64-bit inside; wire times are converted in one place
 - C39: Threads and locking
 - C40: One credential context, built from what the OS attests
@@ -630,17 +630,26 @@ invariant.
   the executable would require sharing or moving it when the daemon arrives.
   Evidence inspected at `6a2e969b`: the lab adapter, `ironafs-time`'s
   seam and #497 wait evaluation, the Linux raw reads and the xtask checks.
-  Sweep terms: `0004`, `C4.7`, `C37`, production clock, clock adapter,
-  `read_clock`, `Waker`, condition variable, `IMPLEMENTERS` and the wake tests. Updated the
-  ADR index, seams, first mount, testing and opaque-reference specs.
-  ADR 0005 still describes the raw bindings. Historical evidence still
-  names its original implementation. The maintainer supplies the driver
-  at composition. Contributors and their agents use the seam and keep
-  host reads in the driver. The checks gain the graph and source rules
-  when the driver is built (seams §9).
-  Class S, strongest tier. Review rounds pending from two independent
-  families that wrote neither the decision nor the amendment, plus the
-  security review under [workflow §2](../workflow.md#2-roles-and-lanes).
+  C4.3 adds the driver row and its edges. C4.7 names the production
+  `Clock`'s home. C37.2 states the raw pairs and wall conversion. C37.8
+  adds the wrapper's surface and instance rules. C4 and C37 add triggers.
+  The sweep searched `0004`, `C4.7`, `C37`, production clock, clock adapter,
+  `read_clock`, `Waker`, condition variable, `IMPLEMENTERS` and the wake
+  tests. It covers the ADR index, seams and its trigger links and Q16,
+  first mount, testing's benchmark edge and trigger link, and the
+  opaque-reference quote. ADR 0005 covers the raw bindings. Historical
+  evidence retains its original implementation. The driver change updates
+  `crates/ironafs-time/src/lib.rs`'s crate documentation,
+  `crates/xtask/src/seams.rs`'s `IMPLEMENTERS` row and
+  `crates/ironafs-rx-lab/src/clock.rs`'s adapter header as the code moves.
+  The maintainer supplies the driver at composition. Contributors and
+  their agents use the seam. Bots enforce the graph and source rules when
+  the driver is built (seams §9).
+  Class S, strongest tier. Round 1 at `88512e75`: Mythos and Neon kept
+  the home and returned findings on the edges, source and instance rules,
+  wake evidence and sweep. This revision addresses those findings.
+  Verification and security sign-off are pending under
+  [workflow §2](../workflow.md#2-roles-and-lanes).
   Owner approval @@OWNER@@.
 
 - **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place

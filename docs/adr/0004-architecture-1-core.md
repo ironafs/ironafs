@@ -223,10 +223,19 @@ mechanism that cannot sit behind the existing seam.
 
    The clock driver inherits the workspace's unsafe ban and has no build
    script or features. Its only normal dependencies are `ironafs-time`
-   and `ironafs-os`. It has no build dependencies. For #156 it may use
-   `ironafs-test-support` as its sole development dependency.
+   and, declared for the targets whose raw pair it supplies (Linux
+   first), `ironafs-os`. On other targets the driver builds without a
+   host source. It has no build dependencies. For its own tests and #156
+   conformance it may use `ironafs-test-support` as its sole development
+   dependency.
+
    Only the composing programs `ironafs-rx-lab` and, later, `ironafsd`
-   may declare an edge to it, in their normal dependency tables.
+   may declare a normal edge to the clock driver. No crate declares a
+   build edge to it. A development edge to it is allowed only for a
+   timed-benchmark target, which passes the production awake clock to the
+   harness ([test strategy](../specs/testing.md#56-benchmarks), 5.6, point 2).
+   Review keeps that purpose. `ironafs-test-support`, `ironafs-sim`,
+   `ironafs-cli` and `xtask` declare no edge to it of any kind.
 
    The transport that carries encoded events to the operating system's
    log sinks (O8) is one small safe module in `ironafs-os`, shared by
@@ -1938,12 +1947,23 @@ the watch protocol and bounded resampling.
 7. Documented residual: a VM restore that rolls back every observable
    clock together can escape detection.
 8. A local wrapper in `ironafs-clock` implements `Clock`. It owns the
-   sample history, failure episode and doubt counts. The pure deadline
-   records its own latch. Composition supplies the same clock instance to
-   the serving threads of one client. The core applies the trust and
-   deadline consequences through the seam. Only the driver may bypass the seam to
-   read raw clocks for client use. The bindings and their tests retain
-   their raw reads for binding evidence. The [seams specification](../specs/seams-and-scheduling.md#53-waiting-the-one-blocking-primitive)
+   sample history, failure episode and doubt counts per instance. The
+   pure deadline records its own latch. One client shares one instance
+   across its serving threads. Judge a `Stamp` or `Deadline` only on the
+   instance that made it, including both stamps when building a deadline.
+   The lab's independent watcher and cutoff use plain instants across
+   instances and end the process on a fault they see. Separate processes
+   share no clock state. Review of each composing program keeps these
+   rules. The types carry no instance guard.
+
+   The core applies the trust and deadline consequences through the seam.
+   Only the driver may bypass it to read raw clocks for client use. The
+   driver's public items are the clock type, its constructor over the
+   host's clocks and one bounded pause for a composing program's helper
+   threads. The raw source, host reads and wall read are private. Scripted
+   cases are unit tests in their own file (coding standards rule 15).
+   The bindings and their tests retain their raw reads for binding evidence.
+   The [seams specification](../specs/seams-and-scheduling.md#53-waiting-the-one-blocking-primitive)
    gives the single-thread and daemon wait mappings.
 
 Why: a callback or a token granted for an hour is not valid after a night
