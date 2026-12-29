@@ -153,6 +153,17 @@ closes all five and holds the whole-change read for this head, tree
 were gaps in this record: the tree, the files read and two verdicts above, and
 two one-line edits missing under Authors. Both are filled in.
 
+### The read is carried forward
+
+`main` was then joined at `c9a6d9f7204a999aa735111b0601884a7aff0b6d`, which
+brings in the measurement of an aborted FUSE connection (#554, `625a40e7`). That
+change and this one share no file, and the lines that this change adds and
+removes are the same before and after the join. Its new facts agree with the
+rule for a device that has ended: after each abort, the next read from the
+device failed with `ENODEV` (`fuse-codec.md`, 12.1, FM24). So the verdicts stand
+for this head. The controller made this comparison; no seat has read the joined
+tree. A later join is named in the pull request.
+
 ### Convergence and permission
 
 Gemini's majors by reading: 3, 0, then 1, 1, 1 on the record, then 2. The design
