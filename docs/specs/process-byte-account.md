@@ -82,11 +82,14 @@ calling such a component and keeps the charge until the storage is freed.
    its receipt. For a shared allocation the final owner returns the single
    charge. A borrower acquires no charge, and an independent copy does.
    A leaked receipt keeps its charge. If a return would go below zero,
-   saturate the refund to zero, count the fault, and leave existing charges in place.
-   When an Rx or core buffer leaves its owner in a reply, the core's
-   request workspace holds its receipt through settlement and disposal of
-   the buffer, whichever is later. The FUSE driver pays for its encoded
-   copy through write or discard. VFS operations and result types stay
+   refund zero bytes, leave the counter as it is, and count the fault.
+   On every path that returns to the in-process driver, it disposes of the
+   `Completion` and its buffers before calling settle or ending the core,
+   including after encoding, refusal, cancellation or closing. The core's
+   request workspace keeps the receipt until settlement or request teardown,
+   including while the encoder borrows a listing to ask for kinds. The driver
+   pays for its encoded copy through write or discard. A process abort ends
+   the account with everything it holds. VFS operations and result types stay
    as they are. Decide how a receipt follows a cross-thread reply with the IPC binding.
 3. **Arithmetic and errors** [ADR 0004 C27.4: Working; OWN]. Check byte
    addition, multiplication, conversions to `usize`, and allocation layout
@@ -114,9 +117,12 @@ calling such a component and keeps the charge until the storage is freed.
    nodes, spare slots, keys, values and temporary allocations. The idle
    service loop (not filed) must convert `Machine::{live,handles,pairs}`
    and `Owner::links` from B-trees to capped tables with visible capacity
-   before relying on section 5. Use the existing sorted-vector table pattern.
-   Charge index growth like record growth. A shrink by copy is ordinary
-   work. Emptying and freeing a whole allocation needs no reservation.
+   before relying on section 5. It must also replace `Session::pending`'s
+   `BTreeSet` with a 4,096-slot table allocated at start. Use the existing
+   sorted-vector pattern. Use explicit capped growth for lab chain, node
+   and core handle tables, including both copies of any index that grows.
+   A shrink by copy is ordinary work. Emptying and freeing a whole
+   allocation needs no reservation.
 6. **One thread** [OWN]. Use a thread-confined `Cell<usize>` for one reader.
    Before sharing it across threads, make each charge or return atomic against the same counter.
 
@@ -136,14 +142,14 @@ calling such a component and keeps the charge until the storage is freed.
 | Owner and storage | Existing bound and source |
 |---|---|
 | FUSE receive buffer | 1,052,672 B, `RECEIVE_BUFFER_SIZE`, [driver.rs:56](../../crates/ironafs-fuse/src/driver.rs). |
-| FUSE pending-token table | 4,096 fixed ID slots at 8 B each, 32,768 B, `MAX_PENDING` [session.rs:29,47](../../crates/ironafs-fuse/src/session.rs). Keep one slot for serial safety/refusal ingress. Ordinary work cannot occupy it. In a binding with overlapping requests reserve the slot at admission as well. |
-| FUSE terminal success and refusal | One 16 B workspace for the serial reader, `HEADER_SIZE` and empty encoder [reply.rs:143,514,857](../../crates/ironafs-fuse/src/reply.rs). In a binding with overlapping requests reserve terminal room at admission as well. |
-| Rx ACK queue and packet scratch | 4,160 ACK slots (identities + read batch), 632,320 B at 152 B per slot on x86-64 Linux, [machine.rs:28,30,99,115](../../crates/ironafs-rx/src/machine.rs). A 1,444 B send buffer, [packet.rs:13](../../crates/ironafs-rx/src/packet.rs). |
-| Rx held datagrams and safety events | 524,288 B inside the 8 MiB acceptor allowance, `rx.in.held_bytes`, [rx.md 5.10](rx.md). Fixed slots for 64 overload IDs plus one unknown, one pause per family, one drop marker and two ABORT events per identity, "Reserved slots" in [rx.md](rx.md). **Open, Rx** sizes the event layouts and accounts each once. |
+| FUSE pending-token table | The converted startup table in 3.5 has 4,096 ID slots at 8 B each, 32,768 B, `MAX_PENDING` [session.rs:29,47](../../crates/ironafs-fuse/src/session.rs). Keep one slot for serial safety/refusal ingress. Ordinary work cannot occupy it. In a binding with overlapping requests reserve the slot at admission as well. |
+| FUSE terminal success and refusal | Replace the per-reply allocation in [reply.rs:514,531,857](../../crates/ironafs-fuse/src/reply.rs) with one 16 B startup workspace (`HEADER_SIZE`) for the serial reader. In a binding with overlapping requests reserve terminal room at admission as well. |
+| Rx ACK queue and packet scratch | Preallocate the existing growing ACK queue at its cap of 4,160 slots (identities + read batch), 632,320 B at 152 B per slot on x86-64 Linux, [machine.rs:28,30,99–102,115](../../crates/ironafs-rx/src/machine.rs). Use one 1,444 B send workspace for the serial sends, [packet.rs:13](../../crates/ironafs-rx/src/packet.rs). |
+| Rx held datagrams and safety events | 524,288 B inside the 8 MiB acceptor allowance, `rx.in.held_bytes`, [rx.md 5.10](rx.md). Preallocate the lab acceptor's currently growing slot table at its existing identity cap within that allowance [acceptor.rs:168,416–421](../../crates/ironafs-rx/src/acceptor.rs). Reserve slots for 64 overload IDs plus one unknown, one pause per family, one drop marker and two ABORT events per identity, "Reserved slots" in [rx.md](rx.md). **Open, Rx** sizes the event layouts and accounts each once. |
 | Core break/reset storage and fence state | Callback request/reply caps 65,536/1,024 B, [callbacks.md:827–828](callbacks.md). Update existing suspect state in place. **Open, core** sizes decoded/suspect records and pending reset/advance state before the callback service can keep them. |
 | Core drain, cancel and cleanup | 1,445 B receive/drain buffer, [transport.rs:445](../../crates/ironafs-client/src/owner/transport.rs). Drain uses a borrowed list and counters under the 1,024-datagram cap, [calls.rs:24,643–674](../../crates/ironafs-client/src/owner/calls.rs). Cancel checks the single active call in place, [transport.rs:78–86](../../crates/ironafs-client/src/owner/transport.rs). **Open, core** bounds any future drain/cancel lists before enabling overlapping work. |
 | Composition shutdown | One lab serving process/binding, [first-read-only-mount.md:109–113](first-read-only-mount.md). Owner teardown scans existing links, [owner.rs:425–449,475–499](../../crates/ironafs-client/src/owner.rs). **Open, composition** bounds any shutdown coordinator storage when adding the idle service. |
-| Audit queue and gap | Separate queue and gap required, [ADR 0004 O10.1:385–386](../adr/0004-architecture-3-operations.md). **Open, audit owner** sizes queue occupancy and dedicated gap workspace. |
+| Audit queue and gap | Separate queue and gap required, [ADR 0004 O10.1:385–386](../adr/0004-architecture-3-operations.md). **Open, audit owner** sizes queue occupancy and the dedicated gap workspace that replaces the per-encode allocation [fit.rs:183](../../crates/ironafs-events/src/fit.rs). |
 | Epoch advance | In-process advances use the core's fence state. IPC output owner preallocates generated `M` per connection, [local-ipc-resources.md:332–339](local-ipc-resources.md). **Open, IPC binding** supplies the endpoint's `M` before it starts. |
 
 3. **Progress under pressure** [ADR 0015 point 6 and ADR 0004 C16.6: Firm;
@@ -158,8 +164,15 @@ calling such a component and keeps the charge until the storage is freed.
 ## 5. Sizing and proof
 
 [OWN] The layout calculation uses x86-64 Linux and the one-reader lab caps.
-It models the capped replacements in 3.5, fixed pending IDs and power-of-two
-growth of FUSE directory-record scratch before its copy into the frame.
+It models the capped replacements in 3.5 and startup storage in 4.2.
+Allocate the currently growing kind-failure queue at its existing cap at
+startup and the replay, ticket and proof buffers to their caps at request
+admission within `PROOF_BYTES`. The read and listing envelopes count both
+copies when Rx payload or listing scratch grows. Use capped doubling for
+the core listing and ID vectors and the FUSE borrowed dirent index. Core
+vectors finish growing before the index starts. Their combined allowance
+covers the index's growth and the optional kind hints. FUSE grows
+directory-record scratch by powers of two before copying it into the frame.
 Known safety bytes total 2,244,953 B. The full chain and node tables during
 chain replacement need 36.750 MiB on their own. Growth of the two indexes
 is sequential. The largest full modeled peak combines chain replacement
@@ -182,7 +195,7 @@ allocations fitting together.
 | A1 | Dependency and pure checks, including a planted path from FUSE through the leaf to cache. |
 | A2 | Seeded buffer and map run with overlapping reservations, both copies, allocation failure, injected capacity excess and refusal, leaked and repeated return cases, and zero after normal teardown. Observe allocations independently: requested bytes ≤ charge ≤ ceiling at every allocation, and usable capacity ≤ charge everywhere but in the one step of 3.4, where the injected excess is recorded and undone. Read the fault count. Verify rejected growth leaves the old buffer and charge. |
 | A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement, and cleanup takes no allocation. |
-| A4 | Settle, refuse, cancel and close with an owned buffer outside its original owner. Check charges survive to disposal and settlement. Measure anonymous memory on a named Linux system at rest and peak. |
+| A4 | Encode, refuse, cancel and close an in-process completion. Check disposal before settlement or core end, with the workspace charged until settlement or teardown. Exercise settlement before disposal only for a transfer whose receipt stays with the buffer. Measure anonymous memory on a named Linux system at rest and peak. |
 
 ## 6. Sources and revisiting
 
