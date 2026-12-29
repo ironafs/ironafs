@@ -344,9 +344,10 @@ specification fixes (5.2, point 4).
      cryptography only through `ironafs-crypto`;
    - `ironafs-rx` knows nothing of AFS. Its workspace closure is limited
      to `ironafs-xdr`, `ironafs-time`, `ironafs-crypto` and
-     `ironafs-budget`. The cache and composition may use the account
+     `ironafs-budget`;
+   - the cache and composition may use the account in `ironafs-budget`
      directly. A layer gets its types through `ironafs-vfs`, which
-     depends on and re-exports them from the leaf `ironafs-budget`.
+     depends on and re-exports them from that leaf.
      Enforce the leaf and the existing transitive layer exclusions in
      `check-deps`;
    - no pure crate, no layer crate and not `ironafs-client` reaches

@@ -74,6 +74,7 @@ calling such a component and keeps the charge until the storage is freed.
    leaves the counter unchanged. `Reservation::bytes(&self) -> usize`
    reports its charge. `Account::ceiling(&self) -> usize` and
    `Account::reserved(&self) -> usize` report the ceiling and current charge.
+   `Account::faults(&self) -> usize` reports the invalid returns of point 2.
 2. **Ownership** [OWN]. A reservation is a `#[must_use]`, non-copying,
    non-clonable value borrowed from its account. Drop storage before dropping
    its receipt. For a shared allocation the final owner returns the single
@@ -92,10 +93,14 @@ calling such a component and keeps the charge until the storage is freed.
    `VfsError::OutOfRange`. Exceeding the ceiling gives `ReserveError::Busy`.
    A refused initial reservation does no allocation. The account never waits.
 4. **Vectors and growth** [OWN; E2]. Reserve the checked request before
-   fallible allocation, then read `capacity()` and immediately reserve
-   any byte difference before use, publication or another allocation.
+   an exact fallible allocation (`try_reserve_exact`, never the amortised
+   form), then read `capacity()` and immediately reserve any byte
+   difference before use, publication or another allocation.
    If the difference is refused, drop the allocation and return Busy.
-   Excess allocator-granted capacity can live briefly during that check.
+   Only between the allocator's return and that step may held capacity
+   pass the charge, by the allocator's own excess. At every other instant
+   held ≤ charged ≤ ceiling, and the bytes requested never pass the charge.
+   This is how criterion 4 of #633 reads.
    Retain the old buffer and its charge during the entire attempt. Allocate
    a distinct replacement and move contents only after reconciliation.
    Drop old storage before returning its charge. Keep any actually retained
@@ -129,10 +134,10 @@ calling such a component and keeps the charge until the storage is freed.
 | Owner and storage | Existing bound and source |
 |---|---|
 | FUSE receive buffer | 1,052,672 B, `RECEIVE_BUFFER_SIZE`, [driver.rs:56](../../crates/ironafs-fuse/src/driver.rs). |
-| FUSE pending-token table | 4,096 fixed ID slots at 8 B each, 32,768 B, `MAX_PENDING` [session.rs:29,47](../../crates/ironafs-fuse/src/session.rs). Keep one slot for serial safety/refusal ingress. Ordinary work cannot occupy it. |
+| FUSE pending-token table | 4,096 fixed ID slots at 8 B each, 32,768 B, `MAX_PENDING` [session.rs:29,47](../../crates/ironafs-fuse/src/session.rs). Keep one slot for serial safety/refusal ingress. Ordinary work cannot occupy it. In a binding with overlapping requests reserve the slot at admission as well. |
 | FUSE terminal success and refusal | One 16 B workspace for the serial reader, `HEADER_SIZE` and empty encoder [reply.rs:143,514,857](../../crates/ironafs-fuse/src/reply.rs). In a binding with overlapping requests reserve terminal room at admission as well. |
 | Rx ACK queue and packet scratch | 4,160 ACK slots (identities + read batch), 632,320 B at 152 B per slot on x86-64 Linux, [machine.rs:28,30,99,115](../../crates/ironafs-rx/src/machine.rs). A 1,444 B send buffer, [packet.rs:13](../../crates/ironafs-rx/src/packet.rs). |
-| Rx held datagrams and safety events | 524,288 B inside the 8 MiB acceptor allowance, [rx.md:546–548](rx.md). Fixed slots for 64 overload IDs plus one unknown, one pause per family, one drop marker and two ABORT events per identity, [rx.md:2172–2183](rx.md). **Open, Rx** sizes the event layouts and accounts each once. |
+| Rx held datagrams and safety events | 524,288 B inside the 8 MiB acceptor allowance, `rx.in.held_bytes`, [rx.md 5.10](rx.md). Fixed slots for 64 overload IDs plus one unknown, one pause per family, one drop marker and two ABORT events per identity, "Reserved slots" in [rx.md](rx.md). **Open, Rx** sizes the event layouts and accounts each once. |
 | Core break/reset storage and fence state | Callback request/reply caps 65,536/1,024 B, [callbacks.md:827–828](callbacks.md). Update existing suspect state in place. **Open, core** sizes decoded/suspect records and pending reset/advance state before the callback service can keep them. |
 | Core drain, cancel and cleanup | 1,445 B receive/drain buffer, [transport.rs:445](../../crates/ironafs-client/src/owner/transport.rs). Drain uses a borrowed list and counters under the 1,024-datagram cap, [calls.rs:24,643–674](../../crates/ironafs-client/src/owner/calls.rs). Cancel checks the single active call in place, [transport.rs:78–86](../../crates/ironafs-client/src/owner/transport.rs). **Open, core** bounds any future drain/cancel lists before enabling overlapping work. |
 | Composition shutdown | One lab serving process/binding, [first-read-only-mount.md:109–113](first-read-only-mount.md). Owner teardown scans existing links, [owner.rs:425–449,475–499](../../crates/ironafs-client/src/owner.rs). **Open, composition** bounds any shutdown coordinator storage when adding the idle service. |
@@ -173,7 +178,7 @@ allocations fitting together.
 | Case | Evidence to add |
 |---|---|
 | A1 | Dependency and pure checks, including a planted path from FUSE through the leaf to cache. |
-| A2 | Seeded buffer and map run with overlapping reservations, both copies, allocation failure, injected capacity excess and refusal, leaked and repeated return cases, and zero after normal teardown. Observe allocations independently, including the excess interval in 3.4. Verify rejected growth leaves the old buffer and charge. |
+| A2 | Seeded buffer and map run with overlapping reservations, both copies, allocation failure, injected capacity excess and refusal, leaked and repeated return cases, and zero after normal teardown. Observe allocations independently: requested bytes ≤ charge ≤ ceiling at every allocation, and usable capacity ≤ charge everywhere but in the one step of 3.4, where the injected excess is recorded and undone. Read the fault count. Verify rejected growth leaves the old buffer and charge. |
 | A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement, and cleanup takes no allocation. |
 | A4 | Settle, refuse, cancel and close with an owned buffer outside its original owner. Check charges survive to disposal and settlement. Measure anonymous memory on a named Linux system at rest and peak. |
 
