@@ -619,15 +619,21 @@ invariant.
 
 ## Review
 
-- **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded
-  single-descriptor Linux socket readability wait staged as row 30
-  (`linux-poll-read`) in ADR 0005. This amendment approves the call
-  kind alongside ADR 0005 row 30 and its ordered Linux header list; it
-  adds no implemented site, and row 30 stays `approved`, not
+- **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
+  socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).
+  This amendment approves the call kind alongside ADR 0005 row 30, its
+  ordered Linux header list and [ADR 0017](0017-poll-result-fuzz-target.md);
+  it adds no implemented site, and row 30 stays `approved`, not
   implemented. C5 stays Working. The owner accepts this amendment by
   approving its merge.
   - **Sweep.** Checked ADR 0004 C5 point 5, `docs/adr/README.md`, and
-    the linked ADR 0005 amendment and inventory copy.
+    the linked ADR 0005 and ADR 0017 amendments and inventory copy. The
+    current blocking rules in seams §3.2 and §5.4.5 and coding rule 18
+    stay in force until the reviewed caller change (which also adds the
+    Linux-only `ironafs-net` to `ironafs-os` dependency). ADR 0011
+    governs the staged header mirror. ADRs 0008, 0010 and 0017 and
+    ADR 0005 point 6.5 govern the validator and registry at
+    implementation.
   - **Actors.** The change that implements the row names this change's
     merge commit as its pin (ADR 0011, decision 3). Contributors and
     their agents place no code on an approved-only site. Bots enforce

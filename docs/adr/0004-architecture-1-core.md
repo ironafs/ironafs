@@ -477,7 +477,8 @@ interface can replace one.
    descriptor hand-off (L7, point 1); on Linux, the IPv6-only socket
    of the callback service (C34, point 2), the free-space query of
    C27, point 3, network-change notification (C23, point 2), and the
-   bounded single-descriptor socket readability wait (issue #626); the
+   bounded Linux socket readability wait of
+   [ADR 0005 sheet 30](0005-ironafs-os.md#2-the-closed-list) (#626); the
    service controls; the log calls of O8, with a safe module that
    carries encoded messages to the operating system's log sinks; the
    dump controls of O25 and O26; on Linux, the role ID and
