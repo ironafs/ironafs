@@ -180,6 +180,13 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
         self.0.answer(&envelope, request)
     }
 
+    fn directory_kinds(
+        &mut self,
+        count: usize,
+    ) -> Result<Vec<Option<ironafs_vfs::NodeKind>>, VfsError> {
+        self.0.directory_kinds(count)
+    }
+
     fn check(&mut self, held: Held) -> Result<(), VfsError> {
         self.0.check(match held {
             Held::Answer => HeldReply::Answer,

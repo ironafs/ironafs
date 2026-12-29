@@ -216,7 +216,8 @@ if it is broken.
 
 1. **Covered:** the `Rpc` and `Disk` interfaces, with their crates,
    shapes, error sets and deadlines; the one blocking primitive,
-   `Clock::wait`, and the waiting primitives built on it; the scheduling
+   `Clock::wait`, and the waiting primitives built on it (with the direct
+   owner's Linux IPv4 socket read wait of 5.4, point 5); the scheduling
    model under the simulator (tasks, yield points, the hand-off protocol,
    choosing, time, crash and restart, stuck detection, replay, trace
    rules); the crates that perform real RPC and real file I/O; the rule
@@ -258,11 +259,13 @@ if it is broken.
    primitive, so no pure crate depends on `ironafs-sync`.
 2. **One blocking primitive.** Every blocking point of the core is
    `Clock::wait` on a watched flag with a deadline and a cancel token, an
-   `Rpc` call or a `Disk` call. The waiting primitives (cancel tokens,
-   one-shot slots, byte-bounded queues, locks) are concrete types in a
-   small standard-library crate, `ironafs-sync`, whose only blocking step
-   is `Clock::wait`. The native waiting lives in the `Clock`
-   implementation, never in the core.
+   `Rpc` call or a `Disk` call, except for the direct owner's Linux IPv4
+   socket read wait with a requested timeout of 1 ms, as limited by 5.4,
+   point 5. The waiting primitives (cancel tokens, one-shot slots,
+   byte-bounded queues, locks) are concrete types in a small
+   standard-library crate, `ironafs-sync`, whose only blocking step is
+   `Clock::wait`. The native waiting of `Clock::wait` lives in the
+   `Clock` implementation, never in the core.
 3. **The core exposes loops; others run them.** The core's loops are
    ordinary functions. `ironafsd` spawns the threads that run them in
    production, `ironafs-sim` under test.
@@ -1113,10 +1116,11 @@ encoding is the simulator's specification's.
    - `ironafs-client` maps these per RPC to the contract's errors (C46,
      point 1): for a fetch, `NoReply` is "timed out" or "unreachable",
      except `NoReply(ReplyTooLarge)`, which is never retried as either: the
-     peer answered, and a retry meets the same cap. It fails the request
-     at once with its own event, and the server is not marked
-     unreachable; which contract error it becomes is the contract
-     specification's (issue #67). For a store, any `NoReply` is C28, point
+     peer answered, and a retry meets the same cap. It fails a
+     required fetch at once with its own event, and the server is not
+     marked unreachable; which contract error it becomes is the contract
+     specification's (issue #67). The first mount handles optional kind
+     calls under its 5.10, point 2. For a store, any `NoReply` is C28, point
      4's lost reply, never success and never resent.
    - **An abort ends the call, not the question.** `ironafs-client`
      applies the lowering before reporting the outcome to its caller
@@ -1213,10 +1217,23 @@ encoding is the simulator's specification's.
      point 11, make one attempt if prepared and report it with `sent`.
      For the lab mount, apply 5.11's checks and refusal outcome.
    - At `take()`, drain the call's allowed queued ACKs in order before
-     returning or retrying.
-     The lab mount follows 5.11 on refusal, including cutoff.
-     Apply [rx.md](rx.md#13-open-questions), Q1, row 2, before returning
-     a handed failure.
+     returning or retrying. The lab mount follows 5.11 on refusal,
+     including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
+     row 2 for a handed failure.
+
+   For the mount's optional kind call, apply the half-interval check
+   of first-read-only-mount.md, 5.9, at first request hand-off. The
+   owner knows then that the page is held. For a completed Rx reply,
+   `take()` drains the allowed ACKs, including the completion ACK,
+   before the owner checks the exact length and both counts, then
+   decodes the reply (vl-fs-read.md, 5.4, point 10). Use this order
+   also for a completed reply discarded at settlement. For a transport
+   failure covered by the mount's 5.10, point 2, decide deferred
+   retirement when the failure is detected. For a bad completed reply,
+   decide it at the failed length, count or decoding check. After the
+   decision apply the send stop in the mount's 5.10, point 2. The actual
+   Rx verdict stands. The publication row still requires Open and
+   checks the original live connections and tickets.
 
    **Rpc owner.** The `rx` loop owns every call's
    state and alone changes it, one transition at a time [OWN: one owner
@@ -1427,8 +1444,50 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, poll through `Clock::wait` for at
-   most 1 ms, shortened to the next due time.
+   every latched refusal. When idle, follow five steps: (1) if
+   cancellation is already set, return to the turn; otherwise save the
+   boot and awake due instants, take the normal owner sample (including
+   the lab cutoff check) and tick both roles in their existing order;
+   if cancellation is set, a call result is staged, an incoming answer
+   is runnable or a saved due has been reached, return to the turn;
+   (2) determine socket-wait support without sampling time or waiting
+   (default false; only the direct Linux IPv4 link opts in, and an
+   opted-in transport remembered as clock-only stays out); a socket
+   wait is a candidate only with an opted-in transport, a live handed
+   call, pacing clear, and every present due (saved and current) at
+   least 10 ms away from the tick sample; otherwise (including the
+   default, model and non-Linux transports) go directly to the existing
+   clock wait unchanged (at most 1 ms, same arrival stamp, constructor
+   sample and fault path); (3) for a candidate, take
+   one more owner sample with the lab cutoff, and return to the turn
+   with no wait if cancel is set, either doubt count changed, either
+   monotonic instant went back or a present due is less than 10 ms away;
+   otherwise request 1 ms from `Datagram::wait_read` (single-descriptor
+   `poll(2)`, leaving the borrowed descriptor's mode unchanged and
+   consuming no payload, over the direct IPv4 caller's owned
+   nonblocking UDP socket); (4) if an opted-in transport returns
+   `Unsupported`, take the existing clock wait unchanged from the tick
+   stamp and remember it as clock-only for this owner (skipping step 3);
+   (5) on any other result,
+   in the lab sample and apply the cutoff first, then set the owner's
+   pacing flag unless the wait returned `TimedOut`, then count one hint
+   for a non-interruption error
+   (`Interrupted` is an ordinary result with no hint), then return to
+   the turn. Keep one pacing flag, initially clear, and clear it when
+   the following plain live receive turn for a live handed call consumes
+   a datagram (even if
+   truncated, discarded or refused) or when the clock wait returns
+   without a clock fault; `WouldBlock`, an OS error, a due-now exit,
+   a turn with no live handed call and
+   a publication or idle drain do not clear it. The `TimedOut` exemption
+   rests on the system keeping `poll(2)`'s documented timeout; a system
+   that answers `0` early costs processor time until the call's
+   deadline, while cancellation, due work, replies and the lab cutoff
+   are still served each turn. In the Linux Arm64
+   rejected-ingress test, `poll` did not restart its requested timeout.
+   Repeat on x86-64 or record MISSING under sheet 30. Kernel rounding
+   and scheduling can delay return. The wait supplies no read stamp and
+   changes no packet judgement.
    ADR 0015's gates hold as written. The lab mount's sending mark ends
    the child even while its binding waits for work (first-read-only-mount.md,
    5.11).

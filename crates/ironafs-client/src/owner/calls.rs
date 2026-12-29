@@ -14,12 +14,15 @@ use ironafs_rx::{
     },
     packet::{NUMBER_MAX, PAYLOAD_MAX},
 };
-use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
+use ironafs_time::{
+    AwakeInstant, BootInstant, ClockKind, Deadline, Stamp, Waited, Watch, WatchRef,
+};
 
-use super::{Connection, Owner};
-use crate::{Context, Datagram, Io, Server};
+use super::{Connection, Owner, kinds::KindHandOff};
+use crate::{Context, Datagram, Io, Server, WaitRead};
 
 const DRAIN_LIMIT: usize = 1_024;
+const SOCKET_WAIT_MARGIN: Duration = Duration::from_millis(10);
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -147,6 +150,15 @@ pub(super) struct Active<'a> {
     pub(super) retried: bool,
     pub(super) outcome: Option<Outcome>,
     pub(super) refusal: Option<CallError>,
+    pub(super) kind_hand_off: Option<KindHandOff>,
+}
+
+impl Active<'_> {
+    pub(super) fn failure(&self, failure: Failure, sent: bool) -> CallError {
+        self.refusal
+            .clone()
+            .unwrap_or_else(|| CallError::Rpc(failed(failure, sent || self.handed || self.retried)))
+    }
 }
 
 impl<'a, D: Datagram> Owner<'a, D> {
@@ -165,11 +177,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     _ => RpcError::NotSent(NotSentCause::Admission),
                 })?;
         }
-        self.begin_call(call).map(|_| ())
+        self.begin_call(call, None).map(|_| ())
     }
 
-    fn begin_call(&mut self, call: Call<'_>) -> Result<Connection<'a>, RpcError> {
-        self.pending_read = None;
+    pub(super) fn begin_call(
+        &mut self,
+        call: Call<'_>,
+        kind_hand_off: Option<KindHandOff>,
+    ) -> Result<Connection<'a>, RpcError> {
+        if kind_hand_off.is_none() {
+            self.pending_read = None;
+        }
         self.finish_close();
         let link = self
             .links
@@ -217,6 +235,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             retried: false,
             outcome: None,
             refusal: None,
+            kind_hand_off,
         };
         self.start(active);
         Ok(link)
@@ -277,7 +296,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.drain_sends();
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
-        let no_reply = matches!(outcome, Outcome::Failed(..));
         let verdict = self.verdict(&call, &outcome);
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
@@ -309,12 +327,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Err(_) => return Some(Err(CallError::Stale)),
             }
         }
-        if bad_discard
-            || (call.handed
-                && no_reply
-                && matches!(verdict, Err(CallError::Rpc(RpcError::NoReply(_)))))
-        {
-            let _ = self.retire(call.link.wire.handle);
+        if let Err(error) = &verdict {
+            self.retire_refused_call(&call, &outcome, error, bad_discard);
         }
         Some(verdict.and_then(|()| match outcome {
             Outcome::Completed(reply) => Ok(ResultReply {
@@ -325,16 +339,29 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }))
     }
 
+    pub(super) fn retire_refused_call(
+        &mut self,
+        call: &Active<'_>,
+        outcome: &Outcome,
+        error: &CallError,
+        bad_discard: bool,
+    ) {
+        if bad_discard
+            || (call.handed
+                && matches!(outcome, Outcome::Failed(..))
+                && matches!(error, CallError::Rpc(RpcError::NoReply(_))))
+        {
+            let _ = self.retire(call.link.wire.handle);
+        }
+    }
+
     fn verdict(&mut self, call: &Active<'_>, outcome: &Outcome) -> Result<(), CallError> {
         let handed = call.handed || call.retried;
         let stale = matches!(call.refusal, Some(CallError::Stale));
         if let Outcome::Failed(failure, sent) = outcome
             && !stale
         {
-            return Err(call
-                .refusal
-                .clone()
-                .unwrap_or_else(|| CallError::Rpc(failed(*failure, *sent || handed))));
+            return Err(call.failure(*failure, *sent));
         }
         self.check(call.link.kind, Some(call.link.wire), false)
             .map_err(|cause| rpc(cause, handed))?;
@@ -374,7 +401,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
     }
 
-    /// Drives a read to its single verdict, polling only through the clock seam.
+    /// Drives a read to its single verdict, waiting through the transport or
+    /// clock seam.
     ///
     /// # Errors
     ///
@@ -400,11 +428,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
         fence: ListingFence<'_>,
         mut fits: impl FnMut(&[u8]) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), CallError> {
-        let link = self.begin_call(call).map_err(CallError::Rpc)?;
+        let link = self.begin_call(call, None).map_err(CallError::Rpc)?;
+        self.drive_call(|owner| owner.take_with(fence, &mut fits))
+            .map(|reply| (reply, link))
+    }
+
+    pub(super) fn drive_call<T>(&mut self, mut settle: impl FnMut(&mut Self) -> Option<T>) -> T {
         loop {
-            let idle = self.turn();
-            if let Some(result) = self.take_with(fence, &mut fits) {
-                return result.map(|reply| (reply, link));
+            let idle = self.call_turn();
+            if let Some(result) = settle(self) {
+                return result;
             }
             if idle && let Some(call) = &self.active {
                 let cancel = call.cancel.clone();
@@ -414,18 +447,80 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     pub(super) fn poll(&mut self, cancel: &dyn Watch) -> Result<(), NotSentCause> {
+        // Entry cancellation precedes sampling and ticking; retaining pre-tick
+        // dues ensures a due consumed by the tick still returns to the turn.
         if cancel.is_set() {
             return Ok(());
         }
+        let (saved_boot, saved_awake) = self.due();
         let arrival = self.observe()?;
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|call| call.outcome.is_some())
+        if cancel.is_set()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|call| call.outcome.is_some())
+            || self.acceptor.ready().is_some()
+            || saved_boot.is_some_and(|at| at <= arrival.boot)
+            || saved_awake.is_some_and(|at| at <= arrival.awake)
         {
             return Ok(());
         }
-        let (boot, awake) = self.due();
+
+        // Gate socket-wait candidacy without sampling or waiting so clock-only
+        // transports keep their exact sample and clock-wait sequence.
+        let current = self.due();
+        let opted_in = !self.read_wait.unsupported && self.io.can_wait_read();
+        let candidate = opted_in
+            && self.is_live_handed_call()
+            && !self.read_wait.pace_next
+            && dues_at_least((saved_boot, saved_awake), arrival, SOCKET_WAIT_MARGIN)
+            && dues_at_least(current, arrival, SOCKET_WAIT_MARGIN);
+        if !candidate {
+            return self.clock_wait(cancel, arrival, current);
+        }
+
+        // Fresh admission sample with lab cutoff and two-clock guard before
+        // asking the socket for a single 1 ms readability wait.
+        let fresh = self.sample()?;
+        let clock_changed = fresh.doubt != arrival.doubt
+            || fresh.boot < arrival.boot
+            || fresh.awake < arrival.awake;
+        if cancel.is_set()
+            || clock_changed
+            || !dues_at_least((saved_boot, saved_awake), fresh, SOCKET_WAIT_MARGIN)
+            || !dues_at_least(current, fresh, SOCKET_WAIT_MARGIN)
+        {
+            return Ok(());
+        }
+        let result = self.io.wait_read();
+
+        // Anchor an Unsupported fallback to the tick stamp and remember this
+        // transport as clock-only for the rest of the owner's lifetime.
+        if matches!(result, Ok(WaitRead::Unsupported)) {
+            self.read_wait.unsupported = true;
+            return self.clock_wait(cancel, arrival, current);
+        }
+
+        // Apply the lab cutoff before mutating pacing or hints. A TimedOut wait
+        // already spent its millisecond, so only other results arm pacing.
+        if self.send_limit.is_some() {
+            self.sample()?;
+        }
+        self.read_wait.pace_next = !matches!(result, Ok(WaitRead::TimedOut));
+        if let Err(kind) = result
+            && kind != std::io::ErrorKind::Interrupted
+        {
+            self.hint(kind);
+        }
+        Ok(())
+    }
+
+    fn clock_wait(
+        &mut self,
+        cancel: &dyn Watch,
+        arrival: Stamp,
+        (boot, awake): (Option<BootInstant>, Option<AwakeInstant>),
+    ) -> Result<(), NotSentCause> {
         // A time already due leaves nothing to wait for.
         let boot = boot.map(|at| at.checked_duration_since(arrival.boot));
         let awake = awake.map(|at| at.checked_duration_since(arrival.awake));
@@ -445,6 +540,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             if self.send_limit.is_some() {
                 self.sample()?;
             }
+            self.read_wait.pace_next = false;
             Ok(())
         } else {
             self.fault();
@@ -708,6 +804,20 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         Ok((now, link.ok_or(PublishError::Stale)?))
     }
+}
+
+fn dues_at_least(
+    (boot, awake): (Option<BootInstant>, Option<AwakeInstant>),
+    now: Stamp,
+    margin: Duration,
+) -> bool {
+    boot.is_none_or(|at| {
+        at.checked_duration_since(now.boot)
+            .is_some_and(|remaining| remaining >= margin)
+    }) && awake.is_none_or(|at| {
+        at.checked_duration_since(now.awake)
+            .is_some_and(|remaining| remaining >= margin)
+    })
 }
 
 pub(super) fn check_time(

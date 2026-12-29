@@ -5,8 +5,8 @@
 
 use std::{io::ErrorKind, net::Ipv4Addr};
 
-use ironafs_client::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusal};
-use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error};
+use ironafs_client::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusal, WaitRead};
+use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error, UdpWaitRead};
 use ironafs_rx::{AddrFamily, EndpointGeneration, Peer, machine::Local};
 
 /// The callback port convention of callbacks.md, 5.1.1, point 2.
@@ -84,6 +84,20 @@ impl Datagram for Link {
                 result: send_result(result),
                 cutoff,
             },
+        }
+    }
+
+    fn can_wait_read(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
+
+    fn wait_read(&mut self) -> Result<WaitRead, ErrorKind> {
+        match self.socket.wait_read() {
+            Ok(UdpWaitRead::Ready) => Ok(WaitRead::Ready),
+            Ok(UdpWaitRead::TimedOut) => Ok(WaitRead::TimedOut),
+            Ok(UdpWaitRead::Interrupted) => Ok(WaitRead::Interrupted),
+            Ok(UdpWaitRead::Unsupported) => Ok(WaitRead::Unsupported),
+            Err(error) => Err(error.kind()),
         }
     }
 }

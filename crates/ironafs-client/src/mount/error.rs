@@ -34,6 +34,7 @@ pub(super) const fn listing_error(error: ListingError) -> VfsError {
             ErrorKind::FetchObjectMismatch => VfsError::Stale,
             ErrorKind::NameInvalid => VfsError::NotFound,
             ErrorKind::ReplyInvalid
+            | ErrorKind::BulkCountMismatch
             | ErrorKind::FetchLengthMismatch
             | ErrorKind::BadLength
             | ErrorKind::VlEntryMismatch

@@ -628,8 +628,10 @@ C13.2, C13.3: Firm].
    cookie. The name is a `Name`, `.` or `..`; the last two are not the
    invalid names of 5.6, point 7, and 5.12, point 5. The display number
    (`u64`) is for the layer to show as a file number: nothing is looked up
-   by it, and two objects may share one. The kind is absent where the
-   directory does not give it. An entry carries no node id: a listing makes
+   by it, and two objects may share one. The kind is optional. For the
+   first mount its source and use are in
+   [first-read-only-mount.md](first-read-only-mount.md#59-listing-a-directory),
+   5.9. An entry carries no node id: a listing makes
    no node, and the binding gets no reference to forget [OWN].
 
 ### 5.6 Binding operations, and the rules every operation keeps

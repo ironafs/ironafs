@@ -32,6 +32,9 @@ pub(crate) fn failed(errno: c_int) -> c_int {
     -1
 }
 
+/// `EINTR` on Linux.
+pub(crate) const EINTR: c_int = 4;
+
 /// `EINVAL`.
 const EINVAL: c_int = 22;
 

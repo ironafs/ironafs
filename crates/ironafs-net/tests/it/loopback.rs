@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use ironafs_net::{RECEIVE_SIZE, Received, Udp4, Udp4Error};
+use ironafs_net::{RECEIVE_SIZE, Received, Udp4, Udp4Error, UdpWaitRead};
 use ironafs_rx::{Peer, packet::PACKET_MAX};
 
 const READS: usize = 2_000;
@@ -246,4 +246,274 @@ fn checked_socket_samples_before_and_after_success_and_system_error() {
             assert_eq!(b.receive(&mut bytes).unwrap(), None);
         }
     }
+}
+
+#[test]
+fn wait_read_reports_readiness_without_consuming_and_unsupported_off_linux() {
+    let (a, b, at_a, at_b) = pair();
+    let mut bytes = [0; RECEIVE_SIZE];
+    if !cfg!(target_os = "linux") {
+        assert_eq!(b.wait_read().unwrap(), UdpWaitRead::Unsupported);
+        return;
+    }
+
+    assert!(matches!(
+        b.wait_read().unwrap(),
+        UdpWaitRead::TimedOut | UdpWaitRead::Interrupted
+    ));
+    let long = vec![0x5a; PACKET_MAX + 50];
+    for sent in [&b""[..], &b"ok"[..], &long[..]] {
+        assert!(a.send(at_b, sent).unwrap());
+        let mut ready = false;
+        for _ in 0..READS {
+            if b.wait_read().unwrap() == UdpWaitRead::Ready {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready, "wait_read did not wake for {} bytes", sent.len());
+        let read = b
+            .receive(&mut bytes)
+            .unwrap()
+            .expect("payload was consumed");
+        let expected_len = sent.len().min(RECEIVE_SIZE);
+        assert_eq!(
+            (read.len, read.cut, read.peer),
+            (expected_len, sent.len() > PACKET_MAX, at_a)
+        );
+        assert_eq!(&bytes[..read.len], &sent[..expected_len]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_socket_err(error: &Udp4Error) -> bool {
+    matches!(
+        error,
+        Udp4Error::Wait(ironafs_os::PollReadError::Socket(flags)) if flags.err
+    )
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_socket_err(_error: &Udp4Error) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn record_unconnected_closed_port_observation(
+    waited: &Result<UdpWaitRead, Udp4Error>,
+    first_recv: &Result<Option<Received>, Udp4Error>,
+) {
+    if !cfg!(target_os = "linux") {
+        assert_eq!(waited.as_ref().unwrap(), &UdpWaitRead::Unsupported);
+        assert_eq!(first_recv.as_ref().unwrap(), &None);
+        return;
+    }
+    match (waited, first_recv) {
+        (Err(wait_err), Err(recv_err))
+            if is_socket_err(wait_err) && recv_err.kind() == ErrorKind::ConnectionRefused =>
+        {
+            eprintln!(
+                "unconnected Q6: pending ConnectionRefused preserved across wait \
+                 (wait={wait_err:?}, first_recv={recv_err:?})"
+            );
+        }
+        (Err(wait_err), Ok(None)) if is_socket_err(wait_err) => {
+            eprintln!(
+                "unconnected Q6: wait reported POLLERR, first ordinary receive saw none \
+                 (wait={wait_err:?}, first_recv={first_recv:?})"
+            );
+        }
+        (Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted), Err(recv_err))
+            if recv_err.kind() == ErrorKind::ConnectionRefused =>
+        {
+            eprintln!(
+                "unconnected Q6: late ConnectionRefused arrived after {waited:?} \
+                 (first_recv={recv_err:?})"
+            );
+        }
+        (Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted), Ok(None)) => {
+            eprintln!(
+                "unconnected Q6: no pending error seen \
+                 (wait={waited:?}, first_recv={first_recv:?}); \
+                 pending-error preservation UNVERIFIED on unconnected socket \
+                 (connected OS-site test is the positive control)"
+            );
+        }
+        (Ok(UdpWaitRead::Ready), Err(recv_err))
+            if recv_err.kind() == ErrorKind::ConnectionRefused =>
+        {
+            eprintln!(
+                "unconnected Q6: Ready followed by ConnectionRefused \
+                 (wait={waited:?}, first_recv={recv_err:?})"
+            );
+        }
+        other => {
+            panic!("unexpected unconnected wait/receive pair before good traffic: {other:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn recover_datagram(
+    bytes: &mut [u8; RECEIVE_SIZE],
+    mut wait: impl FnMut() -> Result<UdpWaitRead, Udp4Error>,
+    mut receive: impl FnMut(&mut [u8; RECEIVE_SIZE]) -> Result<Option<Received>, Udp4Error>,
+    mut sleep: impl FnMut(),
+) -> Received {
+    for _ in 0..READS {
+        let waited = wait();
+        let should_receive = match waited {
+            Ok(UdpWaitRead::Ready) => true,
+            Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted) => false,
+            #[cfg(target_os = "linux")]
+            Ok(UdpWaitRead::Unsupported) => panic!("Linux wait_read returned Unsupported"),
+            #[cfg(not(target_os = "linux"))]
+            Ok(UdpWaitRead::Unsupported) => true,
+            Err(ref error) => {
+                assert_eq!(error.kind(), ErrorKind::Other);
+                true
+            }
+        };
+        if should_receive {
+            match receive(bytes) {
+                Ok(Some(read)) => return read,
+                Ok(None) => {
+                    if matches!(waited, Ok(UdpWaitRead::Unsupported)) {
+                        sleep();
+                    }
+                }
+                Err(error) => assert_eq!(error.kind(), ErrorKind::ConnectionRefused),
+            }
+        }
+    }
+    panic!("good datagram did not arrive after closed-port sends");
+}
+
+#[cfg(unix)]
+#[test]
+fn recover_datagram_keeps_datagram_after_wait_error_hint_and_rejects_other_errors() {
+    let mut bytes = [0; RECEIVE_SIZE];
+    let peer = at(7000);
+    let deliver_alive = |buf: &mut [u8; RECEIVE_SIZE]| {
+        buf[..5].copy_from_slice(b"alive");
+        Ok(Some(Received {
+            len: 5,
+            cut: false,
+            peer,
+        }))
+    };
+    let mut waits = 0;
+    let mut receives = 0;
+    let read = recover_datagram(
+        &mut bytes,
+        || {
+            waits += 1;
+            if waits == 1 {
+                Err(Udp4Error::System(ErrorKind::Other.into()))
+            } else {
+                Ok(UdpWaitRead::TimedOut)
+            }
+        },
+        |buf| {
+            receives += 1;
+            if receives == 1 {
+                deliver_alive(buf)
+            } else {
+                Ok(None)
+            }
+        },
+        || {},
+    );
+    assert_eq!((waits, receives), (1, 1));
+    assert_eq!(
+        (read.len, read.peer, &bytes[..read.len]),
+        (5, peer, &b"alive"[..])
+    );
+
+    // Late ConnectionRefused retries; any other receive error fails the test.
+    let mut step = 0;
+    let recovered = recover_datagram(
+        &mut bytes,
+        || Err(Udp4Error::System(ErrorKind::Other.into())),
+        |buf| {
+            step += 1;
+            if step == 1 {
+                Err(Udp4Error::System(ErrorKind::ConnectionRefused.into()))
+            } else {
+                deliver_alive(buf)
+            }
+        },
+        || {},
+    );
+    assert_eq!((step, recovered.len), (2, 5));
+
+    let mut bad_receives = 0;
+    let bad = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = recover_datagram(
+            &mut bytes,
+            || Err(Udp4Error::System(ErrorKind::Other.into())),
+            |buf| {
+                bad_receives += 1;
+                if bad_receives == 1 {
+                    Err(Udp4Error::System(ErrorKind::InvalidInput.into()))
+                } else {
+                    deliver_alive(buf)
+                }
+            },
+            || {},
+        );
+    }));
+    assert!(bad.is_err());
+    assert_eq!(bad_receives, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn unconnected_wait_read_after_closed_port_keeps_receiving_and_sending() {
+    let (a, b, at_a, at_b) = pair();
+    let (_held, gone) = closed_port();
+    let mut bytes = [0; RECEIVE_SIZE];
+
+    // Send only the closed-port burst here; no further sends to `gone` happen
+    // after this point so no fresh error can be introduced before recovery.
+    for _ in 0..3 {
+        assert!(a.send(gone, b"nobody").unwrap());
+    }
+
+    // Record the exact wait outcome and the first ordinary receive BEFORE any
+    // good traffic arrives.
+    let waited = a.wait_read();
+    let first_recv = a.receive(&mut bytes);
+    record_unconnected_closed_port_observation(&waited, &first_recv);
+
+    // Introduce good traffic and assert recovery in one bounded wait+receive
+    // loop so a datagram taken after a wait error hint is kept and verified.
+    assert!(b.send(at_a, b"alive").unwrap());
+    let read = recover_datagram(
+        &mut bytes,
+        || a.wait_read(),
+        |buf| a.receive(buf),
+        || thread::sleep(Duration::from_millis(1)),
+    );
+    assert_eq!(
+        (read.len, read.peer, &bytes[..read.len]),
+        (5, at_b, &b"alive"[..])
+    );
+    let mut sent = false;
+    for _ in 0..8 {
+        match a.send(at_b, b"reply") {
+            Ok(true) => {
+                sent = true;
+                break;
+            }
+            Ok(false) => thread::sleep(Duration::from_millis(1)),
+            Err(error) => assert_eq!(error.kind(), ErrorKind::ConnectionRefused),
+        }
+    }
+    assert!(sent, "good reply did not send after closed-port sends");
+    let back = next(&b, &mut bytes);
+    assert_eq!(
+        (back.len, back.peer, &bytes[..back.len]),
+        (5, at_a, &b"reply"[..])
+    );
 }

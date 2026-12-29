@@ -7,6 +7,19 @@ pub use ironafs_rx::datagram::{CheckedSend, SendCutoff, SendRefusal};
 use ironafs_rx::{Peer, machine::Local};
 use std::{fmt, io::ErrorKind};
 
+/// Outcome of one bounded readability wait on the transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitRead {
+    /// The transport reported readable; the caller still receives nonblockingly.
+    Ready,
+    /// The requested 1 ms wait elapsed with no readiness reported.
+    TimedOut,
+    /// A signal interrupted the wait; not retried internally.
+    Interrupted,
+    /// The transport does not support a bounded single-socket read wait.
+    Unsupported,
+}
+
 /// One transport operation's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Io<T> {
@@ -41,7 +54,8 @@ impl fmt::Debug for Received {
     }
 }
 
-/// I/O supplied by the wrapper. Both operations return without waiting.
+/// I/O supplied by the wrapper. Sends and receives return without waiting;
+/// [`Datagram::wait_read`] is an optional bounded readability wait.
 pub trait Datagram {
     /// Reads one datagram, keeping its prefix even on truncation.
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received>;
@@ -61,5 +75,22 @@ pub trait Datagram {
         _time: &mut dyn FnMut() -> Result<(), SendCutoff>,
     ) -> CheckedSend<Io<()>> {
         CheckedSend::Refused(SendRefusal::Destination)
+    }
+
+    /// Reports without sampling time or waiting whether this transport opts
+    /// into bounded single-socket readability waits. Default: `false`.
+    fn can_wait_read(&self) -> bool {
+        false
+    }
+
+    /// Requests one 1 ms readability wait without changing socket mode or
+    /// consuming any payload; kernel rounding and scheduling can delay the
+    /// return. Default: `Ok(WaitRead::Unsupported)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a non-interruption [`ErrorKind`] on a wait or socket error.
+    fn wait_read(&mut self) -> Result<WaitRead, ErrorKind> {
+        Ok(WaitRead::Unsupported)
     }
 }

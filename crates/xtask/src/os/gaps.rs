@@ -72,6 +72,12 @@ pub(crate) const PINNED: &[Gap] = &[
         group: "linux",
     },
     Gap {
+        row: "linux-poll-read",
+        clause: "proof(poll_read_call_and_result)",
+        reason: EVIDENCE,
+        group: "linux",
+    },
+    Gap {
         row: "linux-random",
         clause: "proof(getrandom_buffer)",
         reason: EVIDENCE,

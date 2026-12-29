@@ -5,7 +5,6 @@
 
 use ironafs_vfs::{Attributes, Completion, HandleCap, Listing, NodeId, Reply as VfsReply};
 
-#[cfg(test)]
 use ironafs_vfs::VfsError;
 
 use super::{HandleKind, PendingReply, convert, swap_node_id};
@@ -85,15 +84,28 @@ pub(super) enum Answer {
     },
 }
 
+type DirectoryKinds<'a> =
+    &'a mut dyn FnMut(usize) -> Result<Vec<Option<ironafs_vfs::NodeKind>>, VfsError>;
+
 /// Encodes the core completion, leaving handle numbers for the caller to allocate.
-pub(super) fn encode_answer(root: NodeId, token: PendingReply, completion: Completion) -> Answer {
+pub(super) fn encode_answer(
+    root: NodeId,
+    token: PendingReply,
+    completion: Completion,
+    kinds: Option<DirectoryKinds<'_>>,
+) -> Answer {
     match completion.outcome {
-        Ok(vfs_reply) => plan_success(root, token, vfs_reply),
+        Ok(vfs_reply) => plan_success(root, token, vfs_reply, kinds),
         Err(error) => plain_reply(token.error(errno::for_error(error))),
     }
 }
 
-fn plan_success(root: NodeId, token: PendingReply, vfs_reply: VfsReply) -> Answer {
+fn plan_success(
+    root: NodeId,
+    token: PendingReply,
+    vfs_reply: VfsReply,
+    kinds: Option<DirectoryKinds<'_>>,
+) -> Answer {
     match (token, vfs_reply) {
         (PendingReply::Entry(reply), VfsReply::Entry(attributes)) => {
             plan_entry(root, reply, &attributes)
@@ -126,7 +138,7 @@ fn plan_success(root: NodeId, token: PendingReply, vfs_reply: VfsReply) -> Answe
         },
         (PendingReply::Data(reply), VfsReply::Data(data)) => encoded(reply.data(data.as_bytes())),
         (PendingReply::Readdir(reply), VfsReply::Listing(listing)) => {
-            encode_listing(reply, &listing)
+            encode_listing(reply, &listing, kinds)
         }
         (PendingReply::Readlink(reply), VfsReply::LinkTarget(target)) => {
             encoded(reply.readlink(target.as_bytes()))
@@ -154,8 +166,32 @@ fn plan_entry(root: NodeId, reply: ReplyTo<shape::Entry>, attributes: &Attribute
     }
 }
 
-fn encode_listing(reply: ReplyTo<shape::Readdir>, listing: &Listing) -> Answer {
-    let (entries, listing_state) = convert::listing_entries(listing);
+fn encode_listing(
+    reply: ReplyTo<shape::Readdir>,
+    listing: &Listing,
+    kinds: Option<DirectoryKinds<'_>>,
+) -> Answer {
+    let (mut entries, listing_state) = convert::listing_entries(listing);
+    if let Some(kinds) = kinds {
+        let count = match reply.directory_fit(&entries, listing_state) {
+            Ok(count) => count,
+            Err(error) => {
+                return replaced_reply(reply.error(convert::encode_error_to_errno(error)));
+            }
+        };
+        if count > 0 {
+            let kinds = match kinds(count) {
+                Ok(kinds) if kinds.len() == count => kinds,
+                Ok(_) => return replaced_reply(reply.error(errno::for_error(VfsError::Protocol))),
+                Err(error) => return replaced_reply(reply.error(errno::for_error(error))),
+            };
+            for (entry, kind) in entries.iter_mut().zip(kinds) {
+                entry.kind = kind
+                    .and_then(|kind| convert::node_kind(kind).ok())
+                    .or(entry.kind);
+            }
+        }
+    }
     encoded(reply.directory(entries, listing_state))
 }
 

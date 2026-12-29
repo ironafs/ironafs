@@ -50,18 +50,21 @@ fn transport_guards_destination() {
     );
 }
 
+fn fid(volume: VolumeId, vnode: u32) -> FileId {
+    FileId {
+        volume,
+        vnode: Vnode(vnode),
+        uniquifier: Uniquifier(1),
+    }
+}
+
 #[test]
 fn model_tree_shapes_and_changes_decode() {
     let mut models = Models::new().unwrap();
-    let fid = |vnode| FileId {
-        volume: VOLUME_ID,
-        vnode: Vnode(vnode),
-        uniquifier: Uniquifier(1),
-    };
     for (node, count) in [(1, 12), (3, 2), (5, 770)] {
         let object = &models.tree[&node];
         let bytes = object.fetch(0, 999_999_999).unwrap();
-        let decoded = Directory::decode(&bytes, fid(node), node == 1).unwrap();
+        let decoded = Directory::decode(&bytes, fid(VOLUME_ID, node), node == 1).unwrap();
         assert_eq!(decoded.entries().count(), count);
     }
     for (node, len) in [
@@ -73,14 +76,14 @@ fn model_tree_shapes_and_changes_decode() {
         (12, 2_147_221_505),
         (16, 8_388_617),
     ] {
-        let request = fs::FetchStatus::new(fid(node)).unwrap();
+        let request = fs::FetchStatus::new(fid(VOLUME_ID, node)).unwrap();
         let status = models.file_reply(&request.encode().unwrap()).unwrap();
         assert_eq!(
             request.decode(&status).unwrap().status.extent().unwrap().0,
             len
         );
     }
-    let plan = fs::FetchPlan::new(fid(8), ObjectKind::File, 786_441, 786_432).unwrap();
+    let plan = fs::FetchPlan::new(fid(VOLUME_ID, 8), ObjectKind::File, 786_441, 786_432).unwrap();
     let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
     let reply = plan.decode(&reply).unwrap();
     assert_eq!(reply.data(), [50, 51, 52, 53, 54, 55, 56, 57, 58]);
@@ -90,7 +93,8 @@ fn model_tree_shapes_and_changes_decode() {
         Contents::Pattern(8_388_617)
     ));
     for (offset, count) in [(4_194_304, 262_144), (8_388_608, 9)] {
-        let plan = fs::FetchPlan::new(fid(16), ObjectKind::File, 8_388_617, offset).unwrap();
+        let plan =
+            fs::FetchPlan::new(fid(VOLUME_ID, 16), ObjectKind::File, 8_388_617, offset).unwrap();
         let offset = usize::try_from(offset).unwrap();
         let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
         let bytes = plan.decode(&reply).unwrap().data();
@@ -102,13 +106,13 @@ fn model_tree_shapes_and_changes_decode() {
     }
 
     models.replace_file(4, b"changed".to_vec()).unwrap();
-    let plan = fs::FetchPlan::new(fid(4), ObjectKind::File, 7, 0).unwrap();
+    let plan = fs::FetchPlan::new(fid(VOLUME_ID, 4), ObjectKind::File, 7, 0).unwrap();
     let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
     assert_eq!(plan.decode(&reply).unwrap().data(), b"changed");
     models.replace_directory(3, &[("added", 4)]).unwrap();
     let object = &models.tree[&3];
     let bytes = object.fetch(0, 999_999_999).unwrap();
-    let decoded = Directory::decode(&bytes, fid(3), false).unwrap();
+    let decoded = Directory::decode(&bytes, fid(VOLUME_ID, 3), false).unwrap();
     assert_eq!(decoded.lookup(b"added").unwrap().unwrap().name, b"added");
 }
 
@@ -330,11 +334,6 @@ fn two_model_entries_use_one_identity_and_distinct_incarnations() {
 #[test]
 fn crossing_texts_use_the_whole_text_word_and_full_file_id() {
     let model = Models::two_volumes().unwrap();
-    let fid = |volume, vnode| FileId {
-        volume,
-        vnode: Vnode(vnode),
-        uniquifier: Uniquifier(1),
-    };
     for (volume, vnode, text) in [
         (VOLUME_ID, 32, b"%vol.only2.".as_slice()),
         (SECOND_ID, 32, b"%vol.only1."),
@@ -396,4 +395,60 @@ fn deep_routes_have_full_directories_and_distinct_edges() {
             }
         }
     }
+}
+
+#[test]
+fn f73_f75_f79_f81_model_bulk_uses_ordered_ids_from_each_volume() {
+    let models = Models::two_volumes().unwrap();
+    for (volume, directory, link) in [(VOLUME_ID, 31, 24), (SECOND_ID, 31, 32)] {
+        let ids = [
+            fid(volume, 4),
+            fid(volume, directory),
+            fid(volume, link),
+            fid(volume, 4),
+        ];
+        let request = fs::InlineBulkStatus::new(&ids).unwrap();
+        let wire = request.encode().unwrap();
+        let bytes = models.file_reply(&wire).expect("model bulk reply");
+        assert_eq!(
+            request.decode(&bytes).unwrap().unwrap(),
+            [
+                Some(ObjectKind::File),
+                Some(ObjectKind::Directory),
+                None,
+                Some(ObjectKind::File),
+            ]
+        );
+        let mut wrong = wire;
+        write_word(&mut wrong, 16, 2).unwrap();
+        assert_eq!(models.file_reply(&wrong), None);
+    }
+}
+
+#[test]
+fn f79_complete_permutation_changes_hints_and_leaves_fresh_status_independent() {
+    let models = Models::new().unwrap();
+    let ids = [fid(VOLUME_ID, 4), fid(VOLUME_ID, 3)];
+    let bulk = fs::InlineBulkStatus::new(&ids).unwrap();
+    let mut reply = models.file_reply(&bulk.encode().unwrap()).unwrap();
+    reply[4..172].rotate_left(84);
+    assert_eq!(
+        bulk.decode(&reply).unwrap().unwrap(),
+        [Some(ObjectKind::Directory), Some(ObjectKind::File)]
+    );
+    for (id, expected) in ids
+        .into_iter()
+        .zip([ObjectKind::File, ObjectKind::Directory])
+    {
+        let status = fs::FetchStatus::new(id).unwrap();
+        let fresh = models.file_reply(&status.encode().unwrap()).unwrap();
+        assert_eq!(status.decode(&fresh).unwrap().status.kind(), expected);
+    }
+}
+
+#[test]
+fn model_link_keeps_clock_only_read_wait_defaults() {
+    let mut link = ModelLink::new(Models::new().unwrap());
+    assert!(!link.can_wait_read());
+    assert_eq!(link.wait_read(), Ok(ironafs_client::WaitRead::Unsupported));
 }

@@ -17,6 +17,7 @@ use ironafs_time::{Clock, Rng, Stamp};
 use crate::{Context, Datagram, Policy, Server};
 
 mod calls;
+mod kinds;
 mod listing;
 pub(crate) use listing::crossing::{
     CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput, CrossingOperation,
@@ -73,6 +74,19 @@ impl From<RpcError> for OpenRefusal {
     }
 }
 
+/// Owner-local state for the optional single-socket readability wait.
+#[derive(Default)]
+struct ReadWait {
+    /// Set after any supported socket wait except `TimedOut` (which already
+    /// used its millisecond). Cleared at raw `Io::Accepted` in
+    /// `Owner::receive(None)` for a live handed call, or when `clock_wait`
+    /// returns cleanly without a clock fault.
+    pace_next: bool,
+    /// Latched once an opted-in transport returns `WaitRead::Unsupported`, so
+    /// later idle polls skip the fresh socket-wait admission sample.
+    unsupported: bool,
+}
+
 /// Owns the machines and orders every hand-off, verdict and fence.
 ///
 /// The Rx machine reserves up to 4,096 live and retired wire identities
@@ -95,6 +109,7 @@ pub struct Owner<'a, D> {
     sequence: u64,
     pending_read: Option<u64>,
     deferred_file_retirement: Option<ConnId>,
+    kind_records: kinds::KindRecords<'a>,
     count: u64,
     period: u64,
     shutdown: bool,
@@ -106,6 +121,7 @@ pub struct Owner<'a, D> {
     budget: usize,
     active: Option<Active<'a>>,
     hints: u64,
+    read_wait: ReadWait,
 }
 
 impl<'a, D: Datagram> Owner<'a, D> {
@@ -147,6 +163,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             sequence: 0,
             pending_read: None,
             deferred_file_retirement: None,
+            kind_records: kinds::KindRecords::default(),
             count: 0,
             period: 0,
             shutdown: false,
@@ -155,7 +172,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
             identity: Arc::new(()),
             active: None,
             hints: 0,
+            read_wait: ReadWait::default(),
         })
+    }
+
+    /// Whether an active call has been handed to the transport and has not
+    /// yet staged an outcome.
+    fn is_live_handed_call(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|call| call.handed && call.outcome.is_none())
     }
 
     /// Restricts hand-offs to the given fixed set of normalized endpoints.
@@ -347,7 +373,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 let _ = self.retire(id);
                 return;
             }
-            Close::Policy(policy) => self.policy = policy,
+            Close::Policy(policy) => {
+                if self.policy.and_then(Policy::permit) != policy.and_then(Policy::permit) {
+                    self.kind_records.clear();
+                }
+                self.policy = policy;
+            }
             Close::ServiceLost => self.service_lost = true,
             Close::Shutdown => self.shutdown = true,
         }
@@ -586,6 +617,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             {
                 result = Outcome::Failed(Failure::Cancelled, sent);
             }
+        }
+        if let Some((link, failure)) = self.kind_transport_failure(id, &result) {
+            self.defer_kind_failure(link, failure, now);
         }
         let _ = self.acceptor.sponsor_ended(wire.handle, id, false);
         if let Some(call) = &mut self.active {

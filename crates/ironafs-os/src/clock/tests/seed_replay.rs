@@ -4,12 +4,11 @@
 //! Stable replay of the tracked seeds through the fuzz target's checks,
 //! each with its exact result.
 
-use std::fs;
 use std::io;
-use std::path::Path;
 
 use super::invariants::{WIDTH, check_input};
 use crate::clock::{ClockError, OsClock};
+use crate::tests::read_fixed_seed;
 
 /// Reads the named seed, checks it is the fixture's width and returns its
 /// checked result.
@@ -20,9 +19,7 @@ use crate::clock::{ClockError, OsClock};
 /// invariant.
 #[track_caller]
 fn replay_seed(name: &str) -> Result<u64, ClockError> {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/ironafs-os_clock");
-    let input = fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
-    assert_eq!(input.len(), WIDTH, "{name}");
+    let input = read_fixed_seed("ironafs-os_clock", name, WIDTH);
     check_input(&input)
 }
 

@@ -21,10 +21,7 @@ struct Read {
 /// Reads the fixture. Bytes past its end read as zero; bytes past the
 /// width are not read.
 fn read(input: &[u8]) -> Read {
-    let mut bytes = [0; WIDTH];
-    for (slot, byte) in bytes.iter_mut().zip(input) {
-        *slot = *byte;
-    }
+    let bytes = crate::fixed_bytes::fixed_bytes::<WIDTH>(input);
     let [clock, result, rest @ ..] = bytes;
     let mut seconds = [0; 8];
     let mut part = [0; 8];

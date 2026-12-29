@@ -3,11 +3,31 @@
 
 //! Tests of the determinism check shared by the validators' fixtures.
 
+use std::fs;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
 
 pub(crate) mod determinism;
+pub(crate) mod fixed_bytes;
 
 use determinism::check_twice;
+use fixed_bytes::fixed_bytes;
+
+/// Reads a named fixed-width seed from `fuzz/seeds/<corpus>/` and checks
+/// its exact byte length.
+///
+/// # Panics
+///
+/// Panics if the seed cannot be read or does not match `width`.
+#[track_caller]
+pub(crate) fn read_fixed_seed(corpus: &str, name: &str, width: usize) -> Vec<u8> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/seeds")
+        .join(corpus);
+    let input = fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(input.len(), width, "{name}");
+    input
+}
 
 #[test]
 fn check_twice_checks_the_original_slice_twice_and_returns_the_first_result() {
@@ -47,4 +67,12 @@ fn check_twice_panics_when_the_results_differ() {
         panic.downcast_ref::<&str>().copied(),
         Some("the same input gave another result")
     );
+}
+
+#[test]
+fn fixed_bytes_zero_fills_short_inputs_and_truncates_long_ones() {
+    assert_eq!(fixed_bytes::<4>(&[]), [0, 0, 0, 0]);
+    assert_eq!(fixed_bytes::<4>(&[1, 2]), [1, 2, 0, 0]);
+    assert_eq!(fixed_bytes::<4>(&[1, 2, 3, 4]), [1, 2, 3, 4]);
+    assert_eq!(fixed_bytes::<4>(&[1, 2, 3, 4, 5, 6]), [1, 2, 3, 4]);
 }

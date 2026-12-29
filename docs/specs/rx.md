@@ -2292,7 +2292,8 @@ call, so an event the queue does not hold never loses an outcome.
    also ends other live calls as a clock fault. The owner uses Cancel to
    end a call it has already settled. Before returning a handed timeout,
    deadline or cancel, or any other handed failure covered by Q1,
-   row 2, the owner closes the connection.
+   row 2, the owner closes the connection. For the first mount's
+   optional kind call, apply that row's deferred retirement rule.
 
    **What a send returns** `[OWN]`:
    - On "would block", only a first send of DATA stays queued, one
@@ -4249,7 +4250,7 @@ fields and comparisons.
   | Row | Claims | State | Evidence | Kept out | Opened by |
   |---|---|---|---|---|---|
   | 1 | The header, the types DATA and ACK, the direction, request-ack and last-packet flags, and the null class (5.1, points 1 to 3 and 7; 5.4, points 1 to 11; 5.5, points 1 and 2; 5.8, points 1 to 7 and 10) | narrowed | SA1, SA2, SA6 to SA18; SC1, SC21 | Types 3 and 5 to 7 are dropped as `unused_type`; type 4 follows row 7 | — |
-  | 2 | A connection's identity, its serials, and one call at a time numbered from 1 (5.5, point 3; 5.6, points 1 to 4, 6 and 7) | narrowed | SA2 to SA4, SA7; SC2, SC3. The drawn words and the clear bit 31 are ADR 0006's decisions (D1.1, D2.1): a reply that changes a word matches nothing, and the call times out | Only channel 0 is used. A busy or keepalive start is `StartRefused`. Use explicit retirement. In both row 8 builds, retire the connection before returning a handed failure after which the peer may still be busy. This includes timeout, deadline, clock failure, cancel, oversized reply and protocol violation, including local verdicts. For the drain of queued outgoing ACKs see [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4. Reserve retired pairs through teardown on this path only. Long-lived use requires release after R (5.6, point 2). Rebind waits `[OWN]` | Channels: SC5 has 0 to 2 in use at once; the first read needs one. Keepalive: ADR 0006's test 14 and #81 |
+  | 2 | A connection's identity, its serials, and one call at a time numbered from 1 (5.5, point 3; 5.6, points 1 to 4, 6 and 7) | narrowed | SA2 to SA4, SA7; SC2, SC3. The drawn words and the clear bit 31 are ADR 0006's decisions (D1.1, D2.1): a reply that changes a word matches nothing, and the call times out | Only channel 0 is used. A busy or keepalive start is `StartRefused`. Use explicit retirement. In both row 8 builds, retire the connection before returning a handed failure after which the peer may still be busy. This includes timeout, deadline, clock failure, cancel, oversized reply and protocol violation, including local verdicts. For the exception for optional kinds on a complete mount page, see [first-read-only-mount.md](first-read-only-mount.md#510-connections-and-a-servers-own-calls), 5.10, point 2. For the drain of queued outgoing ACKs see [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4. Reserve retired pairs through teardown on this path only. Long-lived use requires release after R (5.6, point 2). Rebind waits `[OWN]` | Channels: SC5 has 0 to 2 in use at once; the first read needs one. Keepalive: ADR 0006's test 14 and #81 |
   | 3 | A request of one DATA packet with flags `0x05` (5.7, points 1 to 3; the size of 5.1, point 6 and 5.5, point 8, as IronAFS's own limit of 1,416 octets of payload) | narrowed | SA6, SA11; SC10; SR2, including the request for the 47-packet reply | A start whose `rx.call.request_max` needs more than one packet is `StartRefused`, and so is an empty request. Use one hand-off with request-ack clear, including the same-step error retry of 5.12, point 4. Would-block keeps the first send queued. A lost request costs the call its timeout | Q19 and Q26 |
   | 4 | Receiving a reply, and its completion at the last-packet flag (5.4, point 15; 5.7, points 4, 5 and 8) | narrowed | SA6, SA11; SC6, SC10; SR2 and SR3 record one reply through sequence 47 with the prototype's requested, delay and completion ACKs | Send only the ACKs in row 6 | — |
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count` before any body check, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
@@ -4312,14 +4313,27 @@ fields and comparisons.
     real servers. Measure on
     unconnected, non-blocking UDP. Induce one and several pending ICMP
     or asynchronous errors. Check how send and receive report and clear
-    them, whether the next send transmits without an error drain, and
-    whether reads continue after an error. Check that a full send
+    them, whether the next send transmits without an error drain,
+    whether reads continue after an error, and how the receive's own
+    retry after an interruption behaves (outside the owner's per-turn
+    batch bound). Check that a full send
     reports the full datagram length. Treat a short result as a hard
     error. Check that the `rx.packet_max` + 1 receive buffer distinguishes
     oversized datagrams and preserves the header prefix needed by the
     before-drop fence. Force a real send `WouldBlock` under egress
     pressure and check at the peer that the refused datagram never
-    arrived. Use in-process loopback for effects it can show and
+    arrived. For the Linux IPv4 socket read wait (single-descriptor
+    `poll(2)` with `POLLIN` and a 1 ms requested timeout), also measure
+    on Linux: early wake on empty, normal and oversized datagrams
+    without consuming the payload; timeout overrun; sustained
+    kernel-rejected ingress and interruption (a rejected datagram can
+    produce readiness without a successful receive. Non-renewal was
+    observed in the Linux Arm64 rejected-ingress test. Repeat on x86-64
+    or record MISSING under sheet 30. Kernel rounding and scheduling
+    can delay the return); and independently measure how a pending asynchronous error
+    surfaces (`POLLIN`/`POLLERR`) and how the following receive and
+    send behave, separate from `POLLHUP` and `POLLNVAL` cases.
+    Use in-process loopback for effects it can show and
     isolated host measurements for the rest. A scripted socket error
     checks owner behaviour only. The rest of Q6 still blocks the other
     driver paths. The lab mount shows them on the exact revision that

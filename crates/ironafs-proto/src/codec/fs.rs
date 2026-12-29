@@ -16,10 +16,12 @@ use crate::{
 
 use super::{encode_words, fixed_reply, vl::valid_volume_name};
 
+mod bulk;
 mod fetch;
 #[cfg(test)]
 mod tests;
 
+pub use bulk::{InlineBulkStatus, ListingKinds};
 pub use fetch::{FetchPlan, FetchReply, FileAssembly, REPLY_MAX};
 
 /// The file service's Rx service identifier.
@@ -346,6 +348,16 @@ fn status_reply(
     let volume_sync = volume_sync
         .try_into()
         .map_err(|_| procedure.error(ErrorKind::ReplyInvalid, "volume_sync"))?;
+    status_record(status, callback, volume_sync, fid, procedure)
+}
+
+fn status_record(
+    status: &[u8; STATUS_SIZE],
+    callback: &[u8; PROMISE_SIZE],
+    volume_sync: [u8; SYNC_SIZE],
+    fid: FileId,
+    procedure: Procedure,
+) -> Result<StatusRecord, Error> {
     let (words, _) = status.as_chunks::<4>();
     let [
         _,
