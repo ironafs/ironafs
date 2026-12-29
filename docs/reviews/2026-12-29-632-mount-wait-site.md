@@ -124,14 +124,14 @@ Labels: EXECUTED, READ (inspected, not run), NOT RUN.
 
 **READ, not run:** all of Gemini's verdicts, and both verdicts on the real-device test.
 
-**NOT RUN yet, anywhere.** These run only in CI, and the merge waits for them:
+**In CI.** EXECUTED in [run 52593998517](https://github.com/ironafs/ironafs/actions/runs/52593998517) on `46a897aefa8374a36ad394d27f121c6ed72c50f0`, all green. These run only there:
 
 - the test on a real FUSE mount, `poll_mount_wakes_for_real_device_requests`, on Ubuntu 24.04 and 26.04, x86-64 and Arm64, GNU and musl;
 - the native ABI proof of the row on each of the four Linux targets;
 - the two glibc 2.28 lanes;
 - the native wake and timeout tests on x86-64 and on any GNU target.
 
-The result of CI on the final head is in the pull request; it cannot be in a file of the commit it tests.
+Later commits change documents only. The result of CI on the final head is in the pull request; it cannot be in a file of the commit it tests.
 
 **What the real-device test cannot show.** It reads the clock before it enters the wait. If its thread is held up in between until the request is queued, a request that was ready on entry can look like a wake. A program outside the kernel cannot see the entry. Claude named this in round 4 and asked for no change.
 
@@ -312,7 +312,7 @@ The labels are 63 `[reuses]`, 35 `[extends]`, 35 `[new]` and 11 `[departure]`.
 
 ## What is owed
 
-- CI on the final head, with the four kinds of run named above.
+- CI once more on the final head.
 - The comparison of the row and its headers with the approval once more on the merge candidate (criterion 2 of the issue).
 - The owner's answer on the departures above, with the merge.
 

@@ -2033,9 +2033,10 @@ before their own rows or sheets can be included.
     prove the ABI with `poll.h` on each Linux target separately,
     alongside native successes, failures and refusals.
     The [hosted probe](../reviews/evidence/632/README.md) supplies
-    criterion 1's FUSE readiness observations. Criterion 4 still owes
-    the site's kernel wake, timeout and idle-cost evidence under
-    [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait).
+    criterion 1's FUSE readiness observations. The site's kernel wake,
+    timeout and idle-cost evidence under
+    [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
+    is in [its record](../reviews/2026-12-29-632-mount-wait-site.md).
     *Revisit if:* a safe equivalent ships, a required role or wait bound
     changes, or the hosted measurements cannot establish a viable caller.
 
