@@ -1173,9 +1173,9 @@ encoding is the simulator's specification's.
    at every sample. It reports any sample failure, including in a helper
    or guard, in that step and stops under first mount 5.10, point 3.
 
-   | `turn()` | Start at 1 with zero receives. Stop and cutoff interrupt any step. Guard every send as below. |
+   | `turn()` | Start at 1 with zero receives. Cutoff, terminal faults and stop interrupt any step in that order. Guard every send as below. |
    |---|---|
-   | 1 | Sample. Check stop and cutoff, apply clock rules, cancellation and retirement, then run due timers and expiry for both roles. A retry timer that fires here becomes a due hand-off and is no longer a due timer. **Ready** means the sponsored path or fresh empty-receive evidence at this sample. |
+   | 1 | Sample. Apply cutoff, terminal faults and clock rules, then stop, cancellation and retirement, then run due timers and expiry for both roles. A retry timer that fires here becomes a due hand-off and is no longer a due timer. **Ready** means the sponsored path or fresh empty-receive evidence at this sample. |
    | 2 | Drain queued ACKs in order and any retransmissions of handed calls. Finish even an empty drain to reset the read count (Rx 5.7, point 16 and section 6, point 11). |
    | 3 | If ready, draw first hand-offs due now (including retries after `WouldBlock`), then pending incoming replies. Recheck at each guard, including freshness with idle service. A failed check refuses the send immediately. |
    | 4 | Return if an outcome is staged or this turn found the socket empty, used 1,024 receives or ran a batch that started ready. Also return if step 3 attempted or refused a reply. On the sponsored path only, return if first DATA remains unsent. |
@@ -2487,8 +2487,9 @@ the wait. Use it only on a turn that can serve every included role.
    writer. Stop first on the latch or byte, even after interruption or
    with all roles ready. On device `POLLERR` or `POLLHUP`, receive once
    without waiting. A length of 0 or `ENODEV` names the end of the
-   device. Any other error on that read is a receive error. A request
-   that arrives is served, and an empty read is no progress. Device
+   device. Any other error other than `EINTR` on that read is a receive
+   error. A request that arrives is served, and an empty or interrupted
+   read is no progress. Device
    invalidity, socket hangup or invalidity, and the stop channel's
    EOF or hangup are wait failures. First mount 5.4 gives the stop
    and exit rules. On a live UDP socket's

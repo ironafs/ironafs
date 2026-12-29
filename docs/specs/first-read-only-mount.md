@@ -356,8 +356,9 @@ a server snapshot.
    showed it.
 4. **What ends the loop** (F47, F59, F95 and F96):
    - receive returns the end of the device, which is a length of 0 or
-     `ENODEV` (seams 5.7a, point 5), or another error other than `EINTR`
-     (5.5, point 5);
+     `ENODEV` (seams 5.7a, point 5; aborting the device connection looks
+     like unmount, so both count as the end of the device), or another
+     error other than `EINTR` (5.5, point 5);
    - DESTROY, or an INIT that is refused. The reply that only names our major
      version refuses nothing: another INIT follows;
    - a write that was not accepted;
@@ -366,10 +367,7 @@ a server snapshot.
      `Stale` for the request in hand `[ADR 0015, point 2: Firm]`;
    - a driver that reports more entries than the page had (A7);
    - the stop signal;
-   - the wait reports a terminal state (seams 5.7a, point 6). For the
-     device's error or hangup the loop receives once more without waiting,
-     and that receive names the end. Aborting the device connection
-     looks like unmount, so both count as the end of the device;
+   - the wait reports a wait failure (seams 5.7a, point 6);
    - a terminal stop (5.10, point 3), or the process cutoff (5.11).
 5. **Order at stop** `[OWN]` (F48, F59, F95 and F96). The process cutoff
    takes precedence (5.11, point 5), then a terminal stop. Every other end
@@ -480,10 +478,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    no request, distinct from EOF or an error. With no request in hand,
    `serve_direct` calls `idle`. A continue result allows one receive.
    `IdleProbe` says first turn, empty or interrupted. On empty or
-   `EINTR` on a routine receive, return to `idle` with that outcome.
-   `LoopStep` gives continue or stop with its cause, including from
-   `end`. Classify a device error or hangup from `idle` by the receive
-   in seams 5.7a, point 6 before calling `stop`. With idle service, call
+   `EINTR`, return to `idle` with that outcome. `LoopStep` gives
+   continue or stop with its cause, including from `end`. On device
+   `POLLERR` or `POLLHUP`, `idle` returns continue without recording a
+   stop, so that receive follows seams 5.7a, point 6. With idle service, call
    `turn` before a local reply's last check, or its write if it has no last check, and
    before dispatch of a no-reply frame. A frame that stops the loop
    goes straight to the stop path.
@@ -493,7 +491,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    point 4, and the latch and watch of seams 5.7a, point 6. No source
    in this build raises a need to rebind.
 
-   A core call records any stop it sees before returning. Check the stop
+   A core call records any stop it sees before returning. If it sees more
+   than one, it records the one that 5.4, point 5, ranks first, and a
+   terminal stop replaces a recorded ordinary one. `stop` acts on the
+   recorded stop if that ranks before the cause it is given. Check the stop
    signal before claim, or before the write of a reply without a claim.
    Before every device write, `serve_direct` asks `stopped`.
    For any stop, including one the driver sees first, call
