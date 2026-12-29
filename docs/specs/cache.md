@@ -145,7 +145,9 @@ proof to EOF as to a page with entries.
    cannot be compared. The check grants nothing. A different extent or
    byte disproves the match (T7). Status alone cannot prove T7.
    On T7 or T8 drop the volume's images and end all its handles and snapshots
-   in this context, files included, before `Stale` (volume-incarnation §5.4 point 1).
+   in this context, files included (volume-incarnation §5.4 point 1).
+   A request whose own handle or listing ended answers `Stale`.
+   A LOOKUP or an open keeps its own checked answer.
 4. Follow [the mount rule](callbacks.md#the-single-threaded-mount).
    First mount §5.6 point 7's count-free location tickets suffice for
    ordinary fresh operations. For kept pages and reusable grants the

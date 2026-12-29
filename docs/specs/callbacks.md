@@ -690,7 +690,8 @@ before use, reply, acknowledgement, refusal, discard or the next input.
   never returns. Advance on either rise or a turn age of at least 1 boot second.
   Apply due expiry. Only entry resets turn age. Count heartbeat recovery
   (§7 point 5) once at entry before any send. Publication still counts a 1 s gap
-  first reached during the turn, and never recounts one counted at entry.
+  or boot-doubt rise first reached during the turn, and never recounts
+  a recovery counted at entry.
 - **Change.** Count observed changes to the client's own addresses or routes,
   [checked incarnation differences T1–T4](cache.md#562-evidence-age-and-suspicion), entry to closing and service stop.
 
