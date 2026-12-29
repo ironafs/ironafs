@@ -638,12 +638,9 @@ invariant.
   specifications. Composition supplies the account. Contributors pass its
   types through permitted edges. The dependency and coverage checkers
   gain the new crate's rows in the implementation.
-  The first fix put safety storage with each owner and corrected the
-  figures, dependencies and inventory. The second restored exact fallible
-  reservation, settled criterion 4, and split the C4.4 wording. Neon passed
-  the whole change at `a31b5d11` with no findings and SECURITY PASS. The
-  [review record](../reviews/2026-12-29-633-byte-account.md) gives the seats,
-  each round and disposition, the later quotation check, and the peak figures.
+  The [review record](../reviews/2026-12-29-633-byte-account.md) gives the
+  seats, each round and disposition, the whole-change reads and the peak
+  figures.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).
