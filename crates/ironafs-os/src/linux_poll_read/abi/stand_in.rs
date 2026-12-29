@@ -18,12 +18,11 @@ use std::cell::Cell;
 use std::io;
 
 use super::{POLLIN, nfds_t, pollfd};
-use crate::stand_in_errno::{EINTR, failed, refused, set_errno};
+use crate::linux_poll_stand_in::{PollStandIn, Reply};
+use crate::stand_in_errno::{EINTR, refused};
 
 thread_local! {
-    static PLAN: Cell<Plan> = const { Cell::new(Plan::TimedOut) };
-    static CALLS: Cell<usize> = const { Cell::new(0) };
-    static ERRNO_CALLS: Cell<usize> = const { Cell::new(0) };
+    static POLL: PollStandIn<1> = const { PollStandIn::new() };
     static LAST_FD: Cell<Option<c_int>> = const { Cell::new(None) };
 }
 
@@ -47,17 +46,27 @@ pub(in crate::linux_poll_read) enum Plan {
 
 /// Plans the next call's answer on this thread.
 pub(in crate::linux_poll_read) fn plan(next: Plan) {
-    PLAN.with(|plan| plan.set(next));
+    let reply = match next {
+        Plan::TimedOut => Reply::Return(0, [0]),
+        Plan::Readable => Reply::Return(1, [POLLIN]),
+        Plan::Interrupt => Reply::Fail(EINTR),
+        Plan::Fail(errno) => Reply::Fail(errno),
+        Plan::Return(status, revents) => Reply::Return(status, [revents]),
+        Plan::StaleErrnoReturn(status, revents, errno) => {
+            Reply::StaleErrnoReturn(status, [revents], errno)
+        }
+    };
+    POLL.with(|poll| poll.plan(reply));
 }
 
 /// The `poll` calls made on this thread (counted on entry).
 pub(in crate::linux_poll_read) fn calls() -> usize {
-    CALLS.with(Cell::get)
+    POLL.with(PollStandIn::calls)
 }
 
 /// The `last_error` invocations made on this thread.
 pub(in crate::linux_poll_read) fn errno_calls() -> usize {
-    ERRNO_CALLS.with(Cell::get)
+    POLL.with(PollStandIn::errno_calls)
 }
 
 /// The last descriptor observed by `poll` on this thread.
@@ -67,8 +76,7 @@ pub(in crate::linux_poll_read) fn last_fd() -> Option<c_int> {
 
 /// Returns this thread's planned errno and counts the accessor call.
 pub(in crate::linux_poll_read) fn last_error() -> io::Error {
-    ERRNO_CALLS.with(|calls| calls.set(calls.get() + 1));
-    crate::stand_in_errno::last_error()
+    POLL.with(PollStandIn::last_error)
 }
 
 /// Models one single-descriptor `poll` call on `fds`.
@@ -83,7 +91,7 @@ pub(in crate::linux_poll_read) unsafe fn poll(
     nfds: nfds_t,
     timeout: c_int,
 ) -> c_int {
-    CALLS.with(|calls| calls.set(calls.get() + 1));
+    POLL.with(PollStandIn::enter);
     if fds.is_null() || nfds != 1 || timeout != 1 {
         return refused();
     }
@@ -95,17 +103,9 @@ pub(in crate::linux_poll_read) unsafe fn poll(
     if entry.events != POLLIN || entry.revents != 0 {
         return refused();
     }
-    let plan = PLAN.with(|cell| cell.replace(Plan::TimedOut));
-    let (status, revents) = match plan {
-        Plan::TimedOut => (0, 0),
-        Plan::Readable => (1, POLLIN),
-        Plan::Interrupt => return failed(EINTR),
-        Plan::Fail(errno) => return failed(errno),
-        Plan::Return(status, revents) => (status, revents),
-        Plan::StaleErrnoReturn(status, revents, errno) => {
-            set_errno(errno);
-            (status, revents)
-        }
+    let (status, revents) = POLL.with(PollStandIn::answer);
+    let Some([revents]) = revents else {
+        return status;
     };
     let revents_ptr: *mut c_short = fds
         .wrapping_byte_add(core::mem::offset_of!(pollfd, revents))

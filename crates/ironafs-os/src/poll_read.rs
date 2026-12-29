@@ -59,9 +59,8 @@ pub enum PollRead {
     Interrupted,
 }
 
-/// Non-readable error flags reported in `revents` when status is `1` and
-/// `POLLIN` is clear.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Error flags reported for a descriptor in `revents`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PollFlags {
     /// `POLLERR` was set.
     pub err: bool,
@@ -87,6 +86,17 @@ pub enum PollReadError {
         /// The `revents` field written by `poll`.
         revents: i16,
     },
+}
+
+impl PollFlags {
+    /// Decodes the three Linux poll error bits independently.
+    pub(crate) fn from_revents(revents: i16) -> Self {
+        Self {
+            err: (revents & POLLERR) != 0,
+            hup: (revents & POLLHUP) != 0,
+            nval: (revents & POLLNVAL) != 0,
+        }
+    }
 }
 
 impl fmt::Display for PollReadError {
@@ -160,11 +170,7 @@ pub(crate) fn checked(status: i32, revents: i16) -> Result<PollRead, PollReadErr
         if (revents & POLLIN) != 0 {
             return Ok(PollRead::Readable);
         }
-        let flags = PollFlags {
-            err: (revents & POLLERR) != 0,
-            hup: (revents & POLLHUP) != 0,
-            nval: (revents & POLLNVAL) != 0,
-        };
+        let flags = PollFlags::from_revents(revents);
         if flags.err || flags.hup || flags.nval {
             return Err(PollReadError::Socket(flags));
         }
