@@ -141,10 +141,12 @@ after a needed rebind, to serve another context, a login or a volume outside
 the lab mount's scope below,
 to show data that is not synthetic, to send to another server or port, to run
 longer than 120 seconds, or to reach a host outside the lab, or a lab run shows
-an old server-backed answer outside the residual stated below (from a request
-begun after the change took effect at the server, or from one for which the
-mount counted a break, a reset, a loss report or a gap of one second or more
-before its last check), or D and A supply
+an old server-backed answer that the residual stated below does not permit:
+one from a request begun after the change took effect at the server, or one
+that rests on a fileserver ticket although, from that ticket's hand-off to the
+request's claim sample inclusive, the mount received or observed an event that
+callbacks.md, "The single-threaded mount", requires it to count; or D and A
+supply
 the full evidence for rows 1, 1a and 2 (with G for rxkad and the host's FIPS
 switch), or any row's supplier changes.
 
@@ -205,39 +207,44 @@ mount", [seams-and-scheduling.md](../specs/seams-and-scheduling.md), 5.4,
 points 4 and 5, and first-read-only-mount.md, 5.10, point 3. All of the
 paragraph above holds for it. Its evidence then also covers both tables of
 that section of callbacks.md, the idle reply cases of
-[rx.md](../specs/rx.md), A33, and the terminal stops of 5.10, point 3, and it
-names the build's loss source and network observer. While idle the mount
+[rx.md](../specs/rx.md), A33, the applicable loss cases of its Q28 on models,
+and the terminal stops of 5.10, point 3, and it names the build's loss source and network observer. While idle the mount
 answers only the single-packet identity question (65538) and reset (213) of
 callbacks.md, 5.1.1, point 2, as rx.md, 5.7, point 14, and 5.10, point 11,
 say. It answers no other call and assembles none. It uses one socket and one
 local endpoint for the run, and a needed rebind ends the run. Between requests
-it also keeps the bounded state that those rules name, and no other. Its slots
-hold the peer's Rx wire identity, call number and watermark, at most one live
+it also keeps the bounded state that those rules name, and no other: counts
+and send quotas, clock samples, a veto, the identity reply template, queued
+replies of the mount's own, and slots. Its slots hold the peer's Rx wire identity, call number and watermark, at most one live
 incoming call, and a link to the mount's outgoing connection that decides
 eligibility alone. None of that state is a caller's identity, a credential,
 AFS data, a server's answer, a grant or trust.
 
 The lab mount sends no keepalive and holds no callback trust. With idle
-service, the count and socket-gap rules of that section stand in their place.
+service, the count and socket-gap rules of callbacks.md, "The single-threaded
+mount", stand in their place.
 This remains. A break or a reset that tells of a change may fail to reach the
-mount's count before a request's last check. It is lost before Rx without a
-report, as at a full receive buffer where no drop counter exists. Or the host
-sleeps, or the process is stopped, for under one second and no sample shows
+mount's count before a request's last check. It is lost before Rx and no
+report has come by that check, as at a full receive buffer where no drop
+counter exists or its report rides on a later packet. Or the server sends
+none for the change, as it may after a volume is restored in place
+(volume-incarnation.md, section 8 and Q4). Or the host sleeps, or the process is stopped, for under one second and no sample shows
 it. Or the mount's own address or route changes unseen. Or the packet arrives
 after the last drain and lies unread (first-read-only-mount.md, 5.2). The one
 server-backed request in progress when the change takes effect at the server
 may then answer from what the server held before it, whatever the request is:
 contents, a listing page, a name, a status, a decision on rights or an open.
-Its last check passes before its deadline (5.3, point 1). The write comes
-after that check, so a stopped process or a sleeping host can deliver the
-answer later. Two limits end the process: the helper, 30 seconds of running
+Its claim sample precedes its deadline (5.2, point 7, and 5.3, point 1). The
+comparisons and the write come after that sample, so a stopped process or a
+sleeping host can deliver the answer later, with no fixed bound. Two limits end the process: the helper, 30 seconds of running
 time after the request was received, on a clock that stops while the host
 sleeps (5.3, points 4 and 5), and the lab watcher, when it sees the run's
 sending mark, at most 90 seconds after the start by the boot clock (5.11,
 point 5). Neither acts while the process is stopped or the host sleeps, and
-afterwards the write may come before either does. A run that this carries
-past its end has failed (5.11, point 5). Every server-backed request begun after the change took effect at the
-server fetches afresh or fails. An approved run may measure such loss against
+afterwards the write may come before either does. A successful run requires
+the child's successful exit before the sending mark and proved detach before
+the end (5.11, point 5). Every server-backed request begun after the change
+took effect at the server fetches afresh or fails. An approved run may measure such loss against
 real servers. It records both ends
 through the next completed call, and what the server then shows, or that it
 shows nothing. That measurement is no condition of a run, and its record opens
@@ -928,21 +935,25 @@ adds no gate. The review rounds of this text are in its review record.
 
 The sweep searched for "0015", "Prerequisites", "idle", "silent", "nothing
 answers", "no answer, grant", "between requests", "own paragraph", "two
-paragraphs", "keepalive" and "Rows 3 to 7", and read the passages that state
+paragraphs", "keepalive", "Rows 3 to 7", "30 s" and "running time", and read the passages that state
 the lab mount's limits in full. It updated the ADR index; callbacks.md, 5.1.1,
 point 2 (kept state), the opening of "The single-threaded mount" and section
 7, point 5; first-read-only-mount.md, sections 2, 3 and 4, 5.10, point 3, 5.11,
-points 1, 6 and 7, case F58 and the row for this ADR in section 9; and rx.md,
-Q1, row 8, Q6 and Q28, which now points here for the residual. Point 6 of 5.11 had also lacked the
+points 1, 6 and 7, case F58 and the row for this ADR in section 9; rx.md, Q1,
+row 8, Q6 and Q28, which now points here for the residual; and, since a late
+write has no fixed bound, first-read-only-mount.md, 5.2 ("What remains") and
+5.3, point 2, with the helper's sentence on the user page. Point 6 of 5.11 had also lacked the
 kind-call failure records since #625. It left as written: ADR 0016 and the
 note at C20, for the reason above; the rest of first-read-only-mount.md, 5.10,
 points 3, 5 and 7, which describe the mount without idle service and name the
 idle owner's rules; rx.md, 5.10, point 11, and A33, and
-seams-and-scheduling.md, 5.4, points 4 and 5, which are the rules; the user page, which says nothing on this; and the dated review
-records.
+seams-and-scheduling.md, 5.4, points 4 and 5, which are the rules;
+first-read-only-mount.md, 5.3, points 4 to 6, and cases F49 and F51, which
+say when the helper acts and bound no write; and the dated review records.
 
 By actor: the maintainer's session checks the evidence, with the idle cases
-when idle service is enabled, on the exact revision and obtains the owner's approval for each run.
+when idle service is enabled, on the exact revision and obtains the owner's
+approval for each run.
 Contributors and their agents specify, implement, test or review the idle
 rules and their planted faults as their roles require. The lab operator uses
 one endpoint for a run and treats a needed rebind as its end. Bots run

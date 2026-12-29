@@ -4641,8 +4641,9 @@ fields and comparisons.
     separately exercise the loss reports the build can receive. Include
     idle and in-flight loss, the last drain and a short suspend. Capture
     both ends through the next completed call. Unreported loss before Rx
-    and an unobserved suspend under 1 s leave the server-backed request
-    in progress unfenced. ADR 0015, "Prerequisites", states what it can
+    and an unobserved suspend under 1 s do not themselves advance the
+    count and may leave the server-backed request in progress unfenced.
+    ADR 0015, "Prerequisites", states what it can
     then return, and until when.
     An observed loss must cross earlier proof before claim. Record a
     missing reset or error as a residual for the owner to accept.

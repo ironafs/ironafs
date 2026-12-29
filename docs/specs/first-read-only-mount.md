@@ -275,8 +275,11 @@ alone: a break, a reset, a lost count, the end of a period or a permit by the
 owner, when it reads a packet or is asked; a FORGET or a RELEASE by the runner,
 when it receives one. From the sample to the return of the write the thread
 reads no packet and no request. **What remains:**
-- **the thread may be suspended** there, or the host may sleep. A reply that
-  was in time is then written late, by up to 30 s of running time (5.3). No
+- **the thread may be suspended** there, the process stopped or the host
+  asleep. A reply claimed in time may then be written late, with no fixed
+  bound. Neither the helper (5.3) nor the lab watcher (5.11) guarantees when
+  the write will finish: neither acts while the process is stopped or the
+  host sleeps, and on resumption the writer may run first. No
   authority here has a lifetime of its own;
 - **a break may arrive and lie unread.** It is recorded before the next
   request's first call. C16 speaks of what is recorded.
@@ -291,8 +294,9 @@ a server snapshot.
    5.8, point 3); here others wait behind a request, so the value is low.
 2. **The worst wait of a program** `[OWN]`. The deadline does not count the
    time a request lies in the kernel. With n requests before it, a request may
-   take up to (n + 1) × 20 s and the work between calls; at (n + 1) × 30 s of
-   running time the helper has ended the process.
+   take up to (n + 1) × 20 s and the work between calls. The helper has a
+   30 s timeout for each request (point 4). Its action can be delayed while
+   it cannot run.
 3. **INTERRUPT is not seen while a request runs** `[OWN]`. It is read
    afterwards and ignored (fuse-codec.md, 5.6, point 2).
 4. **The helper** `[ADR 0004 L1.7: Firm; the bounds are OWN]` is the only other
