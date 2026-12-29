@@ -114,7 +114,8 @@ ADR 0004, C37, points 1, 4, 5 and 6 (**Working**):
 
 > 1. The `Clock` interface gives three clocks:
 >    - a **boot clock that counts suspend,** for every deadline a server
->      grants: callbacks, tokens, location lifetimes, locks;
+>      grants (callbacks, tokens, location lifetimes, locks) and the
+>      deadline of every request from the operating system (C39, point 3);
 >    - an **awake clock that excludes suspend,** for round-trip and
 >      retransmission timers;
 >    - **wall time,** only for AFS timestamps and for token expiry as the
@@ -1519,7 +1520,8 @@ From the working decisions this rests on:
   revalidations."
 - ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
   tests show a clock below does not behave as its documentation says,
-  or a supported target lacks a valid pair."
+  a supported target lacks a valid pair, or a suspend test shows an OS
+  request's deadline did not count suspended time."
 - ADR 0004, C38: "the wire time table (C6) shows a field whose published
   definition this rule cannot represent."
 - ADR 0004, O12: "support cases show a recurring failure neither command

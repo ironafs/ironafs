@@ -1461,12 +1461,8 @@ encoding is the simulator's specification's.
    On terminal fault follow first mount 5.10, point 3. On fault or stop
    finish the purge without waiting on a clock or socket. These transitions use owner exclusion, with no cache
    lock or separate callback thread (C30, point 2; C39, point 1).
-   An idle wait is due no later than the earliest incoming expiry or
-   run cutoff. Take a new sample before processing the wake.
-   Waiting, wake latency and the mount's stop evidence, including
-   while no request is running, remain under #553, #497, #240 and
-   #498. The daemon's stop evidence remains with its part of #553
-   and Rx Q28.
+   The direct mount's wait between requests is in
+   [first-read-only-mount.md](first-read-only-mount.md#53-waiting).
 
    The purge is verified when every fileserver connection and every
    other no-longer-permitted connection has ended, all incoming slots,
@@ -2150,8 +2146,9 @@ encoding is the simulator's specification's.
      split as above. A worker's submission therefore never wins a request
      whose deadline the suspend crossed: it either ran before the suspend
      started, or runs after R and loses;
-   - the completion is the timeout error, since the completion claim
-     (5.7, point 4) evaluates the deadline as passed;
+   - the completion is the deadline's error
+     ([vfs-contract.md](vfs-contract.md#58-the-request-table-deadlines-and-the-completion-owner),
+     5.8, point 4). The claim (5.7, point 4) sees a passed deadline;
    - an awake-clock deadline is never crossed by a suspend. Other
      boot-clock waits the jump crossed (callbacks, tokens, location
      lifetimes, locks; an `Rpc` call on a boot deadline) are enabled at R
@@ -2163,11 +2160,6 @@ encoding is the simulator's specification's.
      the threshold, after sampling skew. A shorter suspend marks nothing
      suspect, yet every boot-clock deadline it crossed has still expired
      at R.
-
-   Completion at R is later than the deadline. Whether that is a
-   departure from O45, point 3 ("every OS request completes within its
-   deadline") depends on the clock of a request's deadline (section 13,
-   Q3).
 
    A task that never yields gets no further step, so time does not move
    for it; the watchdog of point 9 ends the run. With an empty enabled
@@ -2981,7 +2973,8 @@ From the working decisions this page rests on:
   restructured."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
-  costs more than the tests return."
+  costs more than the tests return, or a binding's suspend test shows
+  a different completion order or error at resume."
 - **C9:** "a layer's gate shows a commit point that the reasons below
   cannot express, or that the deadline rule makes an application lose
   data it was told was saved."
@@ -3001,8 +2994,9 @@ From the working decisions this page rests on:
 - **C32:** "M2 measurements against the test cell and through NAT show
   the intervals below serve stale data or cost too many revalidations."
 - **C37:** "the M2 sleep, hibernation, Modern Standby and VM-pause tests
-  show a clock below does not behave as its documentation says, or a
-  supported target lacks a valid pair."
+  show a clock below does not behave as its documentation says, a
+  supported target lacks a valid pair, or a suspend test shows an OS
+  request's deadline did not count suspended time."
 - **C46:** "a layer's error mapping cannot express a contract error
   without losing what the user needs to act on it."
 - **O41:** "crash and power-loss tests fail on a file system the matrix
@@ -3087,18 +3081,10 @@ real platforms.
   The evidence program and lab mount use the direct path of 5.2, point 3
   `[OWN]`, under their own ADR 0015 prerequisites. The test-only
   composition crate holds the owner under C4. Q2's daemon work still waits.
-- **Q3. The clock of a request's deadline.** C39, point 3, says "counted
-  from arrival"; C37, point 1, gives the boot clock to server-granted
-  deadlines and the awake clock to round-trip and retransmission timers,
-  and names neither for a request from the operating system. The
-  recommendation is the boot clock, so no request outlives a long sleep;
-  5.6, point 7, then completes a request whose deadline a suspend crosses
-  at the resume instant, after its deadline, which O45, point 3 ("every
-  OS request completes within its deadline"), does not allow as written.
-  Settled in the contract's specification (issue #67), with the Working
-  amendments of C37, point 1, and O45, point 3, it then needs. Blocks:
-  the deadline check across a suspend. The amendments are tracked in
-  issue #240.
+- **Q3. The clock of a request's deadline.** Settled by ADR 0004,
+  C37, point 1, and O45, point 3 (issue #240). See 5.6, point 7,
+  and [vfs-contract.md](vfs-contract.md#58-the-request-table-deadlines-and-the-completion-owner),
+  5.8.
 - **Q4. Streaming and the store path's deadlines.** Whole buffers in M2a,
   for `Rpc` and `Disk`. A store needs more than `call` gives: C9, point 3,
   lets the caller's commit deadline pass while the store continues, and
@@ -3231,6 +3217,12 @@ real platforms.
   unserved when a measurement ends. Blocks: the conformance body's wake
   bound case (5.9, point 4), which is #156's, so #156 waits on #263.
   Tracked in issue #263.
+- **Q20. Waiting and stopping in the daemon.** Issue #553 still covers
+  cache housekeeping, keepalives and the daemon's queues and owners.
+  Open: the start for their idle waits, timers and the verdict wait,
+  its use at the seams and how request arrivals stay separate. Open:
+  the fault wait, its signal and cancel order, recovery, seeded clock and
+  simulator scheduling, and the daemon's stop evidence (also Rx Q28).
 
 ## 14. Review
 

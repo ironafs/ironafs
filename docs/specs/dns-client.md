@@ -98,7 +98,8 @@ ADR 0004, C34, point 3 (**Working**):
 ADR 0004, C37, point 1 (**Working**), the first two clocks:
 
 > - a **boot clock that counts suspend,** for every deadline a server
->   grants: callbacks, tokens, location lifetimes, locks;
+>   grants (callbacks, tokens, location lifetimes, locks) and the
+>   deadline of every request from the operating system (C39, point 3);
 > - an **awake clock that excludes suspend,** for round-trip and
 >   retransmission timers;
 
@@ -1637,8 +1638,9 @@ From the working decisions this rests on:
 - ADR 0004, C34: "assumption A11 fails, or a negotiated extension (N22)
   supplies fileserver addresses other than IPv4."
 - ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
-  tests show a clock below does not behave as its documentation says, or
-  a supported target lacks a valid pair."
+  tests show a clock below does not behave as its documentation says,
+  a supported target lacks a valid pair, or a suspend test shows an OS
+  request's deadline did not count suspended time."
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
   restructured."

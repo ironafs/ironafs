@@ -21,6 +21,7 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
+Amended @@OWNER@@ (#240): C37, point 1, and O45, point 3.
 
 ## Context
 
@@ -411,7 +412,7 @@ Each decision's mark is in its part.
 - C34: Addresses and IPv6
 - C35: Security classes and their order
 - C36: Performance choices made at the start
-- C37: Three clocks behind one seam
+- [C37: Three clocks behind one seam](0004-architecture-1-core.md#c37-three-clocks-behind-one-seam)
 - C38: Time is 64-bit inside; wire times are converted in one place
 - C39: Threads and locking
 - C40: One credential context, built from what the OS attests
@@ -514,7 +515,7 @@ Each decision's mark is in its part.
 - O42: Backups, images and clones
 - O43: Release and support policy
 - O44: Generated troubleshooting reference and runbooks
-- O45: A deterministic whole-system simulator
+- [O45: A deterministic whole-system simulator](0004-architecture-3-operations.md#o45-a-deterministic-whole-system-simulator)
 - O46: The acceptance rule
 - O47: Model-based, property and fuzz tests
 - O48: Interoperability and acceptance cases
@@ -620,6 +621,23 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amendment, @@OWNER@@ (#240).** C37, point 1, assigns the request
+  deadline's clock. O45, point 3, states when a request completes if
+  suspend crosses its deadline. Evidence: C39, point 3, and
+  [vfs-contract.md](../specs/vfs-contract.md#58-the-request-table-deadlines-and-the-completion-owner),
+  5.8, points 2, 4 and 10, agree with the simulator ordering in
+  [seams-and-scheduling.md](../specs/seams-and-scheduling.md#56-the-scheduling-model-under-the-simulator),
+  5.6, point 7. See their 10.5 cases for the clock and suspend order.
+  Review rounds and revisions: @@OWNER@@. Owner approval: @@OWNER@@.
+  - Sweep: searched for ADR 0004, C37, O45, #240 and the old clock and
+    deadline wording. Updated the ADR index, the quotes and revisit
+    triggers in the VFS, seams, testing, DNS, keepalive and wire-time
+    specifications, and VFS Q1 and seams Q3. C39, ADR 0005's clock
+    context, ADR 0015 row 5, the mount's cutoff and the clock seam's
+    API stay as stated. Earlier review records retain their evidence.
+  - Actors: the maintainer, contributors and their agents, and bots all
+    use the amended points in the same binding and simulator checks.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).
