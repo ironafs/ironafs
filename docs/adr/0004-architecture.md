@@ -21,7 +21,7 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
-Proposed amendment (#632): C5, point 5.
+Amended 2026-12-29 (#632): C5, point 5.
 
 ## Context
 
@@ -622,8 +622,12 @@ invariant.
 
 ## Review
 
-- **Proposed (#632): C5, point 5.** Adds the finite Linux mount wait
-  in ADR 0005 sheet 31. The owner accepts by approving the merge.
+- **Amended 2026-12-29 (#632): C5, point 5.** Adds the finite Linux
+  mount wait of ADR 0005 sheet 31 (`linux-poll-mount`). This amendment
+  approves the call kind alongside row 31, its ordered Linux header
+  list and [ADR 0018](0018-mount-poll-result-fuzz-target.md). Row 31
+  stays `approved`. C5 stays Working. The owner accepts this amendment
+  by approving its merge.
   - **Sweep.** Searched `C5, point 5`, `sheet 30`, `sheet 31` and
     `#632`. C5.5, the architecture status and the ADR index record
     the new call. The direct socket caller stays under row 30 and

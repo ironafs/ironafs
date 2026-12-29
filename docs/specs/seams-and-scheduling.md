@@ -217,8 +217,8 @@ if it is broken.
 1. **Covered:** the `Rpc` and `Disk` interfaces, with their crates,
    shapes, error sets and deadlines; the one blocking primitive,
    `Clock::wait`, and the waiting primitives built on it (with the direct
-   owner's Linux IPv4 socket read wait of 5.4, point 5, and the proposed
-   Linux mount owner's wait in 5.7a); the scheduling
+   owner's Linux IPv4 socket read wait of 5.4, point 5, and the Linux
+   mount owner's wait in 5.7a); the scheduling
    model under the simulator (tasks, yield points, the hand-off protocol,
    choosing, time, crash and restart, stuck detection, replay, trace
    rules); the crates that perform real RPC and real file I/O; the rule
@@ -2394,7 +2394,7 @@ encoding is the simulator's specification's.
 
 ### 5.7a The Linux mount owner's wait
 
-Proposed under #632 for the single-threaded Linux mount driver.
+Accepted 2026-12-29 (#632) for the single-threaded Linux mount driver.
 [ADR 0005 sheet 31](../adr/0005-ironafs-os.md#2-the-closed-list) supplies
 the wait. Use it only on a turn that can serve every included role.
 
@@ -2410,8 +2410,8 @@ the wait. Use it only on a turn that can serve every included role.
    than 1 boot second to keep freshness. A longer delay or a stream
    that prevents an empty receive can lose it. Apply #476's count
    and guards when it lands. Criterion 4 measures one late return,
-   actual boot and awake intervals, and quiet idle cost. Propose at
-   most 241 wait returns and 50 ms owner-thread CPU per quiet awake
+   actual boot and awake intervals, and quiet idle cost. The budget is
+   at most 241 wait returns and 50 ms owner-thread CPU per quiet awake
    minute. Bring misses to the owner.
 
 2. **Due times and active requests.** Sample under C37 and run stop
@@ -3355,7 +3355,7 @@ observations in 10.5, points 1, 4 and 8, remain due.
 
 The review record is [2026-11-21-m2a-71-seams](../reviews/2026-11-21-m2a-71-seams.md).
 
-- **Proposed (#632), 5.7a.** The repair bounds the no-progress pause
+- **Amended 2026-12-29 (#632): 5.7a.** The repair bounds the no-progress pause
   and keeps 5.4, point 5 for the active request. The idle bound accounts
   for #476's proposed socket-gap rule. Both repair reviews passed
   at `93ab0623`. Source S8 supplies criterion 1. The

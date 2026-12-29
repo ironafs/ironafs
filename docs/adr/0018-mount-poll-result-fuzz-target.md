@@ -3,14 +3,14 @@
 
 # 0018. Fuzz the Linux mount wait result validator
 
-Status: proposed (2026-12-29), #632. Class S. The owner accepts this
-ADR by approving its merge.
+Status: accepted 2026-12-29 by the owner (#632). Class S. The owner
+accepts this ADR by approving its merge.
 Partly supersedes [ADR 0005](0005-ironafs-os.md), point 6.5's Firm
 validator list as extended by ADRs 0008, 0010 and 0017.
 
 ## Context
 
-**INSPECTED.** Row 31 proposes one `poll` on three or four descriptors.
+**INSPECTED.** Row 31 approves one `poll` on three or four descriptors.
 The kernel writes each active entry's `revents`. The wrapper needs to
 validate those masks against the returned count before handing them to
 the caller. This is the same owned-result boundary that ADR 0017
@@ -49,7 +49,7 @@ that same change.
   gives the seats, wording repairs and final read still due.
   - **Sweep.** Searched `point 6.5`, `appendix supplement`, `0017`,
     `0018` and `linux-poll-mount`. ADR 0005, sheet 31, ADRs 0008, 0010
-    and 0017, and the index point to the proposed extension. The
+    and 0017, and the index point to the extension. The
     current appendix reader and registry cover implemented sites.
     The implementation must add the new supplement reader as specified
     in Consequences.

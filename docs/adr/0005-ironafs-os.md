@@ -34,10 +34,11 @@ Amended 2026-12-28 (#626): points 1.3, 2, 5.2 and 5.5 (row 30,
 `linux-poll-read`).
 Amended 2026-12-28 (#626): point 2, sheet 30, and point 5.2, with the
 row's implementation.
-Proposed amendment (#632): points 1.3, 2, 5.2 and 5.5, adding row and
-sheet 31 and recording its glibc link.
-Proposed partial supersession by [ADR 0018](0018-mount-poll-result-fuzz-target.md)
-of point 6.5's validator list. The owner accepts both by approving their merge.
+Partly superseded by
+[ADR 0018](0018-mount-poll-result-fuzz-target.md) (accepted 2026-12-29,
+only point 6.5's validator list as extended by ADRs 0008, 0010 and 0017).
+Amended 2026-12-29 (#632): points 1.3, 2, 5.2 and 5.5 (row and sheet 31,
+`linux-poll-mount`, and its glibc link).
 
 ## Context
 
@@ -348,7 +349,7 @@ Revisit point 6 if: C33 is revisited.
    or a wake with a finite timeout, on Linux, requests a 1 ms readability
    wait once on one borrowed descriptor (sheet 30), requests one
    finite readiness wait on the mount's borrowed descriptors
-   (proposed sheet 31), and overwrites
+   (sheet 31), and overwrites
    one byte buffer with zeros in a way the compiler keeps. On Linux,
    it also applies and verifies an ID and supplementary-group transition,
    clears and checks the calling thread’s effective, permitted and
@@ -1978,13 +1979,14 @@ before their own rows or sheets can be included.
     restart its timeout under rejected ingress ships, or another timeout
     value is needed.
 
-31. **`linux-poll-mount` (proposed).**
+31. **`linux-poll-mount`.**
     *Why this row is needed:* One Linux mount owner needs to wait once
     for device, UDP, stop and optional network-change readiness. The
     standard library has no such wait over borrowed descriptors. See
     [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
-    for deadline and service policy. The four Linux targets are approved
-    only in the proposed inventory, with ordered header list `poll.h`.
+    for deadline and service policy. This amendment approves the row
+    on all four Linux targets and its ordered Linux header list
+    `poll.h`. It adds no implemented site.
 
     *Interface:* A safe `poll_mount` over three `BorrowedFd` values
     and an optional fourth, with a signed integer timeout in milliseconds.
@@ -2798,7 +2800,7 @@ decision and a change to this point (point 7).
    POSIX and BSD calls (UNVERIFIED at a glibc 2.17 source; the
    run on 2.17 settles it). That musl offers `eventfd` with the same
    flags is UNVERIFIED; the musl run settles it. Row 30 uses `poll`,
-   under the same evidence. Proposed row 31 uses the same call and
+   under the same evidence. Row 31 uses the same call and
    needs its own proofs under point 5.6.
 6. **An ABI check per target, in CI.** For each site with a foreign item
    (a site with none, `mem-wipe`, is gated by sheet 24's release-assembly
@@ -3358,8 +3360,13 @@ no macOS or Windows component's status: that is the owner's (below).
 
 ## Review
 
-- **Proposed (#632): points 1.3, 2, 5.2 and 5.5, row and sheet 31.**
-  Class S, strongest tier. The owner accepts by approving the merge.
+- **Amended 2026-12-29 (#632): points 1.3, 2, 5.2 and 5.5 (row 31,
+  `linux-poll-mount`).** This amendment approves the row and its ordered
+  Linux header list. Row 31 stays `approved` on all four Linux targets
+  with `approved_headers: ["poll.h"]` and no `code` record (ADR 0011).
+  [ADR 0018](0018-mount-poll-result-fuzz-target.md) extends point 6.5's Firm
+  validator list in the same change. Class S, strongest tier. The owner
+  accepts this amendment and ADR 0018 by approving the merge.
   Both readers reported FAIL and SECURITY FAIL on `f945f878`.
   `gemini:gemini-4-neon-high` passed `93ab0623` (0/0/1, SECURITY PASS).
   `claude-code:claude-mythos-5-2` passed the same pin as an extra
@@ -3374,7 +3381,7 @@ no macOS or Windows component's status: that is the owner's (below).
     shared across C libraries, sheet 31 distinguishes the waits by count and
     gives the unused entry a sentinel, and the glibc accounting includes
     the row. The index and validator cross-references record the
-    proposed amendment. The existing row 30 and the route wait retain
+    amendment. The existing row 30 and the route wait retain
     their own sheets and callers. Scheduling 5.7a and its Review record
     the dispatch and pacing repairs.
   - **Actors.** The maintainer lands the approval and records its pin.

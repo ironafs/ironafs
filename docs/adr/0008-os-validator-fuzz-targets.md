@@ -11,8 +11,9 @@ adds two validators to ADR 0005's list and provides an appendix supplement.
 [ADR 0017](0017-poll-result-fuzz-target.md) (accepted 2026-12-28) adds one
 validator (`linux-poll-read`) to ADR 0005's list and provides an appendix
 supplement.
-[ADR 0018](0018-mount-poll-result-fuzz-target.md) proposes a supplement
-for the mount wait validator (`linux-poll-mount`).
+[ADR 0018](0018-mount-poll-result-fuzz-target.md) (accepted 2026-12-29) adds
+the mount wait validator (`linux-poll-mount`) and provides an appendix
+supplement.
 
 ## Context
 
@@ -211,7 +212,7 @@ inputs from #45 and #245 and the fixture suppliers.
 The status and index point to [ADR 0010's appendix supplement](0010-linux-role-id-and-capability-validators.md#appendix-site-rows-for-45),
 accepted 2026-12-14, and to [ADR 0017's appendix supplement](0017-poll-result-fuzz-target.md#appendix-site-row-for-45),
 accepted 2026-12-28. [ADR 0018's appendix supplement](0018-mount-poll-result-fuzz-target.md#appendix-site-row-for-45)
-is proposed under #632 and applies when the mount wait is implemented.
+was accepted 2026-12-29 (#632) and applies when the mount wait is implemented.
 ADR 0008's accepted decision and appendix retain their scope.
 
 ## Appendix: site rows for #45

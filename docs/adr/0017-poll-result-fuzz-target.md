@@ -9,8 +9,8 @@ Partly supersedes [ADR 0005](0005-ironafs-os.md), point 6.5's Firm
 validator list as extended by
 [ADR 0008](0008-os-validator-fuzz-targets.md) and
 [ADR 0010](0010-linux-role-id-and-capability-validators.md).
-[ADR 0018](0018-mount-poll-result-fuzz-target.md) proposes adding the
-mount wait validator (`linux-poll-mount`).
+[ADR 0018](0018-mount-poll-result-fuzz-target.md) (accepted 2026-12-29)
+adds the mount wait validator (`linux-poll-mount`) to ADR 0005's list.
 
 ## Context
 
