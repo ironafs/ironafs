@@ -343,9 +343,9 @@ is broken.
 
 ## 3. The design in short
 
-1. The keepalive is the file service's time procedure, called with the
-   null security class on a connection of its own per server key, each
-   call on a channel that has carried no call, with a call number drawn
+1. The keepalive calls the file service's time procedure on a permitted
+   connection keyed by credential context (5.6, point 4 and Q6). Each
+   call takes an unused channel, with a call number drawn
    from `Rng`. The connection's epoch and connection id are random too,
    so an off-path sender must guess the whole identity to forge a reply.
 2. A server key is **active** while the client holds a promise from it,
@@ -482,8 +482,9 @@ definition (N31, point 2).
   decision M2a makes. Section 13, Q4 keeps the choice open.
 - A data-free status call (#65's status procedure on a file the client
   holds) would also be a call to the server, but it names a file, may
-  grant or refresh a promise, and belongs to one credential context; the
-  keepalive belongs to the key, not to a context (5.6, point 4).
+  grant or refresh a promise, and belongs to one credential context.
+  Section 5.6, point 4 and Q6 settle which context a keepalive uses
+  (ADR 0015, row 6a).
 
 Whether the procedure has arguments, and what its results are, is
 MISSING (5.1.3, 5.1.4). Whether a released fileserver answers it over
@@ -667,14 +668,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    server makes to the client is needed before trust can be earned
    `[OWN]`: C24, point 7, makes the client's own call the only evidence.
 4. **The keepalive connection and the call** `[OWN]`:
-   - each K has at most one keepalive connection: an outgoing
-     connection to the file service (5.1.1, point 2), with the null
-     security class and no credential context. Its connection key
-     (C30, point 3) names the server, the service, the transport, the
-     null class, and in place of a credential context the value "none",
-     which no other connection uses; it is never shared with a
-     credential context's connections (C18), since trust is per K and
-     not per context (C32, point 1) (section 13, Q6);
+   - each K has at most one keepalive connection, an outgoing file
+     service connection keyed by a credential context (C40). Sending
+     and raising trust wait on ADR 0015, row 6a and Q6;
    - its wire identity is drawn as [rx.md](rx.md), 5.6, point 1, draws
      every outgoing connection's `[ADR 0006 D2.1, D2.4: Working]`;
    - each keepalive takes a channel of `ka_conn` that has carried no
@@ -1113,8 +1109,8 @@ and, once measured, the skew.
   the caller's own credential context observed it (O12, point 1): the
   callbacks that context holds, the revalidation mode over its own
   entries, and the last contact and round-trip time of its own calls
-  (not keepalives, which belong to no context; their definition is not
-  this specification's); a K that context has not called does not
+  (keepalive timing is in the administrator's projection);
+  a K that context has not called does not
   appear. It shows no skew in either projection: skew is a check of
   `afs diagnose` (O12, point 2).
 - **`afs diagnose`** (O12, points 2, 4 and 5, and O40, point 2; O12,
@@ -1225,7 +1221,7 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | Exhausting wire identities by making many servers active | keepalives use at most `ka.identity_share`; beyond it no keepalive is sent and those servers stay in bounded revalidation; data calls keep the other half of `rx.identity_bound` (5.6, point 4) |
 | Making the client send a stream of keepalives (a flapping network, forged ABORTs, many lowerings) | at most one per K per `ka.min_gap`, with a doubling gap after failures (5.6, point 5) |
 | A large or malformed reply | `ka.reply` is the Rx call's reply cap; the decoder is strict, with no trailing bytes (5.2, 5.4) |
-| Using the keepalive to learn about the client | the keepalive goes only to servers the client already holds promises from, carries no argument (5.1.3) and no credential (5.6, point 4) |
+| Using the keepalive to learn about the client | the keepalive goes only to servers the client already holds promises from, carries no argument (5.1.3), and goes out under the one credential context that 5.6, point 4 and Q6 settle |
 | Crashing the daemon | no panic, checked arithmetic (sections 6 and 7); the fuzz target (10.4) |
 
 ## 9. How the invariants are kept
@@ -1664,12 +1660,9 @@ server release, date, scenario and the evidence label EXECUTED.
   cause (5.6, point 1), so the slot table does not wait on it. Until then a connection Rx retires early is a local
   outcome (5.6, point 8), which costs a new connection and never
   lowers trust.
-- **Q6. The keepalive's connection key.** C30, point 3, names a
-  credential context in every connection key; the keepalive belongs to
-  none (5.6, point 4). Recommendation: the client's connection
-  specification names the value "none" for the keepalive only, so no
-  credential context's connection can carry a keepalive and no keepalive
-  connection carries a context's call.
+- **Q6. Choosing a keepalive context.** Qualify selection of the
+  credential context and profile, its N7 permit on send and on trust
+  raise, and the contexts the raise may cover (ADR 0015, row 6a).
 - **Q7. Server time once the lab has reported.** In this version server
   time is "not measured" (5.7, point 1). If the capture-backed version
   qualifies all three of 5.7, point 1's items, it opens the gate, and the
