@@ -652,10 +652,10 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
    - Results: a list of status records and a list of callback promises,
      and a volume sync record; that the plain variant returns this
      composition is UNVERIFIED (Q1, Q5). That the lists stay positional
-     when an item fails is UNVERIFIED (Q5); the
-   inline variant reported per-item failures inside its results in one run
-   (12.1, B11), while good-item alignment, other errors and other releases
-   remain open (Q5). The
+     when an item fails is UNVERIFIED (Q5); the inline variant reported
+     per-item failures inside its results in one run (12.1, B11), while
+     good-item alignment, other errors and other releases remain open
+     (Q5). The
      release notes of one implementation record a correction of the
      inline variant's reply in error cases `[V5: UNVERIFIED]`, which is
      why one failed item discards the whole reply (5.4, point 10).
@@ -1008,9 +1008,9 @@ rules below state when an unresolved value stops an operation.
     Accept the variable callback w1 and volume sync w0 as raw words
     (L8). They decide no lifetime or incarnation here.
 
-    A failed check in the table discards the whole reply. Per-item failure decoding
-    stays closed (12.1, B11; Q5). Accept no short record, alternative
-    form or per-item error arm. An unsupported kind in a complete
+    A failed check in the table discards the whole reply. Per-item
+    failure decoding stays closed (12.1, B11; Q5). Accept no short
+    record, alternative form or per-item error arm. An unsupported kind in a complete
     record gives `UnknownFileType`, a decoded success-check refusal.
     See first-read-only-mount.md, 5.10, point 2 for settlement.
 
