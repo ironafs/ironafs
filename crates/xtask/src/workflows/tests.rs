@@ -36,7 +36,31 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn approved_base_removes_only_the_poll_read_entries() {
+fn listing_kind_removal_requires_the_exact_case_lines() {
+    for source in [
+        include_str!("../../../../.github/workflows/ci.yml"),
+        include_str!("../../../../.github/workflows/ci-main.yml"),
+    ] {
+        let base = self_test::without_listing_kinds(source).unwrap();
+        let (before, after) = source.split_once(self_test::LISTING_KIND_CASES).unwrap();
+        assert_eq!(base, format!("{before}\n{after}"));
+
+        let changed = self_test::LISTING_KIND_CASES
+            .replace("            acceptance", "             acceptance");
+        let changed = format!("{before}{changed}{after}");
+        for refused in [base, changed] {
+            let found = self_test::without_listing_kinds(&refused);
+            assert!(
+                matches!(&found, Err(crate::Error::SelfTest { found, .. })
+                    if *found == ["fixture replacement did not change the input"]),
+                "{found:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn approved_base_removes_both_changes_and_keeps_the_small_read() {
     let (pr_base, main_base) = super::policy::tests::base_pins();
     for (name, source, expected_oid) in [
         (
@@ -54,13 +78,16 @@ fn approved_base_removes_only_the_poll_read_entries() {
         assert!(!base.contains("linux-poll-read"));
         assert!(!base.contains("linux_poll_read::"));
         assert!(base.contains(self_test::SMALL_READ_CASE));
+        assert!(!base.contains(self_test::LISTING_KIND_CASES));
         assert_eq!(
             Workflow::new(name.into(), base.clone()).unwrap().oid,
             expected_oid,
             "{name}"
         );
 
-        let found = self_test::approved_base(&base);
+        let prior = self_test::without_poll_read(source).unwrap();
+        assert!(prior.contains(self_test::LISTING_KIND_CASES));
+        let found = self_test::without_poll_read(&prior);
         assert!(
             matches!(&found, Err(crate::Error::SelfTest { found, .. })
                 if *found == ["fixture replacement did not change the input"]),

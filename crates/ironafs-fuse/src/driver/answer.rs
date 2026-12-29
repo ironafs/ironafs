@@ -48,7 +48,7 @@ pub(super) fn plan_answer(
         (PendingReply::Entry(_), Ok(VfsReply::Entry(attributes))) => Some(attributes.node),
         _ => None,
     };
-    let (reply, immediate_undo, on_fail_undo) = match encode_answer(root, token, completion) {
+    let (reply, immediate_undo, on_fail_undo) = match encode_answer(root, token, completion, None) {
         Answer::Encoded { reply, replaced } => {
             let reference = entry_node.map_or(Undo::None, Undo::Forget);
             if replaced {

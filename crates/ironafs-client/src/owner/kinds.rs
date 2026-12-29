@@ -1,0 +1,442 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Optional inline status calls and their request-local settlement.
+
+use core::time::Duration;
+use std::collections::VecDeque;
+
+use ironafs_proto::{FileId, ObjectKind, fs::InlineBulkStatus};
+use ironafs_rx::{
+    NoReplyCause, NotSentCause, Peer, RpcError,
+    machine::{CallId, Failure, Outcome},
+};
+use ironafs_time::{BootInstant, ClockKind, Deadline, DeadlineError, Stamp, WatchRef};
+use ironafs_vfs::NodeKind;
+
+use super::{
+    Connection, Owner,
+    calls::{Active, Call, CallError, PublishError, Ticket, check_time, rpc},
+};
+use crate::{Context, Datagram, Server};
+
+#[cfg(test)]
+mod tests;
+
+const SECOND: Duration = Duration::from_secs(1);
+const MIN_INTERVAL: Duration = Duration::from_millis(500);
+const RECORD_TTL: Duration = Duration::from_secs(3_600);
+const RECORD_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug)]
+struct KindWindow {
+    deadline: Deadline,
+    half: Duration,
+}
+
+fn kind_interval(request: Deadline, now: Stamp, margin: Duration) -> Option<Duration> {
+    let own_end = now.boot.checked_add(SECOND)?;
+    let reserve = u64::try_from(SECOND.as_nanos()).ok()?;
+    let request_end = BootInstant::from_nanos(
+        request
+            .boot_at()?
+            .instant()
+            .as_nanos()
+            .checked_sub(reserve)?,
+    );
+    let interval = own_end.min(request_end).checked_duration_since(now.boot)?;
+    if interval < MIN_INTERVAL || interval < margin {
+        return None;
+    }
+    check_time(request, now, Duration::ZERO).ok()?;
+    Some(interval)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct KindHandOff {
+    pub(super) half: Duration,
+    pub(super) fence: (u64, u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KindFailure {
+    Silence,
+    Skip,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RecordKey<'a> {
+    context: Context<'a>,
+    peer: Peer,
+}
+
+impl<'a> From<Connection<'a>> for RecordKey<'a> {
+    fn from(link: Connection<'a>) -> Self {
+        Self {
+            context: link.context,
+            peer: link.wire.peer,
+        }
+    }
+}
+
+struct Record<'a> {
+    key: RecordKey<'a>,
+    failure: KindFailure,
+    expires: BootInstant,
+}
+
+/// This direct owner admits one context at a time.
+#[derive(Default)]
+pub(super) struct KindRecords<'a>(VecDeque<Record<'a>>);
+
+impl<'a> KindRecords<'a> {
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn take_live(&mut self, key: RecordKey<'a>, now: BootInstant) -> Option<Record<'a>> {
+        self.0.retain(|record| record.expires > now);
+        let index = self.0.iter().position(|record| record.key == key)?;
+        self.0.remove(index)
+    }
+
+    fn skips(&mut self, key: RecordKey<'a>, now: BootInstant) -> bool {
+        self.take_live(key, now).is_some_and(|record| {
+            let skip = record.failure == KindFailure::Skip;
+            self.0.push_back(record);
+            skip
+        })
+    }
+
+    fn record(&mut self, key: RecordKey<'a>, failure: KindFailure, now: BootInstant) {
+        let prior = self.take_live(key, now);
+        let Some(expires) = now.checked_add(RECORD_TTL) else {
+            return;
+        };
+        let failure = if prior.is_some() {
+            KindFailure::Skip
+        } else {
+            failure
+        };
+        if self.0.len() == RECORD_LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back(Record {
+            key,
+            failure,
+            expires,
+        });
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<Record<'_>>() <= 128);
+
+enum Batch {
+    Accepted(Vec<Option<ObjectKind>>),
+    Doubtful,
+    Late,
+    Stop,
+    Local(NotSentCause),
+}
+
+impl<'a, D: Datagram> Owner<'a, D> {
+    /// Enriches a held page without consuming its proof or opening a link.
+    pub(crate) fn page_kinds(
+        &mut self,
+        ids: &[FileId],
+        tickets: &[Ticket],
+        request: Deadline,
+        cancel: &WatchRef,
+    ) -> (Vec<Option<NodeKind>>, Option<NotSentCause>) {
+        let mut hints = vec![None; ids.len()];
+        let now = match self.sample() {
+            Ok(now) => now,
+            Err(error) => return (hints, Some(error)),
+        };
+        let Some(ticket) = tickets
+            .last()
+            .filter(|ticket| ticket.server == Server::File)
+        else {
+            return (hints, None);
+        };
+        let link = match self.check_ticket_link(ticket, true) {
+            Ok(Some(link)) => link,
+            Ok(None) => return (hints, None),
+            Err(cause) => return (hints, Some(cause)),
+        };
+        let window = match self.fit_kind_window(request, now) {
+            Ok(Some(window)) => window,
+            Ok(None) => return (hints, None),
+            Err(cause) => return (hints, Some(cause)),
+        };
+        let key = RecordKey::from(link);
+        if self.kind_records.skips(key, now.boot) {
+            return (hints, None);
+        }
+        let mut accepted = false;
+        let mut batches = ids
+            .chunks(InlineBulkStatus::MAX_IDS)
+            .zip(hints.chunks_mut(InlineBulkStatus::MAX_IDS));
+        let mut completed = true;
+        while let Some((ids, batch_hints)) = batches.next() {
+            // Pending packets can cross the original page, even before the first kind call.
+            if let Err(error) = self.drain(tickets, cancel.as_ref(), Some(window.deadline)) {
+                if let PublishError::Refused(cause) = error
+                    && cause != NotSentCause::Deadline
+                {
+                    return (hints, Some(cause));
+                }
+                completed = false;
+                break;
+            }
+            let batch = self.kind_batch(link, ids, window, cancel);
+            match batch {
+                Batch::Accepted(kinds) => {
+                    accepted = true;
+                    for (hint, kind) in batch_hints.iter_mut().zip(kinds) {
+                        *hint = match kind {
+                            Some(ObjectKind::File) => Some(NodeKind::File),
+                            Some(ObjectKind::Directory) => Some(NodeKind::Directory),
+                            Some(ObjectKind::Link) | None => None,
+                        };
+                    }
+                }
+                Batch::Doubtful => {}
+                Batch::Late => {
+                    completed = batches.next().is_none();
+                    break;
+                }
+                Batch::Stop => {
+                    completed = false;
+                    break;
+                }
+                Batch::Local(cause) => return (hints, Some(cause)),
+            }
+        }
+        if accepted && completed {
+            // No skip was live when this page started, and a skip ends the page.
+            let _ = self.kind_records.take_live(key, now.boot);
+        }
+        (hints, None)
+    }
+
+    fn fit_kind_window(
+        &mut self,
+        request: Deadline,
+        now: Stamp,
+    ) -> Result<Option<KindWindow>, NotSentCause> {
+        let Some(interval) = kind_interval(request, now, self.margin) else {
+            return Ok(None);
+        };
+        let Ok(ticks) = u64::try_from(interval.as_nanos()) else {
+            return Ok(None);
+        };
+        let deadline = match self.deadline_from_arrival(ClockKind::Boot, now, interval) {
+            Ok(deadline) => deadline,
+            Err(DeadlineError::Overflow) => return Ok(None),
+            Err(_) => return Err(NotSentCause::ClockFailed),
+        };
+        Ok(Some(KindWindow {
+            deadline,
+            half: Duration::from_nanos(ticks.div_ceil(2)),
+        }))
+    }
+
+    fn kind_batch(
+        &mut self,
+        link: Connection<'a>,
+        ids: &[FileId],
+        window: KindWindow,
+        cancel: &WatchRef,
+    ) -> Batch {
+        let now = match self.observe() {
+            Ok(now) => now,
+            Err(cause) => return Batch::Local(cause),
+        };
+        if let Err(cause) = check_time(window.deadline, now, window.half) {
+            return if cause == NotSentCause::Deadline {
+                Batch::Stop
+            } else {
+                Batch::Local(cause)
+            };
+        }
+        let Ok(request) = InlineBulkStatus::new(ids) else {
+            return Batch::Stop;
+        };
+        let Ok(bytes) = request.encode() else {
+            return Batch::Stop;
+        };
+        let call = Call {
+            connection: link.wire.handle,
+            server: Server::File,
+            bytes: &bytes,
+            request_cap: bytes.len(),
+            reply_cap: request.reply_cap(),
+            deadline: window.deadline,
+            cancel: cancel.clone(),
+            planning: None,
+        };
+        let hand_off = KindHandOff {
+            half: window.half,
+            fence: (self.count, self.period),
+        };
+        if let Err(error) = self.begin_call(call, Some(hand_off)) {
+            return match error {
+                RpcError::NotSent(NotSentCause::Closed) => Batch::Local(NotSentCause::Closed),
+                _ => Batch::Stop,
+            };
+        }
+        self.drive_call(|owner| owner.take_kind_batch(&request))
+    }
+
+    fn take_kind_batch(&mut self, request: &InlineBulkStatus<'_>) -> Option<Batch> {
+        self.finish_close();
+        self.active.as_ref()?.outcome.as_ref()?;
+        self.drain_sends();
+        let mut call = self.active.take()?;
+        let outcome = call.outcome.take()?;
+        let now = self.kind_settlement(&call, &outcome);
+        let decoded = match &outcome {
+            Outcome::Completed(reply) => Some(request.decode(&reply.bytes)),
+            _ => None,
+        };
+        let (now, late) = match now {
+            Ok(settled) => settled,
+            Err(cause) => {
+                self.retire_refused_call(
+                    &call,
+                    &outcome,
+                    &rpc(cause, call.handed),
+                    decoded.as_ref().is_some_and(Result::is_err),
+                );
+                return Some(Batch::Local(cause));
+            }
+        };
+        let batch = match decoded {
+            Some(Err(_)) => {
+                self.defer_kind_failure(call.link, KindFailure::Skip, Some(now));
+                Batch::Stop
+            }
+            Some(Ok(_))
+                if call
+                    .ticket
+                    .as_ref()
+                    .is_none_or(|ticket| self.fence_ticket(ticket).is_err()) =>
+            {
+                Batch::Stop
+            }
+            Some(Ok(_)) if late => Batch::Late,
+            Some(Ok(Ok(kinds))) => Batch::Accepted(kinds),
+            Some(Ok(Err(_))) => Batch::Doubtful,
+            None => {
+                if let Outcome::Failed(failure, sent) = outcome
+                    && self.deferred_file_retirement != Some(call.link.wire.handle)
+                {
+                    self.retire_refused_call(&call, &outcome, &call.failure(failure, sent), false);
+                }
+                Batch::Stop
+            }
+        };
+        Some(batch)
+    }
+
+    fn kind_settlement(
+        &mut self,
+        call: &Active<'_>,
+        outcome: &Outcome,
+    ) -> Result<(Stamp, bool), NotSentCause> {
+        if call.cancel.is_set() {
+            return Err(NotSentCause::Cancelled);
+        }
+        self.check(Server::File, Some(call.link.wire), true)?;
+        let now = self.observe()?;
+        let time = check_time(call.deadline, now, Duration::ZERO);
+        if matches!(time, Err(NotSentCause::ClockFailed))
+            || matches!(
+                outcome,
+                Outcome::Failed(Failure::DeadlineExceeded { clock_failed: true }, _)
+            )
+        {
+            return Err(NotSentCause::ClockFailed);
+        }
+        match call.refusal {
+            Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))) => {
+                Err(NotSentCause::ClockFailed)
+            }
+            Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Cancelled))) => {
+                Err(NotSentCause::Cancelled)
+            }
+            Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed))) => {
+                Err(NotSentCause::Closed)
+            }
+            Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Security(reason)))) => {
+                Err(NotSentCause::Security(reason))
+            }
+            Some(CallError::Rpc(RpcError::NotSent(cause)))
+                if matches!(
+                    cause,
+                    NotSentCause::Closed
+                        | NotSentCause::ClockFailed
+                        | NotSentCause::Cancelled
+                        | NotSentCause::Security(_)
+                ) =>
+            {
+                Err(cause)
+            }
+            _ => Ok((now, time.is_err())),
+        }
+    }
+
+    pub(super) fn kind_transport_failure(
+        &self,
+        id: CallId,
+        result: &Outcome,
+    ) -> Option<(Connection<'a>, KindFailure)> {
+        let call = self.active.as_ref()?;
+        if call.id != id
+            || call.kind_hand_off.is_none()
+            || !call.handed
+            || call.cancel.is_set()
+            || self
+                .check(Server::File, Some(call.link.wire), true)
+                .is_err()
+        {
+            return None;
+        }
+        let Outcome::Failed(
+            failure @ (Failure::Timeout
+            | Failure::DeadlineExceeded {
+                clock_failed: false,
+            }
+            | Failure::ReplyTooLarge
+            | Failure::ProtocolViolation
+            | Failure::Cancelled),
+            sent,
+        ) = result
+        else {
+            return None;
+        };
+        let failure = match call.failure(*failure, *sent) {
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost | NoReplyCause::Deadline)) => {
+                KindFailure::Silence
+            }
+            CallError::Rpc(RpcError::NoReply(
+                NoReplyCause::ReplyTooLarge | NoReplyCause::ProtocolViolation,
+            )) => KindFailure::Skip,
+            _ => return None,
+        };
+        Some((call.link, failure))
+    }
+
+    pub(super) fn defer_kind_failure(
+        &mut self,
+        link: Connection<'a>,
+        failure: KindFailure,
+        now: Option<Stamp>,
+    ) {
+        self.deferred_file_retirement = Some(link.wire.handle);
+        if let Some(now) = now.or_else(|| self.sample_clock().ok()) {
+            self.kind_records.record(link.into(), failure, now.boot);
+        }
+    }
+}

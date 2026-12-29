@@ -41,6 +41,7 @@ pub(super) struct Operations<'a, 'owner, D> {
     crossing: Option<(FileId, &'a [u8])>,
     admission: Option<ClaimAuthority>,
     pub(super) check: AnswerCheck,
+    pub(super) page: Option<Vec<FileId>>,
     pub(super) stop: bool,
 }
 
@@ -146,6 +147,7 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
             crossing,
             admission: None,
             check: AnswerCheck::default(),
+            page: None,
             stop: false,
         }
     }
@@ -443,9 +445,9 @@ impl<'a, 'owner, D: Datagram> Operations<'a, 'owner, D> {
                     .value
                 };
                 let (_, version) = extent(status)?;
-                Ok(Reply::Listing(
-                    handle.prepare_page(*cookie, version, &directory, *budget)?,
-                ))
+                let (page, ids) = handle.prepare_page(*cookie, version, &directory, *budget)?;
+                self.page = Some(ids);
+                Ok(Reply::Listing(page))
             }
             MountRequest::Lookup { .. }
             | MountRequest::GetAttributes { .. }
@@ -713,3 +715,6 @@ fn attributes(node: NodeId, status: Status) -> Result<Attributes, VfsError> {
         extensions: Extensions::new(),
     })
 }
+
+#[cfg(test)]
+mod tests;

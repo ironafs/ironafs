@@ -5,7 +5,8 @@
 
 use ironafs_vfs::{
     AccessMask, Attestation, BindingId, ByteRange, CallerCap, Completion, Cookie, Envelope,
-    Extensions, HandleCap, Ingress, ListingBudget, Name, NodeId, Open, RequestId, VfsError,
+    Extensions, HandleCap, Ingress, ListingBudget, Name, NodeId, NodeKind, Open, RequestId,
+    VfsError,
 };
 
 use super::decision::{BindingOp, CallerOp, Decision, HandleOp, batch_forget, decide_request};
@@ -108,6 +109,15 @@ pub trait DirectCore {
 
     /// Answers the request and reserves any resources the reply may deliver.
     fn answer(&mut self, envelope: Envelope, request: Direct<'_>) -> Completion;
+
+    /// Supplies kinds for the fitted prefix of the held directory page.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal when the core cannot honor the request's contract.
+    fn directory_kinds(&mut self, count: usize) -> Result<Vec<Option<NodeKind>>, VfsError> {
+        Ok(vec![None; count])
+    }
 
     /// Checks one encoded reply for each successful arrival.
     ///
@@ -415,7 +425,12 @@ impl DirectState {
         completion: Completion,
     ) -> Result<(), DriverError> {
         let mut open = None;
-        let (reply, held) = match encode_answer(self.root, pending, completion) {
+        let (reply, held) = match encode_answer(
+            self.root,
+            pending,
+            completion,
+            Some(&mut |count| core.directory_kinds(count)),
+        ) {
             Answer::Encoded { reply, replaced } => {
                 (reply, if replaced { Held::Error } else { Held::Answer })
             }

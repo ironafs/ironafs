@@ -21,6 +21,36 @@ use crate::{
 
 pub(in crate::owner) mod send_limit;
 
+#[test]
+fn f74_refused_callback_answer_defers_a_handed_kind_protocol_failure() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::File);
+    owner
+        .begin_call(
+            site.read(connection, Server::File, Duration::from_secs(1)),
+            Some(crate::owner::kinds::KindHandOff {
+                half: Duration::from_millis(500),
+                fence: (owner.count, owner.period),
+            }),
+        )
+        .unwrap();
+    owner.turn();
+    assert!(owner.active.as_ref().unwrap().handed);
+    owner.refuse_answer(SendRefusal::Destination, site.clock.sample().unwrap());
+    assert_eq!(owner.deferred_file_retirement, Some(connection));
+    assert!(matches!(
+        owner.active.as_ref().unwrap().outcome,
+        Some(Outcome::Failed(
+            ironafs_rx::machine::Failure::Cancelled,
+            true
+        ))
+    ));
+    assert!(owner.machine.is_open(connection));
+    owner.settle_crossing();
+    assert!(!owner.machine.is_open(connection));
+}
+
 fn read_reply(
     owner: &mut Owner<'_, impl Datagram>,
     connection: ConnId,
@@ -697,7 +727,7 @@ fn a_disallowed_endpoint_cannot_sponsor_a_ready_callback_reply() {
 }
 
 #[test]
-fn deferred_retirement_refuses_a_ready_callback_reply() {
+fn f74_f78_deferred_retirement_refuses_a_ready_callback_reply() {
     for deferred in [false, true] {
         let site = Site::new();
         let (mut owner, fs) = ready_callback(&site);

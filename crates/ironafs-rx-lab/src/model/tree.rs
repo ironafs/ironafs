@@ -278,3 +278,29 @@ pub(super) fn add_depth_edges(tree: &mut BTreeMap<u32, Object>, binding: bool) -
     }
     insert_directory(tree, ROOT, &entries)
 }
+
+#[cfg(test)]
+pub(super) fn add_kind_workload(tree: &mut BTreeMap<u32, Object>) -> io::Result<()> {
+    const KIND_DIR: u32 = 101;
+    let names: Vec<_> = (0..128).map(|index| format!("kind{index:03}")).collect();
+    let ids = (0..128).map(|index| 200 + 2 * index);
+    let entries = names
+        .iter()
+        .map(String::as_str)
+        .zip(ids.clone())
+        .collect::<Vec<_>>();
+    insert_directory(tree, ROOT, &[("kinds", KIND_DIR)])?;
+    insert_directory(tree, KIND_DIR, &entries)?;
+    for (index, id) in (0..128).zip(ids) {
+        tree.insert(
+            id,
+            Object {
+                kind: ObjectKind::File,
+                mode: 0o644,
+                version: id,
+                data: Contents::Pattern(index),
+            },
+        );
+    }
+    Ok(())
+}

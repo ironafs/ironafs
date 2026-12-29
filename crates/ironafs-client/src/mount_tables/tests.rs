@@ -109,12 +109,14 @@ fn page(
     directory: &Directory,
 ) -> Result<Listing, VfsError> {
     let root = MountTables::root();
-    handle(tables, cap, root)?.prepare_page(
-        cookie,
-        DataVersion(version),
-        directory,
-        ListingBudget::new(280).unwrap(),
-    )
+    handle(tables, cap, root)?
+        .prepare_page(
+            cookie,
+            DataVersion(version),
+            directory,
+            ListingBudget::new(280).unwrap(),
+        )
+        .map(|(page, _)| page)
 }
 
 fn start_listing(tables: &mut MountTables, cap: &HandleCap, content: &Directory) -> Cookie {

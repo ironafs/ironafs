@@ -413,21 +413,21 @@ test: directory::a_directory_reply_is_the_entries_that_fit_in_order
 guard: the READDIR size limit applies to all records together
 file: crates/ironafs-fuse/src/reply.rs
 anchor: .filter(|end| u32::try_from(*end).is_ok_and(|end| end <= limit))
-change: .filter(|end| u32::try_from(*end - out.len()).is_ok_and(|size| size <= limit))
+change: .filter(|end| u32::try_from(*end - start).is_ok_and(|size| size <= limit))
 package: ironafs-fuse
 test: reply::tests::a_directory_reply_fills_the_largest_size
 
 guard: a directory record must fit with its padding
 file: crates/ironafs-fuse/src/reply.rs
-anchor: .and_then(|size| size.checked_next_multiple_of(DIRENT_ALIGN))
-change: .map(|size| size)
+anchor: .checked_next_multiple_of(DIRENT_ALIGN)?
+change: .checked_add(0)?
 package: ironafs-fuse
 test: reply::tests::a_first_entry_that_does_not_fit_is_not_an_end
 
 guard: READDIR stops at the first entry that does not fit
 file: crates/ironafs-fuse/src/reply.rs
-anchor: break;
-change: continue;
+anchor: rest = Listing::Continues;
+change: rest = Listing::Continues; if count > 0 { continue; }
 package: ironafs-fuse
 test: reply::tests::a_later_entry_never_takes_the_place_of_one_that_does_not_fit
 

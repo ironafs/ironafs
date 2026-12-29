@@ -59,13 +59,13 @@ fn fixed_reply<const N: usize, const CAP: u32>(
 }
 
 /// A request consisting entirely of XDR words.
-struct WordRequest<const N: usize, const CAP: u32>([u32; N]);
+struct WordRequest<'a, const CAP: u32>(&'a [u32]);
 
-impl<const N: usize, const CAP: u32> Classified for WordRequest<N, CAP> {
+impl<const CAP: u32> Classified for WordRequest<'_, CAP> {
     const SECRET: bool = false;
 }
 
-impl<const N: usize, const CAP: u32> MessageType for WordRequest<N, CAP> {
+impl<const CAP: u32> MessageType for WordRequest<'_, CAP> {
     const MESSAGE: Message = Message {
         name: "word request",
         cap: CAP,
@@ -73,13 +73,13 @@ impl<const N: usize, const CAP: u32> MessageType for WordRequest<N, CAP> {
     };
 }
 
-impl<const N: usize, const CAP: u32> Encode for WordRequest<N, CAP> {
+impl<const CAP: u32> Encode for WordRequest<'_, CAP> {
     fn size(&self, sizer: &Sizer) -> Result<(), ironafs_xdr::Error> {
-        sizer.fixed_array(&self.0)
+        sizer.fixed_array(self.0)
     }
 
     fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), ironafs_xdr::Error> {
-        encoder.put_fixed_array(&self.0)
+        encoder.put_fixed_array(self.0)
     }
 }
 
@@ -87,6 +87,13 @@ fn encode_words<const N: usize, const CAP: u32>(
     words: [u32; N],
     procedure: Procedure,
 ) -> Result<Vec<u8>, Error> {
-    ironafs_xdr::encode(&WordRequest::<N, CAP>(words))
+    encode_word_slice::<CAP>(&words, procedure)
+}
+
+fn encode_word_slice<const CAP: u32>(
+    words: &[u32],
+    procedure: Procedure,
+) -> Result<Vec<u8>, Error> {
+    ironafs_xdr::encode(&WordRequest::<CAP>(words))
         .map_err(|_| procedure.error(ErrorKind::RequestInvalid, "request"))
 }

@@ -29,7 +29,7 @@ use std::{
     },
 };
 
-use crate::owner::listing::tests::prepared::{fixture, script};
+use crate::owner::listing::prepared::{fixture, kind_retirement_fault, script};
 
 use fixture::{Frames, VOLUME, data_body, endpoint, inputs, patch, queue_body, status_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
@@ -714,6 +714,32 @@ fn held_crossing_stops_on_policy_or_permit_loss() {
                     .1 += 1;
             }
             assert!(matches!(claim(owner, check), Err(PublishError::Refused(_))));
+        });
+    }
+}
+
+#[test]
+fn f78_crossing_claim_after_kind_retirement_still_checks_page_tickets() {
+    for fault in [
+        "none",
+        "reset",
+        "closed",
+        "permit",
+        "admission",
+        "cancel",
+        "policy",
+    ] {
+        prepared(|owner, mut check| {
+            let connection = check.tickets.last().unwrap().connection();
+            owner.defer_kind_failure(
+                owner.links[&connection],
+                crate::owner::kinds::KindFailure::Silence,
+                Some(owner.clock.sample().unwrap()),
+            );
+            let expected = kind_retirement_fault(owner, connection, &mut check.cancel, fault);
+            assert_eq!(claim(owner, check), expected, "{fault}");
+            owner.settle_crossing();
+            assert!(!owner.machine.is_open(connection));
         });
     }
 }

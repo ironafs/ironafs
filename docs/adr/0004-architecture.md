@@ -17,7 +17,9 @@ O23, for incoming connections only, as its "What it supersedes" states),
 (C20, point 1, and C22, point 7, as its "What it supersedes" states),
 2026-12-26, which also says how L1, point 2, and C46, point 4, read for two
 file times. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes
-C11, point 1, for the lab mount's crossing under ADR 0015 only.
+C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
+2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
+records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
 
 ## Context

@@ -147,6 +147,21 @@ pub(crate) fn patch(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
 }
 
+pub(crate) fn one_reply() -> Vec<u8> {
+    let mixed = read_fixture(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures"),
+        "fs/fs-inline-bulk-mixed.reply.hex",
+    );
+    [
+        1_u32.to_be_bytes().as_slice(),
+        &mixed[4..88],
+        &1_u32.to_be_bytes(),
+        &mixed[260..272],
+        &mixed[296..320],
+    ]
+    .concat()
+}
+
 pub(crate) fn suspect() -> Vec<u8> {
     packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes())
 }

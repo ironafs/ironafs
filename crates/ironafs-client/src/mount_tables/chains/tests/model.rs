@@ -152,6 +152,7 @@ impl Run {
                 self.pending = Some(Pending::Page(
                     index,
                     page.unwrap()
+                        .0
                         .entries()
                         .iter()
                         .map(|entry| entry.next)

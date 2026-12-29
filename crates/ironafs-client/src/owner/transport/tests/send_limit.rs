@@ -7,7 +7,7 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use std::{
     collections::VecDeque,
     io::ErrorKind,
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    panic::{AssertUnwindSafe, catch_unwind},
 };
 
 use ironafs_rx::{
@@ -17,20 +17,12 @@ use ironafs_rx::{
 };
 
 use super::*;
-use crate::{Cutoff, SendCutoff, SendLimit};
+use crate::{SendCutoff, SendLimit, owner::tests::Stop};
 
 pub(in crate::owner) const FILE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7010);
 pub(in crate::owner) const LOCATION: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7011);
 const MARK: BootInstant = BootInstant::from_nanos(5_000_000_000);
 const END: BootInstant = BootInstant::from_nanos(10_000_000_000);
-
-pub(in crate::owner) struct Stop;
-
-impl Cutoff for Stop {
-    fn stop(&self, reason: SendCutoff) -> ! {
-        resume_unwind(Box::new(reason))
-    }
-}
 
 #[track_caller]
 pub(in crate::owner) fn stopped(run: impl FnOnce(), reason: SendCutoff) {

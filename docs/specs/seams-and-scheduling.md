@@ -1116,10 +1116,11 @@ encoding is the simulator's specification's.
    - `ironafs-client` maps these per RPC to the contract's errors (C46,
      point 1): for a fetch, `NoReply` is "timed out" or "unreachable",
      except `NoReply(ReplyTooLarge)`, which is never retried as either: the
-     peer answered, and a retry meets the same cap. It fails the request
-     at once with its own event, and the server is not marked
-     unreachable; which contract error it becomes is the contract
-     specification's (issue #67). For a store, any `NoReply` is C28, point
+     peer answered, and a retry meets the same cap. It fails a
+     required fetch at once with its own event, and the server is not
+     marked unreachable; which contract error it becomes is the contract
+     specification's (issue #67). The first mount handles optional kind
+     calls under its 5.10, point 2. For a store, any `NoReply` is C28, point
      4's lost reply, never success and never resent.
    - **An abort ends the call, not the question.** `ironafs-client`
      applies the lowering before reporting the outcome to its caller
@@ -1216,10 +1217,23 @@ encoding is the simulator's specification's.
      point 11, make one attempt if prepared and report it with `sent`.
      For the lab mount, apply 5.11's checks and refusal outcome.
    - At `take()`, drain the call's allowed queued ACKs in order before
-     returning or retrying.
-     The lab mount follows 5.11 on refusal, including cutoff.
-     Apply [rx.md](rx.md#13-open-questions), Q1, row 2, before returning
-     a handed failure.
+     returning or retrying. The lab mount follows 5.11 on refusal,
+     including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
+     row 2 for a handed failure.
+
+   For the mount's optional kind call, apply the half-interval check
+   of first-read-only-mount.md, 5.9, at first request hand-off. The
+   owner knows then that the page is held. For a completed Rx reply,
+   `take()` drains the allowed ACKs, including the completion ACK,
+   before the owner checks the exact length and both counts, then
+   decodes the reply (vl-fs-read.md, 5.4, point 10). Use this order
+   also for a completed reply discarded at settlement. For a transport
+   failure covered by the mount's 5.10, point 2, decide deferred
+   retirement when the failure is detected. For a bad completed reply,
+   decide it at the failed length, count or decoding check. After the
+   decision apply the send stop in the mount's 5.10, point 2. The actual
+   Rx verdict stands. The publication row still requires Open and
+   checks the original live connections and tickets.
 
    **Rpc owner.** The `rx` loop owns every call's
    state and alone changes it, one transition at a time [OWN: one owner

@@ -39,6 +39,7 @@ enum Event {
     ReadLink(NodeId),
     Handle(NodeId),
     Budget(u32),
+    Kinds(usize),
     Check(Held),
     Settle(Settled),
     Forget(NodeId, u64),
@@ -98,6 +99,7 @@ struct TestCore {
     events: Arc<Mutex<Vec<Event>>>,
     outcomes: BTreeMap<u64, Result<VfsReply, VfsError>>,
     checks: BTreeMap<u64, VfsError>,
+    kinds: BTreeMap<u64, Vec<Option<NodeKind>>>,
     breaks: Vec<u64>,
     arrive_error: Option<u64>,
     refuse_release: bool,
@@ -193,6 +195,15 @@ impl DirectCore for TestCore {
         }
     }
 
+    fn directory_kinds(&mut self, count: usize) -> Result<Vec<Option<NodeKind>>, VfsError> {
+        if let Some(kinds) = self.kinds.remove(&self.current) {
+            lock(&self.events).push(Event::Kinds(count));
+            Ok(kinds)
+        } else {
+            Ok(vec![None; count])
+        }
+    }
+
     fn check(&mut self, held: Held) -> Result<(), VfsError> {
         lock(&self.events).push(Event::Check(held));
         if held == Held::Answer && self.breaks.contains(&self.current) {
@@ -258,6 +269,7 @@ fn pair(requests: impl IntoIterator<Item = Vec<u8>>) -> (TestDevice, TestCore) {
             clock: SeededClock::from_seed(1),
             outcomes: BTreeMap::new(),
             checks: BTreeMap::new(),
+            kinds: BTreeMap::new(),
             breaks: Vec::new(),
             arrive_error: None,
             refuse_release: false,
@@ -1191,4 +1203,59 @@ fn second_init_gets_eio_and_ends_serving() {
         [Receive, Write(1), Ready(46), End, Receive, Write(2), End,]
     );
     assert_eq!(lock(&device.pending).len(), 1);
+}
+
+#[test]
+fn f73_f85_f91_direct_fits_then_applies_exact_kinds_before_encoding() {
+    let (device, mut core) = pair([
+        default_init_frame(),
+        opendir_frame(2, DIR, UID, 0),
+        readdir_frame(3, DIR, 0, 1, 45, 280),
+        readdir_frame(4, DIR, 0, 1, 45, 280),
+        readdir_frame(5, DIR, 0, 1, 45, 280),
+        readdir_frame(6, DIR, 0, 1, 45, 280),
+        readdir_frame(7, DIR, 0, 1, 45, 280),
+    ]);
+    for (id, count) in [(3, 8), (4, 7), (5, 9)] {
+        core.outcomes.insert(id, Ok(page(10, 1)));
+        let mut kinds = vec![Some(NodeKind::File); count];
+        kinds[1] = Some(NodeKind::Directory);
+        core.kinds.insert(id, kinds);
+    }
+    core.outcomes.insert(
+        6,
+        Ok(VfsReply::Listing(Listing::new(Vec::new(), false).unwrap())),
+    );
+    core.kinds.insert(6, Vec::new());
+    core.outcomes.insert(7, Ok(page(0, 1)));
+    core.kinds.insert(7, Vec::new());
+    serve_pair(&device, &mut core).unwrap();
+    let replies = lock(&device.replies);
+    let dirents = parse_dirents(&replies[2]);
+    assert_eq!(dirents.len(), 8);
+    assert_eq!(dirents[0], (1, 1, 8, b"b".to_vec()));
+    assert_eq!(dirents[1], (2, 2, 4, b"c".to_vec()));
+    assert_eq!(dirents[7], (8, 8, 8, b"i".to_vec()));
+    for (id, errno) in [(4, -5), (5, -5), (6, -22), (7, 0)] {
+        assert_eq!(
+            reply_header(&replies[usize::try_from(id).unwrap() - 1]),
+            (16, errno, id)
+        );
+    }
+    assert_eq!(core.kinds.keys().copied().collect::<Vec<_>>(), [6, 7]);
+    let events = lock(&core.events);
+    for (id, held, settled) in [
+        (3, Held::Answer, Settled::Accepted { entries: 8 }),
+        (4, Held::Error, Settled::NotAccepted),
+        (5, Held::Error, Settled::NotAccepted),
+    ] {
+        assert!(events.windows(5).any(|events| events
+            == [
+                Event::Budget(280),
+                Event::Kinds(8),
+                Event::Check(held),
+                Event::Write(id),
+                Event::Settle(settled),
+            ]));
+    }
 }

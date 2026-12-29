@@ -13,6 +13,7 @@ use std::{
     },
 };
 
+use ironafs_proto::{FileId, Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
     NotSentCause, Peer,
     machine::{Local, remaining},
@@ -23,10 +24,10 @@ use ironafs_time::{
 };
 
 use crate::{
-    CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, WaitRead,
+    CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, Ticket, WaitRead,
     owner::{
-        tests::{LOCAL, Site, Socket},
-        transport::tests::send_limit::{FILE, LOCATION, Stop, checked_send, stopped},
+        tests::{LOCAL, Site, Socket, Stop, reply_to},
+        transport::tests::send_limit::{FILE, LOCATION, checked_send, stopped},
     },
 };
 
@@ -124,27 +125,33 @@ impl Clock for ScriptClock<'_> {
     }
 }
 
-struct WaitSocket {
+struct WaitSocket<'a> {
     opted_in: bool,
     wait_calls: usize,
     wait_results: VecDeque<Result<WaitRead, ErrorKind>>,
     reads: VecDeque<Io<(Received, Vec<u8>)>>,
+    block_next_send: bool,
+    wait_clock: Option<&'a SeededClock>,
+    wait_starts: Vec<BootInstant>,
     socket: Socket,
 }
 
-impl WaitSocket {
+impl WaitSocket<'_> {
     fn new(opted_in: bool) -> Self {
         Self {
             opted_in,
             wait_calls: 0,
             wait_results: VecDeque::new(),
             reads: VecDeque::new(),
+            block_next_send: false,
+            wait_clock: None,
+            wait_starts: Vec::new(),
             socket: Socket::default(),
         }
     }
 }
 
-impl Datagram for WaitSocket {
+impl Datagram for WaitSocket<'_> {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
         match self.reads.pop_front() {
             Some(Io::Accepted((read, data))) => {
@@ -157,6 +164,9 @@ impl Datagram for WaitSocket {
     }
 
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        if core::mem::take(&mut self.block_next_send) {
+            return Io::WouldBlock;
+        }
         self.socket.send(local, peer, bytes)
     }
 
@@ -184,9 +194,17 @@ impl Datagram for WaitSocket {
 
     fn wait_read(&mut self) -> Result<WaitRead, ErrorKind> {
         self.wait_calls += 1;
-        self.wait_results
+        let result = self
+            .wait_results
             .pop_front()
-            .unwrap_or(Ok(WaitRead::TimedOut))
+            .unwrap_or(Ok(WaitRead::TimedOut));
+        if let Some(clock) = self.wait_clock {
+            self.wait_starts.push(clock.boot().unwrap());
+            if result == Ok(WaitRead::TimedOut) {
+                clock.advance(Duration::from_millis(1)).unwrap();
+            }
+        }
+        result
     }
 }
 
@@ -196,7 +214,7 @@ fn live_handed<'a>(
     opted_in: bool,
     duration: Duration,
     limit: Option<Duration>,
-) -> (Owner<'a, WaitSocket>, Arc<Flag>) {
+) -> (Owner<'a, WaitSocket<'a>>, Arc<Flag>) {
     let mut owner = site.owner_with(WaitSocket::new(opted_in));
     owner.clock = clock;
     if let Some(mark_after) = limit {
@@ -222,6 +240,84 @@ fn live_handed<'a>(
     assert!(owner.is_live_handed_call());
     clock.reset_counts();
     (owner, cancel)
+}
+
+#[track_caller]
+fn finish_page_read(owner: &mut Owner<'_, WaitSocket<'_>>) -> Ticket {
+    let packet = reply_to(owner.io.socket.0.last().unwrap(), b"page");
+    owner.io.reads.push_back(Io::Accepted((
+        Received {
+            len: packet.len(),
+            cut: false,
+            local: LOCAL,
+            peer: Peer(FILE.into()),
+        },
+        packet,
+    )));
+    assert!(!owner.turn());
+    owner.take().unwrap().unwrap().ticket.unwrap()
+}
+
+#[test]
+fn page_kinds_waits_only_for_handed_work_with_ten_ms_remaining() {
+    for blocked in [false, true] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(5), None);
+        let cancel: ironafs_time::WatchRef = cancel;
+        let ticket = finish_page_read(&mut owner);
+        let connection = ticket.connection();
+        let fid = FileId {
+            volume: VolumeId(19),
+            vnode: Vnode(4),
+            uniquifier: Uniquifier(12),
+        };
+        let request = site.read(connection, Server::File, Duration::from_millis(1_500));
+        let writes = owner.io.socket.0.len();
+        owner.io.wait_clock = Some(&site.clock);
+        owner.io.wait_results.push_back(Ok(WaitRead::Ready));
+        owner.io.block_next_send = blocked;
+
+        assert_eq!(
+            owner.page_kinds(&[fid], &[ticket], request.deadline, &cancel),
+            (vec![None], None)
+        );
+        assert_eq!(clock.boot().unwrap(), BootInstant::from_nanos(500_000_000));
+        assert!(owner.machine.is_open(connection));
+        let starts = &owner.io.wait_starts;
+        if blocked {
+            assert!(!owner.io.block_next_send);
+            assert_eq!(owner.io.socket.0.len(), writes);
+            assert!(starts.is_empty(), "unhanded kind call used the socket");
+            assert_eq!(clock.waits(), 500);
+            assert_eq!(owner.deferred_file_retirement, None);
+        } else {
+            assert_eq!(owner.io.socket.0.len(), writes + 1);
+            assert_eq!(
+                starts.first(),
+                Some(&BootInstant::from_nanos(0)),
+                "handed kind wait"
+            );
+            assert_eq!(
+                starts.get(1),
+                Some(&BootInstant::from_nanos(1_000_000)),
+                "kind wait pacing"
+            );
+            assert_eq!(
+                starts.last(),
+                Some(&BootInstant::from_nanos(490_000_000)),
+                "kind deadline margin"
+            );
+            assert_eq!(
+                clock.waits(),
+                10,
+                "one pacing wait and nine near-deadline waits"
+            );
+            assert_eq!(owner.deferred_file_retirement, Some(connection));
+            owner.settle_crossing();
+            assert!(!owner.machine.is_open(connection));
+        }
+    }
 }
 
 #[test]
@@ -657,7 +753,7 @@ fn step5_readable_without_consumption_paces_through_clock_wait_before_repolling(
 /// Feeds one non-final reply DATA packet so Rx schedules its 100 ms
 /// delayed-ACK awake due; ticking at 100 ms consumes that due without ending
 /// the call, moving current due seconds into the future.
-fn schedule_delayed_ack(owner: &mut Owner<'_, WaitSocket>) {
+fn schedule_delayed_ack(owner: &mut Owner<'_, WaitSocket<'_>>) {
     let mut partial = owner.io.socket.0.last().unwrap()[..28].to_vec();
     partial[21] = 0;
     partial.push(b'a');

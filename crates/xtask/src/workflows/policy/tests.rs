@@ -4,7 +4,7 @@
 //! Direct checks of workflow policy and reviewed blob matching.
 
 use super::{
-    Classification, MAIN_BASE_BLOB, MAIN_BLOB, Node, PR_BASE_BLOBS, PR_BLOBS, Role, check_content,
+    Classification, MAIN_BASE_BLOBS, MAIN_BLOB, Node, PR_BASE_BLOBS, PR_BLOBS, Role, check_content,
     check_data, reviewed_blob, yaml,
 };
 
@@ -12,7 +12,7 @@ const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../../.github/workflows/ci-main.yml");
 
 pub(in crate::workflows) fn base_pins() -> (&'static str, &'static str) {
-    (PR_BASE_BLOBS[0], MAIN_BASE_BLOB)
+    (PR_BASE_BLOBS[0], MAIN_BASE_BLOBS[0])
 }
 
 #[test]
@@ -39,23 +39,25 @@ fn reviewed_blob_accepts_base_only_pr_blobs_only_in_baseline_roles() {
 }
 
 #[test]
-fn reviewed_blob_refuses_the_base_only_main_blob_for_candidate_and_merge() {
-    assert_ne!(MAIN_BASE_BLOB, MAIN_BLOB);
-    for (role, reviewed) in [
-        (Role::Prior, true),
-        (Role::Base, true),
-        (Role::Default, true),
-        (Role::Candidate, false),
-        (Role::Merge, false),
-        (Role::Other, false),
-    ] {
-        assert_eq!(
-            reviewed_blob(Classification::Main, role, MAIN_BASE_BLOB),
-            reviewed,
-            "{}",
-            role.name()
-        );
-        assert!(!reviewed_blob(Classification::Pr, role, MAIN_BASE_BLOB));
+fn reviewed_blob_accepts_base_only_main_blobs_only_in_baseline_roles() {
+    for &oid in MAIN_BASE_BLOBS {
+        assert_ne!(oid, MAIN_BLOB);
+        for (role, reviewed) in [
+            (Role::Prior, true),
+            (Role::Base, true),
+            (Role::Default, true),
+            (Role::Candidate, false),
+            (Role::Merge, false),
+            (Role::Other, false),
+        ] {
+            assert_eq!(
+                reviewed_blob(Classification::Main, role, oid),
+                reviewed,
+                "{}",
+                role.name()
+            );
+            assert!(!reviewed_blob(Classification::Pr, role, oid));
+        }
     }
 }
 
@@ -65,6 +67,54 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
     assert!(!PR_BLOBS.contains(&oid));
     assert!(!PR_BASE_BLOBS.contains(&oid));
     assert!(!reviewed_blob(Classification::Pr, Role::Prior, oid));
+}
+
+#[test]
+fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
+    use crate::workflows::{Workflow, self_test};
+
+    for (name, class, source, main_oid, prior_oid) in [
+        (
+            "ci.yml",
+            Classification::Pr,
+            PR,
+            "6d1234b917c7596f79a857f55144335ae1c0048c",
+            "98b9b82fec42eeb181a74c6ab2ad644c57b8a375",
+        ),
+        (
+            "ci-main.yml",
+            Classification::Main,
+            MAIN,
+            "f17aa75d018b5ac1186470f8aa3e6215f44a7a22",
+            "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
+        ),
+    ] {
+        let main = self_test::without_listing_kinds(source).unwrap();
+        let prior = self_test::without_poll_read(source).unwrap();
+        assert_eq!(Workflow::new(name.into(), main).unwrap().oid, main_oid);
+        assert_eq!(Workflow::new(name.into(), prior).unwrap().oid, prior_oid);
+        for (role, base, previous) in [
+            (Role::Base, true, false),
+            (Role::Default, true, false),
+            (Role::Prior, true, true),
+            (Role::Candidate, false, false),
+            (Role::Merge, false, false),
+            (Role::Other, false, false),
+        ] {
+            assert_eq!(
+                reviewed_blob(class, role, main_oid),
+                base,
+                "{name}: {} main",
+                role.name()
+            );
+            assert_eq!(
+                reviewed_blob(class, role, prior_oid),
+                previous,
+                "{name}: {} prior",
+                role.name()
+            );
+        }
+    }
 }
 
 #[test]
@@ -110,7 +160,10 @@ fn pinned_blobs_match_current_workflows() {
 fn classify_refuses_changed_mount_test_steps() {
     use crate::workflows::{
         Workflow,
-        self_test::{POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory},
+        self_test::{
+            LISTING_KIND_CASES, POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE,
+            inventory,
+        },
     };
 
     let inventory = inventory(Role::Candidate, &[]).unwrap();
@@ -136,6 +189,7 @@ fn classify_refuses_changed_mount_test_steps() {
                 "\n            acceptance::small_reads_fetch_each_content_octet_once_changed\n",
             ),
             (SMALL_READ_CASE, "\n"),
+            (LISTING_KIND_CASES, "\n"),
             (POLL_SITE, ""),
             (POLL_NATIVE_TESTS, ""),
             (POLL_MIRI_TESTS, ""),

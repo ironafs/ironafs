@@ -299,6 +299,8 @@ pub struct Models {
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     crossing: kernel::CrossingControls,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    drop_kind_request: std::cell::Cell<bool>,
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     deny_many_lookup: bool,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     deny_many_fetch: bool,
@@ -331,6 +333,8 @@ impl Models {
             trace_counts: false,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             crossing: kernel::CrossingControls::default(),
+            #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+            drop_kind_request: std::cell::Cell::new(false),
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             deny_many_lookup: false,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -415,6 +419,12 @@ impl Models {
         tree::add_links(&mut self.tree, &[])
     }
 
+    /// Installs a nested workload whose 128 names fit a single 4 KiB reply.
+    #[cfg(test)]
+    pub(crate) fn add_kind_workload(&mut self) -> io::Result<()> {
+        tree::add_kind_workload(&mut self.tree)
+    }
+
     fn replace(
         &mut self,
         vnode: u32,
@@ -455,6 +465,12 @@ impl Models {
             self.trace_request(calls, head, body)?;
         }
         if self.silent == Some(endpoint) {
+            return None;
+        }
+        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+        if word(body, 0) == Some(fs::InlineBulkStatus::OPCODE)
+            && self.drop_kind_request.replace(false)
+        {
             return None;
         }
         let [location, file] = ENDPOINTS;
@@ -500,21 +516,15 @@ impl Models {
     }
 
     fn file_reply(&self, body: &[u8]) -> Option<Vec<u8>> {
+        if word(body, 0)? == fs::InlineBulkStatus::OPCODE {
+            return self.inline_status(body);
+        }
         if word(body, 12)? != 1 {
             return None;
         }
         let volume = VolumeId(word(body, 4)?);
-        let tree = if volume == VOLUME_ID {
-            &self.tree
-        } else {
-            &self
-                .second
-                .as_ref()
-                .filter(|second| second.id == volume)?
-                .tree
-        };
         let vnode = word(body, 8)?;
-        let object = tree.get(&vnode)?;
+        let object = self.object(volume, vnode)?;
         // The request words and lengths are defined in vl-fs-read.md.
         let data = match (word(body, 0)?, body.len()) {
             (132, 16) => None,
@@ -525,6 +535,75 @@ impl Models {
             }
             _ => return None,
         };
+        let status = self.object_status(object)?;
+        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+        let status = {
+            let mut status = status;
+            self.apply_directory_rights(volume, vnode, data.is_some(), &mut status)?;
+            status
+        };
+        Some(match data {
+            Some(data) => fetch_body(&data, &status),
+            None => status,
+        })
+    }
+
+    fn object(&self, volume: VolumeId, vnode: u32) -> Option<&Object> {
+        if volume == VOLUME_ID {
+            self.tree.get(&vnode)
+        } else {
+            self.second
+                .as_ref()
+                .filter(|second| second.id == volume)?
+                .tree
+                .get(&vnode)
+        }
+    }
+
+    fn inline_status(&self, body: &[u8]) -> Option<Vec<u8>> {
+        let count = word(body, 4)?;
+        let count_usize = usize::try_from(count).ok()?;
+        let (ids, extra) = body.get(8..)?.as_chunks::<12>();
+        if count_usize == 0
+            || count_usize > fs::InlineBulkStatus::MAX_IDS
+            || ids.len() != count_usize
+            || !extra.is_empty()
+        {
+            return None;
+        }
+        let volume = VolumeId(word(body, 8)?);
+        let mut answer = Vec::with_capacity(32 + 96 * count_usize);
+        answer.extend(count.to_be_bytes());
+        for fid in ids {
+            if word(fid, 0)? != volume.0 || word(fid, 8)? != 1 {
+                return None;
+            }
+            let vnode = word(fid, 4)?;
+            let mut status = self.object_status(self.object(volume, vnode)?)?;
+            for (offset, value) in [
+                (20, vnode),
+                (24, vnode),
+                (40, vnode),
+                (44, vnode),
+                (48, vnode),
+                (56, u32::MAX),
+            ] {
+                write_word(&mut status, offset, value)?;
+            }
+            answer.extend_from_slice(status.get(..84)?);
+        }
+        answer.extend(count.to_be_bytes());
+        for _ in ids {
+            for word in [1_u32, 57, 2] {
+                answer.extend(word.to_be_bytes());
+            }
+        }
+        answer.extend(11_u32.to_be_bytes());
+        answer.extend([0; 20]);
+        Some(answer)
+    }
+
+    fn object_status(&self, object: &Object) -> Option<Vec<u8>> {
         let length = u32::try_from(object.data.len()).ok()?;
         let mut status = self.status.clone();
         let (kind, links) = match object.kind {
@@ -549,12 +628,7 @@ impl Models {
                 write_word(&mut status, offset, 8)?;
             }
         }
-        #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
-        self.apply_directory_rights(volume, vnode, data.is_some(), &mut status)?;
-        Some(match data {
-            Some(data) => fetch_body(&data, &status),
-            None => status,
-        })
+        Some(status)
     }
 }
 
