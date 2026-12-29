@@ -295,6 +295,22 @@ fn a_wait_ends_in_the_order_cancel_clock_deadline_signal() {
 }
 
 #[test]
+fn boot_wait_detects_awake_failure_before_accepting_a_signal() {
+    let (script, clock) = Script::start();
+    let deadline = after(
+        &clock.sample().unwrap(),
+        ClockKind::Boot,
+        Duration::from_secs(1),
+    );
+    script.now().failing = Some(ClockKind::Awake);
+
+    assert_eq!(
+        clock.wait(&Flag::set(), &deadline, &Flag::default()),
+        Waited::ClockFailed
+    );
+}
+
+#[test]
 fn an_awake_deadline_outlives_a_step_back_but_not_a_failed_read() {
     let (script, clock) = Script::start();
     let (signal, cancel) = (Flag::set(), Flag::default());

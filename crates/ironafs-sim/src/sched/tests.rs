@@ -367,6 +367,94 @@ fn a_parked_waiter_stays_enabled_after_a_clock_failure_clears() {
 }
 
 #[test]
+fn a_boot_failure_wakes_a_lone_awake_waiter_without_a_jump() {
+    let mut run = Run::new(&Config::new("clock", 1), None, None, None);
+    let clock = Arc::clone(&run.shared.clock);
+    run.start(vec![(
+        "awake",
+        Box::new(|cx| {
+            let deadline = awake_in(&cx.clock().sample().unwrap(), Duration::from_secs(1));
+            assert_eq!(
+                cx.wait(Wait {
+                    signal: None,
+                    cancel: None,
+                    deadline
+                }),
+                Waited::ClockFailed
+            );
+        }),
+    )]);
+    let failure = run.drive(
+        &mut [Box::new(move || {
+            clock.set_failing(ClockKind::Boot, true);
+            Ok(())
+        })],
+        &mut [],
+    );
+    let outcome = run.finish(failure);
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
+    assert!(outcome.trace.contains("d1 t0 waited clock-failed\n"));
+    assert!(!outcome.trace.contains(" sched time "));
+}
+
+#[test]
+fn a_boot_failure_enables_both_waiters_in_either_order_and_replays() {
+    for kinds in [
+        [ClockKind::Awake, ClockKind::Boot],
+        [ClockKind::Boot, ClockKind::Awake],
+    ] {
+        let once = |replay| {
+            let mut run = Run::new(&Config::new("clock", 1), None, replay, None);
+            let clock = Arc::clone(&run.shared.clock);
+            let waiter = |kind| -> Body {
+                let clock = Arc::clone(&clock);
+                Box::new(move |cx| {
+                    let delay = Duration::from_secs(1);
+                    let deadline = if kind == ClockKind::Boot {
+                        boot_in(cx, delay)
+                    } else {
+                        awake_in(&cx.clock().sample().unwrap(), delay)
+                    };
+                    assert_eq!(
+                        cx.wait(Wait {
+                            signal: None,
+                            cancel: None,
+                            deadline
+                        }),
+                        Waited::ClockFailed
+                    );
+                    // The other task is still parked when the reads recover.
+                    clock.set_failing(ClockKind::Boot, false);
+                })
+            };
+            let [first, second] = kinds;
+            run.start(vec![("first", waiter(first)), ("second", waiter(second))]);
+            let mut steps = 0;
+            let failure = run.drive(
+                &mut [Box::new(move || {
+                    steps += 1;
+                    if steps == 2 {
+                        clock.set_failing(ClockKind::Boot, true);
+                    }
+                    Ok(())
+                })],
+                &mut [],
+            );
+            run.finish(failure)
+        };
+        let outcome = once(None);
+        assert_eq!(outcome.failure, None, "{}", outcome.trace);
+        assert_eq!(
+            decisions(&outcome.trace)[2].enabled,
+            [Entry::Task(TaskId(0)), Entry::Task(TaskId(1))],
+            "{kinds:?}\n{}",
+            outcome.trace
+        );
+        assert_replays(&outcome, once);
+    }
+}
+
+#[test]
 fn a_task_panic_fails_the_run_and_returns_the_baton() {
     let mut config = Config::new("panic", 2);
     config.watchdog = Duration::from_secs(20);

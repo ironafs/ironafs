@@ -951,16 +951,17 @@ encoding is the simulator's specification's.
 4. **Wait evaluation.** Each evaluation first checks the cancel token. If
    it has fired, return `Cancelled` without observing the signal or the
    clock. Otherwise take a snapshot of the signal's flag with neither the
-   clock's state lock nor the waker's mutex held. Then observe the
-   deadline's clock and its doubt count together once.
+   clock's state lock nor the waker's mutex held. Then take one full
+   `Clock::sample` (point 2), using the deadline's time and doubt count
+   from that sample.
 
-   A failed clock read or a doubt count above the deadline's latched
-   count (point 2) gives `ClockFailed`. Otherwise a reading at or past the
-   deadline gives `DeadlinePassed`. Otherwise a raised snapshot gives
+   A failed sample or a doubt count above the deadline's latched count
+   gives `ClockFailed`. Otherwise a reading at or past the deadline gives
+   `DeadlinePassed`. Otherwise a raised snapshot gives
    `Signalled`. With no outcome yet, follow the wait protocol in point 3.
 
    `Signalled` requires a raised snapshot followed by a valid, unexpired
-   clock observation. While the deadline's clock does not go back, the
+   clock sample. While the deadline's clock does not go back, the
    snapshot therefore precedes the deadline. If the awake clock goes back
    below a deadline it had already passed, the wait can return
    `Signalled`: the regression moves only the boot doubt count (point 2).
@@ -2040,16 +2041,14 @@ encoding is the simulator's specification's.
 
 5. **The enabled list,** in a fixed order: tasks whose wake condition
    holds, by task id; then world events due now, by kind and creation
-   order. A wake condition holds when the signal is raised, the cancel
-   token has fired, the deadline's virtual clock is failing under a
-   scripted fault, the deadline's latched doubt has moved (5.3, point 2)
-   whether or not the clock is still failing, the deadline has passed in
-   virtual time, or a `Disk` call is ready to complete. Wake conditions
-   are read from the watches' flags and the virtual clocks' doubt counts
-   while no task runs, so the read is deterministic. A parked waiter whose
-   deadline's doubt has moved stays enabled until it runs and its wait
-   returns `ClockFailed`, so a clock fault that clears before the waiter
-   is chosen never takes it off the list.
+   order. A wake condition holds when a wait has an outcome (5.3, point 4)
+   or a `Disk` call is ready to complete. The scheduler evaluates waits
+   while no task runs. Every evaluation that samples the clocks sees a
+   scripted read failure on any clock at the same decision. A regression
+   makes only boot deadlines fail. A parked wait with doubt above its
+   deadline's latch stays enabled if the clock fault clears before it is
+   chosen. If nothing is enabled, the scheduler uses the time left from
+   this scan to choose the next jump (point 7).
 
 6. **Choosing.** The scheduler draws an index from the seed's schedule
    stream and logs the decision: the index and the whole enabled list,
@@ -2918,13 +2917,17 @@ Mutations listed with a case are each run and must be caught.
    suspect before the reply starts. A keepalive sent before a suspend
    whose reply is delivered after it settles the call but does not raise
    trust. A scripted clock failure with tasks waiting on boot and on
-   awake deadlines: every one is enabled at that decision and ends
-   `ClockFailed`, and no deadline is built until a valid sample returns
-   (the core's sampling function returns `Err(Clock)` meanwhile, given a
-   `from` stamp from before the failure too). A deadline built after the
-   failure clears, with a `from` stamp taken before it, is already failed
-   at its first evaluation, and so is one built from a `now` and a `from`
-   both kept from before the failure. A boot-clock regression between a
+   awake deadlines, in either task order: every one is enabled at that
+   decision and ends `ClockFailed`. A boot read failure after a lone
+   awake waiter parks enables it at the next decision without a time
+   jump. A raised signal followed by a failed read on another clock
+   ends the wait as `ClockFailed`. No deadline is built until a valid
+   sample returns (the core's sampling function returns `Err(Clock)`
+   meanwhile, given a `from` stamp from before the failure too). A
+   deadline built after the failure clears, with a `from` stamp taken
+   before it, is already failed at its first evaluation, and so is one
+   built from a `now` and a `from` both kept from before the failure. A
+   boot-clock regression between a
    request's arrival and its deadline's construction: the deadline is
    failed at its first evaluation, or refused, never counted from the
    arrival on the regressed clock (a regression larger than the time
