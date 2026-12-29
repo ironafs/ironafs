@@ -652,9 +652,9 @@ invariant.
   gives the seats, each round and its dispositions.
 
 - **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
-  the process account in the future pure leaf `ironafs-budget`. C7.1
-  specifies that `ironafs-vfs` will re-export its types. FUSE will reach
-  those types through its allowed direct edge to VFS under L1. The owner
+  the process account in the pure leaf `ironafs-budget`. C7.1
+  specifies the `ironafs-vfs` re-export. FUSE reaches those types through
+  its allowed direct edge to VFS under L1. The owner
   accepts the amendment and the re-export by approving the merge.
   C11.10 and C27.4 state how one context is
   charged and when separate accounts and quotas start. The
@@ -665,8 +665,8 @@ invariant.
   Checked the core and layer ADRs, crate manifests and `deps.rs`, plus the
   Rx, seams, VFS, configuration, FUSE codec, mount, testing and index
   specifications. Composition supplies the account. Contributors pass its
-  types through permitted edges. The dependency and coverage checkers
-  gain the new crate's rows in the implementation.
+  types through permitted edges. The dependency checker
+  and the coverage table of the testing specification carry the crate's rows.
   The [review record](../reviews/2026-12-29-633-byte-account.md) gives the
   seats, each round and disposition, the whole-change reads and the peak
   figures.

@@ -103,6 +103,7 @@ fn crate_table_names_every_crate_of_the_architecture_once() {
         "ironafs-rxgk",
         "ironafs-proto",
         "ironafs-vfs",
+        "ironafs-budget",
         "ironafs-cache",
         "ironafs-auth",
         "ironafs-ipc",
@@ -835,6 +836,33 @@ fn dependency_tables_are_cargo_s_declared_dependencies_not_manifest_text() {
         }]
     );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn budget_is_a_leaf_reachable_through_vfs_and_rx() {
+    let graph = workspace(&[
+        ("ironafs-fuse", &["ironafs-vfs"]),
+        ("ironafs-vfs", &["ironafs-budget"]),
+        ("ironafs-rx", &["ironafs-budget"]),
+        ("ironafs-budget", &[]),
+    ]);
+    assert_eq!(graph_violations_of(&graph), []);
+
+    let planted = workspace(&[
+        ("ironafs-fuse", &["ironafs-vfs"]),
+        ("ironafs-vfs", &["ironafs-budget"]),
+        ("ironafs-budget", &["ironafs-cache"]),
+        ("ironafs-cache", &[]),
+    ]);
+    assert_eq!(
+        graph_violations_of(&planted),
+        [edge(
+            "ironafs-fuse",
+            &["ironafs-vfs", "ironafs-budget"],
+            "ironafs-cache",
+            Rule::LayerBypassesCore,
+        )],
+    );
 }
 
 #[test]

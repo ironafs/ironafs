@@ -22,14 +22,15 @@ pub(in crate::pure) fn triple(name: &str, target: &str, profile: &str) -> Triple
 }
 
 #[test]
-fn pure_list_names_the_thirteen_crates_of_c4_point_1() {
+fn pure_list_names_the_fourteen_crates_of_c4_point_1() {
     let names = pure_list();
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 14);
     for name in [
         "ironafs-rxkad",
         "ironafs-auth",
         "ironafs-rxgk",
         "ironafs-time",
+        "ironafs-budget",
     ] {
         assert!(names.contains(&name), "{name}");
     }
