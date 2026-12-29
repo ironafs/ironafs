@@ -9,8 +9,7 @@ use core::fmt;
 use ironafs_rx::acceptor::{Procedure, Request};
 use ironafs_time::{Rng, RngError};
 
-/// The whole request of procedure 65538.
-pub const IDENTITY_QUESTION: [u8; 4] = [0x00, 0x01, 0x00, 0x02];
+pub use ironafs_client::IDENTITY_QUESTION;
 
 const RESET: u32 = 213;
 const RESET_LENGTH: usize = 48;

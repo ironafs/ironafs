@@ -1165,6 +1165,89 @@ fn break_at_each_point() {
 }
 
 #[test]
+fn final_read_drain_fences_breaks_and_resets_and_allows_harmless_packets() {
+    use crate::script::{abort, callback, completion, peer, reply};
+    use crate::vl_fs::wire_words;
+
+    let named_break = packet(
+        [81, 12, 1, 1, 1],
+        1,
+        5,
+        1,
+        &wire_words(&[204, 1, VOLUME + 1, 2, 2, 1, 0, 0, 0]),
+    );
+    let mut jumbo = named_break.clone();
+    jumbo[21] = 0x24;
+    let mut wrong_service = named_break.clone();
+    wrong_service[27] = 2;
+    let mut wrong_index = named_break.clone();
+    wrong_index[23] = 1;
+    let other = ironafs_rx::Peer((NEXT_ADDRESS, 7000).into());
+    for (label, bytes, source, expected) in [
+        (
+            "acceptor jumbo from another address",
+            jumbo,
+            other,
+            Err(VfsError::Stale),
+        ),
+        ("plain break", named_break, peer(), Err(VfsError::Stale)),
+        (
+            "wrong break service",
+            wrong_service,
+            peer(),
+            Err(VfsError::Stale),
+        ),
+        (
+            "wrong break index",
+            wrong_index,
+            peer(),
+            Err(VfsError::Stale),
+        ),
+        (
+            "extended break",
+            packet([81, 12, 1, 1, 1], 1, 5, 1, &65540_u32.to_be_bytes()),
+            other,
+            Err(VfsError::Stale),
+        ),
+        ("213 reset", callback(2), peer(), Err(VfsError::Stale)),
+        (
+            "silent 205 reset",
+            packet([81, 12, 1, 1, 1], 1, 5, 1, &205_u32.to_be_bytes()),
+            other,
+            Err(VfsError::Stale),
+        ),
+        ("identity question", callback(1), peer(), Ok(())),
+        ("late ACK", completion(1, 2), peer(), Ok(())),
+        ("unmatched ABORT", abort(), other, Ok(())),
+        ("late DATA", reply(1, b"late"), peer(), Ok(())),
+    ] {
+        let rig = Rig::new();
+        let mut owner = rig.owner();
+        let mut mount = rig.mount(&mut owner);
+        let node = rig.add_file(&mut mount);
+        let file = rig.open_file(&mut mount, node);
+        let status = rig.file_status(4);
+        rig.queue(&[&status, &data_body(b"data", &status)]);
+        let Reply::Data(bytes_held) = rig.read(&mut mount, &file, node, 0, 4).outcome.unwrap()
+        else {
+            panic!("expected a prepared read");
+        };
+        assert_eq!(bytes_held.as_bytes(), b"data");
+        let writes = rig.script.writes();
+        rig.script.read_at(source, LOCAL, false, bytes);
+        assert_eq!(mount.check(HeldReply::Answer), expected, "{label}");
+        assert_eq!(rig.script.unread(), 0, "{label}");
+        assert_eq!(rig.script.writes(), writes, "{label}");
+        mount.settle(if expected.is_ok() {
+            ACCEPTED
+        } else {
+            SettledReply::NotAccepted
+        });
+        assert!(!mount.end());
+    }
+}
+
+#[test]
 fn drains_are_bounded() {
     let rig = Rig::new();
     let mut owner = rig.owner();

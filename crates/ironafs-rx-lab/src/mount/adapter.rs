@@ -21,7 +21,7 @@ use ironafs_vfs::{
 };
 
 use crate::{
-    IDENTITY_QUESTION, Identity, LINK_ENDPOINT,
+    Identity, LINK_ENDPOINT,
     listing::Never,
     model::{ENDPOINTS, FILE, LOCATION, ModelLink, VOLUME},
 };
@@ -66,7 +66,7 @@ pub(super) fn with_owner<D: Datagram, T>(
         random,
         LINK_ENDPOINT,
         Some(policy),
-        (&procedures, &IDENTITY_QUESTION),
+        &procedures,
         (Duration::from_millis(50), budget),
     )
     .map_err(io::Error::other)?;

@@ -362,7 +362,7 @@ fn null_permission_changes_apply_to_both_kinds() {
             owner.turn();
             assert_eq!(
                 owner.suspect_count() - count,
-                u64::from(kind == Server::File)
+                2 * u64::from(kind == Server::File)
             );
             assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
             assert_eq!(
