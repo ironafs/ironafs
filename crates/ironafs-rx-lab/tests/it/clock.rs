@@ -311,6 +311,21 @@ fn boot_wait_detects_awake_failure_before_accepting_a_signal() {
 }
 
 #[test]
+fn an_awake_regression_fails_the_boot_wait_and_extends_the_awake_wait() {
+    let (script, clock) = Script::start();
+    let start = clock.sample().unwrap();
+    let delay = Duration::from_millis(1);
+    let boot = after(&start, ClockKind::Boot, delay);
+    let awake = after(&start, ClockKind::Awake, delay);
+    script.now().awake -= 1_000_000;
+
+    let unset = Flag::default();
+    assert_eq!(clock.wait(&Flag::set(), &boot, &unset), Waited::ClockFailed);
+    assert_eq!(clock.wait(&unset, &awake, &unset), Waited::DeadlinePassed);
+    assert_eq!(*script.slept.lock().unwrap(), [delay, delay]);
+}
+
+#[test]
 fn an_awake_deadline_outlives_a_step_back_but_not_a_failed_read() {
     let (script, clock) = Script::start();
     let (signal, cancel) = (Flag::set(), Flag::default());

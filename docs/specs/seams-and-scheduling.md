@@ -568,13 +568,14 @@ encoding is the simulator's specification's.
        /// The same on the awake clock, its instant and its doubt count.
        pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration)
            -> Result<Self, DeadlineError>;
-       /// Read-only views, for `Clock::wait` implementations and the call
-       /// owner's arbitration.
+       /// Read-only views of the deadline's clock, instant and doubt latch.
        /// `ClockKind::Boot` or `ClockKind::Awake`, never `Wall`.
        pub fn clock(&self) -> ClockKind;
        pub fn boot_at(&self) -> Option<BootDeadline>;
        pub fn awake_at(&self) -> Option<AwakeDeadline>;
        pub fn latched_doubt(&self) -> u64;
+       /// Applies point 4's order after the cancel check, from a signal snapshot and a sample.
+       pub fn evaluate_wait(&self, sample: &Stamp, raised: bool) -> ControlFlow<Waited, Duration>;
    }
 
    pub enum Waited { Cancelled, ClockFailed, DeadlinePassed, Signalled }

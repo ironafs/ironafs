@@ -455,6 +455,65 @@ fn a_boot_failure_enables_both_waiters_in_either_order_and_replays() {
 }
 
 #[test]
+fn an_awake_regression_wakes_only_the_boot_waiter() {
+    let mut run = Run::new(&Config::new("clock", 1), None, None, None);
+    let clock = Arc::clone(&run.shared.clock);
+    let delay = Duration::from_millis(5);
+    run.start(vec![
+        (
+            "boot",
+            Box::new(move |cx| {
+                assert_eq!(
+                    cx.wait(Wait {
+                        signal: None,
+                        cancel: None,
+                        deadline: boot_in(cx, delay),
+                    }),
+                    Waited::ClockFailed
+                );
+            }),
+        ),
+        (
+            "awake",
+            Box::new(move |cx| {
+                let start = cx.clock().sample().unwrap();
+                assert_eq!(
+                    cx.wait(Wait {
+                        signal: None,
+                        cancel: None,
+                        deadline: awake_in(&start, delay),
+                    }),
+                    Waited::DeadlinePassed
+                );
+                let end = cx.clock().awake().unwrap();
+                assert_eq!(end.checked_duration_since(start.awake), Some(delay));
+            }),
+        ),
+    ]);
+    let mut steps = 0;
+    let failure = run.drive(
+        &mut [Box::new(move || {
+            steps += 1;
+            if steps == 2 {
+                clock
+                    .regress(ClockKind::Awake, Duration::from_millis(1))
+                    .unwrap();
+            }
+            Ok(())
+        })],
+        &mut [],
+    );
+    let outcome = run.finish(failure);
+    assert_eq!(outcome.failure, None, "{}", outcome.trace);
+    assert_eq!(
+        decisions(&outcome.trace)[2].enabled,
+        [Entry::Task(TaskId(0))],
+        "{}",
+        outcome.trace
+    );
+}
+
+#[test]
 fn a_task_panic_fails_the_run_and_returns_the_baton() {
     let mut config = Config::new("panic", 2);
     config.watchdog = Duration::from_secs(20);
