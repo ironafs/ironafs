@@ -1917,7 +1917,7 @@ This specification's own choices are reopened if:
 | B8 | OBSERVED | #80, 2026-12-27, isolated lab comparison of links and mount points (12.1) | 5.7, 12.1, 13 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, isolated lab mount `mount-read-1`, scenario `read` (12.1) | 5.1.4, 5.7, 12.1, 12.2, 13 |
 | B10 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28 (12.1) | 5.1.4, 12.2, 13 |
-| B11 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced inline bulk status replies (12.1 below) | 12.1, 12.2, 13 |
+| B11 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced inline bulk status replies (12.1 below) | 5.1.1, 12.1, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N19 points 1 to 3, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |

@@ -2320,7 +2320,7 @@ the five recording windows.
 | Changes without the filter | One whole 204 arrived for each of ten changes, within 0.00 to 0.02 s of the start and 0.01 to 0.09 s before the command returned. The changes were a contents write, mode change, create, rename, remove, directory ACL change, crowded directory removal, volume release, a change after restart and a change after a quiet interval. The ACL change had three watched promises and the crowded removal had 201. Each break carried one tuple. The ACL case carried `2:536870918 3:21 4:11`. `[CB3 §12.1: OBSERVED]` |
 | Changes without a break | A write to the read/write source of a read-only replica drew no 204 in 6.0 s. Taking a volume offline with one directory promise drew no 204 in 6.1 s. No server call was recorded from offline through the return online in that window. `[CB3 §12.1: OBSERVED]` |
 | Filtered breaks | The filter dropped only 204, five packets each for four calls, over 4.90 to 4.91 s per call. The writer's concurrent remove, ACL change and contents write took 7.02 s, 14.02 s and 14.02 s respectively. The corresponding unfiltered changes took 0.01 to 0.02 s. `[CB3 §12.1: OBSERVED]` |
-| Later contact after loss | About 1 s after the last packet of the first three breaks, while all three changing commands still ran and before the fourth filtered 204 call, the same server answered nine 65536 calls without a reset or whole-call abort. After the commands ended, two fresh steps failed. In this window the server refused one 132 with 4294967295. The table gives no time for it. The stock client read old contents at 1.05 s and 11.06 s after the write command ended. The server sent 65538 and then 213 at 19.15 s after the end, 33.17 s after the start, between recorded client steps. The trigger is unknown. From the fresh step at 21.07 s after the end, after four good answers, all eleven reads before the filter was removed showed the new contents. The one read after the filter was removed also showed the new contents. `[CB3 §12.1: OBSERVED]` |
+| Later contact after loss | About 1 s after the last packet of the first three breaks, while all three changing commands still ran and before the fourth filtered 204 call, the same server answered nine 65536 calls without a reset or whole-call abort. After the commands ended, two fresh steps failed. Somewhere in the `lost` recording the server refused one 132 with 4294967295. The stock client read old contents at 1.05 s and 11.06 s after the write command ended. The server sent 65538 and then 213 at 19.15 s after the end, 33.17 s after the start, between recorded client steps. The trigger is unknown. From the fresh step at 21.07 s after the end, after four good answers, all eleven reads before the filter was removed showed the new contents. The one read after the filter was removed also showed the new contents. `[CB3 §12.1: OBSERVED]` |
 | Planned restart | For 40.1 s after the restart, the server sent nothing to the idle client. The cached read sent no RPC. At the next call the server sent 65538 before completing its reply. A later change with a promise held from before the restart drew a 204. No 213 reset was recorded after the restart. `[CB3 §12.1: OBSERVED]` |
 
 The capture-backed revision records the remaining layouts (#51).
@@ -2340,8 +2340,9 @@ release, date, scenario and evidence label EXECUTED.
   stock recording and no answer run shows 205. It stays silent on the
   first-read path; TC1's other cases remain.
   CB3 records promise words, one-object break forms and the timing of
-  changes, loss and restart. The thirteen six-word breaks (w1 = 1, w5 = 0)
-  contradict 5.1.3, point 1's unverified one-record-per-file lead.
+  changes, loss and restart. If w1 counts files and w5 counts promise
+  records, the thirteen six-word breaks (w1 = 1, w5 = 0) contradict 5.1.3,
+  point 1's unverified one-record-per-file lead.
   In CB3 nine calls completed after break packets were lost and did not
   show the loss, so the property of ADR 0015 row 5 was not met in this
   case. A14 remains open pending TC2. The changing commands were still
