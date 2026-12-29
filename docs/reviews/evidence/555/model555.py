@@ -1,0 +1,350 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Finite checks for F98's model and parent cases and FUSE closing.
+
+Time is an ordered mark or reporting deadline. Requesting a kill and its
+taking effect are separate events. No kernel timing, bytes, mount command
+ABI, or #553 daemon waiting and empty-wait-set logic is modelled.
+"""
+
+from collections import deque
+from dataclasses import dataclass, replace
+
+
+@dataclass(frozen=True)
+class Mount:
+    write: str = "idle"
+    stop: bool = False
+    helper: bool = False
+    exited: str = ""
+    reaped: bool = False
+    cutoff_due: bool = False
+    cutoff: bool = False
+    original: bool = True
+    commands: tuple = ()
+    detach: str = ""
+    confirmed: bool = False
+    sibling: bool = True
+    expired: bool = False
+    recorded: bool = False
+    served_while_held: bool = False
+    report: tuple = ()
+
+
+def report(state, fault):
+    success = state.exited == "clean" and not state.cutoff_due and state.confirmed
+    if fault == "detach means success" and state.confirmed:
+        success = True
+    reason = "cut off" if state.cutoff_due or state.exited == "helper" else "failed"
+    return (
+        0 if success else 1,
+        "" if success else reason,
+        not state.confirmed,
+        not state.reaped,
+    )
+
+
+def force_detach(state, fault):
+    kill = ("kill",)
+    force = ("force",) if state.original or fault == "unchecked path" else ()
+    if fault == "wait for reap":
+        force = ()
+    commands = force + kill if fault == "detach before kill" else kill + force
+    return replace(
+        state, cutoff=True, commands=commands,
+        detach="forced" if force else "refused", sibling=fault != "stop both",
+    )
+
+
+def mount_steps(state, fault):
+    if state.report:
+        return
+    if not state.exited:
+        if state.write == "idle" and not state.stop:
+            yield "claim and enter", replace(state, write="held")
+        if state.write == "held" and fault == "service while held":
+            yield "serve", replace(state, served_while_held=True)
+        if not state.stop and not state.cutoff:
+            yield "internal stop", replace(state, stop=True)
+        if not state.helper and not state.cutoff:
+            yield "helper requests exit", replace(state, helper=True)
+        if state.helper and state.write != "held":
+            yield "helper ends child", replace(state, exited="helper")
+        if state.recorded or (state.stop and state.write == "idle"):
+            end = "failed" if state.stop else "clean"
+            yield "child exits", replace(state, exited=end)
+
+    if state.write == "held":
+        action = "write returns after kill" if state.exited == "killed" else "write returns"
+        yield action, replace(state, write="returned")
+    if state.write == "returned" and not state.recorded:
+        if not state.exited or (fault == "late service" and state.exited == "killed"):
+            yield "record", replace(state, recorded=True)
+    if state.cutoff and not state.exited:
+        yield "kill takes effect", replace(state, exited="killed")
+    if state.exited and not state.reaped:
+        result = replace(state, reaped=True)
+        if not state.cutoff:
+            result = replace(result, detach="ordinary", commands=("ordinary",))
+            if fault == "skip ordinary detach" and state.exited == "clean":
+                result = replace(result, commands=(), report=(0, "", True, False))
+            if fault == "skip late ordinary detach" and state.cutoff_due:
+                result = replace(result, commands=(), report=report(result, fault))
+        yield "observe child exit", result
+
+    if not (state.cutoff_due or state.reaped):
+        if state.original:
+            yield "replace target", replace(state, original=False)
+        mark = "mark with helper and writer held" if state.helper and state.write == "held" else "mark"
+        due = replace(state, cutoff_due=True)
+        yield mark, due if state.exited else force_detach(due, fault)
+        for problem in ("failed clock sample", "doubtful clock sample"):
+            ignored = fault == "ignore clock fault"
+            yield problem, due if state.exited or ignored else force_detach(due, fault)
+    if state.detach == "ordinary":
+        yield "ordinary attempt fails", replace(
+            state, detach="lazy", commands=(*state.commands, "lazy")
+        )
+    if state.detach in {"ordinary", "lazy", "forced"}:
+        result = replace(state, confirmed=True, detach="done")
+        outcome = report(result, fault)
+        if outcome[0] == 0:
+            action = "clean exit and detach"
+        elif state.cutoff_due and state.detach in {"ordinary", "lazy"}:
+            action = "late exit and ordinary detach"
+        else:
+            action = "detach confirms"
+        yield action, replace(result, report=outcome)
+    if state.cutoff or (state.cutoff_due and not state.exited) or state.detach == "lazy":
+        result = replace(state, expired=True)
+        if fault != "unbounded confirmation":
+            result = replace(result, report=report(result, fault))
+        yield "reporting deadline", result
+
+
+def mount_rule(before, action, after):
+    assert not after.served_while_held, "serving thread ran in a held write"
+    assert not (before.exited and not before.recorded and after.recorded), (
+        "child recorded after termination took effect"
+    )
+    assert after.sibling, "sibling changed"
+    if "force" in after.commands:
+        assert after.original, "replacement detached"
+        assert after.commands == ("kill", "force"), "forced before kill request"
+    if after.expired:
+        assert after.report, "no result at reporting deadline"
+    if after.report:
+        if after.cutoff or (after.cutoff_due and not after.reaped):
+            assert "kill" in after.commands, "parent ignored a due cutoff"
+            assert not after.original or "force" in after.commands, (
+                "parent reported without attempting force"
+            )
+        elif after.reaped:
+            assert "ordinary" in after.commands, "ordinary detach skipped"
+        status, reason, missing_detach, missing_reap = after.report
+        clean = after.reaped and after.exited == "clean"
+        proved = after.confirmed and not after.cutoff_due and clean
+        assert (status == 0) == proved, "wrong run status"
+        assert missing_detach == (not after.confirmed), "wrong detach evidence"
+        assert missing_reap == (not after.reaped), "wrong reap evidence"
+        if after.cutoff_due or after.exited == "helper":
+            assert (status, reason) == (1, "cut off"), "wrong cutoff report"
+
+
+@dataclass(frozen=True)
+class Binding:
+    kind: str
+    write: str = "idle"
+    closing: bool = False
+    live_state: bool = True
+    aborted: bool = False
+    crossed_abort: bool = False
+    uncertain: bool = False
+    purge_owed: bool = True
+    purge: bool = False
+    # An earlier acknowledged purge is insufficient if a separate affected
+    # write was still in the device at abort.
+    earlier_ack: bool = False
+    proof: bool = False
+    shutdown_decision: bool = False
+    locked: bool = False
+    pending: frozenset = frozenset()
+    worked: frozenset = frozenset()
+
+
+OPERATIONS = ("teardown", "logout", "revocation")
+
+
+def binding_steps(state, fault):
+    if state.kind == "reply" and state.write == "idle" and not state.closing:
+        yield "claim", replace(state, write="claimed")
+    ready = "claimed" if state.kind == "reply" else "idle"
+    if state.write == ready and not state.purge and (
+        not state.closing or fault == "enter after close"
+    ):
+        yield "enter", replace(state, write="held")
+    open_entry = state.kind == "reply" and state.write == "idle"
+    if not state.closing:
+        yield "close admission", replace(
+            state, closing=True, shutdown_decision=open_entry and fault != "omit shutdown claim",
+        )
+    if not state.aborted:
+        held = state.write == "held"
+        yield "abort", replace(
+            state,
+            closing=True,
+            aborted=True,
+            crossed_abort=held,
+            uncertain=held,
+            shutdown_decision=state.shutdown_decision or (
+                open_entry and fault != "omit shutdown claim"
+            ),
+            live_state=state.live_state and fault != "free at abort",
+            purge=state.purge or fault == "abort acknowledges",
+        )
+    if state.write == "held":
+        for outcome in ("late error", "late whole return"):
+            yield outcome, replace(
+                state, write="returned",
+                uncertain=state.uncertain and fault != "forget abort overlap",
+            )
+    if state.live_state and state.closing and state.write != "held":
+        yield "release", replace(state, live_state=False)
+    if state.purge_owed and not (state.aborted or state.purge) and (
+        state.write != "held" or fault == "purge before drain"
+    ):
+        yield "apply purge", replace(state, purge=True)
+    # Positive evidence on any other obligations cannot discharge this write.
+    if not state.proof:
+        yield "other revocation proofs arrive", replace(state, proof=True)
+    if not state.locked:
+        yield "lock", replace(state, locked=True)
+    else:
+        yield "unlock", replace(state, locked=False)
+    if not state.locked or fault == "wake locked":
+        yield "wake", state
+    if not state.locked or fault == "complete locked":
+        yield "complete operation", state
+    for name in OPERATIONS:
+        if name not in state.pending | state.worked:
+            yield f"start {name}", replace(state, pending=state.pending | {name})
+        if name not in state.pending:
+            continue
+        result = state
+        if fault != "serialize operations" or not state.pending - {name}:
+            result = replace(
+                state, pending=state.pending - {name}, worked=state.worked | {name}
+            )
+        yield f"check progress of {name}", result
+    for name in ("logout", "revocation"):
+        if state.proof and state.aborted:
+            can_succeed = state.purge or state.earlier_ack or (
+                not state.purge_owed and fault != "require unowed purge"
+            ) or (fault == "success without purge" and not state.crossed_abort)
+            result = "success" if can_succeed and not state.uncertain else "incomplete"
+            if name in state.worked:
+                case = "" if state.purge_owed else " with no purge owed"
+                yield f"{name}{case} reports {result}", state
+
+
+def binding_rule(before, action, after):
+    if action.startswith("check progress of "):
+        name = action.removeprefix("check progress of ")
+        assert name in after.worked, "one operation waits for another"
+    if not before.closing and after.closing and before.kind == "reply":
+        if before.write == "idle":
+            assert after.shutdown_decision, "open entry lost its shutdown decision"
+    assert not (action == "enter" and before.closing), "entry after closing"
+    assert after.live_state or after.write != "held", "writer lost its live state"
+    assert not (action == "abort" and after.purge != before.purge), "abort acked purge"
+    assert not (action == "apply purge" and before.write == "held"), "purge before drain"
+    if action.endswith("reports success"):
+        assert not before.crossed_abort, "success despite a write under way at abort"
+        assert not before.purge_owed or before.purge or before.earlier_ack, (
+            "success without an owed purge acknowledged before abort"
+        )
+    if action.endswith("reports incomplete") and not before.purge_owed:
+        assert before.crossed_abort, "failure requires a purge that is not owed"
+    assert not (before.locked and action in {"wake", "complete operation"}), (
+        "wake or completion under fence lock"
+    )
+
+
+def explore(initial_states, steps, rule, fault=""):
+    queue = deque((state, ()) for state in initial_states)
+    seen = set(initial_states)
+    actions = set()
+    while queue:
+        state, trace = queue.popleft()
+        edges = tuple(steps(state, fault))
+        for action, successor in edges:
+            actions.add(action)
+            try:
+                rule(state, action, successor)
+            except AssertionError as error:
+                return len(seen), actions, (str(error), (*trace, action))
+            if successor not in seen:
+                seen.add(successor)
+                queue.append((successor, (*trace, action)))
+    return len(seen), actions, None
+
+
+def check(label, initial, steps, rule, required, plants):
+    count, actions, failure = explore(initial, steps, rule)
+    assert failure is None, failure
+    assert set(required) <= actions, set(required) - actions
+    print(f"{label}: {count} reachable states; baseline passed")
+    for plant, expected in plants.items():
+        _, _, failure = explore(initial, steps, rule, plant)
+        assert failure is not None and failure[0] == expected, (plant, failure)
+        issue, trace = failure
+        print(f"  {plant}: {issue} ({' / '.join(trace)})")
+
+
+if __name__ == "__main__":
+    check(
+        "F98 mount and parent", (Mount(),), mount_steps, mount_rule,
+        ("mark", "kill takes effect", "detach confirms", "reporting deadline",
+         "helper requests exit", "helper ends child", "observe child exit", "write returns",
+         "ordinary attempt fails", "replace target", "clean exit and detach",
+         "mark with helper and writer held", "write returns after kill",
+         "late exit and ordinary detach", "failed clock sample", "doubtful clock sample"),
+        {
+            "service while held": "serving thread ran in a held write",
+            "late service": "child recorded after termination took effect",
+            "wait for reap": "parent reported without attempting force",
+            "detach before kill": "forced before kill request",
+            "unbounded confirmation": "no result at reporting deadline",
+            "detach means success": "wrong run status",
+            "skip ordinary detach": "ordinary detach skipped",
+            "skip late ordinary detach": "ordinary detach skipped",
+            "ignore clock fault": "parent ignored a due cutoff",
+            "unchecked path": "replacement detached",
+            "stop both": "sibling changed",
+        },
+    )
+    check(
+        "FUSE closing", tuple(Binding(kind, purge_owed=owed, earlier_ack=ack)
+                              for kind in ("reply", "untracked", "notice")
+                              for owed, ack in ((False, False), (True, False), (True, True))),
+        binding_steps, binding_rule,
+        ("claim", "enter", "abort", "late error", "late whole return", "apply purge",
+         "logout reports incomplete", "revocation reports incomplete",
+         "logout reports success", "revocation reports success", "release",
+         "logout with no purge owed reports success", "revocation with no purge owed reports success",
+         "logout with no purge owed reports incomplete", "revocation with no purge owed reports incomplete"),
+        {
+            "enter after close": "entry after closing",
+            "omit shutdown claim": "open entry lost its shutdown decision",
+            "free at abort": "writer lost its live state",
+            "abort acknowledges": "abort acked purge",
+            "purge before drain": "purge before drain",
+            "forget abort overlap": "success despite a write under way at abort",
+            "success without purge": "success without an owed purge acknowledged before abort",
+            "require unowed purge": "failure requires a purge that is not owed",
+            "serialize operations": "one operation waits for another",
+            "wake locked": "wake or completion under fence lock",
+            "complete locked": "wake or completion under fence lock",
+        },
+    )

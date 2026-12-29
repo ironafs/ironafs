@@ -42,7 +42,7 @@ this mount only.
 | L3, points 1 to 3 | "The mount is always `nosuid,nodev`."; "the attribute mapping clears set-uid and set-gid bits and never presents a device node."; "An acceptance test shows that a set-uid-root file in a cell does not change a local process's credentials." | Firm | 5.1, 5.8, 10.5 |
 | L4, points 1 and 3 | "The FUSE writeback cache is never enabled."; "The kernel's own permission checks are never used in place of the core's" | Firm | 5.1 |
 | L5, points 1 to 3 | "Every open uses direct I/O." and its neighbours | Working | 5.1 |
-| L7, point 1 | "A small privileged unit mounts the shared FUSE mount at `/afs`", "hands the device descriptor to `ironafsd`, and closes its own copy." The same shape, for another program and path | Working | 5.4 |
+| L7, points 1 and 3 | "A small privileged unit mounts the shared FUSE mount at `/afs`", "hands the device descriptor to `ironafsd`, and closes its own copy." The same mount step for another program and path; L7.3 gives the abort residual | Working | 5.4 |
 | O24, point 1 | "No long-lived IronAFS service or adapter runs as root or SYSTEM. The exceptions are the minimal mount step and the installer." | Firm | 5.4 |
 | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 | among them point 2: "A connection that is no longer permitted ends, and nothing more is sent on it" | Firm | 5.4, 5.10 |
 | ADR 0015, "Prerequisites" | Lab mount evidence for rows 1, 1a and 2 on the exact revision and the owner's approval for each run | Working | 5.11 |
@@ -274,7 +274,9 @@ here within the account and allocate cleanup and safety storage at start.
    recorded, and the mount ends. This holds for every write, also of an error,
    of the driver's own answers, and for INIT and DESTROY. If a kernel refuses
    the reply to a program that was killed meanwhile, that ends the mount too.
-   This price is paid until Q1 is measured.
+   Until the write returns, the serving thread cannot check time or stop,
+   receive or send, or clean up. Its request deadline cannot free it.
+   The parent acts independently (5.4, point 6). Never retry the write.
 9. **Record** `[OWN]`. Only now the tables change: one more reference, the new
    handle, the listing's state (5.9), or the chain records and users those
    give away. A reserved id that was not used is never given out again.
@@ -352,12 +354,15 @@ a server snapshot.
    `[OWN]`:
    - it checks that its mount namespace is not the outer one, which the fixture
      names, and that every mount in it is private; otherwise it refuses;
-   - it opens the device, mounts, and starts the child under an unprivileged
+   - it opens the device, mounts, records the mount ID, and starts the child under an unprivileged
      uid and gid. It passes the device on standard input; in lab mode it
      also follows 5.11. Then it drops its own copy of the descriptor;
-   - it waits for the child. When that has ended, or could not be started, it
-     detaches the mount: `umount`, and after a failure or 10 s `umount -l`,
-     with the same bound. It reports success only if the mount is gone.
+   - it checks for child exit without blocking and watches the mark
+     (point 6). For an exit observed when point 6 has not begun, at whatever
+     time, or failed startup, it runs `umount`, then on failure or timeout `umount -l`, for up to
+     10 awake seconds each, capped by the lab end. On timeout stop
+     waiting for the command and leave reaping to the fixture. An exit
+     first observed at or after the mark gives status 1, “cut off”.
 2. **The child** serves `[OWN]`. First it looks at its own ids, groups and
    capabilities, and ends if any privilege is left. In the lab it validates the
    handoff and starts its watchers before serving (5.11). The serving
@@ -383,7 +388,7 @@ a server snapshot.
      count or period of the silent mount is used up, or a closing failed:
      `Stale` for the request in hand `[ADR 0015, point 2: Firm]`;
    - a driver that reports more entries than the page had (A7);
-   - the stop signal;
+   - the in-process test stop (5.5, point 5);
    - the wait reports a wait failure (seams 5.7a, point 6);
    - a terminal stop (5.10, point 3), or the process cutoff (5.11).
 5. **Order at stop** `[OWN]` (F48, F59, F96 and F97). The process cutoff
@@ -412,8 +417,42 @@ a server snapshot.
       The child ends with success only if the loop ended by DESTROY or
       the end of the device, no other stop was seen before it, step 2's
       Closing ended without a veto or terminal fault, and every write
-      was accepted. The parent detaches as in point 1 and reports other
-      child ends as failures (5.11, point 5).
+      was accepted. The parent detaches under points 1 and 6 and reports
+      other child ends as failures (5.11, point 5).
+
+6. **Detach from outside** `[OWN; ADR 0004 O24.1: Firm; L7: Working]`.
+   The parent checks the lab sending mark itself on the boot clock
+   (5.11). A model run under 5.11 uses its own mark. A run without
+   5.11's times has no mark in the parent: the fixture ends the case at
+   its outside deadline, and point 6 does not run. The helper can cut off
+   earlier; a held write can keep the child present until the mark.
+   - At the mark, or if the parent's boot-clock sample fails or is doubtful,
+     if the child is still present, request SIGKILL with `Child::kill`,
+     then force detach without waiting for it.
+     Once termination takes effect, a late write return cannot run child
+     code. A kill request alone does not establish when that happens (Q1).
+   - Check the original mount ID at the target path in the private mount
+     table. Refuse a different or ambiguous target. Only the parent and
+     fixture change mounts there; the fixture changes none between this
+     check and `umount --force --lazy` by path. Leave other mounts alone
+     (F98d).
+   - Report at detach confirmation or refusal, with a limit of 10 awake
+     seconds from the trigger, capped by the lab end. Stop waiting for a
+     hung command and leave reaping to the fixture. Return status 1,
+     “cut off”, even on successful detach. Name unconfirmed detach or a
+     child still present. Point 1 covers ordinary detach; point 5 and
+     5.11 govern success.
+   - #554 used a direct forced detach with the server alive and unsignalled.
+     While its writer was held, a direct reader got `ECONNABORTED`; a
+     later read got `ENOTCONN`, both without bytes (FM23–FM25). Whether
+     this command makes the same call, and what happens after a kill
+     request or server exit, need F98 measurements.
+   - E72 documents direct-I/O reads bypassing the page cache. This mount
+     does not enable direct-I/O shared mappings (L4.2). Zero attribute lifetime
+     alone left FM26's buffered page readable through the old descriptor
+     and shared mapping. #554 did not measure cached pages under direct
+     I/O or after server exit (Q2–Q3). Bytes already copied stay with the
+     caller.
 
 **OBSERVED (B11).** In the cutoff run the process ended by itself near
 the sending mark, before the independent cut. The mount was gone when
@@ -1375,18 +1414,15 @@ this page's `[OWN]` where no other tag stands.
      crossed the mark. As soon as it observes the mark or failed, regressed or
      doubtful time, it ends the process, with no lock, logging or wait in the
      cutoff path. This covers an idle child, device I/O, a call or a drain,
-     unless a kernel keeps the process from ending (Q1). Such a process sends
-     nothing more. Process exit closes the sockets and the device, stops all
-     further sends and writes, and the kernel fails pending requests. A reply
-     still owed at the cutoff is left unwritten. Until then, ordinary request
+     unless a kernel keeps the process from ending (Q1). Once termination
+     takes effect it sends or writes nothing further. See 5.4, point 6
+     for requests on a forced detach. Until then, ordinary request
      timeouts still give `TimedOut` and the driver follows 5.2, 5.4 and 5.5.
-     The parent observes the child's exit and detaches as in 5.4 even if the
-     child was killed. Until the end, each wait of the detach is also capped at
-     the end, on the boot clock. If detach is not proved before the end, as
-     after a sleep of the machine, the run has failed, and the parent finishes
-     the detach with the bounds of 5.4 alone. After the end nothing else of the
-     run goes on, and this detach sends nothing. If either watcher cannot be
-     started, the child serves nothing.
+     The parent uses 5.4, point 6 at the mark without waiting for reaping.
+     The absolute end caps confirmation on the boot clock. If the host
+     wakes past the end, record failure and finish cleanup under 5.4.
+     Cleanup sends nothing. If either watcher cannot be started, the child
+     serves nothing.
    - **Loss of the parent.** Use a pipe (`std::io::pipe`) with the write end
      held only by the parent and closed on exec. The device stays the child's
      standard input, as in the model mode, and the read end of the pipe is its
@@ -1396,7 +1432,8 @@ this page's `[OWN]` where no other tag stands.
      failure other than interruption fails closed. After parent death, allow up
      to 100 ms of awake time for child termination on the qualified test
      kernel. A send may start before the child observes EOF. The mount goes
-     when its private namespace goes. Both watchers end the process with the
+     when its private namespace goes. The fixture checks that separately
+     if the child is held. Both watchers end the process with the
      standard library's `abort`: it runs no cleanup, takes no lock of the
      program and is safe Rust. The child calls `ironafs_os::disable_dumps`
      first in its start and serves nothing if that fails, so that no core dump
@@ -1406,11 +1443,9 @@ this page's `[OWN]` where no other tag stands.
      death run a child program of their own, not the test harness, whose use of
      standard output would hide a mistake.
    - **A run that was cut off has failed.** The end by `abort` carries no
-     reason, so the parent reports "cut off" and a failure for every one: the
-     mark, the clock, a late sample, the pipe or a fault. Only a run whose
-     child ended with success before the mark, and whose detach was proved
-     before the end, can be good. Every other run has failed, cut off or not.
-     That the parent found the mount gone (5.4) says nothing about the run.
+     reason, so the parent reports "cut off" for it or for point 6's
+     forced path. Only a run with successful child exit observed before
+     the mark and detach proved before the end can be good.
      Whether a packet left late or went elsewhere is judged by a recording made
      outside the test machine, with the time of each packet, and not by what
      the ended process knew.
@@ -1474,7 +1509,9 @@ this page's `[OWN]` where no other tag stands.
    With it, show such calls answered and unanswered, both tables of
    [callbacks.md](callbacks.md#the-single-threaded-mount), the idle reply
    cases of rx.md, A33, the applicable loss cases of its Q28 on models, and the terminal stops of 5.10, point 3, and name the
-   build's loss source and network observer.
+   build's loss source and network observer. Run F98 in its named venues.
+   The outside probe measures kernel behaviour; it does not exercise the
+   actual client's heap-backed reply write.
    Sections 7 and 10.5 give the lab cases and planted faults. Use local
    sockets and observe the peer as well as each socket attempt. On a kernel
    mount observe child exit, failed pending requests and detach, including
@@ -1525,7 +1562,9 @@ place for the first run (Q6). A changed program needs its evidence renewed
 
 `ironafs-os` can mount, but neither make a mount namespace nor unmount. The
 fixture therefore starts the parent in a new namespace, and the parent runs the
-system's `umount`, as the driver's kernel tests do today `[OWN]`.
+system's `umount` `[OWN]`. Still owed are the parent's mark check,
+kill-before-detach, and a bounded command wait that leaves reaping to
+the fixture (5.4). The held kernel write is an outside probe (F98).
 
 ## 6. Arithmetic
 
@@ -1668,7 +1707,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
 | F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
 | F58 | full receive queue, late input and refused calls around the idle drain | account for input before discard; no backlog supplies a new request's answer or ticket; without idle service discard incoming calls; with idle service allow replies only under Rx 5.10, point 11 | L idle input | let a new call sponsor or use the backlog |
-| F59 | mark during startup, idle receive, silent call, full drain or a held device reply, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | at cutoff no sender or device reply remains, no core dump is written, pending requests fail and the parent reports a failed run; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
+| F59 | mark during startup, idle receive, silent call, full drain or a fixture hold before the device write, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | after the child takes its cutoff path it starts no service, and no core dump is written, pending requests fail on the tested detach and the parent reports a failed run; F98 covers a write that stays held; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
 | F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |
 | F61 | delay the test host across the end or hold a datagram in egress | no packet crosses the external cut at or after the end | K external cut | drive the cut from the test host, or move it beyond the end |
 | F62 | at startup present duplicate ids, different qualified UUIDs, a foreign address or port, and each root unavailable in turn; then a qualified start. Replace the second volume before the first crossing and again under a live node and handle. Pair a duplicate or recorded-id mismatch with an unusable site, and a different qualified UUID with an address call that would abort | the startup calls and root checks follow 5.6, with no root call until both locations pass. Accept the first qualified replacement. An entry-level mismatch gives `Stale` with no address call for that name | two-volume start and current identity | keep the second startup id; trust the endpoint alone; skip either root; try the address before checking entry identity |
@@ -1760,6 +1799,7 @@ Section 1 names the section that keeps each; these are the tests.
 | ADR 0015, point 6 | F92 |
 | ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, and with idle service F93 to F97, both tables of callbacks.md, "The single-threaded mount", the idle reply cases of rx.md, A33, the applicable loss cases of its Q28 on models, and the terminal stops of 5.10, point 3, on the exact run revision |
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
+| Outside cutoff and detach, 5.4, point 6 | F98 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
 ## 10. Tests
@@ -1793,6 +1833,21 @@ for wake, interval and dispatch cases. Run each plant separately.
 | F97f model | With clean Closing and accepted writes, 0 or `ENODEV` succeeds. Also require one receive after each device error or hangup hint. Another receive error fails. Exercise each wait failure of seams 5.7a, point 6. The first failure ends the wait. A set stop latch wins and the child fails | skip the receive on a device hint, treat 0 or `ENODEV` as an error, treat another receive error as EOF, treat device invalidity as readiness, ignore or retry a wait failure, report one as success, or let a device end or wait failure override a latched stop |
 | F97g kernel mount | An outside unmount with clean Closing and accepted writes succeeds. DESTROY succeeds on a kernel that sends it if Closing is clean and its write is accepted. A stop signal, refused INIT, terminal stop, failed Closing or uncertain write fails. Check detach and F59 | report a stop signal as success, or ignore a Closing veto after a clean device end |
 | F97h local sockets | Stage an ACK and receive DESTROY. Close the socket before replying to DESTROY | answer DESTROY before closing the owner |
+
+F98 checks 5.4, point 6. Run each plant separately. The kernel cases
+use an outside probe in the isolated fixture, as in #554. They do not
+hold a reply buffer of the client itself. Run the
+[finite model](../reviews/evidence/555/README.md) separately.
+
+| Id and venue | Must be seen | Planted fault |
+|---|---|---|
+| F98a model servers | The test stop is unseen during a fixture hold before the write | act on test stop during the hold |
+| F98a finite model | A helper cutoff can leave the child present at the mark. No service occurs while the write is held. After effective kill, even a whole late return cannot record, serve or send | service while held; allow late service after kill |
+| F98b parent with stubbed child and umount | Keep the child unreapable at the mark, and repeat with a failed or doubtful boot-clock sample. Record kill request before forced detach and status 1 “cut off”. A hung command reaches the reporting bound, with missing detach or reap proof named | wait for child exit; ignore the clock fault; reverse kill and detach; wait for the hung command |
+| F98c parent with stubs | Observe clean exit before mark and ordinary detach for status 0. An exit first observed after the mark takes the ordinary detach and status 1, “cut off”. Repeat with early helper failure and with failed or timed-out ordinary detach. All failures give status 1, even if later cleanup succeeds | use detach success as the exit status; skip ordinary detach |
+| F98d parent with stubs | Replace the mount ID before the mark and refuse detach. With the original ID, record only its path as the detach target | ignore mount ID; also detach the sibling |
+| F98e outside kernel probe | Withhold a reply page. Run the actual forced-lazy command and record the call and flags and compare them with #554; time the reader result, detach and reaping; test with a kill request while held and separately with the server already dead. Check a sibling read in each case | omit force; also detach the sibling |
+| F98f outside kernel probe | Repeat FM26 with zero attribute lifetime in buffered mode. Record marker bytes or errors on the old descriptor and mapping after abort with the server alive, then with the server ended | omit cache priming and accept the round as reached |
 
 On a real kernel mount, under 5.11, with the model servers in the child:
 
@@ -1914,7 +1969,7 @@ induced failed item.
 
 ## 11. Revisit if
 
-- What ADR 0004 names as the cause to revisit C20, C37, C39 or L5 comes about.
+- What ADR 0004 names as the cause to revisit C20, C37, C39, L5 or L7 comes about.
 - The abort codes are established: 5.6, points 3 and 6; 5.8, point 9.
 - A second thread that serves, a second context, a volume outside 5.1, or a
   cache is wanted. Recheck the argument of 5.2 and C39, point 2.
@@ -1935,6 +1990,7 @@ induced failed item.
 | D6 | DECISION | [volume-incarnation.md](volume-incarnation.md), 5.1.1 and 5.4 | 5.6 |
 | D7 | DECISION | [directory-format.md](directory-format.md), 5.2 and 5.6 | 5.9 |
 | D8 | DECISION | [fuse-codec.md](fuse-codec.md), 5.4 to 5.7 and 12.1 | 5.2, 5.3, 5.5, 5.8, 5.9, 5.11, 5.12 |
+| FM23–FM26, S8 | OBSERVED | [#554](../reviews/evidence/554/README.md), [codec 12.1](fuse-codec.md#121-observed-behaviour), and [#632](../reviews/evidence/632/README.md) | 5.2, 5.4, 10.5, Q1–Q3 |
 | D9 | DECISION | [vfs-contract.md](vfs-contract.md), 5.1 to 5.8 and 5.12 | all |
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
@@ -1943,6 +1999,7 @@ induced failed item.
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
 | B11 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28, 12.1 | 5.4, 5.8, 6, 10.5, Q6, Q8 |
 | O2 | OWN | #625, command counts used to set the kernel test bounds | 10.5 |
+| E72 | DOCUMENTATION | [Register row E72](README.md#register-of-editions), Linux v7.3, “Control filesystem” and direct-I/O mode | 5.4 |
 | E73 | DOCUMENTATION | `fuse(4)`, Linux man-pages 6.19, 2026-02-08, register row E73, FUSE_ACCESS | 5.8 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | E82 | DOCUMENTATION | `access(2)`, Linux man-pages 6.20, 2026-02-08, register row E82, DESCRIPTION | 5.8 |
@@ -2033,14 +2090,29 @@ itself near the sending mark in a separate recording. See the
 - **Q1. The device write.** Which results, `ENOENT` first, prove that the
   kernel took nothing of a reply? Does a program that is killed while it waits
   bring one about? Can a blocked write keep the child from ending? Does the end
-  of the child free every waiting program? Measured with #92. Blocks: any use
-  beyond 5.11, point 2.
+  of the child free every waiting program? F98 measures the forced command
+  and the kill-before-detach and already-dead cases on the outside probe.
+  Record kill request, writer return, caller result, detach and reaping
+  separately while the page is withheld. A write held in the actual
+  client's kernel call remains unmeasured; a fixture hold before entry
+  cannot show it.
+  In another run hold a later part of a marked reply after copying a prefix
+  and abort, then check both reader bytes and the write's return. Run #92 on
+  each target build. Blocks: any use beyond 5.11, point 2.
 - **Q2. What the kernel keeps** of names, attributes and pages under zero
   lifetimes and direct I/O. L2, point 5, asks for a "tested uncached mode".
-  Measured in 10.5's runs, with two accounts. Blocks: the same.
+  Measure in 10.5's runs with two accounts. Repeat FM26 as a buffered
+  control, including after server exit, then test the actual direct
+  opens and zero lifetimes. Try a
+  fresh open and read of the primed file after a control-file abort while
+  the mount is still attached. Keep that case distinct from looking up the
+  local path after detach. Record requests, marker bytes and errors on
+  both descriptors. Blocks: the same.
 - **Q3. Mapped files.** Which mechanism refuses private mappings, or drops
-  their pages, on each kernel (C15, points 2 and 5; L4, point 2)? Blocks: the
-  same.
+  their pages, on each kernel (C15, points 2 and 5; L4, point 2)? Try
+  private and shared mappings before abort and record whether each open
+  mode allows the mapping, then check bytes or signals on both first and
+  repeated touches after abort. Blocks: the same.
 - **Q4. Many calls on one anonymous connection.** Does a real server serve
   thousands over hours, and what does it do with an idle one? Seen in a run
   that Q6 allows. Blocks: any claim that 5.10, point 1, works with a real

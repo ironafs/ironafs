@@ -2410,8 +2410,8 @@ encoding is the simulator's specification's.
 4. **Completion does not wait on a worker.** A worker held in a `Disk`
    call or an `Rpc` wait cannot answer its request in time. The request's
    owner on the ingress side, which already handles cancellation and
-   cleanup (C39, point 2), completes the request with its timeout error at
-   the deadline. This page requires of that completion owner:
+   cleanup (C39, point 2), claims the timeout error at the deadline.
+   This page requires of that completion owner:
    - **it is independent of the worker, and is not a thread that blocks
      on the device:** a layer's reader can be held in a device read for
      as long as the kernel sends nothing, so the deadline is served by a
@@ -2428,9 +2428,9 @@ encoding is the simulator's specification's.
      it, and a worker's success is discarded. So a worker that submits
      after the deadline, before the completion owner's timer has run,
      never delivers success late;
-   - its completions to the binding are bounded by the request table's
-     size, and shutdown completes every open entry once, with an error,
-     never a success, before the binding closes.
+   - the request table bounds completions. Shutdown claims every open
+     entry once with an error. The claim chooses the completion;
+     closing bars device entry (vfs-contract.md, 5.8, point 9).
 
    The contract specification names the completion owner and the request
    table. Under the simulator the model front end plays it.

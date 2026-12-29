@@ -1264,8 +1264,8 @@ another build.
   row's record says "does not apply", with the reason. FM21 is one: STATX is
   defined from 7.39 (5.4, point 11), and the RHEL 7.9 row rests on 7.23 (L39,
   point 3). A case that applies but was not shown is recorded as unresolved.
-  - tier 1: Ubuntu 24.04 and 26.04, x86-64 and AArch64, with the hosted
-    runners' kernel flavour (L37, point 1). FM22 to FM26 were seen there, on
+  - tier 1: Ubuntu 24.04 and 26.04, x86-64 and AArch64, on the exact
+    qualified hosted builds (L37, point 1). FM22 to FM26 were seen on
     the builds 12.1 names: three runners booted an `-azure` kernel and one an
     `-aws` kernel, so they did not all have one flavour. FM1 to FM20 had a
     generic kernel, `6.8.0-147-generic`, and FM21 a Fedora one;

@@ -146,8 +146,8 @@ The invariants this page must keep, word for word:
    gets one entry: its id, its arrival sample, its deadline, its cancel
    token and its state. The entry moves from open to claimed once, in one
    compare-and-set. The worker's submission, the deadline timer, a cancel
-   and shutdown each try it; the one that wins writes the completion, and
-   only it. The claim reads the clock: past the deadline, the completion is
+   and shutdown each try it; only the winner may submit its completion,
+   subject to closing (5.8, point 9). The claim reads the clock: past the deadline, the completion is
    the deadline's error whoever wins.
 4. **The completion owner** is the housekeeping loop. It waits with
    `Clock::wait` on the earliest open deadline and claims that request,
@@ -182,10 +182,10 @@ The invariants this page must keep, word for word:
 - **Request table:** a binding's bounded table of open contract requests
   (5.8).
 - **Claim:** the one compare-and-set that moves a request's entry from
-  open to claimed; its winner, and only its winner, writes the completion
-  (5.8, point 4).
-- **Completion owner:** the loop that completes a request at its deadline
-  independently of the worker serving it (5.8, point 6).
+  open to claimed. Only its winner may write the chosen completion,
+  subject to closing (5.8, points 4 and 9).
+- **Completion owner:** the loop that claims the deadline's completion
+  independently of the worker serving the request (5.8, point 6).
 - **Ticket:** what a reply carries to submission: the recorded fence
   tuple of each object it carries state of (the callback specification,
   issue #66, section 4 and 5.6, points 2 and 3: the object's and the
@@ -693,8 +693,9 @@ C13.2, C13.3: Firm].
    before the request enters the table, so that whoever completes the
    request can name them [OWN].
 6. **One completion.** Every request except `forget`, `cancel`,
-   `acknowledge` and `purge_failed` gets exactly one completion (5.8). The
-   four without a reply get none, and a layer never waits for one [OWN;
+   `acknowledge` and `purge_failed` gets exactly one completion decision
+   (5.8). Device delivery is subject to closing (5.8, point 9). The four
+   without a reply get none, and a layer never waits for one [OWN;
    for FUSE, a FUSE_INTERRUPT "requires no response" `[E61: CONFIRMED]`].
 7. **No made-up values.** A completion's every field comes from the core's
    state; a field the core cannot fill fails the operation rather than
@@ -804,8 +805,8 @@ Until that is settled, nothing is built on them but what Q11 excepts.
    is free from the moment of its claim, before its completion is written,
    so a kernel that reuses an id as soon as it reads the reply never meets
    it [OWN]. Claimed entries stay counted in the binding's **writing set**
-   until their completion is written, for teardown (point 9). The table is
-   owned by the core's ingress side and lives in `ironafs-client`.
+   until the write settles or entry to the device is refused (point 5).
+   The core's ingress side owns the table in `ironafs-client`.
 2. **The deadline.** The ingress records the arrival sample (`Ingress`).
    The core, never the layer, builds the deadline from that sample: the
    arrival's boot-clock reading plus the request deadline (point 3), on the
@@ -835,26 +836,20 @@ Until that is settled, nothing is built on them but what Q11 excepts.
    `cancel`'s worker, point 7; shutdown, point 9) first takes one fresh
    `Clock::sample` and evaluates the deadline, doubt included (the seams
    specification, 5.3, point 4), then attempts the compare-and-set with
-   the completion it will write:
+   the completion it chooses:
    - if the deadline has passed, the completion is the **deadline's
      error**, whoever attempts: `NotYetStored` when a store is in progress
      for the request (a `commit` or a `volume_sync` whose store is still
      making progress, C9, point 3), otherwise `TimedOut`. A worker's
      success is never the completion of a claim made after the deadline;
-   - otherwise, the attempt's own completion (the worker's reply, or
-     `Interrupted`, or shutdown's error).
+   - otherwise, the attempt's own completion (the worker's reply
+     or `Interrupted` for cancel or teardown).
 
-   **The winner of the compare-and-set, and only the winner, writes the
-   completion** it claimed with (point 5); every other attempt finds the
-   entry claimed and writes nothing. So exactly one completion is written
-   for each request, by exactly one party, and a deadline that has passed
-   is honoured by whichever party reaches the entry first [the seams
-   specification, 5.7, point 4; OWN: the single-writer rule].
-5. **Writing.** The winner writes the completion to the binding (for FUSE,
-   the one reply whose `unique` is the request's `[E61: CONFIRMED]`), then
-   removes the entry from the writing set. A write that fails (the kernel
-   refused it, or the device closed) still removes it: the request is
-   over, and the failure is logged [OWN].
+   Only the winner may write the chosen completion, subject to point 9.
+5. **Writing.** If admitted under point 9, the winner writes the completion
+   (for FUSE, the reply with the request's `unique` `[E61: CONFIRMED]`).
+   Remove the entry from the writing set on return or refusal of entry.
+   Log failed writes [OWN].
 6. **The completion owner is the housekeeping loop** (C39, point 1, gives
    it expiry). It waits with `Clock::wait` on the earliest open deadline of
    every in-process binding's table, through a deadline index kept beside
@@ -896,18 +891,23 @@ Until that is settled, nothing is built on them but what Q11 excepts.
    by the ingress at once with `Busy`, is counted, and never enters the
    table [ADR 0004 C39.2: Working]. A request that finds the table full is
    treated the same way.
-9. **Shutdown and binding teardown** attempt the claim on every open
-   entry with `Interrupted` (point 4 still turns a passed deadline into the
-   deadline's error), so each open request is completed once, never with a
-   success. Then they wait until the binding's writing set is empty, so a
-   completion another party claimed is written before the binding closes;
-   that wait lasts until the kernel accepts or refuses each reply, and a
-   write that fails empties its place (point 5) [the seams specification,
-   5.7, point 4; OWN: the writing set]. **No bound in time is known for it.**
-   On FUSE a reply write was seen to go on waiting after its connection was
-   aborted [OBSERVED: 12.1, FM23]; what bounds the wait is open (section 13,
-   Q11). Teardown also revokes the binding's
-   handles [ADR 0004 C14.3: Working] and ends its hold on every node.
+9. **Closing and binding teardown.** A daemon binding is closing from the
+   moment a stop or connection end is recorded for it. Order that
+   record with claims and device entry. Teardown or shutdown alone claims
+   the entries still open at closing, each once with `Interrupted` or the
+   deadline's error (point 4).
+   From closing, no writer enters, including replies and notifications
+   without entries. Teardown ends the connection, revokes the binding's
+   handles and ends its node holds [ADR 0004 C14.3: Working]. For FUSE the
+   connection's abort fails waiting requests (E72; FM25). Keep writing-set
+   entries and any other state a writer already in the device can touch
+   until that write settles. Teardown, logout and administrator revocation
+   can each advance independently, including across bindings (Q11).
+
+   **The first mount** uses its own 5.4. Its network owner closes before
+   the final reply on ordinary stop. A held write stalls the serving
+   thread while the parent can force detach. This anonymous mount has
+   no logout, credential revocation or purge protocol.
 10. **Suspend.** If a suspend crosses an open request's boot-clock
     deadline, complete it with point 4's deadline error at the first
     instant the host runs after the suspend [ADR 0004 O45.3: Working;
@@ -965,17 +965,16 @@ this page does not claim that no old data is delivered after a break.
    4. **claim:** attempt the claim of 5.8, point 4, with the reply if the
       check passed, or attempt nothing if it failed;
    5. release the lock set;
-   6. if the claim was won with the reply, write the reply to the kernel,
-      with no core lock held; if it was won with the deadline's error,
-      write that error instead and discard the reply;
-   7. mark the sequence number done, whatever happened above: a failed
-      check, a lost claim, or a write that failed.
+   6. only if the claim was won and 5.8, point 9 admits device entry,
+      write the chosen reply or deadline error with no core lock held;
+   7. mark the sequence number done, also on failed check, lost claim,
+      refusal at closing or failed write.
 
    If the check fails, the reply is discarded and `submit` returns
    `Fenced`; if the compare-and-set is lost, the reply is discarded,
-   nothing is written and `submit` returns `Late`; if the claim is won with
-   the deadline's error, `submit` writes that error and returns `Late`. A
-   discarded reply is never written [ADR 0004 C16.2: Firm].
+   nothing is written and `submit` returns `Late`. A claim won with the
+   deadline's error returns `Late`, with the write subject to step 6.
+   A discarded reply is never written [ADR 0004 C16.2: Firm].
 3. **Recording a change, and why the step holds.** Whoever records a
    break, a revocation, a staleness, a generation change or an overflow
    does so in the core before any event is queued (C16, point 1), and in
@@ -1011,9 +1010,12 @@ this page does not claim that no old data is delivered after a break.
 
    A change recorded under a node's object lock is also ordered by that
    lock against every submission whose lock set holds the node. A change
-   recorded after step 5 finds the reply submitted, which counts as
-   delivered (C16, point 3). Steps 2 to 5 hold the lock set, and step 3
-   the fence table's lock within it, never across a wait or a write.
+   recorded after step 5 finds a won reply submitted for fencing
+   (C16, point 3); closing can still refuse device entry. Steps 2 to 5
+   hold the lock set, and step 3 the fence lock within it, never across
+   a wait or a write.
+   Release the fence lock before waking a waiter or completing teardown,
+   logout or administrator revocation.
 4. **The drain.** When the notifier takes an event for a binding, it reads
    the binding's sequence counter, then waits with `Clock::wait`, bounded
    by the event's deadline (5.10, point 8), until every sequence number
@@ -1191,6 +1193,16 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    overflow where its scope cannot be determined [ADR 0004 N47.3: Firm].
 10. **Who writes kernel notifications.** For an in-process binding, the
     notifier thread, holding no core lock (C17, point 4; L5, point 4).
+11. **FUSE logout and administrator revocation.** After abort, success
+    requires each purge owed to have been acknowledged before abort.
+    With none owed, abort does not bar success. The revocation checks in
+    C15 and C16 still apply. An affected write
+    carries data or state obtained under the authority being withdrawn.
+    If such a write is under way at abort, report failure or “not complete”
+    even after a late return. Abort neither acknowledges a purge nor
+    proves cached bytes unreadable (FM26). The end of stale state in point
+    5 is not purge evidence. A failed purge alone does not authorize
+    abort (C15, point 6). Wait rules stay open (Q11).
 
 ### 5.11 Only the composition names `Mint`
 
@@ -1429,6 +1441,9 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    purge, a drain that did not finish, an unreadable deadline and an
    unknown critical extension all end in a refusal or a purge failure,
    never in a served reply or an applied purge.
+6. A forced end, an uncertain write, or unproved detach fails the first
+   mount's run under its 5.4. A FUSE abort cannot turn an uncertain write
+   or purge into a successful logout or revocation (5.10, point 11).
 
 ## 8. Security
 
@@ -1443,7 +1458,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 | The same | to hold locks or subscriptions without limit | 5.2, point 9 |
 | The same | to hold nodes gated for ever | 5.10, point 8 |
 | A local user | to read data after a revocation through a reply already in flight | 5.9: the lock set and the fence at submission; 5.9, point 3: registration before the check; 5.9, point 4: the drain before the purge, failing closed |
-| A slow or hostile server | to hang a process | 5.8: every request completes by its deadline, by the completion owner, whatever the worker is doing |
+| A slow or hostile server | to hold a request past its deadline | 5.8: the completion owner claims independently of the worker. The deadline bounds the completion decision; it gives no device delivery bound. |
 | The same | to send an oversized reply | 5.12, point 7 |
 | A layer's own error mapping | to turn a failure into success | 5.12, points 1 to 3: exhaustive matches, per-operation rows that never reach success, error severity only |
 
@@ -1588,10 +1603,10 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     held before its write. Events: an event for that node reaches its
     deadline. Result: no purge is applied, nothing is acknowledged, and the
     node is handled as `purge_failed`.
-15. **Teardown waits for claimed writes.** Start: a request whose worker
-    has claimed and not yet written. Events: teardown. Result: the
-    binding closes only after that write; every other open request gets
-    `Interrupted` once.
+15. **Closing races a reply.** Try closing between claim and entry, then
+    during the write. Check the closing cases below. A shutdown claim on
+    an open request chooses `Interrupted` or the deadline's error once.
+    Plant teardown dropping the open entry without a decision.
 16. **An id reused at once.** Start: a request claimed and being written.
     Events: the kernel sends a new request with the same id before the
     write returns. Result: the new request enters the table (the id was
@@ -1629,6 +1644,20 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
     gives `Stale`. After teardown it is not admitted and opens nothing. An
     `open` by node of the root gives `Stale` to a caller who did not look
     it up.
+
+**Closing properties** [OWN]. The first mount uses its F98 cases. For the
+daemon, exercise these properties in the
+[finite model](../reviews/evidence/555/README.md) and repeat them when Q11
+has a mechanism. Exercise a late success, late failure and no return.
+
+| Case | Required result | Planted fault |
+|---|---|---|
+| Claim before close, attempt device entry after close | No entry, including an untracked reply or notification. A write already entered keeps its state until it relinquishes it | use the claim as permanent permission; free state at abort |
+| Abort during a write for a credential being withdrawn | Logout and administrator revocation each fail or report “not complete”. A purge attempted before drain cannot settle them. A late return cannot revise either to success | count abort as an acknowledgement; purge before drain; forget the write that was under way at abort |
+| Abort with no affected write under way and an owed purge not acknowledged | Logout and administrator revocation each fail or report “not complete” | allow success from abort alone on an idle writer |
+| Abort with no affected write under way, no purge owed and all other revocation checks met | Abort does not prevent either operation from succeeding | require acknowledgement of a purge that is not owed |
+| Hold teardown, logout and administrator revocation in turn with unrelated work ready | The other operations can advance without the held operation returning, on this binding or another | wait for another operation to finish |
+| Cause a result or notification under the fence lock | Waking and completing teardown, logout or revocation occur after unlock | wake under the lock; complete an operation under the lock |
 
 **Gaps:** every `ironafs-client` test above waits for that crate's
 operation code (issues #91, #98 and the M2a operation briefs); the `xtask`
@@ -1818,9 +1847,9 @@ What was not observed is in the
     its reply could not be written, or is ended twice;
   - two requests both take the last unit of a budget, or both get share
     access that conflicts;
-  - teardown closes a binding, or removes what it holds, while an
-    operation it admitted has still to act or a completion has still to be
-    written, whether or not that operation has a table entry;
+  - after closing begins, an admitted operation enters the device, or
+    teardown frees state still reachable by a writer, whether or not the
+    operation has a table entry;
   - a release fails, waits or is lost, on a full table, a failed fence
     check, a teardown, or a lock that the layer holds across its call and
     its completion path takes too;
@@ -1841,13 +1870,25 @@ What was not observed is in the
   revocation.** C15's purge and its rule for mappings, and C16, point 3's
   rule for a reply already submitted, are still needed.
 
-  Still open, for #555: whether a writer may enter the device once the binding
-  is closing; how a binding ends while a write is in progress or does not
-  return, and whether that needs a watchdog; and how long a logout or a
-  revocation waits. Not measured, and also for #555: an abort while the
-  kernel copies a reply, which might deliver a part of it; a private mapping;
-  and a new `open` after the abort of a file with cached pages. No allowed
-  source was found to guarantee that nothing is delivered after an abort.
+  **Open for the daemon.** How admission, writer lifetime, connection end
+  and result delivery meet 5.8, point 9 and 5.10, point 11, including a
+  writer that never returns. Decide who writes, starts and joins any added
+  threads (C39), what is mapped to simulator tasks, and whether a watchdog
+  is needed. Decide how logout and revocation wait and for how long. This
+  waits on [seams Q20](seams-and-scheduling.md#13-open-questions), #553's
+  daemon rules for starting idle or fault waits and scheduling them.
+  The design must cover an empty wait set completing immediately; bounded
+  reply storage exhausted before a table entry exists, which must still
+  end the binding; normal simulated release as failed on connection end, with scripted late or absent
+  returns; and shutdown while a writer is stuck. The admission, lock,
+  independence and fail-closed properties above already apply.
+
+  **Open on the kernel.** #554 did not test an abort during a partial
+  copy, a private mapping, a fresh open of a primed file, a kill request
+  before forced detach or cache access after the server exits.
+  Run the cases of first-read-only-mount.md Q1–Q3 on each build where they
+  apply. No registered documentation guarantees suppression of all replies
+  already under way at abort.
 
   The settlement must also cover these cases:
   - General submission must reject an expired grant or a changed network
