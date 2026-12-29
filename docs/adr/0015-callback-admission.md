@@ -180,8 +180,9 @@ read/write volume or from two distinct read/write volumes named at its start,
 in the same cell on the same fileserver. In the two-volume case, a mount point
 may cross within a volume or between the two. Each server-backed request that
 crosses or uses a crossed path checks its crossing chain and locations afresh.
-Between requests it keeps its connections, nodes, handles and crossing chains,
-and no answer, grant or trust.
+Between requests it keeps its connections, nodes, handles, crossing chains
+and the bounded kind-call failure records allowed by ADR 0016, point 3. It
+keeps no answer, grant or trust.
 It runs only in the lab, cut off from all other
 hosts, with a host UUID thrown away after the run. It sends only to the one
 location server and the one fileserver named at its start, by address and port.

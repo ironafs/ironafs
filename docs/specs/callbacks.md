@@ -525,14 +525,17 @@ is broken.
    entry, data, listing, fetch or grant derived from it, including in
    the OS. Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
-   location keeps C33's own rules. **One exception:**
+   location keeps C33's own rules.
    [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
    and 3, lists what a node may keep to name its object and to check who looked
    it up, and what an open handle may keep to name, compare, narrow and refuse.
    Point 3 is in force from the merge of that record, not before.
    From the merge of the crossing amendment, a node or handle may also keep
    its crossing chain for the lab mount under ADR 0015, and a handle may keep
-   its open's location evidence for each volume on that chain.
+   its open's location evidence for each volume on that chain. For the lab
+   mount under ADR 0015, ADR 0016 point 3 also permits the bounded kind-call
+   failure record of first-read-only-mount.md, 5.10, point 1. The record only
+   suppresses optional kind calls.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew

@@ -95,7 +95,7 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
    - A time that the server did send, that the reply at hand carries and that
      cannot be represented is still an error. A time the reply has no field
      for fails nothing.
-3. **Crossing anchors and what a node and a handle may keep.** **Working,**
+3. **Crossing anchors and what may be kept between requests.** **Working,**
    as an exception to C20, point 1, and, for the lab mount's crossing under
    ADR 0015 only, to C11, point 1. Revisit if: the specification of such a
    mount shows that it needs something else, or can do with less.
@@ -116,6 +116,11 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      keep its open's location evidence for each volume on that chain. Point 1's
      comparison and refusal rules apply to each of them. A node keeps no
      location evidence. The mount specification says how the chain is checked.
+   - **For the lab mount under ADR 0015,** the mount may also keep a bounded
+     kind-call failure record between requests as specified in
+     first-read-only-mount.md, 5.10, point 1, and vl-fs-read.md, 5.6, point 2.
+     The record only suppresses optional kind calls in its own context. It
+     supplies no answer, grant or trust.
    - **The rights at open only narrow.** Current rights are fetched afresh for
      each operation. Where the layer can tell which open an operation belongs
      to, the operation gets no more than that open's rights and the current ones
@@ -123,30 +128,34 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      could be the limit: the kept rights serve only to notice a reduction, and
      any reduction revokes the handle (C13, point 3). A page of a listing needs
      its current grant in both cases. The kept rights never grant anything.
-   - **It ends with its generation.** What a context obtained is not used after
-     its generation retires, and no later generation inherits it, an anonymous
-     one included (C18, points 1 and 7). It goes with the node or the handle at
-     the latest.
-   - **What it is for:** to name the object in a new call, to compare, to narrow
-     and to refuse. It is never served as an answer and never crosses contexts
-     (C18, point 2); a handle passed on purpose keeps its opener's (C18, point
-     3). No request made under a credential uses it (C19, point 1). Kept
-     location evidence chooses no server: that stays with C33, point 7.
+   - **Generation and lifetime.** What a context obtained is not used after its
+     generation retires, and no later generation inherits it, an anonymous one
+     included (C18, points 1 and 7). A node's or handle's state goes with its
+     holder at the latest. A crossing chain ends with its last holder at the
+     latest. The kind-call failure record can survive handle close and link
+     retirement. It ends when cleared under the specification, when it expires
+     or is evicted, or when its generation or the mount ends.
+   - **What the node and handle state is for.** Use it to name the object in a
+     new call, to compare, to narrow and to refuse. It is never served as an
+     answer and never crosses contexts (C18, point 2). A handle passed on purpose
+     keeps its opener's context (C18, point 3). No request made under a
+     credential uses this state (C19, point 1). Choose servers under C33, point
+     7, independently of the location evidence kept by the handle.
    - **Left to the specification of each such mount:** how a lookup is recorded
      and checked, and how the binding's reference is checked when an open claims
      its reply. vfs-contract.md, section 13, Q11 and Q12, stay open here. No
      node or handle of such a mount is built until that is said.
 
-   Why: without it there can be no such mount. The operating system comes back
-   with a node or a handle and no name, so the client has to know which object
-   that stands for, and what the open was allowed.
+   The mount needs the node and handle state because the operating system comes
+   back with a node or a handle and no name. The client has to know which object
+   that stands for and what the open was allowed.
 
 ### What it supersedes
 
 | Line | Its words | Now |
 |---|---|---|
 | C22, point 7 (Firm) | "the cookie is checked against the handle's own snapshot, not against the directory's live version." | point 1, only where nothing may be kept between requests |
-| C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | the same, but for the snapshot of point 1 and, with the merge of this record, for the closed lists of point 3 |
+| C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | C20, point 1, stands subject to these exceptions. Point 1's snapshot took effect with the original decision of 2026-12-26. Point 3's original closed lists took effect with the merge of this record. Its crossing provisions took effect with the merge of the 2026-12-27 amendment (#606). The lab mount's bounded kind-call failure record takes effect with the merge of the kind-call amendment (#625). |
 | C11, point 1 (Working) | "A mount point anchor is the node id of that mount point, whose own key carries its own anchor, so the anchor names the whole chain of mounts." | for the lab mount's crossing under ADR 0015, point 3 gives the crossing chain its own identity |
 
 Read, not superseded:
