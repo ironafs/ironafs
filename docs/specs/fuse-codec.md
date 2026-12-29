@@ -1029,6 +1029,7 @@ None in the codec; the mount's are M2a-30's.
 | ADR 0004 | DECISION | L1 to L6, C46, N42, N43, N46, N47, O50, constraint 4; the claim record's DES-022, DES-026 and DES-033 | 1, 5, 8, 9, 13 |
 | vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.12, 13 | 1, 5.2, 5.4, 5.5, 5.6, 5.7, 13 |
 | FM1 to FM20 | OBSERVED | The run of 12.1, on one kernel | 5.1, 5.2, 5.4, 5.5, 5.6, 5.8, 13 |
+| FM22 to FM26 | OBSERVED | The later runs of 12.1, on the four GitHub-hosted Ubuntu runners and on nine kernel images in emulated guests ([#554 evidence](../reviews/evidence/554/README.md)) | 12.1; vfs-contract.md 12.1 and 13, Q11 |
 | OWN | OWN | IronAFS's choices, each with its reason where it is stated | throughout |
 
 No FUSE library's source and no part of the kernel's FUSE implementation
@@ -1106,6 +1107,38 @@ coreutils 9.7, called with `--cached=never`.
 | Id | Case | Observed |
 |---|---|---|
 | FM21 | STATX answered with the bit of the access time, of the change time or of both clear, and in those fields zero or a telling time | `stat` succeeded and printed each field as it was sent: 1970-01-01 for zero, the telling time otherwise. The fields whose bit was set were not affected. A `stat(2)` before and after each was served by GETATTR and showed GETATTR's times. The mask that statx(2) returned to the program was not recorded |
+
+**Later runs, for a reply write and an abort.** **EXECUTED** on 2026-12-29
+UTC, on the four GitHub-hosted runners of ADR 0004, L37, point 1, in workflow run
+[52491345018](https://github.com/ironafs/ironafs/actions/runs/52491345018),
+revision `81136a76a14ff75305ad2480ea1c2c0572edf3c5`. They ran:
+
+- Ubuntu 24.04, x86-64 and Arm64: `7.0.0-1020-azure`;
+- Ubuntu 26.04, x86-64: `7.0.0-1021-aws`;
+- Ubuntu 26.04, Arm64: `7.0.0-1024-azure`.
+
+Beside them, nine kernel images were run, each in an emulated guest:
+`7.0.0-1027-azure` and `6.8.0-163-generic` of Ubuntu 24.04, `7.0.0-1027-azure`
+and `7.0.0-56-generic` of Ubuntu 26.04, all four on x86-64 and on Arm64, and
+`6.12.122+deb13-amd64` of Debian 13 on x86-64. The tool, its reduced results,
+the method and what was not observed are in the
+[#554 evidence](../reviews/evidence/554/README.md). The reply was one page,
+mapped from a file on a second FUSE mount whose server held it back. The
+abort was `umount2` with `MNT_FORCE` and `MNT_DETACH`, or a write to the
+connection's `abort` file; both gave the same.
+
+| Id | Case | Observed |
+|---|---|---|
+| FM22 | A reply write whose payload page was held back, without an abort; the same with a `unique` that names no request | The write waited until the page came, then returned its whole length, and the program got the bytes. With the unknown `unique` it failed with `ENOENT`, and the page was never asked for |
+| FM23 | An abort while that write waited; the page was given about 0.3 s or 3 s later | The abort call returned, and the program that waited for the reply got an error, while the write still waited. The write ended only after the page came, with `ENOENT` |
+| FM24 | The abort first, then the reply write | The write failed with `ENOENT`. After each abort, FM23's and FM26's too, the server's next read from the device failed with `ENODEV` |
+| FM25 | The read that waited in FM23 and FM24, and a later read on the same descriptor | Neither got the reply's bytes. Through the page cache, both failed with `EIO` on the 7.0.0 kernels, hosted and emulated, and with `ENOTCONN` on `6.8.0-163-generic` and `6.12.122+deb13-amd64`. With direct I/O, on every kernel, the first failed with `ECONNABORTED` and the later one with `ENOTCONN` |
+| FM26 | A page read twice before the abort, and once more after it on the same descriptor; attributes valid for 100,000 s, or for zero; no direct I/O | The read after the abort got the page. So did the first touch, after the abort, of a `MAP_SHARED` mapping made before it |
+
+These rows hold for those builds and cases. They do not show a write that
+waits for another reason, an abort while a reply's bytes are being copied, or a
+private mapping. A runner label does not fix the kernel: on another day the
+same label can boot another build.
 
 ## 13. Open questions
 
@@ -1221,11 +1254,13 @@ coreutils 9.7, called with `--cached=never`.
   second call then arrives. A lasting refusal is what N43 rules out, and
   changes that opcode's answer.
 
-- **Q11. The other kernels.** 12.1 is one kernel, x86-64, at 7.39. The
-  same run is to be made, before the Linux layer claims a row of ADR 0004,
-  L37 to L39, on each kernel of those rows:
+- **Q11. The other kernels.** FM1 to FM20 of 12.1 are one kernel, x86-64,
+  at 7.39. FM22 to FM26 were seen on more, but only for a reply
+  write and an abort. The run of FM1 to FM20 is to be made, before the Linux
+  layer claims a row of ADR 0004, L37 to L39, on each kernel of those rows:
   - tier 1: Ubuntu 24.04 and 26.04, x86-64 and AArch64, with the hosted
-    runners' kernel flavour (L37, point 1); 12.1 had the generic one;
+    runners' kernel flavour (L37, point 1); FM1 to FM20 had a generic one,
+    `6.8.0-147-generic`;
   - candidates: RHEL 9 and 10, Debian 12 and 13, RHEL 8.10, and RHEL 7.9,
     whose kernel is the oldest.
 

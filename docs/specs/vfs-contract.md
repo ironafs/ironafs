@@ -1675,7 +1675,7 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
 | Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
-| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.1; 5.4, point 12; 5.5, point 12; 12.1, FM8 and FM11 (OBSERVED); 13, Q11 | 5.4 point 6, 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
+| FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.1; 5.4, point 12; 5.5, point 12; 12.1, FM8, FM11 and FM22 to FM26 (OBSERVED); 13, Q11 | 5.4 point 6, 5.5 point 3, 5.6 point 8, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |
 | E61 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, page dated 2026-02-08; register row E61: DESCRIPTION, the request and reply headers, FUSE_INTERRUPT | 5.3, 5.6, 5.8 |
 | E62 | DOCUMENTATION | The Linux kernel documentation, "FUSE", page for 7.4.0-rc3; register row E62: "Interrupting filesystem operations" | 5.8 |
@@ -1695,6 +1695,22 @@ servers.
 
 The FUSE kernel's answer to a notification for an uncached entry (5.10,
 point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
+
+What a reply write and the programs' reads did when the FUSE connection was
+aborted (5.8, point 9; 13, Q11) is recorded there too, FM22 to FM26, on the
+four GitHub-hosted Ubuntu runners of ADR 0004, L37, point 1, and on nine
+kernel images in emulated guests. All agreed in this:
+
+- a write that waited for a page of its own reply went on waiting after the
+  abort, for as long as it was watched (about 3 s), and failed with `ENOENT`
+  once the page came (FM22, FM23);
+- a reply written after the abort failed with `ENOENT` (FM24);
+- no read got the bytes of such a reply (FM25);
+- a page that was in the page cache before the abort could still be read
+  after it, on an open descriptor and through a shared mapping (FM26).
+
+What was not observed is in the
+[#554 evidence](../reviews/evidence/554/README.md).
 
 ## 13. Open questions
 
@@ -1810,6 +1826,15 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
     first hold on the node, and that binding keeps the old state and gets
     no event;
   - a handle is opened on a node after a failed purge made it stale.
+
+  **Measured for teardown (#554),** for the FUSE layer and only in the cases
+  and on the kernels of 12.1: a reply write can wait for a page of its own
+  reply, an abort did not end that wait within about 3 s, and such a write
+  then delivered nothing that a read could see. Still open, for #555: whether
+  a writer may enter the device once the binding is closing; how a binding
+  ends while a write is in progress or does not return, and whether that needs
+  a watchdog; and how long a logout or a revocation waits. No allowed source
+  was found to guarantee that nothing is delivered after an abort.
 
   The settlement must also cover these cases:
   - Once a request is claimed, it sends no change to a server. After a
