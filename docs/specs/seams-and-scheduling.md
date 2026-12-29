@@ -828,10 +828,8 @@ encoding is the simulator's specification's.
        check alone holds the rule. `xtask`'s `check-bans` proves both bans
        fire on planted calls and fails if the two files differ. Tests that
        build deadlines outside `ironafs-time` carry the allowance on a
-       helper each. An allowance is looked for in attributes only; a
-       manifest's `[lints]` table cannot carry one, since `check-deps`
-       requires every member to inherit the workspace's lints and the
-       workspace table is the root manifest's.
+       helper each. Today's check reads attributes only, with §9 adding
+       lint tables when the driver lands.
      - **Planted self-tests,** each of which must fail the check with its
        own kind of failure, on its planted line where that failure has a
        line (no fresh sample, a sample from a parameter that is not the
@@ -2774,17 +2772,16 @@ The row affects only pure-source checks. Apply three separate rules:
   through a re-export and a wrapper, `pub use ironafs_os::*`, an extra
   public helper, and a public raw read with a lab caller. The binding
   tests pass. The Linux-only function stays out of the shared `clippy.toml`.
-- Clippy resolves wall reads by type. Extend the deadline allowance check
-  (5.3, point 2) with an exact `clippy::disallowed_methods` list by file and
-  item or table, pinning the allowance site and scope. Include benches and
-  examples, excluding test targets and `cfg(test)` modules. Count allowances
-  on items, statements, modules, crate roots and crate or workspace lint
-  tables, including a lint group or `warnings` covering this lint. New, moved
-  or widened entries fail until the list changes in review. Only the driver's
-  private wall read has a wall-clock entry. Review catches extra wall reads
-  inside a listed item. The canary stays under `check-bans`. Plant item,
-  statement, group, crate-root, manifest and second driver-item allowances.
-  Pass the starting list as control.
+- Clippy and the list catch mistaken or unannounced wall reads or allowances,
+  while only review guards against concealment. Check every non-test Cargo
+  target by kind (libraries, binaries, examples, benches, build scripts),
+  skipping `cfg(test)` modules. Every `allow`, `expect` or lint table entry that
+  can lift `clippy::disallowed_methods` by name, group or `warnings` must match
+  the exact list by file, place and scope, anywhere including inside `cfg_attr`.
+  Unknown places or forms fail. The sole wall entry is C37.8's. Review covers
+  second wall reads in listed items, macro expansions and build-script `cfg`.
+  Plant new, moved, widened, group, table, `cfg_attr`, unknown-place and bench
+  allowances. Pass the starting list, a test target and a `cfg(test)` module.
 
 Keep the census entries for the test roles and review the forwarding
 adapter's delegation. These source checks do not expand macros, so
