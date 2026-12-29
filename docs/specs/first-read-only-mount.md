@@ -61,10 +61,9 @@ purges, writes, other systems or layers in their own process.
 
 1. **Covered** `[OWN]`: a read-only, anonymous Linux mount. Outside the
    lab trial of ADR 0019 it keeps no server answer between requests.
-   It serves one read/write volume, or, in the
-   isolated models and the lab case of 5.11, two named read/write volumes
-   of one cell on one fileserver. Only the two-volume case crosses mount
-   points (5.8). In the lab trial of ADR 0019 see [cache.md](cache.md).
+   It serves one read/write volume, or two named read/write volumes of
+   one cell on one fileserver in the models and lab case of 5.11. Only
+   the two-volume case crosses mount points (5.8).
 2. **Left to other pages** `[OWN]`: FUSE messages, the RPCs with their caps and
    errors, directory contents, tickets and the suspect count, Rx (section 12).
 3. **Left out** `[OWN]`: a second worker, context or credential generation;
@@ -81,7 +80,7 @@ purges, writes, other systems or layers in their own process.
 2. **What a reply gives away is recorded after the kernel took it.** So nothing
    has to be taken back. If it is not certain that the kernel took a reply
    whole, the mount ends `[OWN]`.
-3. **No answer serves twice** `[ADR 0004 C20.1: Working]`. A node keeps which
+3. **State kept between requests** `[ADR 0004 C20.1: Working]`. A node keeps which
    object it is and who looked it up; a handle keeps the closed list of 5.7
    `[ADR 0016, point 3: Working]`. Between requests the mount also
    keeps the bounded record of kind-call failures (5.10, point 1) and, with
@@ -190,7 +189,7 @@ purges, writes, other systems or layers in their own process.
    7. for an open, a full handle table: `Busy`.
 5. **Fetch** `[OWN]`. Drain the sockets (5.10, point 5). In the lab
    trial of ADR 0019, select a page under
-   [cache §5.6.3](cache.md#563-pages) after this drain. For fresh work
+   [cache §5.6.3](cache.md#563-pages). For fresh work
    ask for location, status and data by calls made for this request. In two-volume
    mode, follow 5.8, point 10 for the order of location checks, replay and
    the final operation. In the one-volume case follow 5.6 and 5.8 in order.
@@ -232,12 +231,10 @@ purges, writes, other systems or layers in their own process.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
 
-   **A page from a kept image** `[ADR 0019, point 1: Firm]`, served
-   entirely from retained proof. There are
-   no RPC tickets of this request. Drain and sample under points 7.1
-   and 7.2 as for a fresh page. Apply the idle owner's count rule at
-   that sample. This table is the held check in place of points 7.3
-   to 7.5.
+   **A page served entirely from a kept image** `[ADR 0019, point 1: Firm]`
+   has no RPC tickets of this request. Drain and sample under points 7.1
+   and 7.2 and apply the idle owner's count rule at that sample. Use this
+   table in place of points 7.3 to 7.5.
 
    | Item | Where taken and what to compare | On failure |
    |---|---|---|
@@ -530,11 +527,11 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    ADR 0019 use the checked-change rule below. Otherwise one difference
    decides: the answer is `Stale` and the handle is finished at once, with all
    its cookies. This does not wait for the write, since it only takes away.
-   Outside the trial rule below, other handles and the node are not
-   touched `[ADR 0004 C24.3: Firm]`. The file can be opened anew. Another address of the same server is no
-   incarnation difference, but the two-volume case still needs the fixed
-   peer. In that case compare all known values of each accepted entry
-   with the handle's own values for that name at point 2's entry check.
+   Outside the trial, other handles and the node are unaffected
+   `[ADR 0004 C24.3: Firm]`. The file can be opened anew. Another address
+   of the same server is no incarnation difference. Two-volume mode
+   still needs the fixed peer. At point 2's entry check, compare all
+   known values of each accepted entry with the handle's own for that name.
    A known difference decides even if another value in that entry is
    missing or the route would be unusable. Keep the deciding entry ticket
    for the last check. A binding-name refusal stops before replay. A
@@ -547,19 +544,17 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    [incarnation comparison](volume-incarnation.md#54-decoding-comparing-an-observation)
    of 5.4, point 3 and
    5.6's T1 to T4, only for values that both observations establish.
-   The handle comparisons above still apply. After checking the entry's
-   own ticket, raise the run-wide count once for any known difference
-   before using the new location, including when the request will
-   fail. A change of address for the same site, ranking alone, a failed
+   A change of address for the same site, ranking alone, a failed
    or unqualified lookup and a missing value supply no difference.
-   Handle retirement is as above, subject to the trial rule.
+   Outside the trial, after checking the entry's own ticket, raise
+   the run-wide count once if any value differs, before using the new
+   location or refusing the request.
 
-   **In the lab trial of ADR 0019** `[ADR 0019, point 2: Firm]`, include
-   all the qualified T1–T4 fields that both observations establish.
-   Compare each qualified entry for the named volume with every held
-   image and every open proof whose count and period still match, as
-   well as the evidence above. While the site has a release flag use
-   fresh answers only (incarnation §5.4, point 4). Treat checked T1–T4,
+   **In the lab trial of ADR 0019** `[ADR 0019, point 2: Firm]`, also
+   compare each qualified entry for the named volume with every held
+   image and each open proof whose count and period still match.
+   While the site has a release flag use fresh answers only
+   (incarnation §5.4, point 4). Treat checked T1–T4,
    T7 and T8 alike. After checking the deciding reply's own proof,
    advance the run-wide count once, drop that volume's images and end
    all its handles and snapshots in the observing context, before
@@ -979,9 +974,9 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 
 ADR 0016, point 1 (Firm), sets the rule and names its cost. The mechanism is
 this page's `[OWN]` where no other tag stands. In the lab trial of
-[ADR 0019](../adr/0019-kept-listings-lab-trial.md), use
-[cache §5.6.3](cache.md#563-pages) for the image, pin, revalidation and
-early snapshot endings. The fit and cookie rules apply to both kinds.
+[ADR 0019](../adr/0019-kept-listings-lab-trial.md#decision), use
+[cache §5.6.3](cache.md#563-pages) for page selection and revalidation.
+The fit and cookie rules apply to both kinds.
 
 1. **Positions.** Each fresh page fetches the whole directory, after replay
    if crossed, and decodes it under the fetch's grant (5.8, point 2). A page
@@ -1169,14 +1164,11 @@ early snapshot endings. The fit and cookie rules apply to both kinds.
    for retirement. Keep the permitted link after a reply that passes
    those checks or a matched abort. Neither counts as silence.
 
-   In the lab trial of ADR 0019, settle failed fileserver calls under
-   [cache §5.6.2](cache.md#562-evidence-and-comparison) as well.
    Silence and a malformed answer to the kind call can show that the
    call failed. Neither establishes a break or reset of the directory's
-   promise. The mount keeps no callback trust (5.1, point 5).
-   Keep directory proof only in the lab trial of ADR 0019. The directory's own fetch, grant and tickets are
-   already held. Any received packet that can be a break or reset still
-   goes through the before-drop fence (callbacks.md, 5.1.1, point 2),
+   promise. See 5.1, point 5 for promise retention. The directory's own
+   fetch, grant and tickets are already held. A possible break or reset
+   still goes through the before-drop fence (callbacks.md, 5.1.1, point 2),
    including during the last drain.
 
    **Deferred retirement.** Keep the same live link only for the claim
@@ -1198,9 +1190,8 @@ early snapshot endings. The fit and cookie rules apply to both kinds.
    Inline status brings the server's promises for the listed children.
    `ls -l` earns the same promises today through its per-file status
    calls. A plain listing can now earn them for all its names, up to
-   the entry limit in section 6. The mount drops the promise records,
-   except for the directory proof in the lab trial of ADR 0019.
-   Another client's write may wait for us (ADR 0015, row 7).
+   the entry limit in section 6. The mount drops the children's promise
+   records. Another client's write may wait for us (ADR 0015, row 7).
    Measure that wait at this listing scale before release under row 7.
 
    A break for any such child raises the run-wide suspect count under

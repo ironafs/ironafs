@@ -36,10 +36,9 @@ Status: proposed (2026-12-29). Class S. Numbers 0018 and 0020 are reserved.
    binding, one anonymous context and one read/write volume in the
    isolated lab. Keep one ordinary directory and the page proof named in
    the [cache specification](../specs/cache.md) in client memory. Charge
-   it to the client's single byte account. Apply the cache rules for
-   failed calls and the 30 boot-second cap from each observation's own
-   first send. Each open and server route selection is
-   fresh. Kernel cache lifetimes are zero. Revisit if: paired trials show
+   it to the client's single byte account. Bound reuse to 30 boot seconds
+   from first send. Each open and server route selection is fresh. Kernel
+   cache lifetimes are zero. Revisit if: paired trials show
    stale answers beyond this bound or too few useful repeats, or a
    different kept state or network scope is needed.
 4. **Working.** The trial adds retained state to the lab mount's
@@ -66,7 +65,6 @@ Every other line stands.
 | ADR 0004 O23, “What remains” for network attackers and hostile fileservers (Firm) | State the extra residual for unauthenticated trial proof in Consequences. The threat scope and defences stand. |
 | ADR 0004 O27, points 1 and 3 (Working), OS storage protection | Allow retention of synthetic data without qualifying paging, hibernation and dump protection on the lab machine. |
 | ADR 0004 O50, point 1 (Working), fresh anonymous acceptance line | Add this isolated kept-listing trial. |
-| [ADR 0006](0006-rx-unprotected-packets.md#1-an-unprotected-control-packet-must-match-before-it-acts-and-then-acts-narrowly), decision 1, points 5 and 6 (Firm), call-level ABORT effects | A matched abort that ends a fileserver call also suspends the same server's retained proof in this trial. Point 9 still governs whether the abort can end the call. |
 | [ADR 0016](0016-uncached-mount-listings-and-times.md#decision), point 1 (Firm), snapshot contents, fresh pages, Start comparison and kept-contents lines | Permit the pinned image, compare checked whole fetches even at Start, and apply the trial endings. |
 | ADR 0016, point 3 (Working), closed handle-contents list, current-rights freshness, lifetime and purpose | Add the open's reusable proof and the bounded images and their grants, including beyond the filling handle. |
 | ADR 0015, Prerequisites (Working), lab retention limit, evidence waiver, fresh-answer residual and revisit trigger | Add only the trial's retained state and the evidence and residual below. Idle service follows the existing permission. |
@@ -107,9 +105,12 @@ Reusing locations to choose a server needs its own ADR.
   pages within that bound, in this context, and another forgery can
   repeat it. Equal evidence can hide replacement. Identify the retained
   anonymous mode before mounting.
-- A write claimed in time can finish later. Unrelated breaks, failed
-  calls and observed loss can force fresh work or stop a listing.
-  Revalidation costs four base calls per page.
+- A write claimed in time can finish later. Unrelated breaks and observed
+  loss can force fresh work or stop a listing. Revalidation costs four
+  base calls per page.
+- After a fileserver call ends without an answer or by an abort, a kept
+  page can still be served within its bound if its proof passes the last
+  check.
 - Synthetic bytes can reach swap, a hibernation image or a dump. The
   trial keeps no disk cache or journal. Capacity can force a fresh Start.
 - Without keepalives another writer may wait, as ADR 0015 row 7 records.
@@ -130,13 +131,12 @@ after checked evidence of change.
 | Passages | Trial treatment |
 |---|---|
 | ADR 0004 overview, C20, C22, C23, C27, C31, C32, O23, O27 and O50 | Retention, snapshot life, route observation, slots, callback effects, keepalives, threat residual, storage protection and venue point here. |
-| ADR 0006 decision 1 and first mount §5.10 point 2 | The matched abort effect on retained proof extends only to this trial. |
 | ADR 0015 Prerequisites and ADR 0016 points 1 and 3 | Bound the additional state, fresh-answer residual, evidence and snapshot exceptions. |
 | Callbacks §5.1.1 and the single-threaded mount, Rx Q28, seams §5.4 | The narrower reuse gate and publication check are scoped to the direct lab owner. |
 | First mount §§2–3, 5.1–5.2, 5.5–5.11 and VL/FS §5.7 | The kept answer, the last check, checked changes, grant decisions and venue follow the trial rules. |
 | ADR and specification indexes, cache specification | Index the proposed decision and scope. |
 
-At acceptance mark ADRs 0004, 0006, 0015 and 0016 partly superseded by
+At acceptance mark ADRs 0004, 0015 and 0016 partly superseded by
 0019 for these lines and update their index entries. The maintainer
 checks gates and approves each run. Contributors implement and test
 those rules. Automated checks supply evidence.

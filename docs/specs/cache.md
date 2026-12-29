@@ -21,10 +21,8 @@ and the volume's incarnation.
 ## 2. Scope
 
 In the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md),
-keep one ordinary directory for one anonymous reader on one direct binding
-to one read/write volume. This is the one-volume mode, without crossing
-replay. Other modes follow the [first mount](first-read-only-mount.md).
-Each open and LOOKUP is fresh. Retention is in client memory.
+use the one-volume mode without crossing replay. LOOKUP stays fresh.
+Other modes follow the [first mount](first-read-only-mount.md).
 
 ## 3. The design in short
 
@@ -39,7 +37,8 @@ enumeration pins an image. Fresh revalidation can clear one page for use.
 - A **qualified promise** is one whose form, object scope and expiry
   conversion are established for the trial under
   [callbacks Q1](callbacks.md#13-open-questions), and whose converted
-  lifetime is positive.
+  lifetime is positive. Without a qualified promise, keep no new proof
+  or pin.
 - A **base call** is a location entry, address, status or data call
   needed by the command. Optional kind calls are counted separately.
 - **Wide suspicion** has the meaning in
@@ -70,11 +69,11 @@ No wire or disk layout is introduced.
    existing reply reservation covers encoding. Retention pressure takes
    the fresh path. Required nodes and handles still without room after
    eligible eviction give `Busy` (C11.10).
-2. `[OWN]` Bound reuse at each observation's own first send. Cap it at
-   30 boot seconds, including the two location pairs, status grants and
-   image data. Earlier promise, grant, permit or lab expiry wins. Each
-   proof expires with its earliest supporting observation. Expiry takes
-   effect at equality. Later observations do not renew it.
+2. `[ADR 0019 point 3: Working]` Apply the first-send bound to each
+   supporting observation, including location pairs, grants and image data.
+   Each proof expires at its earliest such deadline or earlier promise,
+   grant, permit or lab expiry. Expiry takes effect at equality. Later
+   observations do not renew it.
 
 ### 5.3 Versions
 
@@ -83,8 +82,8 @@ There is no stored format. Each run starts empty.
 ### 5.4 Decoding
 
 `[ADR 0004 C16.2, C22.6: Firm]` Use the existing status and directory
-checks. Compare whole bytes only
-after those checks, authority and the fetch's own fence have passed.
+checks. Before comparing whole bytes, check authority and the fetch's
+own fence.
 
 ### 5.5 Encoding
 
@@ -100,8 +99,6 @@ fit, position and cookie encoding, including EOF.
    and the image's checked status, grant and data, to their respective
    proof in [first mount §§5.2 and 5.6](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
    Keep the image's file id, kind, extent, version and record count.
-   The snapshot's mark, version, count and furthest accepted position
-   follow the mount. A kept snapshot also records its pin.
 2. `[OWN]` Choose the directory on the first accepted kept Start and
    discard eligible open records for other directories. Release open
    records at finish or release and pins at snapshot end, accepted
@@ -141,18 +138,13 @@ fit, position and cookie encoding, including EOF.
 4. `[ADR 0019 point 2: Firm]` Use
    [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is)
    for location comparisons and all checked incarnation changes.
-   `[ADR 0019 point 3: Working]` At settlement, a fileserver call ending
-   without a checked reply or by a matched abort defeats all kept
-   proof from that server. It changes neither the count nor incarnation
-   and leaves handles, snapshots and bytes in place.
 
 #### 5.6.3 Pages
 
 1. `[OWN]` Start from an eligible image or try a fresh fill. A fill needs
    a qualifying open, positive listing grants on the planning status and
-   the agreeing data reply, and qualified promises. A promise of zero
-   or less supplies no new kept proof or pin. If retention is unavailable
-   or the lower-version rule found file-level ambiguity, Start fresh.
+   the agreeing data reply, and qualified promises. Start fresh if
+   retention is unavailable or a lower version found file-level ambiguity.
    Only an accepted first page sets the snapshot's kind and pin.
    Install a fill only while its proof still passes. A failed Start
    leaves any still-live snapshot.
@@ -169,8 +161,8 @@ fit, position and cookie encoding, including EOF.
 
 ## 6. Arithmetic
 
-`[OWN]` The allowances total 229,376 bytes. Check capacity, offsets
-and counts before use. Use the mount's bounded cookie and clock arithmetic.
+`[OWN]` Check capacity, offsets and counts before use. Use the mount's
+bounded cookie and clock arithmetic.
 
 ## 7. Errors and failure
 
@@ -228,15 +220,14 @@ adds none.
 | CA2, revalidation | After expiry or a count change, equal refetch allows one page in four base calls, EOF included. Zero and negative lifetimes keep nothing. Plant status-only reuse, renewal of the pin, and keeping a zero-second promise. |
 | CA3, incarnation | Check T1–T4, T7 and T8 from a handle and from a caller operation. Require one advance, all volume handles and snapshots ended, and stale for the finder. Repeat with only older open proof, and vary the qualified location fields separately. Plant retirement of only the asking handle or a finder exception. |
 | CA4, claim | Change count and period independently at each open or image 527, at settlement and at claim. Block the first send and then retry. Exercise expiry, loss, socket gap and stop on a zero-RPC page. Plant starting at 533, checking just one proof or skipping either drain. |
-| CA5, rights or failed call | Check denied and undecided status at EOF and abort or silence on a call for another object. Require later revalidation, with pins left for comparison. Plant a still-usable grant or advancing the run count on abort alone. |
+| CA5, rights | Check denied and undecided status at EOF. Require later revalidation, with pins left for comparison. Plant a still-usable grant. |
 | CA6, retry and caps | A fifth pin or two ineligible-for-reclaim slots cause fresh Start. Exercise the pre-write retry and the byte account. Plant reuse of a mark or a second write. |
 | CA7, all images | Start A and pin an image. Count a reset. B's Start returns different bytes of equal version, extent and incarnation. Repeat with expired and unpinned images, and with status that defeats the image. Require T7 before reuse or reclaim. If pressure frees a comparison image early, require fresh only. Also test lower version with and without wide suspicion and the higher-version continuation. |
 
 ## 11. Revisit if
 
 Use [ADR 0019 points 3–4](../adr/0019-kept-listings-lab-trial.md#decision).
-Revisit if the paired runs or a fence fault show that the retained proof
-or fitted reply exceeds the intended bounds.
+Also revisit if a fitted reply exceeds its bounds.
 
 ## 12. Sources
 

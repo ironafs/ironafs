@@ -99,8 +99,7 @@ invariant of the Rx crate, and the crate is written next.
 
 ### 1. An unprotected control packet must match before it acts, and then acts narrowly
 
-**Firm.** See the lab trial exception to points 5 and 6 in
-[ADR 0019](0019-kept-listings-lab-trial.md).
+**Firm.**
 
 The client treats every ABORT, BUSY and CHALLENGE it receives as
 unprotected, at every security class.
