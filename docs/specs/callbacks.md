@@ -669,7 +669,7 @@ is broken.
 These rules cover an owner that services calls between requests and keeps
 no answer, grant or callback trust between them. Lab permission remains
 under ADR 0015, Prerequisites. One owner uses one local endpoint per run.
-If rebind is needed, stop. A new process starts a new run.
+A needed rebind takes first mount 5.10, point 3's terminal stop path.
 Use Rx 5.10, point 11 for idle replies. The daemon's loss, overload
 and submission rules stay under Rx Q28.
 
@@ -680,7 +680,7 @@ refusing, discarding or freeing the affected input. Count repeated events separa
 | Event | When to raise |
 |---|---|
 | Receive | While Open or Closing, before Rx classifies or drops input, count possible initiator DATA from any address, including malformed or truncated input whose type or direction is missing. Exempt only the exact 65538 question of 5.1.1, point 2, by its full shape, also on refusal. This advance records suspicion for every possible break or reset, including silent 205, before any reply or drop. |
-| Loss | On a receive-loss report, before freeing an incomplete call, and before disabling reads while input can still arrive. These are separate events from the original receive. On resumption drain before sending a new validation or claiming an answer. |
+| Loss | On a receive-loss report, and, where supported, before freeing an incomplete call or disabling reads while input can still arrive. These are separate events from the original receive. On resumption drain before sending a new validation or claiming an answer. |
 | Time | Compare every sample with the last checked sample. A rise in `Stamp.episodes` or `Stamp.doubt.boot` advances before work or expiry. These fields include changes detected by helpers. Apply the socket-gap rule below on every sample. |
 | Change | On observed changes to the client's own addresses or routes, a [checked incarnation difference](first-read-only-mount.md#56-where-the-volume-is), entry to Closing or service stop. |
 
@@ -695,13 +695,17 @@ build's evidence. Without a network observer local changes go unseen (#97).
 later of the sample before the last receive that found the socket empty
 (initially the open sample) and the last advance made by this rule.
 Every sample at least 1 boot second past that reference advances the
-count and becomes the counting reference. Every hand-off and final
-claim also requires a receive that found the socket empty less than
-1 boot second ago, measured at its own guard sample. Advancing the count
-does not refresh that evidence. Apply due expiry before input or send
-and check readiness at claim. This replaces the daemon heartbeat for
-this owner. For a terminal clock or counter failure see first mount
-5.10, point 3.
+count and becomes the counting reference. New request hand-offs, callback
+replies and claims of fileserver results need an empty receive whose
+pre-receive sample is less than 1 boot second old at the guard. Startup
+drains before its first hand-off. Opening and advancing supply no empty receive.
+A send blocked by freshness alone stays queued under its own deadline
+until the next empty receive, then checks again. Completion ACKs and
+local refusals without a fileserver result skip the freshness check.
+A socket that is never found empty blocks every hand-off and claim
+subject to this check while that lasts. Apply due expiry before input
+or send and check readiness at claim. This replaces the daemon heartbeat
+for this owner. For terminal stops see first mount 5.10, point 3.
 
 An ACK, PING, ABORT, BUSY, duplicate reply, silence or loss of trust alone
 raises nothing when identified as such. Separate observations of loss
@@ -710,14 +714,16 @@ or change still count.
 **Request checks.** Each fileserver ticket binds the count, period,
 connection, permit, deadline and doubt before the first possible
 hand-off, after the guard sample. Keep tickets through post-send and
-retransmission. A planned send checks every earlier request ticket. Check tickets again on return before use and at claim, including
+retransmission. A planned send checks every earlier request ticket.
+Check tickets again on return before use and at claim, including
 for object-dependent errors. Plain location tickets use first mount
-5.6, point 7. Before claim drain to `WouldBlock` without sending, within
-first mount 5.10, point 5's budget. Apply the count rule to the final
-sample, then check tickets, authority and the live binding and claim
-before the one write, without another input or wait. A full drain
+5.6, point 7. Before claiming a fileserver result, drain to `WouldBlock`
+without sending, within first mount 5.10, point 5's budget. Apply the count
+rule to the final sample, then check tickets, authority and the live
+binding and claim before the one write, without another input or wait. A full drain
 fails the request. The retry rules are first mount 5.6, point 3 and
-5.10, point 2. A retry discards all proof of the crossed request.
+5.10, point 2. The startup repeat discards only the crossed fileserver
+ticket and keeps the plain location tickets.
 
 | Case | Required result | Planted fault |
 |---|---|---|
@@ -727,9 +733,9 @@ fails the request. The retry rules are first mount 5.6, point 3 and
 | Quiet server | Discard or purge exact 65538 without an advance. Late ACK, PING, ABORT, BUSY, duplicate reply and silence leave the count unchanged. | Count every drop or failed call. |
 | Loss | A receive error other than `WouldBlock` or `Interrupted` advances before a later empty receive. During a request it crosses a held ticket. Between requests compare the count. | Ignore a receive error. |
 | Flood | A full drain cannot claim a reply. | Treat the limit as empty. |
-| Clock gap | Count an episode or boot doubt. Sample after two steps of 0.99 s without a receive and count the gap. After a gap advance refuse hand-off until an empty receive, then hand off and stall again. The second gap crosses the ticket. | Reset at step entry or let an advance refresh empty-receive evidence. |
+| Clock gap | Count an episode or boot doubt. Sample after two steps of 0.99 s without a receive and count the gap. Queue the startup send before any empty receive. After a gap, keep the request or idle reply queued until an empty receive, then hand off. A second gap crosses the request ticket. | Reset at step entry, use the open or post-receive sample as empty-receive evidence, or drop the queued send. |
 | Clock fault | Fail a sample before work, at a send guard or during idle wait. Stop before discard and send no further packet. | Retry the wait or send. |
-| Change | Observe a qualified incarnation difference at the location reply before staging. An equal or missing value raises nothing. Exercise route change where observed, and closing and stop with a result staged. | Advance on an equal or missing location value. |
+| Change | A qualified incarnation difference advances at the location reply before use or rejection. An equal or missing value raises nothing. An observed route change, entry to Closing or stop advances and rejects a staged result. | Omit a required advance, or advance on an equal or missing location value. |
 
 #### 5.1.2 The allowlist
 

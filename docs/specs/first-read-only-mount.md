@@ -1147,12 +1147,13 @@ this page's `[OWN]` where no other tag stands.
    Its receive-loss rule also applies during point 5's drain.
    If a sample fails, advance the count before discard and give both
    Rx roles ClockFault. A failed sample or exhausted count or period latches
-   the veto. End the owner and serving process without any further
-   hand-off or device reply, closing the device. This replaces the
-   fault outcomes of 5.2, points 2 and 7.2 and 5.4, point 4 on this
-   path. In the sample-failure cases of F1 and F2 require process exit.
-   The startup repeat of point 2 keeps its deadline and cancellation
-   watch and rebuilds its proof, including its location tickets.
+   the veto. On either fault or a needed rebind, end the owner and serving
+   process without any further hand-off or reply, closing the device.
+   This replaces the fault outcomes of 5.2, points 2 and 7.2 and 5.4, point 4.
+   Require exit without a reply for sample failure in F1 and F2 or count
+   exhaustion in F36. The startup repeat keeps point 2's plain location
+   tickets, deadline and cancellation watch. Discard only the crossed
+   fileserver ticket.
 
 4. **A server's call that comes again** can look new on the sponsored
    path, where the call-number record ends with the sponsor. Apply the
@@ -1166,11 +1167,14 @@ this page's `[OWN]` where no other tag stands.
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
    break counted in the first drain does no harm: no ticket exists yet.
+   A receive error leaves the silent mount's suspect count unchanged, an
+   allowance for the isolated lab only.
 6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
    destination other than the two model endpoints before hand-off, whatever
    a location reply says. The model transport refuses it again as a last
-   guard. In the lab the checks are those of 5.11. A refusal ends an unsent
-   call as `NotSent` and a call that may have sent as `NoReply`.
+   guard. In the lab the checks are those of 5.11. Except for a freshness
+   deferral in point 3, a refusal ends an unsent call as `NotSent` and
+   a call that may have sent as `NoReply`.
 7. **What arrived in the idle interval** `[OWN]`. In the lab mount, count and
    discard queued calls from the server before the next request can start a
    call of its own. Apply the before-drop fence even to these packets. No
@@ -1477,7 +1481,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F16 | many requests that succeed, are refused, come from another uid or uid 0, or fail between `attest` and `answer`. Include a search of a directory whose status would grant it | `Access` for the other uids, nothing minted, no call; never more than one caller record, none after the end | `one_caller_record` | mint for every uid; let search bypass admission; empty the slot after a success only |
 | F17 | an unknown critical extension; an unknown other one, on a success and on a failure (the core called directly) | `NotSupported`; its tag is named both times | `extensions_are_walked` | skip the walk; name tags on success only |
 | F18 | a break waiting since before the request; between status and data; between the parent's contents and the child's status; in the socket at the last check | the count has risen before the first packet leaves, and the request succeeds; then `Stale` each, with no data call, no reference, no answer | `break_at_each_point` | skip either drain; send the data call without its planning ticket; compare the last ticket only |
-| F19 | in each drain: 1,023 receives, then "would block"; 1,024 datagrams, 1,024 errors, or a mixture; the deadline passes in the batch that reaches 1,024. A break behind 1,024 datagrams | goes on; `Stale` with no further receive, and no call if it was the first drain; `TimedOut`. The next request counts the break | `drains_are_bounded` | count datagrams only; read one more to look; look at the number first |
+| F19 | in each drain: 1,023 receives (exempt datagrams in the second drain), then "would block"; 1,024 datagrams, 1,024 errors, or a mixture; the deadline passes in the batch that reaches 1,024. A break behind 1,024 datagrams | goes on; `Stale` with no further receive, and no call if it was the first drain; `TimedOut`. The next request counts the break | `drains_are_bounded` | count datagrams only; read one more to look; look at the number first |
 | F20 | the file changes, its break lost: between two requests, two READs among them | the later one shows the new version whole | `next_request_next_version` | plan from the last request's status |
 | F21 | an absent name, a wrong kind, a link, an unknown kind and a file over the bound, each with a break before the last check, and without. Include search on a file, link and unknown kind | `Stale` each; its own error | `refusals_are_checked` | return the refusal directly |
 | F22 | listing denied, and undecided: at `open_directory`, and in the contents' status of a `lookup` of a present and an absent name, a page and the empty last page | `Access`, no handle, no name shown or denied | `names_need_grant` | let "undecided" pass |

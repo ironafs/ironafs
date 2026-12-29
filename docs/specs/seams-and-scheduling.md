@@ -1152,7 +1152,8 @@ encoding is the simulator's specification's.
    **Direct owner** `[OWN]`. In the evidence program and lab mount,
    `begin(call)`, `turn()` and `take()` are separate owner steps.
    `begin(call)` queues without sending. `turn()` hands off eligible
-   work before reading. `take()` finishes the staged outcome.
+   work before reading. Freshness deferral leaves the send queued and
+   lets the turn read. `take()` finishes the staged outcome.
    When the owner services calls while idle, it runs turns even with no
    request, and before completing local requests. Apply the
    [mount's count rule](callbacks.md#the-single-threaded-mount) to all
@@ -1225,10 +1226,10 @@ encoding is the simulator's specification's.
      prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
      point 11, make one attempt if prepared and report it with `sent`.
      For the lab mount, apply 5.11's checks and refusal outcome.
-     An owner that services calls while idle uses the send rule in Rx
-     5.10, point 11, with the same exclusion against close as outgoing
-     sends. Tick both roles from that guard's stamp and apply any
-     cancellation or retirement before the final checks.
+     For idle service use Rx 5.10, point 11's guard and deferral,
+     with the same exclusion against close as outgoing sends. Tick both
+     roles from the guard's stamp and apply cancellation or retirement
+     before the final checks.
    - At `take()`, drain the call's allowed queued ACKs in order before
      returning or retrying. The lab mount follows 5.11 on refusal,
      including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
@@ -2567,7 +2568,7 @@ listed with its crate.
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
 | C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
-| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | 10.5, point 9 (Callbacks C6, C7 and direct mount cases, and VFS Q9) |
+| C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | 10.5, point 9. Test names follow with the code of Rx Q28. |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
 | C27, point 2 | 5.5, points 4 and 6 | `ironafs-client`: `read::bad_chunk_is_a_miss` (read errors on), `read::any_clean_read_error_is_a_miss` (each `DiskError` kind) |
 | C28, points 3 and 4 | 5.4, points 2 and 4 | `ironafs-client`: `rpc::lifecycle_*` (10.5, point 2), `rpc::send_decided_inside_guard`, `rpc::late_handoff_is_bracketed_and_never_succeeds`, `errors::state_changing_abort_is_ambiguous`, `errors::unprotected_matching_abort_is_ambiguous` |

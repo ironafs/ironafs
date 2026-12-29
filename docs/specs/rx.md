@@ -1383,7 +1383,7 @@ wire fact, since it governs only what IronAFS sends.
     | Valid start while idle, or after socket acceptance of the live reply | Admit and dispatch once, ending any old live call in the same step, even without its ACK. Queue one DATA, sequence 1, flags `0x04`, on the request's wire identity. Commit the identity and watermark at the socket attempt (5.10, point 11). |
     | Start while a live reply still awaits socket acceptance | Count and discard. |
     | Matching plain ACK, reason 8, first 2, N = 0, after acceptance | End the call. Require at least 65 datagram octets (37 body octets), within the datagram cap. Ignore trailer values and any extra octets. Other ACKs, ACKALL and PING neither end the call nor draw a reply. |
-    | No ACK, send refused or failed, or matching ABORT | With no ACK, end by `rx.in.reply_deadline` or earlier under 5.10, point 11. A send refusal, socket error or matching ABORT ends the call immediately and purges the queued reply. The number stays used only after a socket attempt, even on error. BUSY (type 3) is dropped before lookup as `unused_type` (Q1, row 1). Send no retransmission, request ACK, PING, BUSY or ABORT. |
+    | No ACK, send refused or failed, or matching ABORT | With no ACK, end by `rx.in.reply_deadline` or earlier under 5.10, point 11. A send refusal other than freshness deferral (5.10, point 11), a socket error or matching ABORT ends the call immediately and purges the queued reply. The number stays used only after a socket attempt, even on error. BUSY (type 3) is dropped before lookup as `unused_type` (Q1, row 1). Send no retransmission, request ACK, PING, BUSY or ABORT. |
 
     SC10, SB7 and SR4 show the single DATA reply and cumulative ACK.
     SC4 shows call 3 or 4 on the old wire identity after client restart,
@@ -2080,6 +2080,8 @@ Q28. The first anonymous read uses points 1 and 11.
     deadline, doubt and awake ticks. Then check stop, cutoff, Open
     admission, live incoming identity, outgoing eligibility, destination and quotas. Hold the guard
     through the nonblocking attempt without a wait or other input.
+    If only freshness fails, keep the reply queued under its deadline
+    and check again after an empty receive. Other refusals discard it.
     A refusal spends nothing. A full socket (`WouldBlock`) or any socket
     error at the attempt spends the number and
     quotas, ends the call and drops the reply. There is no repeat or
@@ -3331,11 +3333,12 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   **Idle reply cases for a mount.** End the outgoing call before the
   first incoming request, and separately between preparing and sending
   its answer. The answer can leave while the same connection remains
-  eligible. Repeat with a different port, a new connection to the same
-  peer before its first accepted request, deferred retirement, Closing,
-  reply expiry across suspend, boot doubt or a failed guard sample.
-  Require no send in those cases. Force a full socket with a valid guard. Require one spent
-  attempt and no retry. Plant sponsorship by an ended connection,
+  eligible. Retire the outgoing connection while admission stays Open,
+  before the incoming call or between preparing its reply and the send.
+  Repeat with a different port, a new connection before accepted DATA,
+  deferred retirement, Closing, expiry across suspend, boot doubt or a
+  failed guard sample. Require no send. With a valid guard and full
+  socket, require one spent attempt and no retry. Plant sponsorship by an ended connection,
   use of the preparation stamp and retry on a full socket.
 
   **Load measurement for row 3.** In the isolated test venue, for
