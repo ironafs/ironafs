@@ -3,7 +3,7 @@
 
 # The client cache
 
-Status: draft (2026-12-29).
+Status: draft (2026-12-29). Raised in issue #41.
 
 Kind: behaviour. Class: S, because kept names depend on the reader's rights
 and the volume's incarnation.
@@ -26,14 +26,22 @@ Other modes follow the [first mount](first-read-only-mount.md).
 
 ## 3. The design in short
 
-Take a page from current held proof or get it from the server. A kept
+Take a page from retained proof or get it from the server. A kept
 enumeration pins an image. Fresh revalidation can clear one page for use.
 
 ## 4. Terms
 
 - An **image** is the complete checked directory bytes, index, identity
   and proof. A **snapshot** is the handle's enumeration state, with an
-  image pin when kept.
+  image pin when kept. A **local kept page** is served entirely from
+  the kept image without a new server call.
+- **Retained proof** is the checked location pair's tickets, peer, count
+  and admission period, the owner, connections, permits and endpoint
+  generation, and the listing status and grant with promise expiry.
+  It holds each first-send time. An image adds its checked data reply.
+- An **eligible open** is a live handle for an ordinary directory whose
+  own fresh listing status provides a current grant with a qualified
+  promise and whose retained proof fits §5.2 and passes the mount's checks.
 - A **qualified promise** is one whose form, object scope and expiry
   conversion are established for the trial under
   [callbacks Q1](callbacks.md#13-open-questions), and whose converted
@@ -61,7 +69,7 @@ No wire or disk layout is introduced.
    | Two indexes of at most 1,600 records, including dots, at up to 16 bytes each | 51,200 |
    | One whole-fetch comparison buffer | 51,200 |
    | Eight eligible open records and four kept snapshots at 1 KiB each | 12,288 |
-   | Image and attempt metadata, settlement and storage overhead | 12,288 |
+   | Trial location record, image and attempt metadata, settlement and storage overhead | 12,288 |
    | Total | 229,376 (224 KiB) |
 
    Charge reserved capacity and overlapping allocations to the one byte
@@ -95,9 +103,8 @@ fit, position and cookie encoding, including EOF.
 
 #### 5.6.1 State and room
 
-1. `[OWN]` Bind an eligible open's own fresh status and listing grant,
-   and the image's checked status, grant and data, to their respective
-   proof in [first mount §§5.2 and 5.6](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+1. `[OWN]` Bind each open's and image's retained proof under
+   [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
    Keep the image's file id, kind, extent, version and record count.
 2. `[OWN]` Choose the directory on the first accepted kept Start and
    discard eligible open records for other directories. Release open
@@ -142,7 +149,7 @@ fit, position and cookie encoding, including EOF.
 #### 5.6.3 Pages
 
 1. `[OWN]` Start from an eligible image or try a fresh fill. A fill needs
-   a qualifying open, positive listing grants on the planning status and
+   an eligible open, positive listing grants on the planning status and
    the agreeing data reply, and qualified promises. Start fresh if
    retention is unavailable or a lower version found file-level ambiguity.
    Only an accepted first page sets the snapshot's kind and pin.
@@ -218,8 +225,8 @@ adds none.
 |---|---|
 | CA1, fill and repeat | Compare names, order and EOF. The plain 31-base-call model gives 23 cold and 19 on repeat. Plant reuse before acceptance. |
 | CA2, revalidation | After expiry or a count change, equal refetch allows one page in four base calls, EOF included. Zero and negative lifetimes keep nothing. Plant status-only reuse, renewal of the pin, and keeping a zero-second promise. |
-| CA3, incarnation | Check T1–T4, T7 and T8 from a handle and from a caller operation. Require one advance, all volume handles and snapshots ended, and stale for the finder. Repeat with only older open proof, and vary the qualified location fields separately. Plant retirement of only the asking handle or a finder exception. |
-| CA4, claim | Change count and period independently at each open or image 527, at settlement and at claim. Block the first send and then retry. Exercise expiry, loss, socket gap and stop on a zero-RPC page. Plant starting at 533, checking just one proof or skipping either drain. |
+| CA3, incarnation | Vary each recorded location value separately, including the caller's read/write id mismatch. Run each change after an unrelated count advance and separately with an open file. Check T7 and T8 from a handle and a caller. Require first mount §5.6 point 5's result. Plant filtering by count, retiring only the asking handle or letting the finder succeed. |
+| CA4, claim | Change count and period independently at each open or image 527, at settlement and at claim. Block the first send and then retry. Exercise expiry, loss, socket gap and stop on a local kept page. Plant starting at 533, checking just one proof or skipping either drain. |
 | CA5, rights | Check denied and undecided status at EOF. Require later revalidation, with pins left for comparison. Plant a still-usable grant. |
 | CA6, retry and caps | A fifth pin or two ineligible-for-reclaim slots cause fresh Start. Exercise the pre-write retry and the byte account. Plant reuse of a mark or a second write. |
 | CA7, all images | Start A and pin an image. Count a reset. B's Start returns different bytes of equal version, extent and incarnation. Repeat with expired and unpinned images, and with status that defeats the image. Require T7 before reuse or reclaim. If pressure frees a comparison image early, require fresh only. Also test lower version with and without wide suspicion and the higher-version continuation. |
@@ -227,15 +234,27 @@ adds none.
 ## 11. Revisit if
 
 Use [ADR 0019 points 3–4](../adr/0019-kept-listings-lab-trial.md#decision).
-Also revisit if a fitted reply exceeds its bounds.
+Also revisit if a fitted reply exceeds its bounds or if:
+
+- C4.1: a pure crate shows a measured need for a standard-library type
+  that the seams cannot supply.
+- C25: the specification gate shows no reply field tells a restored
+  volume from the original, or shows one that makes C25.3 unnecessarily broad.
+- C26: the specification gate of C25 shows a restore discriminator.
+- C27: M2a measurements show the filesystem-as-index layout or the
+  eviction policy misses its targets on a supported filesystem.
+- C32: M2 measurements against the test cell and through NAT show the
+  intervals serve stale data or cost too many revalidations.
+- ADR 0016 point 3: the specification of such a mount shows that it
+  needs something else, or can do with less.
 
 ## 12. Sources
 
 | Id | Kind | Source, date or locator | Used in |
 |---|---|---|---|
 | A | DECISION | [ADR 0004](../adr/0004-architecture.md), points in §1; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3; [ADR 0019](../adr/0019-kept-listings-lab-trial.md) | 1–9 |
-| B | OWN | [Callbacks](callbacks.md#the-single-threaded-mount), §§5.1.1, 5.1.4 and Q1; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11 and 12.1; [incarnation](volume-incarnation.md), §§4, 5.4 and 5.6 | 4–10 |
-| C | OWN | [VL/FS reads](vl-fs-read.md#57-operation-grants), §5.7 | 5.4, 5.6, 7 |
+| B | DECISION | [Callbacks](callbacks.md#the-single-threaded-mount), §§5.1.1, 5.1.4 and Q1; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11 and 12.1; [incarnation](volume-incarnation.md), §§4, 5.4 and 5.6 | 4–10 |
+| C | DECISION | [VL/FS reads](vl-fs-read.md#57-operation-grants), §5.7 | 5.4, 5.6, 7 |
 
 What was not used. No source of another implementation was used. This
 specification introduces no wire facts.

@@ -1388,6 +1388,7 @@ function, the rights report (point 4), which reads only `caller_access`.
    use it once before the request deadline, without relying on a promise.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
+   For trial listing grants see [cache §5.6.2](cache.md#562-evidence-and-comparison).
 
    The [evidence program](callbacks.md#511-framing-and-registration)
    evaluates `read_directory` from 132's own status before the fetch

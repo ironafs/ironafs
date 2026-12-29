@@ -1183,9 +1183,9 @@ encoding is the simulator's specification's.
    connection's permit and endpoint generation. For an incoming reply
    use its outgoing sponsor, or its eligible fileserver connection
    when servicing calls while idle (Rx 5.10, point 11). For publication
-   check every ticket of the request. For a local kept page in the lab
-   trial of ADR 0019, use the held proof in
-   [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device). Both programs start with `anonymous = "allow"` and
+   check every ticket of the request. For a local kept page use the
+   retained proof in [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+   Both programs start with `anonymous = "allow"` and
    `fips = "auto"`, holds no token and no authenticated intent, and does
    not read the host's FIPS switch. A later change of policy applies as
    point 5 says.

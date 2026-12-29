@@ -522,8 +522,7 @@ is broken.
    **What a fresh read means.** Take each fileserver status, name lookup
    (including absence), listing and data from RPCs of that request.
    In the lab trial of ADR 0019, use the
-   [retained page check](first-read-only-mount.md#52-one-request-from-the-device-to-the-device)
-   for a page from a kept image. Discard the promise words and keep
+   [last check for a local kept page](first-read-only-mount.md#52-one-request-from-the-device-to-the-device). Discard the promise words and keep
    no reusable status, negative entry, data, listing, fetch or grant
    derived from the request, including in the OS, subject to
    [the trial's retained proof](cache.md#56-states-and-ordering). Use zero entry and attribute lifetimes, direct file I/O and
