@@ -3,7 +3,7 @@
 
 # 0019: Kept listings in the anonymous lab trial
 
-Status: proposed (2026-12-29). Raised in issue #41. Class S. Numbers 0018 and 0020 are reserved.
+Status: proposed (2026-12-29). Raised in issue #41. Class S. ADR 0018 is accepted. Number 0020 is reserved for #634.
 
 ## Context
 
@@ -79,22 +79,21 @@ own incarnation check. It sets no limit on which handles may end.
    last check. Show that a recorded change before claim defeats retained
    proof. Show the direct part of Q28 under callbacks §5.1.1, plus ADR 0015
    rows 1, 1a and 2 with retained entries, reusable grants, last drain,
-   settlement and terminal stop included. Waive only suppliers absent
+   settlement and stop included. Repeat the applicable first mount
+   cases F92 to F97 with retained state. Waive only suppliers absent
    from that revision.
 2. **Promise.** Qualify the anonymous directory promise forms, object
    scope and expiry conversion under [callbacks Q1](../specs/callbacks.md#13-open-questions).
    Show expiry at claim and that zero, negative and unqualified lifetimes
    retain nothing.
-3. **Retry.** Review the direct owner and driver's one fresh attempt after
-   a kept-page fence refusal. It must preserve the attestation, reply
-   slot and original deadline, settle the failed attempt unaccepted,
-   end the request once and start at most one device write. Exclude
-   terminal stop, cutoff and the request that found an incarnation change.
-4. **Byte account.** Review the client's single byte account before any
-   retention. Show reserved capacity, overlapping allocations, room
-   for fresh work, charges required by C11.10 and C27.4 or their separately
-   approved replacement, and the measured process bound. TODO(#41)
-   Track the byte-account specification under the cache work.
+3. **Retry.** Show the [first mount §5.5 retry and claim rule](../specs/first-read-only-mount.md#55-what-the-driver-must-offer),
+   including refusal before claim, a stop during fresh work and a
+   fence refusal first found at the last check.
+4. **Byte account.** Before retention, show the trial fits the
+   [process byte account](../specs/process-byte-account.md), including
+   both copies during growth, room for fresh work and startup safety
+   storage. Show refusal and cleanup under pressure, and measure peak
+   charged capacity and anonymous memory as in its §5.
 
 C6.3's directory, incarnation and callback specification gate still
 applies. Measure paired cold and repeated listings, calls and memory.

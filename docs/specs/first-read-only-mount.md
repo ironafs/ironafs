@@ -249,15 +249,17 @@ here within the account and allocate cleanup and safety storage at start.
    **A local kept page** `[ADR 0019, point 1: Firm]` uses this
    check in place of the server-backed handle check of 5.6.
    It has no RPC tickets of this request. Drain and sample under points 7.1
-   and 7.2 and apply the idle owner's count rule at that sample. Use this
-   table in place of points 7.3 to 7.5.
+   and 7.2 and apply the idle owner's count rule at that sample. Require
+   `WouldBlock` within the drain budget of 5.10, point 5. Apply 5.4, point 5
+   for stops, including terminal faults under 5.10, point 3. Use this
+   table in place of points 7.3 to 7.5 and claim under 5.5, point 2.
 
    | Item | Where taken and what to compare | On failure |
    |---|---|---|
    | Count and admission period | Take both at the first hand-off of each proof's own 527 (5.6, point 7). Compare each pair with the owner's current values from hand-off through installation to the claim sample. | `Stale`. |
    | Owner, connections, endpoint generation and permits | Take from each proof's qualified location pair and fileserver connection. Require the same owner and endpoint generation, live links and current permits. Recheck policy for both servers. | `Stale`. |
-   | Admission, stop, lasting veto and service | At claim apply [seams §5.4 point 4](seams-and-scheduling.md#54-the-rpc-interface)'s publication checks for Open admission, stop, veto and service loss. Require a live eligible fileserver connection under [Rx §5.10 point 11](rx.md#510-the-server-role-admission-caps-overload-and-pause). | `Stale`. Terminal stop follows 5.10, point 3. |
-   | Sample, deadline and socket gap | Use the sample of point 7.2 and the idle owner's [socket-gap rule](callbacks.md#the-single-threaded-mount) for a fileserver result. | Apply the clock and cutoff rules. Missing fresh socket evidence gives `Stale`. |
+   | Admission, stop, lasting veto and service | At claim apply [seams §5.4 point 4](seams-and-scheduling.md#54-the-rpc-interface)'s publication checks for Open admission, stop, veto and service loss. Require a live eligible fileserver connection under [Rx §5.10 point 11](rx.md#510-the-server-role-admission-caps-overload-and-pause). | Use the stop path if the loop must end. Otherwise `Stale`. |
+   | Sample, deadline and socket gap | Use the sample of point 7.2 from the same serving clock as both proofs (C37, point 8). Apply the idle owner's [socket-gap rule](callbacks.md#the-single-threaded-mount) for a fileserver result. | Apply the clock and cutoff rules. Missing fresh socket evidence gives `Stale`. |
    | Both proof expiries | The image and the open each have an expiry under [cache §5.2](cache.md#52-caps). Both must be later than the claim sample. | `Stale`. |
    | Authority and page | Match the live handle, binding, reader, generation, incarnation, open right and listing grants, and the Start reservation or cookie and pin. Require the trial location record still held and both proofs still eligible. | Missing open right: `Access`. Finished handle, missing record or changed reservation, cookie, grant or proof: `Stale`. |
 
@@ -542,8 +544,18 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    of the answer follows 5.2, point 7. Call `check` only after encoding,
    then write, settle and end in the usual order, subject to point 5's
    stop check. The lab cutoff is outside this entry point and trait (5.11).
-   The kept-listing trial also needs the
-   [retry gate of ADR 0019](../adr/0019-kept-listings-lab-trial.md#gates).
+
+   **Lab trial of ADR 0019.** On a kept-proof fence refusal inside
+   `answer`, discard the candidate unaccepted and release its
+   reservations before one fresh attempt. Keep the original arrival,
+   deadline, attestation and reply slot. A new Start draws a new mark.
+   A continuation keeps its live cookie and pin. Stop, cutoff and a
+   checked incarnation difference exclude retry.
+   Only the returned completion reaches fit, kinds and encoding.
+   Use the `Held` and `check` rules above. A fence refusal first found
+   by `check` claims an error with `Ok(Some(error))` if the loop can
+   continue. A stop gives `Err(cause)` and takes 5.4, point 5's stop
+   path. Settle a replaced or discarded answer unaccepted.
 3. **The driver's own handle map** (handle number to kind and capability)
    follows 5.2: room before the write, the entry after it, and out again only
    when `release` said yes. A release of the other kind gets `ESTALE`, and
@@ -1309,8 +1321,8 @@ The fit and cookie rules apply to both kinds.
    Silence and a malformed answer to the kind call can show that the
    call failed. Neither establishes a break or reset of the directory's
    promise. See 5.1, point 5 for promise retention. The directory's own
-   fetch, grant and tickets are already held. A possible break or reset
-   still goes through the before-drop fence (callbacks.md, 5.1.1, point 2),
+   fetch, grant and tickets are already held. Every received datagram
+   still goes through the [receive rule](callbacks.md#which-datagrams-raise-the-count),
    including during the last drain.
 
    **Deferred retirement.** Keep the same live link only for the claim
@@ -1373,8 +1385,8 @@ The fit and cookie rules apply to both kinds.
    (`TimedOut`), at the tickets taken so far (`Stale`), and at the number of
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
-   break counted in the first drain cannot cross a ticket from that
-   request. It can cross retained proof in the lab trial of ADR 0019.
+   count advance in the first drain can cross retained proof before
+   page selection in the lab trial of ADR 0019.
    An empty drain establishes only that the socket would block then.
    A reachable read needs the loss evidence in Rx Q28.
    A receive error leaves the silent mount's suspect count unchanged, an

@@ -143,8 +143,7 @@ the lab mount's scope below,
 to show data that is not synthetic, to send to another server or port, to run
 longer than 120 seconds, or to reach a host outside the lab, or a lab run shows
 an old server-backed answer from a request begun after the change took effect
-at the server, subject to the trial residual for local kept pages, or any answer
-that rests on a fileserver ticket although, from
+at the server, or any answer that rests on a fileserver ticket although, from
 that ticket's hand-off to the request's claim sample inclusive, the mount received or observed an event that
 callbacks.md, "The single-threaded mount", requires it to count; or D and A
 supply

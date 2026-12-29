@@ -75,11 +75,12 @@ No wire or disk layout is introduced.
    | Trial location record (788 octets of raw words), image and attempt metadata, settlement and storage overhead | 12,288 |
    | Total | 229,376 (224 KiB) |
 
-   Charge reserved capacity and overlapping allocations to the one byte
-   account before allocating. Reserve fresh room first. The driver's
-   existing reply reservation covers encoding. Retention pressure takes
-   the fresh path. Required nodes and handles still without room after
-   eligible eviction give `Busy` (C11.10).
+   Use the [process byte account](process-byte-account.md), §§2–4,
+   for capacity, overlapping allocations and startup safety storage.
+   Charge the driver's encoding scratch and reply copy under §3 of
+   that specification. Reserve fresh room first. Retention pressure
+   takes the fresh path. Required nodes and handles still without room
+   after eligible eviction give `Busy` (C11.10).
 2. `[ADR 0019 point 3: Working]` Apply the first-send bound to each
    supporting observation, including location pairs, grants and image data.
    Each proof expires at its earliest such deadline or earlier promise,
@@ -163,11 +164,9 @@ fit, position and cookie encoding, including EOF.
    for EOF. Apply §5.6.2 to each reply. If fresh proof passes, equal
    incarnation, version, extent and bytes permit this server-backed page
    alone under its single-use grant. The pin remains and gains no new proof.
-3. `[OWN]` Use the mount's claim and accepted-write settlement. On an
-   unaccepted attempt release its reservations and spend any drawn mark.
-   The [retry gate](../adr/0019-kept-listings-lab-trial.md#gates) bounds
-   a fresh retry. A retrying Start draws a new mark. A continuation
-   retains its live cookie and pin.
+3. `[OWN]` Use [first mount §5.5](first-read-only-mount.md#55-what-the-driver-must-offer)
+   for retry, claim and settlement. Spend any drawn mark even if the
+   attempt is unaccepted.
 
 ## 6. Arithmetic
 
@@ -229,9 +228,9 @@ adds none.
 | CA1, fill and repeat | Compare names, order and EOF. The plain 31-base-call model gives 23 cold and 19 on repeat. Plant reuse before acceptance. |
 | CA2, revalidation | After expiry or a count change, equal refetch allows one page in four base calls, EOF included. Zero and negative lifetimes keep nothing. Plant status-only reuse, renewal of the pin, and keeping a zero-second promise. |
 | CA3, incarnation | In accepted entries vary one word at a time: each id or candidate id word, the site count, a used row's identity and flags, and a word of unknown meaning. Repeat after a count advance and separately with a file open. Include a caller id mismatch, T7 and T8 from handles and callers, and a release flag and an unqualified layout, each before and after record creation. Change the volume while only a file handle is open and no record exists. Drop and recreate the record after the last image and eligible open go. Try two entries in one request, a failed ticket and a difference with an unusable site. Check first mount §5.6 point 5. Plant a count filter or partial retirement. |
-| CA4, claim | Change count and period independently at each open or image 527, at settlement and at claim. Block the first send and then retry. Exercise expiry, loss, socket gap and stop on a local kept page. Plant starting at 533, checking just one proof or skipping either drain. |
+| CA4, claim | Change count and period independently at each open or image 527, at settlement and at claim. Block the first send and then retry. Apply the packet cases of F92 during both drains. Exercise expiry, loss, socket gap and the stops of F96 and F97 on a local kept page. Plant starting at 533, checking just one proof or skipping either drain. |
 | CA5, rights | Check denied and undecided status at EOF. Require later revalidation, with pins left for comparison. Plant a still-usable grant. |
-| CA6, retry and caps | A fifth pin or two ineligible-for-reclaim slots cause fresh Start. Exercise the pre-write retry and the byte account. Plant reuse of a mark or a second write. |
+| CA6, retry and caps | A fifth pin or two ineligible-for-reclaim slots cause fresh Start. Exercise the retry in first mount §5.5 and the process byte account. Plant reuse of a mark, retry after `check` or a second write. |
 | CA7, all images | Start A and pin an image. Count a reset. B's Start returns different bytes of equal version, extent and incarnation. Repeat with expired and unpinned images, and with status that defeats the image. Require T7 before reuse or reclaim. If pressure frees a comparison image early, require fresh only. Also test lower version with and without wide suspicion and the higher-version continuation. |
 
 ## 11. Revisit if
