@@ -738,7 +738,19 @@ fn merge_poll_supplement(
     };
     match appendix_under(&supplement, POLL_SUPPLEMENT_APPENDIX) {
         Ok(extra) => {
+            let mut saw_poll = false;
             for row in extra {
+                if row.id != POLL_SITE_ID {
+                    violations.push(Violation::SupplementAppendix {
+                        adr: POLL_SUPPLEMENT_ADR,
+                        problem: format!(
+                            "the supplement must hold only {POLL_SITE_ID}, found {}",
+                            row.id
+                        ),
+                    });
+                    continue;
+                }
+                saw_poll = true;
                 if rows.iter().any(|existing| existing.id == row.id) {
                     violations.push(Violation::SupplementAppendix {
                         adr: POLL_SUPPLEMENT_ADR,
@@ -750,6 +762,12 @@ fn merge_poll_supplement(
                 } else {
                     rows.push(row);
                 }
+            }
+            if !saw_poll {
+                violations.push(Violation::SupplementAppendix {
+                    adr: POLL_SUPPLEMENT_ADR,
+                    problem: format!("the supplement is missing {POLL_SITE_ID}"),
+                });
             }
             true
         }

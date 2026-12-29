@@ -9,7 +9,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     os::unix::ffi::OsStrExt,
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -275,10 +275,9 @@ enum Flood {
 }
 
 /// Sends more datagrams at a time than the program reads in one turn, until
-/// `done`, and returns how many it sent.
-fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool) -> u32 {
+/// `done`, and counts them in `sent`.
+fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool, sent: &AtomicU32) {
     let random = SeededRng::new(5);
-    let mut sent = 0;
     while !done.load(Ordering::Relaxed) {
         for _ in 0..100 {
             let mut bytes = match kind {
@@ -292,7 +291,9 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool) -> u32 {
                     };
                     vec![0; usize::from(size[0]) + more]
                 }
-                Flood::Starts => question_packet(1 + sent % 1_000, "213 question"),
+                Flood::Starts => {
+                    question_packet(1 + sent.load(Ordering::Relaxed) % 1_000, "213 question")
+                }
             };
             if kind != Flood::Starts {
                 random.fill(&mut bytes).unwrap();
@@ -301,11 +302,11 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool) -> u32 {
                 }
             }
             // The program may not listen yet, or no longer.
-            sent += u32::from(socket.send_to(&bytes, (LOCAL, 7001)).is_ok());
+            let accepted = socket.send_to(&bytes, (LOCAL, 7001)).is_ok();
+            sent.fetch_add(u32::from(accepted), Ordering::Relaxed);
         }
         thread::sleep(Duration::from_millis(2));
     }
-    sent
 }
 
 #[test]
@@ -335,6 +336,7 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             socket.set_nonblocking(true).unwrap();
         }
         let done = AtomicBool::new(false);
+        let sent = AtomicU32::new(0);
         let mut model = Model::new(FILESERVER, Reply::Directory);
         let file;
         let expected = match prefix.first() {
@@ -350,14 +352,20 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             _ => NAMES,
         };
         let begun = Instant::now();
-        let (output, sent) = thread::scope(|scope| {
-            let sender = scope.spawn(|| flood(kind, &stranger, &done));
+        let output = thread::scope(|scope| {
+            scope.spawn(|| flood(kind, &stranger, &done, &sent));
             let spawned = program(prefix).stdout(Stdio::piped()).spawn().unwrap();
             let mut child = Program(Some(spawned));
             let mut bytes = [0; 2048];
             while child.0.as_mut().unwrap().try_wait().unwrap().is_none()
                 && begun.elapsed() < Duration::from_secs(130)
             {
+                // The first answer waits for the flood, so that no read is over
+                // before it.
+                if sent.load(Ordering::Relaxed) <= 100 {
+                    thread::sleep(Duration::from_micros(200));
+                    continue;
+                }
                 for socket in &servers {
                     let Ok((len, source)) = socket.recv_from(&mut bytes) else {
                         continue;
@@ -373,9 +381,10 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             done.store(true, Ordering::Relaxed);
             let mut child = child.0.take().unwrap();
             let _ = child.kill(); // Without effect on a program that ended.
-            (child.wait_with_output().unwrap(), sender.join().unwrap())
+            child.wait_with_output().unwrap()
         });
         let elapsed = begun.elapsed();
+        let sent = sent.into_inner();
         let report = String::from_utf8(output.stderr).unwrap();
         println!("{kind:?} silent={silent}: {elapsed:?}, {sent} sent, {report}");
         assert!(sent > 100, "{kind:?}");

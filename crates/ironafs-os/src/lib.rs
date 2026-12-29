@@ -114,9 +114,11 @@ mod mem_wipe;
 #[cfg(target_os = "linux")]
 mod unix_nodump;
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
+#[cfg(not(miri))]
 mod tests;
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
+#[cfg(not(miri))]
 use tests::determinism;
 
 pub use clock::{ClockError, OsClock};

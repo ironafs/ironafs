@@ -54,7 +54,8 @@ impl fmt::Debug for Received {
     }
 }
 
-/// I/O supplied by the wrapper. Both operations return without waiting.
+/// I/O supplied by the wrapper. Sends and receives return without waiting;
+/// [`Datagram::wait_read`] is an optional bounded readability wait.
 pub trait Datagram {
     /// Reads one datagram, keeping its prefix even on truncation.
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received>;
@@ -82,8 +83,9 @@ pub trait Datagram {
         false
     }
 
-    /// Waits at most 1 ms for readability without changing socket mode or
-    /// consuming any payload. Default: `Ok(WaitRead::Unsupported)`.
+    /// Requests one 1 ms readability wait without changing socket mode or
+    /// consuming any payload; kernel rounding and scheduling can delay the
+    /// return. Default: `Ok(WaitRead::Unsupported)`.
     ///
     /// # Errors
     ///

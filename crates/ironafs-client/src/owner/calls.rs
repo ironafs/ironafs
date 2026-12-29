@@ -418,7 +418,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     pub(super) fn poll(&mut self, cancel: &dyn Watch) -> Result<(), NotSentCause> {
-        // Step 1: entry cancel, save dues, sample and tick, then recheck.
+        // Entry cancellation precedes sampling and ticking; retaining pre-tick
+        // dues ensures a due consumed by the tick still returns to the turn.
         if cancel.is_set() {
             return Ok(());
         }
@@ -436,7 +437,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Ok(());
         }
 
-        // Step 2: check socket-wait candidacy without sampling or waiting.
+        // Gate socket-wait candidacy without sampling or waiting so clock-only
+        // transports keep their exact sample and clock-wait sequence.
         let current = self.due();
         let opted_in = !self.read_wait.unsupported && self.io.can_wait_read();
         let candidate = opted_in
@@ -448,7 +450,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return self.clock_wait(cancel, arrival, current);
         }
 
-        // Step 3: fresh admission sample with cutoff and two-clock guard.
+        // Fresh admission sample with lab cutoff and two-clock guard before
+        // asking the socket for a single 1 ms readability wait.
         let fresh = self.sample()?;
         let clock_changed = fresh.doubt != arrival.doubt
             || fresh.boot < arrival.boot
@@ -462,19 +465,19 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         let result = self.io.wait_read();
 
-        // Step 4: opted-in Unsupported falls back from the tick stamp and is
-        // remembered as clock-only for this owner.
+        // Anchor an Unsupported fallback to the tick stamp and remember this
+        // transport as clock-only for the rest of the owner's lifetime.
         if matches!(result, Ok(WaitRead::Unsupported)) {
             self.read_wait.unsupported = true;
             return self.clock_wait(cancel, arrival, current);
         }
 
-        // Step 5: lab cutoff first, then pacing, then one hint for a
-        // non-interruption error, then return to the turn.
+        // Apply the lab cutoff before mutating pacing or hints. A TimedOut wait
+        // already spent its millisecond, so only other results arm pacing.
         if self.send_limit.is_some() {
             self.sample()?;
         }
-        self.read_wait.pace_next = true;
+        self.read_wait.pace_next = !matches!(result, Ok(WaitRead::TimedOut));
         if let Err(kind) = result
             && kind != std::io::ErrorKind::Interrupted
         {

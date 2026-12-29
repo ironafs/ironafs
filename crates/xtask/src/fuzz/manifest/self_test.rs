@@ -1137,7 +1137,7 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     report(format!(
         "{CHECK} --self-test: all {} clean cases passed and all {} planted cases failed as planted",
         allocation_limits.len() + 3,
-        CASES.len() + 3
+        CASES.len() + 4
     ))
 }
 
@@ -1204,6 +1204,43 @@ fn run_poll_supplement_cases(
             ));
         }
         Ok(_) => return Err(Error::self_test(CHECK, duplicate_supplement, Vec::new())),
+    }
+    let swapped_supplement = "swapped site rows leaving the union unchanged while ADR 0017 no longer owns linux-poll-read";
+    match judge(
+        dir,
+        When::Before,
+        |dir| {
+            implement_poll_read(dir)?;
+            edit(
+                dir,
+                ADR,
+                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
+                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
+            )?;
+            edit(
+                dir,
+                POLL_SUPPLEMENT_ADR,
+                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
+                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
+            )
+        },
+        MEMBERS,
+    )? {
+        Err(found)
+            if found.iter().any(|violation| {
+                matches!(
+                    violation,
+                    Violation::SupplementAppendix { adr, problem }
+                        if *adr == POLL_SUPPLEMENT_ADR && problem.contains("linux-poll-read")
+                )
+            }) =>
+        {
+            report(format!("caught: {swapped_supplement}"))?;
+        }
+        Err(found) => {
+            return Err(Error::self_test_findings(CHECK, swapped_supplement, &found));
+        }
+        Ok(_) => return Err(Error::self_test(CHECK, swapped_supplement, Vec::new())),
     }
     Ok(())
 }

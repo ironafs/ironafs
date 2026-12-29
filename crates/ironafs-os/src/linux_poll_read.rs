@@ -14,7 +14,8 @@
 //! [`PollReadError::Failed`]. Every non-`-1` `(status, revents)` pair is
 //! passed to safe [`crate::poll_read::checked`]. Every result is a hint
 //! only. A rejected datagram can produce readiness without a successful
-//! receive. It does not restart a poll timeout. Kernel rounding and
+//! receive. Non-renewal under rejected ingress was observed in the Linux
+//! Arm64 test; see ADR 0005, sheet 30, for x86-64. Kernel rounding and
 //! scheduling can delay the return.
 
 mod abi;

@@ -73,10 +73,17 @@ impl From<RpcError> for OpenRefusal {
     }
 }
 
+/// Owner-local state for the optional single-socket readability wait.
 #[derive(Default)]
-pub(super) struct ReadWait {
-    pub(super) pace_next: bool,
-    pub(super) unsupported: bool,
+struct ReadWait {
+    /// Set after any supported socket wait except `TimedOut` (which already
+    /// used its millisecond). Cleared at raw `Io::Accepted` in
+    /// `Owner::receive(None)` for a live handed call, or when `clock_wait`
+    /// returns cleanly without a clock fault.
+    pace_next: bool,
+    /// Latched once an opted-in transport returns `WaitRead::Unsupported`, so
+    /// later idle polls skip the fresh socket-wait admission sample.
+    unsupported: bool,
 }
 
 /// Owns the machines and orders every hand-off, verdict and fence.
@@ -166,7 +173,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         })
     }
 
-    pub(super) fn is_live_handed_call(&self) -> bool {
+    /// Whether an active call has been handed to the transport and has not
+    /// yet staged an outcome.
+    fn is_live_handed_call(&self) -> bool {
         self.active
             .as_ref()
             .is_some_and(|call| call.handed && call.outcome.is_none())

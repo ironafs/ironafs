@@ -3,10 +3,10 @@
 
 //! The checked owner's arbitration with scripted socket outcomes.
 
+use core::net::{Ipv4Addr, SocketAddrV4};
 use std::{
     collections::VecDeque,
     io::ErrorKind,
-    net::{Ipv4Addr, SocketAddrV4},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
 };
 

@@ -1456,12 +1456,15 @@ encoding is the simulator's specification's.
    stamp and remember it as clock-only for this owner (skipping step 3);
    (5) on any other result,
    in the lab sample and apply the cutoff first, then set the owner's
-   pacing flag, then count one hint for a non-interruption error
+   pacing flag unless the wait returned `TimedOut`, then count one hint
+   for a non-interruption error
    (`Interrupted` is an ordinary result with no hint), then return to
    the turn. Keep one pacing flag, initially clear, and clear it when
-   the following plain live receive turn consumes a datagram (even if
+   the following plain live receive turn for a live handed call consumes
+   a datagram (even if
    truncated, discarded or refused) or when the clock wait returns
-   without a clock fault; `WouldBlock`, an OS error, a due-now exit and
+   without a clock fault; `WouldBlock`, an OS error, a due-now exit,
+   a turn with no live handed call and
    a publication or idle drain do not clear it. In the Linux Arm64
    rejected-ingress test, `poll` did not restart its requested timeout.
    Repeat on x86-64 or record MISSING under sheet 30. Kernel rounding

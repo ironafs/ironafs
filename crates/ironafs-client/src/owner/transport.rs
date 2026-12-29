@@ -441,7 +441,7 @@ impl<D: Datagram> Owner<'_, D> {
                 return Ok(Io::Error(kind));
             }
             Io::Accepted(read) => {
-                if drained.is_none() {
+                if drained.is_none() && self.is_live_handed_call() {
                     self.read_wait.pace_next = false;
                 }
                 read

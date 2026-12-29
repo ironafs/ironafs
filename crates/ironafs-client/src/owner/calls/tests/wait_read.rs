@@ -489,22 +489,23 @@ fn step5_lab_cutoff_runs_before_pacing_and_hint_and_interrupted_does_not_hint() 
     );
     assert_eq!(owner.socket_hints(), 0, "cutoff must precede counting hint");
 
-    // Non-lab outcomes: Interrupted does not hint; hard errors hint once each.
+    // Non-lab outcomes: TimedOut leaves pacing clear; all others set pacing;
+    // Interrupted does not hint; hard errors hint once each.
     let site = Site::new();
     let clock = ScriptClock::new(&site.clock);
     let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(5), None);
-    for (outcome, expected_hints) in [
-        (Ok(WaitRead::Ready), 0),
-        (Ok(WaitRead::TimedOut), 0),
-        (Ok(WaitRead::Interrupted), 0),
-        (Err(ErrorKind::Interrupted), 0),
-        (Err(ErrorKind::Other), 1),
-        (Err(ErrorKind::ConnectionReset), 2),
+    for (outcome, expected_paced, expected_hints) in [
+        (Ok(WaitRead::Ready), true, 0),
+        (Ok(WaitRead::TimedOut), false, 0),
+        (Ok(WaitRead::Interrupted), true, 0),
+        (Err(ErrorKind::Interrupted), true, 0),
+        (Err(ErrorKind::Other), true, 1),
+        (Err(ErrorKind::ConnectionReset), true, 2),
     ] {
         owner.read_wait.pace_next = false;
         owner.io.wait_results.push_back(outcome);
         assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
-        assert!(owner.read_wait.pace_next);
+        assert_eq!(owner.read_wait.pace_next, expected_paced);
         assert_eq!(owner.socket_hints(), expected_hints);
     }
 }
@@ -624,7 +625,7 @@ fn step5_readable_without_consumption_paces_through_clock_wait_before_repolling(
     assert!(!owner.read_wait.pace_next);
 
     // Clean clock wait cleared pacing: a second socket wait is now permitted.
-    owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
+    owner.io.wait_results.push_back(Ok(WaitRead::Ready));
     assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
     assert_eq!(owner.io.wait_calls, 2);
     assert!(owner.read_wait.pace_next);
@@ -635,4 +636,290 @@ fn step5_readable_without_consumption_paces_through_clock_wait_before_repolling(
     assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
     assert_eq!(owner.io.wait_calls, 2);
     assert_eq!(clock.waits(), waits);
+}
+
+fn schedule_delayed_ack(owner: &mut Owner<'_, WaitSocket>) {
+    let mut partial = owner.io.sent.last().unwrap()[..28].to_vec();
+    partial[21] = 0;
+    partial.push(b'a');
+    owner.io.reads.push_back(Io::Accepted((
+        Received {
+            len: partial.len(),
+            cut: false,
+            local: LOCAL,
+            peer: Peer(FILE.into()),
+        },
+        partial,
+    )));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+}
+
+#[test]
+fn step5_no_active_turn_consumption_does_not_clear_pacing() {
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+
+    // Empty readiness wake arms pacing, then cancel settles the call.
+    owner.io.wait_results.push_back(Ok(WaitRead::Ready));
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert!(owner.read_wait.pace_next);
+    cancel.fire();
+    assert!(!owner.turn());
+    assert!(owner.take().is_some());
+    assert!(owner.active.is_none());
+    assert!(owner.read_wait.pace_next);
+
+    // A public turn with no active call consumes a datagram through
+    // receive(None), which must NOT clear pacing.
+    owner.io.reads.push_back(Io::Accepted((
+        Received {
+            len: 4,
+            cut: false,
+            local: LOCAL,
+            peer: Peer(FILE.into()),
+        },
+        b"junk".to_vec(),
+    )));
+    let _ = owner.turn();
+    assert!(
+        owner.read_wait.pace_next,
+        "no-active turn consumption must not clear pacing"
+    );
+
+    // Next handed call's first eligible pause must use the clock path.
+    let conn2 = owner
+        .open(
+            Server::File,
+            Peer(FILE.into()),
+            ironafs_rx::ServiceId(1),
+            &ironafs_rx::NullClass,
+        )
+        .unwrap();
+    let mut call2 = site.read(conn2, Server::File, Duration::from_secs(60));
+    let cancel2 = Arc::new(Flag::default());
+    call2.cancel = cancel2.clone();
+    owner.begin(call2).unwrap();
+    assert!(owner.turn());
+    assert!(owner.is_live_handed_call());
+    clock.reset_counts();
+    let waits_before = owner.io.wait_calls;
+    assert_eq!(owner.poll(cancel2.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, waits_before);
+    assert_eq!(clock.waits(), 1);
+    assert!(!owner.read_wait.pace_next);
+}
+
+#[test]
+fn step2_and_step3_separate_awake_boot_and_current_dues() {
+    // 1. Only awake due under 10 ms (100 ms delayed ACK; boot deadline is 60 s).
+    for step3 in [false, true] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+        schedule_delayed_ack(&mut owner);
+        clock.reset_counts();
+        let base = site.clock.sample().unwrap();
+        let (due_boot, due_awake) = owner.due();
+        assert_eq!(
+            due_awake.unwrap().checked_duration_since(base.awake),
+            Some(Duration::from_millis(100))
+        );
+        assert!(
+            due_boot.unwrap().checked_duration_since(base.boot).unwrap() >= Duration::from_secs(50)
+        );
+        let just_under = Duration::from_millis(90) + Duration::from_nanos(1);
+        if step3 {
+            clock.push_sample(SampleStep::Override(Ok(base)));
+            clock.push_sample(SampleStep::Advance(just_under));
+        } else {
+            site.advance(just_under);
+        }
+        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.io.wait_calls, 0);
+        assert_eq!(clock.waits(), usize::from(!step3));
+        assert_eq!(clock.samples(), 2);
+    }
+
+    // 2. Only boot due under 10 ms (5 s boot deadline; awake heard is >= 12 s).
+    for step3 in [false, true] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(5), None);
+        let base = site.clock.sample().unwrap();
+        let (due_boot, due_awake) = owner.due();
+        let boot_rem = due_boot.unwrap().checked_duration_since(base.boot).unwrap();
+        let awake_rem = due_awake
+            .unwrap()
+            .checked_duration_since(base.awake)
+            .unwrap();
+        assert_eq!(boot_rem, Duration::from_secs(5));
+        assert!(awake_rem >= Duration::from_secs(10));
+        let advance =
+            boot_rem.checked_sub(Duration::from_millis(10)).unwrap() + Duration::from_nanos(1);
+        if step3 {
+            clock.push_sample(SampleStep::Override(Ok(base)));
+            clock.push_sample(SampleStep::Advance(advance));
+        } else {
+            site.advance(advance);
+        }
+        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.io.wait_calls, 0);
+        assert_eq!(clock.waits(), usize::from(!step3));
+        assert_eq!(clock.samples(), 2);
+    }
+
+    // 3. Only current set is near in Step 3: saved dues stay > 10 s away while
+    // Acceptor::tick adds a 1 s boot wait due during Step 1.
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+    let _ = owner.acceptor.tick(None);
+    let base = site.clock.sample().unwrap();
+    let (saved_boot, saved_awake) = owner.due();
+    assert!(
+        saved_boot
+            .unwrap()
+            .checked_duration_since(base.boot)
+            .unwrap()
+            >= Duration::from_secs(50)
+    );
+    assert!(
+        saved_awake
+            .unwrap()
+            .checked_duration_since(base.awake)
+            .unwrap()
+            >= Duration::from_secs(10)
+    );
+    clock.push_sample(SampleStep::Override(Ok(base)));
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(991)));
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, 0);
+    assert_eq!(clock.waits(), 0);
+    assert_eq!(clock.samples(), 2);
+}
+
+#[test]
+fn step2_and_step3_exact_10ms_boundary_admits_socket_wait() {
+    // Exact 10 ms boundary admits the socket wait (both awake-only and boot-only).
+    for (boot_only, step3) in [(false, false), (false, true), (true, false), (true, true)] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let dur = if boot_only {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(60)
+        };
+        let (mut owner, cancel) = live_handed(&site, &clock, true, dur, None);
+        if !boot_only {
+            schedule_delayed_ack(&mut owner);
+            clock.reset_counts();
+        }
+        let base = site.clock.sample().unwrap();
+        let advance = if boot_only {
+            Duration::from_secs(5)
+                .checked_sub(Duration::from_millis(10))
+                .unwrap()
+        } else {
+            Duration::from_millis(90)
+        };
+        if step3 {
+            clock.push_sample(SampleStep::Override(Ok(base)));
+            clock.push_sample(SampleStep::Advance(advance));
+        } else {
+            site.advance(advance);
+        }
+        owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
+        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.io.wait_calls, 1);
+        assert_eq!(clock.waits(), 0);
+    }
+}
+
+#[test]
+fn step3_lab_cutoff_and_failed_fresh_sample_skip_waiting() {
+    // Lab cutoff on the fresh sample (Sample #2) stops before wait_read.
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, cancel) = live_handed(
+        &site,
+        &clock,
+        true,
+        Duration::from_secs(60),
+        Some(Duration::from_millis(50)),
+    );
+    let base = site.clock.sample().unwrap();
+    clock.push_sample(SampleStep::Override(Ok(base)));
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(50)));
+    let stopped = catch_unwind(AssertUnwindSafe(|| {
+        let _ = owner.poll(cancel.as_ref());
+    }))
+    .unwrap_err();
+    assert_eq!(
+        stopped.downcast::<SendCutoff>().ok().map(|r| *r),
+        Some(SendCutoff::Mark)
+    );
+    assert_eq!(owner.io.wait_calls, 0);
+    assert_eq!(clock.waits(), 0);
+
+    // Failed fresh sample (Sample #2) returns ClockFailed, stages fault, no wait.
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+    let base = site.clock.sample().unwrap();
+    clock.push_sample(SampleStep::Override(Ok(base)));
+    clock.push_sample(SampleStep::Override(Err(ClockError::new(
+        ironafs_time::ClockKind::Boot,
+    ))));
+    assert_eq!(owner.poll(cancel.as_ref()), Err(NotSentCause::ClockFailed));
+    assert_eq!(owner.io.wait_calls, 0);
+    assert_eq!(clock.waits(), 0);
+    assert!(owner.active.as_ref().unwrap().outcome.is_some());
+}
+
+#[test]
+fn step5_consecutive_timeouts_ask_socket_twice_with_checks_and_cancel_between_them() {
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+
+    owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
+    owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
+
+    // First timeout leaves pacing clear.
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, 1);
+    assert_eq!(clock.waits(), 0);
+    assert_eq!(clock.samples(), 2);
+    assert!(!owner.read_wait.pace_next);
+
+    // Second consecutive timeout asks the socket again, taking fresh Step 1
+    // and Step 3 samples (and running cancel + due checks) in between.
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, 2);
+    assert_eq!(clock.waits(), 0);
+    assert_eq!(clock.samples(), 4);
+    assert!(!owner.read_wait.pace_next);
+
+    // A cancel set after TimedOut wins immediately before another poll.
+    cancel.fire();
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, 2);
+    assert_eq!(clock.waits(), 0);
+    assert_eq!(clock.samples(), 4);
+
+    // A due moving under 10 ms after TimedOut takes the clock wait instead.
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
+    schedule_delayed_ack(&mut owner);
+    clock.reset_counts();
+    owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, 1);
+    assert!(!owner.read_wait.pace_next);
+    site.advance(Duration::from_millis(91));
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, 1);
+    assert_eq!(clock.waits(), 1);
 }

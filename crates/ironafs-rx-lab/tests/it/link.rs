@@ -393,23 +393,27 @@ fn neither_guard_hands_packets_to_the_wrong_address_or_port_for_either_server() 
     owner_refuses(Server::File, endpoints[0], &mut location);
 }
 
-struct SleepingClock<'a>(&'a SeededClock);
+struct SleepingClock<'a> {
+    inner: &'a SeededClock,
+    waits: std::sync::atomic::AtomicUsize,
+    entered: Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Clock for SleepingClock<'_> {
     fn boot(&self) -> Result<BootInstant, ironafs_time::ClockError> {
-        self.0.boot()
+        self.inner.boot()
     }
 
     fn awake(&self) -> Result<AwakeInstant, ironafs_time::ClockError> {
-        self.0.awake()
+        self.inner.awake()
     }
 
     fn wall(&self) -> Result<WallTime, ironafs_time::ClockError> {
-        self.0.wall()
+        self.inner.wall()
     }
 
     fn sample(&self) -> Result<ironafs_time::Stamp, ironafs_time::ClockError> {
-        self.0.sample()
+        self.inner.sample()
     }
 
     fn wait(
@@ -418,47 +422,127 @@ impl Clock for SleepingClock<'_> {
         deadline: &Deadline,
         cancel: &dyn ironafs_time::Watch,
     ) -> ironafs_time::Waited {
+        use std::sync::atomic::Ordering;
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        self.entered.store(true, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(1));
-        self.0.wait(signal, deadline, cancel)
+        self.inner.wait(signal, deadline, cancel)
     }
+}
+
+/// Delegates to a real [`Link`] while signalling when the owner enters
+/// `wait_read` so the responder can hold its reply until the wait is active.
+struct WaitProbe {
+    link: Link,
+    waited: Arc<std::sync::atomic::AtomicUsize>,
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    saw_unsupported: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Datagram for WaitProbe {
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        self.link.receive(bytes)
+    }
+
+    fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        self.link.send(local, peer, bytes)
+    }
+
+    fn send_checked(
+        &mut self,
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    ) -> CheckedSend<Io<()>> {
+        self.link.send_checked(local, peer, bytes, endpoints, time)
+    }
+
+    fn can_wait_read(&self) -> bool {
+        self.link.can_wait_read()
+    }
+
+    fn wait_read(&mut self) -> Result<ironafs_client::WaitRead, ErrorKind> {
+        use std::sync::atomic::Ordering;
+        self.waited.fetch_add(1, Ordering::SeqCst);
+        self.entered.store(true, Ordering::SeqCst);
+        let result = self.link.wait_read();
+        if matches!(result, Ok(ironafs_client::WaitRead::Unsupported)) {
+            self.saw_unsupported.store(true, Ordering::SeqCst);
+        }
+        result
+    }
+}
+
+fn serve_one_reply_after_wait(
+    mut server: Link,
+    client_address: Peer,
+    gate: &std::sync::atomic::AtomicBool,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    use std::sync::atomic::Ordering;
+
+    let mut bytes = [0; PACKET_MAX + 1];
+    for _ in 0..2_000 {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        match server.receive(&mut bytes) {
+            Io::Accepted(request) => {
+                assert_eq!(request.peer, client_address);
+                let mut armed = false;
+                for _ in 0..2_000 {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if gate.load(Ordering::SeqCst) {
+                        armed = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                assert!(armed, "owner did not enter the expected wait before reply");
+                let mut reply = bytes[..28].to_vec();
+                reply[21] = 4;
+                reply.extend_from_slice(b"pong");
+                assert_eq!(server.send(LOCAL, client_address, &reply), Io::Accepted(()));
+                return;
+            }
+            Io::WouldBlock => thread::sleep(Duration::from_millis(1)),
+            Io::Error(kind) => panic!("{kind}"),
+        }
+    }
+    panic!("no request arrived");
 }
 
 #[test]
 fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     let model =
         ironafs_rx_lab::model::ModelLink::new(ironafs_rx_lab::model::Models::new().unwrap());
     assert!(!model.can_wait_read());
 
-    let mut server = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let server = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
     let client = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
     assert_eq!(client.can_wait_read(), cfg!(target_os = "linux"));
 
     let peer = at(&server);
     let client_address = at(&client);
     let stop = Arc::new(AtomicBool::new(false));
+    let waited = Arc::new(AtomicUsize::new(0));
+    let wait_entered = Arc::new(AtomicBool::new(false));
+    let clock_entered = Arc::new(AtomicBool::new(false));
+    let saw_unsupported = Arc::new(AtomicBool::new(false));
+    let gate = if cfg!(target_os = "linux") {
+        Arc::clone(&wait_entered)
+    } else {
+        Arc::clone(&clock_entered)
+    };
     let stop_responder = Arc::clone(&stop);
     let responder = thread::spawn(move || {
-        let mut bytes = [0; PACKET_MAX + 1];
-        for _ in 0..2_000 {
-            if stop_responder.load(Ordering::Relaxed) {
-                return;
-            }
-            match server.receive(&mut bytes) {
-                Io::Accepted(request) => {
-                    assert_eq!(request.peer, client_address);
-                    let mut reply = bytes[..28].to_vec();
-                    reply[21] = 4;
-                    reply.extend_from_slice(b"pong");
-                    assert_eq!(server.send(LOCAL, client_address, &reply), Io::Accepted(()));
-                    return;
-                }
-                Io::WouldBlock => thread::sleep(Duration::from_millis(1)),
-                Io::Error(kind) => panic!("{kind}"),
-            }
-        }
-        panic!("no request arrived");
+        serve_one_reply_after_wait(server, client_address, &gate, &stop_responder);
     });
 
     let seeded = SeededClock::starting_at(
@@ -466,7 +550,11 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
         AwakeInstant::from_nanos(0),
         WallTime::UNIX_EPOCH,
     );
-    let clock = SleepingClock(&seeded);
+    let clock = SleepingClock {
+        inner: &seeded,
+        waits: AtomicUsize::new(0),
+        entered: Arc::clone(&clock_entered),
+    };
     let random = SeededRng::new(11);
     let cell = CellName::new(b"test.example").unwrap();
     let context = Context {
@@ -476,7 +564,12 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
         credential: (1, 1),
     };
     let mut owner = Owner::new(
-        client,
+        WaitProbe {
+            link: client,
+            waited: Arc::clone(&waited),
+            entered: Arc::clone(&wait_entered),
+            saw_unsupported: Arc::clone(&saw_unsupported),
+        },
         &clock,
         &random,
         LOCAL,
@@ -505,4 +598,45 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
     let reply = result.unwrap();
     assert_eq!(reply.reply.bytes, b"pong");
     responder.join().unwrap();
+
+    if cfg!(target_os = "linux") {
+        assert!(waited.load(Ordering::SeqCst) >= 1);
+        assert!(!saw_unsupported.load(Ordering::SeqCst));
+    } else {
+        assert_eq!(waited.load(Ordering::SeqCst), 0);
+        assert!(clock.waits.load(Ordering::SeqCst) >= 1);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn link_wait_read_returns_timed_out_or_interrupted_when_quiet_and_ready_when_queued() {
+    use ironafs_client::WaitRead;
+
+    let mut sender = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut receiver = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let target = at(&receiver);
+
+    assert!(matches!(
+        receiver.wait_read().unwrap(),
+        WaitRead::TimedOut | WaitRead::Interrupted
+    ));
+
+    assert_eq!(sender.send(LOCAL, target, b"wake"), Io::Accepted(()));
+    let mut ready = false;
+    for _ in 0..2_000 {
+        match receiver.wait_read().unwrap() {
+            WaitRead::Ready => {
+                ready = true;
+                break;
+            }
+            WaitRead::TimedOut | WaitRead::Interrupted => {}
+            WaitRead::Unsupported => panic!("Linux Link::wait_read returned Unsupported"),
+        }
+    }
+    assert!(ready, "Linux Link::wait_read did not return Ready");
+
+    let mut bytes = [0; PACKET_MAX + 1];
+    let read = next(&mut receiver, &mut bytes);
+    assert_eq!((read.len, &bytes[..read.len]), (4, &b"wake"[..]));
 }

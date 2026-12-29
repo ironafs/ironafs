@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One unconnected IPv4 UDP socket that never waits, for Linux. Other
-//! systems build it for tests; how their sockets report errors is not measured.
+//! One unconnected IPv4 UDP socket whose sends and receives never wait,
+//! with an optional Linux readability wait. Other systems build it for tests;
+//! how their sockets report errors is not measured.
 
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
@@ -204,8 +205,9 @@ impl Udp4 {
         })
     }
 
-    /// Waits at most 1 ms for readability on Linux without changing the
-    /// socket mode or consuming any payload. Non-Linux builds return
+    /// Requests one 1 ms readability wait on Linux without changing the
+    /// socket mode or consuming any payload; kernel rounding and scheduling
+    /// can delay the return. Non-Linux builds return
     /// [`UdpWaitRead::Unsupported`].
     ///
     /// # Errors
@@ -218,8 +220,9 @@ impl Udp4 {
         wait_result(ironafs_os::poll_read(self.socket.as_fd()))
     }
 
-    /// Waits at most 1 ms for readability on Linux without changing the
-    /// socket mode or consuming any payload. Non-Linux builds return
+    /// Requests one 1 ms readability wait on Linux without changing the
+    /// socket mode or consuming any payload; kernel rounding and scheduling
+    /// can delay the return. Non-Linux builds return
     /// [`UdpWaitRead::Unsupported`].
     ///
     /// # Errors

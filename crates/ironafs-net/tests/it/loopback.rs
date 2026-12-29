@@ -295,14 +295,57 @@ fn unconnected_wait_read_after_closed_port_keeps_receiving_and_sending() {
     for _ in 0..3 {
         assert!(a.send(gone, b"nobody").unwrap());
     }
+
+    // Record the exact wait outcome and the first ordinary receive and send
+    // BEFORE introducing any good traffic.
+    let waited = a.wait_read();
+    let first_recv = a.receive(&mut bytes);
+    let first_send = a.send(gone, b"probe");
     if cfg!(target_os = "linux") {
-        if let Err(error) = a.wait_read() {
-            assert_eq!(error.kind(), ErrorKind::Other);
+        match (&waited, &first_recv) {
+            (Err(error), Err(_)) => {
+                assert_eq!(error.kind(), ErrorKind::Other);
+                eprintln!(
+                    "unconnected Q6: pending error observed and preserved \
+                     (wait={waited:?}, first_recv={first_recv:?}, first_send={first_send:?})"
+                );
+            }
+            (Err(error), Ok(None)) => {
+                assert_eq!(error.kind(), ErrorKind::Other);
+                eprintln!(
+                    "unconnected Q6: pending error observed at wait, not surfaced on first \
+                     ordinary receive (wait={waited:?}, first_recv={first_recv:?}, \
+                     first_send={first_send:?})"
+                );
+            }
+            (Ok(UdpWaitRead::TimedOut | UdpWaitRead::Interrupted), Ok(None)) => {
+                eprintln!(
+                    "unconnected Q6: no pending error supplied to unconnected socket \
+                     (wait={waited:?}, first_recv={first_recv:?}, first_send={first_send:?}); \
+                     pending-error preservation UNVERIFIED on unconnected socket \
+                     (connected OS-site test is the positive control)"
+                );
+            }
+            (Ok(UdpWaitRead::Ready), Err(_)) => {
+                eprintln!(
+                    "unconnected Q6: Ready accompanied pending receive error \
+                     (wait={waited:?}, first_recv={first_recv:?}, first_send={first_send:?})"
+                );
+            }
+            other => {
+                panic!(
+                    "unexpected unconnected wait/receive pair before good traffic: {other:?}, \
+                     first_send={first_send:?}"
+                );
+            }
         }
     } else {
-        assert_eq!(a.wait_read().unwrap(), UdpWaitRead::Unsupported);
+        assert_eq!(waited.unwrap(), UdpWaitRead::Unsupported);
+        assert_eq!(first_recv.unwrap(), None);
+        assert!(first_send.unwrap());
     }
 
+    // After recording the closed-port outcomes, good traffic still recovers.
     assert!(b.send(at_a, b"alive").unwrap());
     if cfg!(target_os = "linux") {
         let mut ready = false;
