@@ -2500,7 +2500,7 @@ the wait. Use it only on a turn that can serve every included role.
    Serve ready work in bounded batches with due and stop checks between
    them. After a turn without progress on persistent readiness or
    interruption, take point 3's pause. Check every role on return.
-   A persistent wait error ends service.
+   A persistent wait error is a wait failure.
 
 7. **Optional network change.** With no descriptor, use three entries
    and report observation unavailable. A fourth role is a readiness
