@@ -247,7 +247,7 @@ if it is broken.
      the contract and its specification (the contract's crate is issue
      #67);
    - the clock of an operating-system request's deadline: the contract
-     specification (section 13, Q3);
+     specification (ADR 0004, C37, point 1; vfs-contract.md, 5.8, point 2);
    - the store path, its commit and stall deadlines and streamed calls:
      M3 (section 13, Q4);
    - restoring a virtual machine from a snapshot while the client runs:
@@ -722,7 +722,8 @@ encoding is the simulator's specification's.
      constructors' names may appear only where they are defined, so no
      helper there can hand the constructors to other crates. It fails
      unless all of these hold:
-     - **One named sampling function per crate.** `xtask` keeps a list
+     - **One named sampling function per crate.** Except for the mount
+       pause below, `xtask` keeps a list
        naming, by full path, at most one sampling function per crate (in
        the core, `ironafs_client::time::deadline_after`). The function
        is found by that path: at the top level of the module file it
@@ -815,12 +816,12 @@ encoding is the simulator's specification's.
        function whose own parameter list crosses or is left open is not
        read as a definition, so the check fails reporting the sampling
        function missing rather than with the failure naming the list.
-     - **The allowance sits on the sampling function only.** Both
-       constructors are also on the lint's disallowed-paths list, which
+     - **The allowance sits on a listed function only.** Both
+       constructors are also on Clippy's `disallowed_methods` list, which
        flags every use of the paths and knows nothing of the rule above;
        it is a second net only. The check fails if an allowance for
-       either path sits anywhere but on the named function: on a second
-       function, a module, an `impl` or the crate. The list is the root
+       either path sits anywhere but on the named sampling function or
+       the listed mount pause below. The list is the root
        `clippy.toml`'s. Clippy reads the nearest `clippy.toml` whole, and
        inside `ironafs-time` the paths name nothing, so `ironafs-time` has
        its own file: the root file without the two constructor bans, and
@@ -842,7 +843,7 @@ encoding is the simulator's specification's.
        parameter or pattern binding sharing the fresh sample's name; a
        constructor before the binding; a constructor whose `from` is
        another parameter; a constructor called outside the sampling
-       function, and in `ironafs-time` outside its definition; a second
+       function, and in `ironafs-time` outside its definition; an unlisted second
        function in the same crate with its own allowance; a module-level
        allowance; the constructor carried out of the sampling function by
        a closure and by a function pointer, or inside a macro call; a
@@ -922,6 +923,19 @@ encoding is the simulator's specification's.
    episode count of each `Stamp`: a serve that finds it moved since the
    last serve marks callbacks suspect before the answer (C32, point 5),
    and callback trust compares it (5.4, point 1).
+
+   **Mount pause exception (5.7a, point 3).** The code change must list
+   one additional private function by full path in `cargo xtask check-seams`,
+   in the direct owner. Add its `clippy::disallowed_methods` allowance to
+   the exact list in section 9.
+   Refuse a call to it from any function other than the one idle step that
+   the list names beside it.
+   Only there may a constructor take the same fresh full sample as
+   `now` and `from`. Refuse any `&mut`, `Stamp` or `Deadline` parameter,
+   an indirect constructor call, or any use of the constructed deadline
+   except as the local argument to `Clock::wait`. Require an outcome-only return.
+   Neither time value may be published or passed back to a request.
+   Keep the existing list and arrival rules for every other constructor.
 
 3. **The wait protocol.** A `Watch` holds a flag and a bounded list of
    registered `Waker`s under its own internal mutex. The `Clock`
@@ -1168,9 +1182,9 @@ encoding is the simulator's specification's.
    on the awake clock inside the endpoint (C37, point 1), whatever the
    clock of the call's deadline; a call whose deadline is on the boot
    clock still retransmits at awake-clock cadence, and ends at its boot
-   deadline through point 4, across a suspend too. Which clock a
-   request's deadline is on is the contract specification's (section 13,
-   Q3); this interface works for either.
+   deadline through point 4, across a suspend too. A request's deadline
+   is on the boot clock (C37, point 1; vfs-contract.md, 5.8, point 2).
+   This interface takes a deadline on either clock.
 
 4. **One call lifecycle, one owner.**
 
@@ -1181,9 +1195,9 @@ encoding is the simulator's specification's.
    at every sample. It reports any sample failure, including in a helper
    or guard, in that step and stops under first mount 5.10, point 3.
 
-   | `turn()` | Start at 1 with zero receives. Stop and cutoff interrupt any step. Guard every send as below. |
+   | `turn()` | Start at 1 with zero receives. Cutoff, terminal faults and stop interrupt any step in that order. Guard every send as below. |
    |---|---|
-   | 1 | Sample. Check stop and cutoff, apply clock rules, cancellation and retirement, then run due timers and expiry for both roles. A retry timer that fires here becomes a due hand-off and is no longer a due timer. **Ready** means the sponsored path or fresh empty-receive evidence at this sample. |
+   | 1 | Sample. Apply cutoff, terminal faults and clock rules, then stop, cancellation and retirement, then run due timers and expiry for both roles. A retry timer that fires here becomes a due hand-off and is no longer a due timer. **Ready** means the sponsored path or fresh empty-receive evidence at this sample. |
    | 2 | Drain queued ACKs in order and any retransmissions of handed calls. Finish even an empty drain to reset the read count (Rx 5.7, point 16 and section 6, point 11). |
    | 3 | If ready, draw first hand-offs due now (including retries after `WouldBlock`), then pending incoming replies. Recheck at each guard, including freshness with idle service. A failed check refuses the send immediately. |
    | 4 | Return if an outcome is staged or this turn found the socket empty, used 1,024 receives or ran a batch that started ready. Also return if step 3 attempted or refused a reply. On the sponsored path only, return if first DATA remains unsent. |
@@ -1483,12 +1497,7 @@ encoding is the simulator's specification's.
    On terminal fault follow first mount 5.10, point 3. On fault or stop
    finish the purge without waiting on a clock or socket. These transitions use owner exclusion, with no cache
    lock or separate callback thread (C30, point 2; C39, point 1).
-   An idle wait is due no later than the earliest incoming expiry or
-   run cutoff. Take a new sample before processing the wake.
-   Waiting, wake latency and the mount's stop evidence, including
-   while no request is running, remain under #553, #497, #240 and
-   #498. The daemon's stop evidence remains with its part of #553
-   and Rx Q28.
+   The direct mount waits between requests under 5.7a.
 
    The purge is verified when every fileserver connection and every
    other no-longer-permitted connection has ended, all incoming slots,
@@ -1500,7 +1509,8 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, follow five steps: (1) if
+   every latched refusal. While waiting on a live call, follow five
+   steps: (1) if
    cancellation is already set, return to the turn; otherwise save the
    boot and awake due instants, take the normal owner sample (including
    the lab cutoff check) and tick both roles in their existing order;
@@ -2170,8 +2180,9 @@ encoding is the simulator's specification's.
      split as above. A worker's submission therefore never wins a request
      whose deadline the suspend crossed: it either ran before the suspend
      started, or runs after R and loses;
-   - the completion is the timeout error, since the completion claim
-     (5.7, point 4) evaluates the deadline as passed;
+   - the completion is the deadline's error
+     ([vfs-contract.md](vfs-contract.md#58-the-request-table-deadlines-and-the-completion-owner),
+     5.8, point 4). The claim (5.7, point 4) sees a passed deadline;
    - an awake-clock deadline is never crossed by a suspend. Other
      boot-clock waits the jump crossed (callbacks, tokens, location
      lifetimes, locks; an `Rpc` call on a boot deadline) are enabled at R
@@ -2183,11 +2194,6 @@ encoding is the simulator's specification's.
      the threshold, after sampling skew. A shorter suspend marks nothing
      suspect, yet every boot-clock deadline it crossed has still expired
      at R.
-
-   Completion at R is later than the deadline. Whether that is a
-   departure from O45, point 3 ("every OS request completes within its
-   deadline") depends on the clock of a request's deadline (section 13,
-   Q3).
 
    A task that never yields gets no further step, so time does not move
    for it; the watchdog of point 9 ends the run. With an empty enabled
@@ -2436,15 +2442,47 @@ Accepted 2026-12-29 (#632) for the single-threaded Linux mount driver.
 the descriptor wait. Use it only on a turn that can serve every included
 role. The owner takes its samples through the clock driver of 5.2.
 
-1. **Idle bound.** Request at most 250 ms. The
-   [socket-gap rule](callbacks.md#the-single-threaded-mount) counts
+1. **Transport and idle bound.** As for row 30, the owner asks its
+   transport to wait. `Datagram` adds:
+
+   ```rust
+   fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, ErrorKind> {
+       Ok(WaitMount::Unsupported)
+   }
+
+   pub enum WaitMount {
+       Unsupported,
+       TimedOut,
+       Interrupted,
+       Ready { device: MountEvents, udp: MountEvents, stop_byte: bool },
+   }
+
+   pub struct MountEvents {
+       pub readable: bool,
+       pub error: bool,
+       pub hangup: bool,
+       pub invalid: bool,
+   }
+   ```
+
+   Pass a checked interval of 1 to 250 ms. On Linux, `ironafs-net` adds
+   `Udp4::wait_mount(&self, device: BorrowedFd<'_>, stop: BorrowedFd<'_>,
+   timeout_ms: i64) -> Result<PollMount, PollMountError>`. It calls
+   `ironafs_os::poll_mount` with its private socket and no fourth
+   descriptor. The mount program's transport holds the two borrows,
+   calls that method and maps its result to `WaitMount`. On stop-channel
+   readability it tries one nonblocking read. It reports whether it read
+   a byte, or returns an error for the stop-channel failures in point 6.
+   Use this wait before the first device receive to check support.
+   `Unsupported` refuses idle-service startup.
+
+   The [socket-gap rule](callbacks.md#the-single-threaded-mount) counts
    a gap after 1 boot second without an empty receive.
    Schedule a nonblocking UDP receive check every 250 boot ms while
    idle. Keep this due time across wakes from other roles. Run the
    check up to 1 ms early, so that its fraction needs no wait of its
-   own (point 3). An empty
-   receive sampled at entry leaves
-   750 ms for overrun and service. Evidence age at entry, requested
+   own (point 3). An empty receive sampled at entry leaves 750 ms for
+   overrun and service. Evidence age at entry, requested
    wait, overrun and time to the next receive sample must total less
    than 1 boot second to keep freshness. A longer delay or a stream
    that prevents an empty receive can lose it. Criterion 4 measures one late return,
@@ -2452,44 +2490,48 @@ role. The owner takes its samples through the clock driver of 5.2.
    at most 241 wait returns and 50 ms owner-thread CPU per quiet awake
    minute. Bring misses to the owner.
 
-2. **Due times and active requests.** Sample under C37 and run stop
-   and due work first. Bound each pause by the earliest remaining
-   request deadline, Rx pacing, retransmission or keepalive timer,
-   expiry, refresh, maintenance or lab cutoff, on its own clock
-   (5.3). The lab request and cutoff use boot time. Rx pacing and
-   retransmission use awake time. Re-sample before waiting after due
-   work and after every return. Interruption keeps the original due
-   times. While a request runs, cap any wait at 1 ms. Apply stop and expiry before read, send or claim. While the
-   direct mount waits for a server answer, use row 30 as in 5.4,
-   point 5, including its existing fallback. Check the stop latch each
-   turn. The direct loop reads the next device frame only after settling
+2. **Due times and active requests.** Run one bounded owner turn
+   (5.4, point 4) before the device check and before local completions
+   on a continuing loop (first mount 5.5, point 5).
+   Run due work before waiting. Take a fresh full sample before each
+   wait and on return. Apply cutoff, terminal faults, count and doubt
+   rules, then stop, before computing an interval or dispatching work.
+   On a rise in doubt or episodes, turn again before waiting. Recheck
+   due work on return. Interruption keeps the original due times.
+
+   With no request in hand, use checked time left to the next expiry,
+   next answer deadline, scheduled receive or sending mark, each on
+   its own clock. If due, turn without waiting. Pass row 31 the bounded
+   integer interval (points 1 and 3). The idle state holds no `Deadline`.
+   While a request runs, cap any wait at 1 ms. Apply stop and expiry
+   before read, send or claim. Use row 30 only for a live handed call
+   under 5.4, point 5. The loop reads the next device frame only after settling
    the current request. INTERRUPT is then ignored, and FORGET, RELEASE
    and DESTROY are served in sequence (first mount 3.1, 5.3 and 5.4).
-   Device end is seen on a refused write or the next receive. Keep
-   the final fresh claim and one-write rule and the existing helper
+   Keep the final fresh claim and one-write rule and the existing helper
    and lab cutoff (first mount 5.2, points 7–9, and 5.11). A stop or
    expired deadline forbids claiming a success. Host delay after
    claim remains the residual recorded in first mount 5.2.
 
-3. **Fractional milliseconds.** Floor the positive interval for row
-   31. If less than 1 ms fits, use `Clock::wait` on the original
-   earliest due instant with the stop watch. Readiness can wait
-   through that fraction plus host delay. Due work runs directly.
+3. **Short pause.** Floor the positive interval for row 31. If less
+   than 1 ms fits, or a turn makes no progress as in point 6, use one
+   private function of the owner. It checks its own full sample against
+   read-only inputs and returns a turn or stop outcome if point 2 calls
+   for either. Otherwise it builds the local deadline and waits with
+   `Clock::wait` and the stop watch. Request at most 1 ms awake, capped
+   by the earliest due time. Use that due instant's clock if it ends the
+   pause sooner. Return only the outcome. No `Deadline` or `Stamp` leaves
+   the function (5.3, point 2). Readiness can wait through the short pause
+   plus host delay.
 
 4. **Clock faults and sleep.** Apply 5.3, point 2 and 5.7, point 1.
    At the first sample after return, apply doubt and trust changes and
    re-evaluate due boot times even below the suspend threshold.
    The requested slice plus host delay bounds sampling opportunity.
-   A failed sample supplies no new deadline. In the
-   [single-threaded mount](callbacks.md#the-single-threaded-mount) that
-   serves while idle, any failed sample is terminal, during an idle wait
-   too (5.4, points 4 and 5, and first mount 5.10, point 3): end service
-   without another wait, hand-off or reply. **Open under #553:** idle
-   deadline startup, and waiting through failed clocks only for a later
-   driver whose rules allow recovery. Prove startup failure, the
-   terminal stop on a fault during a wait, and resume below and above
-   the suspend threshold with overdue boot work. Sheet 31 needs only a
-   checked integer interval.
+   A failed full sample or `ClockFailed` ends the mount
+   ([first mount](first-read-only-mount.md#510-connections-and-a-servers-own-calls),
+   5.10, point 3). Prove startup failure, faults during a wait and
+   resume below and above the suspend threshold with overdue boot work.
 
 5. **Device readiness.** [OBSERVED, S8] On the hosted Ubuntu 24.04
    and 26.04 kernels on x86-64 and Arm64, a quiet device or a withdrawn
@@ -2507,20 +2549,24 @@ role. The owner takes its samples through the clock driver of 5.2.
    stream pair with a sole writer. To stop or close the writer, latch
    stop and signal the stop watch first. Try one nonblocking byte for
    a wake. A full buffer coalesces it; another write failure closes the
-   writer. Stop first on the latch, byte, EOF or hangup, even after
-   interruption or with all roles ready. End service on a terminal
-   state of the device, socket or stop channel. Device EOF or error,
-   hangup or invalidity, and socket hangup or invalidity are terminal.
-   Record a stop-channel error as failure. On a live UDP socket's
+   writer. After point 2's clock checks, stop on the latch or byte
+   before handling wait failures or readiness. Device invalidity and
+   socket hangup or invalidity are wait failures.
+   So are stop-channel EOF, hangup, error, invalidity or a read error
+   other than `WouldBlock` or `EINTR`. Any wait error other than
+   interruption fails at once. First mount 5.4 gives the stop and exit
+   rules. Otherwise, on device `POLLERR` or `POLLHUP`, receive once
+   without waiting. A length of 0 or `ENODEV` names the end of the
+   device. `WouldBlock` or `EINTR` is no progress. Any other error on
+   that read is a receive error. A request that arrives is served.
+   On a live UDP socket's
    error flag without readability, attempt one nonblocking receive to
    take the pending error. A receive that returns the error is
-   progress. A repeat without progress takes the bounded pause below.
+   progress.
 
    Serve ready work in bounded batches with due and stop checks between
-   them. If readiness persists without progress, take a `Clock::wait`
-   pause of at most 1 ms awake and never beyond the earliest due time,
-   with the stop watch. After the pause check all roles again.
-   A persistent wait error ends service.
+   them. After a turn without progress on persistent readiness or
+   interruption, take point 3's pause. Check every role on return.
 
 7. **Optional network change.** With no descriptor, use three entries
    and report observation unavailable. A fourth role is a readiness
@@ -2530,8 +2576,22 @@ role. The owner takes its samples through the clock driver of 5.2.
    ready together, and the timeout and idle budget. Criterion 5 must
    exercise bad datagrams with no progress, a second device request
    during a slow answer, stale readiness with the actual opener,
-   late return and repeated interruption, fractional time, faults and
-   resume with #553, and stop in every wait and dispatch state.
+   late return and repeated interruption, short pauses, faults and
+   resume (point 4), and stop in every wait and dispatch state. Plant
+   requesting 251 ms in quiet idle, skipping the pre-wait doubt check,
+   reusing the pre-wait sample on return, running ready work before
+   checking stop, skipping the owner turn before a device check, taking
+   the time left to a boot due time on the awake clock across a suspend,
+   skipping the short pause on no-progress readiness or interruption,
+   using 1 ms awake when a boot due instant is under 1 ms, resetting
+   the scheduled UDP receive on a wake from another role, skipping the
+   receive on a UDP error without readability, and skipping the owner
+   turn before a local reply or no-reply frame. Plant each alone.
+   The `check-seams` self-test `mount_pause_keeps_its_deadline` also
+   plants returning the constructed deadline, calling the pause from
+   another function, accepting a supplied `Stamp` or `Deadline`,
+   taking an `&mut` parameter, calling a constructor indirectly,
+   and passing the deadline to a helper.
 
 ### 5.8 A worked operation
 
@@ -2723,7 +2783,7 @@ listed with its crate.
 | C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction` |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
-| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
+| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; an unlisted second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `xtask`: `seams::mount_pause_keeps_its_deadline` (5.7a, point 8); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-clock` (threaded): `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |
@@ -2778,7 +2838,8 @@ The row affects only pure-source checks. Apply three separate rules:
   skipping `cfg(test)` modules. Every `allow`, `expect` or lint table entry that
   can lift `clippy::disallowed_methods` by name, group or `warnings` must match
   the exact list by file, place and scope, anywhere including inside `cfg_attr`.
-  Unknown places or forms fail. The sole wall entry is C37.8's. Review covers
+  Unknown places or forms fail. The sole wall entry is C37.8's. The mount
+  pause of 5.3, point 2 adds one entry when its code lands. Review covers
   second wall reads in listed items, macro expansions and build-script `cfg`.
   Plant new, moved, widened, group, table, `cfg_attr`, unknown-place and bench
   allowances. Pass the starting list, a test target and a `cfg(test)` module.
@@ -3066,7 +3127,9 @@ Mutations listed with a case are each run and must be caught.
      range: the decision log shows the suspend event, then the deadline
      timer run without a draw at R, before the suspend's cost is charged,
      with no task step or other event between; one completion, the
-     timeout error, at R exactly; the awake clock unchanged; the worker's
+     deadline's error, at R exactly (`TimedOut` for a read,
+     `NotYetStored` for a commit with a store in progress). Plant
+     `TimedOut` for that commit. The awake clock is unchanged. The worker's
      `Rpc` wait on the same deadline ends `DeadlinePassed`; a second
      request whose deadline is after R completes normally. Mutations: the
      suspend's cost charged before the due timers run; the jump split at
@@ -3192,7 +3255,8 @@ From the working decisions this page rests on:
   restructured."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
-  costs more than the tests return."
+  costs more than the tests return, or a binding's suspend test shows
+  a different completion order or error at resume."
 - **C9:** "a layer's gate shows a commit point that the reasons below
   cannot express, or that the deadline rule makes an application lose
   data it was told was saved."
@@ -3299,18 +3363,10 @@ observations in 10.5, points 1, 4 and 8, remain due.
   The evidence program and lab mount use the direct path of 5.2, point 3
   `[OWN]`, under their own ADR 0015 prerequisites. The test-only
   composition crate holds the owner under C4. Q2's daemon work still waits.
-- **Q3. The clock of a request's deadline.** C39, point 3, says "counted
-  from arrival"; C37, point 1, gives the boot clock to server-granted
-  deadlines and the awake clock to round-trip and retransmission timers,
-  and names neither for a request from the operating system. The
-  recommendation is the boot clock, so no request outlives a long sleep;
-  5.6, point 7, then completes a request whose deadline a suspend crosses
-  at the resume instant, after its deadline, which O45, point 3 ("every
-  OS request completes within its deadline"), does not allow as written.
-  Settled in the contract's specification (issue #67), with the Working
-  amendments of C37, point 1, and O45, point 3, it then needs. Blocks:
-  the deadline check across a suspend. The amendments are tracked in
-  issue #240.
+- **Q3. The clock of a request's deadline.** Settled by ADR 0004,
+  C37, point 1, and O45, point 3 (issue #240). See 5.6, point 7,
+  and [vfs-contract.md](vfs-contract.md#58-the-request-table-deadlines-and-the-completion-owner),
+  5.8.
 - **Q4. Streaming and the store path's deadlines.** Whole buffers in M2a,
   for `Rpc` and `Disk`. A store needs more than `call` gives: C9, point 3,
   lets the caller's commit deadline pass while the store continues, and
@@ -3445,6 +3501,18 @@ observations in 10.5, points 1, 4 and 8, remain due.
   unserved when a measurement ends. Blocks: the conformance body's wake
   bound case (5.9, point 4), which is #156's, so #156 waits on #263.
   Tracked in issue #263.
+- **Q20. Waiting and stopping in the daemon.** Issue #553 still covers
+  cache housekeeping, keepalives and the daemon's queues and owners.
+  Open: the start for their idle waits, timers and the #521 verdict wait,
+  its use at the seams, the separation from request arrival and the
+  one-sampling-function rule. See
+  keepalive-and-server-time.md, Q5. Open: the fault wait's result type,
+  signal and cancel order, recovery, seeded clock, simulator scheduling
+  and stop evidence (also Rx Q28).
+  **Blocks.** The daemon's idle and fault waits. The mount uses 5.7a.
+  Row 31 is implemented. An uncancelled wait evaluation takes one full
+  sample (5.3, point 4). C37, point 8 names `ironafs-clock` as the
+  production clock's home.
 
 ## 14. Review
 

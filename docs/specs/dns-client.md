@@ -98,7 +98,8 @@ ADR 0004, C34, point 3 (**Working**):
 ADR 0004, C37, point 1 (**Working**), the first two clocks:
 
 > - a **boot clock that counts suspend,** for every deadline a server
->   grants: callbacks, tokens, location lifetimes, locks;
+>   grants (callbacks, tokens, location lifetimes, locks) and the
+>   deadline of every request from the operating system (C39, point 3);
 > - an **awake clock that excludes suspend,** for round-trip and
 >   retransmission timers;
 

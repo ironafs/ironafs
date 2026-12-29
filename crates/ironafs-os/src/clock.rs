@@ -33,7 +33,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsClock {
     /// The boot clock, which counts time the machine was suspended:
-    /// deadlines a server grants count on it.
+    /// deadlines a server grants and every OS request's deadline count on it.
     Boot,
     /// The awake clock, which does not count suspend: round-trip and
     /// retransmission timers count on it.

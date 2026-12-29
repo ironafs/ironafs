@@ -1585,7 +1585,8 @@ client logs.
 
 **Working.** Revisit if: the simulator cannot reproduce a failure seen
 against a real cell, or keeping its server models in step with observed
-behaviour costs more than the tests return.
+behaviour costs more than the tests return, or a binding's suspend test
+shows a different completion order or error at resume.
 
 1. The simulator runs the real Rx, cache and client code against simulated
    parts, all driven from one printed seed:
@@ -1639,7 +1640,9 @@ behaviour costs more than the tests return.
      after the record's durable owner has seen the difference and
      instructed it (C29, point 4);
    - a lost store reply never counts as success;
-   - every OS request completes within its deadline;
+   - every OS request completes within its deadline or, if a host suspend
+     crosses the deadline, with the deadline's error at the first instant
+     the host runs after the suspend;
    - no queue exceeds its cap.
 4. The simulator injects a competing write from a second simulated client,
    and checks the expected outcome of each case:

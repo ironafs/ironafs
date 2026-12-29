@@ -58,7 +58,8 @@ ADR 0004, C37, points 1 and 6 (**Working**):
 
 > 1. The `Clock` interface gives three clocks:
 >    - a **boot clock that counts suspend,** for every deadline a server
->      grants: callbacks, tokens, location lifetimes, locks;
+>      grants (callbacks, tokens, location lifetimes, locks) and the
+>      deadline of every request from the operating system (C39, point 3);
 >    - an **awake clock that excludes suspend,** for round-trip and
 >      retransmission timers;
 >    - **wall time,** only for AFS timestamps and for token expiry as the

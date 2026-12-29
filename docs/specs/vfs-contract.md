@@ -87,8 +87,13 @@ The invariants this page must keep, word for word:
   is refused whole** (not supported), never applied in part."
 - **N46, point 1** (Working): reserved operations are "refused with 'not
   supported' until the volume's capability offers them".
+- **C37, point 1** (Working): "a **boot clock that counts suspend,**
+  for every deadline a server grants (callbacks, tokens, location
+  lifetimes, locks) and the deadline of every request from the operating
+  system (C39, point 3)".
 - **O45, point 3** (Working): "every OS request completes within its
-  deadline".
+  deadline or, if a host suspend crosses the deadline, with the deadline's
+  error at the first instant the host runs after the suspend".
 
 ## 2. Scope
 
@@ -96,7 +101,7 @@ The invariants this page must keep, word for word:
    completion payloads and the caps on every value a layer supplies; the
    capabilities and how the core checks them; the request table, its
    completion owner, cancellation and deadlines, including the clock of a
-   request's deadline (the seams specification's Q3); the fence check at
+   request's deadline (ADR 0004, C37, point 1); the fence check at
    submission for a binding in the daemon's process; the invalidation
    stream's acknowledgement rules; the error mapping per operating system;
    the rule that only the composition names `Mint`, and its check; and the
@@ -147,9 +152,7 @@ The invariants this page must keep, word for word:
 4. **The completion owner** is the housekeeping loop. It waits with
    `Clock::wait` on the earliest open deadline and claims that request,
    whoever is still working on it.
-5. **Deadlines are on the boot clock,** counted from arrival. A suspend
-   that crosses a deadline completes the request at resume (pending the
-   amendments of section 13, Q1).
+5. **The deadline clock and suspend rule** are in 5.8, points 2 and 10.
 6. **The fence check ends in the claim.** For a binding in the daemon's
    process, submission registers a sequence number, takes the object locks
    of every node the reply depends on in one order, compares the reply's
@@ -807,7 +810,7 @@ Until that is settled, nothing is built on them but what Q11 excepts.
    The core, never the layer, builds the deadline from that sample: the
    arrival's boot-clock reading plus the request deadline (point 3), on the
    **boot clock** (the clock that counts suspend) [ADR 0004 C39.3: Working;
-   C37.1: Working, amended as 13, Q1 proposes]. A layer never hands the core
+   C37.1: Working]. A layer never hands the core
    a deadline or an arrival: for the FUSE binding, the reader that samples
    is the daemon's own thread; for an out-of-process binding, the daemon
    samples when the request arrives on the adapter endpoint, and the front
@@ -905,11 +908,10 @@ Until that is settled, nothing is built on them but what Q11 excepts.
    aborted [OBSERVED: 12.1, FM23]; what bounds the wait is open (section 13,
    Q11). Teardown also revokes the binding's
    handles [ADR 0004 C14.3: Working] and ends its hold on every node.
-10. **Suspend.** A suspend that crosses an open request's boot-clock
-    deadline completes the request at the first instant the host runs
-    after it, with the deadline's error [the seams specification, 5.6,
-    point 7]. This is a departure from O45, point 3, as written; 13, Q1,
-    proposes its amendment.
+10. **Suspend.** If a suspend crosses an open request's boot-clock
+    deadline, complete it with point 4's deadline error at the first
+    instant the host runs after the suspend [ADR 0004 O45.3: Working;
+    the seams specification, 5.6, point 7].
 
 ### 5.9 The fence check at submission
 
@@ -1468,7 +1470,7 @@ lookup (5.4, point 6).
 | C39, point 4 | 5.8, point 6; 5.9, points 1 and 2 | `ironafs-client`: `submit::no_lock_across_kernel_write`, `submit::lock_set_in_key_order` (lock-order check in the simulator) |
 | ADR 0016, points 1 and 2 | 5.5, point 3; 5.6, point 7; 5.7, point 1 | none yet: they come with the code that serves such a listing and such attributes |
 | C46, point 4; L1, point 2 | 5.5, points 1 to 3; 5.12, points 1, 3, 5 | `ironafs-vfs`: compile-fail `mapping_without_wildcard`; `ironafs-fuse`: `errno::every_value_maps_to_an_error`; `ironafs-smb`: `ntstatus::all_error_severity`; `ironafs-client`: `readdir::bad_server_name_fails_listing` |
-| L1, point 7; O45, point 3 | 5.8 | the simulator's invariant "every OS request completes within its deadline" (the seams specification, 10.5); `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
+| L1, point 7; C37, point 1; O45, point 3 | 5.8 | 10.5, point 6 and the seams specification's 10.5 deadline cases; `ironafs-client`: `request::deadline_beats_stuck_worker`, `request::late_worker_writes_deadline_error`, `request::one_writer_per_request` |
 | N41, point 4 | 5.6, point 5 | `ironafs-vfs`: `extension::first_unknown_critical`; `ironafs-client`: `request::unknown_critical_refused_whole` |
 | N46, point 1 | 5.6, points 8 and 9 | `ironafs-vfs`: `reserved::every_reserved_refused_as_not_supported`; `ironafs-client`: `reserved::refused_per_operation`; `ironafs-fuse`: `errno::rename_flags_is_einval` |
 
@@ -1542,10 +1544,12 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
    Result: the first completes `Interrupted` and sends nothing; the second
    waits for the outcome and completes with it, or `TimedOut` at the
    deadline with the outcome read back.
-6. **Suspend across a deadline.** Start: an open request on the boot clock.
-   Events: a suspend whose jump crosses the deadline. Result: `TimedOut`
-   at the resume instant, before any other entry runs (the seams
-   specification, 5.6, point 7).
+6. **Suspend across a deadline** (`request::suspend_crosses_deadline`).
+   Delay deadline construction after arrival. Suspend across the original
+   arrival-based deadline. At resume, before any other entry runs, a
+   read completes with `TimedOut` and a commit with a store in progress
+   completes with `NotYetStored`. For 5.8, point 2, plant an awake deadline.
+   For 5.8, point 10, plant `TimedOut` for the commit.
 7. **Fence and claim are one step.** Start: a read reply ready to submit.
    Events, each order across a seed sweep with an interleaving witness (the
    seams specification, 5.6, point 6): a callback break recorded, and the
@@ -1662,8 +1666,9 @@ Copied from the working decisions this page rests on:
   not fall back when copy-range is unsupported; or a supported cell offers
   one of the reserved operations."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
-  cell, or keeping its server models in step with observed behaviour costs
-  more than the tests return."
+  cell, or keeping its server models in step with observed behaviour
+  costs more than the tests return, or a binding's suspend test shows
+  a different completion order or error at resume."
 - **L2, L6, L29 (point 3):** as their own triggers state.
 
 This page's own choices reopen if: the M2a load tests show the request
@@ -1725,21 +1730,9 @@ What was not observed is in the
 
 ## 13. Open questions
 
-- **Q1. The clock of a request's deadline** (the seams specification's
-  Q3). **Answer: the boot clock,** counted from arrival. A request issued
-  before a night's sleep then ends at resume, rather than holding an
-  application for the rest of its deadline in awake time; every
-  server-granted deadline the request depends on (callbacks, tokens) is on
-  the boot clock already and has expired too (C37, point 1); and an `Rpc`
-  call on a boot deadline still retransmits at awake cadence (the seams
-  specification, 5.4, point 3). It needs two Working amendments, by their
-  own issue: C37, point 1, adds "the deadline of every request from the
-  operating system (C39, point 3)" to the boot clock's list; O45, point 3,
-  becomes "every OS request completes within its deadline, or, where a
-  host suspend crosses the deadline, at the first instant the host runs
-  after it" (the request then completes with the deadline's error of
-  5.8, point 4). Both amendments are tracked in issue #240. Blocks:
-  freezing 5.8, points 2 and 10, until #240 lands; nothing else.
+- **Q1. The clock of a request's deadline.** Settled by ADR 0004,
+  C37, point 1, and O45, point 3 (issue #240). See 5.8, points 2, 4
+  and 10. This question no longer blocks review of those points.
 - **Q2. The request deadline's value.** 60 seconds by default, 1 to 3,600
   configurable (5.8, point 3). **Recommendation:** keep it as proposed and
   measure at the M2a acceptance runs against the test cell; the

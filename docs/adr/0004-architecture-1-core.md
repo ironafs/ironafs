@@ -1903,13 +1903,15 @@ bypass the daemon `[DRV-008]`, which would defeat revocation (C15).
 
 **Working.** Revisit if: the M2 sleep, hibernation, Modern Standby and
 VM-pause tests show a clock below does not behave as its documentation
-says, or a supported target lacks a valid pair.
+says, a supported target lacks a valid pair, or a suspend test shows an
+OS request's deadline did not count suspended time.
 Revisit the wait mapping if the daemon cannot meet its wake bound with
 the watch protocol and bounded resampling.
 
 1. The `Clock` interface gives three clocks:
    - a **boot clock that counts suspend,** for every deadline a server
-     grants: callbacks, tokens, location lifetimes, locks;
+     grants (callbacks, tokens, location lifetimes, locks) and the
+     deadline of every request from the operating system (C39, point 3);
    - an **awake clock that excludes suspend,** for round-trip and
      retransmission timers;
    - **wall time,** only for AFS timestamps and for token expiry as the
