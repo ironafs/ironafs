@@ -90,6 +90,12 @@ def marker(scenario, abort, number):
     return (text * (PAGE // len(text) + 1))[:PAGE]
 
 
+def fallback(expected):
+    """What M's server gives for every READ but the first. So the marker can only come
+    from the reply under test, or from a page that this reply filled."""
+    return bytes(reversed(expected))
+
+
 def classify(data, expected):
     if not data:
         return "end of file"
@@ -97,6 +103,8 @@ def classify(data, expected):
         return "short"
     if data == expected:
         return "marker"
+    if data == fallback(expected):
+        return "fallback"
     return "zeros" if data == bytes(len(data)) else "other"
 
 
@@ -121,64 +129,124 @@ def same_write(sample, expect):
             and sample["args"][:len(expect["args"])] == expect["args"])
 
 
-def held_before(expect, before):
-    """Two samples, 50 ms apart, the later one the last before the abort."""
-    if any(s["state"] == "denied" for s in before):
-        return "failed", "a sample was denied"
-    if len(before) < 2:
-        return "not observed", "fewer than two samples before the abort"
-    first, last = before[-2:]
-    if last["t"] - first["t"] < 50 * MS:
-        return "not observed", "samples less than 50 ms apart"
-    if not (same_write(first, expect) and same_write(last, expect)):
-        return "not observed", "the write was not in flight before the abort"
-    return "reached", ""
+# ---- the verdict: from the values of one result line alone ---------------------
+#
+# Each function gives the reason why the moment under test was not reached, or None.
+
+ABORTED = {"umount": 0, "file": 1}  # what a complete abort call returns
+HELD_FOR = {"A": 0, "B": 2900}  # ms from the abort's return to the last sample
 
 
-def held_verdict(expect, before, after):
-    """`begun` in a sample: the abort call had been seen running, or had returned."""
-    if any(s["state"] == "denied" for s in after):
-        return "failed", "a sample was denied"
-    verdict = held_before(expect, before)
-    if verdict[0] != "reached":
-        return verdict
-    if not any(s["begun"] and same_write(s, expect) for s in after):
-        return "not observed", "no sample shows the write after the abort had started"
-    return "reached", ""
+def shows_write(r, row):
+    return same_write(row["sample"], {"nr": r["expect"][0], "args": r["expect"][1]})
 
 
-def final_verdict(verdict, events):
-    """`reached` also needs that the abort call succeeded and that every call ended.
-    `events` maps the name of a call to its end, None if it was not seen. SIGALRM is the
-    time limit of the process that touches the mapping, not an answer of the kernel."""
-    abort_end = events.get("abort call")
-    if abort_end and abort_end["ret"] < 0:
-        return "failed", "the abort call failed: %s" % abort_end["errno"]
-    if verdict[0] != "reached":
-        return verdict
-    for name, event in events.items():
-        if event is None or event.get("signal") == "SIGALRM":
-            return "not observed", "the %s did not end in time" % name
-    return verdict
+def held_before(r):
+    """Two samples of the same write, 50 ms apart, the later one the last before the abort."""
+    times = [(t, row) for row in r["before"]
+             for t in ([row["first"], row["last"]] if row["n"] > 1 else [row["first"]])][-2:]
+    if len(times) < 2:
+        return "fewer than two samples before the abort"
+    if times[1][0] - times[0][0] < 50:
+        return "samples less than 50 ms apart"
+    if not all(shows_write(r, row) for _, row in times):
+        return "the write was not in flight before the abort"
+    asked = r["slow_page_asked_for"]
+    if asked is None or asked is False or asked >= r["release"]:
+        return "H did not get the READ for the page before the release"
+    return None
 
 
-def abort_first_verdict(abort_end, write_end):
-    if abort_end and write_end and abort_end["end"] < write_end["start"]:
-        return "reached", ""
-    return "not observed", "order of abort and write"
+def held_after(r):
+    """The last sample before the release shows the write, after the abort had returned."""
+    if not r["after"] or not shows_write(r, r["after"][-1]):
+        return "the last sample before the release does not show the write"
+    if r["after"][-1]["last"] <= r["abort_call"]["end"] + HELD_FOR[r["scenario"]]:
+        return "no sample shows the write long enough after the abort had returned"
+    if r["write"]["end"] <= r["release"]:
+        return "the write ended before the release"
+    if not r["returned_before_release"]["first_read"]:
+        return "the waiting read did not end before the release"
+    return None
 
 
-def cached_verdict(cached_read, requests, abort_end, device_end, later_read):
+def waiting_read(r, held):
+    """The read waited when the abort began, and ended before the release."""
+    if not held["abort_call"]["start"] < r["first_read"]["end"] < held["release"]:
+        return "the waiting read did not end between the abort and the release"
+    return None
+
+
+def control(r):
+    """The held write then delivered this very reply."""
+    if r["write"]["ret"] != 16 + PAGE or r["write"]["end"] <= r["release"]:
+        return "the write did not return its whole length after the release"
+    if r["first_read"].get("content") != "marker" or r["first_read"]["end"] <= r["release"]:
+        return "the first read did not get the marker after the release"
+    return None
+
+
+def abort_first(r):
+    if r["abort_call"]["end"] >= r["write"]["start"]:
+        return "the write did not start after the abort"
+    return None
+
+
+def cached(r):
     """The page was in the page cache: the read before the abort got the marker, and
     the server had seen only the one READ that filled the page. The later read began when
     the abort had returned and the server had seen the connection's end."""
-    if cached_read.get("content") != "marker" or requests != 1:
-        return "not observed", "the page was not shown to be cached before the abort"
-    if not device_end or device_end["errno"] != "ENODEV":
-        return "not observed", "the server did not see the end of the connection"
-    if later_read and later_read["start"] <= max(abort_end["end"], device_end["t"]):
-        return "not observed", "the later read did not start after the abort"
-    return "reached", ""
+    if r["cached_read"].get("content") != "marker" or r["read_requests"] != 1:
+        return "the page was not shown to be cached before the abort"
+    if r["later_read"]["start"] <= max(r["abort_call"]["end"], r["device_end"]["t"]):
+        return "the later read did not start after the abort"
+    if "mapped_read" in r:  # only the first runs had no mapping
+        touch = r["mapped_read"]
+        # SIGALRM is the time limit of the process that touches the mapping.
+        if touch["signal"] == "SIGALRM":
+            return "the mapped read did not end in time"
+        if touch.get("exit") or (touch["content"] is None) == (touch["signal"] is None):
+            return "the mapped read left neither a result nor a signal alone"
+    return None
+
+
+def judge(r, held=None):
+    """(verdict, reason) of one result line. `held` is the line of A that a line of C
+    belongs to. `reached` says that the moment under test was reached and that all calls
+    ended. What the calls returned is a result, except in the control."""
+    scenario, source = r["scenario"], held if r["scenario"] == "C" else r
+    if scenario == "unknown id":
+        return ("reached", "") if r["write"] else (
+            "not observed", "the write did not end while the page was withheld")
+    if any(row["sample"]["state"] == "denied" for row in source["before"] + source["after"]):
+        return "failed", "a sample was denied"
+    ends = {"write": source["write"]}
+    if scenario != "control":
+        ends["abort call"] = end = source["abort_call"]
+        if end and end["ret"] != ABORTED[source["abort"]]:
+            return "failed", "the abort call returned %d, %s" % (end["ret"], end["errno"])
+    if scenario != "A":  # A's reads are judged in the line of C
+        ends.update({"first read": r["first_read"], "later read": r["later_read"]})
+    if scenario in CACHED and "mapped_read" in r:
+        ends["mapped read"] = r["mapped_read"]
+    for name, event in ends.items():
+        if event is None:
+            return "not observed", "the %s did not end in time" % name
+    if scenario != "control":
+        seen = source["device_end"]
+        if not seen or seen["errno"] != "ENODEV":
+            return "not observed", "the server did not see the end of the connection"
+    if scenario == "control":
+        reason = held_before(r) or control(r)
+    elif scenario == "D":
+        reason = abort_first(r)
+    elif scenario in CACHED:
+        reason = cached(r)
+    else:
+        reason = held_before(source) or held_after(source)
+        if scenario != "A":
+            reason = reason or waiting_read(r, source)
+    return ("not observed", reason) if reason else ("reached", "")
 
 
 def exit_code(held, verdicts):
@@ -352,7 +420,7 @@ def read_mapping(child, page, expected):
         os._exit(0)
     code = os.waitstatus_to_exitcode(os.waitpid(toucher, 0)[1])
     child.emit("mapped_read", start=begin, end=time.monotonic_ns(),
-               signal=signal.Signals(-code).name if code < 0 else None)
+               signal=signal.Signals(-code).name if code < 0 else None, exit=max(code, 0))
 
 
 def read_file(child, path, expected, mapped_after=0):
@@ -411,7 +479,7 @@ def squeeze(samples, origin):
     rows = []
     for s in samples:
         key = {k: v for k, v in s.items() if k != "t"}
-        at = round((s["t"] - origin) / MS, 2)
+        at = round((s["t"] - origin) / MS, 3)
         if rows and rows[-1]["sample"] == key:
             rows[-1]["last"], rows[-1]["n"] = at, rows[-1]["n"] + 1
         else:
@@ -443,7 +511,7 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
         os.close(device)
         device, conn = new_mount(m_dir)
         connections.append(conn)
-        server = start(serve, device, expected, h_dir + "/f", arrangement, direct,
+        server = start(serve, device, fallback(expected), h_dir + "/f", arrangement, direct,
                        scenario == "unknown id", CACHED.get(scenario, LONG))
         os.close(device)
         need(server.wait("mapped", wait), "mapping")
@@ -468,22 +536,21 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
             need(reader.wait("read_end", wait), "end of the first read")
             reader.go()
             cached_read = need(reader.wait("read_end", wait, 1), "end of the cached read")
-            cached_requests = len(server.all("read_request"))
             aborter.go()
             need(aborter.wait("abort_end", wait), "end of the abort")
             server.wait("device_end", wait)  # the verdict looks at it
         elif scenario == "unknown id":  # returned before the slow page was asked for?
             server.go()
             expect = need(server.wait("write_start", wait), "start of the write")
-            ended = need(server.wait("write_end", 3), "end of the write in 3 s")
-            asked = holder.all("read_request")
-            record.update(verdict="reached", reason="", slow_page_asked_for=bool(asked),
-                          write={k: ended[k] for k in ("ret", "errno")})
+            ended = server.wait("write_end", 3)
+            record.update(slow_page_asked_for=bool(holder.all("read_request")),
+                          write=ended and {k: ended[k] for k in ("ret", "errno")})
+            record.update(zip(("verdict", "reason"), judge(record)))
             return lines
         else:
             server.go()
             expect = need(server.wait("write_start", wait), "start of the write")
-            asked = holder.wait("read_request", wait)
+            holder.wait("read_request", wait)
             end = time.monotonic() + wait
             first = server.sample()
             while not same_write(first, expect) and not server.all("write_end") \
@@ -491,18 +558,19 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
                 first = server.sample()
             time.sleep(0.06)
             before = [first, server.sample()]
-            record["slow_page_asked_for"] = asked and asked["t"]
         if scenario in "AB":
             aborter.go()
-            started = time.monotonic()
-            while True:
+            limit, returned = time.monotonic() + wait, None
+            while True:  # 0.3 s or 3 s from when the abort's return was seen
+                if returned is None and aborter.all("abort_end"):
+                    returned = time.monotonic()
                 call = aborter.sample()
                 wanted = {"nr": SYS_UMOUNT2, "args": []} if way == "umount" \
                     else {"nr": SYS_WRITE, "args": [abort_fd]}
                 begun = bool(aborter.all("abort_end")) or same_write(call, wanted)
                 after.append(dict(server.sample(), begun=begun))
-                spent = time.monotonic() - started
-                if spent > 3 or (scenario == "A" and spent > 0.3 and aborter.all("abort_end")):
+                now = time.monotonic()
+                if now > limit or (returned and now - returned > (0.3 if scenario == "A" else 3)):
                     break
                 time.sleep(0.01)
             record["returned_before_release"] = {
@@ -521,6 +589,8 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
             device_end = write_end and server.wait("device_end", wait)
 
         mapped_read = None
+        # D and the cached scenarios released the page at once; this says if H was asked.
+        asked = next(iter(holder.all("read_request")), None)
         if scenario in CACHED:
             reader.go()
             mapped_read = reader.wait("mapped_read", wait)
@@ -528,48 +598,33 @@ def one_round(where, arrangement, scenario, way, number, wait, direct):
         origin = expect["t"]
 
         def shown(event):
-            return event and {k: round((v - origin) / MS, 2) if k in ("start", "end", "t") else v
+            return event and {k: round((v - origin) / MS, 3) if k in ("start", "end", "t") else v
                               for k, v in event.items() if k != "ev"}
 
-        events = {"write": write_end}
-        read_events = {"first read": first_read, "later read": later_read}
-        if scenario == "control":
-            verdict = held_before(expect, before)
-        elif scenario == "D":
-            verdict = abort_first_verdict(abort_end, write_end)
-        elif scenario in CACHED:
-            verdict = cached_verdict(cached_read, cached_requests, abort_end, device_end,
-                                     later_read)
-            read_events["mapped read"] = mapped_read
+        if scenario in CACHED:
             content = reader.all("mapped_content")
             record.update(attr_valid_s=CACHED[scenario], cached_read=shown(cached_read),
                           stat_call=shown(reader.all("stat_call")[0]),
                           attr_requests=[shown(e) for e in server.all("attr_request")],
                           mapped_read=mapped_read and dict(
                               shown(mapped_read), content=content[0]["content"] if content else None))
-        else:
-            verdict = held_verdict(expect, before, after)
-        if scenario != "control":
-            events["abort call"] = abort_end
-        with_reads = final_verdict(verdict, dict(events, **read_events))
-        # A's reads are judged in the line of C.
-        verdict = final_verdict(verdict, events) if scenario == "A" else with_reads
-        if record.get("slow_page_asked_for"):
-            record["slow_page_asked_for"] = round((record["slow_page_asked_for"] - origin) / MS, 2)
         record.update(
-            verdict=verdict[0], reason=verdict[1], expect=[expect["nr"], expect["args"]],
+            slow_page_asked_for=asked and round((asked["t"] - origin) / MS, 3),
+            expect=[expect["nr"], expect["args"]],
             before=squeeze(before, origin), after=squeeze(after, origin),
             abort_call=shown(abort_end), write=shown(write_end),
-            release=released and round((released - origin) / MS, 2),
+            release=released and round((released - origin) / MS, 3),
             slow_reply_errors=holder.all("other_write_error"),
             device_end=shown(device_end))
         reads = {"first_read": shown(first_read), "later_read": shown(later_read),
                  "read_requests": len(server.all("read_request"))}
         if scenario == "A":  # C is what the reader saw in the same round
             lines.append(dict({k: record[k] for k in ("arrangement", "direct_io", "abort", "round")},
-                              scenario="C", verdict=with_reads[0], reason=with_reads[1], **reads))
+                              scenario="C", **reads))
         else:
             record.update(reads)
+        for line in lines:
+            line.update(zip(("verdict", "reason"), judge(line, record)))
     except (OSError, RuntimeError, ValueError) as e:
         record.update(verdict="failed", reason=repr(e))
     finally:
