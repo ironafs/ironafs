@@ -4324,9 +4324,10 @@ fields and comparisons.
     on Linux: early wake on empty, normal and oversized datagrams
     without consuming the payload; timeout overrun; sustained
     kernel-rejected ingress and interruption (a rejected datagram can
-    produce readiness without a successful receive; it does not restart
-    a poll timeout; kernel rounding and scheduling can delay the
-    return); and independently measure how a pending asynchronous error
+    produce readiness without a successful receive. Non-renewal was
+    observed in the Linux Arm64 rejected-ingress test. Repeat on x86-64
+    or record MISSING under sheet 30. Kernel rounding and scheduling
+    can delay the return); and independently measure how a pending asynchronous error
     surfaces (`POLLIN`/`POLLERR`) and how the following receive and
     send behave, separate from `POLLHUP` and `POLLNVAL` cases.
     Use in-process loopback for effects it can show and

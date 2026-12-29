@@ -1430,25 +1430,31 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, follow five steps: (1) save the
+   every latched refusal. When idle, follow five steps: (1) if
+   cancellation is already set, return to the turn; otherwise save the
    boot and awake due instants, take the normal owner sample (including
    the lab cutoff check) and tick both roles in their existing order;
    if cancellation is set, a call result is staged, an incoming answer
    is runnable or a saved due has been reached, return to the turn;
-   (2) decide whether a socket wait is a candidate: a live handed call
-   on the direct Linux IPv4 owner, pacing clear, and every present due
-   (saved and current) at least 10 ms away from the tick sample; if not,
-   take the existing clock wait unchanged (at most 1 ms, same arrival
-   stamp, constructor sample and fault path); (3) for a candidate, take
+   (2) determine socket-wait support without sampling time or waiting
+   (default false; only the direct Linux IPv4 link opts in, and an
+   opted-in transport remembered as clock-only stays out); a socket
+   wait is a candidate only with an opted-in transport, a live handed
+   call, pacing clear, and every present due (saved and current) at
+   least 10 ms away from the tick sample; otherwise (including the
+   default, model and non-Linux transports) go directly to the existing
+   clock wait unchanged (at most 1 ms, same arrival stamp, constructor
+   sample and fault path); (3) for a candidate, take
    one more owner sample with the lab cutoff, and return to the turn
    with no wait if cancel is set, either doubt count changed, either
    monotonic instant went back or a present due is less than 10 ms away;
    otherwise request 1 ms from `Datagram::wait_read` (single-descriptor
    `poll(2)`, leaving the borrowed descriptor's mode unchanged and
    consuming no payload, over the direct IPv4 caller's owned
-   nonblocking UDP socket); (4) on `Unsupported`, take the existing
-   clock wait unchanged from the tick stamp (the owner may remember
-   `Unsupported` for its life and skip step 3); (5) on any other result,
+   nonblocking UDP socket); (4) if an opted-in transport returns
+   `Unsupported`, take the existing clock wait unchanged from the tick
+   stamp and remember it as clock-only for this owner (skipping step 3);
+   (5) on any other result,
    in the lab sample and apply the cutoff first, then set the owner's
    pacing flag, then count one hint for a non-interruption error
    (`Interrupted` is an ordinary result with no hint), then return to
