@@ -19,7 +19,7 @@ use crate::{
     owner::tests::{Site, Socket, open},
 };
 
-mod send_limit;
+pub(in crate::owner) mod send_limit;
 
 #[test]
 fn f74_refused_callback_answer_defers_a_handed_kind_protocol_failure() {

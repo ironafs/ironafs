@@ -78,3 +78,57 @@ fn a_checked_send_samples_around_one_attempt_even_on_interruption() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wait_result_maps_poll_read_outcomes_and_error_kinds() {
+    assert_eq!(
+        wait_result(Ok(PollRead::Readable)).unwrap(),
+        UdpWaitRead::Ready
+    );
+    assert_eq!(
+        wait_result(Ok(PollRead::TimedOut)).unwrap(),
+        UdpWaitRead::TimedOut
+    );
+    assert_eq!(
+        wait_result(Ok(PollRead::Interrupted)).unwrap(),
+        UdpWaitRead::Interrupted
+    );
+
+    let failed = wait_result(Err(PollReadError::Failed(io::Error::from(
+        ErrorKind::InvalidInput,
+    ))))
+    .unwrap_err();
+    assert_eq!(failed.kind(), ErrorKind::InvalidInput);
+    assert!(failed.source().is_some());
+    assert_ne!(failed.to_string(), "");
+
+    for error in [
+        PollReadError::Socket(ironafs_os::PollFlags {
+            err: true,
+            hup: false,
+            nval: false,
+        }),
+        PollReadError::Unexpected {
+            status: 0,
+            revents: 1,
+        },
+    ] {
+        let mapped = wait_result(Err(error)).unwrap_err();
+        assert_eq!(mapped.kind(), ErrorKind::Other);
+        assert_ne!(mapped.kind(), ErrorKind::Interrupted);
+        assert!(mapped.source().is_some());
+        assert_ne!(mapped.to_string(), "");
+    }
+}
+
+#[test]
+fn udp_wait_read_reexport_and_variants_are_accessible() {
+    let variants = [
+        crate::UdpWaitRead::Ready,
+        crate::UdpWaitRead::TimedOut,
+        crate::UdpWaitRead::Interrupted,
+        crate::UdpWaitRead::Unsupported,
+    ];
+    assert_eq!(variants.len(), 4);
+}

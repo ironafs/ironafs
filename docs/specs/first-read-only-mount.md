@@ -1189,7 +1189,14 @@ this page's `[OWN]` where no other tag stands.
      of their own, and detach times that fit them; the lab mode has no way to
      change the bounds. Each deadline and wait in the child, including startup,
      requests, drains and calls, ends at the earlier of its own bound and the
-     mark.
+     mark. A native wait can return late. The post-wait check and
+     independent cutoff rules still apply. The direct owner may request
+     a 1 ms Linux IPv4 socket read wait under seams §5.4, point 5, only
+     with all present due times at least 10 ms away. The kernel can
+     overrun the requested timeout. On return, the owner samples the
+     boot clock and applies the existing cutoff before any read or send.
+     The independent watchers and the external cut enforce the run's
+     existing bounds.
    - **End the child.** A watcher separate from the awake-clock helper is never
      disarmed. It samples the boot clock with its own clock history and no
      shared lock. Sleep for at most 10 ms awake or the time left to the mark,

@@ -9,6 +9,8 @@ Its tree `3a4278b4d90ee00279c5b2841c66e533846e06cf` matches the tree of
 the reviewed PR head `ed01233a`.
 Partly supersedes [ADR 0005](0005-ironafs-os.md) §6.5's
 Firm validator list as extended by [ADR 0008](0008-os-validator-fuzz-targets.md).
+[ADR 0017](0017-poll-result-fuzz-target.md) (accepted 2026-12-28) adds one
+further validator (`linux-poll-read`) to ADR 0005's list.
 
 ## Context
 

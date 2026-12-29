@@ -451,3 +451,10 @@ fn f79_complete_permutation_changes_hints_and_leaves_fresh_status_independent() 
         assert_eq!(status.decode(&fresh).unwrap().status.kind(), expected);
     }
 }
+
+#[test]
+fn model_link_keeps_clock_only_read_wait_defaults() {
+    let mut link = ModelLink::new(Models::new().unwrap());
+    assert!(!link.can_wait_read());
+    assert_eq!(link.wait_read(), Ok(ironafs_client::WaitRead::Unsupported));
+}

@@ -28,7 +28,7 @@ use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd};
 use super::{MSG_CMSG_CLOEXEC, MSG_NOSIGNAL, SCM_RIGHTS, SOL_SOCKET, cmsghdr, iovec, msghdr};
 use crate::linux_fdpass::{Control, ONE, SPACE, TWO};
 pub(in crate::linux_fdpass) use crate::stand_in_errno::last_error;
-use crate::stand_in_errno::{refused, set_errno};
+use crate::stand_in_errno::{EINTR, refused, set_errno};
 
 thread_local! {
     /// The messages sent and not yet received on this thread.
@@ -36,9 +36,6 @@ thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Answer) };
     static CALLS: Cell<usize> = const { Cell::new(0) };
 }
-
-/// `EINTR`.
-const EINTR: c_int = 4;
 
 /// The next calls' answer.
 #[derive(Clone, Copy, Debug)]

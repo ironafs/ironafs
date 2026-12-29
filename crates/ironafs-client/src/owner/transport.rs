@@ -354,7 +354,7 @@ impl<D: Datagram> Owner<'_, D> {
         rpc(NotSentCause::Admission, handed)
     }
 
-    fn hint(&mut self, _kind: std::io::ErrorKind) {
+    pub(super) fn hint(&mut self, _kind: std::io::ErrorKind) {
         self.hints = self.hints.saturating_add(1);
     }
 
@@ -455,7 +455,12 @@ impl<D: Datagram> Owner<'_, D> {
                 self.hint(kind);
                 return Ok(Io::Error(kind));
             }
-            Io::Accepted(read) => read,
+            Io::Accepted(read) => {
+                if drained.is_none() && self.is_live_handed_call() {
+                    self.read_wait.pace_next = false;
+                }
+                read
+            }
         };
         let cut = read.cut || read.len > PACKET_MAX;
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
@@ -578,4 +583,4 @@ impl<D: Datagram> Owner<'_, D> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

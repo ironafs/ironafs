@@ -621,21 +621,67 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 }
 
 /// Where the compatibility job starts in the PR workflow.
-const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
+pub(super) const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 pub(super) const LISTING_KIND_CASES: &str = r"
             acceptance::f80_nested_kernel_commands_get_kinds_within_call_bounds
             acceptance::f87_kernel_listing_continues_after_one_lost_kind_request
 ";
 
-/// Removes the listing-kind cases to recover the pinned small-read base.
-pub(super) fn approved_base(source: &str) -> Result<String, Error> {
+/// Removes the listing-kind cases to recover the socket-wait parent.
+pub(super) fn without_listing_kinds(source: &str) -> Result<String, Error> {
     replace(
         "approved base without listing-kind kernel cases",
         source,
         LISTING_KIND_CASES,
         "\n",
     )
+}
+
+#[cfg(test)]
+pub(super) const SMALL_READ_CASE: &str =
+    "\n            acceptance::small_reads_fetch_each_content_octet_once\n";
+pub(super) const POLL_SITE: &str = " linux-poll-read";
+pub(super) const POLL_NATIVE_TESTS: &str = "\n        linux_poll_read::tests::kernel::a_quiet_udp_socket_times_out\n        linux_poll_read::tests::kernel::a_waiting_datagram_reports_readable_without_consuming_it\n        linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it\n        linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole\n        linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived";
+pub(super) const POLL_MIRI_TESTS: &str = "\n              linux_poll_read::tests::a_quiet_descriptor_times_out \\\n              linux_poll_read::tests::stand_in::wrapper_passes_exact_borrowed_descriptor_and_one_ms_timeout \\\n              linux_poll_read::tests::stand_in::readable_and_mixed_pollin_return_readable \\\n              linux_poll_read::tests::stand_in::interrupted_returns_without_retrying \\\n              linux_poll_read::tests::stand_in::error_flags_without_pollin_return_socket_error \\\n              linux_poll_read::tests::stand_in::failed_and_unexpected_results_surface_with_details \\";
+
+/// Removes the row-30 site, native and Miri entries.
+pub(super) fn without_poll_read(source: &str) -> Result<String, Error> {
+    let without_site = replace(
+        "approved base without the first linux-poll-read site",
+        source,
+        POLL_SITE,
+        "",
+    )?;
+    let without_site = replace(
+        "approved base without the second linux-poll-read site",
+        &without_site,
+        POLL_SITE,
+        "",
+    )?;
+    let without_native = replace(
+        "approved base without the first linux-poll-read native tests",
+        &without_site,
+        POLL_NATIVE_TESTS,
+        "",
+    )?;
+    let without_native = replace(
+        "approved base without the second linux-poll-read native tests",
+        &without_native,
+        POLL_NATIVE_TESTS,
+        "",
+    )?;
+    replace(
+        "approved base without the linux-poll-read Miri tests",
+        &without_native,
+        POLL_MIRI_TESTS,
+        "",
+    )
+}
+
+/// Recovers the pinned workflow preceding both changes.
+pub(super) fn approved_base(source: &str) -> Result<String, Error> {
+    without_poll_read(&without_listing_kinds(source)?)
 }
 
 /// Approved base workflows pass in base and default inventories and are refused as candidates.

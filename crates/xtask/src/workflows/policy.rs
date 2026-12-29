@@ -16,13 +16,21 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "98b9b82fec42eeb181a74c6ab2ad644c57b8a375",
-    "b57575644aa56376509155adbee23cd15c390ebc",
+    "2652c561dbf4d9bf6a2c125ab38846bca87ba609",
+    "3c82c8c147d375de4bf2cf40cc8316f465da99da",
 ];
-// This snapshot is approved only in base, default and prior inventories.
-const PR_BASE_BLOBS: &[&str] = &["bbcd06ab6c0345a042d81219b8c1b2cb1e392093"];
-const MAIN_BLOB: &str = "d59c9fcd8b514bbac3cba6318884ffa496edc15b";
-const MAIN_BASE_BLOB: &str = "a30bf6fc4c0a3b8c89fb4304be9c8b09e39b0d0e";
+// These snapshots are approved only in base, default and prior inventories.
+const PR_BASE_BLOBS: &[&str] = &[
+    "bbcd06ab6c0345a042d81219b8c1b2cb1e392093",
+    "6d1234b917c7596f79a857f55144335ae1c0048c",
+];
+const MAIN_BLOB: &str = "72d1228bfc9c9f23ab58aa795dc9e2ab80de6c92";
+const MAIN_BASE_BLOBS: &[&str] = &[
+    "a30bf6fc4c0a3b8c89fb4304be9c8b09e39b0d0e",
+    "f17aa75d018b5ac1186470f8aa3e6215f44a7a22",
+];
+const PR_PRIOR_BLOB: &str = "98b9b82fec42eeb181a74c6ab2ad644c57b8a375";
+const MAIN_PRIOR_BLOB: &str = "d59c9fcd8b514bbac3cba6318884ffa496edc15b";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";
@@ -174,9 +182,18 @@ pub(super) fn classify(
 
 fn reviewed_blob(class: Classification, role: Role, oid: &str) -> bool {
     let base = matches!(role, Role::Base | Role::Default | Role::Prior);
+    let prior = role == Role::Prior;
     match class {
-        Classification::Pr => PR_BLOBS.contains(&oid) || (base && PR_BASE_BLOBS.contains(&oid)),
-        Classification::Main => oid == MAIN_BLOB || (base && oid == MAIN_BASE_BLOB),
+        Classification::Pr => {
+            PR_BLOBS.contains(&oid)
+                || (base && PR_BASE_BLOBS.contains(&oid))
+                || (prior && oid == PR_PRIOR_BLOB)
+        }
+        Classification::Main => {
+            oid == MAIN_BLOB
+                || (base && MAIN_BASE_BLOBS.contains(&oid))
+                || (prior && oid == MAIN_PRIOR_BLOB)
+        }
         _ => false,
     }
 }
@@ -871,4 +888,4 @@ fn expression_end(mut text: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
