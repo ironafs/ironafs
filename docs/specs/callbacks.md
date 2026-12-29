@@ -689,7 +689,8 @@ before use, reply, acknowledgement, refusal, discard or the next input.
   `Stamp.episodes` and `Stamp.doubt.boot` only rise, covering samples a helper
   never returns. Advance on either rise or a turn age of at least 1 boot second.
   Apply due expiry. Only entry resets turn age. Count heartbeat recovery
-  (§7 point 5) once at entry before any send. Publication never recounts that gap.
+  (§7 point 5) once at entry before any send. Publication still counts a 1 s gap
+  first reached during the turn, and never recounts one counted at entry.
 - **Change.** Count observed changes to the client's own addresses or routes,
   [checked incarnation differences T1–T4](cache.md#562-evidence-age-and-suspicion), entry to closing and service stop.
 
