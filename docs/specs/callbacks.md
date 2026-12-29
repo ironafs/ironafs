@@ -647,9 +647,9 @@ is broken.
    break, including in the bounded-revalidation branch. Retaining
    anonymous file data for reuse also requires revisiting C20.
    In-flight and submission fencing are required before reuse begins.
-   [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) covers only the kept directory trial. Its revision also
-   needs the idle service, Q28 loss handling and the exact-revision evidence
-   in the proposed ADR.
+   [Proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) covers only
+   the kept directory trial. It needs idle service, the single-threaded
+   mount's part of Q28 and evidence on the exact revision.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -672,14 +672,28 @@ prerequisites. Send only replies qualified for the mount's path.
 The daemon's reachable service waits on
 [Rx Q28](rx.md#13-open-questions).
 
-The thread that owns the sockets runs receive, expiry and replies
-between requests. It raises one checked, run-wide count **before**
-any reply, BUSY or discard for a complete break or reset, an expired
-incomplete incoming call, or any incoming start or call datagram it
-drops for a local limit. Raise it before stopping reads on **any**
-socket if input could be lost, and immediately on any loss the system
-reports. Apply a complete request's effect before acknowledging
-completion or taking another input. The count applies across all sockets.
+The socket owner runs receive, expiry and replies between requests. It
+uses one checked count across all sockets. The count is raised before the
+thread acts on anything after which an earlier answer could be out of
+date without our having been told:
+
+- **Input that can be initiator DATA.** Count it before it is judged,
+  whatever its form, with the one exception of 5.1.1 point 2's
+  “Before dropping a read”. Apply the same type and direction test there.
+  Count the datagram once even if refused. Apply a complete request's effect
+  before acknowledging completion or taking another input.
+- **Input we lose or may lose.** Cover expiry of an incomplete call,
+  local drops, reported loss and a stop of reads on any socket where
+  input may be lost. Advance before freeing, replying or discarding,
+  before the stop, and immediately on a loss report.
+- **Time we did not see.** Sample at the start of every owner turn
+  before judging input. Advance first if `Stamp.episodes` or
+  `Stamp.doubt.boot` rose since the last sample, or the last turn is
+  at least 1 s old on the boot clock. This includes in-flight work.
+  A failed sample stops recording and delivery. Advance before discarding
+  ingress and cut off the run.
+- **Admission closes or service stops.** Advance on entry to closing or
+  stop. A known stop or count exhaustion cuts off the run.
 
 Record the count with every fence and kept answer at the send that
 validates it. Compare it at install, kept use and submission. A changed
@@ -688,26 +702,26 @@ within the existing mount drain budget (first-read-only-mount.md,
 5.10, point 5) and apply any new counts. Whilst reading is stopped,
 start no validating call or claim; resume and drain first. Under a
 flood, crossed reads fail with their usual error after bounded retries
-and never return the old answer. Loss the client cannot observe
-remains a qualification gate.
-
-A failed clock sample refuses recording and delivery. If ingress
-must be discarded, advance the count first; the lab or model cuts off
-and leaves the loop without sending. Count exhaustion or a known
-stop also cuts off. The current permit, deadline, grant and closing
-checks still apply. A trial that keeps answers checks the heartbeat
-in section 7, point 5 and uses the count for its recovery advance.
+and never return the old answer. Qualify loss before Rx under TC2, in the
+single-threaded mount's part of Q28. The permit, deadline, grant and closing
+checks still apply. Apply section 7 point 5's heartbeat readiness with
+the owner-turn check above; this mount advances its count on recovery.
 
 | Case | Order and required result | Planted fault |
 |---|---|---|
 | Two resets | Reset, fetch and keep a new answer, reset again, try that answer before the second reply. It fails. | Advance only on the first reset. |
 | Break during a fetch | Send, receive a break, then receive the fetch result. Discard it and retry within the original deadline. | Compare only at send. |
+| Multipart start | Refuse the first packet of a multipart break and fail a claim that predates it. | Wait for assembly or expiry before advancing. |
+| Malformed break | Discard initiator DATA whose break cannot decode; fail the earlier claim. | Count only decoded requests. |
+| Channel 1 | Refuse a break on channel 1 and fail the earlier claim. | Judge the channel before counting. |
 | Incomplete call lost | Receive only a prefix; its deadline expires before a kept claim. Fail the claim before freeing the incomplete call. | Free on expiry before advancing. |
 | One socket stops | Keep an answer from one socket, stop reading the other where input can be lost, then resume and claim. The earlier answer fails. | Fence only the stopped socket. |
-| Drop for a limit | Prepare an answer, refuse a start or call datagram for a limit, then check the answer. Fence it before drop or BUSY. | Advance after the drop or BUSY. |
+| Drop for a limit or reported loss | Prepare an answer, refuse a start at a limit or receive a loss report, then check the answer. Fence it before drop or BUSY, or as soon as loss is reported. | Advance only after the next complete request. |
 | Flood | Fill the drain budget repeatedly; exhaust bounded retries with the usual failure and deliver no crossed answer. | Treat budget exhaustion as an empty read. |
 | Kept use | Repeat each input-loss case with no new fetch before the kept claim. Every earlier answer fails. A fresh qualified reply after the last loss may pass. | Check in-flight fetches only. |
+| Clock gap | Raise episodes on a sub-second suspend or wall jump, raise boot doubt alone, or resume after at least 1 s with a fetch in flight. Advance before judging input and fail the earlier proof. | Check only the heartbeat on kept pages. |
 | Clock fault | Prepare an answer, then fail a sample before work or during idle wait. Refuse the answer, stop within a bounded number of turns, and send nothing further. | Retry the failed wait as runnable work. |
+| Closing or stop | Prepare an answer, then enter closing or stop the service. Advance on entry. A later admission cannot use the earlier proof, and stop cuts off the run. | Wait until reopening or until another packet arrives. |
 
 #### 5.1.2 The allowlist
 

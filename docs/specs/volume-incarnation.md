@@ -255,9 +255,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
    under an equal one (5.6, point 12).
 6. The cost is stated in each place: a cold cache after every restart, a
    refetch of a whole volume after a move, a release, a replica switch
-   the context's own VL entry shows (a failover with no new VL reply is
-   not seen: Q11), or an evicted record, and, after a server-wide or
-   volume-wide event, one fetch of each cached chunk on its next use.
+   the context's own qualified VL reply shows, or an evicted record,
+   and, after a server-wide or volume-wide event, one fetch of each
+   cached chunk on its next use. An alternate lookup alone leaves the
+   selected site and epoch in place (5.6, point 7 and Q11).
 
 ## 4. Terms
 
@@ -544,8 +545,10 @@ in this order `[OWN]`:
    For the kept-listing trial in
    [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md), compare the
    mount's open and image evidence under [cache.md](cache.md#56-states-and-ordering).
-   Apply T7 and T8 to that trial's handles and kept images in the owner;
-   the daemon's fence bookkeeping below is separate.
+   Under that comparison, T1 to T4 end every kept snapshot and drop the
+   volume's images in the trial context before the reply. T7 and T8 also
+   end its handles. Apply these effects in the owner. The daemon's fence
+   bookkeeping is separate.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -1022,7 +1025,7 @@ the user's own key (N5, point 2).
 | A restore made while the client was down, with equal data versions | no clean chunk survives a restart (5.8) |
 | A restore in place during a run, inside a window that only aborts show | not detected: section 13, Q3 records it and its remedy |
 | A restore hidden by a server reset that raised every data version it touched | read as ordinary changes: new bytes are served, but handles and journal records are not invalidated on the reset alone (5.6, point 12); section 13, Q10 |
-| A failover to another site of a VL entry already held, with no new VL reply | not detected as a switch: chunks from both sites share one epoch in that context until an observation of its own shows a site that differs from the record's. A refreshed entry that names the site the record holds confirms it, so the sharing can last as long as the record; section 13, Q11 |
+| An alternate site tried without a new qualified VL selection | Only a fresh uncached lookup may use it. It supplies no handle or grant, serves or renews no kept contents and changes no epoch. An existing handle stays at its selected site. A new handle there needs its own qualified selection (5.6, point 7 and Q11). |
 | A restore in place during a run, with no event the client sees at all (no reset, no break, no move) | not detected; it is the residual C25 accepts by naming its cases. Section 13, Q4 asks whether servers break callbacks on a restore, and Q5 records the decision this needs |
 
 ## 9. How the invariants are kept
@@ -1223,8 +1226,8 @@ able to restore a volume from a dump it holds:
   that passes: it is a residual, recorded in Q5. AC16's variant asserts
   the residual of 5.6, point 12 (Q10) as it stands, so that a change to
   it is a visible test change.
-- A failover to another site of a VL entry already held, with no new
-  VL reply, has no case: it is not T2 in this version (Q11).
+- Wire qualification of a new VL selection remains in Q11. The
+  alternate-lookup rule of 5.6 point 7 applies pending that evidence.
 
 ## 11. Revisit if
 

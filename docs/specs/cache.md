@@ -33,8 +33,8 @@ admission, shared fetches, file grants and authenticated caching are separate.
 1. Stage a checked complete directory image at Start. Make it available only
    after its fresh first page passes claim and the binding accepts the write.
 2. A kept Start creates a handle-owned snapshot. Its continuations use that
-   image and a current directory grant. Unchanged-count expiry calls for
-   fresh locations and status. A changed count also calls for a byte refetch.
+   image and a current directory grant. A failed proof requires a refetch
+   and exact comparison.
 
 ## 4. Terms
 
@@ -42,8 +42,7 @@ admission, shared fetches, file grants and authenticated caching are separate.
 - A **snapshot** is a handle's mark, version, entry count and furthest accepted
   position. A kept snapshot pins one image; a fresh one follows ADR 0016.
 - **Wide suspicion** means the run-wide count differs from the image's
-  validating send. Nothing else makes suspicion wide in this trial.
-  Expiry of the image or grant with an unchanged count takes the narrow path.
+  validating send.
 - A **claim** is the check in the serial step that starts the device write.
 
 ## 5. Specification
@@ -59,7 +58,7 @@ No wire or disk layout is introduced. Reuse the mount's cookie encoding.
    without room goes fresh. Use the mount's 51,200-byte directory cap and
    1,600-record cap, including dot entries. Keep one refetch buffer of the
    same byte size. Each image can index up to 1,600 records at up to 16 bytes
-   each. A snapshot needs only its furthest position, not a cookie table.
+   each. A snapshot records its furthest accepted position.
 2. Include allocation and ownership overhead in the §6 allowances. The
    validator, image and refetch use the existing protocol and page limits.
    The cache makes no extra encoded reply copy. The owner's existing call
@@ -79,8 +78,7 @@ Each run starts empty.
 ### 5.4 Decoding
 
 Use the existing directory and status decoders. Keep the complete checked
-bytes and their bounded position index. Compare complete checked bytes on a
-wide refetch, including records not emitted in a page.
+bytes and their bounded position index, and compare all bytes on refetch.
 
 ### 5.5 Encoding
 
@@ -97,111 +95,109 @@ proof to EOF as to a page with entries.
 
    | Record | Fields |
    |---|---|
-   | Image | Identity, directory fid, kind, extent, version, record count, checked bytes and index. Owner binding, context and generation. Checked open-compatible location evidence and selected peer, original status and location/data evidence with send times and expiry, and the run-wide count at validation. Eligibility for a new Start. |
-   | Open | The mount's handle, node, binding, context/generation, open right and incarnation evidence. The directory's own status, extent/version and any current listing grant from that open. |
-   | Snapshot | Kind selected at Start, owning handle, mark, version, record count and furthest accepted position. Kept kind adds the image pin and any current grant for the live directory. |
-   | Claim | Original request and deadline, reader and binding, live handle, Start reservation or cookie and snapshot/image identity, current grant and incarnation evidence, and the retained count or real fresh tickets used for this page. Staged settlement. |
+   | Image | Identity, directory fid, kind, extent, version, record count, checked bytes and index. Binding, reader and generation. Checked location evidence and peer, status and data evidence, each with first-send time, expiry and validating count. Start eligibility. |
+   | Open | Handle, node, binding, reader and generation, open right and incarnation evidence. Own status and any listing grant from it, with first-send time, expiry and validating count. |
+   | Snapshot | Kind, owning handle, mark, version, record count and furthest accepted position. Kept kind adds the image pin and any listing grant it holds, with first-send time, expiry and validating count. |
+   | Claim | Request and deadline, reader and binding, live handle, Start reservation or cookie and snapshot/image identity, current grant and incarnation evidence, retained counts and any fresh tickets, staged settlement. |
 
 2. Kept and fresh Starts share the non-repeating mark counter of first mount
    §5.9. A nonzero cookie uses bits 0–15 for the position, bits 16–62 for the
    mark and clear bit 63. Match the live handle and its mark, and a position
-   from 1 through furthest accepted. After an ordinary change the cookie
-   still refers to the original snapshot. A failed Start leaves an older
-   live snapshot in place. Release the pin when the snapshot ends, on an
-   accepted replacement, release or teardown. EOF does not end the pin.
+   from 1 through furthest accepted. A failed Start leaves any still-live
+   snapshot in place. Release the pin when the snapshot ends, on accepted
+   replacement, release or teardown. EOF does not end the pin.
 3. Free an open record at release or finish. After choosing the directory,
    discard the eligible records of other directories and make no more for
    them. Select the newest eligible matching image. Fill an empty slot or
-   reclaim the oldest defeated or expired unpinned slot, then the oldest
-   remaining unpinned slot. Never replace a pinned image. An unpinned image
-   may outlive its filling handle within the same generation and bounds.
+   reclaim the oldest defeated or expired unpinned slot. With neither,
+   Start goes fresh. An image may outlive its filling handle within bounds.
 
 #### 5.6.2 Evidence, age and suspicion
 
-1. Use the open's own current listing grant for a local Start, or fetch
-   afresh. For a continuation use a current grant from the snapshot or
-   the open, in that order, or obtain fresh status. Check the reader,
-   generation, binding, open-rights intersection and live incarnation before
-   obtaining kept names, after waits and at claim. Across requests, require
-   the qualified promise of the status that grants `l` and the qualified
-   promise for the image. An undecided right gives no grant. A local Start
-   also matches the open's kind, fid, extent and version to the image.
+1. A local Start uses the open's own current listing grant and matches its
+   kind, fid, extent and version to the image. A continuation can use any
+   current grant of the same reader on that directory. Check reader,
+   generation, binding, open-rights intersection and live incarnation
+   before obtaining kept names, after waits and at claim. Reuse across
+   requests needs qualified promises for the image and the status granting
+   `l`. Undecided status gives no grant.
 2. Use the open's incarnation values in first mount §5.6 points 4 and 5.
    Check the selected peer under the mount's location rules. A local page
    uses the image's own matched evidence and chooses no route. A page that
-   calls a server makes a fresh location comparison. Known difference ends
-   the handle. Missing evidence alone leaves it.
-3. A fresh status must pass its own check before it affects kept state.
-   A changed version or extent, or no positive `l`, defeats reuse based
-   on that old evidence. With an unchanged count, a higher version or the
-   same version and extent is ordinary. A lower version or equal version
-   with different extent ends all snapshots for this directory in the
-   reader's context with `Stale` and drops the images (C25.4, ADR 0018
-   point 2). With a changed count, a lower version is T8. An equal-version
-   extent difference in status alone blocks new Starts from using the image.
-   Pins and handles remain for the required refetch; status cannot prove T7.
-4. Use the owner count exactly as in [The single-threaded mount](callbacks.md#the-single-threaded-mount).
-   Record it at each validating send. Compare at install, kept use and
-   claim. Keep only evidence whose checks passed under the same value.
-   The owner advances the count before acting on covered breaks and losses.
-   Finish the bounded drain to `WouldBlock` before claim. While receive is
-   stopped, start no validation and claim no answer. Use callbacks §7
-   point 5 for heartbeat readiness with the mount's count on recovery.
-   A failed clock sample, known stop or count exhaustion cuts off the run.
-   A change that only lowers trust does not supply a second fence.
+   calls a server makes a fresh location comparison under those rules.
+   Any request's checked location reply in this context whose known
+   values differ from an image's drops the volume's images and ends every
+   kept snapshot on that volume with `Stale`, before replying. Missing
+   evidence alone finishes nothing.
+3. A fresh status or data reply for the directory in this context that
+   passes its check and shows a changed version, extent or no positive
+   `l` defeats reuse on the old proof. Status alone cannot revalidate
+   the pin or prove T7. A lower-version status that passed its own fence
+   under wide suspicion is T8 (volume-incarnation §5.6 point 8).
+4. Follow [The single-threaded mount](callbacks.md#the-single-threaded-mount)
+   for count, drain and readiness. Record the count at each validating send
+   and compare at install, kept use and claim. Kept 527/533 evidence carries
+   the count at the first send (527); it must hold through install and
+   claim. First mount §5.6 point 7's count-free location tickets are only
+   for the requesting operation. A drop in trust alone leaves proof valid
+   within its bounds.
 
 #### 5.6.3 Fill, continuation and submission
 
 1. To fill, fetch fresh 527, 533, FetchStatus and the whole directory at
    Start. Require positive `l` in the status and agreeing checked data
    reply. An undecided status may follow the ordinary fresh rules and
-   cannot fill. Stage the candidate under the fresh proof. The accepted
-   write and settlement commit the mark, enumeration kind and pin before
-   page 2 can use it. If the proof changes after the write starts, retain
-   the snapshot named by the accepted cookie and refuse reuse of its old
-   proof. Refused or uncertain writes do not publish the candidate.
+   cannot fill. Subject to §5.6.2, a Start that sees a lower version goes
+   on as a new fresh enumeration.
+   Only an accepted write and settlement publish the candidate and commit
+   the mark, kind and pin for page 2. If the proof changes after the write
+   starts, the accepted cookie still names its snapshot and the proof
+   loses reuse.
 2. A kept continuation with current proof can claim locally, including
-   EOF. In the narrow case, get 527, 533 and FetchStatus anew and apply
-   §5.6.2 point 3. With positive `l` and matching incarnation, continue from
-   the same pin after an ordinary change. This costs three calls. Do not
-   renew the image's proof when obtaining a fresh grant.
-3. In the wide case also refetch the whole directory on each page. Check
-   the refetch's own count before comparing or changing state. Its status
-   must agree with FetchStatus and carry positive `l`; otherwise `Stale`.
-   With matching incarnation, compare the extent, version and exact
-   checked bytes to the pin (four calls on a successful attempt).
+   EOF. If proof has expired or been defeated, including by a changed
+   count, get fresh 527, 533, FetchStatus and the entire directory under
+   the same reader (four calls for a successful page). Apply §5.6.2's
+   location and status checks.
+3. Check the refetch's own fence before comparing or changing state.
+   Explicit refusal of `l` gives `Access`. Undecided rights or other
+   disagreement with FetchStatus gives `Stale`.
+   With matching incarnation compare extent, version and checked bytes:
 
    - Equal version, extent and bytes: serve the pin for this page only.
-   - Higher version: end this snapshot with `Stale`; leave its open handle.
-   - Lower version (T8), or equal version with different extent or bytes
-     (T7): apply the incarnation-change effects in volume-incarnation §5.6
-     point 3 in the owning thread. Drop the volume's kept images and end
-     its handles and snapshots in this context before returning `Stale`,
-     including file handles. A lower-version status that passed its own
-     check under wide suspicion already gives T8 under point 8.
+   - Lower version under wide suspicion (T8), or equal version with
+     different extent or bytes (T7): apply volume-incarnation §5.6 point
+     3 in the owner. Drop the volume's images and end all its handles
+     and snapshots in this context, including files, before `Stale`.
+   - Other unequal version: end this snapshot with `Stale`; leave its open.
 
-   Each later page under wide suspicion needs its own refetch.
-
-   **The uncached mount already requires** that “A page from a cookie needs
-   the state's version and count again, both, else `Stale`” (first mount
-   §5.9 point 5), so a higher version after an ordinary edit whose break was
-   received has the same result.
+   Revalidation never renews the image's proof; later pages still refetch.
+   The uncached mount also ends a listing on a higher version: “A page
+   from a cookie needs the state's version and count again, both, else
+   `Stale`” (first mount §5.9 point 5).
 4. The direct driver encodes the reply and checks the proof before writing
    in the same owner step. Check live handle and cookie, current grant,
-   incarnation, permit, deadline, cancellation, service readiness and
-   counts. If the first attempt of a kept page fails its fence, whether
+   incarnation, permit, deadline, cancellation, service readiness, all
+   counts and the §5.2 age limits for any reused evidence, including the
+   image, locations and grant. Retained proof that expires at claim fails
+   its fence. If the first attempt of a kept page fails its fence, whether
    its proof was retained or fresh, allow one further attempt under the
    original deadline if #484 and the current admission and service gates
-   permit it. `Again` discards the encoding and settles that attempt as
-   not accepted. Release its reservations and leave any drawn mark spent.
+   permit it. `Again` discards the encoding and settles that attempt as not
+   accepted. Release its reservations and leave any drawn mark spent.
    Keep the reply slot, deadline and attestation for the fresh attempt;
    draw a new mark for Start or keep the accepted cookie and pin for a
    continuation. No write is retried. An accepted reply settles only its
    actual number of delivered entries. An uncertain write ends the mount.
-5. Before enabling the trial, reconcile first mount §5.2 point 7's
-   “If one fails, its error takes the place of the held reply” and §5.5
-   point 2's single `check` and failure rule with `Again`. Neither `arrive`
-   nor `attest` runs again. Each attempt settles once; `end` runs once.
+5. `Again` leaves `arrive` and `attest` in place. Each attempt settles
+   once; `end` runs once. Before enabling the trial, reconcile these
+   first-mount rules for the trial only:
+   - §5.2 point 7's “If one fails, its error takes the place of the held
+     reply” and §5.5 point 2's single check and failure rule: allow `Again`.
+   - §5.2 point 2: clock-sample failure cuts off the run.
+   - §5.6 point 5: apply the volume-wide effects of T1–T4 and T7/T8 here.
+   - §5.7 point 4 and §5.11 point 6: allow kept records and grants.
+   - §5.10 points 3 and 7 and Rx §5.10 point 11: receive during idle,
+     account for its input and specify which idle replies may be sent.
 
 ## 6. Arithmetic
 
@@ -233,11 +229,11 @@ cancellation and device errors. A known incarnation change returns `Stale`.
 
 ## 8. Security
 
-An unobserved break can leave old names available within the time limit.
-A received break or covered loss changes the count for all sockets. The
-trial gives up unaffected hits under unrelated breaks and fails under a
-flood rather than serving an old answer. Nothing is shared across
-contexts or generations.
+After an unobserved break old proof can serve for up to 30 s from its
+first sends. A longer listing needs fresh rights, matching location and
+equal version, extent and bytes on each revalidation. The count fences
+all sockets, so unrelated breaks can cost a refetch and floods can fail
+the request. Evidence is private to its context and generation.
 
 ## 9. How the invariants are kept
 
@@ -274,11 +270,11 @@ Use the existing wire and directory targets.
 | Case | Required result and planted fault |
 |---|---|
 | CA1, accepted fill and repeat | Qualify promise evidence. Verify the stable model stream: 23 calls cold and 19 repeat against 31 fresh, names and EOF unchanged. Plant reuse before page 1 settles. |
-| CA2, unchanged-count revalidation | With two handles, expire proof. Higher version or equal version/extent can continue with three calls and live `l`. Lower version or equal version/different extent ends both snapshots and drops the images. Plant leaving the second snapshot live. |
-| CA3, count changed | With two handles, a received break forces refetch. Equal-version/different-extent status blocks new Starts, leaves pins and waits for verified T7; T7/T8 end both handles and the rest of the context's volume handles. A higher refetch version ends only its snapshot. Matching contents serve just that page and the next refetches again. Plant T7 before refetch or after a refetch that failed its fence. |
-| CA4, count at claim | Stage a page, inject a covered loss on either socket before the write and refuse the old answer. An idle heartbeat gap advances on recovery as the mount rule requires. Plant checking only at install or fencing one socket. |
-| CA5, age and rights | Later fresh location does not extend the image's send-based age. Try EOF with explicit refusal or undecided status and check the error without fetching data to get a grant. Plant renewal of the image from a later open. |
-| CA6, retry and slots | Hold four pins, try a fifth and check a fresh Start. On a failed first check, for retained and fresh proof, keep one slot/deadline/attestation, abandon first reservations, and use one fresh attempt. Plant reusing a tentative mark or retrying the write. |
+| CA2, expired or defeated proof | Expire proof or change the count. Matching checked bytes serve one page; the next refetches again. A higher version ends only this snapshot. Plant status-only reuse. With two handles, a separate checked 527 shows a known location difference: drop the images and end both kept snapshots before the observing reply. Plant ending only the asking handle. |
+| CA3, differing incarnation | Equal-version extent difference in status alone blocks Starts and leaves pins for verified T7. T7/T8 end every volume handle in the context, including a second listing and files. Plant T7 before the refetch or after a refetch that failed its fence. |
+| CA4, count at claim | Change the count between 527 and install or after staging but before claim. Fail the old proof. Plant taking the count at 533 or checking only at install. |
+| CA5, age and rights | Check at the expiry instant after a younger open or location reply. Try EOF with explicitly refused or undecided status, and explicit refusal in a refetch. Plant renewal by a later observation or returning `Stale` for refusal. |
+| CA6, retry and slots | Try a fifth pin, and a new fill with only valid unpinned slots; both go fresh. On a first fence failure, for retained or fresh proof, use one fresh attempt. Plant overwriting a valid image, reusing a mark or retrying a write. |
 
 ## 11. Revisit if
 
@@ -291,7 +287,7 @@ on the running revision, or an idle service that cannot meet row 2.
 | Id | Kind | Source |
 |---|---|---|
 | A | DECISION | [ADR 0004](../adr/0004-architecture.md), points in §1; [ADR 0015](../adr/0015-callback-admission.md), point 6 and prerequisites; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3; proposed [ADR 0018](../adr/0018-kept-listings-lab-trial.md). |
-| B | OWN | [Callbacks](callbacks.md), the single-threaded mount and §7 point 5; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11; [incarnation](volume-incarnation.md), §5.6 T7/T8. |
+| B | OWN | [Callbacks](callbacks.md), the single-threaded mount and §7 point 5; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11; [incarnation](volume-incarnation.md), §§5.4 and 5.6. |
 
 ### 12.1 Observed behaviour
 
@@ -304,8 +300,8 @@ stream with stable evidence. No cache trial has been measured.
 1. Qualify promise scope and expiry under callbacks Q1 and the single-threaded
    receive/idle and loss cases on the exact trial revision. ADR 0015 rows 1,
    1a and 2 and each owner-approved lab run remain gates.
-2. Review the trial's location/incarnation evidence, trial T7/T8 retirement
-   and direct-mount `Again` companion contract (#78, #67 and #484).
+2. Review location/incarnation evidence, trial T1–T4 and T7/T8 retirement,
+   and the direct-mount `Again` companion contract (#78, #67 and #484).
 3. Measure paired cold/repeat timings and call counts under #41. File
    OPEN/READ remain separate, gated on [VL/FS Q7](vl-fs-read.md#13-open-questions).
 

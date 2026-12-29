@@ -1124,8 +1124,10 @@ rules below state when an unresolved value stops an operation.
    Key them by context and credential generation, cell, protocol,
    configuration generation, actual protection profile and lookup
    identity, including volume type where applicable. Null replies stay
-   in the requesting operation (C20, ADR 0016). Share work only on the
-   full key. A waiter keeps its own deadline and cancellation.
+   in the requesting operation (C20, ADR 0016). The proposed
+   [ADR 0018](../adr/0018-kept-listings-lab-trial.md) excepts location
+   evidence for kept directory images in the approved trial. Share work
+   only on the full key. A waiter keeps its own deadline and cancellation.
    Replace evidence only with a qualified positive result under 5.4,
    points 11 to 13. An earlier-sent result cannot displace a later-sent
    accepted result for the same volume, also across name and id queries.

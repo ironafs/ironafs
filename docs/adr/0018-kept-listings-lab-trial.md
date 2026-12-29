@@ -29,18 +29,17 @@ of each run.
    ADR 0016 point 1, subject to the snapshot endings in point 2. The bullet
    on the volume's incarnation in ADR 0016 point 1 binds both kinds. This
    point partly supersedes ADR 0016 point 1 for the approved trial only.
-2. **Firm.** In the trial, wide suspicion means the single-threaded
-   mount's count differs from the kept image's validating send. A kept
-   continuation then needs a refetch. Check the refetch's own count before
-   acting. With matching incarnation and live listing rights, equal
-   version, extent and bytes permit the pinned page. A higher version ends
-   only that snapshot with `Stale`. T7 or T8 ends the observing context's
+2. **Firm.** When kept proof expires or is defeated, including by a changed
+   mount count, refetch on each continuation. Check the refetch's fence.
+   Matching incarnation, live listing rights and equal version, extent
+   and bytes permit that pinned page. T7 or T8 ends the observing context's
    volume handles and snapshots and drops its images before `Stale`.
-   Equal version with different extent in status alone cannot prove T7.
-   With unchanged count, a checked lower version or equal version with
-   different extent ends every snapshot of the directory in this context
-   with `Stale` and drops its images (C25, point 4). These are the only
-   trial exceptions to C22, point 7. Cookies still name their own snapshots.
+   Another unequal version ends only that snapshot with `Stale`.
+   Status alone cannot prove T7. Any request's checked location reply
+   in this context whose known values differ from an image's drops
+   the volume's images and ends every kept snapshot on it with `Stale`
+   before the reply. These revalidation and ending rules are the only trial
+   exceptions to C22, point 7. Cookies still name their own snapshots.
 3. **Working.** On approval, append to ADR 0016 point 3:
 
    > As an exception to this point's fresh-rights, node-or-handle lifetime
@@ -51,11 +50,10 @@ of each run.
    > open is fresh. A page needs a current listing grant under C22, C23
    > and C32. Reuse uses the single-threaded mount's count. Every status,
    > location and grant observation used without a fresh check, including
-   > the data reply supplying an image promise, is at most 30 boot-clock
-   > seconds old from its own first send. Age a grant from the status that
-   > supplied it. A promise's own earlier end still wins. Later location
-   > observations do not extend the image's age. A kept continuation may
-   > use its pin with fresh revalidation under ADR 0018.
+   > the data reply supplying an image promise, expires 30 boot-clock
+   > seconds after its own first send, or at the promise's earlier end.
+   > A later observation does not extend the image's age. A kept
+   > continuation may use its pin with fresh revalidation under ADR 0018.
 
    Replace its **Revisit if** with: “The mount specification shows that
    different kept state is needed, or the paired trial measurements show
@@ -73,9 +71,9 @@ of each run.
      point 3. It sends no keepalives and earns no raised trust.”
    - After the supplier waiver, add: “For this trial the evidence for rows
      1, 1a and 2 covers cached directory images, reusable grants, idle
-     callbacks, Q28 loss handling, expiry, final checks, settlement and
-     service stop on the exact revision. The waiver covers only facilities
-     absent from that revision.”
+     callbacks, the single-threaded mount's part of Q28, expiry, final
+     checks, settlement and service stop on the exact revision. The waiver
+     covers only facilities absent from that revision.”
 
    In **Revisit if**, replace “the lab mount comes to keep an answer, a
    grant or trust between requests” with “the lab mount comes to keep an
@@ -87,16 +85,17 @@ of each run.
 
 ## Consequences
 
-- A current listing can show its older names after an ordinary change.
-  A later lookup may fail for one of those names. If the break is lost or
-  hidden, the client can show names for at most 30 seconds after the
-  listing right was taken away or the volume was replaced.
-- A higher version on a checked wide refetch can force the user to restart
-  that listing. The uncached mount already returns `Stale` when the live
-  version rises during a listing. A checked lower version or equal version
-  with a different extent at unchanged count ends every snapshot of that
-  directory in this context. T7 or T8 ends every open handle on the volume
-  in that context, including open files.
+- If a break is lost or hidden, old proof can show names after an edit,
+  loss of the listing right or a volume replacement, for up to 30 seconds
+  from the original sends. A listing already begun can run past that
+  window, until it ends or the lab's sending mark (at most 90 seconds
+  from lab start). Each revalidation requires fresh rights, matching
+  location and identical version, extent and bytes. A replacement
+  that matches all those checks can go unseen.
+- Each revalidated page costs four calls, one more than locations and status
+  alone. A higher version ends the listing with `Stale`, as on the uncached
+  mount. A checked location difference ends every kept snapshot on the
+  volume. T7 or T8 also ends its open handles in that context, including files.
 - C13, C16, C18, C19, C22.1–6 and C24 keep their authority and fencing
   rules. ADR 0016's incarnation checks and ADR 0015's admission and
   reviewed-evidence gates still apply. C20 and O50.1 otherwise still
@@ -108,9 +107,10 @@ of each run.
   note a distinct pointer to the bounded directory trial in ADR 0018.
   Record the Working amendments to ADRs 0015 and 0016 in their status and
   review entries. These notes trace the approval and grant no wider scope.
-- #41 tracks the cache draft and the direct-mount contract change. Close
-  callbacks Q1, Rx Q28 and the applicable evidence gates before enabling
-  retention. Measure cold and repeated listings on the approved revision.
+- #41 tracks the cache draft and the direct-mount contract change. Before
+  enabling retention, qualify callbacks Q1, the single-threaded mount's part
+  of Rx Q28 including TC2, and the applicable evidence gates. Measure cold
+  and repeated listings on the approved revision.
 
 ## Alternatives considered
 
@@ -131,10 +131,10 @@ identify the affected passages while this ADR is proposed.
 |---|---|
 | ADR 0004 overview, core C20/C22.6–7 and operations O50.1 | Record the trial-only exception in the status and C20/C22 notes on approval. Ordinary anonymous acceptance stays fresh under O50.1. |
 | ADR 0016 status, points 1 and 3 and supersession table; ADR 0015 lab Prerequisites and revisit trigger; ADR and spec indexes | Apply points 1–4 and the status notes at approval. ADR 0016 point 2 and ADR 0015 points 1–6 keep their scope. |
-| [First mount](../specs/first-read-only-mount.md) §§1, 5.2, 5.5–5.11; [user instructions](../first-mount.md) | §§1 and 5.9 point to the kept enumeration. The trial needs the `Again` contract changes in §§5.2 and 5.5 and exact-revision evidence in §5.11. The current first-mount instructions still describe the fresh modes. |
+| [First mount](../specs/first-read-only-mount.md) §§1, 5.2, 5.5–5.11; [user instructions](../first-mount.md) | §§1 and 5.9 point to the trial. Reconcile §5.2 points 2 (clock failure) and 7 and §5.5 point 2 (`Again`), §5.6 point 5 (retirement), §5.7 point 4 (open state), §5.10 points 3 and 7 (idle), and §5.11 point 6 (retention). The instructions still describe the fresh modes. |
 | [VFS](../specs/vfs-contract.md) §5.5 point 3 and §5.6 point 7; [directory format](../specs/directory-format.md) §§2 and 5.6 | VFS points to the trial's snapshot endings and preserves the checked names and existing error values. The directory format and the uncached entry count still apply in their existing scope. |
-| [VL/FS](../specs/vl-fs-read.md) §§5.6–5.7; [volume incarnation](../specs/volume-incarnation.md) §§4, 5.4 and 5.6 | Current grants, the open's incarnation comparison and T7/T8 effects still apply. The trial uses the mount's owner count and retained location evidence. |
-| [Callbacks](../specs/callbacks.md), The single-threaded mount and §7.5; [Rx](../specs/rx.md) Q28; [scheduling](../specs/seams-and-scheduling.md) | Use the mount's one count for breaks and losses. The trial needs exact-revision idle evidence. The daemon's delivery machinery remains a separate Q28 item. |
+| [VL/FS](../specs/vl-fs-read.md) §§5.6–5.7; [volume incarnation](../specs/volume-incarnation.md) §§4, 5.4 and 5.6 | Keep current grants and open incarnation checks. Compare retained location evidence with checked replies for any request. Apply T1–T4 and T7/T8 within the trial's scope. |
+| [Callbacks](../specs/callbacks.md), The single-threaded mount and §7.5; [Rx](../specs/rx.md) §5.10 point 11 and Q28; [scheduling](../specs/seams-and-scheduling.md) | Use the mount's one count and qualify its idle service. Reconcile Rx's sponsor-only replies before enabling the trial. Daemon delivery stays under its own part of Q28. |
 | [Cache](../specs/cache.md), and references to ADR 0015 admission or ADR 0016 file times elsewhere | The cache draft specifies the trial. The architecture's incoming connection rules, file-time fields, codec and existing source comments, tests and dated evidence cover other behavior or their recorded revisions. |
 
 The maintainer records the approval and status changes, checks the reviewed

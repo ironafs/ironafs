@@ -1371,8 +1371,10 @@ wire fact, since it governs only what IronAFS sends.
     (client-initiated and last-packet, optional request-ack) `[OWN]`.
     Check the procedure and length ([callbacks.md](callbacks.md), 5.1.1,
     point 2), the clock-doubt wait and the rate quotas (5.10, point 11) before
-    changing any slot or watermark. A refused start changes only a
-    count.
+    changing any slot or watermark. Within Rx a refused start increments
+    only its drop counter. Before Rx judges the packet, the owner applies
+    [callbacks.md](callbacks.md) 5.1.1 point 2's before-drop rule. See also
+    [The single-threaded mount](callbacks.md#the-single-threaded-mount).
 
     | Event | Result |
     |---|---|
@@ -4570,18 +4572,25 @@ fields and comparisons.
     first contact for one release on one IPv4 path.
     Callbacks 5.1.1, point 2 gives the core fence requirements for any
     reachable real-server read.
-  - **Single-threaded mount.** Use the run-wide count in
+  - **Single-threaded mount's part of Q28.** Use the run-wide count in
     [callbacks.md](callbacks.md#the-single-threaded-mount) for the
-    qualified personal mount or isolated trial. This does not open
-    reachable admission or qualify more wire forms.
+    qualified personal mount or isolated trial. Qualify loss before Rx
+    through TC2. Reachable admission and additional wire forms stay gated.
   - **Open specification item: reachable daemon callback losses.**
     The wider rules and admission stay gated. The hold, pause, tick
     and reservations must establish these properties:
     - Stopping reads on any socket covers every source and both
       families, before the stop and before reading resumes.
-    - A second loss before the next advance fences kept answers
-      recorded since the first loss, including before confirmation.
-    - Strangers alone cannot stop reads of known servers.
+    - A second loss before the next advance fences fetches and keepalives
+      in flight and kept answers recorded since the first loss, including
+      before confirmation.
+    - Before freeing or dropping an incomplete request, a start refused
+      for its form, a BUSY-dropped higher start or a local-limit drop,
+      fence everything that input could cover. Every such advance reaches
+      the install, kept-use and binding-submission checks.
+    - Strangers cannot consume the overload budget for known servers.
+      Neither strangers nor one hostile known server can stop reads of
+      other known servers. Bound socket attempts on the wider path too.
     - Feedback acknowledges no request whose effect is unrecorded.
       On ingress without a valid clock sample, preserve the
       before-discard fence and refuse time-dependent work.

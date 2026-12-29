@@ -1004,8 +1004,11 @@ snapshot endings in the proposed ADR.
    `[OWN]`.
 5. **The drain,** before a request's first call and at its last check `[OWN]`.
    Subject to the lab cutoff (5.11), the owner reads its sockets until each
-   would block, and counts each datagram
-   before it is judged `[ADR 0004 C16.1, C24.7: Firm]`. After each batch of at
+   would block. Advance before judging possible initiator DATA as
+   [callbacks.md](callbacks.md) 5.1.1 point 2 says
+   `[ADR 0004 C16.1, C24.7: Firm]`. For the idle path, the
+   [single-threaded mount](callbacks.md#the-single-threaded-mount) also
+   covers loss, clock gaps, closing and stop. After each batch of at
    most 64 receives it looks, in this order, at the clock and the deadline
    (`TimedOut`), at the tickets taken so far (`Stale`), and at the number of
    receives, those that gave an error included: 1,024 without an end are
