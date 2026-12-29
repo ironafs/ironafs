@@ -18,6 +18,7 @@ O23, for incoming connections only, as its "What it supersedes" states),
 2026-12-26, which also says how L1, point 2, and C46, point 4, read for two
 file times. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes
 C11, point 1, for the lab mount's crossing under ADR 0015 only.
+Amended 2026-12-28 (#626): C5, point 5.
 
 ## Context
 
@@ -617,6 +618,20 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded
+  single-descriptor Linux socket readability wait staged as row 30
+  (`linux-poll-read`) in ADR 0005. This amendment approves the call
+  kind alongside ADR 0005 row 30 and its ordered Linux header list; it
+  adds no implemented site, and row 30 stays `approved`, not
+  implemented. C5 stays Working. The owner accepts this amendment by
+  approving its merge.
+  - **Sweep.** Checked ADR 0004 C5 point 5, `docs/adr/README.md`, and
+    the linked ADR 0005 amendment and inventory copy.
+  - **Actors.** The change that implements the row names this change's
+    merge commit as its pin (ADR 0011, decision 3). Contributors and
+    their agents place no code on an approved-only site. Bots enforce
+    crate boundaries and the complete 28-row inventory.
 
 - **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
   2026-11-21 decision that SHA-256 uses IronAFS's own vectors with

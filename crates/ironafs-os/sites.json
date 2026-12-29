@@ -1111,6 +1111,24 @@
         "sched.h",
         "errno.h"
       ]
+    },
+    {
+      "row": 30,
+      "id": "linux-poll-read",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `arg(poll, 1, eq(1))`, `arg(poll, 2, at_least(1))`, `arg(poll, 2, at_most(10))`, `pointee(poll, 0, type(pollfd))`, `pointee(poll, 0, fields(events, POLLIN, revents, 0))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(poll, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "poll.h"
+      ]
     }
   ]
 }

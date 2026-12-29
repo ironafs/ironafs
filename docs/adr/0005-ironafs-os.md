@@ -27,6 +27,7 @@ Partly superseded by
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
+Amended 2026-12-28 (#626): points 2 and 5.2 (row 30, `linux-poll-read`).
 
 ## Context
 
@@ -626,6 +627,7 @@ header here. The cell does not replace any platform proof.
 | 25 | `linux-role-ids` | `targets(linux)` | `decl(setgroups, "int(size_t, const gid_t *)")`, `decl(setresgid, "int(gid_t, gid_t, gid_t)")`, `decl(setresuid, "int(uid_t, uid_t, uid_t)")`, `decl(getgroups, "int(int, gid_t *)")`, `decl(getresgid, "int(gid_t *, gid_t *, gid_t *)")`, `decl(getresuid, "int(uid_t *, uid_t *, uid_t *)")`, `arity(clear_groups, 2)`, `arg(clear_groups, 0, eq(0))`, `pointee(clear_groups, 1, type(gid_t))`, `arity(set_gids, 3)`, `arg(set_gids, 0, at_least(1))`, `arg(set_gids, 0, at_most(4294967294))`, `arg(set_gids, 1, at_least(1))`, `arg(set_gids, 1, at_most(4294967294))`, `arg(set_gids, 2, at_least(1))`, `arg(set_gids, 2, at_most(4294967294))`, `arity(set_uids, 3)`, `arg(set_uids, 0, at_least(1))`, `arg(set_uids, 0, at_most(4294967294))`, `arg(set_uids, 1, at_least(1))`, `arg(set_uids, 1, at_most(4294967294))`, `arg(set_uids, 2, at_least(1))`, `arg(set_uids, 2, at_most(4294967294))`, `arity(count_groups, 2)`, `arg(count_groups, 0, eq(0))`, `pointee(count_groups, 1, type(gid_t))`, `arity(read_gids, 3)`, `pointee(read_gids, 0, type(gid_t))`, `pointee(read_gids, 1, type(gid_t))`, `pointee(read_gids, 2, type(gid_t))`, `arity(read_uids, 3)`, `pointee(read_uids, 0, type(uid_t))`, `pointee(read_uids, 1, type(uid_t))`, `pointee(read_uids, 2, type(uid_t))`, `proof(role_id_transition)`, `proof(role_id_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(setgroups, clear_groups, 1)`, `call(setresgid, set_gids, 1)`, `call(setresuid, set_uids, 1)`, `call(getgroups, count_groups, 1)`, `call(getresgid, read_gids, 1)`, `call(getresuid, read_uids, 1)` | `grp.h`, `unistd.h` |
 | 26 | `linux-capabilities` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)` | `unistd.h`, `sys/syscall.h`, `linux/capability.h` |
 | 29 | `linux-userns-probe` | `targets(linux)` | `decl(unshare, "int(int)")`, `arity(probe_userns, 1)`, `arg(probe_userns, 0, eq(CLONE_NEWUSER))`, `abi_names(EPERM)`, `proof(userns_result)` | `items(c_library)` | `items(C, unsafe)` | `call(unshare, probe_userns, 1)` | `sched.h`, `errno.h` |
+| 30 | `linux-poll-read` | `targets(linux)` | `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(poll, 1, eq(1))`, `arg(poll, 2, at_least(1))`, `arg(poll, 2, at_most(10))`, `pointee(poll, 0, type(pollfd))`, `pointee(poll, 0, fields(events, POLLIN, revents, 0))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)` | `items(c_library)` | `items(C, unsafe)` | `call(poll, 1)` | `poll.h` |
 
 - **The boot clock** is `CLOCK_BOOTTIME`, `CLOCK_MONOTONIC_RAW` and
   `GetTickCount64`. **The awake clock** is `CLOCK_MONOTONIC`,
@@ -1881,6 +1883,59 @@ before their own rows or sheets can be included.
     *Revisit if:* a safe equivalent ships, the operation or denial
     semantics change, or a probe control fails.
 
+30. **`linux-poll-read`.**
+    *Why this row is needed:* In the direct owner, sleeping in steps of
+    1 ms costs about 1 ms for each answer (issue #626). A blocking
+    receive with a timeout was measured to start its time again at each
+    rejected datagram, so anyone who can reach the port can make one
+    wait last far longer than asked. Rust's standard library offers no
+    bounded single-descriptor readability wait without `SO_RCVTIMEO`,
+    and adding a third-party bindings crate for one `poll(2)` call would
+    break coding standards rule 21 and point 1.4 without removing the
+    `unsafe` call. This amendment approves the row and its ordered Linux
+    header list. It adds no implemented site.
+    *Interface:* `pub fn poll_read(socket: BorrowedFd<'_>, timeout_ms: u8) -> Result<PollRead, PollReadError>`,
+    with `PollRead::{Readable, TimedOut, Interrupted}`,
+    `PollFlags { err: bool, hup: bool, nval: bool }` and
+    `PollReadError::{InvalidTimeout(u8), Socket(PollFlags), Failed(io::Error), Unexpected { status: i32, revents: i16 }}`.
+    *Obligations:* Call `poll(2)` (Context) once on one wrapper-owned
+    `struct pollfd` local (`events = POLLIN`, `revents = 0`, `nfds = 1`)
+    for one borrowed descriptor, with `timeout` in `1..=10` ms. Refuse
+    zero and values above 10 with `InvalidTimeout` before the call; a
+    negative timeout is never passed. Poll no second descriptor, no
+    `eventfd` and no writable event. The wrapper leaves the borrowed
+    descriptor's mode unchanged and consumes no payload. The direct IPv4
+    caller supplies its owned nonblocking UDP socket.
+    Outcomes: `-1` reads errno at once on the same thread; `EINTR`
+    reports `Interrupted` with no retry loop, and any other errno
+    reports `Failed`. `0` with zero returned events reports `TimedOut`.
+    `1` with `POLLIN` reports `Readable`, whatever else is set in
+    `revents`. `1` with `POLLIN` clear and `POLLERR`, `POLLHUP` or
+    `POLLNVAL` set reports `Socket`. Every other `(status, revents)`
+    pair reports `Unexpected`.
+    Every result is a hint only. A rejected datagram can produce
+    readiness without a successful receive. It does not restart a poll
+    timeout. Kernel rounding and scheduling can delay the return.
+    `<poll.h>` types and constants (`struct pollfd`, `nfds_t`, `POLLIN`,
+    `POLLERR`, `POLLHUP`, `POLLNVAL`) require point 5.6's native check
+    on each allowlisted Linux target.
+    *Test:* Cross-target unit tests for the full `(status, revents)`
+    outcome table. Miri stand-in tests for readable, mixed `POLLIN`
+    with error flags, timeout, `EINTR` without retry,
+    `POLLERR`/`POLLHUP`/`POLLNVAL` without `POLLIN`, errno failure,
+    invalid timeout (zero calls), `-2` with stale `EINTR`, `0` with
+    nonzero `revents`, unknown-only `revents` and closed-descriptor
+    `POLLNVAL`. Native Linux loopback kernel tests for timeout, a
+    waiting datagram (including the drain-to-wait gap, payload
+    unconsumed) and an empty datagram (payload unconsumed), with native
+    ABI, kernel and Miri controls on all four allowlisted Linux targets.
+    Fuzz classification is `none` (return status and bitmask flags only;
+    registered in the change that implements the row under ADR 0008).
+    *Revisit if:* a safe standard-library readiness wait that does not
+    restart its timeout under rejected ingress ships, the timeout range
+    changes, or point 5.6's native check finds a `struct pollfd` or
+    `nfds_t` divergence between glibc and musl.
+
 - **Two callbacks, both for DNS.** No other site passes a function
   pointer to foreign code, and no other foreign code calls into Rust. The
   macOS reply callback (point 3.3) is called only from within
@@ -2517,9 +2572,10 @@ decision and a change to this point (point 7).
    give the same sizes and offsets on these targets but different field
    types and musl's padding fields (Context), which the wrapper zeroes.
    `struct pollfd` and `nfds_t` are declared per target: row 7's on
-   macOS, and row 23's per C library on Linux, as `struct msghdr` is,
-   since `nfds_t`'s type differs from macOS's and its width in glibc and
-   musl is UNVERIFIED until point 5.6's check (Context). No
+   macOS, and rows 23 and 30's on Linux (per C library where they
+   differ), since `nfds_t`'s type differs from macOS's and its width in
+   glibc and musl requires point 5.6's native check on each allowlisted
+   Linux target (Context). No
    upstream crate's tests stand behind them.
 3. **A target allowlist.** For Cargo builds that select a built-in
    triple, the crate compiles for these targets only, all 64-bit, and
@@ -3000,7 +3056,7 @@ no macOS or Windows component's status: that is the owner's (below).
 | Component | Linked how | (a): candidate Major Component | (b): serves-only route | (b): Standard Interface route | Status |
 |---|---|---|---|---|---|
 | Linux kernel (`syscall` for `getrandom`, `capset` and `capget`, with the other Linux calls in the closed list through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
-| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26 and 29) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
+| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26, 29 and 30) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
 | musl (static Linux build) | statically, into the binary | not assessed | not assessed | not assessed | The static build is assessed under musl's own licence (MIT, GPLv3-compatible) and its notices, which travel with the binary (ADR 0001, "Releases"), without relying on the System Libraries exception. CONFIRMED (licence); notices are the Linux packaging decision's |
 | macOS libSystem (clocks, dump limit, peer credentials, `poll`, `dns_sd`, unified logging) | dynamically | OPEN: ships with macOS; whether it is packaged with a Major Component (the kernel or the operating system's core) and not part of it is not verified. Apple's statement that it does not support statically linked binaries is UNVERIFIED (to be inspected at source). | OPEN: libSystem offers much more than enabling use with the kernel | OPEN: some calls are POSIX (`poll`, `setrlimit`, `getsockopt`; rows 7, 11, 16), others Apple's own (`clock_gettime_nsec_np`, `dns_sd`, unified logging; rows 2, 7, 5); per interface, not verified | owner's decision; UNVERIFIED |
 | macOS Security.framework (`SecRandomCopyBytes`, row 9) | dynamically | OPEN, as for libSystem | OPEN: a framework with broad functions | OPEN: not verified for this interface | owner's decision; UNVERIFIED |
@@ -3197,6 +3253,36 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Amended 2026-12-28 (#626): points 2 and 5.2 (row 30,
+  `linux-poll-read`).** This amendment approves the row and its ordered
+  Linux header list. It adds no implemented site; row 30 stays
+  `approved`, not implemented, on all four Linux targets with
+  `approved_headers: ["poll.h"]` and no `code` record (ADR 0011), and
+  `("30", "linux-poll-read")` joins the independent inventory fixture.
+  The owner accepts this amendment by approving its merge.
+  - **Evidence.** MEASURED on 2026-12-28 in closed Linux Arm64
+    containers: an answer that came after 0.24 ms was taken after
+    1.275 ms with steps of 1 ms and after 0.267 ms when the wait was on
+    the socket. With datagrams of a wrong checksum arriving, one
+    blocking receive with a timeout of 1 ms returned after 3,303 ms;
+    `poll` did not start its time again. One idle `poll` of 1 ms
+    returned after 49 ms, so a late return stays possible. On the lab's
+    real servers (issue #626): an answer in about 0.25 ms, our
+    confirmation 1.2 to 1.3 ms after it.
+  - **Scope.** Working changes; point 7.3's Firm rules and ADR 0011's
+    prior-approval rule apply. Native ABI checks, kernel and Miri
+    controls and ADR 0008 fuzz registration belong to the change that
+    implements the row.
+  - **Sweep.** Checked ADR 0005 points 2 and 5.2, the GPLv3 glibc row,
+    ADR 0004 C5 point 5, `docs/adr/README.md`, `crates/ironafs-os/sites.json`,
+    and `crates/xtask/src/os/inventory/tests.rs`. Confirmed no
+    implemented site, no `code` record, no `fuzz/decoders.tsv` or ADR
+    0008 entry, and no operand proof keys are added in this change.
+  - **Actors.** The change that implements the row names this change's
+    merge commit as its pin (ADR 0011, decision 3). Contributors and
+    their agents place no code on an approved-only target. Bots validate
+    all 28 row identities and the `approved_headers` mirror.
 
 - **Amended 2026-12-15 (#343): point 2, sheets 1 and 24.**
   Under point 7.2, the sheets specify the source predicates already named
