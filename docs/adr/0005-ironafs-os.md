@@ -3316,8 +3316,8 @@ no macOS or Windows component's status: that is the owner's (below).
     clear difference after 0.25 ms and 20 ms. A timeout has already spent the
     requested time, so the pause protected nothing. The rule rests on
     the documented timeout of `poll(2)`: a system that answered `0` too
-    early would cost processor time until the call's deadline, while
-    cancellation, due work and the lab cutoff are still served in each
+    early would cost processor time while the socket wait remains
+    eligible; cancellation, due work and the lab cutoff are still served in each
     turn.
   - **Sweep.** Searched the tracked tree for row 30, `linux-poll-read`,
     `poll_read`, `wait_read`, the 1 ms wait and the core's blocking
