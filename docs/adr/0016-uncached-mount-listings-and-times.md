@@ -7,7 +7,8 @@ Status: accepted (2026-12-26). The owner decided the first paragraphs of points
 1 and 2 on that day. The rest, point 3 with it, was proposed by the
 maintainer's controller session and takes effect with the owner's approval of
 this record's merge. The original decision was part of issue #90 and had no
-design issue of its own. The record was amended 2026-12-27 (#606).
+design issue of its own. The record was amended 2026-12-27 (#606)
+and 2026-12-29 (#625).
 Class S. Where nothing may be kept between requests, it partly supersedes C22,
 point 7 (Firm), and C20, point 1 (Working), of
 [ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,
@@ -331,3 +332,21 @@ per-volume comparisons, and obtains separate owner approval for each run
 under ADR 0015. Contributors and their agents specify, implement, test or
 review those rules as their roles require. Bots run automated checks and
 report their results.
+
+**Amendment of 2026-12-29 (#625), point 3.** The lab mount under ADR 0015 may
+keep one more thing between requests: a bounded record that an optional kind
+call failed. It suppresses such calls for a time and says nothing about any
+object. The points on lifetime and purpose now say which of their sentences
+speak of a node's or a handle's state and which of this record, because the
+record outlives a handle and a connection. The rules for nodes, handles and
+crossing chains are worded anew and not changed. Drafted by
+`codex:gpt-6.2-sol`; the owner decides with the approval of the merge.
+
+The texts were reviewed with the change they serve, by
+`gemini:gemini-4-neon-high` as the independent seat and by a fresh session of
+`claude-code:claude-mythos-5-2` as the second seat, under "The second seat" in
+docs/workflow.md: Claude wrote most of ADRs 0015 and 0016, and GLM's quota was
+scarce. The [review record](../reviews/2026-12-29-625-listing-kinds.md) has
+every round.
+
+The sweep is in ADR 0015's entry of the same day.

@@ -1174,7 +1174,8 @@ C19.
    (Partly superseded by ADR 0016, where nothing may be kept between
    requests: by its point 1 for a listing's snapshot, and by its point 3, in
    effect with the owner's approval of that record's merge, for what names a
-   node and what binds an open handle.)
+   node, what binds an open handle and, as amended 2026-12-29 (#625), the lab
+   mount's record of failed kind calls.)
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on

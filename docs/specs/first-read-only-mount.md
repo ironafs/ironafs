@@ -1698,10 +1698,10 @@ from the counts reported in #625 with four kind calls added.
 
 Check the named utility versions for the running release. On Ubuntu 26.04,
 report that the `ls -l` row applies only to Ubuntu 24.04.
-These nested-workload bounds are targets. Before the code lands, the
-owner must amend ADR 0015's Prerequisites, ADR 0016 point 3 (C20.1),
-and callbacks.md 5.1.1 point 2 to permit the bounded state in 5.10,
-point 1. After the model and kernel cases pass, renew the ADR 0015
+These nested-workload bounds are targets. ADR 0015's Prerequisites and
+ADR 0016, point 3 (C20.1), as amended 2026-12-29 (#625), and callbacks.md
+5.1.1, point 2, permit the bounded state in 5.10, point 1. After the
+model and kernel cases pass, renew the ADR 0015
 evidence for the exact revision. Obtain approval for the real-server
 run. Include a nested directory and a full batch, record the results
 and kind call counts, and show which batches yield kinds or stay

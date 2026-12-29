@@ -5,7 +5,8 @@
 
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
 below; amended 2026-12-26 (#568) and 2026-12-27 (#590);
-amended 2026-12-27 (#606). All three amendments are under "Prerequisites".
+amended 2026-12-27 (#606) and 2026-12-29 (#625). All four amendments are under
+"Prerequisites".
 The original decision was in pull request #492. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
@@ -803,3 +804,27 @@ The maintainer's session checks the evidence for the exact revision and
 obtains the owner's separate approval for each run. Contributors and their
 agents specify, implement, test or review the limits and fresh checks as
 their roles require. Bots run automated checks and report their results.
+
+**Amendment of 2026-12-29 (#625), "Prerequisites".** The list of what the lab
+mount keeps between requests gains one thing: the bounded records of failed
+kind calls that ADR 0016, point 3, allows. A kind call asks which names of a
+listing are files and which are directories. It is optional, and a server that
+does not answer it would otherwise cost every page its waiting time. The
+record holds that such a call failed, when, and for which server and context.
+It is no answer, grant or trust, so the sentence that forbids those stands,
+and the "Revisit if" trigger needs no change. Drafted by `codex:gpt-6.2-sol`; the owner decides with the approval
+of the merge.
+
+The texts were reviewed with the change they serve, by
+`gemini:gemini-4-neon-high` as the independent seat and by a fresh session of
+`claude-code:claude-mythos-5-2` as the second seat, under "The second seat" in
+docs/workflow.md: Claude wrote most of ADRs 0015 and 0016, and GLM's quota was
+scarce. The [review record](../reviews/2026-12-29-625-listing-kinds.md) has
+every round.
+
+The sweep checked the rules on kept state in ADRs 0004, 0015 and 0016 and in
+the specifications. It updated ADR 0016, point 3, the notes at C20 and in the
+overview of ADR 0004, the ADR index, callbacks.md, 5.1.1, and
+first-read-only-mount.md, 5.10 and 10.5. No gate, no limit of a lab run and no
+approval changes, so nothing changes for the maintainer's session, for
+contributors and their agents, or for bots.
