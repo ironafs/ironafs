@@ -1113,9 +1113,9 @@ encoding is the simulator's specification's.
      that the call was rejected; how an unprotected BUSY may act is the
      Rx specification's and ADR 0006's, and the call then ends by the
      rules of point 4.
-   - `NotSent(SocketGap)` refuses first hand-off for stale or absent
-     empty-receive evidence. The mount gives `Stale` as for a crossed
-     ticket, with the same retry rules. This leaves the lasting veto unchanged.
+   - `NotSent(SocketGap)` refuses first hand-off for missing or stale
+     empty-receive evidence. The mount gives `Stale` without a lasting
+     veto (first mount 5.10, point 6).
    - `ironafs-client` maps these per RPC to the contract's errors (C46,
      point 1): for a fetch, `NoReply` is "timed out" or "unreachable",
      except `NoReply(ReplyTooLarge)`, which is never retried as either: the
@@ -1153,31 +1153,28 @@ encoding is the simulator's specification's.
 4. **One call lifecycle, one owner.**
 
    **Direct owner** `[OWN]`. In the evidence program and lab mount,
-   `begin(call)`, `turn()` and `take()` are separate owner steps.
-   `begin(call)` queues and `take()` settles. An idle owner turns
-   between requests and before local completions. Apply the [count rule](callbacks.md#the-single-threaded-mount)
-   at every sample. Report helper or guard sample failures in that step
-   and stop under first mount 5.10, point 3.
+   `begin(call)` queues, `turn()` runs the loop below and `take()` settles.
+   With idle service, also turn between requests and before local
+   completions. That owner applies the [count rule](callbacks.md#the-single-threaded-mount)
+   at every sample. It reports any sample failure, including in a helper
+   or guard, in that step and stops under first mount 5.10, point 3.
 
-   A turn sends first under Rx Q1, row 9. An idle owner drains first
-   when its entry sample fails the mount's freshness check, as at startup.
-   Receive in batches of at most `rx.read_batch`, up to 1,024 receives.
-   A staged outcome, stop or cutoff ends the drain early. A pending
-   idle reply leaves it running. After each batch run due timers and
-   expiry, then send queued ACKs and retransmissions of handed calls
-   under Rx section 6, point 11 and the usual send guards. Draw a first
-   request hand-off or idle reply only after `WouldBlock`. At the budget
-   without `WouldBlock`, end the turn without drawing either. The work
-   waits for a later empty receive or its own deadline. Only the request's
-   drains in first mount 5.10, point 5 give `Stale` at their budget.
-   `fetch` drives these steps and refuses a connection of the wrong
-   server kind before any send. The owner's steps provide the exclusion
-   of the call guard and send lock below. The caller runs `close`
-   between turns (point 5). The lab mount applies its deadline cap and
-   checks every send attempt, including a same-hold retry, interrupted
-   send or outgoing ACK ([first-read-only-mount.md](first-read-only-mount.md#511-where-it-may-run),
-   5.11). Drain the outgoing ACK queue in order under [rx.md](rx.md),
-   5.7, point 16 and section 6, point 11.
+   | `turn()` | Start at 1 with zero receives. Stop and cutoff interrupt any step. Guard every send as below. |
+   |---|---|
+   | 1 | Sample. Check stop and cutoff, apply clock rules, cancellation and retirement, then run due timers and expiry for both roles. **Ready** means the sponsored path or fresh empty-receive evidence at this sample. |
+   | 2 | Drain queued ACKs in order and any retransmissions of handed calls. Finish even an empty drain to reset the read count (Rx 5.7, point 16 and section 6, point 11). |
+   | 3 | If ready, draw first hand-offs due now (including retries after `WouldBlock`), then pending incoming replies. Recheck at each guard, including freshness with idle service. A failed check refuses the send immediately. |
+   | 4 | Return if an outcome is staged or this turn found the socket empty, used 1,024 receives or ran a batch that started ready. When ready, also return if step 3 handled a reply or first DATA remains unsent. |
+   | 5 | Receive up to `rx.read_batch` times within the remaining budget, counting errors. End the batch on a due timer, staged outcome, pending reply when ready, or `WouldBlock` (empty, save the pre-receive sample for idle service). Go to 1 even after a partial or empty batch. |
+
+   Apply expiry before each input or send and the [before-drop fence](callbacks.md#511-framing-and-registration)
+   on each read. The limit leaves waiting work under its own deadline.
+   Only request drains (first mount 5.10, point 5) give `Stale` at the limit.
+   `fetch` drives these steps and refuses a wrong server kind before sending.
+   Owner steps provide the guard and lock exclusion below. Run `close`
+   between turns (point 5). The [lab mount](first-read-only-mount.md#511-where-it-may-run)
+   caps deadlines and checks every attempt, including same-hold retries,
+   interrupted sends and ACKs.
 
    Each row gives the refusals for that action. FS means fileserver
    only. The lasting veto covers failed closing (point 5) and exhausted
@@ -1237,9 +1234,8 @@ encoding is the simulator's specification's.
      point 11, make one attempt if prepared and report it with `sent`.
      For the lab mount, apply 5.11's checks and refusal outcome.
      For idle service use Rx 5.10, point 11 with the outgoing send's
-     exclusion against close. Tick both roles from the guard's stamp
-     and apply cancellation or retirement before the final checks.
-   - At `take()`, drain the call's allowed queued ACKs in order before
+     exclusion against close.
+   - At `take()`, drain any remaining allowed ACKs in order before
      returning or retrying. The lab mount follows 5.11 on refusal,
      including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
      row 2 for a handed failure.
@@ -1247,8 +1243,8 @@ encoding is the simulator's specification's.
    For the mount's optional kind call, apply the half-interval check
    of first-read-only-mount.md, 5.9, at first request hand-off. The
    owner knows then that the page is held. For a completed Rx reply,
-   `take()` drains the allowed ACKs, including the completion ACK,
-   before the owner checks the exact length and both counts, then
+   finish the ACK drain, including the completion ACK, before
+   `take()` checks the exact length and both counts, then
    decodes the reply (vl-fs-read.md, 5.4, point 10). Use this order
    also for a completed reply discarded at settlement. For a transport
    failure covered by the mount's 5.10, point 2, decide deferred

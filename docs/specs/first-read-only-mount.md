@@ -1052,16 +1052,16 @@ this page's `[OWN]` where no other tag stands.
    server has given the connection up, requests go on failing until one gets no
    answer.
 
-   Settle each call in the direct owner's order (seams-and-scheduling.md,
-   5.4, point 4), including any allowed final ACK, before using the reply.
+   Use [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface)
+   for each turn and settle before using the reply.
    In two-volume mode a failed required call ends the request
    without a retry, except for one crossed first root status at startup.
    In all four answered first contacts ([rx.md](rx.md), 12.1, SR5), the server sent
    65538 and then 213 before its opening reply. The reset makes that
    reply suspect. Repeat the first root status once if its decoded reply
    is stale at settlement, under the original deadline and with the same
-   cancellation watch, location tickets and send guards. A crossed repeat
-   refuses startup.
+   cancellation watch, location tickets and send guards. Discard only
+   the crossed fileserver ticket. A crossed repeat refuses startup.
    An abort keeps its link under the rules above. For a required call,
    retire its own link immediately on detecting a broken frame, a reply over
    the transport cap, an undecodable status or invalid location reply,
@@ -1152,9 +1152,7 @@ this page's `[OWN]` where no other tag stands.
    For the idle-service owner only, this replaces the fault outcomes
    of 5.2, points 2 and 7.2 and 5.4, point 4.
    Require exit without a reply for sample failure in F1 and F2 or count
-   exhaustion in F36. The startup repeat keeps point 2's plain location
-   tickets, deadline and cancellation watch. Discard only the crossed
-   fileserver ticket.
+   exhaustion in F36.
 
 4. **A server's call that comes again** can look new on the sponsored
    path, where the call-number record ends with the sponsor. Apply the
@@ -1175,7 +1173,9 @@ this page's `[OWN]` where no other tag stands.
    a location reply says. The model transport refuses it again as a last
    guard. In the lab use 5.11. Refusal ends an unsent call as `NotSent`
    or a call that may have sent as `NoReply`. `NotSent(SocketGap)` gives
-   `Stale` without closing the link or changing the retry rule of point 2.
+   `Stale` without closing the link or changing point 2's retry rule.
+   On the startup repeat this is still `NotSent(SocketGap)` despite
+   the earlier hand-off. Refuse startup with `Stale`.
 7. **What arrived in the idle interval** `[OWN]`. In the lab mount, count and
    discard queued calls from the server before the next request can start a
    call of its own. Apply the before-drop fence even to these packets. No
