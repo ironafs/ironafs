@@ -64,6 +64,16 @@ sentence lost and no contradiction with what `main` had gained, and read the
 three specifications, ADR 0015, 0016 and 0018 and this record. After it only
 this record changed.
 
+**Carried forward over #641.** `main` moved to
+`d2550ce38082a7d31fe7ca9bedd87e08e992c083`. The join (`670e39ac`, tree
+`22add214913834c3b7e3af6712dc81199acb49d6`) had no conflict, and this
+change's added and removed lines are the same as before it. #641 changed two
+of the pages this change touches: `first-read-only-mount.md` gained one
+paragraph that the loop charges its storage to the byte account, and `rx.md`
+gained the closed list of crates that `ironafs-rx` may depend on. Neither
+says which packets count, and the count is one integer that takes no storage
+per packet. READ by the maintainer's session; round 6 was not repeated.
+
 ## Findings and what became of them
 
 | Finding | Origin | Kind | Disposition |
