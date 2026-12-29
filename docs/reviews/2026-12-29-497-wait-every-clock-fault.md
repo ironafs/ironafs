@@ -6,7 +6,8 @@
 Class S. The change implements [#497](https://github.com/ironafs/ironafs/issues/497).
 
 - Base: `main` at `569afcbd0d132c064dcfb22602f4a2528f19b86e`, tree `de7837f33533b7641a2aa8c0b885c58c17d0ce26`
-- Head of this record: `5ab404104066f5ed6d9fa74d8773f00a3b48c002`, tree `a0703b7e2e43d467dfcfee5748fd9f602475dcc7`
+- Head of the code and the comparison list: `5ab404104066f5ed6d9fa74d8773f00a3b48c002`, tree `a0703b7e2e43d467dfcfee5748fd9f602475dcc7`
+- First join with `main`: `3625ca86330a8e0f66b2dd92850e3776717d6e19`, tree `cc0a2edcaa8aae445f967f957000f70cdb4d0c4b`. It brings in `main` at `2403a7e639382a1af667bbe0d660481e7c0ad078`, tree `e3c2c5a4aea6e44f9c566be368366c035fdd2671`
 
 ## What changes
 
@@ -32,13 +33,13 @@ The text of `docs/specs/seams-and-scheduling.md` changes with the code: 5.3, poi
 | 3, fix round 2, and the whole change | `73a62df1`, tree `cc2bcc79` | `gemini:gemini-4-neon-high`* | PASS 0/0/0 | PASS* |
 | comparison list, second check | `73a62df1` | `claude-code:claude-opus-5-6`*, second seat of the list | FAIL 0/0/1, 1 of 22 lines corrected | not asked |
 | comparison list, third check, with fix round 3 | `5ab40410`, tree `a0703b7e` | `claude-code:claude-opus-5-6`*, second seat of the list | PASS 0/0/0, no line of 23 corrected | not asked |
-| whole-change read after the join with `main` | @@WHOLE@@ | `gemini:gemini-4-neon-high`*, fresh session | @@WHOLE@@ | @@WHOLE@@ |
+| whole-change read after the first join with `main` | `dfba5cab`, tree `ccb86bcd` | `gemini:gemini-4-neon-high`*, fresh session | PASS 0/0/2 | PASS* |
 
 Counts are blockers, majors and minors. `*` marks a use that is uncalibrated on IronAFS. Every seat had the repository. Quota headroom was not reported.
 
 - **Authors.** `codex:gpt-6.2-sol` (xhigh, codex CLI) wrote the code, the tests and the specification text at `f911ccef`, `50066c6d` and `73a62df1`. The maintainer's session, `claude-code:claude-opus-5-6`, wrote one assertion at `a97644e3`, moved one older test to the shared helper at `5ab40410`, and wrote this record. `codex:gpt-6.3-astra` wrote the issue.
 - **First seat and security review.** `gemini:gemini-4-neon-high`, effort high. It also wrote the comparison list. Its family wrote none of the change.
-- **The second seat is the fallback** of `docs/workflow.md`, section 2, "The second seat", for the code and for the comparison list. `claude-code:claude-opus-5-6` held each in a session of its own; its effort was not reported. Its family wrote the two test edits named above. Of the independent families left, GLM's quota was scarce until 2026-12-31, and DeepSeek was not run. The issue sets no stricter plan for its reviews. This seat is not listed in `AI-Reviewed-by:`.
+- **The second seat is the fallback** of `docs/workflow.md`, section 2, "The second seat", for the code and for the comparison list. `claude-code:claude-opus-5-6` held each in a session of its own; its effort was not reported. Its family wrote the two test edits named above. Of the independent families left, GLM's quota was scarce until 2026-12-31, and DeepSeek was not asked (departure 5). The issue sets no stricter plan for its reviews. This seat is not listed in `AI-Reviewed-by:`.
 - **What was run and what was read.** In round 1 Gemini also ran tests, Clippy and the seam check on five crates, without the socket tests. The second seat judged the code by reading. For the list it tried its proposed repairs and one planted fault in a copy at `a97644e3`; its two later checks were by reading and by script.
 
 ## Departures for the owner to accept
@@ -46,13 +47,30 @@ Counts are blockers, majors and minors. `*` marks a use that is uncalibrated on 
 1. **No design review before the code is on record.** Class S asks for one by a family that is not the author's. The issue fixed the design, and the contract text changed together with the code. Both seats first read that text in round 1, with the code.
 2. **The comparison list came late.** The workflow wants it before any review seat starts. It was first written at `a97644e3`, after two code rounds. Fix rounds 2 and 3 removed the repeated code that it then showed.
 3. **Fix round 3 had no request of its own.** After two fix rounds the workflow asks for the owner's permission for that change alone. The maintainer's session relied on what the owner wrote on 2026-12-24: "if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else". That names no change and was not given for this one. There was no separate request, recommendation or convergence note before the round, so the owner accepts its use here with the merge.
-4. **Fix round 3 still needs an independent check.** The maintainer's session wrote it, and so far only a seat of the same family has verified it. The whole-change read below has to cover it.
+4. **Fix round 3 was checked late by an independent family.** The maintainer's session wrote it, and a seat of the same family verified it first. Gemini then checked it in the whole-change read below and found that the older test keeps its full strength.
+5. **DeepSeek was passed over for the second seat.** The fallback is for the case that no independent family can take the seat at its pin without using scarce quota. DeepSeek is used in this project only when the owner asks for it, and was not asked for here. That is a choice and not a lack of quota, so the owner accepts the fallback's use here with the merge.
 
 The assertion at `a97644e3` and the repairs at `73a62df1` are counted as one fix round, because round 3 verified them together.
 
 ## Whole-change read
 
-@@WHOLE@@
+`gemini:gemini-4-neon-high`, effort high, in a fresh session. Base `2403a7e639382a1af667bbe0d660481e7c0ad078`, head `dfba5cab58740163f48d928893eaddd9f333014b`, candidate tree `ccb86bcded12d478da6616974e1e850032648e22`. **PASS 0/0/2, SECURITY PASS.** It is uncalibrated on IronAFS for this use.
+
+It found nothing against the code, the tests or the contract text. It checked every implementation and caller of the wait, the order of the locks, the converted test of fix round 3, and the agreement with the callback rules that the join brought in (#476). It ran the tests of five crates, the doc-tests, Clippy, the seam and length checks and the report on repeated code; only the socket tests of `ironafs-rx-lab` could not run in its sandbox. It read:
+
+- `AGENTS.md`, `coding-standards.md`, `workflow.md`, ADR 0004 part 1, `docs/reviews/README.md`, this record, the record of #476 and the issue;
+- `seams-and-scheduling.md`, `callbacks.md`, `first-read-only-mount.md` and `rx.md`;
+- in `ironafs-time`: `wait.rs` and its tests, `seam.rs` and its tests, `instant.rs`;
+- in `ironafs-rx`: `machine.rs`, `machine/call.rs`, `machine/types.rs`;
+- in `ironafs-rx-lab`: `clock.rs`, and the tests `clock.rs` and `link.rs`;
+- in `ironafs-test-support`: `clock.rs` and its tests;
+- in `ironafs-sim`: `sched.rs`, its tests and `sched/task.rs`;
+- in `ironafs-client`: `calls.rs`, `send_limit.rs` and `transport.rs` of `owner`, their tests, and `tests/it/script.rs`.
+
+Its two findings, both contract, are about this record. Both are corrected, and it has not read the corrections:
+
+- **minor, introduced by the join:** the head of this record named only the state before the join, and "What is owed" still listed the join. The pins stand above now.
+- **minor, pre-existing:** no reason was given why DeepSeek did not take the second seat. It is departure 5 now.
 
 ## Findings and what became of them
 
@@ -67,7 +85,7 @@ There was no blocker and no major. The controller had every finding repaired; no
 | 2, Gemini, minor · the new simulator test did not check that time stood still, so it could pass although a wait read only its own clock | introduced by fix round 1 | correctness | Fixed at `a97644e3`: the test refuses a time jump at that decision. With the old evaluation planted, it failed on a jump of 4,980,000 ns. Gemini confirmed it in round 3. |
 | list, first check, Claude, minor (F1) · the simulator's scan wrote out what `MonotonicDeadline::remaining` does | pre-existing | other (repeated code) | Fixed at `73a62df1`: it calls that function. Gemini found the behaviour the same for every input in round 3, and the second seat agreed. |
 | list, first check, Claude, minor (F2) · three new tests wrote out the same run with a clock fault, and an older test held it too | pre-existing for two of the new tests; the third was introduced by fix round 1 | other (repeated code) | Fixed at `73a62df1` for the three new tests, with one helper. All three failed with the old evaluation planted, and the planted fault was taken out again. The older test was left; see the next row. |
-| list, second check, Claude, minor (F3) · the older test still wrote out the run that the new helper holds | introduced by fix round 2, which added the helper; the older test is on `main` | other (repeated code) | Fixed at `5ab40410`: the test uses the helper. With `evaluate_wait` changed to ignore a doubt count, its old and its new form both failed. The fault was taken out again. The second seat confirmed the repair; an independent check is owed. |
+| list, second check, Claude, minor (F3) · the older test still wrote out the run that the new helper holds | introduced by fix round 2, which added the helper; the older test is on `main` | other (repeated code) | Fixed at `5ab40410`: the test uses the helper. With `evaluate_wait` changed to ignore a doubt count, its old and its new form both failed. The fault was taken out again. The second seat confirmed the repair, and Gemini confirmed it in the whole-change read. |
 
 In round 3 Gemini counted F2 as fixed for the three new tests. At the same revision the second seat asked for the older test as well. The controller followed the second seat.
 
@@ -83,7 +101,7 @@ All counted findings were confirmed. Corrections to lines of the list are not co
 
 - Fix round 1 introduced one finding of round 2 and one of the three copies in F2.
 - Fix round 2 introduced one finding, F3.
-- Fix round 3, the last, introduced none that the third check of the list found. No independent seat has read it yet.
+- Fix round 3, the last, introduced none that the third check of the list found. The whole-change read found nothing against it.
 - The kind of finding moved from the contract text and missing tests, through one weak test, to repeated test code. No finding was about wrong behaviour of the code that ships.
 
 ## What was run
@@ -146,8 +164,6 @@ The labels are 16 `[reuses]`, 2 `[extends]` and 5 `[new]`.
 
 ## What is owed
 
-- The join with `main`, then the whole-change read in a fresh session by the first seat. It must cover `5ab40410`.
-- The full checks on the joined tree, on macOS and Linux.
 - The owner's answer on the departures above, with the merge.
 
 Written by claude-code:claude-opus-5-6 for the maintainer.
