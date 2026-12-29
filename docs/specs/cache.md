@@ -39,6 +39,9 @@ enumeration pins an image. Fresh revalidation can clear one page for use.
   and admission period, the owner, connections, permits and endpoint
   generation, and the listing status and grant with promise expiry.
   It holds each first-send time. An image adds its checked data reply.
+- The **trial location record** is the mount's record in
+  [first mount §5.6 point 5](first-read-only-mount.md#56-where-the-volume-is).
+- An **eligible image** has retained proof current and matching under §5.6.2.
 - An **eligible open** is a live handle for an ordinary directory whose
   own fresh listing status provides a current grant with a qualified
   promise and whose retained proof fits §5.2 and passes the mount's checks.
@@ -225,7 +228,7 @@ adds none.
 |---|---|
 | CA1, fill and repeat | Compare names, order and EOF. The plain 31-base-call model gives 23 cold and 19 on repeat. Plant reuse before acceptance. |
 | CA2, revalidation | After expiry or a count change, equal refetch allows one page in four base calls, EOF included. Zero and negative lifetimes keep nothing. Plant status-only reuse, renewal of the pin, and keeping a zero-second promise. |
-| CA3, incarnation | Vary each recorded location value separately, including the caller's read/write id mismatch. Run each change after an unrelated count advance and separately with an open file. Check T7 and T8 from a handle and a caller. Require first mount §5.6 point 5's result. Plant filtering by count, retiring only the asking handle or letting the finder succeed. |
+| CA3, incarnation | Vary each location field after a count advance and separately with a file open. Include a caller id mismatch, T7 and T8 from handles and callers, and a release flag before and after record creation. Drop and recreate the record after the last image and eligible open go. Try two entries in one request, a failed ticket, a difference with an unusable site, and a missing value. Check first mount §5.6 point 5. Plant a count filter or partial retirement. |
 | CA4, claim | Change count and period independently at each open or image 527, at settlement and at claim. Block the first send and then retry. Exercise expiry, loss, socket gap and stop on a local kept page. Plant starting at 533, checking just one proof or skipping either drain. |
 | CA5, rights | Check denied and undecided status at EOF. Require later revalidation, with pins left for comparison. Plant a still-usable grant. |
 | CA6, retry and caps | A fifth pin or two ineligible-for-reclaim slots cause fresh Start. Exercise the pre-write retry and the byte account. Plant reuse of a mark or a second write. |

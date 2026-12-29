@@ -143,7 +143,7 @@ the lab mount's scope below,
 to show data that is not synthetic, to send to another server or port, to run
 longer than 120 seconds, or to reach a host outside the lab, or a lab run shows
 an old server-backed answer from a request begun after the change took effect
-at the server, subject to the trial's retained-page residual, or any answer
+at the server, subject to the trial residual for local kept pages, or any answer
 that rests on a fileserver ticket although, from
 that ticket's hand-off to the request's claim sample inclusive, the mount received or observed an event that
 callbacks.md, "The single-threaded mount", requires it to count; or D and A
@@ -254,8 +254,8 @@ through the next completed call, and what the server then shows, or that it
 shows nothing. That measurement is no condition of a run, and its record opens
 no gate: row 5 and TC2 still decide trust without a cap.
 
-In the lab trial of ADR 0019 the retained-page residual and revisit
-trigger are in that ADR. The idle-service permission above still governs.
+ADR 0019 gives the residual and revisit trigger for local kept pages.
+The idle-service permission above still governs.
 
 No other build uses these four paragraphs.
 
