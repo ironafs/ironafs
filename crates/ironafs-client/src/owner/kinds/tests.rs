@@ -8,7 +8,7 @@ use ironafs_time::Clock;
 use super::*;
 use crate::owner::{calls::check_time, tests::Site};
 
-use crate::owner::listing::tests::prepared::{fixture, script};
+use crate::owner::listing::prepared::{fixture, script};
 
 #[test]
 fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
@@ -94,9 +94,10 @@ const FID: FileId = FileId {
 };
 
 fn one_reply() -> Vec<u8> {
-    let mixed = wire::fixture(include_str!(
-        "../../../../ironafs-proto/tests/fixtures/fs/fs-inline-bulk-mixed.reply.hex"
-    ));
+    let mixed = wire::read_fixture(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures"),
+        "fs/fs-inline-bulk-mixed.reply.hex",
+    );
     [
         1_u32.to_be_bytes().as_slice(),
         &mixed[4..88],

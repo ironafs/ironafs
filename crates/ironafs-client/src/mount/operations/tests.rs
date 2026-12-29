@@ -16,9 +16,10 @@ fn f83_fresh_attributes_refuse_unqualified_length_or_time() {
         uniquifier: Uniquifier(12),
     })
     .unwrap();
-    let mixed = wire::fixture(include_str!(
-        "../../../../ironafs-proto/tests/fixtures/fs/fs-inline-bulk-mixed.reply.hex"
-    ));
+    let mixed = wire::read_fixture(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures"),
+        "fs/fs-inline-bulk-mixed.reply.hex",
+    );
     for word in [3, 13] {
         let mut reply = [0_u8; 120];
         reply[..84].copy_from_slice(&mixed[4..88]);

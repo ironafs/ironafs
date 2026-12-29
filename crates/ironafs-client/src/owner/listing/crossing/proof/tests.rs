@@ -29,7 +29,7 @@ use std::{
     },
 };
 
-use crate::owner::listing::tests::prepared::{fixture, script};
+use crate::owner::listing::prepared::{fixture, script};
 
 use fixture::{Frames, VOLUME, data_body, endpoint, inputs, patch, queue_body, status_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};

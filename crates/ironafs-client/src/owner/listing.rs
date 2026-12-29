@@ -25,9 +25,11 @@ use crate::mount_tables::chains::VolumeSlot;
 pub(super) mod crossing;
 mod error;
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;
 
 pub use error::ListingError;
+#[cfg(test)]
+pub(super) use tests::prepared;
 
 const MAX_VOLUME_ID: u32 = i32::MAX as u32;
 const MAX_PATH_COMPONENTS: usize = 32;

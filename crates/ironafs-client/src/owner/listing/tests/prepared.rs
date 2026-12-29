@@ -254,8 +254,8 @@ fn f78_deferred_kind_retirement_does_not_bypass_process_cutoff() {
             owner.defer_kind_failure(link, KindFailure::Silence, Some(now));
             owner.send_limit = Some(
                 SendLimit::new(
-                    std::net::SocketAddrV4::new(fixture::VL, 7003),
-                    std::net::SocketAddrV4::new(fixture::FILE, 7000),
+                    core::net::SocketAddrV4::new(fixture::VL, 7003),
+                    core::net::SocketAddrV4::new(fixture::FILE, 7000),
                     now.boot.checked_add(Duration::from_secs(1)).unwrap(),
                     now.boot.checked_add(Duration::from_secs(2)).unwrap(),
                     now,
