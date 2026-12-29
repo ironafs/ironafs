@@ -1263,7 +1263,7 @@ point 7). The service never sends a datagram itself.
    | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | the unsupported-operation abort, at most once, within `cb.refuse.rate` and Rx's budget (5.7, point 1) |
    | A1 | a matching ABORT on an incoming call ([rx.md](rx.md), 5.9, point 6) | none here: the effects the call's row applied stand, and an advance its row left pending still runs at the tick `[ADR 0006 D1.8: Firm; D2.3: Working]` | Rx stops the reply and its retransmissions |
    | A2 | a BUSY on an incoming call | none: Rx counts it ([rx.md](rx.md), 5.9, point 8) | none |
-   | E1 | an incomplete incoming request that Rx drops at its receive deadline | none here: Rx counts it (`request_expired`). It can be a lost break: 5.1.1, point 2; section 13, Q6 | none |
+   | E1 | an incomplete incoming request that Rx drops at its receive deadline | Rx counts it (`request_expired`). Under proposed Rx Q28, keep a possible break or reset pending until its scope advances before release. See 5.1.1, point 2 and section 13, Q6 | none |
 
 10. **Retirement of a record.** A record retires when, for
     `cb.key_idle`, the client has held no promise from its server on
@@ -1315,6 +1315,21 @@ point 7). The service never sends a datagram itself.
     server may have been dropped, or a loss shown, in between. A raise
     never lowers `lowerings`, and covers only entries whose recorded
     lowering count is the current one (point 5).
+    **Proposed idle ABORT delivery (#543)** `[OWN; Class S review owed]`.
+    Drain the reserved outgoing events of [rx.md](rx.md) 5.11 in owner
+    turns even with no active call. Resolve each `ConnId` through the
+    original connection-to-key mapping, including retired connections
+    and probes without a credential context. Drain before a later
+    result, probe reply or claim can use that key's old lowering count.
+    An eligible merged hint lowers once when taken, under the K step.
+    An ineligible hint changes only counters. For a call-level ABORT
+    apply the loss once, through the outcome when it carries the loss
+    or through `AbortReceived` for the same loss if the outcome cannot
+    carry it. Neither event advances a suspect epoch, closes or re-keys
+    an outgoing connection, or changes its timers. Release the event's
+    identity reservation under Rx's retirement rules after consumption.
+    The probe mapping and live wire paths still wait for their own gates.
+
     **The K step** `[OWN]`. Every lowering, every end, every raise, a
     call's recording when it is sent (point 3: its fence tuple and K's
     `lowerings`), and a serve's decision (points 4 and 5: any end that
@@ -1375,7 +1390,9 @@ point 7). The service never sends a datagram itself.
     refused call starved by the others holds only its Rx charge, until
     `rx.in.reply_deadline` ends it ([rx.md](rx.md), 5.7, point 14). All
     three queues are bounded by Rx's live incoming calls (5.2, "Derived
-    bounds"). Rx's own events (`Overload`, `Pause`, `Resume`,
+   bounds"). In the proposed direct idle profile, the owner runs this
+   service step itself, using fixed records that refer to the charged
+   Rx calls. Rx's own events (`Overload`, `Pause`, `Resume`,
     `AbortReceived`, `AbortHint`) are taken before any queue. **The tick**
     (point 7) runs as one step on the callback thread: no event is taken
     and no call is processed between its advance, its confirmations and
@@ -1564,6 +1581,29 @@ Every value read from a request is untrusted (coding standards rule 2).
    points 4 and 5. The lab mount shows the cutoff and bounded closing on
    its own revision, including at its binding and while idle, under its
    paragraph in ADR 0015 and first-read-only-mount.md, 5.11.
+   **Proposed idle test profile** `[OWN; Class S review owed]`. Use a
+   10 ms maximum idle wait and a 100 ms boot-clock progress lease in
+   place of the heartbeat intervals above. Refresh at the end of a
+   completed turn after examining ingress and running due advances.
+   A pending fence still blocks the affected claims. Retain the batch
+   that is being advanced and a separate collecting batch per family.
+   Publish pending scope before a local loss or feedback. Confirm only
+   ids in the advanced batch, then recheck the collecting batch before
+   clearing any scope. An unknown source widens to both families as in
+   O3. At hold exhaustion publish the socket pause generation before
+   stopping reads. Advance work has reserved capacity. If even that
+   cannot represent the loss, latch service loss.
+
+   The serve, install and binding claim independently reject expired
+   progress, a failed sample and a changed health generation. Check a
+   shared clock episode even when another participant saw the only
+   failed sample, and handle resume before comparing a held ticket.
+   On a gap, advance affected scopes before issuing a fresh stamp.
+   In the test profile a missed progress lease latches service loss for
+   the period independently of the owner. Closing and shutdown use
+   the bounds and final hand-off rules of seams 5.4, points 4 and 5.
+   These rules exercise the cutoff before any reusable answers are
+   enabled. The first-read programs keep their own sponsor rule.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The

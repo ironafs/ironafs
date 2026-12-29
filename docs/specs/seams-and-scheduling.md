@@ -1433,6 +1433,57 @@ encoding is the simulator's specification's.
    the child even while its binding waits for work (first-read-only-mount.md,
    5.11).
 
+   **Proposed direct idle profile** `[OWN; Class S review owed]`.
+   One existing owner retains both Rx roles and the socket. The
+   binding hands in at most one waiting request and signals readiness.
+   Stop and policy controls have reserved space and take effect ahead
+   of ordinary work. The binding can wait for device input independently
+   of the owner. The owner runs controls and due work, a bounded send
+   step and at most `rx.read_batch` nonblocking receives, then handles
+   due work and callback events before another batch. Count up to 64
+   socket attempts per turn, including retries, with 16 reserved for
+   ready callback work. Alternate ready classes and lend unused slots
+   while preserving order within a call. It services a waiting binding
+   request between batches. Its request drains and last checks still
+   apply. The simulator drives the same turns.
+
+   While a call is open request at most 1 ms of wait. Use #626's Linux
+   single-socket readiness wait only when the full 1 ms fits. Sample
+   and check controls, cutoff, deadlines and cancellation on return
+   before ordinary work. On a wake with no consumed datagram use a
+   due-bounded `Clock::wait` at the next pause. With no call open, wait
+   through `Clock::wait` for up to 10 ms on a binding/control signal.
+   UDP arriving in this idle interval is read at the next turn. In
+   both modes use the earliest due awake or boot timer and the send
+   mark. Pending due work or a closing ready to finish takes no wait.
+
+   In the proposed profile, enter Closing and fence file results in
+   the same owner step that applies the restrictive policy. For each
+   server kind retire refused outgoing connections before acknowledging
+   that policy is effective, including while admission is Closed.
+   Check the effective policy and permit at every outgoing attempt.
+   While Closing, healthy incoming breaks and resets still get their
+   effects before any permitted reply. Publish the closing deadline
+   with the entry fence and complete purge within 50 ms awake from
+   entry. An independent supervisor checks the closing
+   deadline and the 100 ms boot-clock progress lease in callbacks.md.
+   On a missed or unmeasurable bound, latch veto without waiting for
+   the owner, prevent further claims, and use the serving process's
+   fail-stop path if the owner cannot finish. Known loss of service
+   or shutdown latches its cutoff immediately. The supervisor never
+   receives or sends on the socket.
+
+   Order every final hand-off and binding submission start with the
+   effective cutoff. The last check and nonblocking attempt have one
+   short hold, ordered with closing or stop. A stop posted during a
+   hold prevents the next hold. Finish the stop after the hold returns
+   or the serving process exits. A watchdog or submitter can refuse
+   immediately on a stale lease without waiting for that hold. A
+   preempted hold and process exit need measured bounds. A wait
+   timeout or a pre-send clock sample alone cannot prove them. The
+   gates stay closed if the measured cutoff or purge fails its bound.
+   Out-of-process binding claims still wait for VFS Q9.
+
 6. **Bulk data.** A call carries its whole request and reply in memory,
    within their caps. With 1 MiB chunks (C27, point 8, a proposal) this
    is bounded. Streamed calls are M3's (section 13, Q4).

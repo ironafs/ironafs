@@ -1395,9 +1395,9 @@ wire fact, since it governs only what IronAFS sends.
     last reply DATA, a higher start on the same channel that passes 5.4,
     point 15 draws one BUSY for that call number, sent within the
     unverified budget (5.10, point 7), and is dropped `[X1 "Packet
-    Types": UNVERIFIED]`. The BUSY path opens no call. The dropped start
-    can be a callback break; how cached data is fenced after it is open
-    (section 13, Q28). This rule is not coded before Q28 is settled. The
+    Types": UNVERIFIED]`. The BUSY path opens no call. The proposed
+    Q28 rule requires its loss fence before BUSY or discard. This rule
+    waits for Q28 and the wire evidence in Q1. The
     service submits the reply whole; Rx takes it only if it is at most
     the service's reply cap and its bytes can be charged (5.10, point 2),
     and otherwise refuses the submission, counts it (`reply_refused`),
@@ -1954,7 +1954,8 @@ Q28. The first anonymous read uses points 1 and 11.
 9. **Receive deadline.** An incoming request that is not complete
    `rx.in.request_deadline` after its first packet was admitted is
    dropped with its charge released, and counted (`request_expired`); no
-   ABORT is sent (5.7, point 15).
+   ABORT is sent (5.7, point 15). Proposed Q28 orders the loss fence
+   before this release for the wider service.
 10. **Retirement.** An incoming connection with no live call for
     `rx.in.conn_idle` is retired, every queued send on it is dropped, and
     its charge released. A packet for it then matches nothing.
@@ -2050,6 +2051,32 @@ Q28. The first anonymous read uses points 1 and 11.
       standing from the earlier period. If it passes fresh eligibility,
       it can look like a new start. Q28 and ADR 0015, row 4, require the
       reopening test before reachable use.
+
+12. **Proposed idle test limits** `[OWN; Class S review owed]`. For the
+    wider simulator and isolated loopback profile in Q28, use 256 KiB
+    for incoming Rx and callback work together. Reserve 64 KiB within
+    it for held datagrams, 32 KiB for fixed scratch, tables and loss
+    events, and at most 160 KiB for incoming records and payloads.
+    Count capacities and queue descriptors as well as used bytes.
+    Allow at most 128 held datagrams, 32 incoming connections, 32 live
+    calls and four of each connection and call per normalized address,
+    up to 80 KiB per address for live storage. Up to 32 registered
+    server endpoints and 64 callback keys are caller-owned and charged
+    inside the fixed allowance. Refuse an opening that would require
+    more registrations. Check reservations before growth. Budget every
+    callback socket attempt, including ACK, BUSY, PING, refusal, retry
+    and failed attempt, by octets and count: at most 128 attempts and
+    184,832 octets globally, and 16 attempts and 23,104 octets per
+    normalized address, in a rolling boot-clock second across ports
+    and admission periods. Reserve half the global count and byte
+    allowance for known addresses and retain 5.10, point 7's byte-credit
+    rule before verification. Use at most 64 rate rows (32 reserved for
+    known addresses) and 128 stamps.
+    If a new row cannot be reserved, refuse the attempt. Clock doubt
+    uses point 11's quiet-second rule before clearing attempt history.
+    Count outgoing Rx and its reserved ABORT events under their own
+    bounds in 5.2 and 5.11. Socket buffers are outside this allowance
+    and need separate measurement for ADR 0015, row 3.
 
 ### 5.11 Counters and events
 
@@ -4569,17 +4596,66 @@ fields and comparisons.
     first contact for one release on one IPv4 path.
     Callbacks 5.1.1, point 2 gives the core fence requirements for any
     reachable real-server read.
-  - **Still open.** The other server-role paths in 5.2, 5.4 to 5.12
-    and section 6, and every path that retains or serves
-    callback-dependent state, wait for the complete Q28. Settle
-    how breaks lost before Rx, dropped at a limit or left incomplete
-    fence an in-flight fetch, a cached serve and its binding submission,
-    with the known-server and before-drop rules of C31 and ADR 0015.
-    Also settle multipart receive and reply, higher starts and
-    completion under their ACK forms, and budgeting each possible
-    socket attempt on that wider path. Use A12, A13, A14 and the
-    callback specification's TC2, and measure real loss and multipart
-    behavior at both ends. An isolated run opens no ship gate on its own.
+  - **Proposed answer for the wider service** `[OWN; Class S review owed]`.
+    The direct owner drives receive, timers, loss events and answers on
+    the same endpoint even with no request or outgoing call. Under
+    ADR 0015 an open period and a registered local generation permit
+    incoming starts. Only the first-read path needs an outgoing sponsor.
+    A healthy Closing still takes breaks and resets. Recheck each
+    queued action against the closing before hand-off. At Closed
+    purge the incoming calls and every action they could still draw.
+    Apply 5.7, point 14 and 5.10, points 2 to 10 and 12. Use the callbacks
+    allowlist, address rules and budgets before each send. A new period
+    inherits no calls, pending actions, verification or authority from
+    the old period. Reapply all checks to a datagram replayed after
+    reopening. A fresh match can reuse old wire numbers (row 4).
+
+    Before feedback or local loss of a possible break or reset,
+    publish a pending loss fence for every server the address could
+    name. If even the scope is uncertain, use all scopes the packet
+    could cover, both families for an unattributed break or overload.
+    Input that provably cannot be a callback follows its ordinary
+    transport drop. An incomplete candidate keeps its scope pending
+    until classified and handled, including across receive-window drops
+    and between parts. Before dropping for a limit, expiry or a higher
+    start that draws BUSY, advance the applicable scope and then release
+    the pending fence when no other work needs it. An admitted higher
+    start completes the old reply only after its own checks pass.
+    Match, assemble and dispatch once. A duplicate may draw permitted
+    transport feedback but cannot repeat a completed callback's effect.
+    A complete break or reset records its effect before an answer as
+    done. Reply expiry and a peer's ABORT suppress sends and leave
+    recorded or pending effects in force. A held overload is released
+    only on confirmation of its own covered batch. Publish the pause
+    generation before stopping reads and advance it before resuming.
+
+    A fetch records the fence before sending and checks it at install
+    and publication. A kept serve and the binding's submission claim
+    check the same scope, pending work, loss and pause generations,
+    admission and service health. Use the proposed idle rules of
+    [callbacks.md](callbacks.md) 7, point 5 and
+    [seams-and-scheduling.md](seams-and-scheduling.md) 5.4, point 5.
+    Apply an observable receive gap before another claim. A datagram
+    lost before Rx may be invisible. Silence, a successful local
+    receive turn and a successful keepalive alone do not prove that a
+    break arrived.
+
+  - **Evidence and remaining hold.** A12, A13 and A14 exercise the local
+    ordering with a planted early discard, early pause or missing
+    claim check. Also plant demand-only reads, early reply DATA,
+    premature release of an incomplete candidate, acknowledgement
+    by a refused higher start, and a queued send surviving a period
+    change. Check at receipt, at timer expiry, at the socket attempt
+    and at binding submission. Record and review the full evidence
+    for rows 1, 1a and 2 for each allowed build on its own revision.
+    Q1 still requires wire evidence for the wider ACK forms, higher
+    starts and multipart exchanges. Row 3 needs load and loss evidence,
+    row 4 needs reopening and path evidence, and TC2 must show what
+    the next completed call reveals after both a local drop and loss
+    before Rx. Reuse, including bounded revalidation, remains gated
+    on Q28 and the in-flight and binding contracts. Trust without a
+    cap additionally waits for ADR 0015, row 5. The first-read path
+    keeps its own eligibility and scope.
 
 - **Q29. Outgoing calls.**
   - when permitted by 5.7, point 16, the last ACK of a call is sent once.
