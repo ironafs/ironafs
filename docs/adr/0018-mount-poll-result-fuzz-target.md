@@ -46,7 +46,7 @@ that same change.
 - Both repair reviews passed at `93ab0623`, with SECURITY PASS.
   The [hosted probe](../reviews/evidence/632/README.md) supplies
   criterion 1. The [review record](../reviews/2026-12-29-632-one-mount-wait.md)
-  gives the seats, wording repairs and final read still due.
+  gives the seats, the wording repairs and the final whole-change read.
   - **Sweep.** Searched `point 6.5`, `appendix supplement`, `0017`,
     `0018` and `linux-poll-mount`. ADR 0005, sheet 31, ADRs 0008, 0010
     and 0017, and the index point to the extension. The

@@ -12,9 +12,12 @@ target follow owner acceptance and the ADR 0011 pin.
   and the evidence page. The controller, `claude-code:claude-opus-5-6`, wrote
   the four wording changes at `826c0307`, small edits inside `93ab0623` and
   `89abc118`, and the corrections after the last read: in this record, in
-  ADR 0005's Review entry and in the evidence page. Its family also wrote
-  parts of ADR 0005 as it stood before, among them points that this change
-  amends. The join at `f3226ccc` adds the mount brief review record.
+  ADR 0005's Review entry, in the evidence page and, when joining `main` at
+  `4dbbe46b` and after the read of that join, in `seams-and-scheduling.md`,
+  5.7a. Its family also wrote parts of ADR 0005 as it stood before, among
+  them points that this change amends. The join at `f3226ccc` adds the mount
+  brief review record; the join at `4dbbe46b` brings in the common callback
+  rules (#476, `2403a7e6`).
 - **The first seat** and the security reviews are `gemini:gemini-4-neon-high`,
   high. Its family wrote none of this change. It is uncalibrated on IronAFS
   for the strongest tier, security reviews, fix verifications and the
@@ -90,7 +93,9 @@ took the four wording repairs at `826c0307`.
   that one Rust definition and the manual inventory, licence and
   evidence files. See "Consistency pass".
 - Criterion 4 still owes real site wake, timing and idle-cost evidence.
-  #553 owns idle deadline startup and waiting through clock faults. The
+  In a single-threaded mount that serves while idle, a failed clock
+  sample is terminal; #553 owns idle deadline startup, and waiting through
+  clock faults only for a later driver whose rules allow recovery. The
   service-loop issue owns the nonblocking opener proof and the dispatch
   evidence in criterion 5. #97 owns the optional network source.
 
@@ -110,25 +115,45 @@ Read: the issue; ADR 0004 and its first part, 0005, 0008, 0010, 0011, 0017,
 modules and the fuzz manifest reader; this record, five earlier review
 records or evidence pages; and all of `evidence/632`.
 
-| Grade | Kind | Finding and disposition |
-|---|---|---|
-| major | contract | The record did not say why no second independent family reviewed, nor name all commits of the second reader's family. Corrected above and in ADR 0005's Review entry. |
-| minor | contract | The probe is in the change, although criterion 1 says it is never merged. The evidence page now says what stays unmerged and why the script is kept, and marks this as a departure for the owner to accept. |
-| minor | contract | Uncalibrated uses, the second seat's effort and the results of the checks were missing. Added. |
+The same family then checked the corrected record at `96e3e3e5` and
+`885a3044`, and read the whole change again, in a fresh session, after the
+join with #476: base `2403a7e639382a1af667bbe0d660481e7c0ad078`, head
+`4dbbe46b612a774e2efb58ff9c805c874ede7ba3`. **FAIL 0/2/3, SECURITY FAIL**:
+the join left one rule of the wait against the rule that had just landed.
 
-The same family then checked the corrected record twice:
+| Pin | Grade | Origin | Kind | Finding and disposition |
+|---|---|---|---|---|
+| `bfcb96df` | major | pre-existing in the record | contract | It did not say why no second independent family reviewed, nor name all commits of the second reader's family. Corrected. |
+| `bfcb96df` | minor | pre-existing in the evidence page | contract | The probe is in the change, although criterion 1 says it is never merged. The page now says what stays unmerged and why the script is kept, and marks this as a departure for the owner to accept. |
+| `bfcb96df` | minor | pre-existing in the record | contract | Uncalibrated uses, the second seat's effort and the results of the checks were missing. Added. |
+| `96e3e3e5` | major | introduced by fix round 2 | contract | The workflow's fallback was used for the second read, although this issue's plan is stricter. It is now a departure for the owner to accept. |
+| `96e3e3e5` | minor | introduced by fix round 2 | contract | A wrong cross-reference, and authorship named incompletely. Corrected. |
+| `96e3e3e5` | minor | introduced by fix round 2 | contract | Two uncalibrated uses were missing. Added. |
+| `96e3e3e5` | minor | pre-existing in the evidence page | contract | Keeping the probe was not marked as a departure. Marked. |
+| `885a3044` | major | introduced by fix round 3 | contract | The record hid that Gemini wrote the wait of #626. Said, with its places. |
+| `885a3044` | minor | introduced by fix round 3 | contract | The entry on the consistency pass lacked its pin's facts and miscounted the readers. Corrected. |
+| `885a3044` | minor | introduced by fix round 3 | contract | ADR 0005 gave an imprecise reason for the departure. Corrected. |
+| `4dbbe46b` | major | introduced by the join with #476 | consistency between parts | 5.7a, point 4, left waiting through a failed clock open for a mount that must now stop there. The terminal stop is stated; the open part is only for a later driver. |
+| `4dbbe46b` | major | pre-existing in the record | contract | It showed neither the convergence nor the permission for the later fix rounds, nor each finding's origin. This table and the next section. |
+| `4dbbe46b` | minor | introduced by the join with #476 | contract | The join's author and content were not named. Added. |
+| `4dbbe46b` | minor | pre-existing | contract | ADR 0005 and ADR 0018 called the final read still due. Corrected. |
+| `4dbbe46b` | minor | pre-existing in the record | contract | The comparison by hand left out `REUSE.toml` and the scripts. Added. |
 
-- at `96e3e3e5464b83e5f34bf049521460907695116e`, FAIL 0/1/3, SECURITY PASS.
-  The workflow's fallback had been used for the second read, although this
-  issue's plan is stricter. Authorship and uncalibrated uses were
-  incomplete, and keeping the probe was not marked as a departure;
-- at `885a304488a9178810e3b892f622182963481536`, FAIL 0/1/2, SECURITY PASS.
-  The record hid that Gemini wrote the wait of #626. The entry on the
-  consistency pass lacked its pin's facts, and ADR 0005 gave an imprecise
-  reason.
+The repairs of the last five were checked by the same family: @@LAST@@
 
-All are contract findings on this record and on ADR 0005's Review entry. Each
-was corrected as the finding says. @@LAST@@
+### Convergence and permission
+
+Gemini's majors by reading: 3, 0, then 1, 1, 1 on the record, then 2. The design
+itself had no blocker or major after round 1 until the join brought in a newer
+rule. The others concern the record, the evidence page and ADR 0005's Review
+entry: each correction of the record had left or made another gap in it.
+
+Fix rounds: `93ab0623`, `96e3e3e5`, `885a3044`, `beb679a8`, and the repair after
+the join. For the third and later ones the maintainer's session relied on what
+the owner wrote on 2026-12-24: "if we need more then 2, you can decide if you
+think a few more rounds might get us there or we need to do something else".
+That is a standing permission. It names no change and was not given for this
+one, so the owner accepts its use here with the merge.
 
 ## Checks
 
@@ -142,6 +167,6 @@ Commit: bfcb96dfe9e7983322a6ed484c22363a99b8b45d
 
 - **Writer and verifier.** `gemini:gemini-4-neon-high` (high) wrote the verdict. The second seat was `claude-code:claude-opus-5-6` in a session of its own, by the fallback of `docs/workflow.md`, §2, for the reasons above. It ran at its default effort, not reported, and is uncalibrated on IronAFS. It checked it against the difference, the code and the full report: the label is right, but the reason named, among its readers, one function that takes the list as a parameter and one wrapper, and left out eleven of the 13 direct readers. It wrote the reason above, and `gemini:gemini-4-neon-high` confirmed all 13.
 - **Report.** `cargo xtask reuse-report 569afcbd..bfcb96df`: one changed definition, floor 40, cap 5, no candidate and none cut.
-- **By hand.** Row 31 of `crates/ironafs-os/sites.json` was compared with rows 25, 26, 29 and 30 and with its row and sheet in ADR 0005: its eight cells are equal, and its form is that of the approved rows.
+- **By hand.** Row 31 of `crates/ironafs-os/sites.json` was compared with rows 25, 26, 29 and 30 and with its row and sheet in ADR 0005: its eight cells are equal, and its form is that of the approved rows. `REUSE.toml` adds one evidence glob in the form of the entries for `docs/reviews/evidence/269/`. The three Python files under `docs/reviews/evidence/632/` have no Python helper or test harness in the repository to reuse; `probe.py` uses the framing constants of `fuse-codec.md`, 5.1, 5.3 and 5.5.
 
 Written by codex:gpt-6.2-sol and claude-code:claude-opus-5-6 for the maintainer.

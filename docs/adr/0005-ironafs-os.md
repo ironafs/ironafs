@@ -3375,7 +3375,7 @@ no macOS or Windows component's status: that is the owner's (below).
   review record names this departure from the issue's plan for the owner to
   accept. Commit `826c0307` addresses the four minors. The [hosted probe](../reviews/evidence/632/README.md) reached
   all 160 cases. The [review record](../reviews/2026-12-29-632-one-mount-wait.md)
-  lists the dispositions and the final read still due.
+  lists the dispositions and the final whole-change read.
   - **Sweep.** Searched for `linux-poll-mount`, `sheet 31`, `#632`,
     `struct pollfd`, `nfds_t`, `call(poll, 1)`, and `0018`. The mechanism
     list and the C5.5 amendment agree. The ordered row, JSON and expected

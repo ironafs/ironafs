@@ -2448,11 +2448,16 @@ the wait. Use it only on a turn that can serve every included role.
    At the first sample after return, apply doubt and trust changes and
    re-evaluate due boot times even below the suspend threshold.
    The requested slice plus host delay bounds sampling opportunity.
-   A failed sample supplies no new deadline. **Open under #553:**
-   idle deadline startup and waiting through failed clocks. Prove
-   startup failure, faults during a wait, repeated failure and
-   recovery, and resume below and above the suspend threshold with
-   overdue boot work. Sheet 31 needs only a checked integer interval.
+   A failed sample supplies no new deadline. In the
+   [single-threaded mount](callbacks.md#the-single-threaded-mount) that
+   serves while idle, any failed sample is terminal, during an idle wait
+   too (5.4, points 4 and 5, and first mount 5.10, point 3): end service
+   without another wait, hand-off or reply. **Open under #553:** idle
+   deadline startup, and waiting through failed clocks only for a later
+   driver whose rules allow recovery. Prove startup failure, the
+   terminal stop on a fault during a wait, and resume below and above
+   the suspend threshold with overdue boot work. Sheet 31 needs only a
+   checked integer interval.
 
 5. **Device readiness.** [OBSERVED, S8] On the hosted Ubuntu 24.04
    and 26.04 kernels on x86-64 and Arm64, a quiet device or a withdrawn
