@@ -15,11 +15,11 @@ for another kernel or another case.
 ## Answers to the three questions
 
 1. **Is a reply write seen to block?** Yes, for one reason: a page of the reply
-   itself was not there yet. The write waited until that page came. No other
-   reason was tried.
+   itself was not there yet. The write waited until H, which holds
+   that page (see Method), had been told to give it. No other reason was tried.
 2. **Does an abort make such a write return?** It was not seen to, on any kernel
-   here. The abort call itself returned while the write still waited. When the
-   page came, the write failed with `ENOENT`. On the hosted kernels the write
+   here. The abort call itself returned while the write still waited. Once H
+   had been told to give the page, the write failed with `ENOENT`. On the hosted kernels the write
    still waited about 0.3 s and, in other rounds, 3 s after the abort. For the
    emulated ones only 0.17 s and 1.52 s are certain.
 3. **Does such a write still deliver its reply?** It was not seen to. The read
@@ -45,10 +45,10 @@ file in the FUSE control file system (`file`).
 | control | The write is held, then released. No abort | two samples of the server's system call, at least 50 ms apart, show the same write; H got the READ for the page before the release, and could answer it; after the release the write returned 4,112 and the waiting read got the marker |
 | unknown id | A write is tried that names a request that does not exist, while H would withhold the page | the write ended while H still withheld the page |
 | A | Abort while the write is held; the page is released about 0.3 s after the abort returned | the write was held before the abort, as in control; the last sample before the release still shows it, and began at least 0.29 s after the abort's return; it ended after the release; the waiting read had ended by the release |
-| C | What the reading program of the same round A got | as A; the waiting read ended after the abort began and before the release, and the later read ended |
+| C | What the reading program of the same round A got | as A; the waiting read ended after the abort began and before the release, and the later read began after the write had ended, and ended |
 | B | As A, but the page is released about 3 s after the abort returned | as A and C, but the last sample began at least 2.9 s after the abort's return |
-| D | The abort first, then the reply write | the abort call returned before the write began, the waiting read ended after the abort began, and all calls ended |
-| cached | The page is read twice, then the abort, then a third read. No write is held. Attributes stay valid for 100,000 s | the second read got the marker before the abort began, with one READ in all; the third read, and then the first touch of the mapping, each began after the one before had ended, and after the abort had returned and the server had read `ENODEV`; the mapping gave bytes or a signal |
+| D | The abort first, then the reply write | the abort call returned before the write began, the waiting read ended after the abort began, the later read began after the write had ended, and all calls ended |
+| cached | The page is read twice, then the abort, then a third read. No write is held. Attributes stay valid for 100,000 s | the first read, and after it the second, got the marker before the abort began, with one READ in all; the third read, and then the first touch of the mapping, each began after the one before had ended, and after the abort had returned and the server had read `ENODEV`; the mapping gave bytes or a signal |
 | cached attr 0 | The same, with attributes valid for 0 s; names stay valid | as cached, and the `fstat` before the first read sent a request for attributes |
 
 **In every scenario with an abort,** the abort call must have succeeded in full
@@ -254,7 +254,7 @@ That something was not seen here does not prove that it never happens.
 - **The end of the server's process.** Each abort was made with the server
   alive. What a cached page does after the server has died was not tried.
 - **A private mapping** (`MAP_PRIVATE`), a mapping made after the abort, and
-  `cached attr 0` without a mapping of the file.
+  either `cached` scenario without a mapping of the file.
 - **A cached page while a write is held,** a cached page of a file with direct
   I/O, names valid for 0 s, a new `open` after the abort, and how long a
   cached page stays readable.
@@ -280,7 +280,7 @@ nothing. So none is cited.
 **The hosted rows** were collected by the probe at the run's revision, SHA-256
 `080b80cce9`…. Its 54 unit tests passed on each runner before it measured. The
 judging was tightened after the run, and the kept files were judged again by the
-probe kept here, `1c1b680698`…: no verdict and no other cell changed.
+probe kept here, `cc4402b091`…: no verdict and no other cell changed.
 
 The emulated rows for Ubuntu were made by an earlier probe, `115fcc8afc`…, those
 for Debian by one before that, `df26d08aaf`…. Both had weaker conditions. The

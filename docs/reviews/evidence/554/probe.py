@@ -231,11 +231,16 @@ def in_fstat(r):
 
 
 def cached(r):
-    """The page was in the page cache: the read before the abort got the marker, and
-    the server had seen only the one READ that filled the page. The later read began when
-    the abort had returned and the server had seen the connection's end."""
-    if r["cached_read"].get("content") != "marker" or r["read_requests"] != 1:
+    """The page was in the page cache: two reads, one after the other and both before the
+    abort, got the marker, and the server had seen only the one READ that filled the page.
+    The later read began when the abort had returned and the server had seen the
+    connection's end."""
+    first, second = r["first_read"], r["cached_read"]
+    if any(read.get("content") != "marker" for read in (first, second)) \
+            or r["read_requests"] != 1:
         return "the page was not shown to be cached before the abort"
+    if second["start"] < first["end"]:
+        return "the cached read did not start after the first read"
     if r["cached_read"]["end"] >= r["abort_call"]["start"]:
         return "the cached read did not end before the abort"
     if r["later_read"]["start"] <= r["device_end"]["t"]:
@@ -282,6 +287,8 @@ def judge(r, held=None):
             return "failed", "the abort call returned %d, %s" % (end["ret"], end["errno"])
     if scenario != "A":  # A's reads are judged in the line of C
         ends.update({"first read": r["first_read"], "later read": r["later_read"]})
+    if scenario in CACHED:
+        ends["cached read"] = r["cached_read"]
     if scenario in CACHED and ("mapped_read" in r or not older(r)):
         ends["mapped read"] = r.get("mapped_read")
     for name, event in ends.items():
@@ -293,6 +300,8 @@ def judge(r, held=None):
             return "not observed", "the server did not see the end of the connection"
         if scenario != "A" and r["later_read"]["start"] <= end["end"]:
             return "not observed", "the later read did not start after the abort"
+        if scenario != "A" and r["later_read"]["start"] <= source["write"]["end"]:
+            return "not observed", "the later read did not start after the write had ended"
     if scenario == "control":
         reason = held_before(r) or control(r)
     elif scenario == "D":

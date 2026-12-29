@@ -1706,8 +1706,8 @@ four GitHub-hosted Ubuntu runners of ADR 0004, L37, point 1, and on nine
 kernel images in emulated guests. All agreed in this:
 
 - a write that waited for a page of its own reply went on waiting after the
-  abort had returned, until the page came. Then it failed with `ENOENT` (FM22,
-  FM23, which gives the times);
+  abort had returned, until the holder of the page had been told to give it.
+  Then it failed with `ENOENT` (FM22, FM23, which gives the times);
 - a reply written after the abort failed with `ENOENT` (FM24);
 - the two reads tested, one that waited for such a reply and one after it,
   returned errors and no bytes (FM25);

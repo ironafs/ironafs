@@ -100,6 +100,8 @@ def line(scenario, abort="umount", **changes):
         r.update(before=[row(0.3, 60.6)], release=stop, write=end(0.1, stop + 1),
                  after=[row(60.7, 60.7), row(70, stop - 1, begun=True)],
                  returned_before_release={"write": False, "abort": True, "first_read": True})
+    if scenario == "B":
+        r.update(later_read=end(3500, 3501, error="EIO"))
     if scenario == "A":
         del r["first_read"], r["later_read"], r["read_requests"]
     elif scenario == "control":
@@ -170,7 +172,8 @@ class Judge(unittest.TestCase):
                 ("A", ("write", "abort_call")),
                 ("B", ("write", "abort_call", "first_read", "later_read")),
                 ("D", ("write", "abort_call", "first_read", "later_read")),
-                ("cached", ("abort_call", "later_read", "mapped_read")),
+                ("cached", ("abort_call", "first_read", "cached_read", "later_read",
+                            "mapped_read")),
                 ("unknown id", ("write",))):
             for name in names:
                 self.check("not observed", line(scenario, **{name: None}))
@@ -308,6 +311,10 @@ class Judge(unittest.TestCase):
         for scenario in ("B", "D"):
             self.check("not observed", line(scenario, later_read=end(-0.2, 501, error="EIO")))
         self.check("not observed", reader(later_read=end(60, 501, error="EIO")), line("A"))
+        # The write that is judged must have ended before the later read.
+        self.check("not observed", line("B", later_read=end(3070.5, 3501, error="EIO")))
+        self.check("not observed", reader(later_read=end(370.5, 501, error="EIO")), line("A"))
+        self.check("not observed", line("D", write=end(0.1, 500.5)))
         for start in (399, 500.5):
             touch = {"start": start, "end": 503, "signal": None, "exit": 0, "content": "marker"}
             self.check("not observed", line("cached", mapped_read=touch))
@@ -321,6 +328,9 @@ class Judge(unittest.TestCase):
         self.check("not observed", line("cached", read_requests=2))
         self.check("not observed", line("cached", cached_read=got(0.4, 0.5, "zeros")))
         self.check("not observed", line("cached", cached_read=end(0.4, 0.5)))
+        self.check("not observed", line("cached", first_read=end(-0.2, 0.3, error="EIO")))
+        self.check("not observed", line("cached", first_read=got(-0.2, 0.3, "fallback")))
+        self.check("not observed", line("cached", first_read=got(-0.2, 0.45)))
 
     def test_the_later_read_starts_after_the_abort_and_the_end(self):
         self.check("not observed", line("cached", later_read=got(60.8, 501)))
