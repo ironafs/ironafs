@@ -1111,6 +1111,83 @@
         "sched.h",
         "errno.h"
       ]
+    },
+    {
+      "row": 30,
+      "id": "linux-poll-read",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `arg(poll, 1, eq(1))`, `arg(poll, 2, at_least(1))`, `arg(poll, 2, at_most(10))`, `pointee(poll, 0, type(pollfd))`, `pointee(poll, 0, fields(events, POLLIN, revents, 0))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(poll, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_poll_read",
+        "headers": [
+          "poll.h"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "poll",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::poll",
+            "arguments": [
+              "pointer",
+              "count",
+              "timeout"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [
+            "pollfd"
+          ],
+          "constants": [
+            "POLLIN",
+            "POLLERR",
+            "POLLHUP",
+            "POLLNVAL"
+          ],
+          "aliases": [
+            "nfds_t"
+          ]
+        },
+        "stand_in": {
+          "functions": 1,
+          "blocks": [
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "fds"
+              ]
+            },
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "fds",
+                "entry"
+              ]
+            }
+          ]
+        }
+      }
     }
   ]
 }

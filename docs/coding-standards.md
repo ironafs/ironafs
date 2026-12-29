@@ -317,10 +317,8 @@ number and is marked retired; new rules are appended.
 
     The core's blocking points are limited by the seams and scheduling
     specification, section 3, point 2: `Clock::wait`, `Rpc` and `Disk`.
-    The one exception is the direct owner's bounded 1 ms
-    `Datagram::wait_read` of section 3, point 2, and section 5.4, point 5,
-    used only when the earliest due time is at least 10 ms away and
-    falling back to `Clock::wait` otherwise.
+    The one exception is the direct owner's Linux IPv4 socket read wait
+    with a requested timeout of 1 ms, as limited by §5.4, point 5.
     In `Rpc`, `call` and `accept` block only on their own reply slot
     through `Clock::wait`. `open` and `respond` never block. `close` may wait
     only for one in-progress hold of the connection's send lock, under the

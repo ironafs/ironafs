@@ -217,7 +217,7 @@ if it is broken.
 1. **Covered:** the `Rpc` and `Disk` interfaces, with their crates,
    shapes, error sets and deadlines; the one blocking primitive,
    `Clock::wait`, and the waiting primitives built on it (with the direct
-   owner's bounded read wait of 5.4, point 5); the scheduling
+   owner's Linux IPv4 socket read wait of 5.4, point 5); the scheduling
    model under the simulator (tasks, yield points, the hand-off protocol,
    choosing, time, crash and restart, stuck detection, replay, trace
    rules); the crates that perform real RPC and real file I/O; the rule
@@ -259,15 +259,13 @@ if it is broken.
    primitive, so no pure crate depends on `ironafs-sync`.
 2. **One blocking primitive.** Every blocking point of the core is
    `Clock::wait` on a watched flag with a deadline and a cancel token, an
-   `Rpc` call or a `Disk` call. The waiting primitives (cancel tokens,
-   one-shot slots, byte-bounded queues, locks) are concrete types in a
-   small standard-library crate, `ironafs-sync`, whose only blocking step
-   is `Clock::wait`. The native waiting lives in the `Clock`
-   implementation, never in the core. One exception sits outside the
-   four-seam `ironafsd` path: in the direct owner used by the evidence
-   program and lab mount (5.4, point 5), idle polling may call
-   `Datagram::wait_read` for 1 ms on Linux when the earliest due time is
-   at least 10 ms away, falling back to `Clock::wait` otherwise.
+   `Rpc` call or a `Disk` call, except for the direct owner's Linux IPv4
+   socket read wait with a requested timeout of 1 ms, as limited by 5.4,
+   point 5. The waiting primitives (cancel tokens, one-shot slots,
+   byte-bounded queues, locks) are concrete types in a small
+   standard-library crate, `ironafs-sync`, whose only blocking step is
+   `Clock::wait`. The native waiting lives in the `Clock` implementation,
+   never in the core.
 3. **The core exposes loops; others run them.** The core's loops are
    ordinary functions. `ironafsd` spawns the threads that run them in
    production, `ironafs-sim` under test.
@@ -1432,19 +1430,38 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, if the pre-wait sample and tick used
-   up a due time or made work runnable, return to the turn without
-   waiting. Otherwise, when a handed call is live, no unprogressed early
-   wake is pending, and the earliest due time on either clock (the lab
-   sending mark included) is at least 10 ms away, the owner may call
-   `Datagram::wait_read` for 1 ms; an unsupported wait, a nearer due
-   time, an unhanded call or a pause after a wake without an accepted
-   datagram polls through `Clock::wait` for at most 1 ms, shortened to
-   the next due time. A ready return is a hint only, a non-interruption
-   peek error counts once as a socket hint, a broken socket mode latches
-   permanent refusal, and every return re-samples and arbitrates
-   cancellation, clock health, deadlines and due work before reading or
-   sending.
+   every latched refusal. When idle, save the boot and awake due
+   instants, take the normal owner sample (including the lab cutoff
+   check), and return to the turn if cancellation is now set. Tick both
+   roles in their existing order, and return to the turn if a previously
+   present due instant has been reached, a call result is staged or an
+   incoming answer is runnable. Recompute the due instants, return
+   immediately if either present instant is due (an absent instant
+   contributes no bound), and use the earliest remaining time on either
+   clock, including the lab mark. Only the direct Linux IPv4 owner with
+   a live handed call may request the socket read wait
+   (`Datagram::wait_read`, backed by single-descriptor `poll(2)` on a
+   socket that stays non-blocking). The requested timeout is 1 ms. Use
+   it only with pacing clear and no present due instant less than 10 ms
+   away. A nearer due time, no live handed call, pacing or an
+   unsupported transport uses the existing clock wait, requested for at
+   most 1 ms and shortened to the next present due time. On Linux,
+   `poll(2)` ends in its time although every datagram is thrown away;
+   the kernel may still end it late. The wait neither supplies a read
+   stamp nor changes how a received packet is judged. Keep one owner
+   pacing flag, initially clear: set it on each supported, nonterminal
+   socket-wait return, including timeout and interruption, and clear it
+   when the following live receive turn consumes a datagram (even if the
+   ordinary receive path truncates, discards or refuses it), or when the
+   existing clock wait returns without a clock fault; `WouldBlock`, an
+   OS error and a publication or idle drain do not clear it, and with
+   the flag set the next eligible pause uses the shortened clock wait.
+   On a supported return, the normal owner path rechecks time and
+   applies cancellation and due work before the next ordinary receive or
+   send; in the lab, sample at return first and invoke the existing
+   cutoff if its clock or bounds require it; a non-interruption poll
+   error counts once as a hint. `Unsupported` goes directly to the
+   existing clock wait.
    ADR 0015's gates hold as written. The lab mount's sending mark ends
    the child even while its binding waits for work (first-read-only-mount.md,
    5.11).

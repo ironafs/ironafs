@@ -1055,11 +1055,12 @@ this page's `[OWN]` where no other tag stands.
      of their own, and detach times that fit them; the lab mode has no way to
      change the bounds. Each deadline and wait in the child, including startup,
      requests, drains and calls, ends at the earlier of its own bound and the
-     mark. The owner's bounded 1 ms socket read wait (`Datagram::wait_read`)
-     runs only while the earliest due time, the mark included, is at least
-     10 ms away; nearer than 10 ms it uses `Clock::wait`, and every return
-     from the socket wait samples the boot clock and triggers the cutoff on a
-     mark, end or clock failure before any read or send.
+     mark. The direct owner may request a 1 ms Linux IPv4 socket read wait
+     under seams §5.4, point 5, only with all present due times at least
+     10 ms away. The kernel can overrun the requested timeout. On return,
+     the owner samples the boot clock and applies the existing cutoff
+     before any read or send. The independent watchers and the external
+     cut enforce the run's existing bounds.
    - **End the child.** A watcher separate from the awake-clock helper is never
      disarmed. It samples the boot clock with its own clock history and no
      shared lock. Sleep for at most 10 ms awake or the time left to the mark,

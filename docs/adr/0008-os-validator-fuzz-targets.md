@@ -221,3 +221,4 @@ ADR 0008's accepted decision and appendix retain their scope.
 | `linux-udp6` | `none` | — | Opens and configures a socket (`linux_udp6::open`, `restrict`, `bind_to`). |
 | `linux-statvfs` | `ironafs-os_statvfs` | `fixed_width 16` | |
 | `mem-wipe` | `none` | — | Writes zeros locally (`mem_wipe::wipe`, `zero`). |
+| `linux-poll-read` | `none` | — | Checks `poll` return status and `revents` bits only (`linux_poll_read::poll_fd`, `poll_read::classify`). |
