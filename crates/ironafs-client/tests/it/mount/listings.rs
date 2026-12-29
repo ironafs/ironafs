@@ -191,18 +191,7 @@ fn f76_published_kind_hint_never_answers_lookup_attributes_or_access() {
     let page = listing(rig.page(&mut mount, &dir, ROOT, Cookie::START));
     assert_eq!(page.entries()[0].name.as_bytes(), b"small.txt");
 
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures");
-    let mixed = read_fixture(&fixtures, "fs/fs-inline-bulk-mixed.reply.hex");
-    let one = 1_u32.to_be_bytes();
-    let kind = [
-        one.as_slice(),
-        &mixed[4..88],
-        &one,
-        &mixed[260..272],
-        &mixed[296..320],
-    ]
-    .concat();
+    let kind = crate::vl_fs::one_reply();
     rig.script.would_block();
     rig.fs(&kind);
     let before = rig.calls().len();

@@ -8,7 +8,10 @@ use ironafs_time::Clock;
 use super::*;
 use crate::owner::{calls::check_time, tests::Site};
 
-use crate::owner::listing::prepared::{fixture, script};
+use crate::owner::listing::prepared::{
+    fixture::{self, one_reply},
+    script,
+};
 
 #[test]
 fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
@@ -76,7 +79,7 @@ use ironafs_rx::{
     machine::Input,
     packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_reply, encode_request},
 };
-use ironafs_test_support::{Flag, wire};
+use ironafs_test_support::Flag;
 use ironafs_time::ClockKind;
 
 use crate::{
@@ -92,21 +95,6 @@ const FID: FileId = FileId {
     vnode: Vnode(4),
     uniquifier: Uniquifier(12),
 };
-
-fn one_reply() -> Vec<u8> {
-    let mixed = wire::read_fixture(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures"),
-        "fs/fs-inline-bulk-mixed.reply.hex",
-    );
-    [
-        1_u32.to_be_bytes().as_slice(),
-        &mixed[4..88],
-        &1_u32.to_be_bytes(),
-        &mixed[260..272],
-        &mixed[296..320],
-    ]
-    .concat()
-}
 
 fn setup(site: &Site) -> (Owner<'_, Socket>, ConnId) {
     let mut owner = site.owner();
