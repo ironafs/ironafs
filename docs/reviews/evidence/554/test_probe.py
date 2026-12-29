@@ -11,17 +11,6 @@ from unittest import mock
 
 import probe
 
-NS = 1_000_000
-
-
-def call(t_ms, nr=1, fd=5, buf=0x7F00, count=4112, begun=False):
-    args = [fd, buf, count, 0, 0, 0]
-    return {"t": t_ms * NS, "state": "call", "nr": nr, "args": args, "begun": begun}
-
-
-EXPECT = {"nr": 1, "args": [5, 0x7F00, 4112]}
-
-
 class Messages(unittest.TestCase):
     def test_request_header(self):
         raw = struct.pack("<IIQQIIIHH", 80, 15, 9, 2, 1, 1, 77, 0, 0) + b"b" * 40
@@ -78,120 +67,184 @@ class Sample(unittest.TestCase):
             self.assertEqual(probe.parse_sample(bad)["state"], "unreadable", bad)
 
 
-class Verdict(unittest.TestCase):
-    before = [call(100), call(151)]
-
-    def v(self, before=None, after=None):
-        return probe.held_verdict(EXPECT, before or self.before, after if after is not None
-                                  else [call(160, begun=True)])[0]
-
-    def test_reached(self):
-        self.assertEqual(self.v(), "reached")
-
-    def test_no_sample_after_the_abort(self):
-        self.assertEqual(self.v(after=[]), "not observed")
-
-    def test_sample_before_the_abort_call_was_seen_does_not_count(self):
-        self.assertEqual(self.v(after=[call(160, begun=False)]), "not observed")
-
-    def test_other_write_after(self):
-        for other in (call(160, fd=6, begun=True), call(160, count=16, begun=True),
-                      call(160, nr=0, begun=True),
-                      {"t": 160 * NS, "state": "running", "begun": True}):
-            self.assertEqual(self.v(after=[other]), "not observed")
-
-    def test_before(self):
-        self.assertEqual(self.v(before=[call(100)]), "not observed")
-        self.assertEqual(self.v(before=[call(100), call(120)]), "not observed")
-        self.assertEqual(self.v(before=[call(100), call(151, fd=9)]), "not observed")
-
-    def test_denied(self):
-        denied = {"t": 1, "state": "denied", "errno": "EPERM", "begun": True}
-        self.assertEqual(self.v(after=[denied, call(160, begun=True)]), "failed")
-        self.assertEqual(self.v(before=[denied, call(151)]), "failed")
+def row(first, last, args=(4, 0x7F00, 4112), nr=1, begun=False, state="call"):
+    sample = {"state": state, "begun": begun}
+    if state == "call":
+        sample.update(nr=nr, args=[*args, 0, 0, 0])
+    return {"first": first, "last": last, "n": 1 if first == last else 9, "sample": sample}
 
 
-DONE = {"start": 1, "end": 2, "ret": 0, "errno": None}
-REACHED = ("reached", "")
+def end(start, stop, ret=-1, error="ENOENT", **more):
+    return dict(more, start=start, end=stop, ret=ret, errno=error)
 
 
-class FinalVerdict(unittest.TestCase):
-    def test_all_ended(self):
-        events = {"abort call": DONE, "write": dict(DONE, ret=-1, errno="ENOENT"),
-                  "first read": dict(DONE, ret=-1, errno="ENOTCONN"), "later read": DONE}
-        self.assertEqual(probe.final_verdict(REACHED, events), REACHED)
+def got(start, stop, content="marker"):
+    return {"start": start, "end": stop, "ret": 4096, "content": content}
 
-    def test_failed_abort_call(self):
-        bad = {"abort call": dict(DONE, ret=-1, errno="EPERM"), "write": DONE}
-        for verdict in (REACHED, ("not observed", "x")):
-            found = probe.final_verdict(verdict, bad)
-            self.assertEqual(found[0], "failed")
-            self.assertIn("EPERM", found[1])
+
+def line(scenario, abort="umount", **changes):
+    """A result line that reached its moment, as the probe writes it, with changes."""
+    r = {"scenario": scenario, "abort": abort, "slow_page_asked_for": 0.1,
+         "expect": [1, [4, 0x7F00, 4112]], "before": [], "after": [], "release": None,
+         "abort_call": end(60.7, 60.8, 0 if abort == "umount" else 1, None),
+         "write": end(0.1, 0.2), "device_end": {"t": 400, "errno": "ENODEV"},
+         "first_read": end(-0.2, 60.9, error="EIO"), "later_read": end(500, 501, error="EIO"),
+         "read_requests": 1}
+    stop = {"A": 370, "B": 3070}.get(scenario)
+    if stop:
+        r.update(before=[row(0.3, 60.6)], release=stop, write=end(0.1, stop + 1),
+                 after=[row(60.7, 60.7), row(70, stop - 1, begun=True)],
+                 returned_before_release={"write": False, "abort": True, "first_read": True})
+    if scenario == "A":
+        del r["first_read"], r["later_read"], r["read_requests"]
+    elif scenario == "control":
+        r.update(before=[row(0.3, 60.6)], release=61, write=end(0.1, 62, 4112, None),
+                 first_read=got(-0.2, 62.1), later_read=got(63, 64), abort_call=None,
+                 device_end=None)
+    elif scenario == "unknown id":
+        r = {"scenario": scenario, "abort": "none", "slow_page_asked_for": False,
+             "write": {"ret": -1, "errno": "ENOENT"}}
+    elif scenario == "D":
+        r.update(abort_call=end(-0.3, -0.1, r["abort_call"]["ret"], None))
+    elif scenario.startswith("cached"):
+        r.update(write=end(0.1, 0.2, 4112, None), first_read=got(-0.2, 0.3),
+                 cached_read=got(0.4, 0.5),
+                 mapped_read={"start": 502, "end": 503, "signal": None, "exit": 0,
+                              "content": "marker"})
+    r.update(changes)
+    return r
+
+
+def reader(**changes):
+    r = {"scenario": "C", "abort": "umount", "first_read": end(-0.2, 60.9, error="EIO"),
+         "later_read": end(500, 501, error="EIO"), "read_requests": 1}
+    r.update(changes)
+    return r
+
+
+class Judge(unittest.TestCase):
+    def check(self, word, r, held=None):
+        found = probe.judge(r, held)
+        self.assertEqual(found[0], word, found[1])
+        self.assertEqual(found[1] == "", word == "reached")
+
+    def test_lines_that_reached_their_moment(self):
+        for scenario in ("A", "B", "D", "cached", "cached attr 0"):
+            for way in ("umount", "file"):
+                self.check("reached", line(scenario, way))
+        self.check("reached", line("control", "none"))
+        self.check("reached", line("unknown id"))
+        self.check("reached", reader(), line("A"))
+
+    def test_what_a_call_returned_is_a_result(self):
+        self.check("reached", line("B", write=end(0.1, 3071, 4112, None)))
+        self.check("reached", line("B", later_read=got(3080, 3081)))
+        self.check("reached", line("D", write=end(0.1, 0.2, 4112, None)))
+        self.check("reached", line("cached", later_read=end(500, 501, error="ENOTCONN")))
+        self.check("reached", line("unknown id", slow_page_asked_for=True))
+
+    # The abort.
+
+    def test_the_abort_call_must_succeed_in_full(self):
+        for scenario in ("A", "B", "D", "cached"):
+            self.check("failed", line(scenario, abort_call=end(-9, -8, -1, "EPERM")))
+            self.check("failed", line(scenario, "file", abort_call=end(-9, -8, 0, None)))
+            self.check("failed", line(scenario, abort_call=end(-9, -8, 1, None)))
+        self.check("failed", reader(), line("A", "file", abort_call=end(60.7, 60.8, 0, None)))
+
+    def test_the_server_must_see_the_end_of_the_connection(self):
+        for seen in (None, {"t": 400, "errno": "EPERM"}, {"t": 400, "errno": None}):
+            for scenario in ("A", "B", "D", "cached"):
+                self.check("not observed", line(scenario, device_end=seen))
+            self.check("not observed", reader(), line("A", device_end=seen))
 
     def test_a_call_that_did_not_end(self):
-        for name in ("abort call", "write", "first read", "later read"):
-            events = {"abort call": DONE, "write": DONE, "first read": DONE, "later read": DONE}
-            events[name] = None
-            found = probe.final_verdict(REACHED, events)
-            self.assertEqual(found[0], "not observed", name)
-            self.assertIn(name, found[1])
+        for scenario, names in (
+                ("control", ("write", "first_read", "later_read")),
+                ("A", ("write", "abort_call")),
+                ("B", ("write", "abort_call", "first_read", "later_read")),
+                ("D", ("write", "abort_call", "first_read", "later_read")),
+                ("cached", ("abort_call", "later_read", "mapped_read")),
+                ("unknown id", ("write",))):
+            for name in names:
+                self.check("not observed", line(scenario, **{name: None}))
+        self.check("not observed", reader(first_read=None), line("A"))
 
-    def test_a_mapping_touch_that_did_not_end(self):
-        for touch in (None, dict(DONE, signal="SIGALRM", content=None)):
-            found = probe.final_verdict(REACHED, {"mapped read": touch})
-            self.assertEqual(found[0], "not observed")
-            self.assertIn("mapped read", found[1])
+    # The write that is held.
 
-    def test_a_refused_mapping_touch_is_a_result(self):
-        for name in ("SIGBUS", "SIGSEGV", None):
-            touch = dict(DONE, signal=name)
-            self.assertEqual(probe.final_verdict(REACHED, {"mapped read": touch}), REACHED)
+    def test_the_write_before_the_abort(self):
+        for before in ([row(1, 1)], [row(1, 40)], [row(1, 1), row(61, 61, (9, 0x7F00, 4112))],
+                       [row(1, 60, nr=0)]):
+            for scenario in ("control", "A", "B"):
+                self.check("not observed", line(scenario, before=before))
 
-    def test_an_earlier_reason_stays(self):
-        self.assertEqual(probe.final_verdict(("not observed", "x"), {"write": None}),
-                         ("not observed", "x"))
+    def test_a_sample_that_was_denied(self):
+        denied = row(1, 60, state="denied")
+        self.check("failed", line("control", before=[denied]))
+        self.check("failed", line("A", after=[denied, row(70, 369, begun=True)]))
 
+    def test_a_sample_after_the_abort_had_returned(self):
+        for scenario in ("A", "B"):
+            for after in ([], [row(60.7, 60.75, begun=True)],
+                          [row(70, 80, (4, 0x7F00, 16), begun=True)]):
+                self.check("not observed", line(scenario, after=after))
 
-class AbortFirst(unittest.TestCase):
-    def test_order(self):
-        early, late = dict(DONE), dict(DONE, start=3, end=4)
-        self.assertEqual(probe.abort_first_verdict(early, late)[0], "reached")
-        self.assertEqual(probe.abort_first_verdict(late, early)[0], "not observed")
+    def test_the_last_sample_must_show_the_write(self):
+        self.check("not observed", line("A", after=[row(70, 300, begun=True),
+                                                    row(310, 369, begun=True, state="running")]))
 
-    def test_missing_events_do_not_break_the_round(self):
-        self.assertEqual(probe.abort_first_verdict(DONE, None)[0], "not observed")
-        self.assertEqual(probe.abort_first_verdict(None, DONE)[0], "not observed")
+    def test_b_needs_a_sample_near_its_end(self):
+        self.check("not observed", line("B", after=[row(70, 90, begun=True)]))
+        self.check("not observed", line("B", after=[row(70, 2900, begun=True)]))
 
+    def test_a_write_that_ended_before_the_release(self):
+        self.check("not observed", line("A", write=end(0.1, 369.5)))
+        self.check("not observed", line("B", write=end(0.1, 3069.5)))
 
-class Cached(unittest.TestCase):
-    hit = {"start": 1, "end": 2, "ret": 4096, "content": "marker"}
-    later = {"start": 5, "end": 6, "ret": -1, "errno": "ENOTCONN"}
-    abort = {"start": 3, "end": 4, "ret": 0, "errno": None}
-    seen = {"t": 4.5, "errno": "ENODEV"}
+    def test_the_waiting_read_ends_between_the_abort_and_the_release(self):
+        self.check("not observed", line("B", first_read=end(-0.2, 3071, error="EIO")))
+        self.check("not observed", line("B", first_read=end(-0.2, 60, error="EIO")))
+        self.check("not observed", reader(first_read=end(-0.2, 371, error="EIO")), line("A"))
+        self.check("not observed", line("A", returned_before_release={
+            "write": False, "abort": True, "first_read": False}))
 
-    def v(self, cached=None, requests=1, abort=None, later=None, seen=seen):
-        return probe.cached_verdict(cached or self.hit, requests, abort or self.abort,
-                                    seen, later or self.later)[0]
+    # The controls.
 
-    def test_reached_whatever_the_later_read_gave(self):
-        self.assertEqual(self.v(), "reached")
-        self.assertEqual(self.v(later=dict(self.hit, start=5, end=6)), "reached")
+    def test_h_must_get_the_read_before_the_release(self):
+        for asked in (None, False, 5000):
+            for scenario in ("control", "A", "B"):
+                self.check("not observed", line(scenario, slow_page_asked_for=asked))
+        self.check("reached", line("control", slow_page_asked_for=0.0))
+
+    def test_the_control_delivers_this_very_reply(self):
+        for change in (dict(write=end(0.1, 62)), dict(write=end(0.1, 62, 16, None)),
+                       dict(write=end(0.1, 60.9, 4112, None)),
+                       dict(first_read=got(-0.2, 62.1, "fallback")),
+                       dict(first_read=end(-0.2, 62.1, error="EIO")),
+                       dict(first_read=got(-0.2, 60.9))):
+            self.check("not observed", line("control", **change))
+
+    # The abort first; pages that were cached.
+
+    def test_the_abort_comes_first(self):
+        self.check("not observed", line("D", abort_call=end(0, 0.1, 0, None)))
 
     def test_page_not_shown_to_be_cached(self):
-        self.assertEqual(self.v(requests=2), "not observed")
-        self.assertEqual(self.v(cached=dict(self.hit, content="zeros")), "not observed")
-        self.assertEqual(self.v(cached=self.later), "not observed")
+        self.check("not observed", line("cached", read_requests=2))
+        self.check("not observed", line("cached", cached_read=got(0.4, 0.5, "zeros")))
+        self.check("not observed", line("cached", cached_read=end(0.4, 0.5)))
 
-    def test_read_not_after_the_abort(self):
-        self.assertEqual(self.v(later=dict(self.later, start=3)), "not observed")
+    def test_the_later_read_starts_after_the_abort_and_the_end(self):
+        self.check("not observed", line("cached", later_read=got(60.8, 501)))
+        self.check("not observed", line("cached", later_read=got(400, 501)))
 
-    def test_read_before_the_server_saw_the_end(self):
-        self.assertEqual(self.v(seen=dict(self.seen, t=5)), "not observed")
-        self.assertEqual(self.v(seen=dict(self.seen, t=5.5)), "not observed")
-        self.assertEqual(self.v(seen=None), "not observed")
-
-    def test_another_error_at_the_device_is_not_the_end(self):
-        self.assertEqual(self.v(seen=dict(self.seen, errno="EPERM")), "not observed")
+    def test_the_mapping_gives_a_result_or_a_signal(self):
+        touch = {"start": 502, "end": 503, "signal": None, "exit": 0, "content": "marker"}
+        for name in ("SIGBUS", "SIGSEGV"):
+            self.check("reached", line("cached", mapped_read=dict(touch, signal=name, content=None)))
+        for change in (dict(content=None), dict(content=None, exit=1), dict(exit=1),
+                       dict(signal="SIGALRM", content=None)):
+            self.check("not observed", line("cached", mapped_read=dict(touch, **change)))
 
 
 class ExitCode(unittest.TestCase):
@@ -317,6 +370,11 @@ class Classify(unittest.TestCase):
     def test_short_read_is_not_the_marker(self):
         self.assertEqual(probe.classify(self.marker[:4095], self.marker), "short")
         self.assertEqual(probe.classify(self.marker[:1], self.marker), "short")
+
+    def test_a_second_reply_is_not_the_marker(self):
+        other = probe.fallback(self.marker)
+        self.assertEqual(len(other), 4096)
+        self.assertEqual(probe.classify(other, self.marker), "fallback")
 
     def test_others(self):
         self.assertEqual(probe.classify(b"", self.marker), "end of file")
