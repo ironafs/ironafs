@@ -4,9 +4,10 @@
 //! Per-call timers, transmit cursors and the bounded reply window.
 
 use alloc::{collections::TryReserveError, vec::Vec};
+use core::ops::ControlFlow::Break;
 use core::time::Duration;
 
-use ironafs_time::{AwakeInstant, Deadline, MonotonicDeadline, Stamp};
+use ironafs_time::{AwakeInstant, Deadline, MonotonicDeadline, Stamp, Waited};
 
 use super::{CallId, Failure, Start};
 use crate::packet::{AckBody, DropReason, Header, OutgoingAck};
@@ -36,19 +37,12 @@ pub fn remaining(deadline: Deadline, now: Stamp) -> Duration {
 /// Checks failed sampling, doubt and expiry in that order.
 #[must_use]
 pub fn deadline_failure(deadline: Deadline, stamp: Option<Stamp>) -> Option<Failure> {
-    let clock_failed = stamp.is_none_or(|now| {
-        let doubt = if deadline.boot_at().is_some() {
-            now.doubt.boot
-        } else {
-            now.doubt.awake
-        };
-        doubt > deadline.latched_doubt()
-    });
-    if clock_failed || stamp.is_some_and(|now| remaining(deadline, now).is_zero()) {
-        Some(Failure::DeadlineExceeded { clock_failed })
-    } else {
-        None
-    }
+    let clock_failed = match stamp.map(|now| deadline.evaluate_wait(&now, false)) {
+        None | Some(Break(Waited::ClockFailed)) => true,
+        Some(Break(Waited::DeadlinePassed)) => false,
+        Some(_) => return None,
+    };
+    Some(Failure::DeadlineExceeded { clock_failed })
 }
 
 pub(super) struct Request {
