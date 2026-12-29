@@ -388,11 +388,12 @@ a server snapshot.
    - a terminal stop (5.10, point 3), or the process cutoff (5.11).
 5. **Order at stop** `[OWN]` (F48, F59, F96 and F97). The process cutoff
    takes precedence (5.11, point 5), then a terminal stop. Every other end
-   in point 4 is an **ordinary stop**. A reply is claimed and written in
-   one step (5.2, points 7 to 9), so a stop is seen before a request's
-   claim or after its write. The one exception is the owner's refusal of
-   point 4: it can be the result of the last check itself (5.2, points 7.3
-   and 7.4), and its `Stale` is then that request's reply.
+   in point 4 is an **ordinary stop**. `check` is the last place a claimed
+   reply sees a stop. Write it without asking again. Ask `stopped` before
+   a write without a claim and after every write (5.5, point 5).
+   Settle the write before acting on a stop found after it.
+   The last check can itself find the owner's refusal (5.2, points 7.3
+   and 7.4). That refusal takes the stop path for its `Stale` reply.
 
    1. Take no further request and send no packet, including ACKs and
       callback replies. Arm the helper as in 5.3, point 4.
@@ -441,10 +442,11 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
        fn answer(&mut self, envelope: Envelope, request: Direct<'_>) -> Completion;
        /// After a successful page answer and fit, before encoding.
        fn directory_kinds(&mut self, fitted: usize) -> Result<Vec<Option<NodeKind>>, VfsError>;
-       /// 5.2, point 7: once for every request that `arrive` took, when its
-       /// reply is encoded. `Held` is `Answer`, the one of `answer`, or
-       /// `Error`, one in its place. A failure here replaces what is held.
-       fn check(&mut self, held: Held) -> Result<(), VfsError>;
+       /// 5.2, point 7: once before claiming an encoded reply for a request
+       /// that `arrive` took. `Held` is `Answer`, the one of `answer`, or
+       /// `Error`, one in its place. Ok claims the held reply or a replacement
+       /// error. Err gives the stop cause before a write can begin.
+       fn check(&mut self, held: Held) -> Result<Option<VfsError>, StopCause>;
        /// Once after each `answer`: what became of it.
        fn settle(&mut self, reply: Settled);
        fn forget(&mut self, node: NodeId, count: u64);
@@ -461,6 +463,38 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
        fn stop(&mut self, cause: StopCause) -> Stopped;
    }
    ```
+
+   ```rust
+   pub enum IdleProbe { First, Empty, Interrupted }
+   pub enum LoopStep { Continue, Stop(StopCause) }
+   pub enum StopCause {
+       DeviceEnd, ReceiveError, Destroy, RefusedInit, UnacceptedWrite,
+       OwnerRefusal, DriverFailure, Signal, WaitFailure,
+       ClockFailed, CountExhausted, PeriodExhausted, Rebind,
+   }
+   pub struct Stopped {
+       pub cause: StopCause,
+       pub closing_clean: bool,
+       pub error: Option<VfsError>,
+   }
+   ```
+
+   ```rust
+   pub struct DirectEnded {
+       pub offered: Option<InitRequest>,
+       pub negotiated: Option<Negotiated>,
+       pub stopped: Stopped,
+       pub writes_accepted: bool,
+   }
+   pub fn serve_direct(
+       device: &(impl Device + ?Sized),
+       core: &mut (impl DirectCore + ?Sized),
+       binding: BindingId,
+   ) -> Result<DirectEnded, DriverError>;
+   ```
+
+   `DriverFailure` includes A7. Setup failures return `DriverError`.
+   The process cutoff exits outside the interface (5.11).
 
    `Direct` has one variant for each operation of 5.8. Those on a handle
    carry the capability and the node of the request header. `Settled` is
@@ -491,39 +525,33 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    end of a listing.
 5. **Idle and stop entry points** `[OWN]`. For idle service (F93 and F94),
    the parent opens the device with `O_NONBLOCK` (seams 5.7a, point 5).
-   The lab driver supplies the device borrow for the wait. `WouldBlock`
-   means no request, distinct from EOF or an error. With no request in hand,
-   `serve_direct` calls `idle`. A continue result allows one receive.
-   `IdleProbe` says first turn, empty or interrupted. On empty or
-   `EINTR`, return to `idle` with that outcome. `LoopStep` gives
-   continue or stop with its cause, including from `end`. On device
-   `POLLERR` or `POLLHUP`, `idle` returns continue without recording a
-   stop, so that receive follows seams 5.7a, point 6. With idle service, call
-   `turn` before a local reply's last check, or its write if it has no last check, and
-   before dispatch of a no-reply frame. A frame that stops the loop
-   goes straight to the stop path.
+   `WouldBlock` means no request. After the first receive, `idle` stays
+   inside through quiet timeouts and socket-only turns. It returns
+   `Continue` only for the first receive or a device readiness, error
+   or hangup hint. It permits one receive (seams 5.7a, point 6).
+   On `WouldBlock` or `EINTR`,
+   call `idle` again with `Empty` or `Interrupted`. With idle service,
+   call `turn` before a local reply's last check, or its write if it
+   has no last check, and before dispatch of a no-reply frame. A
+   frame that stops the loop goes straight to the stop path.
 
-   The mount program supplies the stop cancel to `serve_direct` and the
-   owner. Only tests fire it in this build. It is the stop signal of 5.4,
-   point 4, and the latch and watch of seams 5.7a, point 6. No source
+   Only the owner behind `DirectCore` holds the stop watch. Only tests
+   fire the stop signal in this build (seams 5.7a, point 6). No source
    in this build raises a need to rebind.
 
-   A core call records any stop it sees before returning. If it sees more
-   than one, it records the one that 5.4, point 5, ranks first, and a
-   terminal stop replaces a recorded ordinary one. `stop` acts on the
-   recorded stop if that ranks before the cause it is given. Check the stop
-   signal before claim, or before the write of a reply without a claim.
-   Before every device write, `serve_direct` asks `stopped`.
+   Work calls record any stop they see before returning. `stopped`
+   reads that cause and the latch. `check`, `stopped` and `stop` use
+   5.4, point 5's precedence. Keep the first cause at equal rank.
+   The driver uses these results in the order of 5.4, point 5.
    For any stop, including one the driver sees first, call
    `Device::stopping(&self)` before the first `stop`. The hook does
    nothing by default. The mount program arms the helper anew there.
    `stop` takes steps 1 and 2 of 5.4, point 5, once. A second call
-   changes nothing and returns the same `Stopped`. That result says
-   whether Closing was clean and supplies the error, if any, for a
-   request in hand. After closing the socket the core selects the error
-   in step 3's order. For a terminal stop it supplies none. `stopped`
-   also reports a terminal fault found during `stop`. The driver reads
-   no clock.
+   changes nothing and returns the same `Stopped`. Its cause includes
+   a terminal fault found during `stop`. After closing the socket the
+   core selects any error owed in step 3's order. For a terminal stop
+   it supplies none. `check-deps`'s layer rule (`LAYER_MAY_USE`) keeps
+   `ironafs-time` out of `ironafs-fuse`'s dependencies.
 
 ### 5.6 Where the volume is
 
@@ -1753,16 +1781,16 @@ for wake, interval and dispatch cases. Run each plant separately.
 | Id and venue | Must be seen | Planted fault |
 |---|---|---|
 | F93 kernel mount | With the actual opener, let a ready request withdraw before receive. Read `WouldBlock`, return to the owner step and serve the next request. See seams 5.7a, points 5 and 8 | treat `WouldBlock` as EOF |
-| F94 model | After INIT hold the device empty beyond the helper's interval. The child still serves a request when one arrives | arm the helper on an empty check |
+| F94 model | Refuse an unsupported idle transport at startup. On a supported transport, hold the device empty after INIT beyond the helper's interval. Splice quiet timeouts and UDP-only wakes into the wait. The child next receives only on device readiness and still serves the request | accept unsupported, return to receive on a timeout or UDP-only wake, or arm the helper on an empty check |
 | F95 model | Wake for a READ. Let the first DATA return `WouldBlock`. Retry with the hand-off margin still left before the original deadline. Deliver the result after that deadline. Complete the request with `TimedOut` and no bytes | rebuild the deadline from a fresh sample at the retry |
 | F96a model | Fail boot, awake and wall reads separately, including inside the short pause. In a request run, pair a fault with the stop signal before writing. Terminal stop beats ordinary stop and writes nothing. Both Rx roles see the fault and the mount exits even if the clock recovers. Also inject exhaustion and a needed rebind | write the held reply on terminal stop, continue after clock recovery, or omit `ClockFault` on either Rx role |
 | F96b model | Return `ClockFailed` from the short pause with a sustained fault or a doubt rise alone. Observe exit without another wait | retry the pause |
 | F97a local sockets | Stage an ACK and a callback reply and fire stop while idle or with a read held. Observe no new packet, and revocation, purge and socket close before the device write | write the stop reply before closing the owner, or send the staged ACK or callback reply after stop |
 | F97b model | Stop while idle and hold Closing. The armed helper ends the child at its bound | leave the helper resting |
-| F97c model | Stop before claim. Check `Interrupted` before the request deadline and its error after it. Finish a received release or forget. A policy refusal at the last check writes `Stale` after the owner closes | use the staged success, write `Interrupted` after the deadline or for the policy refusal, or skip the received release or forget |
-| F97d model | Observe zero handle and node holds before child exit | skip release of the binding's holds |
+| F97c model | Stop before claim. Check `Interrupted` before the request deadline and its error after it. Finish a received release or forget. A policy refusal at the last check writes `Stale` after the owner closes. Separately latch stop between claim and write. Write the claimed reply once, then stop before the next request | use the staged success before claim, write `Interrupted` after the deadline or for the policy refusal, skip the received release or forget, or ask `stopped` again before the claimed write |
+| F97d model | Call `stop` twice. See the same result and one Closing. Observe zero handle and node holds before child exit | run Closing again, or skip release of the binding's holds |
 | F97e model | Return a short write for the final device reply. Observe one write attempt and a failed exit | retry the uncertain write |
-| F97f model | With no earlier stop, clean Closing and accepted writes, 0 or `ENODEV` succeeds, also after a device error hint. An earlier stop signal, another receive error, a socket end or a stop-channel end fails | treat 0 or `ENODEV` as a receive error, treat another receive error as EOF, or let a device end override an earlier stop signal |
+| F97f model | With clean Closing and accepted writes, 0 or `ENODEV` succeeds. Also require one receive after each device error or hangup hint. Another receive error fails. Exercise each wait failure of seams 5.7a, point 6. The first failure ends the wait. A set stop latch wins and the child fails | skip the receive on a device hint, treat 0 or `ENODEV` as an error, treat another receive error as EOF, treat device invalidity as readiness, ignore or retry a wait failure, report one as success, or let a device end or wait failure override a latched stop |
 | F97g kernel mount | An outside unmount with clean Closing and accepted writes succeeds. DESTROY succeeds on a kernel that sends it if Closing is clean and its write is accepted. A stop signal, refused INIT, terminal stop, failed Closing or uncertain write fails. Check detach and F59 | report a stop signal as success, or ignore a Closing veto after a clean device end |
 | F97h local sockets | Stage an ACK and receive DESTROY. Close the socket before replying to DESTROY | answer DESTROY before closing the owner |
 
