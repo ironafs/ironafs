@@ -578,19 +578,13 @@ C13.2, C13.3: Firm].
    holds an entry; it never takes an empty page that has not ended for the
    end of the directory [OWN]. A listing that fails after
    entries were returned in earlier replies fails its next call; a cookie
-   the core did not issue for this handle fails with `Stale` [OWN; ADR 0004
-   C46.4: Working]. What else a cookie is checked against depends on what
-   the handle keeps:
-   - **It keeps the directory's contents.** The cookie is checked against
-     those, and a change of the live directory alone does not make it stale
-     [ADR 0004 C22.7: Firm] (issue #496).
-   - **Nothing may be kept between requests.** Each page is fetched afresh.
-     A page from cookie 0 begins a new snapshot, the directory's version and
-     entry count. Every later page, the empty last one too, fails with
-     `Stale` if either differs from it [ADR 0016, point 1: Firm]. The rest of
-     what that point asks (cookies, a page's tie to its snapshot, the volume's
-     incarnation) is met as the mount's own specification says, and no code is
-     written before it does.
+   the core did not issue for this handle fails with `Stale`
+   [OWN; ADR 0004 C46.4: Working]. Every page needs its own current
+   listing grant. If the handle retains contents, check its cookie
+   against its own snapshot under C22.7 (#496). A changed live
+   directory alone does not make that cookie stale. If it retains no
+   answers, use ADR 0016, point 1, and the mount's fresh-page rules for
+   cookies, incarnation and the version/entry-count check, including EOF.
 
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
@@ -1510,6 +1504,12 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 
 ### 10.5 Acceptance cases
 
+- **Continuation.** With C22.7 retained contents, change the live
+  directory, continue from the handle's cookie with a fresh grant,
+  and reject another snapshot's cookie or a revoked grant. Under
+  ADR 0016 fetch each page afresh and reject a changed version or
+  entry count even on the empty last page.
+
 1. **No layer mints.** Compile-fail tests: a literal capability, a
    changed binding, a cloned `HandleCap`, a `HandleCap` passed as a
    `CallerCap`, a `Default` capability, a `Default` or cloned `Mint`, and a
@@ -1853,6 +1853,11 @@ What was not observed is in the
   source was found to guarantee that nothing is delivered after an abort.
 
   The settlement must also cover these cases:
+  - General submission must reject an expired grant or a changed network
+    generation at claim, including across a wait (#496; C23, points 1
+    and 2). The network watch that supplies those observations is open
+    under #97. The fresh single-threaded path checks its own deadline
+    and ticket under first-read-only-mount.md, 5.2 and callbacks.md, 5.1.1.
   - Once a request is claimed, it sends no change to a server. After a
     change is sent, no error may invite a repeat. This holds for cancel,
     deadline, teardown, share conflicts and budget exhaustion (`Busy`).

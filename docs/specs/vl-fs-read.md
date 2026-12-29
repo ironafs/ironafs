@@ -1208,11 +1208,28 @@ rules below state when an unresolved value stops an operation.
    A whole reply with a doubtful item keeps the link and costs one
    call for its batch (the page and time bounds are in
    first-read-only-mount.md, 5.9 and section 6).
-3. **Location cache.** A VL entry replaces the cached entry for that
-   volume only when it passes 5.4, points 11 and 12. An abort code that
-   asks for a fresh location (5.9) makes the client ask the VL service
-   again; it never removes the cached entry by itself `[OWN]`, from ADR
-   0006, decision 1, point 5: an unprotected abort evicts nothing.
+3. **Location cache** (C18.1, C19, C33.7). Retained location and address
+   answers and in-flight lookups are private to the credential context.
+   Key them by context and credential generation, cell, protocol,
+   configuration generation, actual protection profile and lookup
+   identity, including volume type where applicable. Null replies stay
+   in the requesting operation (C20, ADR 0016), including in-flight
+   lookups. Share work only on the full key. Each waiter keeps its own
+   deadline and cancellation.
+   Replace evidence only with a qualified positive result under 5.4,
+   points 11 to 13. An earlier-sent result cannot displace a later-sent
+   accepted result for the same volume, also across name and id queries.
+   A refresh prompted by an abort starts a new query and evicts nothing
+   by itself (ADR 0006 D1.5).
+
+   Bind each use to the entry's selected site, partition, release
+   state, actual peer and provenance. Compare the route under
+   [volume-incarnation.md](volume-incarnation.md), 5.4, point 3.
+   The first-read mount keeps its own run-wide ticket and location
+   values (first-read-only-mount.md, 5.2 and 5.6). Bound entries, bytes
+   and lookups per context and in all before enabling reuse. Use the
+   bounded fresh path at capacity if no expired or unpinned entry can
+   be reclaimed. A hit does not extend expiry or permission.
 
 ### 5.7 Operation grants
 
@@ -1364,8 +1381,9 @@ function, the rights report (point 4), which reads only `caller_access`.
    This specification supplies the operations, the file id and the data
    version; the other parts come from those specifications.
 9. **M2a and the null class.** Over the null class every reply is a hint
-   (N5, point 2) and nothing unauthenticated is cached (C20). So on a
-   real cell in M2a a grant is minted for one request and used once.
+   (N5, point 2) and nothing unauthenticated is cached (C20). On a real
+   cell in M2a, mint the grant from the request's own fresh replies and
+   use it once before the request deadline, without relying on a promise.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
 
@@ -1443,9 +1461,9 @@ any code sets no record (5.6, point 2).
 | R4 | −100 | Rx and volume | all | the server is restarting | `busy` | retry with jittered backoff to the deadline (C33, point 7); for the VL service, try the cell's next VL server |
 | R5 | −450 to −454, −456, −457 | rxgen | all | a marshalling failure at either end | the generic failure (Q11) | counted; on a bulk call, 5.8, F3 |
 | R6 | −455 | rxgen | all | the server does not know the procedure | per 5.8: fallback for F1, F2, F3; `not supported` for V1 and for a non-catalogue procedure | for F1 or F2, sets that entry's variant memo (5.6, point 2); for F3, V1 and listing kinds, no memo |
-| R7 | 101 | volume | file service | the volume needs salvage | `offline` | try another usable site of a read-only version, else fail |
+| R7 | 101 | volume | file service | the volume needs salvage | `offline` | a fresh uncached lookup may try an alternate read-only site. A handle returns this row's error and stays open (volume-incarnation.md, 5.6, point 7) |
 | R8 | 102 | volume | file service | no such vnode | `stale` for a known handle; `not found` for a fresh lookup; on a bulk call, 5.8, F3 finds which file | none |
-| R9 | 103 | volume | file service | the volume is not on this server, or not on line | `offline` | ask the VL service again (5.6, point 3), then retry once at the new site |
+| R9 | 103 | volume | file service | the volume is not on this server, or not on line | `offline` | ask the VL service again (5.6, point 3); a fresh lookup can retry once at the qualified site. A handle returns the original failure unless the qualified evidence makes it stale (volume-incarnation.md, 5.4, point 1 and 5.6, point 7) |
 | R10 | 106 | volume | file service | the volume is off line | `offline` | as R7 |
 | R11 | 110 | volume | file service | the volume is busy for a while | `busy` | as R4 |
 | R12 | 111 | volume | file service | the volume has moved | `offline` | as R9 |
@@ -1540,7 +1558,7 @@ the regular-file per-call data cap of 262,144, A5 gives room for
    | `Offline` | 5.4, point 11, and section 13, Q1, row 4 | `offline` |
    | `RequestInvalid` | 5.5, point 2 | the generic failure (Q11); a fault in IronAFS, counted and logged |
    | `Aborted` with a code | the Rx outcome; 5.9 classifies it | per 5.9 |
-   | every other settled outcome | the driver's cause (#71, its 5.4, point 2); [rx.md](rx.md), section 7 gives the machine's outcomes, including `ReplyTooLarge` for a reply above the call's Rx reply limit (5.2) | `timed out` for `NotSent(Deadline)`, `NoReply(Deadline)` and `NoReply(PeerLost)`; `unreachable` for `NotSent(Unreachable)`; `interrupted` for `Cancelled`; for `Closed`, the result C16 gives a fenced request; `Protocol` for `NoReply(ReplyTooLarge)` ([vfs-contract.md](vfs-contract.md), 5.12, point 7); the generic failure for the rest |
+   | every other settled outcome | the driver's cause (#71, its 5.4, point 2); [rx.md](rx.md), section 7 gives the machine's outcomes, including `ReplyTooLarge` for a reply above the call's Rx reply limit (5.2) | `stale` for `NotSent(SocketGap)`, `timed out` for `NotSent(Deadline)`, `NoReply(Deadline)` and `NoReply(PeerLost)`; `unreachable` for `NotSent(Unreachable)`; `interrupted` for `Cancelled`; for `Closed`, the result C16 gives a fenced request; `Protocol` for `NoReply(ReplyTooLarge)` ([vfs-contract.md](vfs-contract.md), 5.12, point 7); the generic failure for the rest |
 
 2. **The reads that fail without a call** `[OWN]` return `BadLength`
    when a directory's planning length fails the directory format's
@@ -1827,7 +1845,12 @@ decoder and site selection, and the others in the simulator (#96).
 - **E2 an abort acts narrowly.** Code 111 on one context's fetch makes
   that context ask the VL service again; the cached entry stays until a
   valid VL reply replaces it, and another context's calls to that server
-  are unchanged. (ADR 0006, decision 1, point 5.)
+  are unchanged. Repeat with a null reply and with changed context,
+  credential generation or protection profile: none shares the query.
+  Delay a by-name result past a newer accepted by-id result. With two
+  sites and unchanged VL evidence only an uncached lookup may try the
+  alternate. A handle stays at its original site, and an alternate
+  result cannot mint an open there (volume-incarnation.md, 5.6, point 7).
 - **E3 failure never looks like success.** Code 102 on a fetch of an open
   file fails the read with `stale`; it never returns zero bytes. (C46,
   point 4.)
