@@ -8,10 +8,11 @@ use std::fmt::Write;
 use ironafs_config::{
     CellName, DirectoryFailure, History, HistoryAction, IgnoredKind, KnownValue, LocalOutcomes,
     PolicyDecision, PolicyDelivery, PolicyFile, PolicyInput, PolicyLayer, PolicyState, Position,
-    Read, ReadFailure, ReleaseVersion, SchemaError, SchemaErrorKind as Kind, SecurityKey,
-    SourceName, SyntaxReason, Unmanaged, render_path, validate_local, validate_policy,
-    validate_policy_source,
+    ReadFailure, ReleaseVersion, SchemaError, SchemaErrorKind as Kind, SecurityKey, SourceName,
+    SyntaxReason, Unmanaged, render_path, validate_local, validate_policy, validate_policy_source,
 };
+
+use super::schema_invariants::read;
 
 const MANAGED: History = History::Managed {
     has_eligible_last_good: true,
@@ -25,13 +26,7 @@ fn name(label: &str) -> SourceName {
 }
 
 fn checked(label: &str, text: &str) -> PolicyFile {
-    PolicyFile::Checked(
-        validate_policy_source(Read {
-            name: name(label),
-            bytes: text.as_bytes(),
-        })
-        .into(),
-    )
+    PolicyFile::Checked(validate_policy_source(read(label.as_bytes(), text.as_bytes())).into())
 }
 
 fn decide(
@@ -181,21 +176,23 @@ fn policy_reserved_value_refuses_only_its_cell_and_witnesses_requirement() {
 }
 
 #[test]
-fn policy_retains_security_rules_from_later_files() {
+fn policy_retains_security_rules_from_each_file() {
     let decision = decide(
         vec![
-            checked("a", "home_cell = \"x\"\n"),
-            checked("b", "[cells.x]\nmin_class = \"rxgk\"\n"),
+            checked("a", "[cells.x]\nmin_class = \"rxgk\"\n"),
+            checked("b", "[cells.y]\nmin_class = \"rxgk\"\n"),
         ],
         None,
         "2.10.0",
         MANAGED,
     );
     let layer = valid(&decision);
-    let cell = CellName::new(b"x").unwrap();
-    let rule = layer.is_refused(&cell).unwrap();
-    assert_eq!(rule.key, SecurityKey::MinClass);
-    assert_eq!(rule.value.source, name("b"));
+    for (cell, source) in [(b"x", "a"), (b"y", "b")] {
+        let rule = layer.is_refused(&CellName::new(cell).unwrap()).unwrap();
+        assert_eq!(rule.key, SecurityKey::MinClass);
+        assert_eq!(rule.value.source, name(source));
+    }
+    assert_eq!(layer.is_refused(&CellName::new(b"z").unwrap()), None);
 }
 
 #[test]
@@ -784,10 +781,10 @@ fn policy_empty_file_replaces_managed_policy_and_local_failure_is_independent() 
     assert_eq!(empty.report.named(), []);
     assert_eq!(empty.report.omitted(), 0);
     let local = validate_local(LocalOutcomes {
-        main: Some(ironafs_config::FileOutcome::Read(Read {
-            name: name("local"),
-            bytes: b"typo = true\n",
-        })),
+        main: Some(ironafs_config::FileOutcome::Read(read(
+            b"local",
+            b"typo = true\n",
+        ))),
         directory: None,
         failure: None,
         drop_ins: &[],
