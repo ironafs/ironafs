@@ -27,14 +27,6 @@ fn call(cap: usize) -> (Script, Vec<u8>) {
 
 const READ_INPUTS: [fn(&[u8]) -> Input<'_>; 2] = [raw, routed];
 
-fn raw(bytes: &[u8]) -> Input<'_> {
-    Input::Read {
-        local: LOCAL,
-        peer: PEER,
-        bytes,
-    }
-}
-
 #[track_caller]
 fn routed(bytes: &[u8]) -> Input<'_> {
     Input::ReadFrame {
