@@ -73,34 +73,31 @@ mod tests;
 ///         Ok(WallTime::UNIX_EPOCH)
 ///     }
 ///     fn sample(&self) -> Result<Stamp, ClockError> {
+///         self.boot()?;
+///         let awake = self.awake()?;
+///         let wall = self.wall()?;
 ///         Ok(Stamp {
 ///             boot: self.boot()?,
-///             awake: self.awake()?,
-///             wall: self.wall()?,
+///             awake,
+///             wall,
 ///             doubt: Doubt { boot: 0, awake: 0 },
 ///             episodes: 0,
 ///         })
 ///     }
 ///     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
-///         // The outcomes in their order. Undecided, a wait goes on
-///         // waiting; time never moves here, so a deadline still ahead never
-///         // passes, and this wait blocks for ever.
-///         let origin_passed = deadline
-///             .boot_at()
-///             .is_some_and(|at| at.has_passed(BootInstant::from_nanos(0)))
-///             || deadline
-///                 .awake_at()
-///                 .is_some_and(|at| at.has_passed(AwakeInstant::from_nanos(0)));
-///         if cancel.is_set() {
-///             Waited::Cancelled
-///         } else if origin_passed {
-///             Waited::DeadlinePassed
-///         } else if signal.is_set() {
-///             Waited::Signalled
-///         } else {
-///             loop {
-///                 std::thread::park();
+///         loop {
+///             if cancel.is_set() {
+///                 return Waited::Cancelled;
 ///             }
+///             let raised = signal.is_set();
+///             let Ok(sample) = self.sample() else {
+///                 return Waited::ClockFailed;
+///             };
+///             if let Some(outcome) = deadline.evaluate_wait(&sample, raised).break_value() {
+///                 return outcome;
+///             }
+///             // This stopped clock polls the watches while the deadline is ahead.
+///             std::thread::park_timeout(std::time::Duration::from_millis(1));
 ///         }
 ///     }
 /// }
@@ -148,10 +145,10 @@ pub trait Clock: Send + Sync {
     /// [`Stamp`] exists then, so no deadline can be built from it.
     fn sample(&self) -> Result<Stamp, ClockError>;
 
-    /// Waits until `signal` is raised, `cancel` fires or `deadline` passes:
-    /// the one blocking primitive of the core (5.3, point 3). Every wake,
-    /// spurious or not, evaluates the outcome in the order of [`Waited`],
-    /// the deadline's latched doubt included.
+    /// Waits for `signal`, cancellation, expiry or clock failure (5.3,
+    /// points 3 and 4). The initial check and every wake evaluate in the
+    /// order of [`Waited`]: check `cancel`, snapshot `signal`, then take
+    /// one [`Clock::sample`] and use its time and doubt for `deadline`.
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited;
 }
 

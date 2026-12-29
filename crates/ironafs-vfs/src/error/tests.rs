@@ -142,3 +142,11 @@ fn token_errors_say_which_token_failure() {
         "not yet stored on the server"
     );
 }
+
+#[test]
+fn reservation_errors_map_to_vfs_errors() {
+    use crate::ReserveError;
+
+    assert_eq!(VfsError::from(ReserveError::Busy), VfsError::Busy);
+    assert_eq!(VfsError::from(ReserveError::Overflow), VfsError::OutOfRange);
+}

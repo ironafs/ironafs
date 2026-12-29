@@ -348,7 +348,7 @@ impl Run {
     #[track_caller]
     fn step(&mut self, now: Option<Stamp>, input: Input<'_>) {
         let expected = if self.pending.is_some()
-            || (self.reads >= 64 && matches!(input, Input::Read { .. }))
+            || (self.reads >= 64 && matches!(input, Input::Read { .. } | Input::ReadFrame { .. }))
         {
             Err(DrainRequired)
         } else {
@@ -392,11 +392,16 @@ impl Run {
         }
         // The decoder supplies framing. The oracle owns matching, time
         // arbitration, reply assembly and the meaning of accepted ACKs.
-        let read = if let Input::Read { local, peer, bytes } = *input {
-            self.reads += 1;
-            now.map(|stamp| (stamp, local, peer, Frame::decode(bytes, peer)))
-        } else {
-            None
+        let read = match *input {
+            Input::Read { local, peer, bytes } => {
+                self.reads += 1;
+                now.map(|stamp| (stamp, local, peer, Frame::decode(bytes, peer)))
+            }
+            Input::ReadFrame { local, frame } => {
+                self.reads += 1;
+                now.map(|stamp| (stamp, local, frame.peer(), Ok(frame)))
+            }
+            _ => None,
         };
         if let Some((at, local, _, Ok(frame))) = read
             && matches!(frame.decode_body(NullClass), Ok(Body::Abort(_)))
@@ -637,7 +642,15 @@ impl Run {
 
     #[track_caller]
     fn read_packet(&mut self, now: Option<Stamp>, local: Local, peer: Peer, bytes: &[u8]) {
-        self.step(now, Input::Read { local, peer, bytes });
+        // Mix raw and routed reads within a batch, including at the limit.
+        let input = if self.reads.is_multiple_of(2)
+            && let Ok(frame) = Frame::decode_routed(bytes, peer)
+        {
+            Input::ReadFrame { local, frame }
+        } else {
+            Input::Read { local, peer, bytes }
+        };
+        self.step(now, input);
         assert_eq!(
             self.machine.counts().source(peer.0.ip()),
             self.counts.sources.get(&peer.0.ip()).map(|(_, _, c)| *c)

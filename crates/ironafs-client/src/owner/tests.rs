@@ -103,7 +103,7 @@ impl Site {
             &self.random,
             LOCAL,
             Some(Policy::new(context, None, None, false, false)),
-            (&[], b"\0\x01\0\x02"),
+            &[],
             (Duration::from_millis(50), 1024),
         )
         .unwrap()

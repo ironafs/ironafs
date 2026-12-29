@@ -96,10 +96,9 @@ purges, writes, other systems or layers in their own process.
   **parent** that mounts and unmounts and a **child** that serves (5.4).
 - **Ticket:** what the owner notes when it hands a call to the transport, and
   compares when the reply is used.
-- **Suspect count:** the owner's one number for the whole run, raised by every
-  packet that may start a server's call, but for the one exact question that
-  callbacks.md, 5.1.1, exempts. With idle service the loss, time and change
-  events of callbacks.md, "The single-threaded mount", raise it too.
+- **Suspect count:** the owner's one number for the whole run, raised as
+  callbacks.md, 5.1.1 requires ("Which datagrams raise the count" and, with
+  idle service, "The single-threaded mount").
 - **Accepted:** said of a reply that the kernel took whole (5.2, point 8).
 - **Finished:** said of a handle with a known location difference in any
   of its bound volumes (5.6). Only a release is left for it.
@@ -147,6 +146,10 @@ purges, writes, other systems or layers in their own process.
    settlement. The read, directory and Rx buffer limits still apply.
 9. **Kind time** `[OWN]`. The initial interval for kind work is at
    least 500 ms (5.9, point 9).
+
+The idle service loop will also charge storage against the
+[process byte account](process-byte-account.md). It will apply the caps
+here within the account and allocate cleanup and safety storage at start.
 
 ### 5.2 One request, from the device to the device
 
@@ -223,6 +226,14 @@ purges, writes, other systems or layers in their own process.
       count and admission period. A changed or mismatched ticket gives
       `Stale`. A link held for deferred retirement (5.10, point 2) is
       still checked for liveness and permission here.
+      Compare the count now, after the final drain in point 7.1,
+      with the count bound at first hand-off.
+      The [receive rule](callbacks.md#which-datagrams-raise-the-count)
+      applies through that drain. On this mount the run-wide count
+      stands in for the daemon's object, volume and server counters in
+      callbacks.md, 5.1.1, beside this section's ticket, policy, rights
+      and submission checks. Every other check that callbacks.md, 5.1.1
+      asks of a reachable read stays.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
 
@@ -294,6 +305,9 @@ a server snapshot.
 1. **The deadline is 20 s** for each request, from the moment it was received
    `[OWN]`, capped in the lab by 5.11. The contract's default is 60 s (its
    5.8, point 3); here others wait behind a request, so the value is low.
+   For the owner's loop the child supplies `ironafs-clock` under C37.
+   [Seams 5.7a](seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
+   governs the descriptor wait and bounded pauses on the serving thread.
 2. **The time allowed for requests** `[OWN]`. The deadline does not count the
    time a request lies in the kernel. With n requests before it, the
    request may wait through n + 1 deadlines of 20 s each, plus the work between
@@ -346,7 +360,9 @@ a server snapshot.
      with the same bound. It reports success only if the mount is gone.
 2. **The child** serves `[OWN]`. First it looks at its own ids, groups and
    capabilities, and ends if any privilege is left. In the lab it validates the
-   handoff and starts its watchers before serving (5.11). It makes the start's
+   handoff and starts its watchers before serving (5.11). The serving
+   clock must obtain a valid startup sample (C37.5). The independent
+   helper and cutoff retain their own timing. The child makes the start's
    calls (5.6, point 1), with one deadline of 20 s for all, capped in the lab
    by 5.11, and only then receives from the device. If the start fails, it
    ends. The helper and, in model mode, the model servers are in this process.
@@ -1146,6 +1162,9 @@ this page's `[OWN]` where no other tag stands.
    is stale at settlement, under the original deadline and with the same
    cancellation watch, location tickets and send guards. Discard only
    the crossed fileserver ticket. A crossed repeat refuses startup.
+   The one-volume call retry follows callbacks.md, 5.1.1, point 2.
+   It gives no new proof for any earlier ticket. A refusal at the last
+   check ends the request under 5.2, point 7.
    An abort keeps its link under the rules above. For a required call,
    retire its own link immediately on detecting a broken frame, a reply over
    the transport cap, an undecodable status or invalid location reply,
@@ -1254,6 +1273,8 @@ this page's `[OWN]` where no other tag stands.
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
    break counted in the first drain does no harm: no ticket exists yet.
+   An empty drain establishes only that the socket would block then.
+   A reachable read needs the loss evidence in Rx Q28.
    A receive error leaves the silent mount's suspect count unchanged, an
    allowance for the isolated lab only.
 6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
@@ -1651,6 +1672,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F89 | give the request 1,750 ms left at the fit sample and keep a handed batch silent. Separately set the send margin above an otherwise eligible kind interval or make each deadline calculation fail alone. Observe the decision at fit, before submission to the owner | the kind deadline is 750 ms after the fit sample and bounds the silent call. The margin fails at fit. Each arithmetic failure rejects deadline construction before the interval or send checks. The refusal cases leave all kinds unknown with no submission, hand-off or kind failure recorded | kind deadline construction | use a full second despite the request deadline, rely on the owner's later margin check or use unchecked arithmetic |
 | F90 | cross a held fileserver page ticket while Batch 1 is active. Separately cross it after fit and before Batch 1 starts, and after Batch 1 settles cleanly but before Batch 2 starts, so the next kind call has no crossed ticket of its own. In each case keep the next batch ready within the send bounds | no hand-off for Batch 1 when crossed before it starts, or for Batch 2 in either of the other cases. The original page fails the last check with `Stale` | held page tickets before each batch | defer the page ticket check until claim or check only the kind call's ticket |
 | F91 | make the driver fit zero entries on a `Continues` page | `EINVAL` with no call to `directory_kinds` | D zero fit | ask for kinds at zero fit or encode an empty success |
+| F92 | run callbacks.md 5.1.1's packet cases in the model and on the service loop, and its loss cases on an owner with idle service (5.10, point 3). Repeat with a break, a loss report (idle service only) or just the harmless control in the final drain. Fill a drain with uncounted input | the break crosses the ticket, and so does the loss report with idle service (the silent mount keeps 5.10, point 5's allowance). The control succeeds if the drain rests. A full drain refuses. The model marks unreported loss as lost and refuses success (Rx Q28) | receive through claim | compare before draining, treat the limit as empty, or equate drained with loss-free |
 
 ## 8. Security
 
@@ -1689,8 +1711,8 @@ Section 1 names the section that keeps each; these are the tests.
 | C13.1 | F9, F11, F12, F15, F29 to F32 |
 | C13.2 | F24, F28 |
 | C13.4 | K `passed_descriptor_reads` |
-| C16.1, C16.2 | F18, F19, F21, F25, F39, F71, F78, F84, F88, F90 |
-| C16.3 | F2, F5 to F8, F18, F74, F78, F85 |
+| C16.1, C16.2 | F18, F19, F21, F25, F39, F71, F78, F84, F88, F90, F92 |
+| C16.3 | F2, F5 to F8, F18, F74, F78, F85, F92 |
 | C18.1, C18.7 | F15, F55 |
 | C19.1, C20.1 as ADR 0016, point 3, narrows it | F20, F76, F79, F80; `nothing_is_reused`: each answer comes from its own request's calls. The kept kind-call record rests on the same point, as amended for #625 |
 | C22.2, C22.6 | F22, F24, F76, F79, F80 |
@@ -1706,7 +1728,8 @@ Section 1 names the section that keeps each; these are the tests.
 | L4.1, L4.3, L5.1 to L5.3 | tests that exist: in `ironafs-fuse` those of the INIT, OPEN and OPENDIR replies and `entry_and_attr_timeouts_are_zero`; in `ironafs-os` the mount options of `the_mount_serves_a_getattr_request` |
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48, F74, F78, F88 |
-| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, and with idle service F93 to F97, both tables of callbacks.md, "The single-threaded mount", the idle reply cases of rx.md, A33 and the applicable loss cases of its Q28 on models, on the exact run revision |
+| ADR 0015, point 6 | F92 |
+| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, and with idle service F93 to F97, both tables of callbacks.md, "The single-threaded mount", the idle reply cases of rx.md, A33, the applicable loss cases of its Q28 on models, and the terminal stops of 5.10, point 3, on the exact run revision |
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
@@ -1903,7 +1926,8 @@ The #80 link and mount-point comparison is recorded in
 [VL/FS observation B8](vl-fs-read.md#b8-executed). The #592 and #593
 real-server mount run is recorded in
 [VL/FS observation B9](vl-fs-read.md#b9-executed). What one kernel did with
-the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour).
+the FUSE messages is in [fuse-codec.md, 12.1](fuse-codec.md#121-observed-behaviour),
+FM1 to FM20.
 
 **B10. Changing directory.** EXECUTED with the model mount and kernel
 acceptance fixture at two revisions from PR #614 for #594, then with the

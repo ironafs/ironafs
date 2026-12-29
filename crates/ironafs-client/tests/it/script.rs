@@ -414,7 +414,7 @@ pub(crate) fn owner_with_budget<'a>(
         draw,
         LOCAL,
         Some(policy(cell, false, false)),
-        (&PLAN, QUESTION),
+        &PLAN,
         (Duration::from_millis(50), budget),
     )
     .unwrap()

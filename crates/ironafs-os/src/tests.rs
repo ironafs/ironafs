@@ -9,6 +9,8 @@ use std::path::Path;
 
 pub(crate) mod determinism;
 pub(crate) mod fixed_bytes;
+#[cfg(target_os = "linux")]
+pub(crate) mod poll_mount;
 
 use determinism::check_twice;
 use fixed_bytes::fixed_bytes;

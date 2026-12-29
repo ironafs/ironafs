@@ -1637,10 +1637,7 @@ From the working decisions this rests on:
   of its own."
 - ADR 0004, C34: "assumption A11 fails, or a negotiated extension (N22)
   supplies fileserver addresses other than IPv4."
-- ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
-  tests show a clock below does not behave as its documentation says,
-  a supported target lacks a valid pair, or a suspend test shows an OS
-  request's deadline did not count suspended time."
+- [C37 clock and wake triggers](../adr/0004-architecture-1-core.md#c37-three-clocks-behind-one-seam).
 - ADR 0004, C39: "M2 load tests show the fixed set starves a class of
   work, or lock-order checks find an RPC wait under a lock that cannot be
   restructured."

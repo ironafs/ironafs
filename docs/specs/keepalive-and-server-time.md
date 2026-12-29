@@ -1518,10 +1518,7 @@ From the working decisions this rests on:
 - ADR 0004, C32: "M2 measurements against the test cell and through NAT
   show the intervals below serve stale data or cost too many
   revalidations."
-- ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
-  tests show a clock below does not behave as its documentation says,
-  a supported target lacks a valid pair, or a suspend test shows an OS
-  request's deadline did not count suspended time."
+- [C37 clock and wake triggers](../adr/0004-architecture-1-core.md#c37-three-clocks-behind-one-seam).
 - ADR 0004, C38: "the wire time table (C6) shows a field whose published
   definition this rule cannot represent."
 - ADR 0004, O12: "support cases show a recurring failure neither command

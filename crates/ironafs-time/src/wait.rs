@@ -13,6 +13,7 @@
 use alloc::sync::Arc;
 use core::error::Error;
 use core::fmt;
+use core::ops::ControlFlow::{self, Break, Continue};
 use core::time::Duration;
 
 use crate::{
@@ -213,24 +214,43 @@ impl Deadline {
     pub const fn latched_doubt(&self) -> u64 {
         self.latch
     }
+
+    /// Evaluates a wait from a signal snapshot and the valid sample taken
+    /// after it. The caller checks cancellation before observing either.
+    /// [`Continue`] carries the time left when the wait is still pending.
+    pub fn evaluate_wait(&self, sample: &Stamp, raised: bool) -> ControlFlow<Waited, Duration> {
+        let (left, doubt) = match self.at {
+            At::Boot(at) => (at.remaining(sample.boot), sample.doubt.boot),
+            At::Awake(at) => (at.remaining(sample.awake), sample.doubt.awake),
+        };
+        if doubt > self.latch {
+            Break(Waited::ClockFailed)
+        } else if left.is_zero() {
+            Break(Waited::DeadlinePassed)
+        } else if raised {
+            Break(Waited::Signalled)
+        } else {
+            Continue(left)
+        }
+    }
 }
 
 /// How a wait ended (5.3, point 4). Each evaluation checks cancellation
 /// first. If the token has fired, it returns without observing the signal
-/// or clock. Otherwise it snapshots the signal and then reads the deadline's
-/// clock and doubt count together. Clock failure or excess doubt takes
-/// precedence over a passed deadline, which takes precedence over the
-/// signal snapshot.
+/// or clock. Otherwise it snapshots the signal and then takes one full
+/// clock sample. A failed sample or excess doubt on the deadline's clock
+/// takes precedence over a passed deadline, which takes precedence over
+/// the signal snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Waited {
     /// The cancel token fired.
     Cancelled,
-    /// The deadline's clock could not be read, or its doubt count moved
-    /// above the deadline's latch.
+    /// The full sample failed, or the deadline's clock has a doubt count
+    /// above the latch.
     ClockFailed,
     /// The deadline's clock reads at or past the deadline.
     DeadlinePassed,
-    /// A raised signal snapshot was followed by a valid reading before the
+    /// A raised signal snapshot was followed by a valid sample before the
     /// deadline, with doubt at or below the latch.
     Signalled,
 }

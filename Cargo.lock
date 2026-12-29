@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironafs-budget"
+version = "0.0.0"
+dependencies = [
+ "ironafs-test-support",
+]
+
+[[package]]
 name = "ironafs-cache"
 version = "0.0.0"
 
@@ -132,6 +139,7 @@ version = "0.0.0"
 name = "ironafs-vfs"
 version = "0.0.0"
 dependencies = [
+ "ironafs-budget",
  "ironafs-test-support",
  "ironafs-time",
 ]

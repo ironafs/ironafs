@@ -384,7 +384,7 @@ impl SeededClock {
     /// Evaluates a wait without advancing time (5.3, point 4).
     ///
     /// A cancelled wait reads neither the signal nor the clock. Otherwise
-    /// the signal is sampled before the deadline's clock and doubt count.
+    /// the signal is sampled before taking one full clock sample.
     /// [`Continue`] gives the time left so the simulator can choose the
     /// earliest deadline across all parked tasks.
     pub fn evaluate_wait(
@@ -397,23 +397,9 @@ impl SeededClock {
             return Break(Waited::Cancelled);
         }
         let raised = signal();
-        let mut state = lock(&self.state);
-        let remaining = match (deadline.boot_at(), deadline.awake_at()) {
-            (Some(at), _) => state
-                .read_boot()
-                .map(|now| (at.remaining(now), state.doubt.boot)),
-            (None, Some(at)) => state
-                .read_awake()
-                .map(|now| (at.remaining(now), state.doubt.awake)),
-            (None, None) => return Break(Waited::ClockFailed),
-        };
-        drop(state);
-        match remaining {
+        match self.sample() {
+            Ok(sample) => deadline.evaluate_wait(&sample, raised),
             Err(_) => Break(Waited::ClockFailed),
-            Ok((_, doubt)) if doubt > deadline.latched_doubt() => Break(Waited::ClockFailed),
-            Ok((left, _)) if left.is_zero() => Break(Waited::DeadlinePassed),
-            Ok(_) if raised => Break(Waited::Signalled),
-            Ok((left, _)) => Continue(left),
         }
     }
 }

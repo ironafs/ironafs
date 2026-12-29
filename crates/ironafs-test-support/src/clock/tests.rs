@@ -330,6 +330,20 @@ fn wait_on_a_raised_signal_takes_no_time() {
 }
 
 #[test]
+fn boot_wait_detects_awake_failure_before_accepting_a_signal() {
+    let clock = at(10, 5, 100);
+    let deadline = boot_deadline(&clock, Duration::from_secs(3));
+    clock.set_failing(ClockKind::Awake, true);
+
+    assert_eq!(
+        clock.wait(&Flag::set(), &deadline, &Flag::default()),
+        Waited::ClockFailed
+    );
+    clock.set_failing(ClockKind::Awake, false);
+    assert_eq!(counts(&clock), (Doubt { boot: 1, awake: 1 }, 1));
+}
+
+#[test]
 fn wait_checks_the_deadline_after_observing_the_signal() {
     let clock = at(10, 5, 100);
     let deadline = boot_deadline(&clock, Duration::from_secs(1));
@@ -402,21 +416,23 @@ fn wait_on_a_latched_deadline_fails_after_the_fault_clears() {
 }
 
 #[test]
-fn wait_after_a_regression_fails_boot_deadlines_and_not_awake_ones() {
-    let clock = at(5_000_000_000, 5_000_000_000, 100);
-    let boot = boot_deadline(&clock, Duration::from_secs(3));
-    let awake = awake_deadline(&clock, Duration::from_secs(3));
-    clock
-        .regress(ClockKind::Boot, Duration::from_secs(1))
-        .unwrap();
-    assert_eq!(
-        clock.wait(&Flag::default(), &boot, &Flag::default()),
-        Waited::ClockFailed
-    );
-    assert_eq!(
-        clock.wait(&Flag::default(), &awake, &Flag::default()),
-        Waited::DeadlinePassed
-    );
+fn wait_after_a_regression_fails_boot_deadlines_only() {
+    for kind in [ClockKind::Awake, ClockKind::Boot] {
+        let clock = at(5_000_000_000, 5_000_000_000, 100);
+        let boot = boot_deadline(&clock, Duration::from_secs(3));
+        let awake = awake_deadline(&clock, Duration::from_secs(3));
+        clock.regress(kind, Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            clock.wait(&Flag::default(), &boot, &Flag::default()),
+            Waited::ClockFailed,
+            "{kind:?} regressed"
+        );
+        assert_eq!(
+            clock.wait(&Flag::default(), &awake, &Flag::default()),
+            Waited::DeadlinePassed,
+            "{kind:?} regressed"
+        );
+    }
 }
 
 #[test]
