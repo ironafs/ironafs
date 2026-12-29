@@ -693,7 +693,7 @@ build's evidence. Without a network observer local changes go unseen (#97).
 
 **Socket gap.** Sample before each receive. Only a receive that returns
 `WouldBlock` supplies evidence, dated by that sample. Start the counting
-reference at open. A rise in `Stamp.doubt.boot` clears the evidence and
+reference when the endpoint opens. A rise in `Stamp.doubt.boot` clears the evidence and
 resets the reference to that sample. On each sample use the later of
 the reference and the last evidence. If at least 1 boot second has
 elapsed, advance the count and make this sample the reference.
@@ -2052,8 +2052,9 @@ with a callback state record on the family named.
   reply fails its fence on the local volume epoch, is not handed to its
   request, and a retry is installed. A fetch sent while the context held
   no copy: its install adopts the epoch its own observation wrote; the
-  same with a missing copy at adoption or after the volume's counter
-  rose refuses adoption and retries. A copy evicted while its evidence
+  same after the table has evicted a record holding a copy, with a
+  missing copy at adoption or after the volume's counter rose refuses
+  adoption and retries. A copy evicted while its evidence
   record lives is written
   again by the next "confirmed" outcome. An anonymous read, and a read
   of an unrecorded volume, succeed with no copy, and fail on a break of

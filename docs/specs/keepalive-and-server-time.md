@@ -482,8 +482,9 @@ definition (N31, point 2).
   decision M2a makes. Section 13, Q4 keeps the choice open.
 - A data-free status call (#65's status procedure on a file the client
   holds) would also be a call to the server, but it names a file, may
-  grant or refresh a promise, and belongs to one credential context; the
-  keepalive belongs to the key, not to a context (5.6, point 4).
+  grant or refresh a promise, and belongs to one credential context.
+  Section 5.6, point 4 and Q6 settle which context a keepalive uses
+  (ADR 0015, row 6a).
 
 Whether the procedure has arguments, and what its results are, is
 MISSING (5.1.3, 5.1.4). Whether a released fileserver answers it over
