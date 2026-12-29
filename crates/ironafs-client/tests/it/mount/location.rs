@@ -151,7 +151,8 @@ fn moves_between_uses() {
     rig.location(&entry, Some(&address));
     let status = rig.file_status(4);
     let data = data_body(b"data", &status);
-    for (number, body) in [(1, &status), (2, &data)] {
+    let proof = data_body(b"d", &status);
+    for (number, body) in [(1, &status), (2, &proof)] {
         queue_body(&rig.script, number, (endpoint(2).0, 1, 12), body);
     }
     let (env, caller) = rig.caller(&mut mount);

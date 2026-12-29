@@ -70,14 +70,14 @@ assert os.readlink(root + "/percent-link") == "%vol.only2."
 assert os.readlink(root + "/link-shaped-mount") == "#vol.only1."
 assert os.readlink(root + "/relative") == "./one"
 with open(root + "/relative", "rb") as data:
-    assert data.read() == b"\0"
+    assert data.read() == b"\x01"
 "##,
         &[],
     ));
     assert_success(&output);
     let rpc = trace(&fixture, MODEL, "rpc");
     assert!(rpc.contains("fetch 20000009 32 0 999999999 "), "{rpc}");
-    assert!(rpc.contains("fetch 2000000c 4 0 262144 "), "{rpc}");
+    assert!(rpc.contains("fetch 2000000c 4 0 1 "), "{rpc}");
     shutdown(&fixture, parent, MODEL);
 }
 
@@ -642,7 +642,7 @@ finally:
     os.close(fd)
 with open(deep + "/large", "rb", buffering=0) as data:
     seen = os.pread(data.fileno(), 1048576, 17)
-    cycle = bytes(range(251))
+    cycle = bytes(range(1, 252))
     assert seen == (cycle * (1048576 // 251 + 2))[17:1048593], "deep unaligned read differs"
 "#,
             &[],
@@ -650,11 +650,7 @@ with open(deep + "/large", "rb", buffering=0) as data:
         PARENT_WAIT,
     );
     assert_success(&output);
-    let rpc = trace(&fixture, action, "rpc");
-    assert!(
-        rpc.contains("fetch 20000009 16 1048576 262144 "),
-        "missing fifth piece"
-    );
+    super::acceptance::assert_range_trace(&fixture, action, ("20000009", "16"), 17..1_048_593);
     shutdown(&fixture, parent, action);
 }
 

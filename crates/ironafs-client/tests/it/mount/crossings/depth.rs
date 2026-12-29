@@ -75,7 +75,7 @@ impl Route {
 }
 
 #[test]
-fn depth_32_uses_170_tickets_for_an_unaligned_mebibyte() {
+fn depth_32_uses_169_tickets_for_an_unaligned_mebibyte() {
     let rig = Rig::new();
     let mut owner = rig.owner();
     qualified_start(&rig);
@@ -102,10 +102,13 @@ fn depth_32_uses_170_tickets_for_an_unaligned_mebibyte() {
     let node = entry(lookup_name(&rig, &mut mount, deepest, b"data"));
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
 
-    let pieces: Vec<_> = (1..=5).map(|byte| vec![byte; BLOCK]).collect();
+    let file: Vec<_> = (0..length)
+        .map(|i| ironafs_test_support::pattern_byte(i as u64))
+        .collect();
+    let expected = &file[17..17 + 4 * BLOCK];
     route.prefix(&rig, DEPTH);
     rig.fs(&status);
-    rig.fs(&data_body(&pieces[0], &status));
+    rig.fs(&data_body(&file[..1], &status));
     let handle = rig.open_prepared_file(&mut mount, node);
     mount.forget(deepest, 1);
     mount.forget(node, 1);
@@ -114,7 +117,7 @@ fn depth_32_uses_170_tickets_for_an_unaligned_mebibyte() {
         let before = rig.calls().len();
         route.prefix(&rig, DEPTH);
         rig.fs(&status);
-        for piece in &pieces {
+        for piece in expected.as_chunks::<BLOCK>().0 {
             rig.fs(&data_body(piece, &status));
         }
         let Reply::Data(data) = rig
@@ -128,19 +131,21 @@ fn depth_32_uses_170_tickets_for_an_unaligned_mebibyte() {
             .outcome
             .unwrap()
         else {
-            panic!("expected the five-piece read");
+            panic!("expected the four-span read");
         };
-        assert_eq!(data.as_bytes(), &pieces.concat()[17..17 + 4 * BLOCK]);
+        assert_eq!(data.as_bytes(), expected);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        let sent = requests_on_wire(&rig.script);
-        assert_eq!(sent.len() - before, 170);
-        for (index, (packet, _)) in sent[sent.len() - 5..].iter().enumerate() {
-            assert_eq!(
-                &packet[48..52],
-                &u32::try_from(index * BLOCK).unwrap().to_be_bytes()
-            );
-            assert_eq!(&packet[56..60], &262_144_u32.to_be_bytes());
-        }
+        let after = rig.calls().len();
+        assert_eq!(after - before, 169);
+        assert_eq!(
+            rig.data_requests(after - 4),
+            [
+                (VOLUME, 17, 262_144),
+                (VOLUME, 262_161, 262_144),
+                (VOLUME, 524_305, 262_144),
+                (VOLUME, 786_449, 262_144),
+            ]
+        );
     }
     assert_eq!(mount.release(HandleKind::File, node, &handle), Ok(()));
 }
@@ -378,7 +383,7 @@ fn handles_replay_after_forgetting_the_non_root_holder_and_open_nodes() {
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     route.prefix(&rig, 2);
     rig.fs(&status);
-    rig.fs(&data_body(b"data", &status));
+    rig.fs(&data_body(b"d", &status));
     let handle = rig.open_prepared_file(&mut mount, file);
 
     let before = rig.calls();
@@ -425,7 +430,7 @@ fn handles_replay_after_forgetting_the_non_root_holder_and_open_nodes() {
     );
     route.prefix(&rig, 2);
     rig.fs(&status);
-    rig.fs(&data_body(b"data", &status));
+    rig.fs(&data_body(b"at", &status));
     let Reply::Data(data) = rig.read(&mut mount, &handle, file, 1, 2).outcome.unwrap() else {
         panic!("expected file data after FORGET");
     };

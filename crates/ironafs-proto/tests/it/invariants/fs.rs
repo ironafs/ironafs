@@ -263,6 +263,17 @@ impl FetchCase {
     }
 
     fn reference(self, bytes: &[u8], cap: u32) -> Result<(&[u8], &[u8]), ErrorKind> {
+        let whole = self.kind != ObjectKind::File || self.length <= CHUNK;
+        self.reference_shape(bytes, cap, self.wanted(), whole)
+    }
+
+    fn reference_shape(
+        self,
+        bytes: &[u8],
+        cap: u32,
+        wanted: u32,
+        whole: bool,
+    ) -> Result<(&[u8], &[u8]), ErrorKind> {
         if bytes.len() < 128 || word(bytes, 0) != 0 {
             return Err(ReplyInvalid);
         }
@@ -278,7 +289,7 @@ impl FetchCase {
         let (length, _) = extent(tail).ok_or(ReplyInvalid)?;
         // Form the range the server actually had available starting at our offset.
         let available = length.saturating_sub(self.offset);
-        if count != available.min(self.wanted()) {
+        if count != available.min(wanted) {
             return Err(FetchLengthMismatch);
         }
         if status_kind(tail) != Ok(self.kind) {
@@ -288,9 +299,7 @@ impl FetchCase {
         if kind == ObjectKind::Link && length == 0 {
             return Err(ReplyInvalid);
         }
-        if (kind != ObjectKind::File || self.length <= CHUNK)
-            && (count != self.length || count != length)
-        {
+        if whole && (count != self.length || count != length) {
             return Err(FetchLengthMismatch);
         }
         if kind == ObjectKind::File && valid_length(kind, length).is_err() {
@@ -379,19 +388,23 @@ fn check_assembly(bytes: &[u8], length: u32) {
             Err(FetchLengthMismatch)
         );
     }
-    check_range_assembly(reply, bytes, length, expected);
+    check_range_assembly(reply, bytes, length);
 }
 
 #[track_caller]
-fn check_range_assembly(
-    planning: StatusReply,
-    bytes: &[u8],
-    length: u32,
-    expected: Result<(&[u8], &[u8]), ErrorKind>,
-) {
-    let offset = usize::from(length > 1);
-    let size = usize::try_from(length).unwrap() - offset;
-    let offset_word = u64::try_from(offset).unwrap();
+fn check_range_assembly(planning: StatusReply, source: &[u8], length: u32) {
+    let offset = u32::from(length > 1);
+    let count = length - offset;
+    let size = usize::try_from(count).unwrap();
+    let wanted = count.max(1);
+    let offset_word = u64::from(offset);
+    // Remove the first data octet where present, preserving the prefix,
+    // status and any frame size discrepancy relative to the count.
+    let mut bytes = source.to_vec();
+    if offset != 0 && bytes.len() > 8 {
+        bytes.remove(8);
+        put_word(&mut bytes, 1, count);
+    }
     assert_eq!(
         FileAssembly::range_buffer_len(planning, offset_word, u64::MAX),
         Ok(size)
@@ -400,22 +413,35 @@ fn check_range_assembly(
     let early = FileAssembly::new_range(planning, offset_word, u64::MAX, &mut buffer).unwrap();
     assert_eq!(early.finish().unwrap_err().kind, FetchLengthMismatch);
 
-    // The synthetic planning status' version is zero.
-    let expected = expected.and_then(|(data, tail)| {
-        if word(tail, 4) == 0 {
-            Ok(data.get(offset..).unwrap())
+    let expected = FetchCase {
+        kind: ObjectKind::File,
+        length,
+        offset,
+    }
+    .reference_shape(&bytes, wanted, wanted, false)
+    .and_then(|(data, tail)| {
+        if extent(tail) == Some((length, 0)) {
+            Ok(data)
         } else {
             Err(FetchObjectMismatch)
         }
     });
     let mut assembly =
         FileAssembly::new_range(planning, offset_word, u64::MAX, &mut buffer).unwrap();
+    let plan = assembly.next_fetch().unwrap().unwrap();
+    let wire = plan.encode().unwrap();
     assert_eq!(
-        assembly.next_fetch().unwrap().unwrap().data_cap(),
-        u64::from(length)
+        (
+            word(&wire, 4),
+            word(&wire, 5),
+            word(&wire, 6),
+            word(&wire, 7)
+        ),
+        (0, offset, 0, wanted)
     );
+    assert_eq!(plan.data_cap(), u64::from(wanted));
     assert_eq!(
-        assembly.push(bytes).map(|_| ()).map_err(|err| err.kind),
+        assembly.push(&bytes).map(|_| ()).map_err(|err| err.kind),
         expected.map(|_| ())
     );
     if let Ok(data) = expected {
@@ -423,11 +449,11 @@ fn check_range_assembly(
         assert_eq!(assembly.finish(), Ok((data, DataVersion(0))));
         let mut complete =
             FileAssembly::new_range(planning, offset_word, u64::MAX, &mut buffer).unwrap();
-        complete.push(bytes).unwrap();
-        assert_eq!(complete.push(bytes).unwrap_err().kind, RequestInvalid);
+        complete.push(&bytes).unwrap();
+        assert_eq!(complete.push(&bytes).unwrap_err().kind, RequestInvalid);
     } else {
         assert_eq!(assembly.next_fetch().unwrap_err().kind, FetchLengthMismatch);
-        assert_eq!(assembly.push(bytes).unwrap_err().kind, FetchLengthMismatch);
+        assert_eq!(assembly.push(&bytes).unwrap_err().kind, FetchLengthMismatch);
         assert_eq!(assembly.finish().unwrap_err().kind, FetchLengthMismatch);
     }
 }

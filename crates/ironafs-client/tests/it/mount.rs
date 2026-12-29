@@ -259,9 +259,23 @@ impl Rig {
         node
     }
 
+    fn data_requests(&self, first: usize) -> Vec<(u32, u64, u64)> {
+        requests_on_wire(&self.script)[first..]
+            .iter()
+            .filter(|(packet, _)| packet[28..32] == 65_537_u32.to_be_bytes())
+            .map(|(packet, _)| {
+                (
+                    u32::from_be_bytes(packet[32..36].try_into().unwrap()),
+                    u64::from_be_bytes(packet[44..52].try_into().unwrap()),
+                    u64::from_be_bytes(packet[52..60].try_into().unwrap()),
+                )
+            })
+            .collect()
+    }
+
     fn open_file(&self, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
         let status = self.file_status(4);
-        self.open_file_with_status(mount, node, &status, b"data")
+        self.open_file_with_status(mount, node, &status, b"d")
     }
 
     fn open_file_with_status(
@@ -269,10 +283,14 @@ impl Rig {
         mount: &mut Runner<'_, '_>,
         node: NodeId,
         status: &[u8],
-        first_piece: &[u8],
+        proof: &[u8],
     ) -> HandleCap {
-        self.queue(&[status, &data_body(first_piece, status)]);
-        self.open_prepared_file(mount, node)
+        let before = self.calls().len();
+        self.queue(&[status, &data_body(proof, status)]);
+        let handle = self.open_prepared_file(mount, node);
+        assert_eq!(&self.calls()[before..], &[527, 533, 132, 65_537]);
+        assert_eq!(self.data_requests(before), [(VOLUME, 0, 1)]);
+        handle
     }
 
     fn open_prepared_file(&self, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
@@ -514,11 +532,13 @@ fn node_lifetimes() {
     let handle = rig.open_file(&mut mount, node);
     mount.forget(node, 1);
     let status = rig.file_status(4);
-    rig.queue(&[&status, &data_body(b"data", &status)]);
+    let before = rig.calls().len();
+    rig.queue(&[&status, &data_body(b"at", &status)]);
     let Reply::Data(bytes) = rig.read(&mut mount, &handle, node, 1, 2).outcome.unwrap() else {
         panic!("expected bytes through the forgotten node's handle");
     };
     assert_eq!(bytes.as_bytes(), b"at");
+    assert_eq!(rig.data_requests(before), [(VOLUME, 1, 2)]);
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     rig.queue(&[&status]);
     let env = rig.arrive(&mut mount);

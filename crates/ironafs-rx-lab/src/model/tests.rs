@@ -83,7 +83,7 @@ fn model_tree_shapes_and_changes_decode() {
     let plan = fs::FetchPlan::new(fid(8), ObjectKind::File, 786_441, 786_432).unwrap();
     let reply = models.file_reply(&plan.encode().unwrap()).unwrap();
     let reply = plan.decode(&reply).unwrap();
-    assert_eq!(reply.data(), [49, 50, 51, 52, 53, 54, 55, 56, 57]);
+    assert_eq!(reply.data(), [50, 51, 52, 53, 54, 55, 56, 57, 58]);
 
     assert!(matches!(
         models.tree[&16].data,
@@ -96,10 +96,8 @@ fn model_tree_shapes_and_changes_decode() {
         let bytes = plan.decode(&reply).unwrap().data();
         assert_eq!(bytes.len(), count);
         assert!(
-            bytes
-                .iter()
-                .copied()
-                .eq((offset..offset + count).map(|position| u8::try_from(position % 251).unwrap()))
+            bytes.iter().copied().eq((offset..offset + count)
+                .map(|position| ironafs_test_support::pattern_byte(position as u64)))
         );
     }
 
@@ -191,7 +189,7 @@ fn model_transport_delivers_a_piece_and_silence_through_the_owner() {
         } else {
             let (bytes, _) = response.unwrap().value;
             assert_eq!(bytes.len(), 262_144);
-            assert!(bytes.iter().zip((0_u8..=250).cycle()).all(|(&a, b)| a == b));
+            assert!(bytes.iter().zip((1_u8..=251).cycle()).all(|(&a, b)| a == b));
             controls
                 .borrow_mut()
                 .replace_file(6, b"changed".to_vec())
@@ -230,13 +228,26 @@ fn file_requests_match_independent_wire_words() {
     let reply = model.file_reply(&bytes(&fetch)).unwrap();
     assert_eq!(
         &reply[..17],
-        &[0, 0, 0, 0, 0, 0, 0, 9, 49, 50, 51, 52, 53, 54, 55, 56, 57]
+        &[0, 0, 0, 0, 0, 0, 0, 9, 50, 51, 52, 53, 54, 55, 56, 57, 58]
     );
     assert_eq!(reply.len(), 137);
-    for (node, wanted, count) in [(1, 999_999_999, 2048_u32), (2, 262_144, 0)] {
+    for (node, wanted, count) in [(1, 999_999_999, 2048_u32), (2, 262_144, 0), (2, 1, 0)] {
         let fetch = [65_537, 0x2000_0009, node, 1, 0, 0, 0, wanted];
         let reply = model.file_reply(&bytes(&fetch)).unwrap();
         assert_eq!(word(&reply, 4), Some(count));
+    }
+    for (offset, wanted) in [(1, 262_144), (786_432, 9), (17, 8_193), (0, 1)] {
+        let request = [65_537, 0x2000_0009, 8, 1, 0, offset, 0, wanted];
+        let reply = model.file_reply(&bytes(&request)).unwrap();
+        assert_eq!(word(&reply, 4), Some(wanted));
+        assert_eq!(reply.len(), wanted as usize + 128);
+        assert!(
+            reply[8..8 + wanted as usize]
+                .iter()
+                .copied()
+                .eq((offset..offset + wanted)
+                    .map(|position| ironafs_test_support::pattern_byte(u64::from(position))))
+        );
     }
     for (index, wrong) in [(0, 65_537), (1, 8), (2, 99), (3, 8)] {
         let mut request = status;
@@ -249,10 +260,11 @@ fn file_requests_match_independent_wire_words() {
         (2, 99),
         (3, 8),
         (4, 1),
-        (5, 1),
+        (5, 786_441),
         (5, 1_048_576),
         (6, 1),
-        (7, 9),
+        (7, 0),
+        (7, 262_145),
         (7, 999_999_999),
     ] {
         let mut request = fetch;
@@ -342,7 +354,7 @@ fn crossing_texts_use_the_whole_text_word_and_full_file_id() {
         assert_eq!(model.file_reply(&wrong), None);
     }
     for (volume, expected) in [
-        (VOLUME_ID, b"\0".as_slice()),
+        (VOLUME_ID, b"\x01".as_slice()),
         (SECOND_ID, tree::TARGET_BYTES),
     ] {
         let plan =
