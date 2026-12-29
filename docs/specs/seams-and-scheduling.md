@@ -2469,8 +2469,7 @@ the wait. Use it only on a turn that can serve every included role.
    read decides whether a request was obtained. The service-loop issue
    must name and prove the opener's `O_NONBLOCK` flag against the target
    headers, keep the mode set across aliases and verify `WouldBlock`
-   after withdrawal with the actual opener. Criterion 4 still owes
-   the site's quiet-idle cost.
+   after withdrawal with the actual opener.
 
 6. **Stop and dispatch.** Use a standard-library nonblocking Unix
    stream pair with a sole writer. To stop or close the writer, latch
