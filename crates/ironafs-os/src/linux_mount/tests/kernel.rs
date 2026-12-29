@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use crate::dump::harness::{Command, NOBODY, PrivateDir, own_status, status_ids};
 use crate::tests::poll_mount::{
-    PollPeers, WAKE_BOUND_NS, WAKE_TIMEOUT_MS, assert_ready, assert_ready_before_bound, awake_now,
-    elapsed, now,
+    PollPeers, WAKE_BOUND_NS, WAKE_TIMEOUT_MS, assert_mount_wake, assert_ready, awake_now, elapsed,
+    now,
 };
 use crate::{PollMount, PollMountFlags, mount_fuse};
 
@@ -35,6 +35,8 @@ const ENOTDIR: i32 = 20;
 const EINVAL: i32 = 22;
 /// A directory with mode 0700, as passed in `rootmode`.
 const ROOT_MODE: u32 = 0o40700;
+/// Distinct test IDs expose a swap or a non-decimal mount option.
+const TEST_MOUNT_IDS: (u32, u32) = (12_345, 23_456);
 
 #[test]
 fn a_target_with_nul_is_refused_by_the_wrapper() {
@@ -157,8 +159,7 @@ fn assert_fuse_mount(mountinfo: &str, target: &Path, uid: u32, gid: u32) {
 #[ignore = "needs /dev/fuse and CAP_SYS_ADMIN in a private mount and PID namespace under a hard timeout"]
 fn the_mount_serves_a_getattr_request() {
     let (path, _, _) = mount_environment(true);
-    // Different IDs also expose a swap or a non-decimal mount option.
-    let (uid, gid) = (12_345, 23_456);
+    let (uid, gid) = TEST_MOUNT_IDS;
     let mountpoint = path.canonicalize().unwrap();
     let device = fuse_device();
     mount_fuse(&path, device.as_fd(), ROOT_MODE, uid, gid).unwrap();
@@ -184,7 +185,7 @@ fn the_mount_serves_a_getattr_request() {
 #[ignore = "needs /dev/fuse and CAP_SYS_ADMIN in a private mount and PID namespace under a hard timeout"]
 fn poll_mount_wakes_for_real_device_requests() {
     let (path, _, _) = mount_environment(true);
-    let (uid, gid) = (12_345, 23_456);
+    let (uid, gid) = TEST_MOUNT_IDS;
     let mountpoint = path.canonicalize().unwrap();
     let device = fuse_device();
     let peers = PollPeers::new();
@@ -193,7 +194,7 @@ fn poll_mount_wakes_for_real_device_requests() {
     // Establish that INIT is queued before testing ready-on-entry. Only
     // the following read can consume the request.
     wait_for_device_request(&peers, &device);
-    assert_mount_wake(&peers, &device, DEVICE_ONLY);
+    assert_mount_wake(&peers, device.as_fd(), DEVICE_ONLY);
     fuse::serve_init(&device);
 
     assert_delayed_device_wake(&peers, &device, &mountpoint, uid, gid);
@@ -204,7 +205,7 @@ fn poll_mount_wakes_for_real_device_requests() {
     wait_for_device_request(&peers, &device);
     peers.send([true; 3]);
     peers.wait_for_udp();
-    assert_mount_wake(&peers, &device, [true; 4]);
+    assert_mount_wake(&peers, device.as_fd(), [true; 4]);
     peers.assert_payloads([true; 3]);
     fuse::serve_getattr(&device, uid, gid, || {
         wait_for_device_request(&peers, &device);
@@ -334,13 +335,6 @@ fn wait_for_device_request_before(peers: &PollPeers, device: &File, deadline: u6
     }
 }
 
-#[track_caller]
-fn assert_mount_wake(peers: &PollPeers, device: &File, expected: [bool; 4]) {
-    let start = now();
-    let result = peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS);
-    assert_ready_before_bound(result, expected, elapsed(start));
-}
-
 // Request the basic attributes. The fixture declines an optional STATX
 // before answering the GETATTR that supplies them.
 #[track_caller]
@@ -368,7 +362,11 @@ fn assert_root_attributes(mountpoint: &Path) {
     // underlying empty directory. Check stat before joining so an early
     // child failure cannot leave the assertion waiting for a request.
     assert!(attributes.status.success(), "{attributes:?}");
-    assert_eq!(attributes.stdout, b"41e9 2 12345 23456\n");
+    let (uid, gid) = TEST_MOUNT_IDS;
+    assert_eq!(
+        attributes.stdout,
+        format!("41e9 2 {uid} {gid}\n").into_bytes()
+    );
 }
 
 #[test]

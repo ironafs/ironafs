@@ -10,18 +10,13 @@
 //! test against a reserved destination socket.
 
 use std::io::ErrorKind;
-use std::net::UdpSocket;
 use std::os::fd::AsFd;
 
 use super::super::poll_read;
 use crate::poll_read::{PollRead, PollReadError};
-use crate::tests::poll_mount::{LOOPBACK_DEADLINE_NANOS, awake_now, wait_until_readable};
-
-fn loopback_udp() -> UdpSocket {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.set_nonblocking(true).unwrap();
-    socket
-}
+use crate::tests::poll_mount::{
+    LOOPBACK_DEADLINE_NANOS, awake_now, loopback_udp, wait_until_readable,
+};
 
 #[test]
 fn a_quiet_udp_socket_times_out() {

@@ -13,7 +13,8 @@ use std::time::Duration;
 use super::super::poll_mount;
 use crate::poll_mount::{PollMount, PollMountError, PollMountFlags};
 use crate::tests::poll_mount::{
-    PollPeers, WAKE_TIMEOUT_MS, assert_ready_before_bound, elapsed, now, stream_pair,
+    PollPeers, WAKE_TIMEOUT_MS, assert_mount_wake, assert_ready_before_bound, elapsed, now,
+    stream_pair,
 };
 
 #[test]
@@ -87,9 +88,9 @@ fn assert_wake(ready: [bool; 4], delayed: bool) {
         }
         peers.send([udp, stop, network]);
     };
-    let (result, times) = if delayed {
+    if delayed {
         let (armed, start_send) = std::sync::mpsc::channel();
-        thread::scope(|scope| {
+        let (result, times) = thread::scope(|scope| {
             scope.spawn(move || {
                 start_send.recv().unwrap();
                 thread::sleep(Duration::from_millis(10));
@@ -101,19 +102,15 @@ fn assert_wake(ready: [bool; 4], delayed: bool) {
                 peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS),
                 elapsed(start),
             )
-        })
+        });
+        assert_ready_before_bound(result, ready, times);
     } else {
         send();
         if ready == [true; 4] {
             peers.wait_for_udp();
         }
-        let start = now();
-        (
-            peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS),
-            elapsed(start),
-        )
-    };
-    assert_ready_before_bound(result, ready, times);
+        assert_mount_wake(&peers, device.as_fd(), ready);
+    }
     if device_ready {
         let mut byte = [0];
         device.read_exact(&mut byte).unwrap();

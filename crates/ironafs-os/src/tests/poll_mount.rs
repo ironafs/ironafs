@@ -33,6 +33,12 @@ pub(crate) fn wait_until_readable(socket: &UdpSocket) {
     }
 }
 
+pub(crate) fn loopback_udp() -> UdpSocket {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_nonblocking(true).unwrap();
+    socket
+}
+
 pub(crate) fn stream_pair() -> (UnixStream, UnixStream) {
     let (reader, writer) = UnixStream::pair().unwrap();
     reader.set_nonblocking(true).unwrap();
@@ -49,10 +55,9 @@ pub(crate) struct PollPeers {
 
 impl PollPeers {
     pub(crate) fn new() -> Self {
-        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp = loopback_udp();
         let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
         sender.connect(udp.local_addr().unwrap()).unwrap();
-        udp.set_nonblocking(true).unwrap();
         Self {
             udp: (udp, sender),
             stop: stream_pair(),
@@ -107,6 +112,13 @@ impl PollPeers {
             assert_eq!(&data[..3], b"udp");
         }
     }
+}
+
+#[track_caller]
+pub(crate) fn assert_mount_wake(peers: &PollPeers, device: BorrowedFd<'_>, expected: [bool; 4]) {
+    let start = now();
+    let result = peers.wait(device, true, WAKE_TIMEOUT_MS);
+    assert_ready_before_bound(result, expected, elapsed(start));
 }
 
 #[track_caller]
