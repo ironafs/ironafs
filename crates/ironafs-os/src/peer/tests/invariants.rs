@@ -51,10 +51,7 @@ struct Fixture {
 /// are not read. A failed read carries an errno, taken from the type for
 /// the type read and from the `pid` for the credential read.
 fn fixture(input: &[u8]) -> Fixture {
-    let mut bytes = [0; WIDTH];
-    for (slot, byte) in bytes.iter_mut().zip(input) {
-        *slot = *byte;
-    }
+    let bytes = crate::fixed_bytes::fixed_bytes::<WIDTH>(input);
     let [selector, rest @ ..] = bytes;
     let (credential_returned, rest) = u64_at(&rest);
     let (credential_expected, rest) = u64_at(rest);

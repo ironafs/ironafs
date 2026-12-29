@@ -307,9 +307,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
 - **Holder:** a handle, a directory snapshot or a journal record that the
   context holds for the volume; a record with a holder is **pinned**
   (5.2). Where nothing may be kept between requests, a handle and what it
-  keeps by ADR 0016, point 3, are not holders. The trial under
-  [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) retains the
-  mount's open and image evidence under its own count in [cache.md](cache.md).
+  keeps by ADR 0016, point 3, are not holders.
 - **Verify by refetch:** fetching a chunk's byte range again in the
   reader's own context and comparing the bytes with the cached chunk
   (5.6, point 6).
@@ -542,16 +540,6 @@ in this order `[OWN]`:
    `epoch`, is no outcome of this section, and tells no other context anything.
    The first such mount says it in
    [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
-   For the kept-listing trial in
-   [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md), compare the
-   mount's open and image evidence under [cache.md §5.6.2](cache.md#562-evidence-age-and-suspicion).
-   On T1–T4 advance once, even if only an open grant at the current
-   count differs. Drop the volume's images and end its kept snapshots
-   before reply. A lower version without wide suspicion drops the
-   directory's images and ends its kept snapshots without advancing
-   (C25.4). T7 and T8 drop the volume's images and end all its handles
-   and snapshots. The owner acts only in the observing context.
-   The daemon's fence bookkeeping is separate.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -575,7 +563,7 @@ in this order `[OWN]`:
    and protection profile before reuse; otherwise use a fresh uncached
    attempt. Use the evidence record's key (5.1.2) for its epoch copy.
    A file-service reply supplies no compared VL values. For T2 require
-   a qualified VL reply decoded after the last accepted one that drops
+   a newer qualified VL reply under VL/FS 5.6, point 3 that drops
    the recorded site or shows it moved. Keep the recorded site while
    listed and usable. Rank sites only when choosing the first one or
    replacing a site the qualified evidence no longer offers.

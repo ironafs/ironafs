@@ -19,6 +19,8 @@ use crate::{
     owner::tests::{Site, open},
 };
 
+mod wait_read;
+
 #[test]
 fn publication_checks_every_ticket_including_the_middle() {
     let site = Site::new();

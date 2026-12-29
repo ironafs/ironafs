@@ -26,6 +26,10 @@ impl<D: Datagram> Owner<'_, D> {
     /// Returns true when idle polling can make progress.
     pub fn turn(&mut self) -> bool {
         self.pending_read = None;
+        self.call_turn()
+    }
+
+    pub(super) fn call_turn(&mut self) -> bool {
         self.finish_close();
         let Ok(now) = self.sample() else { return false };
         self.tick(now);
@@ -253,6 +257,17 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let own = (call.deadline, margin);
         check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
+        if action.kind == SendKind::Request
+            && !call.handed
+            && let Some(kind) = call.kind_hand_off
+        {
+            self.check(call.link.kind, Some(wire), true)
+                .map_err(error)?;
+            check_time(call.deadline, now, kind.half).map_err(error)?;
+            if kind.fence != (self.count, self.period) {
+                return Err((CallError::Stale, false));
+            }
+        }
         if let Some(plan) = plan {
             if plan.connection() != wire.handle {
                 return Err((CallError::Stale, false));
@@ -339,7 +354,7 @@ impl<D: Datagram> Owner<'_, D> {
         rpc(NotSentCause::Admission, handed)
     }
 
-    fn hint(&mut self, _kind: std::io::ErrorKind) {
+    pub(super) fn hint(&mut self, _kind: std::io::ErrorKind) {
         self.hints = self.hints.saturating_add(1);
     }
 
@@ -440,7 +455,12 @@ impl<D: Datagram> Owner<'_, D> {
                 self.hint(kind);
                 return Ok(Io::Error(kind));
             }
-            Io::Accepted(read) => read,
+            Io::Accepted(read) => {
+                if drained.is_none() && self.is_live_handed_call() {
+                    self.read_wait.pace_next = false;
+                }
+                read
+            }
         };
         let cut = read.cut || read.len > PACKET_MAX;
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
@@ -563,4 +583,4 @@ impl<D: Datagram> Owner<'_, D> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

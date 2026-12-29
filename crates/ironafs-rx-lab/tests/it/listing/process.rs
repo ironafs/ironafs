@@ -9,7 +9,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     os::unix::ffi::OsStrExt,
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -275,10 +275,9 @@ enum Flood {
 }
 
 /// Sends more datagrams at a time than the program reads in one turn, until
-/// `done`, and returns how many it sent.
-fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool) -> u32 {
+/// `done`, and counts them in `sent`.
+fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool, sent: &AtomicU32) {
     let random = SeededRng::new(5);
-    let mut sent = 0;
     while !done.load(Ordering::Relaxed) {
         for _ in 0..100 {
             let mut bytes = match kind {
@@ -292,7 +291,9 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool) -> u32 {
                     };
                     vec![0; usize::from(size[0]) + more]
                 }
-                Flood::Starts => question_packet(1 + sent % 1_000, "213 question"),
+                Flood::Starts => {
+                    question_packet(1 + sent.load(Ordering::Relaxed) % 1_000, "213 question")
+                }
             };
             if kind != Flood::Starts {
                 random.fill(&mut bytes).unwrap();
@@ -301,11 +302,73 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool) -> u32 {
                 }
             }
             // The program may not listen yet, or no longer.
-            sent += u32::from(socket.send_to(&bytes, (LOCAL, 7001)).is_ok());
+            let accepted = socket.send_to(&bytes, (LOCAL, 7001)).is_ok();
+            sent.fetch_add(u32::from(accepted), Ordering::Relaxed);
         }
         thread::sleep(Duration::from_millis(2));
     }
-    sent
+}
+
+fn serve_flood_replies(
+    socket: &UdpSocket,
+    model: &mut Model,
+    request: &[u8],
+    source: SocketAddr,
+    silent: bool,
+) {
+    let port = socket.local_addr().unwrap().port();
+    let replies = model.serve(port, request);
+    for reply in replies.iter().filter(|_| !silent) {
+        socket.send_to(reply, source).unwrap();
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "rule 7: ignored venue test runs the program against its real clock"
+)]
+fn run_flood_servers(
+    child: &mut Program,
+    servers: &[UdpSocket; 2],
+    model: &mut Model,
+    sent: &AtomicU32,
+    silent: bool,
+    begun: Instant,
+) {
+    let mut bytes = [0; 2048];
+    let mut held: Option<(u32, usize, SocketAddr, Vec<u8>)> = None;
+    let mut flooded = false;
+    while child.0.as_mut().unwrap().try_wait().unwrap().is_none()
+        && begun.elapsed() < Duration::from_secs(130)
+    {
+        // Hold the first legitimate request until >100 further flood sends
+        // arrive after the client is bound and waiting.
+        if let Some((baseline, index, source, request)) = &held {
+            if sent.load(Ordering::Relaxed).saturating_sub(*baseline) <= 100 {
+                thread::sleep(Duration::from_micros(200));
+                continue;
+            }
+            serve_flood_replies(&servers[*index], model, request, *source, silent);
+            held = None;
+            flooded = true;
+        }
+        for (index, socket) in servers.iter().enumerate() {
+            let Ok((len, source)) = socket.recv_from(&mut bytes) else {
+                continue;
+            };
+            if !flooded {
+                held = Some((
+                    sent.load(Ordering::Relaxed),
+                    index,
+                    source,
+                    bytes[..len].to_vec(),
+                ));
+                break;
+            }
+            serve_flood_replies(socket, model, &bytes[..len], source, silent);
+        }
+        thread::sleep(Duration::from_micros(200));
+    }
 }
 
 #[test]
@@ -335,6 +398,7 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             socket.set_nonblocking(true).unwrap();
         }
         let done = AtomicBool::new(false);
+        let sent = AtomicU32::new(0);
         let mut model = Model::new(FILESERVER, Reply::Directory);
         let file;
         let expected = match prefix.first() {
@@ -350,32 +414,18 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             _ => NAMES,
         };
         let begun = Instant::now();
-        let (output, sent) = thread::scope(|scope| {
-            let sender = scope.spawn(|| flood(kind, &stranger, &done));
+        let output = thread::scope(|scope| {
+            scope.spawn(|| flood(kind, &stranger, &done, &sent));
             let spawned = program(prefix).stdout(Stdio::piped()).spawn().unwrap();
             let mut child = Program(Some(spawned));
-            let mut bytes = [0; 2048];
-            while child.0.as_mut().unwrap().try_wait().unwrap().is_none()
-                && begun.elapsed() < Duration::from_secs(130)
-            {
-                for socket in &servers {
-                    let Ok((len, source)) = socket.recv_from(&mut bytes) else {
-                        continue;
-                    };
-                    let port = socket.local_addr().unwrap().port();
-                    let replies = model.serve(port, &bytes[..len]);
-                    for reply in replies.iter().filter(|_| !silent) {
-                        socket.send_to(reply, source).unwrap();
-                    }
-                }
-                thread::sleep(Duration::from_micros(200));
-            }
+            run_flood_servers(&mut child, &servers, &mut model, &sent, silent, begun);
             done.store(true, Ordering::Relaxed);
             let mut child = child.0.take().unwrap();
             let _ = child.kill(); // Without effect on a program that ended.
-            (child.wait_with_output().unwrap(), sender.join().unwrap())
+            child.wait_with_output().unwrap()
         });
         let elapsed = begun.elapsed();
+        let sent = sent.into_inner();
         let report = String::from_utf8(output.stderr).unwrap();
         println!("{kind:?} silent={silent}: {elapsed:?}, {sent} sent, {report}");
         assert!(sent > 100, "{kind:?}");

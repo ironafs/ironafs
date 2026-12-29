@@ -253,7 +253,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    status to the bulk status, and either bulk status to one status call
    per file. Each keeps the same guarantees, so each may be chosen on a
    hint: the server's "unknown procedure" abort, or a bulk reply that
-   fails its checks.
+   fails its checks. The first mount asks only for optional kinds (5.4,
+   point 10).
 8. An abort code is classified by procedure and service before it means
    anything, and whatever it means, it acts only on the call and the
    context that received it.
@@ -291,7 +292,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
   `[V7: UNVERIFIED]`.
 - **Variant memo:** a bounded record, per context, server and catalogue
   entry, that a server refused an entry's preferred procedure (5.6,
-  point 2). No memo means "use the preferred procedure".
+  point 2). No memo means "use the preferred procedure". The same
+  table holds a distinct silence or skip record for listing kinds.
 - **Request cap, reply cap:** the byte caps of 5.2 for a message, which
   are also the Rx call's `rx.call.request_max` and `rx.call.reply_max`
   ([rx.md](rx.md), 5.7, point 1).
@@ -440,7 +442,7 @@ code that reads it merges.
    | w7, w8 | 9 in L7; L17 varies the two masks together | access masks; their order waits (Q7) |
    | w15 | group 1002 in L16 | group |
    | w16 to w20 | 0 in L7 and all 144 records of the later reduction (12.1, L16) | roles MISSING |
-   | other words | 0 or 1 in L7 | roles MISSING |
+   | w0, w5, w10 to w12 | 1 in the root records of L7. Values below the root await Q5 | roles MISSING |
 
    The comparisons cover procedures 132, 65536 and 65537. The
    deliberately varied owner, group, link count, client modification
@@ -478,14 +480,14 @@ code that reads it merges.
    decodes it as fixed words and hands them unmodified, with the file id
    and the context, to the callback service (#66), which owns their
    meaning, their caps on time and their trust (C31, C32). Nothing here
-   reads them.
+   reads them. For kinds alone, see 5.4, point 10.
 4. **Volume sync record.** In every recorded reply a record of six
    words, 24 octets, after the callback promise
    `[B4, B5: OBSERVED (12.1, L6, L8)]`. Its first word was a time in
    seconds, the same for every object of one volume; the other five
    were 0. Decoded as fixed
    words and handed unmodified to the volume incarnation logic (#78,
-   C25). Nothing here reads it.
+   C25). Nothing here reads it. For kinds alone, see 5.4, point 10.
 5. **VL entry.** The fields IronAFS uses, by role
    `[V7 vos_examine(1), "OUTPUT": UNVERIFIED]` `[ADR-008]`:
 
@@ -638,14 +640,14 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      has one volume sync record to hand to #78).
    - For `fs.inline_bulk_status`, two recorded calls, of 3 and of 20
      file ids in one volume `[B4, B5: OBSERVED (12.1, L9)]`: the
-     request was the number, a count *k* and *k* file ids; the reply
-     was a count *k*, *k* status records, a count *k*, *k* callback
+     request was the number, a count *k* and *k* file ids, 8 + 12*k*
+     octets. The reply was a count *k*, *k* status records, a count
+     *k*, *k* callback
      promises and one volume sync record, 4 + 84*k* + 4 + 12*k* + 24
      octets. Item *i* was for file id *i*: its length word was that
-     file's known size. No item failed, so how a failed item shows
-     is not in this layout, and the call is not sent meanwhile
-     (section 13, Q1, row 10). Nothing of `fs.bulk_status` was
-     recorded.
+     file's known size. No item failed. The first mount uses this
+     form only for kinds (section 13, Q1, row 10). Nothing of
+     `fs.bulk_status` was recorded.
    - Results: a list of status records and a list of callback promises,
      and a volume sync record; that the plain variant returns this
      composition is UNVERIFIED (Q1, Q5). That the lists stay positional
@@ -655,13 +657,12 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      release notes of one implementation record a correction of the
      inline variant's reply in error cases `[V5: UNVERIFIED]`, which is
      why one failed item discards the whole reply (5.4, point 10).
-   - Sent after a listing, for the entries of one directory the caller
-     holds a read-directory grant on (5.7) `[ADR 0004 A8]`.
-   - Mints: the grants of 5.7 for each item on its own, from that item
-     only `[ADR 0004 C22.1: Firm]`, once the whole reply has passed 5.4,
-     point 10.
-   - Errors: 5.9, rows FS, and 5.8, F2 and F3, which say which failures
-     lead to which fallback.
+   - Sent after a listing under its read-directory grant `[ADR 0004 A8]`.
+     The first mount's page and file ids are set by
+     [first-read-only-mount.md](first-read-only-mount.md#59-listing-a-directory),
+     5.9. That use mints nothing (5.4, point 10).
+   - For status-bearing uses, see 5.4, point 10 for grants and 5.8,
+     F2 and F3, and 5.9 for errors.
 6. **`fs.fetch_data64`, `fs.fetch_data`.**
    - Arguments: one file id, an offset and a length. In L10, every
      `fs.fetch_data64` request was 32 octets: the number, the file
@@ -776,9 +777,9 @@ known, this table is amended at class S before the codec merges.
 | `vl.get_addrs.per_lookup_max` | calls | count | — | 8 calls | out | — | | the `vl.get_addrs` calls one VL entry may cause; sites beyond them stay unresolved and unusable (5.4, point 11), so a hostile entry cannot fan out |
 | `fs.fetch_status.request` | message | message | MISSING | 64 bytes | out | — | | a number and one file id |
 | `fs.fetch_status.reply` | message | message | MISSING | 1 024 bytes | in | 2 048 bytes | | a status record of at most `fs.status_record_max`, a callback promise of at most `fs.callback_record_max`, and a volume sync record; the decoder rejects trailing bytes |
-| `fs.bulk_status.request`, `fs.inline_bulk_status.request` | message | message | MISSING | 512 bytes | out | — | | a number and the file id list |
+| `fs.bulk_status.request`, `fs.inline_bulk_status.request` | message | message | MISSING | 512 bytes | out | — | | a number and the file id list (5.1.4, point 5) |
 | `fs.bulk_status.request.fids`, `fs.inline_bulk_status.request.fids` | file ids | array | MISSING | 384 bytes | out | — | | `fs.bulk.fids_max` (32) file ids of 12 bytes |
-| `fs.bulk_status.reply`, `fs.inline_bulk_status.reply` | message | message | MISSING | 16 384 bytes | in | 32 768 bytes | | two lists of at most 32 items and one volume sync record (5.1.3, point 4) |
+| `fs.bulk_status.reply`, `fs.inline_bulk_status.reply` | message | message | MISSING | 16 384 bytes | in | 32 768 bytes | | two lists of at most 32 items and one volume sync record. For listing kinds set the Rx reply cap to the exact size from A13 |
 | `fs.bulk_status.reply.statuses`, `fs.inline_bulk_status.reply.statuses` | status records | array | MISSING | 8 192 bytes, and no more items than file ids sent | in | — | | `fs.bulk.fids_max` × `fs.status_record_max`; the item count is checked against the request (5.4, point 10) |
 | `fs.bulk_status.reply.callbacks`, `fs.inline_bulk_status.reply.callbacks` | callback promises | array | MISSING | 2 048 bytes, and no more items than file ids sent | in | — | | `fs.bulk.fids_max` × `fs.callback_record_max` |
 | `fs.fetch_data.request`, `fs.fetch_data64.request` | message | message | MISSING | 64 bytes | out | — | | a number, a file id, an offset and a length |
@@ -795,14 +796,14 @@ Other limits `[OWN]`:
 | Name | Value | Applies to | Why |
 |---|---|---|---|
 | `vl.name_max` | 64 bytes | a volume name IronAFS sends | the name cap above; a longer name is refused locally (5.5, point 2) |
-| `fs.bulk.fids_max` | 32 file ids | one bulk status call | keeps the reply cap small; the server's own bound is unknown (Q5), and a server that refuses a size is handled by 5.8, F3 |
+| `fs.bulk.fids_max` | 32 file ids | one bulk status call | keeps the reply cap small; the server's own bound is unknown (Q5) |
 | `fs.fetch.chunk_max` | 1 048 576 bytes | the data cap of one fetch | bounds one call's buffer; a larger read is several fetches |
 | `fs.symlink.target_max` | 4 096 bytes | the length of a symbolic link's target | longer than any path the operating systems IronAFS serves accept; a longer link is refused (5.4, point 9) |
 | `fs.status_record_max` | 256 bytes | one status record's encoded size, in every reply that carries one | one value for single and bulk replies, so a record that fits one fits the other (84 bytes observed, L6) |
 | `fs.callback_record_max` | 64 bytes | one callback promise's encoded size | a common cap for single and bulk replies (12 bytes observed, L6) |
-| `fs.variant_memo_ttl` | 3 600 s | how long a variant memo lasts (5.6, point 2) | a server upgraded in place is found again within an hour, and a forged "unknown procedure" abort costs at most that long |
-| `fs.variant_memo.per_context_max` | 64 memos | variant memos one credential context holds | a context talks to few fileservers at once; beyond the cap the least recently used memo is evicted |
-| `fs.variant_memo.total_max` | 1 024 memos | variant memos the daemon holds | bounds the table whatever the number of contexts; beyond it the least recently used memo is evicted. Each memo is a fixed record of at most 128 bytes, so the table holds at most 128 KiB |
+| `fs.variant_memo_ttl` | 3 600 s | how long a variant memo lasts (5.6, point 2) | a server can be tried again after an hour, including after a malformed reply or repeated silence that suppressed kind calls |
+| `fs.variant_memo.per_context_max` | 64 records | F1, F2 and listing-kind records together for one credential context | a context talks to few fileservers at once; beyond the cap the least recently used memo is evicted |
+| `fs.variant_memo.total_max` | 1 024 records | F1, F2 and listing-kind records together | beyond the cap evict the least recently used record. Each record is at most 128 bytes, so the table holds at most 128 KiB |
 
 ### 5.3 Versions
 
@@ -967,19 +968,66 @@ rules below state when an unresolved value stops an operation.
 10. **Bulk replies.** `[OWN]`, from C22, point 1:
     - the status list and the callback list each have exactly as many
       items as file ids were sent; otherwise the whole reply is
-      `BulkCountMismatch` and unused, and the files are asked again one
-      by one (5.8, F3);
+      `BulkCountMismatch` and unused;
     - each item is then checked, points 3 to 8. No item carries its file
       id, so a reply that is misaligned but complete cannot be detected
       item by item, and one implementation corrected its inline replies
       in error cases `[V5: UNVERIFIED]`. So, until Q5 shows that items
       stay positional when one fails, any rejected item, or any item that
       reports a failure, discards the whole reply, status records and
-      callback promises alike, and the files are asked again one by one
-      (5.8, F3);
-    - a reply that passes mints each item's grants from that item alone
+      callback promises alike. For listing kinds, the item-local size
+      or time check below is an exception. The reply still decodes
+      successfully and just that item's kind is unknown;
+    - for status-bearing uses, 5.8, F3 handles a rejected reply. A
+      reply that passes mints each item's grants from that item alone
       (C22, point 1), and hands callback promise i, with file id i, to
       #66 only together with status record i.
+
+    **Kinds for the first mount (Q1, row 10).** For a request of *k*
+    file ids, require exactly 32 + 96*k* octets and both counts equal
+    to *k*. Check the length and counts at offsets set by the request
+    before reading any item (section 6, A13). Decode the full fixed
+    records as for single status (points 3 to 8). Apply the following
+    success checks `[OWN]`. The rows cite the tracked observations
+    that motivate them. Requiring this form beyond those observations,
+    including below the root and for larger batches, is a conservative
+    refusal rule pending Q5.
+
+    | Record | Required words, numbered from its start | Evidence |
+    |---|---|---|
+    | status | w0 = 1; w1 is 1, 2 or 3; w2 is nonzero | L7 for the root records, L15 for ordinary links and L16 for a file with a second link |
+    | status | w16 through w20 are each zero | L7 and L16, including the 144-record reduction across procedures |
+    | callback | w0 = 1 and w2 = 2 | L8, the recorded root cases |
+    | volume sync | w1 through w5 are each zero | L8, the recorded root cases |
+
+    Carry w5, w10 through w12 and w14 of status raw, as in a single
+    status. These words have no required value here. Keep the
+    single-status rules for ids, raw masks, mode and low version.
+    Accept the variable callback w1 and volume sync w0 as raw words
+    (L8). They decide no lifetime or incarnation here.
+
+    A failed check in the table discards the whole reply. A failed
+    item's encoding is unknown. Accept no short record, alternative
+    form or per-item error arm. An unsupported kind in a complete
+    record gives `UnknownFileType`, a decoded success-check refusal.
+    See first-read-only-mount.md, 5.10, point 2 for settlement.
+
+    Only after all those checks pass, match status *i* to request id
+    *i*. Map 1 to file, 2 to directory and 3 to unknown. Failure of
+    the w3 length bound or of WT1 conversion of w13 (points 5 and 8;
+    Q1, rows 6 and 8) leaves just that item unknown. The bound affects
+    an attribute this reply never supplies. Its failure alone gives no reason
+    to doubt the order of these complete records. Nonzero w16 through
+    w20 still discard the batch, since their roles are unknown. One
+    item that makes the whole reply doubtful hides up to 31 neighbours
+    and the call has already been spent.
+
+    Pass on just the kinds for this page and drop the reply. The
+    server's promises for the requested children come with these
+    replies. The mount drops their records as for single status
+    (first-read-only-mount.md, 5.1, point 5). It keeps no expiry,
+    trust or fence from them, and no incarnation from the volume
+    record. For breaks see that specification's 5.10, point 3.
 11. **VL entries, field rules.** `[OWN]`:
     - read the name from w0 through w64, stopping at the first zero word.
       Require a zero word within that range and require each word before
@@ -1101,8 +1149,9 @@ rules below state when an unresolved value stops an operation.
      the cell with its protocol identifier and configuration generation
      (N27, point 6), and the server's address; entries never share a
      memo, so a refusal of one procedure says nothing about another;
-   - only a refusal is stored. A memo is created only by the "unknown
-     procedure" abort code (5.9, row R6) delivered as `Aborted` for that
+   - for fallback selection, only a refusal is stored. A memo is
+     created only by the "unknown procedure" abort code (5.9, row R6)
+     delivered as `Aborted` for that
      entry's preferred procedure on an eligible connection ([rx.md](rx.md),
      section 4, "Eligible connection"). No memo means "preferred"; a
      decoded reply to the preferred procedure deletes the memo, and
@@ -1119,16 +1168,54 @@ rules below state when an unresolved value stops an operation.
      another context (ADR 0006, decision 1, point 5), and it never
      changes a profile, a floor or a pin (N6, point 1);
    - when it expires, the next call tries the preferred variant again.
+
+   **Record for listing kinds** `[OWN]`. Until the status-bearing F2
+   table exists, the mount owns a kind-only table. It keys records by
+   credential context and generation, cell, protocol, configuration
+   generation and fileserver address and port. It admits one context
+   at a time and clears the table when the permitted context changes.
+   It holds up to 64 records of at most 128 bytes each and evicts the
+   least recently used record at the cap. Once F2 is available, use a
+   distinct kind entry under the shared bounds (5.2). Each record holds
+   one recent silence or a skip memo for `fs.variant_memo_ttl` from the
+   event that set it and survives link retirement. The fallback catalogue
+   never reads it.
+
+   Count a silence only after a handed kind call on an eligible
+   connection times out as in first-read-only-mount.md, 5.10,
+   point 2. The first silence records the event and allows the next
+   request to try. A second before the record expires sets the
+   skip memo unless a page in between cleared the first silence.
+   Clear it only when every fitting batch on that page got a
+   complete, decodable reply without silence and at least one reply
+   was accepted at settlement and passed the whole success check.
+   A well-framed reply discarded solely for late settlement counts
+   as a completed batch for this rule. An unsent batch or an abort
+   leaves the page incomplete for this rule.
+
+   Each failure that defers kind-link retirement under
+   first-read-only-mount.md, 5.10, point 2, except silence, sets the
+   skip memo at once. This includes a malformed reply discarded at
+   late settlement. A matched abort of any code leaves the kind record
+   as it was, including at late settlement. ADR 0004 N19, points 1 to 3,
+   confines remembered unknown-procedure replies to their connection,
+   and the kind record can outlive it. Other outcomes leave the record
+   alone.
+
+   A live skip memo suppresses kind calls until expiry or eviction.
+   In particular a malformed reply costs one link before the skip
+   takes effect, and two silences under the rule above can cost two links.
+   A whole reply with a doubtful item keeps the link and costs one
+   call for its batch (the page and time bounds are in
+   first-read-only-mount.md, 5.9 and section 6).
 3. **Location cache** (C18.1, C19, C33.7). Retained location and address
    answers and in-flight lookups are private to the credential context.
    Key them by context and credential generation, cell, protocol,
    configuration generation, actual protection profile and lookup
    identity, including volume type where applicable. Null replies stay
-   in the requesting operation (C20, ADR 0016). The proposed
-   [ADR 0018](../adr/0018-kept-listings-lab-trial.md) excepts location
-   evidence for directory images and listing grants in the approved trial.
-   Share work only on the full key. Each waiter keeps its own deadline
-   and cancellation.
+   in the requesting operation (C20, ADR 0016), including in-flight
+   lookups. Share work only on the full key. Each waiter keeps its own
+   deadline and cancellation.
    Replace evidence only with a qualified positive result under 5.4,
    points 11 to 13. An earlier-sent result cannot displace a later-sent
    accepted result for the same volume, also across name and id queries.
@@ -1276,11 +1363,6 @@ function, the rights report (point 4), which reads only `caller_access`.
    A denial on the planning status stops the fetch. A server refusal of
    the call is the answer (5.9).
 
-   For the kept-listing trial in [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md),
-   [cache.md](cache.md#7-errors-and-failure) specifies the checks and refusal
-   when a continuation's live status has no grant. The rights evaluator and
-   the ordinary fresh path still use this section.
-
    The case where a server lets a file's owner read
    it without `r` in a directory where the owner has `l` and `i`
    `[V6 fs_setacl(1), "DROPBOXES": UNVERIFIED]` needs the owner and the
@@ -1299,13 +1381,9 @@ function, the rights report (point 4), which reads only `caller_access`.
    This specification supplies the operations, the file id and the data
    version; the other parts come from those specifications.
 9. **M2a and the null class.** Over the null class every reply is a hint
-   (N5, point 2). C20 requires fresh use, with the listing exception
-   proposed in [ADR 0018](../adr/0018-kept-listings-lab-trial.md).
-   On a real cell in M2a, mint the grant from the request's own fresh
-   replies and use it once before the request deadline, without relying
-   on a promise. This includes fresh pages and equal refetches in the
-   trial. Only grants kept for later pages in the trial may be reused.
-   C23 point 1 and the 30 s cap apply only to those grants.
+   (N5, point 2) and nothing unauthenticated is cached (C20). On a real
+   cell in M2a, mint the grant from the request's own fresh replies and
+   use it once before the request deadline, without relying on a promise.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
 
@@ -1331,6 +1409,11 @@ Entries of N20's static catalogue for these procedures. Each states what
 announces the preferred variant, the fallback, whether the fallback keeps
 the same guarantees, and what may choose it `[ADR 0004 N20.1: Working]`.
 No other fallback exists for these procedures (N20, point 2).
+F2 and F3 serve requests that need status. The first mount already
+has the answer to READDIR before it asks for kinds. Unknown kinds
+leave that answer usable, so neither fallback is used for them
+([first-read-only-mount.md](first-read-only-mount.md#59-listing-a-directory),
+5.9).
 
 | Entry | Preferred | Announced by | Fallback | Same guarantees? | Chosen on |
 |---|---|---|---|---|---|
@@ -1366,8 +1449,9 @@ eligible changes only counters (ADR 0006, decision 1, point 6).
 
 The catalogue draws on the registry's error tables
 `[V1 errors.html: UNVERIFIED]`. L17 records three values with their
-situations. The catalogue's
-meanings and actions remain gated by Q1, row 9 and Q10.
+situations. The catalogue's meanings and actions remain gated by
+Q1, row 9 and Q10. For the first mount's optional call, a matched abort of
+any code sets no record (5.6, point 2).
 
 | Row | Code | Registry table | Procedures | Meaning to IronAFS | Contract error (C46) | Action `[OWN]` |
 |---|---|---|---|---|---|---|
@@ -1376,10 +1460,10 @@ meanings and actions remain gated by Q1, row 9 and Q10.
 | R3 | −5 | Rx | all | the peer saw a protocol error | the generic failure (Q11) | counted; not retried on that connection |
 | R4 | −100 | Rx and volume | all | the server is restarting | `busy` | retry with jittered backoff to the deadline (C33, point 7); for the VL service, try the cell's next VL server |
 | R5 | −450 to −454, −456, −457 | rxgen | all | a marshalling failure at either end | the generic failure (Q11) | counted; on a bulk call, 5.8, F3 |
-| R6 | −455 | rxgen | all | the server does not know the procedure | per 5.8: fallback for F1, F2, F3; `not supported` for V1 and for a non-catalogue procedure | for F1 or F2, sets that entry's variant memo (5.6, point 2); for F3 and V1, no memo |
+| R6 | −455 | rxgen | all | the server does not know the procedure | per 5.8: fallback for F1, F2, F3; `not supported` for V1 and for a non-catalogue procedure | for F1 or F2, sets that entry's variant memo (5.6, point 2); for F3, V1 and listing kinds, no memo |
 | R7 | 101 | volume | file service | the volume needs salvage | `offline` | a fresh uncached lookup may try an alternate read-only site. A handle returns this row's error and stays open (volume-incarnation.md, 5.6, point 7) |
 | R8 | 102 | volume | file service | no such vnode | `stale` for a known handle; `not found` for a fresh lookup; on a bulk call, 5.8, F3 finds which file | none |
-| R9 | 103 | volume | file service | the volume is not on this server, or not on line | `offline` | ask the VL service again (5.6, point 3); a fresh lookup can retry once at the qualified site. A handle whose incarnation changed is stale (volume-incarnation.md, 5.4, point 1) |
+| R9 | 103 | volume | file service | the volume is not on this server, or not on line | `offline` | ask the VL service again (5.6, point 3); a fresh lookup can retry once at the qualified site. A handle returns the original failure unless the qualified evidence makes it stale (volume-incarnation.md, 5.4, point 1 and 5.6, point 7) |
 | R10 | 106 | volume | file service | the volume is off line | `offline` | as R7 |
 | R11 | 110 | volume | file service | the volume is busy for a while | `busy` | as R4 |
 | R12 | 111 | volume | file service | the volume has moved | `offline` | as R9 |
@@ -1437,6 +1521,7 @@ conversions throughout (coding standards rule 2); nothing saturates.
 | A10 | a volume status count in bytes, `count × block size` (5.4, point 14) | count from the reply; block size from Q9 | `checked_mul` in `u64`, after a negative count is refused; overflow makes the count unusable |
 | A11 | UUID octets (5.1.3, point 6) | request octet 0 to 255, reply word −128 to 127 | request widens with `u32::from`. Reply uses `i8::try_from` (`ReplyInvalid` on failure) then a bit-exact `u8` reinterpretation through `from_ne_bytes` |
 | A12 | exact `fs.fetch_data64` frame size (5.4, first paragraph) | 128 fixed octets (8 before data, 120 after) and the 32-bit count *n*, at most the call's data cap | Widen *n* to `u64` and compute `128 + n` with `checked_add`. Overflow or a sum different from the byte count delivered by Rx is `ReplyInvalid` |
+| A13 | inline reply length and callback count offset for kinds (5.4, point 10) | checked request count *k*, 1 to 32 | length 32 + 96*k* ≤ 3,104; callback count at 4 + 84*k* ≤ 2,692. Take checked slices; the first count is at 0 |
 
 `[OWN]` for every row; each follows from the section it names.
 
@@ -1455,7 +1540,8 @@ the regular-file per-call data cap of 262,144, A5 gives room for
    from the reply (xdr.md, section 7, point 2). For a call's outcome,
    the driver's settled outcome decides (#71, its 5.4, point 4), also
    where the machine returned another one; the table's last two rows give
-   its error:
+   its error. For an optional kind call these are call verdicts.
+   The mount settles the page and link under its 5.10, point 2.
 
    | Kind | When | Contract error (C46) |
    |---|---|---|
@@ -1467,7 +1553,7 @@ the regular-file per-call data cap of 262,144, A5 gives room for
    | `SymlinkTooLong` | 5.4, point 9: a link over `fs.symlink.target_max` | `not supported` |
    | `RangeNotSupported` | 5.5, point 2: a 32-bit fetch ending at 2³¹ or beyond (5.8, F1); a 64-bit fetch outside the scope of section 13, Q1, row 7; a file id whose volume id is 2³¹ or more (Q1, row 6) | `not supported` |
    | `NameInvalid` | 5.5, point 2: a volume name that cannot be sent | `not found` |
-   | `BulkCountMismatch` | 5.4, point 10 | none: the files are asked again one by one (5.8, F3) |
+   | `BulkCountMismatch` | 5.4, point 10 | 5.8, F3 for status-bearing uses |
    | `VlEntryMismatch` | 5.4, point 12 | the generic failure (Q11) |
    | `Offline` | 5.4, point 11, and section 13, Q1, row 4 | `offline` |
    | `RequestInvalid` | 5.5, point 2 | the generic failure (Q11); a fault in IronAFS, counted and logged |
@@ -1498,7 +1584,7 @@ ADR 0006). They can try:
 | Threat | What stops it |
 |---|---|
 | Exhausting memory with large lists, names or data | per-message reply caps enforced by Rx before storing excess payload, field caps and memory budgets (5.2). A fetch count above the call's data cap fails before slicing or allocating for the data (5.4) |
-| Growing the variant memo table with forged aborts from many addresses | only refusals are stored, per catalogue entry; per-context and total caps with least-recently-used eviction, which only restores the preferred procedure (5.2; 5.6, point 2) |
+| Growing the variant memo table with failures from many addresses | per-context and total caps with least-recently-used eviction. Only the failures in 5.6, point 2 set a memo, and eviction allows another try (5.2) |
 | Fanning out `vl.get_addrs` calls from one entry | `vl.get_addrs.per_lookup_max` (5.2; 5.4, point 11) |
 | An object that grows between status and fetch, or a reply of another kind | caps and kind checked again on the reply's own record. Exact ranges and proof replies must agree with planning length and version. Whole reads require exact length coverage (5.4, point 9) |
 | Server text with terminal escapes | volume status strings shown only escaped, never parsed (5.4, point 14) |
@@ -1506,7 +1592,7 @@ ADR 0006). They can try:
 | Using one user's reply for another | grants bind the context and generation (5.7, point 8; C22, point 4); variant memos are per context (5.6, point 2) |
 | Mode bits that seem to allow more | mode bits only narrow (5.7, point 5) |
 | A partial or oversized fetch served as the whole file or directory | the count is held to the data cap of its call (5.4, first paragraph), and the whole read to both the planned length and the length in the reply's own status (5.4, point 9) |
-| A bulk reply with misaligned or missing items | count check; any rejected item discards the whole reply; per-file fallback (5.4, point 10; 5.8, F3) |
+| A bulk reply with misaligned or missing items | count check; any rejected item discards the whole reply (5.4, point 10); complete clean misalignment is invisible. For status-bearing uses see 5.8, F3; for kinds see first-read-only-mount.md, 5.9 |
 | A VL reply naming another volume, or steering to loopback, link-local, multicast or reserved addresses | 5.4, points 11 and 12 |
 | A forged "unknown procedure" abort forcing the 32-bit fetch | the fallback keeps the same guarantees inside its range (5.8, F1); the effect is one context, one server, files of 2 GiB and more, for at most `fs.variant_memo_ttl` |
 | A forged abort code used to make the client drop state or mark a server down | 5.9's preamble and ADR 0006, decision 1, point 5 |
@@ -1612,7 +1698,9 @@ result (S1).
 
 Each case is a reply or request that must fail, with the kind and the
 section. The layout-dependent bytes are built from the fixtures once
-they exist; the rules are fixed now.
+they exist; the rules are fixed now. The bulk fallback results below
+are for status-bearing uses. For listing kinds see first-read-only-mount.md,
+section 7.
 
 | Case | Input | Expected | Section |
 |---|---|---|---|
@@ -1734,16 +1822,20 @@ decoder and site selection, and the others in the simulator (#96).
   call is tried again; another context still tries the 64-bit call
   first; the same server's inline bulk call is still tried first (the
   memo is per entry). (N20; O40, point 1.)
-- **C3 bulk fallbacks.** A server that answers the inline bulk call with
-  −455 gets the bulk call; one that answers both with −455 gets one
+- **C3 bulk fallbacks for status-bearing uses (F2 and F3).** A
+  server that answers the inline bulk call with −455 gets the bulk call; one that answers both with −455 gets one
   status call per file; one that returns a short bulk list, an
   undecodable one or one with a rejected item gets one status call per
   file; one that answers the bulk call with 103 gets no per-file calls,
   and the listing follows R9. (A8; N20.)
-- **C5 memo bounds.** −455 aborts from 2 000 distinct server addresses
-  in one context leave at most `fs.variant_memo.per_context_max` memos,
-  and from many contexts at most `fs.variant_memo.total_max`; a decoded
-  reply to the preferred procedure deletes its memo. (Constraint 4.)
+- **C5 record bounds.** −455 aborts from 2 000 distinct server addresses
+  in one context leave at most `fs.variant_memo.per_context_max` records,
+  and from many contexts at most `fs.variant_memo.total_max`. Mix
+  fallback memos and kind-call records from silence or malformed replies
+  under each bound. A matched kind abort adds no record. The fallback
+  memo and kind-call record for the same server remain distinct.
+  A decoded reply to the preferred fallback procedure deletes its
+  fallback memo. (Constraint 4.)
 - **C4 no fallback for the VL lookups.** A VL server answering −455 to
   `vl.get_entry_by_name` fails the lookup with `not supported`; no other
   lookup is sent. (N20, point 2.)
@@ -1825,10 +1917,10 @@ This specification's own choices are reopened if:
 | B9 | OBSERVED | #592 and #593, 2026-12-28, isolated lab mount `mount-read-1`, scenario `read` (12.1) | 5.1.4, 5.7, 12.1, 12.2, 13 |
 | B10 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28 (12.1) | 5.1.4, 12.2, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[DES-011]`, `[DES-052]`, `[DES-055]`, `[DES-057]`, `[DES-058]`, `[DES-076]`, `[ADR-008]`, `[ADR-017]`, re-read against their sources on 2026-11-21, except `[DES-058]` (section 12.2) | 5 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A8, A13; C6, C7, C11, C16, C19, C20, C22, C23, C25, C33, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N6, N19 points 1 to 3, N20, N27, N28, N29, N31, N38 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 5.9, 8 |
 | D3 | DECISION | [rx.md](rx.md) and [xdr.md](xdr.md) | 4, 5, 7 |
-| D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 2 | 1, 5.7, 9, 10.5, 13 |
+| D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 to 3 | 1, 5.6, 5.7, 9, 10.5, 13 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 8, 15 and 20 | 5.4, 6, 7, 10, 12 |
 | D6 | DECISION | [first-read-only-mount.md](first-read-only-mount.md), 5.2, 5.6 and 5.8 | 5.4, 12.1, 13 |
 | D7 | DECISION | [directory-format.md](directory-format.md), 5.4 and 12.1 | 5.4, 12.1, 13 |
@@ -2342,13 +2434,14 @@ independent source or capture that would confirm the fact.
 | File id | three unsigned 32-bit values | D1, N38.2 (decision); B2 to B6, 12.1, including L13 | Q6 | OBSERVED: three 32-bit words, volume id, vnode, uniquifier, in that order; signedness at the 2³¹ boundary UNVERIFIED |
 | Status record | every field of 5.1.3, point 2 | L6, L7, L14 to L16, L17 | Q1, Q4, Q6, Q7 | OBSERVED: 21 words in L6; roles are limited by 5.1.3, point 2 |
 | Data version | 64-bit | D1, N38.1 (decision); L14; `[DES-057]` via claim record | Q4 | OBSERVED: low versions (L14); upper word UNVERIFIED |
-| Callback promise, volume sync | fixed-size records | B4 and B5, 12.1, L6 and L8 | Q1 | OBSERVED: 3 words and 6 words, after the status record. Meanings MISSING |
+| Callback promise, volume sync | fixed-size records | 12.1, L6 and L8 | Q1, Q5 | OBSERVED: 3 words and 6 words, with the fixed values named in 5.4, point 10 in the root records. Meanings MISSING |
 | VL entry | the roles of 5.1.3, point 5; a 0 id means no version | V7 vos_examine(1), E10; `[ADR-008]`; B4 and B5, 12.1, L3; B6, L12 | Q1, Q8 | OBSERVED: 262 words; the name, the count of sites, the site rows by identity, the flag words and the read/write and read-only ids at the offsets of 5.1.3, point 5. A nonzero id for a version that did not exist: OBSERVED, against the lead. The other words MISSING |
 | Site flags | combinations in 5.4, point 11 | L3, L12 | Q8 | OBSERVED as whole values; individual bit meanings wait |
 | Volume name | at most 22 characters for a read/write volume | V7 vos_create(1), E10 | not load-bearing: the cap is IronAFS's own | UNVERIFIED |
 | UUID | eleven XDR integers. The client zero-extended the eight octets and the servers sign-extended them | V4 §§4.1, 4.2, E8 (layout). B1, 12.1 (directions); B3, B4 and B5, 12.1, L4 (zero-extended requests with octets of 128 and more, answered) | Q8 | OBSERVED: eleven words, the stock client's form in `vl.get_addrs`, and a VL server's acceptance of it. A sign-extended request UNVERIFIED |
 | Address | four-octet IPv4 | `[DES-058]`, through the claim record only (a mailing-list post, rule 13; not re-read for this version, so no register row); B3, B4 and B5, 12.1, L4 | Q1 | OBSERVED for two servers' addresses: one word, most significant octet first |
-| Bulk calls | both exist; inline preferred; per-item checks | V1, E7; `[DES-076]`; V5, E12; B4 and B5, 12.1, L9 | Q5 | OBSERVED: the inline call's request and reply for 3 and 20 files, none failing. The plain call and a failed item UNVERIFIED; neither call is sent (Q1, row 10) |
+| Inline bulk status | number, count, file ids; two counted lists and a volume sync record | B4 and B5, 12.1, L6 to L9 | Q5 | OBSERVED: the requests and successful root reply layouts for 3 and 20 ids (L9), with the status words qualified in 5.1.3. Sending up to 32 for listing kinds and the refusal checks are OWN (Q1, row 10) |
+| Bulk errors and plain bulk status | failure encoding and position; plain request and reply | V1, E7; `[DES-076]`; V5, E12 | Q5, Q10 | MISSING: a failed inline item and its effect on order. The plain layout and the meaning of −455 here remain UNVERIFIED; plain bulk is unsent under Q1 |
 | Rights letters | the meanings of `r l i d w k a`, and `A` to `H` | V6 fs_setacl(1), E10; `[DES-052]` | Q7 | OBSERVED: anonymous standard-right masks (L17); other bits and wider rights semantics wait |
 | Mode rule | owner bits only; read needs `r`, `l` and the owner read bit | V8 HDRWQ580, E11; `[ADR-017]` | Q7 | UNVERIFIED |
 | Dropbox reads | an owner may read a file without `r` | V6 "DROPBOXES", E10 | Q7 | UNVERIFIED |
@@ -2381,8 +2474,12 @@ The observation lab (#51) supplies the evidence these questions name.
     fields ([wire-time.md](wire-time.md)) is reviewed (ADR 0004, C6,
     point 3: Firm). So the rows say what that code may then hold.
   - A layout enters the code with its reduced fixture under
-    `crates/ironafs-proto/tests/fixtures/` (README, rule 14). The four
-    enabled read procedures have reduced fixtures.
+    `crates/ironafs-proto/tests/fixtures/` (README, rule 14). The
+    location, single status and 64-bit fetch layouts have reduced
+    fixtures. Row 10 needs a reduced successful inline request and
+    reply before code uses their layout. Synthetic refused items
+    test the acceptance limits without claiming an observed error
+    layout.
   - A decoder reads a role only from a word that 5.1.3 ties to it with
     an OBSERVED label. It carries every other word uninterpreted.
 
@@ -2396,8 +2493,8 @@ The observation lab (#51) supplies the evidence these questions name.
   | 6 | Read status (5.1.3, points 1 to 4; 5.1.4, point 4; section 6, A1 and A8). Read the two entry id words in order. In 132 and the status in 65537 read kind, length, low data version, link count, raw mode, owner and group words and the client modification-time word | narrowed | L5 to L8, L13 to L16. B9 gives mount attributes for a 4,500,011-octet file and three links. The word comparisons also cover successful 65536 items; sending that call is row 10 | Refuse a file id with a volume id at or above 2³¹. Use w3 and w4 as complete length and version only with w3 below 2³¹ and w16 through w20 zero. An ordinary file with w3 at or above 2³¹ or nonzero w16 through w20 fails a size-dependent listing or fetch with `ReplyInvalid` (5.4, point 5). Qualified lengths above the range fetch cap in row 7 can still be reported as attributes. Keep unknown words raw and apply the owner and group display rule of 5.4, point 4. Apply the first mount's kind-3 dispatch in the lab subset (section 2) | Upper version and length words, signedness, mask order, server modification-time position, parent and author, and wider namespace dispatch for kind 3 (Q3, Q4, Q6, Q7; #80) |
   | 7 | `fs.fetch_data64` (5.1.1, point 4; 5.1.4, point 6; 5.4, point 9; 5.5, point 3; section 6, A12). At offset 0, send one request with w7 = 999,999,999 for a directory or lab mount text, or 262,144 for a symbolic link. For a whole regular file send w7 = 262,144 at piece offsets, with a short final reply where the length calls for it. For ranges and empty proofs follow 5.1.4, point 6 | narrowed | L7, L10, L11, L14, L15, L18, L19; directory Q1, row 5. B9 gives correct data at piece offsets through 4,456,448 and exact targets for three ordinary links. B10 gives count 0 for an empty regular file, smaller w7 values, misaligned starts and the largest observed offset of 2,147,090,432 (Q3 and Q3a) | The checked plan sets the per-call reply cap. Keep the zero first count word, exact reply length and no fill. Use 5.4, point 9's check order. A whole directory, link or file must match the checked planning length and its reply status length. Lab mount text also needs the kind, execute class and version checks of 5.4, point 9. An assembly must cover exactly the checked planning and agreed status lengths, with every reply agreeing on length and version. An invalid planning directory length gives `BadLength` before sending. Apply the earlier reply checks before testing its size bounds. Every exact range and proof reply must match the planning length and version. Unsupported request shapes, including reads of files above the fetch cap, fail with `RangeNotSupported`. The whole-file assembly cap is 4,194,304 octets. The range fetch cap is 2,147,221,504 octets, keeping both the offset and the offset plus w7 below 2³¹. Use the lab restriction and separate offset qualifications in Q3 and Q3a. Neither cap limits sizes in a listing | Upper words, 32-bit fetch, restart after a change during assembly, a later chunk requested first on the wire (Q3), and one READ larger than 262,144 reaching the mount whole (Q3a) |
   | 8 | Supply ordinary permissions (5.4, point 6), link count and the mapped or reserved unmapped owner and group. Supply the client modification time under reviewed WT1 (#82). For directory `lookup`, `read_directory` and `search`, the evaluator grants on agreed masks with `l`, denies on agreed masks without it and leaves unequal masks undecided. For lab mount text it decides explicit denial (5.7, points 1, 2, 4 and 7) | narrowed | L16, L17, B8. B9 gives exact link targets in the public lab case. | File `read` and `execute`, and `read_link`, stay undecided (5.7, point 4). File and ordinary link reads use the caller's fresh fetch. An undecided directory planning status permits a fresh fetch whose own grant decides. Lab mount-text inspection uses the caller's fresh fetch unless its own entry or fetch status explicitly denies it. An undecided access answer is “not permitted” (5.7, point 7). Special mode bits and unequal masks do not fail metadata. An out-of-range WT1 fails a time-dependent listing with `Protocol` (5.4, point 8). The access and change times have no source here and are reported as none ([ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 2) | Mask order, controlled mode and rights tests, and server modification-time evidence (Q7). WT1 signedness beyond its agreed range (#82). The contract carries the two times only if they are there ([VFS 5.7](vfs-contract.md#57-values)) |
-  | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks | Removed file, other error scenarios and procedure-specific mappings (Q10) |
-  | 10 | The bulk calls, and the numbers 526, 130, 149 and 155 (5.1.4, points 2, 5 and 7; 5.4, points 10 and 14) | waits | L9 has the inline bulk call, with no item failing | None is sent. A status-bearing listing asks for each file's status on its own. The [evidence program](callbacks.md#511-framing-and-registration) emits names from the one checked directory object and makes no per-entry status call. A lookup by id is `not supported`, and a statistics answer is the generic failure (Q11) | Q3, Q5, Q9 |
+  | 9 | Carry a matched live-call abort and its raw code to the generic failure (5.1.1, point 3; 5.9, R23) | narrowed | L17; [rx.md](rx.md), 12.1, SR1 and section 13, Q1, row 7 | Use no catalogue meanings, retries, variant memos or fallbacks for matched aborts | Removed file, other error scenarios and procedure-specific mappings (Q10) |
+  | 10 | Send 65536 for the first mount's listing kinds (5.1.4, point 5; 5.4, point 10; first-read-only-mount.md, 5.9) | narrowed | L6 to L9, L16: same-volume requests, successful status layouts and order in L9; no failed item | Encode 1 to 32 file ids in the page's order. Require the whole success form of 5.4, point 10. Use only the kinds. 5.6, point 2 gives the distinct listing-kind record; F2 and F3 are unused here. The evidence program still emits names without a per-entry call. Status-bearing listings still use single statuses. Numbers 526, 130, 149 and 155 remain unsent. A lookup by id is `not supported`; a statistics answer is the generic failure (Q11) | Q3, Q5, Q9, Q10 |
 
 - **Q2. Allowlisting the registry.** The registry (E7) is a published
   list of assigned numbers, kept apart from any implementation's
@@ -2432,7 +2529,8 @@ The observation lab (#51) supplies the evidence these questions name.
   profile. Two fetches of 131,072 octets covered the final 262,144
   octets of the 2,147,221,504-octet file. The largest offset asked
   and answered was 2,147,090,432. See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
-  Files of 2 GiB and more remain unobserved.
+  Files of 2 GiB and more remain unobserved. For listing kinds a failed
+  w3 size bound alone leaves only that name unknown (5.4, point 10).
   The upper words need fetches at offsets 0, 2³¹ − 1, 2³¹, 2³² − 1
   and 2³², of files across those sizes (O40, point 1's boundaries).
 - **Q3a. Exact regular-file fetches and the one-octet proof.** Use
@@ -2482,12 +2580,16 @@ The observation lab (#51) supplies the evidence these questions name.
   dump with a high data version from the registry's published dump
   format (`dump/dump_format.txt`, to be registered when used), restore
   it in the lab, and fetch the status.
-- **Q5. The bulk calls.** Do reply items stay positional when one
-  fails? They were in two inline calls with none failing (L9). How does the inline
-  variant report a failed item, and the plain variant a failed call?
-  What is each server's bound on the list (`fs.bulk.fids_max`)? Is the
-  inline call accepted after a listing on every server in the matrix
-  (A8)?
+- **Q5. The bulk calls.** L9 observed order only in two inline
+  replies with every item good. How a failed inline item is encoded
+  and whether the lists then stay positional remain MISSING. The plain
+  call and its failure behaviour remain UNVERIFIED. The server's
+  maximum and support across the matrix also wait. These questions
+  still gate status-bearing bulk use. The first mount asks for kinds
+  under Q1, row 10. Check the success words and record the raw status
+  words for a nested directory and a full batch of 32 in the approved
+  run (first-read-only-mount.md, 10.5). The kinds use discards
+  every doubtful reply, and a kind decides no operation.
 - **Q6. Signedness of ids.** Volume ids and vnodes of 2³¹ and above (a
   volume created with a chosen id; a vnode number past 2³¹ may not be
   reachable, and if not, N38, point 2 keeps IronAFS's reading as

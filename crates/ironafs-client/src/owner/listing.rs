@@ -28,6 +28,8 @@ mod error;
 mod tests;
 
 pub use error::ListingError;
+#[cfg(test)]
+pub(super) use tests::prepared;
 
 const MAX_VOLUME_ID: u32 = i32::MAX as u32;
 const MAX_PATH_COMPONENTS: usize = 32;
@@ -183,6 +185,12 @@ pub struct ReadCheck {
     evidence: LocationEvidence,
     location: Location,
     publication: ReadPublication,
+}
+
+impl ReadCheck {
+    pub(crate) fn kind_tickets(&self) -> &[Ticket] {
+        &self.tickets
+    }
 }
 
 impl fmt::Debug for ReadCheck {
@@ -1920,7 +1928,9 @@ fn check_path(path: &[&[u8]]) -> Result<(), ListingError> {
 const fn procedure_server(procedure: Procedure) -> Server {
     match procedure {
         Procedure::GetEntryByName | Procedure::GetAddrs => Server::Location,
-        Procedure::FetchStatus | Procedure::FetchData64 => Server::File,
+        Procedure::FetchStatus | Procedure::FetchData64 | Procedure::InlineBulkStatus => {
+            Server::File
+        }
     }
 }
 

@@ -525,14 +525,17 @@ is broken.
    entry, data, listing, fetch or grant derived from it, including in
    the OS. Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
-   location keeps C33's own rules. **One exception:**
+   location keeps C33's own rules.
    [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
    and 3, lists what a node may keep to name its object and to check who looked
    it up, and what an open handle may keep to name, compare, narrow and refuse.
    Point 3 is in force from the merge of that record, not before.
    From the merge of the crossing amendment, a node or handle may also keep
    its crossing chain for the lab mount under ADR 0015, and a handle may keep
-   its open's location evidence for each volume on that chain.
+   its open's location evidence for each volume on that chain. For the lab
+   mount under ADR 0015, ADR 0016 point 3 also permits the bounded table of kind-call
+   failure records of first-read-only-mount.md, 5.10, point 1. The records
+   only suppress optional kind calls.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew
@@ -618,9 +621,10 @@ is broken.
    lab mount use the first-read path only as their paragraphs in ADR 0015,
    "Prerequisites" allow. The mount uses its own binding and idle rules
    ([first-read-only-mount.md](first-read-only-mount.md), 5.10 and 5.11).
-   The [single-threaded mount](#the-single-threaded-mount) has its own
-   fence. The daemon-only requirements remain open in [Rx Q28](rx.md#13-open-questions).
-   C16 fences reads in flight even with no cache:
+   C16 fences reads in flight even with no cache. A mount that also
+   services calls while idle uses the [run-wide count below](#the-single-threaded-mount)
+   at the same receive, settlement and submission boundaries.
+   For the daemon:
 
    - Record the fetch's fence at send (object and volume break counters,
      server suspect epoch, socket pause and clock resume generations).
@@ -647,9 +651,6 @@ is broken.
    break, including in the bounded-revalidation branch. Retaining
    anonymous file data for reuse also requires revisiting C20.
    In-flight and submission fencing are required before reuse begins.
-   [Proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) covers only
-   the kept directory trial. It needs idle service, the single-threaded
-   mount's part of Q28 and evidence on the exact revision.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -665,64 +666,64 @@ is broken.
 
 #### The single-threaded mount
 
-One socket lasts the run. Rebinding starts a new owner with nothing kept.
-Run receive, expiry and replies even between requests. Answer only qualified
-calls. A personal mount needs a specified network watch. The trial needs
-[ADR 0018](../adr/0018-kept-listings-lab-trial.md) and its evidence.
-First-read builds keep 5.1.1 and ADR 0015. The daemon waits on [Rx Q28](rx.md#13-open-questions).
+These rules cover an owner that services calls between requests and keeps
+no answer, grant or callback trust between them. Lab permission remains
+under ADR 0015, Prerequisites. The owner alone receives, expires and answers
+calls on one socket. Rebind stops this owner before replacing its socket.
+Use Rx 5.10, point 11 for idle replies. The daemon's loss, overload
+and submission rules stay under Rx Q28.
 
-**One checked count for the run.** Raise it on each of these events
-before use, reply, acknowledgement, refusal, discard or the next input.
+**One checked count for the run.** It survives admission periods. Apply
+each event before taking another input, using a result, or acknowledging,
+refusing, discarding or freeing the affected input. Count repeated events separately.
 
-- **Receive.** Count from octets alone before Rx judges the packet.
-  Only §5.1.1 point 2's exact 65538 datagram is exempt, even on refusal,
-  drop or purge. 206 and 212 join when Q1 fixes their whole requests.
-  Count all other possible initiator DATA once by type and direction,
-  even if malformed, cut before type, missing direction or over limit.
-  Count and apply all breaks and resets (205 even if silent, 211, 213 and §5.6 point 11).
-- **Loss.** Raise immediately on reported receive loss, before losing
-  or freeing an incomplete request (including expiry) and before
-  stopping reads where input can be lost.
-- **Time.** Even local requests run the [owner's `turn()`](seams-and-scheduling.md#54-the-rpc-interface).
-  Sample at entry, after waits and after each datagram. Before use compare
-  each owner sample with the last checked. The first sets the baseline.
-  `Stamp.episodes` and `Stamp.doubt.boot` only rise, covering samples a helper
-  never returns. Advance on either rise or a turn age of at least 1 boot second.
-  Apply due expiry. Only entry resets turn age. Count heartbeat recovery
-  (§7 point 5) once at entry before any send. Publication still counts a 1 s gap
-  or boot-doubt rise first reached during the turn, and never recounts
-  a recovery counted at entry.
-- **Change.** Count observed changes to the client's own addresses or routes,
-  [checked incarnation differences T1–T4](cache.md#562-evidence-age-and-suspicion), entry to closing and service stop.
+| Event | When to raise |
+|---|---|
+| Receive | While Open or Closing, before Rx classifies or drops input, count possible initiator DATA from any address, including malformed or truncated input whose type or direction is missing. Exempt only the exact 65538 question of 5.1.1, point 2, by its full shape, also on refusal. This advance records suspicion for every possible break or reset, including silent 205, before any reply or drop. |
+| Loss | On a receive-loss report, before freeing an incomplete call, and before disabling reads while input can still arrive. These are separate events from the original receive. On resumption drain before sending a new validation or claiming an answer. |
+| Time | Compare every owner clock sample with the last checked sample, including at turn entry, after waits and receives, at each send guard and after attempts, and at claim. The first good sample sets the baseline. A rise in `Stamp.episodes` or `Stamp.doubt.boot` advances before work or expiry. The monotone fields include changes seen by a helper that returned no sample. Advance once on reaching 1 s of boot time since turn entry, including when first noticed on resuming at the next entry. Check the old turn before resetting its age at entry. |
+| Change | On observed changes to the client's own addresses or routes, a [checked incarnation difference](first-read-only-mount.md#56-where-the-volume-is), entry to Closing or service stop. |
 
-On sample failure advance before discard. Sample failure, count exhaustion
-or a known stop ends the run without further recording or delivery.
-Nothing else advances the count. ACK, PING, ABORT, BUSY, duplicate replies,
-silence and loss of trust alone never do (ADR 0006 decision 1).
+Apply each successful sample's due expiry before accepting input or
+sending. At the last check also require the owner ready and the current
+turn less than 1 s old on the boot clock. A fresh turn can recover from a
+gap after its advance. This owner uses the turn check in place of the
+daemon heartbeat of section 7, point 5. A failed sample fences and
+stops the owner before the affected input or queued work is discarded.
+Count exhaustion latches the veto and stops it without wrap. On either
+stop, no more hand-off, successful settlement or device reply is allowed.
+An ACK, PING, ABORT, BUSY, duplicate reply, silence or loss of trust alone
+raises nothing when identified as such. Separate observations of loss
+or change still count.
 
-**Compare after sampling.** Check plans through the last guard of each
-send. Bind each validation to the count before its first possible hand-off.
-Keep it through `post` and retransmissions. Compare on return before use,
-at install, at kept use and at claim. Mismatch fails the fence. If reads
-stop, resume and drain before validating or claiming.
-Drain to `WouldBlock` within first mount §5.10 point 5's budget. Apply the
-rule to the final claim sample, then compare counts and write in one step.
-Keep §7 point 5's readiness and all deadline, grant, permit and closing
-checks. Floods exhaust bounded retries and never return old data. Qualify
-loss before Rx and undetected short sleeps under TC2 in the mount's part of Q28.
+**Request checks.** Bind each fileserver validation to the count and
+admission period after the send sample and before its first possible
+hand-off. Keep them through the post-send sample and retransmissions.
+Check after the fresh sample at every send that uses an earlier plan,
+on return before use, and at request-local install. Compare every
+fileserver ticket used for an object-dependent reply, even an error,
+at claim. Plain location tickets keep their own checks (first mount 5.6,
+point 7). The request owns its tickets and one claim. Another call cannot
+replace an earlier ticket. Before claim, drain to `WouldBlock` without
+sending within first mount 5.10, point 5's budget. Apply the count rule
+to the final sample, then compare and claim before the one write, without
+another input or wait. Check the original deadline, permit, admission,
+cancellation, live binding and grant as well. A retry starts fresh
+validation of the crossed proof before claim, within the original
+deadline and retry bound. A full drain or exhausted retries fails the
+request.
 
-| Case | Order and required result | Planted fault |
+| Case | Required result | Planted fault |
 |---|---|---|
-| Two resets | Reset, keep a new answer, reset again. Fail it before replying, even for silent 205. | Count only the first reset. |
-| In flight | Send, receive a break, then the result. Discard and retry within deadline. Repeat with a retransmission, and with a clock episode first seen at post. | Replace the first count. |
-| Refused input | Fail earlier claims for a refused multipart start, malformed break, 65538 on channel 1, cut type or missing direction. | Require admission or exempt 65538 by number. |
-| Quiet server | Drop an exact 65538 and its repeat in drains. Try quota refusal and reply purge. Finish through EOF at unchanged count amid late ACKs, PING and duplicate replies. ABORT, BUSY and silence separately leave it unchanged. | Count every drop or failed call. |
-| Loss | Expire a prefix at claim, stop and resume reads, refuse a possible break at a limit or report loss. Fence before free, stop, BUSY or discard, immediately on report. | Wait for completion. |
-| Flood | Repeated full drains fail within bounds. | Treat the limit as empty. |
-| Kept use | Repeat losses between pages. Only fresh validation after the last loss can pass. | Check flights only. |
-| Clock gap | First see a wall jump past threshold after idle wait or at claim, boot doubt alone, or a 1 s turn gap in flight. Fail old proof. | Compare only at turn entry. |
-| Clock fault | Fail a sample before work or during idle wait. Stop in bounded turns, send nothing. | Retry the wait. |
-| Change | Stage, then observe a change to the client's own addresses or routes, enter closing or stop. Fence even across reopening. A replacement socket inherits nothing. Stop ends the run. | Wait for input. |
+| Two resets | Start fresh validation after the first reset. The second crosses it, including silent 205. | Count only the first reset. |
+| In flight | Reject a result crossed by a break or a clock change first seen after hand-off, also on a repeat. | Replace the original ticket. |
+| Refused input | A refused multipart start, malformed break, 65538 on channel 1, missing type or missing direction crosses a held ticket. | Count only admitted calls. |
+| Quiet server | Discard or purge exact 65538 without an advance. Late ACK, PING, ABORT, BUSY, duplicate reply and silence leave the count unchanged. | Count every drop or failed call. |
+| Loss | A reported loss, expiry of an incomplete call while idle, or a pause crosses a held ticket before release or pause. | Wait for a complete request or a daemon event. |
+| Flood | A full drain cannot claim a reply. | Treat the limit as empty. |
+| Clock gap | At wake, send or claim, a new episode, boot doubt alone or a turn gap crosses the ticket before work. Recover on a fresh turn. | Check only at entry or use the stamp from preparation. |
+| Clock fault | Fail a sample before work, at a send guard or during idle wait. Stop before discard and send no further packet. | Retry the wait or send. |
+| Change | After staging, observe each qualified incarnation difference, a local route change, closing or stop. Reject the staged result. An equal or missing VL value raises nothing. A replacement owner inherits nothing. | Wait for another datagram. |
 
 #### 5.1.2 The allowlist
 
@@ -1045,6 +1046,9 @@ point 7). The service never sends a datagram itself.
    and no work that grows with the input.
 
 ### 5.6 States and ordering
+
+The daemon uses these records and steps. The direct owner uses
+5.1.1 for its receive, loss and delivery fence.
 
 1. **The callback state record**, one per server key K `[ADR 0004 C32.1:
    Working]`, kept by the cache beside its server entry:
@@ -1618,7 +1622,8 @@ Every value read from a request is untrusted (coding standards rule 2).
    its key's pending advance is not, until the tick runs it (5.6, point
    7).
 5. **Callback service stops or cannot go on** `[OWN]`. The callback
-   loop publishes a `Stamp` when ready and at the end of the first turn
+   loop in the daemon publishes a `Stamp` when ready and at the end of
+   the first turn
    at or after each 250 ms boot-clock deadline. Wake at the deadline
    even when idle. For cached fileserver serves and submissions relying
    on one (5.6, point 2), compare the last stamp with a fresh
@@ -2329,18 +2334,10 @@ release, date, scenario and evidence label EXECUTED.
   supported case needs count 1, the owner decides whether to disclose
   that one address. A translated path or a socket's wildcard bind gives
   no additional address to advertise.
-- **Q6. An incomplete break that expires.** Rx drops an incomplete
-  request at its receive deadline without an event (row E1;
-  [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
-  server, the client never suspects that server for it. How cached data
-  is fenced then is open for the wider service. Fresh reads still
-  need their in-flight fence (5.1.1, point 2; [rx.md](rx.md), Q28). A14
-  assumes that the client learns of the loss by its next call, through a reset of its
-  callback state or an error; it does not close this. Recommendation: an
-  rx.md amendment (class S) that hands the service a notice, with the
-  source, for each expired incomplete request on a service that asks for
-  it, so the service advances the key afterwards. It cannot be "before",
-  since the bytes never arrived; it narrows A14's dependence.
+- **Q6. An incomplete break that expires.** The single-threaded owner
+  advances before release (Rx 5.10, point 9). The daemon's before-release
+  fence remains open in Rx Q28. An expiry without a service event cannot
+  be left to A14.
 - **Q7. Which failures end trust.** 5.6, point 11, counts every failed
   call outcome and every abort code (except ADR 0006's ineligible
   ABORT) as a loss of callback continuity. That is the conservative
@@ -2386,6 +2383,12 @@ release, date, scenario and evidence label EXECUTED.
   install wrote and adopts only if the record's epoch equals it, with a
   test in which another observation writes an epoch with no break
   between a fetch's send and its install.
+
+- **Q12. Strangers' packets.** Determine which datagrams can be proved
+  to carry neither a break nor a reset and may leave the mount count
+  unchanged. Measure the refusal rate under unrelated traffic and
+  forged breaks or resets. Until then use the single-threaded mount's
+  receive rule from any address (ADR 0015, point 6).
 
 ## 14. Review
 

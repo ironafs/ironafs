@@ -6,7 +6,10 @@
 use std::net::Ipv4Addr;
 
 use ironafs_config::{CellName, Protocol};
-use ironafs_rx::{EndpointGeneration, NullClass};
+use ironafs_rx::{
+    EndpointGeneration, NullClass,
+    packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_reply},
+};
 use ironafs_test_support::{Flag, SeededClock, SeededRng};
 use ironafs_time::{AwakeInstant, BootInstant, ClockKind, WallTime};
 
@@ -14,6 +17,14 @@ use super::*;
 use crate::{Call, CallError, Io, Received, time::deadline_after};
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
+
+pub(super) struct Stop;
+
+impl crate::Cutoff for Stop {
+    fn stop(&self, reason: crate::SendCutoff) -> ! {
+        std::panic::resume_unwind(Box::new(reason))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Socket(
@@ -35,6 +46,25 @@ impl Datagram for Socket {
         self.0.push(bytes.to_vec());
         Io::Accepted(())
     }
+}
+
+#[track_caller]
+pub(super) fn reply_to(request: &[u8], body: &[u8]) -> Vec<u8> {
+    let header = Header::decode(request.first_chunk::<HEADER_SIZE>().unwrap()).unwrap();
+    let mut packet = [0; PACKET_MAX];
+    let len = encode_reply(
+        SendHeader {
+            epoch: header.epoch,
+            connection: header.connection,
+            call: header.call,
+            serial: 9,
+            service: header.service,
+        },
+        body,
+        &mut packet,
+    )
+    .unwrap();
+    packet[..len].to_vec()
 }
 
 pub(crate) struct Site {

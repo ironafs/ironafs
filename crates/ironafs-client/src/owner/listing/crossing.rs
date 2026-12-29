@@ -499,6 +499,12 @@ pub(crate) struct CrossingCheck {
     binding_root: FileId,
 }
 
+impl CrossingCheck {
+    pub(crate) fn kind_tickets(&self) -> &[Ticket] {
+        &self.tickets
+    }
+}
+
 impl<D: Datagram> Owner<'_, D> {
     pub(crate) fn prepare_crossing<T>(
         &mut self,

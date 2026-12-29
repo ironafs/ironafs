@@ -585,8 +585,6 @@ C13.2, C13.3: Firm].
    directory alone does not make that cookie stale. If it retains no
    answers, use ADR 0016, point 1, and the mount's fresh-page rules for
    cookies, incarnation and the version/entry-count check, including EOF.
-   [Proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) defines the
-   trial-only exceptions that can end a kept snapshot.
 
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
@@ -624,8 +622,10 @@ C13.2, C13.3: Firm].
    cookie. The name is a `Name`, `.` or `..`; the last two are not the
    invalid names of 5.6, point 7, and 5.12, point 5. The display number
    (`u64`) is for the layer to show as a file number: nothing is looked up
-   by it, and two objects may share one. The kind is absent where the
-   directory does not give it. An entry carries no node id: a listing makes
+   by it, and two objects may share one. The kind is optional. For the
+   first mount its source and use are in
+   [first-read-only-mount.md](first-read-only-mount.md#59-listing-a-directory),
+   5.9. An entry carries no node id: a listing makes
    no node, and the binding gets no reference to forget [OWN].
 
 ### 5.6 Binding operations, and the rules every operation keeps
@@ -695,9 +695,7 @@ C13.2, C13.3: Firm].
    time records whether the server supplied it (N47, point 6). A value from the
    server that the contract cannot carry (a name that is not a `Name`, a
    link target over its cap, a time outside C38's range) fails the
-   operation with `Protocol` (5.12, point 5). A kept page in [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md)
-   still returns names from its checked snapshot and uses the existing
-   page and error values.
+   operation with `Protocol` (5.12, point 5).
 8. **Reserved operations are present and refused.** Copy-range (with or
    without the clone flag), allocate, punch, extended-attribute writes and
    removals, the named-stream selector in `open`, and rename flags
@@ -1814,6 +1812,11 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   - a handle is opened on a node after a failed purge made it stale.
 
   The settlement must also cover these cases:
+  - General submission must reject an expired grant or a changed network
+    generation at claim, including across a wait (#496; C23, points 1
+    and 2). The network watch that supplies those observations is open
+    under #97. The fresh single-threaded path checks its own deadline
+    and ticket under first-read-only-mount.md, 5.2 and callbacks.md, 5.1.1.
   - Once a request is claimed, it sends no change to a server. After a
     change is sent, no error may invite a repeat. This holds for cancel,
     deadline, teardown, share conflicts and budget exhaustion (`Busy`).

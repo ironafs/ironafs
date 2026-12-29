@@ -467,7 +467,7 @@ impl HandleUse<'_> {
         version: DataVersion,
         directory: &Directory,
         budget: ListingBudget,
-    ) -> Result<Listing, VfsError> {
+    ) -> Result<(Listing, Vec<FileId>), VfsError> {
         check_slot(self.reserved.as_ref())?;
         self.check_right(KeptRight::List)?;
         let HandleState::Directory(snapshot) = &self.record.state else {
