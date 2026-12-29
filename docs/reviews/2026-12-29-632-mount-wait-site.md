@@ -143,6 +143,8 @@ The workflow asks for a whole-change read in a fresh session, because `main` was
 
 **Carried forward over #641 and #642.** `main` moved to `0e65ced3a17735e647d66e4e21e9ff25e58cb404`. The join (`700bc1321046bb80a2a2089ab25b93186813ae27`, tree `2a1b188daf12a4af40f866fed5abcf5f443c4740`) had no conflict. This change's added and removed lines are the same as before it, and `main` brought in documents only, so no code, fuzz or workflow file differs from the ones that were read. The two sides share one file, `seams-and-scheduling.md`: #641 changed there which crates `ironafs-rx` may depend on, and 5.7a, which governs this wait, is unchanged. #642 records what a lab run showed of servers. READ by the maintainer's session; the whole-change read was not repeated.
 
+**And over #643.** `main` moved to `6ba61f1775c83637c71ce00b5de7f71dfd86ba5e`. The join (`f997ece8c09bce3e3ccdcbbd0b0d27e1c771dc63`, tree `716d7fe94786de89c6fd59f808ffc0bdb3b28f36`) had no conflict, the two sides have no file in common, and `main` again brought in documents only. #643 says which received packets count against a read. This wait reports which descriptor is ready and looks at no packet. READ by the maintainer's session; the whole-change read was not repeated.
+
 ## Consistency pass
 
 Commit: c50881e38c9f6bcd46376dfe1a12b812448fc6b7
