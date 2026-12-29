@@ -67,7 +67,7 @@ It found nothing against the code, the tests or the contract text. It checked ev
 - in `ironafs-sim`: `sched.rs`, its tests and `sched/task.rs`;
 - in `ironafs-client`: `calls.rs`, `send_limit.rs` and `transport.rs` of `owner`, their tests, and `tests/it/script.rs`.
 
-`main` was joined twice after this read: at `5a9d41da90a595afb7dae1bd937127147549f920` with the measurement of an aborted FUSE connection (#554, `625a40e7`), and at `578b6b9dd58e63e591b80934568d603fbaf5909c` with the idle service of the lab mount (#66, `28c2866e`). Neither shares a file with this change, and neither changes Rust code. The lines that this change adds and removes stayed the same. So the verdicts are carried forward. The maintainer's session made this comparison. No seat has read the joined tree.
+`main` was joined three times after this read: at `5a9d41da90a595afb7dae1bd937127147549f920` with the measurement of an aborted FUSE connection (#554, `625a40e7`), at `578b6b9dd58e63e591b80934568d603fbaf5909c` with the idle service of the lab mount (#66, `28c2866e`), and at `45fcaf35c60ce2b9422b9bc78abf7246b2b7100c` with the approval of one wait for the Linux mount (#632, `8d9070d1`). Only the last shares a file with this change: it adds section 5.7a and pointers to `seams-and-scheduling.md`, in other places than this change, and 5.7a's rule that a failed clock ends the mount agrees with it. Of the crates it touches only the inventory of `ironafs-os` and one test of it. The lines that this change adds and removes stayed the same. So the verdicts are carried forward. The maintainer's session made this comparison. No seat has read the joined tree.
 
 Its two findings, both contract, are about this record. Both are corrected, and it has not read the corrections:
 
@@ -120,7 +120,7 @@ All counted findings were confirmed. Corrections to lines of the list are not co
 
 ## Consistency pass
 
-Commit: 578b6b9dd58e63e591b80934568d603fbaf5909c
+Commit: 45fcaf35c60ce2b9422b9bc78abf7246b2b7100c
 
 The report is `cargo xtask reuse-report 569afcbd0d132c064dcfb22602f4a2528f19b86e..5ab404104066f5ed6d9fa74d8773f00a3b48c002`, with floor 40 and at most 5 candidates for each definition. It has 23 added or changed definitions, and there is one line for each. It left out lower matches for 8 of them, 39 in all; the line of each says how many ("Cut").
 
@@ -130,7 +130,7 @@ First seat: `gemini:gemini-4-neon-high`, high, wrote the list. Second seat: `cla
 - **Second check, at `73a62df1`, 22 lines.** One line was corrected: the new helper was labelled `[new]` while an older test still held the same code (F3).
 - **Third check, at `5ab40410`, 23 lines.** The eight lines that had changed were read against the code, and the other 15 had not changed. A script compared all identities with the report. No line was corrected, and no finding is open.
 
-The commit named above is the third join with `main`. Its report against `28c2866e` has the same 23 identities, and no file under `crates/` that this change touches differs from `5ab40410`. The maintainer's session compared them by script. No seat read the lines again.
+The commit named above is the fourth join with `main`. Its report against `8d9070d1` has the same 23 identities, and no file under `crates/` that this change touches differs from `5ab40410`. The maintainer's session compared them by script. No seat read the lines again.
 
 The labels are 16 `[reuses]`, 2 `[extends]` and 5 `[new]`.
 
