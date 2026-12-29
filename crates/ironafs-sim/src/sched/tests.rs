@@ -505,6 +505,11 @@ fn an_awake_regression_wakes_only_the_boot_waiter() {
     );
     let outcome = run.finish(failure);
     assert_eq!(outcome.failure, None, "{}", outcome.trace);
+    assert!(
+        !outcome.trace.contains("d2 sched time "),
+        "{}",
+        outcome.trace
+    );
     assert_eq!(
         decisions(&outcome.trace)[2].enabled,
         [Entry::Task(TaskId(0))],
