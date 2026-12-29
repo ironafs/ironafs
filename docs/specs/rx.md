@@ -2263,7 +2263,9 @@ call, so an event the queue does not hold never loses an outcome.
    over: point 6 says what is. For the first-read owner apply the
    [packet rule](callbacks.md#which-datagrams-raise-the-count) here,
    before size, source, routing, connection lookup, feedback or discard.
-   Tell a complete datagram from a truncated prefix. On the
+   A receive that fills the `rx.packet_max` + 1 buffer is over the
+   cap, including a longer datagram cut to that length. Its prefix
+   holds octet 20. Truncation before type is a stand-in case. On the
    single-threaded idle path also apply the
    [loss and clock rules](callbacks.md#the-single-threaded-mount),
    including on failed samples and in the last drain.
@@ -4647,7 +4649,7 @@ fields and comparisons.
     both ends through the next completed call. Show which losses are
     visible before claim, including when the drop report needs a later
     datagram. An empty receive proves only that the socket is drained.
-    The model and mount tests distinguish that from loss before Rx.
+    The model marks unreported loss as lost and refuses success.
     Observed loss crosses earlier proof before claim. Unreported loss
     and a short unobserved suspend still owe evidence. Until the exact
     build can detect or rule out such loss before claim, no reachable

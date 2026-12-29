@@ -220,9 +220,10 @@ purges, writes, other systems or layers in their own process.
       count and admission period. A changed or mismatched ticket gives
       `Stale`. A link held for deferred retirement (5.10, point 2) is
       still checked for liveness and permission here.
-      Compare the count taken at first hand-off and checked at settlement.
+      Compare the count now, after the final drain in point 7.1,
+      with the count bound at first hand-off.
       The [receive rule](callbacks.md#which-datagrams-raise-the-count)
-      applies through the final drain. The count supplements the object,
+      applies through that drain. The count supplements the object,
       volume, server and submission checks in callbacks.md, 5.1.1.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
@@ -1564,7 +1565,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F89 | give the request 1,750 ms left at the fit sample and keep a handed batch silent. Separately set the send margin above an otherwise eligible kind interval or make each deadline calculation fail alone. Observe the decision at fit, before submission to the owner | the kind deadline is 750 ms after the fit sample and bounds the silent call. The margin fails at fit. Each arithmetic failure rejects deadline construction before the interval or send checks. The refusal cases leave all kinds unknown with no submission, hand-off or kind failure recorded | kind deadline construction | use a full second despite the request deadline, rely on the owner's later margin check or use unchecked arithmetic |
 | F90 | cross a held fileserver page ticket while Batch 1 is active. Separately cross it after fit and before Batch 1 starts, and after Batch 1 settles cleanly but before Batch 2 starts, so the next kind call has no crossed ticket of its own. In each case keep the next batch ready within the send bounds | no hand-off for Batch 1 when crossed before it starts, or for Batch 2 in either of the other cases. The original page fails the last check with `Stale` | held page tickets before each batch | defer the page ticket check until claim or check only the kind call's ticket |
 | F91 | make the driver fit zero entries on a `Continues` page | `EINVAL` with no call to `directory_kinds` | D zero fit | ask for kinds at zero fit or encode an empty success |
-| F92 | run the callback packet and loss cases in callbacks.md, 5.1.1, in the idle-service model and on the mount's service loop. Make a break first readable in the final drain, then repeat with only the harmless control. Sustain a burst of harmless control packets through the drain budget | the late break crosses the held count. The harmless control succeeds when the drain comes to rest. A full drain refuses even when no packet raises the count. A queue that emptied after losing a break gives no loss proof (Rx Q28) | receive through claim | snapshot before draining, mistake the drain limit for empty, or equate drained with loss-free |
+| F92 | run callbacks.md 5.1.1's packet and loss cases in the model and on the service loop. Repeat with a break, a loss report or just the harmless control in the final drain. Fill a drain with uncounted input | the break or report crosses the ticket. The control succeeds if the drain rests. A full drain refuses. The model marks unreported loss as lost and refuses success (Rx Q28) | receive through claim | compare before draining, treat the limit as empty, or equate drained with loss-free |
 
 ## 8. Security
 
@@ -1603,8 +1604,8 @@ Section 1 names the section that keeps each; these are the tests.
 | C13.1 | F9, F11, F12, F15, F29 to F32 |
 | C13.2 | F24, F28 |
 | C13.4 | K `passed_descriptor_reads` |
-| C16.1, C16.2 | F18, F19, F21, F25, F39, F71, F78, F84, F88, F90 |
-| C16.3 | F2, F5 to F8, F18, F74, F78, F85 |
+| C16.1, C16.2 | F18, F19, F21, F25, F39, F71, F78, F84, F88, F90, F92 |
+| C16.3 | F2, F5 to F8, F18, F74, F78, F85, F92 |
 | C18.1, C18.7 | F15, F55 |
 | C19.1, C20.1 as ADR 0016, point 3, narrows it | F20, F76, F79, F80; `nothing_is_reused`: each answer comes from its own request's calls. The kept kind-call record rests on the same point, as amended for #625 |
 | C22.2, C22.6 | F22, F24, F76, F79, F80 |
@@ -1619,6 +1620,7 @@ Section 1 names the section that keeps each; these are the tests.
 | L4.1, L4.3, L5.1 to L5.3 | tests that exist: in `ironafs-fuse` those of the INIT, OPEN and OPENDIR replies and `entry_and_attr_timeouts_are_zero`; in `ironafs-os` the mount options of `the_mount_serves_a_getattr_request` |
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48, F74, F78, F88 |
+| ADR 0015, point 6 | F92 |
 | ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, on the exact run revision |
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
