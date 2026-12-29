@@ -14,16 +14,16 @@ use crate::dump::harness::NOBODY;
 
 const IN_HEADER: usize = 40;
 const OUT_HEADER: usize = 16;
+// Leave room for a 64 KiB page and headers, above the UAPI minimum.
+const REQUEST_BUFFER: usize = 128 * 1024;
 const INIT: u32 = 26;
 const GETATTR: u32 = 3;
 const STATX: u32 = 52;
 const ENOSYS: i32 = 38;
 
-/// Serves INIT and one root GETATTR on the mounted device.
-pub(super) fn serve_getattr(mut device: &File, uid: u32, gid: u32) {
-    // The UAPI requires at least 8 KiB. Leave room for a 64 KiB page
-    // and the headers on platforms with larger pages.
-    let mut request = vec![0_u8; 128 * 1024];
+/// Answers the mounted device's first request.
+pub(super) fn serve_init(mut device: &File) {
+    let mut request = vec![0_u8; REQUEST_BUFFER];
     let (opcode, unique) = read_request(&mut device, &mut request, 16);
     assert_eq!(opcode, INIT);
     assert_eq!(u32::from_ne_bytes(request[40..44].try_into().unwrap()), 7);
@@ -34,12 +34,18 @@ pub(super) fn serve_getattr(mut device: &File, uid: u32, gid: u32) {
     init[4..8].copy_from_slice(&9_u32.to_ne_bytes());
     init[20..24].copy_from_slice(&4096_u32.to_ne_bytes());
     reply(&mut device, unique, 0, &init);
+}
 
+/// Answers one root GETATTR. If the kernel tries STATX first, the caller
+/// can wait again after the refusal before the next read.
+pub(super) fn serve_getattr(mut device: &File, uid: u32, gid: u32, after_statx: impl FnOnce()) {
+    let mut request = vec![0_u8; REQUEST_BUFFER];
     let (mut opcode, mut unique) = read_request(&mut device, &mut request, 16);
     // Some kernels send STATX before GETATTR. Decline it once and require
     // the actual GETATTR to obtain the attributes checked by the test.
     if opcode == STATX {
         reply(&mut device, unique, -ENOSYS, &[]);
+        after_statx();
         (opcode, unique) = read_request(&mut device, &mut request, 16);
     }
     assert_eq!(opcode, GETATTR);

@@ -81,6 +81,8 @@ mod stand_in_errno;
 #[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
 mod fdpass;
 mod peer;
+#[cfg(any(test, target_os = "linux"))]
+mod poll_mount;
 mod poll_read;
 mod random;
 // The EINTR retry, used by the Linux sites and by the tests on every
@@ -103,7 +105,13 @@ mod linux_mount;
 #[cfg(target_os = "linux")]
 mod linux_peercred;
 #[cfg(target_os = "linux")]
+mod linux_poll_layout;
+#[cfg(target_os = "linux")]
+mod linux_poll_mount;
+#[cfg(target_os = "linux")]
 mod linux_poll_read;
+#[cfg(all(miri, target_os = "linux"))]
+mod linux_poll_stand_in;
 #[cfg(target_os = "linux")]
 mod linux_random;
 #[cfg(target_os = "linux")]
@@ -136,6 +144,8 @@ pub use linux_mount::mount_fuse;
 #[cfg(target_os = "linux")]
 pub use linux_peercred::peer_credentials;
 #[cfg(target_os = "linux")]
+pub use linux_poll_mount::poll_mount;
+#[cfg(target_os = "linux")]
 pub use linux_poll_read::poll_read;
 #[cfg(target_os = "linux")]
 pub use linux_random::fill_random;
@@ -145,6 +155,8 @@ pub use linux_statvfs::available_space;
 pub use linux_udp6::udp6_socket;
 pub use mem_wipe::wipe;
 pub use peer::{PeerCredentials, PeerError};
+#[cfg(any(test, target_os = "linux"))]
+pub use poll_mount::{PollMount, PollMountError, PollMountFlags, PollMountRoles};
 pub use poll_read::{PollFlags, PollRead, PollReadError};
 pub use random::RandomError;
 pub use space::SpaceError;
