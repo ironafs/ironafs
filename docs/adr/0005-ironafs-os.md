@@ -1061,9 +1061,9 @@ header here. The cell does not replace any platform proof.
     live through the call. The source and type are constants. The options
     string is built by the wrapper from typed values only (the borrowed
     descriptor's number, the root mode in octal, the ids in decimal, and
-    a typed shared or personal choice), never from caller text. Append
-    `allow_other` for the shared mount only. The target path is rejected if
-    it holds a NUL. The flags are the two constants. The descriptor is
+    a typed shared/lab or personal choice), never from caller text. Omit
+    `allow_other` for the personal mount of ADR 0020 only. A target with
+    a NUL is refused. The flags are the two constants. The descriptor is
     borrowed for the call, so it is open while the kernel looks it up. A
     non-zero return is an error. The call needs `CAP_SYS_ADMIN`, so only
     the privileged mount step of L7, point 1, can succeed with it; which
