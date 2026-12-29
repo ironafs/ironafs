@@ -92,7 +92,7 @@ pub enum SchemaErrorKind {
     Unreadable,
     /// The caller's trust check failed.
     Untrusted,
-    /// Drop-in source count exceeded the cap.
+    /// Directory source count exceeded the cap.
     TooMany,
     /// Unknown key for the layer.
     UnknownKey,
@@ -134,13 +134,27 @@ pub enum SchemaErrorKind {
     },
     /// Two decoded spellings name one canonical cell in a source.
     CellAlias,
-    /// A canonical key is assigned twice in the local layer.
+    /// A canonical key is assigned twice in one layer.
     DuplicateKey,
     /// A validator bound was exceeded.
     LimitExceeded,
+    /// Managed policy disappeared.
+    PolicyAbsent,
+    /// A minimum is not a plain release triple.
+    InvalidVersion,
+    /// A minimum is newer than the client release.
+    NewerMinimum,
+    /// An envelope path does not have schema-path form.
+    InvalidRequirementPath,
+    /// A required path is unknown or cannot be required.
+    UnknownRequirement,
+    /// A known required path has no explicit policy witness.
+    MissingRequirement,
+    /// The withdrawal directive accompanies managed policy settings.
+    MixedDirective,
 }
 
-/// The first refusal of a source or the bounded local input.
+/// A refusal of a source or a whole configuration layer.
 #[derive(PartialEq, Eq)]
 pub struct SchemaError {
     pub(super) kind: SchemaErrorKind,
@@ -246,6 +260,15 @@ impl fmt::Display for SchemaError {
             )?;
         }
         formatter.write_str(": ")?;
+        match (self.layer, self.kind) {
+            (Layer::Policy, SchemaErrorKind::TooMany) => {
+                formatter.write_str("too many policy sources: ")?;
+            }
+            (Layer::Policy, SchemaErrorKind::Untrusted) => {
+                formatter.write_str("untrusted policy source: ")?;
+            }
+            _ => {}
+        }
         if let Some(path) = &self.path {
             render_path(path, formatter)?;
             formatter.write_str(": ")?;
@@ -417,6 +440,39 @@ pub(super) fn syntax_error(layer: Layer, source: SourceName, error: SyntaxError)
             position,
         }),
         source,
+        path: None,
+        expected,
+        hint,
+        suggestions: Vec::new(),
+    }
+}
+
+pub(super) fn source_failure(
+    layer: Layer,
+    kind: SchemaErrorKind,
+    source: SourceName,
+) -> SchemaError {
+    let (expected, hint) = match (layer, kind) {
+        (_, SchemaErrorKind::Unreadable) => {
+            ("a readable source", "check that the source can be read")
+        }
+        (_, SchemaErrorKind::Untrusted) => (
+            "a trusted source",
+            "check source ownership, permissions and file type",
+        ),
+        (Layer::Policy, SchemaErrorKind::PolicyAbsent) => (
+            "the previously managed policy",
+            "restore the policy at the expected directory",
+        ),
+        (Layer::Policy, _) => ("at most 64 policy files", "remove excess policy files"),
+        (Layer::Local, _) => ("at most 64 drop-ins", "remove excess drop-ins"),
+    };
+    SchemaError {
+        kind,
+        layer,
+        source,
+        position: None,
+        related: None,
         path: None,
         expected,
         hint,

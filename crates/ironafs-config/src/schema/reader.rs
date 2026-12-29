@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::iter;
 
 use super::catalogue::{self, ROWS, Row, SOURCES_MAX, UNKNOWN_REPORTED_MAX, ValueRule};
-use super::diagnostic::{cell_kind, syntax_error};
+use super::diagnostic::{cell_kind, source_failure, syntax_error};
 use super::value::string;
 use super::{
     ConfiguredCell, DirectoryFailure, FileOutcome, Ignored, IgnoredKind, Layer, LocalLayer,
@@ -157,27 +157,7 @@ impl<'a> Validator<'a> {
 
     fn source_failure(&mut self, kind: SchemaErrorKind, source: &SourceName) {
         if self.first.is_none() {
-            let (expected, hint) = match kind {
-                SchemaErrorKind::Unreadable => {
-                    ("a readable source", "check that the source can be read")
-                }
-                SchemaErrorKind::Untrusted => (
-                    "a trusted source",
-                    "check source ownership, permissions and file type",
-                ),
-                _ => ("at most 64 drop-ins", "remove excess drop-ins"),
-            };
-            self.first = Some(SchemaError {
-                kind,
-                layer: self.layer,
-                source: source.clone(),
-                position: None,
-                related: None,
-                path: None,
-                expected,
-                hint,
-                suggestions: Vec::new(),
-            });
+            self.first = Some(source_failure(self.layer, kind, source.clone()));
         }
     }
 
@@ -568,12 +548,14 @@ impl<'d> Walk<'_, '_, 'd> {
             key: self.site(entry.key_position()),
             value: entry.value_position(),
         };
-        if let ValueRule::Envelope { field, .. } = row.rule {
+        if let ValueRule::Envelope { field, form } = row.rule {
             // Each of the three fields can occur once in a parsed source.
             if self.validator.envelope.len() < 3 {
                 self.validator.envelope.push(RawEnvelope {
                     field,
                     raw: entry.value().clone(),
+                    path: row.path,
+                    form,
                     origin,
                 });
             } else {

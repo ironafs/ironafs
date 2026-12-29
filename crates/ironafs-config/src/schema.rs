@@ -14,6 +14,7 @@ use crate::{CellName, Position, Value};
 
 mod catalogue;
 mod diagnostic;
+mod policy;
 mod reader;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,11 @@ mod value;
 pub use catalogue::{default_value, is_known, is_restart};
 pub use diagnostic::{
     CellReason, SchemaError, SchemaErrorKind, SyntaxReason, render_cell_refusal, render_path,
+};
+pub use policy::{
+    History, HistoryAction, PolicyDecision, PolicyDelivery, PolicyEnvelope, PolicyFile,
+    PolicyInput, PolicyLayer, PolicyState, ReadFailure, ReleaseVersion, Requirement, Unmanaged,
+    validate_policy,
 };
 pub use reader::{validate_local, validate_policy_source};
 
@@ -146,7 +152,7 @@ pub struct ConfiguredCell {
     pub spelling: String,
     /// Site of the first configuring header.
     pub first: Site,
-    /// Later configuring spellings and sites, in local source order.
+    /// Later configuring spellings and sites, in source order.
     pub additional: Vec<(String, Site)>,
 }
 
@@ -431,20 +437,14 @@ pub struct RawEnvelope {
     /// Envelope field.
     pub field: EnvelopeKey,
     raw: Value,
+    path: &'static str,
+    form: catalogue::EnvelopeForm,
     /// Key and value sites.
     pub origin: Origin,
 }
 
 impl RawEnvelope {
     /// Borrows the decoded syntax value for whole-policy validation.
-    // The delivery validator consumes this borrow within this crate.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "crate-private handoff to policy delivery validation"
-        )
-    )]
     pub(crate) fn raw(&self) -> &Value {
         &self.raw
     }
@@ -493,7 +493,7 @@ impl fmt::Debug for Ignored {
     }
 }
 
-/// The bounded ignored-path evidence from one policy file.
+/// The bounded ignored-path evidence from one policy file or a whole delivery.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unknowns {
     named: Vec<Ignored>,

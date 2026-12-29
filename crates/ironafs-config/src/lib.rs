@@ -44,9 +44,11 @@ pub use syntax::{
 
 pub use schema::{
     CellReason, ConfiguredCell, DirectoryFailure, DnsScope, EnvelopeKey, Families, FileOutcome,
-    Ignored, IgnoredKind, KnownValue, Layer, LocalLayer, LocalOutcomes, LocalRefusal, Origin,
-    PolicyKeys, PolicyValues, Protocol, RawEnvelope, Read, RefusalRules, Rule, SchemaError,
-    SchemaErrorKind, Scope, SecurityKey, SecurityText, Setting, Site, SourceName, SyntaxReason,
-    Unknowns, default_value, has_value, is_known, is_restart, render_cell_refusal, render_path,
-    validate_local, validate_policy_source,
+    History, HistoryAction, Ignored, IgnoredKind, KnownValue, Layer, LocalLayer, LocalOutcomes,
+    LocalRefusal, Origin, PolicyDecision, PolicyDelivery, PolicyEnvelope, PolicyFile, PolicyInput,
+    PolicyKeys, PolicyLayer, PolicyState, PolicyValues, Protocol, RawEnvelope, Read, ReadFailure,
+    RefusalRules, ReleaseVersion, Requirement, Rule, SchemaError, SchemaErrorKind, Scope,
+    SecurityKey, SecurityText, Setting, Site, SourceName, SyntaxReason, Unknowns, Unmanaged,
+    default_value, has_value, is_known, is_restart, render_cell_refusal, render_path,
+    validate_local, validate_policy, validate_policy_source,
 };
