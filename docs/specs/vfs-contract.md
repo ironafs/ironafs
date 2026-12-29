@@ -583,7 +583,8 @@ C13.2, C13.3: Firm].
    the handle keeps:
    - **It keeps the directory's contents.** The cookie is checked against
      those, and a change of the live directory alone does not make it stale
-     [ADR 0004 C22.7: Firm] (issue #496).
+     [ADR 0004 C22.7: Firm] (issue #496). [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) records the
+     trial-only snapshot-ending exceptions.
    - **Nothing may be kept between requests.** Each page is fetched afresh.
      A page from cookie 0 begins a new snapshot, the directory's version and
      entry count. Every later page, the empty last one too, fails with
@@ -699,7 +700,9 @@ C13.2, C13.3: Firm].
    time records whether the server supplied it (N47, point 6). A value from the
    server that the contract cannot carry (a name that is not a `Name`, a
    link target over its cap, a time outside C38's range) fails the
-   operation with `Protocol` (5.12, point 5).
+   operation with `Protocol` (5.12, point 5). A kept page in [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md)
+   still returns names from its checked snapshot and uses the existing
+   page and error values.
 8. **Reserved operations are present and refused.** Copy-range (with or
    without the clone flag), allocate, punch, extended-attribute writes and
    removals, the named-stream selector in `open`, and rename flags

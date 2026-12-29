@@ -1257,6 +1257,11 @@ function, the rights report (point 4), which reads only `caller_access`.
    A denial on the planning status stops the fetch. A server refusal of
    the call is the answer (5.9).
 
+   For the kept-listing trial in [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md),
+   [cache.md](cache.md#7-errors-and-failure) specifies the checks and refusal
+   when a continuation's live status has no grant. The rights evaluator and
+   the ordinary fresh path still use this section.
+
    The case where a server lets a file's owner read
    it without `r` in a directory where the owner has `l` and `i`
    `[V6 fs_setacl(1), "DROPBOXES": UNVERIFIED]` needs the owner and the

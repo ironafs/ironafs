@@ -645,6 +645,9 @@ is broken.
    break, including in the bounded-revalidation branch. Retaining
    anonymous file data for reuse also requires revisiting C20.
    In-flight and submission fencing are required before reuse begins.
+   [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) covers only the kept directory trial. Its revision also
+   needs the idle service, Q28 loss handling and the exact-revision evidence
+   in the proposed ADR.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them

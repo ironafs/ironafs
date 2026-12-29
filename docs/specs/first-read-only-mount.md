@@ -16,6 +16,10 @@ this mount only.
 
 ## 1. What this implements
 
+The table gives the first mount's rules. [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) scopes the
+C22.7 and ADR 0016 listing exceptions to the kept-listing trial, with the
+trial's last-check and page rules in [cache.md](cache.md#563-fill-continuation-and-submission).
+
 | Decision | Its words | Kind | Kept in |
 |---|---|---|---|
 | ADR 0004, C8, points 1 and 2 | "A caller capability is an opaque value the core mints for one binding and one credential context (C40)"; "A layer cannot construct a caller capability or a handle capability, and cannot use one minted for another binding." | Firm | 5.2, 5.7 |
@@ -883,7 +887,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 ### 5.9 Listing a directory
 
 ADR 0016, point 1 (Firm), sets the rule and names its cost. The mechanism is
-this page's `[OWN]` where no other tag stands.
+this page's `[OWN]` where no other tag stands. For an enumeration with a kept
+image under [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md), see [cache.md](cache.md#563-fill-continuation-and-submission).
+The fresh enumerations of that trial still use this section, subject to the
+snapshot endings in the proposed ADR.
 
 1. **Positions.** Each page fetches the whole directory, after replay if
    crossed, and decodes it under the fetch's grant (5.8, point 2). A page

@@ -306,7 +306,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 - **Holder:** a handle, a directory snapshot or a journal record that the
   context holds for the volume; a record with a holder is **pinned**
   (5.2). Where nothing may be kept between requests, a handle and what it
-  keeps by ADR 0016, point 3, are not holders.
+  keeps by ADR 0016, point 3, are not holders. A live kept snapshot in
+  [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) is a holder.
 - **Verify by refetch:** fetching a chunk's byte range again in the
   reader's own context and comparing the bytes with the cached chunk
   (5.6, point 6).
@@ -545,6 +546,9 @@ in this order `[OWN]`:
    `epoch`, is no outcome of this section, and tells no other context anything.
    The first such mount says it in
    [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
+   The kept-listing trial in [proposed ADR 0018](../adr/0018-kept-listings-lab-trial.md) needs a reviewed exception here
+   for its own qualified anonymous incarnation evidence. Its handle and
+   snapshot checks are in [cache.md](cache.md#56-states-and-ordering).
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
