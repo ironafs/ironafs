@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # A pure crate (ADR 0004, C4, point 1): no features, no build script. Its
-# one production dependency is the pure crate that holds the time types.
+# production dependencies supply the byte account and time types.
 # Test helpers arrive only as a dev-dependency.
 [package]
 name = "ironafs-vfs"
@@ -15,6 +15,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ironafs-budget.workspace = true
 ironafs-time.workspace = true
 
 [lints]

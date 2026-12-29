@@ -20,6 +20,7 @@ publish = false
 # standards rule 20), with its version so cargo-deny does not read the path
 # as a wildcard.
 [workspace.dependencies]
+ironafs-budget = { path = "crates/ironafs-budget", version = "=0.0.0" }
 ironafs-client = { path = "crates/ironafs-client", version = "=0.0.0" }
 ironafs-config = { path = "crates/ironafs-config", version = "=0.0.0" }
 ironafs-fuse = { path = "crates/ironafs-fuse", version = "=0.0.0" }

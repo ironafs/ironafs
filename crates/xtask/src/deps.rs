@@ -53,6 +53,7 @@ pub(crate) const CRATES: &[(&str, Kind)] = &[
     ("ironafs-rxgk", Kind::Pure),
     ("ironafs-proto", Kind::Pure),
     ("ironafs-vfs", Kind::Pure),
+    ("ironafs-budget", Kind::Pure),
     ("ironafs-cache", Kind::Pure),
     ("ironafs-auth", Kind::Pure),
     ("ironafs-ipc", Kind::Pure),
@@ -96,7 +97,12 @@ const CLIENT_SIDE: &[&str] = &["ironafs-client", "ironafs-cache", "ironafs-vfs"]
 /// The only workspace crates `ironafs-rx` may use: none of them knows AFS.
 /// `ironafs-events` is not one: Rx reports through its own observer or
 /// typed outcomes.
-const RX_MAY_USE: &[&str] = &["ironafs-xdr", "ironafs-time", "ironafs-crypto"];
+const RX_MAY_USE: &[&str] = &[
+    "ironafs-xdr",
+    "ironafs-time",
+    "ironafs-crypto",
+    "ironafs-budget",
+];
 const CRYPTO_MAY_USE: &[&str] = &["ironafs-time"];
 
 /// What a layer crate never reaches through normal or build dependencies,
@@ -121,8 +127,8 @@ const BEHIND_THE_CORE: &[&str] = &[
 /// The only workspace crates a layer crate depends on directly (ADR 0004,
 /// C4, point 4, and L1): the contract, events, IPC, cryptography and its
 /// own operating-system bindings. A crate one of these depends on, such as
-/// `ironafs-time` under `ironafs-vfs`, is reached through it and is not
-/// listed here.
+/// `ironafs-time` or `ironafs-budget` under `ironafs-vfs`, is reached through
+/// that dependency.
 const LAYER_MAY_USE: &[&str] = &[
     "ironafs-vfs",
     "ironafs-events",
@@ -163,6 +169,7 @@ const THIRD_PARTY: ThirdPartyLists<'static> = &[
     ("ironafs-rxgk", &[]),
     ("ironafs-proto", &[]),
     ("ironafs-vfs", &[]),
+    ("ironafs-budget", &[]),
     ("ironafs-cache", &[]),
     ("ironafs-auth", &[]),
     ("ironafs-ipc", &[]),
@@ -452,7 +459,7 @@ impl Rule {
             }
             Self::RxKnowsAfs => {
                 "ironafs-rx knows nothing of AFS: of the workspace it uses only ironafs-xdr, \
-                 ironafs-time and ironafs-crypto (ADR 0004, C4, point 4)"
+                 ironafs-time, ironafs-crypto and ironafs-budget (ADR 0004, C4, point 4)"
             }
             Self::CryptoBeyondTime => {
                 "ironafs-crypto depends only on ironafs-time (ADR 0004, C5, point 1)"
@@ -589,12 +596,19 @@ impl fmt::Display for Violation {
                      `{line}`",
                     manifest.display()
                 ),
-                DependencyScope::Production => write!(
-                    formatter,
-                    "{}: {name} has no production dependencies (XDR specification, section 3, \
-                     point 6), but its manifest says `{line}`",
-                    manifest.display()
-                ),
+                DependencyScope::Production => {
+                    let contract = if name == "ironafs-budget" {
+                        "process byte account, section 2.3"
+                    } else {
+                        "XDR specification, section 3, point 6"
+                    };
+                    write!(
+                        formatter,
+                        "{}: {name} has no production dependencies ({contract}), but its manifest \
+                         says `{line}`",
+                        manifest.display()
+                    )
+                }
             },
             Self::NoWorkspaceLints { name, manifest } => write!(
                 formatter,
@@ -1103,7 +1117,7 @@ fn dependency_table_violations(workspace: &Workspace, all_kinds: &[&str]) -> Vec
     for member in &workspace.members {
         let scope = if all_kinds.contains(&member.name.as_str()) {
             DependencyScope::All
-        } else if member.name == "ironafs-xdr" {
+        } else if matches!(member.name.as_str(), "ironafs-xdr" | "ironafs-budget") {
             DependencyScope::Production
         } else {
             continue;

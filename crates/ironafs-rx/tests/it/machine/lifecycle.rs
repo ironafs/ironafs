@@ -192,11 +192,7 @@ fn prepared_send_defers_every_input_until_the_correct_resolution() {
         Input::ClockFault,
         Input::Tick,
         Input::Writable,
-        Input::Read {
-            local: LOCAL,
-            peer: PEER,
-            bytes: b"",
-        },
+        raw(b""),
     ] {
         assert_eq!(
             script
@@ -327,14 +323,7 @@ fn missing_clock_ends_other_calls_but_cancel_and_close_take_precedence() {
                 (Failure::Fenced, failure, false)
             }
             2 => {
-                script.step(
-                    None,
-                    Input::Read {
-                        local: LOCAL,
-                        peer: PEER,
-                        bytes: &abort(&req, -2),
-                    },
-                );
+                script.step(None, raw(&abort(&req, -2)));
                 (failure, failure, false)
             }
             3 => {
@@ -417,14 +406,7 @@ fn boot_doubt_only_ends_boot_deadlines_and_pre_is_first_sent() {
     let reply = data(&req, 1, 4, b"awake");
     let mut read = stamp(5);
     read.doubt.boot = 1;
-    script.step(
-        Some(read),
-        Input::Read {
-            local: LOCAL,
-            peer: PEER,
-            bytes: &reply,
-        },
-    );
+    script.step(Some(read), raw(&reply));
     let [
         Notice::Call(CALL, Outcome::Failed(Failure::DeadlineExceeded { clock_failed: true }, true)),
         Notice::Call(CallId(2), Outcome::Completed(reply)),

@@ -1443,6 +1443,73 @@ const POINTER_PLANTS: &[(&str, &str, &[Edit], &str, &str)] = &[
         "call poll occurrence 1, operand 0,",
         VALUE_PROOF,
     ),
+    (
+        "preset_mount_poll_excluded_output",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 0,",
+            "fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 1,",
+        )],
+        "call poll occurrence 1, operand 0,",
+        PREDICATE,
+    ),
+    (
+        "poll_array_longer_than_its_clause",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "    let mut entries = [\n",
+            "    let mut entries = [\n        pollfd { fd: device.as_raw_fd(), events: POLLIN, revents: 0 },\n",
+        )],
+        "call poll occurrence 1, operand 0,",
+        PREDICATE,
+    ),
+    (
+        "poll_array_shorter_than_its_clause",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "        pollfd {\n            fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 0,\n        },\n",
+            "",
+        )],
+        "call poll occurrence 1, operand 0,",
+        PREDICATE,
+    ),
+    (
+        "poll_array_empty",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "    let mut entries = [\n        pollfd {\n            fd: device.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n        pollfd {\n            fd: udp.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n        pollfd {\n            fd: stop.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n        pollfd {\n            fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 0,\n        },\n    ];\n",
+            "    let mut entries = [];\n",
+        )],
+        "call poll occurrence 1, operand 0,",
+        OBJECT_FORM,
+    ),
+    (
+        "poll_array_entry_has_wrong_type",
+        "linux-poll-mount",
+        &[
+            replace(
+                "src/linux_poll_mount.rs",
+                "use abi::{POLLERR, POLLHUP, POLLIN, POLLNVAL, nfds_t, pollfd};",
+                "use abi::{POLLERR, POLLHUP, POLLIN, POLLNVAL, nfds_t, other_pollfd, pollfd};",
+            ),
+            replace(
+                "src/linux_poll_mount.rs",
+                "        pollfd {\n            fd: device.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n",
+                "        other_pollfd {\n            fd: device.as_raw_fd(),\n            events: POLLIN,\n            revents: 0,\n        },\n",
+            ),
+            replace(
+                "src/linux_poll_mount/abi.rs",
+                "pub(super) const POLLIN:",
+                "#[repr(C)]\npub(super) struct other_pollfd {\n    pub(super) fd: c_int,\n    pub(super) events: c_short,\n    pub(super) revents: c_short,\n}\n\npub(super) const POLLIN:",
+            ),
+        ],
+        "call poll occurrence 1, operand 0,",
+        OBJECT_FORM,
+    ),
 ];
 
 fn object_cases(
@@ -2639,6 +2706,13 @@ linux_gnu|linux-fdpass|linux_fdpass::send_message|call sendmsg|1|1|pointee(sendm
 linux|linux-mount|linux_mount::mount|call mount|1|-|-
 linux|linux-mount|linux_mount::mount|call mount|1|3|arg(mount, 3, bits(MS_NOSUID, MS_NODEV))
 linux|linux-mount|linux_mount::mount|call mount|1|2|pointee(mount, 2, c_string(\"fuse\"))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|-|-
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|1|arg(poll, 1, one_of(3, 4))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|2|arg(poll, 2, at_least(1))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|2|arg(poll, 2, at_most(250))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|0|pointee(poll, 0, length(4))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|0|pointee(poll, 0, every_field(events, eq(POLLIN)))
+linux|linux-poll-mount|linux_poll_mount::poll_fds|call poll|1|0|pointee(poll, 0, every_field(revents, eq(0)))
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|-|-
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|1|arg(poll, 1, eq(1))
 linux|linux-poll-read|linux_poll_read::poll_fd|call poll|1|2|arg(poll, 2, eq(1))

@@ -499,7 +499,7 @@ a cell name (5.3.1).
 
 | Path | Type | Range | Default | Layers | Applies | Source |
 |---|---|---|---|---|---|---|
-| `cache.size_max` | byte count | 5.3.5 | 1 GiB (1,073,741,824), decided (Q4) | F, P | reload, as a lowered or raised soft cap (point 1) | issue #93 ("cache size"); C27, points 4 and 8 |
+| `cache.size_max` | byte count | 5.3.5 | 1 GiB (1,073,741,824), decided (Q4) | F, P | reload, as a lowered or raised soft cap on clean cache bytes (point 1) | issue #93 ("cache size"); C27, points 4 and 8 |
 
 1. It is the total of resident clean bytes the cache may hold, across all
    accounts and the pool. The per-account floors and caps of C27, point

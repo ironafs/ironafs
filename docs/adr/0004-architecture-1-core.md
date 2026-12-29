@@ -150,7 +150,8 @@ every filesystem operation into a hand-written continuation.
 
 **Working.** Revisit if: a boundary below forces a dependency that point 4
 forbids, the first implementation of a crate shows it has no content of
-its own, or no log sink outside Linux still needs a site in `ironafs-os`
+its own, the process account cannot remain a dependency-free counter,
+or no log sink outside Linux still needs a site in `ironafs-os`
 (then the safe log transport could live in a crate without `unsafe`).
 For `ironafs-disk` (point 3), also revisit if: a second production
 driver needs fault or crash-point entry points (then a fault-provider
@@ -159,6 +160,8 @@ edge point 3 does not list, or #99 closes with the crate still in its
 gate-only phase. The gate-only phase does not fire the "no content of its
 own" trigger: it is the first phase of a crate whose content the seams
 specification fixes (5.2, point 4).
+Revisit the clock driver's home if a supported target needs a wait
+mechanism that cannot sit behind the existing seam.
 
 1. **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
    decode:
@@ -170,6 +173,7 @@ specification fixes (5.2, point 4).
    | `ironafs-rxkad`, `ironafs-rxgk` | the security classes |
    | `ironafs-proto` | volume location, file service, callback and protection types and their generated codecs; the AFS directory format; wire time conversion (C38) |
    | `ironafs-vfs` | the contract (C7), including the name codec (L24, L25, L29) |
+   | `ironafs-budget` | the process byte account and its reservations; no production dependencies, I/O or filesystem vocabulary |
    | `ironafs-cache` | pure state: coherency, fencing, rights, chunk map, location entries, lock table, node table, eviction, journal records |
    | `ironafs-auth` | token types and the token store; `aklog` logic behind a Kerberos interface |
    | `ironafs-ipc` | the IPC framework and both roles (C44, C45) |
@@ -213,8 +217,24 @@ specification fixes (5.2, point 4).
    | `ironafs-cloudfiles` | the Windows replica, later and optional (L27) |
    | `ironafs-gss` | Kerberos and GSS through each system's own library |
    | `ironafs-os` | small operating-system bindings (C5), and the safe transport that carries encoded events to the operating system's log sinks (O8) |
+   | `ironafs-clock` | the safe production `Clock` driver, first for the one-thread Linux mount (C37) |
    | `ironafs-disk` | the `Disk` driver over `std::fs` ([seams specification](../specs/seams-and-scheduling.md), 5.2, point 4), built in two phases (below) |
    | `ironafsd`, `ironafs-cli` (the `afs` binary), `xtask` | the binaries and the repository's automation, including the generators for `ironafs-proto`, `ironafs-ipc` and `ironafs-events` |
+
+   The clock driver inherits the workspace's unsafe ban and has no build
+   script or features. Its only normal dependencies are `ironafs-time`
+   and, under `cfg(target_os = "linux")` first, `ironafs-os`. Later targets
+   join with their raw pairs. It has no build dependencies. For its own
+   tests and #156 conformance it may use `ironafs-test-support` as its sole
+   development dependency.
+
+   Only the composing programs `ironafs-rx-lab` and, later, `ironafsd`
+   may declare a normal edge to the clock driver. No crate declares a
+   build edge to it. A development edge to it is allowed only for a
+   timed-benchmark target, which passes the production awake clock to the
+   harness ([test strategy](../specs/testing.md#56-benchmarks), 5.6, point 2).
+   Review keeps that purpose. `ironafs-test-support`, `ironafs-sim`,
+   `ironafs-cli` and `xtask` declare no edge to it of any kind.
 
    The transport that carries encoded events to the operating system's
    log sinks (O8) is one small safe module in `ironafs-os`, shared by
@@ -340,7 +360,14 @@ specification fixes (5.2, point 4).
      layer may depend on `ironafs-vfs`, `ironafs-events`, `ironafs-ipc`,
      and its own operating-system bindings under their ADR, and uses
      cryptography only through `ironafs-crypto`;
-   - `ironafs-rx` knows nothing of AFS;
+   - `ironafs-rx` knows nothing of AFS. Its workspace closure is limited
+     to `ironafs-xdr`, `ironafs-time`, `ironafs-crypto` and
+     `ironafs-budget`;
+   - the cache and composition may use the account in `ironafs-budget`
+     directly. A layer gets its types through `ironafs-vfs`, which
+     depends on and re-exports them from that leaf.
+     Enforce the leaf and the existing transitive layer exclusions in
+     `check-deps`;
    - no pure crate, no layer crate and not `ironafs-client` reaches
      `ironafs-disk` through normal or build dependencies;
    - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
@@ -369,10 +396,11 @@ specification fixes (5.2, point 4).
    specification; we propose a pure codec beside `ironafs-proto` and its
    socket in `ironafs-net`.
 7. The `Clock` and `Rng` interfaces and the time types are in
-   `ironafs-time` (point 1). The production clocks are in `ironafs-os`
-   (C37), and the production `Rng` is the cryptographic random source
-   behind `ironafs-crypto` (C5, point 1). The simulator is a test-only
-   workspace crate, `ironafs-sim`, which is never shipped. The state
+   `ironafs-time` (point 1). The production `Clock` is in `ironafs-clock`
+   over raw reads from `ironafs-os` (C37). The production `Rng` is the
+   cryptographic random source behind `ironafs-crypto` (C5, point 1).
+   The simulator is a test-only workspace crate, `ironafs-sim`, which
+   is never shipped. The state
    directory's format marker (N8) is in `ironafs-cache`, beside the
    journal record formats (N32).
 
@@ -478,7 +506,9 @@ interface can replace one.
    of the callback service (C34, point 2), the free-space query of
    C27, point 3, network-change notification (C23, point 2), and the
    bounded Linux socket readability wait of
-   [ADR 0005 sheet 30](0005-ironafs-os.md#2-the-closed-list) (#626); the
+   [ADR 0005 sheet 30](0005-ironafs-os.md#2-the-closed-list) (#626), and
+   the finite wait on a Linux mount's descriptors
+   ([ADR 0005 sheet 31](0005-ironafs-os.md#2-the-closed-list), #632); the
    service controls; the log calls of O8, with a safe module that
    carries encoded messages to the operating system's log sinks; the
    dump controls of O25 and O26; on Linux, the role ID and
@@ -544,11 +574,13 @@ sections 8 and 9), so the gate is where that risk is met.
 
 **Working.** Revisit if: building a layer shows an operating-system request
 that fits none of the three kinds, or needs a caller the kind does not
-carry.
+carry, or a layer needs to pass account state across a process boundary.
 
 1. The core's interface and its types live in `ironafs-vfs`: callers,
    handles, node ids, attributes, ACLs, errors, invalidations and the name
-   codec.
+   codec. For an in-process layer it also re-exports the account,
+   reservation and error types (C4, point 4). Composition supplies the
+   same account to the layer and the core when they share a process.
 2. **Caller operations** carry a caller capability (C8). They are: lookup,
    get attributes, access, rights, open (with disposition and share
    access, so an SMB create is one atomic call), open directory, create,
@@ -703,7 +735,8 @@ rules out.
 
 **Working.** Revisit if: the M2a kernel tests show a kernel mishandles two
 node ids for one file under different anchors, or a layer needs node ids
-that outlive the daemon.
+that outlive the daemon. Revisit point 10 before admitting a second
+credential context or binding.
 
 1. A node id is 64 bits. It maps to a key of cell, volume, vnode and
    uniquifier, plus an **anchor**: how the volume was entered (the dynamic
@@ -739,7 +772,11 @@ that outlive the daemon.
 10. **A full node table.** Each node a layer pins is charged to the
     pinning context's budget (C27, point 4). A new pin over that budget, or
     in a table that is full, is refused with a retryable error (busy).
-    Pinned nodes are never evicted to make room.
+    Pinned nodes are never evicted to make room. With one reader, one
+    credential context, one binding and no pool, the process account
+    serves as that context's byte budget. The node table separately
+    keeps its entry cap. Its charge includes the reserved capacity of
+    both indexes, including room reserved for an unpublished node.
 
 Why: a kernel assumes a directory has one parent, and AFS lets a volume be
 mounted anywhere. The alias handling is reasoned, not tested; the M2a tests
@@ -1400,7 +1437,8 @@ item.
 
 **Working.** Revisit if: M2a measurements show the filesystem-as-index
 layout or the eviction policy misses its targets on a supported
-filesystem.
+filesystem. Revisit point 4 before adding another credential context,
+shared residency, or any resource that uses the deferred quotas.
 
 See the lab trial exception in [ADR 0019](0019-kept-listings-lab-trial.md).
 
@@ -1426,6 +1464,18 @@ See the lab trial exception in [ADR 0019](0019-kept-listings-lab-trial.md).
    journal bytes, fetches in flight and admission rate. Each is reserved
    before the resource is allocated. Back-pressure falls on the account
    that uses the resource. Idle contexts are evicted first.
+
+   In the one-reader, one-context, no-pool phase, the process account
+   is the sole local account for resident memory. Its ceiling and the
+   individual table, call and queue caps apply together. Account floors,
+   resident soft caps and separate context quotas begin before more than
+   one context competes for residency. A pool begins with its own quota
+   before any pooled residency, and dirty, journal or other absent
+   resource classes gain their caps before admission. The process account
+   includes the reserved capacity of live allocations once, including
+   both allocations during a move, and keeps safety capacity for its
+   named owners. `cache.size_max` governs clean cache bytes. See the
+   [process byte account](../specs/process-byte-account.md).
 5. Residency figures per namespace are for administrators only.
    Documented residuals: latency and admission failures show that someone
    is using the cache, and a reader authorised for a pool file can tell
@@ -1864,21 +1914,31 @@ bypass the daemon `[DRV-008]`, which would defeat revocation (C15).
 
 **Working.** Revisit if: the M2 sleep, hibernation, Modern Standby and
 VM-pause tests show a clock below does not behave as its documentation
-says, or a supported target lacks a valid pair.
+says, a supported target lacks a valid pair, or a suspend test shows an
+OS request's deadline did not count suspended time.
+Revisit the wait mapping if the daemon cannot meet its wake bound with
+the watch protocol and bounded resampling.
 
 1. The `Clock` interface gives three clocks:
    - a **boot clock that counts suspend,** for every deadline a server
-     grants: callbacks, tokens, location lifetimes, locks;
+     grants (callbacks, tokens, location lifetimes, locks) and the
+     deadline of every request from the operating system (C39, point 3);
    - an **awake clock that excludes suspend,** for round-trip and
      retransmission timers;
    - **wall time,** only for AFS timestamps and for token expiry as the
      protocol states it.
-2. The pairs, behind `ironafs-os` (C5):
+2. The raw pairs, read and converted to checked nanoseconds by
+   `ironafs-os` (C5 and [ADR 0005](0005-ironafs-os.md#2-the-closed-list)):
    - Linux: `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` `[DES-012]`;
    - macOS: `CLOCK_MONOTONIC_RAW` and `CLOCK_UPTIME_RAW`, read with
      `clock_gettime_nsec_np` `[DES-013]` `[DES-014]`;
    - Windows: `GetTickCount64` `[DES-016]` and
      `QueryUnbiasedInterruptTimePrecise` `[DES-015]`.
+   Linux supplies the first pair. The macOS reads give nanoseconds.
+   Windows must check the conversion from milliseconds and 100 ns
+   units respectively. Those targets need their own binding and
+   behaviour evidence before use. The driver takes wall time from
+   `std::time::SystemTime` with checked conversion to `WallTime`.
 3. Rust's `Instant` is used for neither.
 4. **Suspend detection.** Each awake-clock sample is bracketed by two
    boot-clock reads, in 64-bit nanoseconds with checked arithmetic. If
@@ -1898,6 +1958,32 @@ says, or a supported target lacks a valid pair.
 6. The client never sets the system clock.
 7. Documented residual: a VM restore that rolls back every observable
    clock together can escape detection.
+8. A local wrapper in `ironafs-clock` implements `Clock`. It owns the
+   sample history, failure episode and doubt counts per instance. The
+   pure deadline records its own latch. One client shares one instance
+   across its serving threads. Judge a `Stamp` or `Deadline` only on the
+   instance that made it, including both stamps when building a deadline.
+   The lab's independent watcher and cutoff use plain instants across
+   instances and end the process on a fault they see. Separate processes
+   share no clock state. Review of each composing program keeps these
+   rules. The types carry no instance guard.
+
+   The core applies the trust and deadline consequences through the seam.
+   Only the driver may bypass it to read raw clocks for client use. The
+   clock type and host constructors exist only on targets with a raw pair
+   (Linux first). The polling constructor comes first. The threaded wait
+   adds a second constructor and the public method `refused_registrations`
+   on the clock type, returning the threaded instance's refusal count.
+   Construction fixes the wait without a feature or runtime switch.
+   Constructors take no sample and cannot fail. The composing program
+   must obtain C37.5's valid sample to start. On all targets the driver
+   exposes one pause of the length asked for a composing
+   program's helper threads, which reads no clock, moves no count and
+   judges no deadline. The raw source, host reads and wall read are private. Scripted
+   cases are unit tests in their own file (coding standards rule 15).
+   The bindings and their tests retain their raw reads for binding evidence.
+   The [seams specification](../specs/seams-and-scheduling.md#53-waiting-the-one-blocking-primitive)
+   gives the single-thread and daemon wait mappings.
 
 Why: a callback or a token granted for an hour is not valid after a night
 asleep, and a retransmission timer must not fire a burst on waking. No

@@ -161,7 +161,7 @@ fn model_transport_delivers_a_piece_and_silence_through_the_owner() {
             &random,
             LINK_ENDPOINT,
             Some(policy),
-            (&procedures, &crate::IDENTITY_QUESTION),
+            &procedures,
             (Duration::from_millis(50), 300_000),
         )
         .unwrap()

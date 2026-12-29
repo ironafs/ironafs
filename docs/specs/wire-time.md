@@ -58,7 +58,8 @@ ADR 0004, C37, points 1 and 6 (**Working**):
 
 > 1. The `Clock` interface gives three clocks:
 >    - a **boot clock that counts suspend,** for every deadline a server
->      grants: callbacks, tokens, location lifetimes, locks;
+>      grants (callbacks, tokens, location lifetimes, locks) and the
+>      deadline of every request from the operating system (C39, point 3);
 >    - an **awake clock that excludes suspend,** for round-trip and
 >      retransmission timers;
 >    - **wall time,** only for AFS timestamps and for token expiry as the
@@ -751,9 +752,7 @@ From the working decisions this rests on:
 
 - ADR 0004, C26: "the specification gate of C25 shows a restore
   discriminator."
-- ADR 0004, C37: "the M2 sleep, hibernation, Modern Standby and VM-pause
-  tests show a clock below does not behave as its documentation says,
-  or a supported target lacks a valid pair."
+- [C37 clock and wake triggers](../adr/0004-architecture-1-core.md#c37-three-clocks-behind-one-seam).
 - ADR 0004, C38: "the wire time table (C6) shows a field whose published
   definition this rule cannot represent."
 - ADR 0004, C46: "a layer's error mapping cannot express a contract
@@ -786,6 +785,7 @@ This specification's own choices:
 | S5 | DECISION | [XDR profile](xdr.md): 5.1, point 7 (integers are not converted) | 4, 5.3 |
 | S6 | DECISION | The volume incarnation specification, `volume-incarnation.md` (#78), draft of 2026-11-21: section 2 (point 3), 5.1.1, 5.7 (point 3) and 13 (Q2) | 5.1, 5.2 |
 | S7 | DECISION | The seams specification, `seams-and-scheduling.md` (#71), draft of 2026-11-21 (the seam types revision): 5.3, points 1 and 2 (`Stamp`, `Deadline`, `DeadlineError` and its three values, `FromAfterNow`'s rule), and 5.4 (`Reply` and its optional `first_sent`) | 2, 5.3, 5.5 |
+| B1 | OBSERVED | `observe-1`, 2026-12-28, one anonymous stock client and two servers of one release. [Callback promise observations, CB3](callbacks.md#121-observed-behaviour) | 12.1, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-019]`, recomputed on 2026-11-21; rows `[DES-051]` and `[DES-063]`, cited only for the reserved rows WR2 and WR4, as leads | 1, 5.2, 5.3, 10 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O12, O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
 | D2 | DECISION | ADR 0006 (Rx unprotected packets), decision 2, point 1, as S4, 5.6, point 1, applies it | 5.2 |
@@ -816,6 +816,10 @@ Word 13 also matched the logged client modification time in 132 and
 The values, comparison counts and provenance are in
 [S3, 12.1, B6, L16](vl-fs-read.md#121-observed-behaviour).
 
+**WT3.** The arithmetic on promise word 1 in CB3 fits a remaining
+duration in seconds in the sampled replies. WT3's conversion still
+waits for the measurements in Q1. `[B1 §12.1: OBSERVED]`
+
 ## 13. Open questions
 
 - **Q1. Remaining capture work** (#51). Qualify the remaining cells
@@ -825,10 +829,14 @@ The values, comparison counts and provenance are in
   including 2³¹ − 1 seconds, the latest the venue accepts, and one
   before 1970 if it accepts one. For WT1 also check whether and how
   the server rounds sub-second input. For WT2 vary its timestamp
-  independently and check w14 (S3 Q7). For WT3, two calls at known intervals,
-  which tells a span (the same value) from a timestamp (a value that
-  grows with the server's clock), and, if it is a timestamp, the same
-  calls with the server's clock set to known values, including past
+  independently and check w14 (S3 Q7). For WT3, use two calls at known
+  intervals to tell a span (the same value, or one that falls with elapsed
+  time until it is renewed, as in B1) from a timestamp (a value that grows
+  with the server's clock). In B1, word 1 decreased with elapsed time
+  between steps of about 128 s on one release. Measure how word 1 follows
+  a controlled server clock change, what happens at the computed expiry,
+  and the same cases on a second server release. If WT3 is a timestamp,
+  repeat the calls with the server's clock set to known values, including past
   2038-01-19T03:14:07Z where the venue allows it: the server chooses the
   expiry, so its width, epoch and signedness show only through how the
   value follows the server's clock, and, past the signed boundary,
