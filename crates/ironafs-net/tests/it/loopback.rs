@@ -449,15 +449,29 @@ fn recover_datagram_keeps_datagram_after_wait_error_hint_and_rejects_other_error
     );
     assert_eq!((step, recovered.len), (2, 5));
 
+    let mut bad_receives = 0;
     let bad = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = recover_datagram(
             &mut bytes,
             || Err(Udp4Error::System(ErrorKind::Other.into())),
-            |_| Err(Udp4Error::System(ErrorKind::InvalidInput.into())),
+            |buf| {
+                bad_receives += 1;
+                if bad_receives == 1 {
+                    Err(Udp4Error::System(ErrorKind::InvalidInput.into()))
+                } else {
+                    buf[..5].copy_from_slice(b"alive");
+                    Ok(Some(Received {
+                        len: 5,
+                        cut: false,
+                        peer,
+                    }))
+                }
+            },
             || {},
         );
     }));
     assert!(bad.is_err());
+    assert_eq!(bad_receives, 1);
 }
 
 #[cfg(unix)]
