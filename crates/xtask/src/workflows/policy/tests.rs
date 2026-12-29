@@ -11,6 +11,10 @@ use super::{
 const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../../.github/workflows/ci-main.yml");
 
+pub(in crate::workflows) fn base_pins() -> (&'static str, &'static str) {
+    (PR_BASE_BLOBS[0], MAIN_BASE_BLOB)
+}
+
 #[test]
 fn reviewed_blob_accepts_base_only_pr_blobs_only_in_baseline_roles() {
     for &oid in PR_BASE_BLOBS {

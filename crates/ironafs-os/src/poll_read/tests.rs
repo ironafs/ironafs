@@ -19,7 +19,42 @@ mod invariants;
 #[cfg(not(miri))]
 mod seed_replay;
 
-const UNKNOWN_FLAG: i16 = 0x0004;
+pub(crate) const UNKNOWN_FLAG: i16 = 0x0004;
+
+pub(crate) const SOCKET_ERROR_CASES: &[(i16, PollFlags)] = &[
+    (
+        POLLERR,
+        PollFlags {
+            err: true,
+            hup: false,
+            nval: false,
+        },
+    ),
+    (
+        POLLHUP,
+        PollFlags {
+            err: false,
+            hup: true,
+            nval: false,
+        },
+    ),
+    (
+        POLLNVAL,
+        PollFlags {
+            err: false,
+            hup: false,
+            nval: true,
+        },
+    ),
+    (
+        POLLERR | POLLHUP,
+        PollFlags {
+            err: true,
+            hup: true,
+            nval: false,
+        },
+    ),
+];
 
 #[test]
 fn readable_wins_even_when_error_flags_are_also_set() {
@@ -77,40 +112,7 @@ fn negative_statuses_passed_to_checked_are_unexpected() {
 
 #[test]
 fn socket_error_flags_without_pollin_return_socket_error() {
-    for (mask, expected) in [
-        (
-            POLLERR,
-            PollFlags {
-                err: true,
-                hup: false,
-                nval: false,
-            },
-        ),
-        (
-            POLLHUP,
-            PollFlags {
-                err: false,
-                hup: true,
-                nval: false,
-            },
-        ),
-        (
-            POLLNVAL,
-            PollFlags {
-                err: false,
-                hup: false,
-                nval: true,
-            },
-        ),
-        (
-            POLLERR | POLLHUP,
-            PollFlags {
-                err: true,
-                hup: true,
-                nval: false,
-            },
-        ),
-    ] {
+    for &(mask, expected) in SOCKET_ERROR_CASES {
         let err = checked(1, mask).unwrap_err();
         assert!(matches!(err, PollReadError::Socket(got) if got == expected));
         assert!(err.source().is_none());

@@ -34,11 +34,7 @@ pub(super) enum Outcome {
 /// Reads the fixture's `(status, revents)` pair. Bytes past its end read
 /// as zero; bytes past the width are not read.
 fn decode(input: &[u8]) -> (i32, i16) {
-    let mut bytes = [0; WIDTH];
-    for (slot, byte) in bytes.iter_mut().zip(input) {
-        *slot = *byte;
-    }
-    let [s0, s1, s2, s3, r0, r1] = bytes;
+    let [s0, s1, s2, s3, r0, r1] = crate::fixed_bytes::fixed_bytes::<WIDTH>(input);
     (
         i32::from_le_bytes([s0, s1, s2, s3]),
         i16::from_le_bytes([r0, r1]),

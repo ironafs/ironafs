@@ -28,7 +28,7 @@ thread_local! {
 }
 
 /// `EINTR`.
-const EINTR: c_int = 4;
+pub(in crate::linux_poll_read) const EINTR: c_int = 4;
 
 /// The next call's answer.
 #[derive(Clone, Copy, Debug)]

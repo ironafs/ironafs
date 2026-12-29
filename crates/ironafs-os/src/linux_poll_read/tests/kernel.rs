@@ -49,30 +49,28 @@ fn a_quiet_udp_socket_times_out() {
     assert_eq!(poll_read(socket.as_fd()).unwrap(), PollRead::TimedOut);
 }
 
-#[test]
-fn a_waiting_datagram_reports_readable_without_consuming_it() {
+#[track_caller]
+fn assert_waiting_datagram_readable_without_consuming(payload: &[u8]) {
     let receiver = loopback_udp();
     let sender = loopback_udp();
     let sent = sender
-        .send_to(b"hello", receiver.local_addr().unwrap())
+        .send_to(payload, receiver.local_addr().unwrap())
         .unwrap();
-    assert_eq!(sent, 5);
+    assert_eq!(sent, payload.len());
     wait_until_readable(&receiver);
     let mut buffer = [0_u8; 16];
     let length = receiver.recv(&mut buffer).unwrap();
-    assert_eq!(&buffer[..length], b"hello");
+    assert_eq!(&buffer[..length], payload);
+}
+
+#[test]
+fn a_waiting_datagram_reports_readable_without_consuming_it() {
+    assert_waiting_datagram_readable_without_consuming(b"hello");
 }
 
 #[test]
 fn an_empty_datagram_reports_readable_without_consuming_it() {
-    let receiver = loopback_udp();
-    let sender = loopback_udp();
-    let sent = sender.send_to(&[], receiver.local_addr().unwrap()).unwrap();
-    assert_eq!(sent, 0);
-    wait_until_readable(&receiver);
-    let mut buffer = [0_u8; 16];
-    let length = receiver.recv(&mut buffer).unwrap();
-    assert_eq!(length, 0);
+    assert_waiting_datagram_readable_without_consuming(&[]);
 }
 
 #[test]

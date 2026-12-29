@@ -871,4 +871,4 @@ fn expression_end(mut text: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

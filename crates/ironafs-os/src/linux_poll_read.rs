@@ -47,16 +47,22 @@ const _: () = assert!(
 
 /// Waits until `socket` is readable or 1 ms elapses.
 ///
+/// Returns [`PollRead::Readable`] for status `1` when `revents` carries
+/// `POLLIN` (whatever else is set), [`PollRead::TimedOut`] for status `0`
+/// with zero `revents`, and [`PollRead::Interrupted`] for `-1` with
+/// `EINTR` (without retrying internally).
+///
 /// The wrapper leaves the borrowed descriptor's mode unchanged and
 /// consumes no payload. Every result is a hint only; kernel rounding and
 /// scheduling can delay the return.
 ///
 /// # Errors
 ///
-/// Returns [`PollReadError::Socket`] if `revents` carries `POLLERR`,
-/// `POLLHUP` or `POLLNVAL` without `POLLIN`, [`PollReadError::Failed`] for
-/// `-1` with any errno other than `EINTR`, and [`PollReadError::Unexpected`]
-/// for any other `(status, revents)` pair.
+/// Returns [`PollReadError::Socket`] for status `1` when `revents`
+/// carries `POLLERR`, `POLLHUP` or `POLLNVAL` without `POLLIN`,
+/// [`PollReadError::Failed`] for `-1` with any errno other than `EINTR`,
+/// and [`PollReadError::Unexpected`] for any other `(status, revents)`
+/// pair.
 ///
 /// ```
 /// use std::net::UdpSocket;

@@ -4312,8 +4312,10 @@ fields and comparisons.
     real servers. Measure on
     unconnected, non-blocking UDP. Induce one and several pending ICMP
     or asynchronous errors. Check how send and receive report and clear
-    them, whether the next send transmits without an error drain, and
-    whether reads continue after an error. Check that a full send
+    them, whether the next send transmits without an error drain,
+    whether reads continue after an error, and how the receive's own
+    retry after an interruption behaves (outside the owner's per-turn
+    batch bound). Check that a full send
     reports the full datagram length. Treat a short result as a hard
     error. Check that the `rx.packet_max` + 1 receive buffer distinguishes
     oversized datagrams and preserves the header prefix needed by the

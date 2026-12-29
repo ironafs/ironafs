@@ -12,7 +12,7 @@ use std::fmt;
 use std::io;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// `POLLIN` on Linux (`<poll.h>`, proved per target by `check-abi`).
 #[cfg_attr(
@@ -48,17 +48,19 @@ pub(crate) const POLLNVAL: i16 = 0x0020;
 /// receive and arbitrates time and cancellation on return.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PollRead {
-    /// The descriptor reported readable (`POLLIN` set in `revents`,
-    /// whatever else was set).
+    /// Status was `1` and the descriptor reported readable (`POLLIN` set
+    /// in `revents`, whatever else was set).
     Readable,
-    /// The requested timeout elapsed with no event reported.
+    /// Status was `0` and `revents` was zero: the requested timeout
+    /// elapsed with no event reported.
     TimedOut,
-    /// A signal interrupted the wait (`EINTR`); the wait is not retried
-    /// internally.
+    /// Status was `-1` with `EINTR`: a signal interrupted the wait; the
+    /// wait is not retried internally.
     Interrupted,
 }
 
-/// Non-readable error flags reported in `revents` when `POLLIN` is clear.
+/// Non-readable error flags reported in `revents` when status is `1` and
+/// `POLLIN` is clear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PollFlags {
     /// `POLLERR` was set.
@@ -72,12 +74,13 @@ pub struct PollFlags {
 /// Why a readability wait did not complete normally.
 #[derive(Debug)]
 pub enum PollReadError {
-    /// The descriptor reported error flags without `POLLIN`.
+    /// Status was `1` and `revents` carried `POLLERR`, `POLLHUP` or
+    /// `POLLNVAL` without `POLLIN`.
     Socket(PollFlags),
-    /// The operating system call failed with an errno other than `EINTR`.
+    /// Status was `-1` with an errno other than `EINTR`.
     Failed(io::Error),
-    /// The call returned a status or `revents` mask outside the expected
-    /// contract for one descriptor.
+    /// Any other `(status, revents)` pair outside the expected contract
+    /// for one descriptor.
     Unexpected {
         /// The return value of `poll`.
         status: i32,

@@ -1940,11 +1940,11 @@ before their own rows or sheets can be included.
     time or deadline. Use the readiness wait only if the full 1 ms
     request fits. Readiness supplies no datagram, time stamp, peer
     authority or right to send or publish. Use the existing bounded
-    nonblocking receive and keep the existing drains. After a supported
-    wait other than `TimedOut` from the fixed 1 ms poll, use the
-    due-bounded clock wait for the next pause unless an ordinary live
-    handed receive has since consumed a datagram. A timeout has already
-    paid for that pause. Apply cutoff, cancellation and due work before
+    batch of nonblocking receives and keep the existing drains. After a
+    supported wait other than `TimedOut` from the fixed 1 ms poll, use
+    the due-bounded clock wait for the next pause unless an ordinary
+    live handed receive has since consumed a datagram. A timeout has
+    already paid for that pause. Apply cutoff, cancellation and due work before
     either wait. A standing `Socket`, `Failed` or `Unexpected` never
     leads to a loop without a wait. Process due work and settlement
     immediately. Persistent readiness or error without a consumed
@@ -2607,10 +2607,12 @@ decision and a change to this point (point 7).
    give the same sizes and offsets on these targets but different field
    types and musl's padding fields (Context), which the wrapper zeroes.
    Each implementation declares `struct pollfd` and `nfds_t` for its
-   target: row 7's on macOS, and rows 23 and 30's per C library on
-   Linux, as `struct msghdr` is, since `nfds_t`'s type differs from
-   macOS's and each Linux declaration requires point 5.6's native check
-   on each allowlisted Linux target (Context). No
+   target: row 7's on macOS, row 23's per C library on Linux as
+   `struct msghdr` is, and row 30's as one shared Linux declaration for
+   both C libraries; `nfds_t`'s type differs from macOS's, and point
+   5.6's native check on each of the four allowlisted Linux targets is
+   what proves row 30's shared declaration on both glibc and musl
+   (Context). No
    upstream crate's tests stand behind them.
 3. **A target allowlist.** For Cargo builds that select a built-in
    triple, the crate compiles for these targets only, all 64-bit, and

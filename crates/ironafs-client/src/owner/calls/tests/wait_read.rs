@@ -7,7 +7,6 @@ use core::time::Duration;
 use std::{
     collections::VecDeque,
     io::ErrorKind,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -26,8 +25,8 @@ use ironafs_time::{
 use crate::{
     CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, WaitRead,
     owner::{
-        tests::{LOCAL, Site},
-        transport::tests::send_limit::{FILE, LOCATION, Stop},
+        tests::{LOCAL, Site, Socket},
+        transport::tests::send_limit::{FILE, LOCATION, Stop, checked_send, stopped},
     },
 };
 
@@ -130,7 +129,7 @@ struct WaitSocket {
     wait_calls: usize,
     wait_results: VecDeque<Result<WaitRead, ErrorKind>>,
     reads: VecDeque<Io<(Received, Vec<u8>)>>,
-    sent: Vec<Vec<u8>>,
+    socket: Socket,
 }
 
 impl WaitSocket {
@@ -140,7 +139,7 @@ impl WaitSocket {
             wait_calls: 0,
             wait_results: VecDeque::new(),
             reads: VecDeque::new(),
-            sent: Vec::new(),
+            socket: Socket::default(),
         }
     }
 }
@@ -157,26 +156,26 @@ impl Datagram for WaitSocket {
         }
     }
 
-    fn send(&mut self, _local: Local, _peer: Peer, bytes: &[u8]) -> Io<()> {
-        self.sent.push(bytes.to_vec());
-        Io::Accepted(())
+    fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        self.socket.send(local, peer, bytes)
     }
 
     fn send_checked(
         &mut self,
-        _local: Local,
-        _peer: Peer,
-        _bytes: &[u8],
-        _endpoints: [Peer; 2],
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
         time: &mut dyn FnMut() -> Result<(), SendCutoff>,
     ) -> CheckedSend<Io<()>> {
-        if let Err(reason) = time() {
-            return CheckedSend::Refused(crate::SendRefusal::Cutoff(reason));
-        }
-        CheckedSend::Attempted {
-            result: Io::Accepted(()),
-            cutoff: time().err(),
-        }
+        checked_send(
+            peer,
+            endpoints,
+            false,
+            || {},
+            time,
+            || self.socket.send(local, peer, bytes),
+        )
     }
 
     fn can_wait_read(&self) -> bool {
@@ -494,13 +493,11 @@ fn step5_lab_cutoff_runs_before_pacing_and_hint_and_interrupted_does_not_hint() 
     clock.push_sample(SampleStep::Override(Ok(base)));
     clock.push_sample(SampleStep::Advance(Duration::from_millis(50)));
 
-    let stopped = catch_unwind(AssertUnwindSafe(|| {
-        let _ = owner.poll(cancel.as_ref());
-    }))
-    .unwrap_err();
-    assert_eq!(
-        stopped.downcast::<SendCutoff>().ok().map(|r| *r),
-        Some(SendCutoff::Mark)
+    stopped(
+        || {
+            let _ = owner.poll(cancel.as_ref());
+        },
+        SendCutoff::Mark,
     );
     assert!(
         !owner.read_wait.pace_next,
@@ -661,7 +658,7 @@ fn step5_readable_without_consumption_paces_through_clock_wait_before_repolling(
 /// delayed-ACK awake due; ticking at 100 ms consumes that due without ending
 /// the call, moving current due seconds into the future.
 fn schedule_delayed_ack(owner: &mut Owner<'_, WaitSocket>) {
-    let mut partial = owner.io.sent.last().unwrap()[..28].to_vec();
+    let mut partial = owner.io.socket.0.last().unwrap()[..28].to_vec();
     partial[21] = 0;
     partial.push(b'a');
     owner.io.reads.push_back(Io::Accepted((
@@ -873,13 +870,11 @@ fn step3_lab_cutoff_and_failed_fresh_sample_skip_waiting() {
     let base = site.clock.sample().unwrap();
     clock.push_sample(SampleStep::Override(Ok(base)));
     clock.push_sample(SampleStep::Advance(Duration::from_millis(50)));
-    let stopped = catch_unwind(AssertUnwindSafe(|| {
-        let _ = owner.poll(cancel.as_ref());
-    }))
-    .unwrap_err();
-    assert_eq!(
-        stopped.downcast::<SendCutoff>().ok().map(|r| *r),
-        Some(SendCutoff::Mark)
+    stopped(
+        || {
+            let _ = owner.poll(cancel.as_ref());
+        },
+        SendCutoff::Mark,
     );
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.waits(), 0);

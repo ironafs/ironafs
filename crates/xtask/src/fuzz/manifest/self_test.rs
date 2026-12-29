@@ -1011,6 +1011,63 @@ const CASES: &[Case] = &[
         members: MEMBERS,
         expect: |found| matches!(found, Violation::Unreadable { file, .. } if file == REGISTRY),
     },
+    Case {
+        name: "missing ADR 0017 supplement when linux-poll-read is implemented",
+        when: When::Before,
+        change: |dir| {
+            implement_poll_read(dir)?;
+            remove(dir, POLL_SUPPLEMENT_ADR)
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Unreadable { file, .. } if file == POLL_SUPPLEMENT_ADR),
+    },
+    Case {
+        name: "conflicting duplicate site ID across ADR 0008 and ADR 0017 appendices",
+        when: When::Before,
+        change: |dir| {
+            implement_poll_read(dir)?;
+            let path = dir.join(ADR);
+            let mut text = std::fs::read_to_string(&path)
+                .map_err(Error::path_io("read planted ADR", &path))?;
+            text.push_str("| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |\n");
+            write_file(&path, &text)
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(
+                found,
+                Violation::SupplementAppendix { adr, problem }
+                    if *adr == POLL_SUPPLEMENT_ADR && problem.contains("appears in both")
+            )
+        },
+    },
+    Case {
+        name: "swapped site rows leaving the union unchanged while ADR 0017 no longer owns linux-poll-read",
+        when: When::Before,
+        change: |dir| {
+            implement_poll_read(dir)?;
+            edit(
+                dir,
+                ADR,
+                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
+                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
+            )?;
+            edit(
+                dir,
+                POLL_SUPPLEMENT_ADR,
+                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
+                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(
+                found,
+                Violation::SupplementAppendix { adr, problem }
+                    if *adr == POLL_SUPPLEMENT_ADR && problem.contains("linux-poll-read")
+            )
+        },
+    },
 ];
 
 /// The judgement on a planted repository under `dir`, `change` made before
@@ -1122,7 +1179,11 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
         Err(found) => return Err(Error::self_test_findings(CHECK, invalid, &found)),
         Ok(_) => return Err(Error::self_test(CHECK, invalid, Vec::new())),
     }
-    run_poll_supplement_cases(&dir, &mut report)?;
+    let supplement_clean = "ADR 0017 supplement reconciles when linux-poll-read is implemented";
+    match judge(&dir, When::Before, implement_poll_read, MEMBERS)? {
+        Ok(_) => report(format!("passed: {supplement_clean}"))?,
+        Err(found) => return Err(Error::self_test_findings(CHECK, supplement_clean, &found)),
+    }
     for case in CASES {
         match judge(&dir, case.when, case.change, case.members)? {
             Err(found) => match found.iter().find(|violation| (case.expect)(violation)) {
@@ -1137,112 +1198,8 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     report(format!(
         "{CHECK} --self-test: all {} clean cases passed and all {} planted cases failed as planted",
         allocation_limits.len() + 3,
-        CASES.len() + 4
+        CASES.len() + 1
     ))
-}
-
-fn run_poll_supplement_cases(
-    dir: &Path,
-    report: &mut impl FnMut(String) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let supplement_clean = "ADR 0017 supplement reconciles when linux-poll-read is implemented";
-    match judge(dir, When::Before, implement_poll_read, MEMBERS)? {
-        Ok(_) => report(format!("passed: {supplement_clean}"))?,
-        Err(found) => return Err(Error::self_test_findings(CHECK, supplement_clean, &found)),
-    }
-    let missing_supplement = "missing ADR 0017 supplement when linux-poll-read is implemented";
-    match judge(
-        dir,
-        When::Before,
-        |dir| {
-            implement_poll_read(dir)?;
-            remove(dir, POLL_SUPPLEMENT_ADR)
-        },
-        MEMBERS,
-    )? {
-        Err(found)
-            if found.iter().any(|violation| {
-                matches!(violation, Violation::Unreadable { file, .. } if file == POLL_SUPPLEMENT_ADR)
-            }) =>
-        {
-            report(format!("caught: {missing_supplement}"))?;
-        }
-        Err(found) => return Err(Error::self_test_findings(CHECK, missing_supplement, &found)),
-        Ok(_) => return Err(Error::self_test(CHECK, missing_supplement, Vec::new())),
-    }
-    let duplicate_supplement =
-        "conflicting duplicate site ID across ADR 0008 and ADR 0017 appendices";
-    match judge(
-        dir,
-        When::Before,
-        |dir| {
-            implement_poll_read(dir)?;
-            let path = dir.join(ADR);
-            let mut text = std::fs::read_to_string(&path)
-                .map_err(Error::path_io("read planted ADR", &path))?;
-            text.push_str("| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |\n");
-            write_file(&path, &text)
-        },
-        MEMBERS,
-    )? {
-        Err(found)
-            if found.iter().any(|violation| {
-                matches!(
-                    violation,
-                    Violation::SupplementAppendix { adr, problem }
-                        if *adr == POLL_SUPPLEMENT_ADR && problem.contains("appears in both")
-                )
-            }) =>
-        {
-            report(format!("caught: {duplicate_supplement}"))?;
-        }
-        Err(found) => {
-            return Err(Error::self_test_findings(
-                CHECK,
-                duplicate_supplement,
-                &found,
-            ));
-        }
-        Ok(_) => return Err(Error::self_test(CHECK, duplicate_supplement, Vec::new())),
-    }
-    let swapped_supplement = "swapped site rows leaving the union unchanged while ADR 0017 no longer owns linux-poll-read";
-    match judge(
-        dir,
-        When::Before,
-        |dir| {
-            implement_poll_read(dir)?;
-            edit(
-                dir,
-                ADR,
-                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
-                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
-            )?;
-            edit(
-                dir,
-                POLL_SUPPLEMENT_ADR,
-                "| `linux-poll-read` | `ironafs-os_poll_read` | `fixed_width 6` | |",
-                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |",
-            )
-        },
-        MEMBERS,
-    )? {
-        Err(found)
-            if found.iter().any(|violation| {
-                matches!(
-                    violation,
-                    Violation::SupplementAppendix { adr, problem }
-                        if *adr == POLL_SUPPLEMENT_ADR && problem.contains("linux-poll-read")
-                )
-            }) =>
-        {
-            report(format!("caught: {swapped_supplement}"))?;
-        }
-        Err(found) => {
-            return Err(Error::self_test_findings(CHECK, swapped_supplement, &found));
-        }
-        Ok(_) => return Err(Error::self_test(CHECK, swapped_supplement, Vec::new())),
-    }
-    Ok(())
 }
 
 const PLANTED_POLL_SUPPLEMENT: &str = "# 0017: planted\n\n## Appendix: site row for #45\n\n\

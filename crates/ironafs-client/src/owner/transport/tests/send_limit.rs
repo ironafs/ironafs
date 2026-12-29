@@ -33,7 +33,7 @@ impl Cutoff for Stop {
 }
 
 #[track_caller]
-fn stopped(run: impl FnOnce(), reason: SendCutoff) {
+pub(in crate::owner) fn stopped(run: impl FnOnce(), reason: SendCutoff) {
     assert_eq!(
         *catch_unwind(AssertUnwindSafe(run))
             .unwrap_err()
@@ -41,6 +41,27 @@ fn stopped(run: impl FnOnce(), reason: SendCutoff) {
             .unwrap(),
         reason
     );
+}
+
+pub(in crate::owner) fn checked_send(
+    peer: Peer,
+    endpoints: [Peer; 2],
+    refuse_destination: bool,
+    before_cutoff: impl FnOnce(),
+    time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    attempt: impl FnOnce() -> Io<()>,
+) -> CheckedSend<Io<()>> {
+    assert_eq!(endpoints, [Peer(LOCATION.into()), Peer(FILE.into())]);
+    if !endpoints.contains(&peer) || refuse_destination {
+        return CheckedSend::Refused(SendRefusal::Destination);
+    }
+    before_cutoff();
+    if let Err(reason) = time() {
+        return CheckedSend::Refused(SendRefusal::Cutoff(reason));
+    }
+    let result = attempt();
+    let cutoff = time().err();
+    CheckedSend::Attempted { result, cutoff }
 }
 
 #[derive(Default)]
@@ -103,30 +124,35 @@ impl Datagram for Script<'_> {
         endpoints: [Peer; 2],
         time: &mut dyn FnMut() -> Result<(), SendCutoff>,
     ) -> CheckedSend<Io<()>> {
-        assert_eq!(endpoints, [Peer(LOCATION.into()), Peer(FILE.into())]);
-        if !endpoints.contains(&peer) || self.refuse_at == Some(self.attempted.len()) {
+        let mut after_sample = Change::None;
+        let out = checked_send(
+            peer,
+            endpoints,
+            self.refuse_at == Some(self.attempted.len()),
+            || core::mem::take(&mut self.before_socket).apply(self.site),
+            time,
+            || {
+                self.attempted.push(bytes.to_vec());
+                let Attempt {
+                    result,
+                    after,
+                    after_sample: post,
+                } = self.outcomes.pop_front().unwrap_or(Attempt {
+                    result: Io::Accepted(()),
+                    after: Change::None,
+                    after_sample: Change::None,
+                });
+                after.apply(self.site);
+                after_sample = post;
+                result
+            },
+        );
+        if matches!(out, CheckedSend::Refused(_)) {
             self.refused += 1;
-            return CheckedSend::Refused(SendRefusal::Destination);
+        } else {
+            after_sample.apply(self.site);
         }
-        core::mem::take(&mut self.before_socket).apply(self.site);
-        if let Err(reason) = time() {
-            self.refused += 1;
-            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
-        }
-        self.attempted.push(bytes.to_vec());
-        let Attempt {
-            result,
-            after,
-            after_sample,
-        } = self.outcomes.pop_front().unwrap_or(Attempt {
-            result: Io::Accepted(()),
-            after: Change::None,
-            after_sample: Change::None,
-        });
-        after.apply(self.site);
-        let cutoff = time().err();
-        after_sample.apply(self.site);
-        CheckedSend::Attempted { result, cutoff }
+        out
     }
 }
 

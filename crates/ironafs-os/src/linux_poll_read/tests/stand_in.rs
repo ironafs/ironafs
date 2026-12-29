@@ -13,16 +13,11 @@
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 
-use super::super::abi::stand_in::{Plan, calls, errno_calls, last_fd, plan};
-use super::super::abi::{POLLERR, POLLHUP, POLLIN, POLLNVAL};
+use super::super::abi::stand_in::{EINTR, Plan, calls, errno_calls, last_fd, plan};
+use super::super::abi::{POLLERR, POLLHUP, POLLIN};
 use super::super::poll_read;
-use crate::poll_read::{PollFlags, PollRead, PollReadError};
-
-/// `EINTR` on Linux.
-const EINTR: i32 = 4;
-
-/// A `revents` flag outside `{POLLIN, POLLERR, POLLHUP, POLLNVAL}` (`POLLOUT`).
-const UNKNOWN_MASK: i16 = 0x0004;
+use crate::poll_read::tests::{SOCKET_ERROR_CASES, UNKNOWN_FLAG};
+use crate::poll_read::{PollRead, PollReadError};
 
 #[test]
 fn wrapper_passes_exact_borrowed_descriptor_and_one_ms_timeout() {
@@ -72,32 +67,7 @@ fn interrupted_returns_without_retrying() {
 fn error_flags_without_pollin_return_socket_error() {
     let (socket, _peer) = UnixStream::pair().unwrap();
     let before_errno = errno_calls();
-    for (mask, expected) in [
-        (
-            POLLERR,
-            PollFlags {
-                err: true,
-                hup: false,
-                nval: false,
-            },
-        ),
-        (
-            POLLHUP,
-            PollFlags {
-                err: false,
-                hup: true,
-                nval: false,
-            },
-        ),
-        (
-            POLLNVAL,
-            PollFlags {
-                err: false,
-                hup: false,
-                nval: true,
-            },
-        ),
-    ] {
+    for &(mask, expected) in SOCKET_ERROR_CASES {
         plan(Plan::Return(1, mask));
         assert!(matches!(
             poll_read(socket.as_fd()),
@@ -148,12 +118,12 @@ fn failed_and_unexpected_results_surface_with_details() {
             revents: 0
         })
     ));
-    plan(Plan::Return(1, UNKNOWN_MASK));
+    plan(Plan::Return(1, UNKNOWN_FLAG));
     assert!(matches!(
         poll_read(socket.as_fd()),
         Err(PollReadError::Unexpected {
             status: 1,
-            revents: UNKNOWN_MASK
+            revents: UNKNOWN_FLAG
         })
     ));
     plan(Plan::Return(2, POLLIN));

@@ -8,8 +8,10 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
 pub(crate) mod determinism;
+pub(crate) mod fixed_bytes;
 
 use determinism::check_twice;
+use fixed_bytes::fixed_bytes;
 
 /// Reads a named fixed-width seed from `fuzz/seeds/<corpus>/` and checks
 /// its exact byte length.
@@ -65,4 +67,12 @@ fn check_twice_panics_when_the_results_differ() {
         panic.downcast_ref::<&str>().copied(),
         Some("the same input gave another result")
     );
+}
+
+#[test]
+fn fixed_bytes_zero_fills_short_inputs_and_truncates_long_ones() {
+    assert_eq!(fixed_bytes::<4>(&[]), [0, 0, 0, 0]);
+    assert_eq!(fixed_bytes::<4>(&[1, 2]), [1, 2, 0, 0]);
+    assert_eq!(fixed_bytes::<4>(&[1, 2, 3, 4]), [1, 2, 3, 4]);
+    assert_eq!(fixed_bytes::<4>(&[1, 2, 3, 4, 5, 6]), [1, 2, 3, 4]);
 }

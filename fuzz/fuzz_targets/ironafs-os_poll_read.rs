@@ -40,6 +40,8 @@ mod poll_read;
 
 #[path = "../../crates/ironafs-os/src/tests/determinism.rs"]
 mod determinism;
+#[path = "../../crates/ironafs-os/src/tests/fixed_bytes.rs"]
+mod fixed_bytes;
 
 /// The tests' per-input checks, from their own file.
 #[path = "../../crates/ironafs-os/src/poll_read/tests/invariants.rs"]
