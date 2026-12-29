@@ -128,26 +128,20 @@ pub struct Owner<'a, D> {
 
 impl<'a, D: Datagram> Owner<'a, D> {
     /// Composes a fixed-generation direct owner and its callback service.
-    /// The caller provides the exact identity request, and the byte and
-    /// hand-off limits for this owner. Pass the hand-off margin and then the
-    /// in-flight byte budget in `limits`.
+    /// Pass the hand-off margin and then the in-flight byte budget in `limits`.
     ///
     /// # Errors
     ///
-    /// Refuses a callback descriptor outside the Acceptor's limits or an
-    /// identity question other than the first-read question.
+    /// Refuses a callback descriptor outside the Acceptor's limits.
     pub fn new(
         io: D,
         clock: &'a dyn Clock,
         random: &'a dyn Rng,
         local: Local,
         policy: Option<Policy<'a>>,
-        service: (&'a [Procedure<'a>], &'a [u8; 4]),
+        procedures: &'a [Procedure<'a>],
         limits: (Duration, usize),
     ) -> Result<Self, BadService> {
-        if *service.1 != IDENTITY_QUESTION {
-            return Err(BadService);
-        }
         Ok(Self {
             io,
             clock,
@@ -157,7 +151,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             margin: limits.0,
             budget: limits.1,
             machine: Machine::new(),
-            acceptor: Acceptor::new(ServiceId(1), service.0)?,
+            acceptor: Acceptor::new(ServiceId(1), procedures)?,
             links: BTreeMap::new(),
             allowed_endpoints: None,
             send_limit: None,

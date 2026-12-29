@@ -14,10 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ironafs_client::PublishError;
-use ironafs_proto::{fs, vl};
+use ironafs_client::{ListingError, PublishError};
+use ironafs_proto::{Procedure, fs, vl};
 use ironafs_rx::{
-    NullClass, Peer,
+    NoReplyCause, NullClass, Peer,
     packet::{Body, Frame, Header, PACKET_MAX},
 };
 use ironafs_test_support::SeededRng;
@@ -266,12 +266,14 @@ fn assert_raw_file_after_first_contact(reported: &[u8]) {
 /// What a stranger on the network keeps sending.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Flood {
-    /// Any octets that are no possible start of a call.
+    /// Random short packets. Missing types and all present types except ACK count.
     Noise,
-    /// The same, longer than any packet of the protocol.
+    /// The same, with a type always present. An oversized ACK is still exempt.
     Oversized,
-    /// Well-formed first packets of the servers' own calls.
+    /// Initiator DATA carrying procedure 213 always counts.
     Starts,
+    /// A prefix ending at the ACK type octet is exempt.
+    Acks,
 }
 
 /// Sends more datagrams at a time than the program reads in one turn, until
@@ -280,7 +282,7 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool, sent: &AtomicU32) {
     let random = SeededRng::new(5);
     while !done.load(Ordering::Relaxed) {
         for _ in 0..100 {
-            let mut bytes = match kind {
+            let bytes = match kind {
                 Flood::Noise | Flood::Oversized => {
                     let mut size = [0; 1];
                     random.fill(&mut size).unwrap();
@@ -289,18 +291,22 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool, sent: &AtomicU32) {
                     } else {
                         0
                     };
-                    vec![0; usize::from(size[0]) + more]
+                    let mut bytes = vec![0; usize::from(size[0]) + more];
+                    random.fill(&mut bytes).unwrap();
+                    if let Some(packet_type) = bytes.get_mut(20) {
+                        *packet_type |= 2; // Rules out DATA and ABORT.
+                    }
+                    bytes
                 }
                 Flood::Starts => {
                     question_packet(1 + sent.load(Ordering::Relaxed) % 1_000, "213 question")
                 }
-            };
-            if kind != Flood::Starts {
-                random.fill(&mut bytes).unwrap();
-                if let Some(packet_type) = bytes.get_mut(20) {
-                    *packet_type |= 2; // Never DATA.
+                Flood::Acks => {
+                    let mut prefix = vec![0; 21];
+                    prefix[20] = 2;
+                    prefix
                 }
-            }
+            };
             // The program may not listen yet, or no longer.
             let accepted = socket.send_to(&bytes, (LOCAL, 7001)).is_ok();
             sent.fetch_add(u32::from(accepted), Ordering::Relaxed);
@@ -309,16 +315,10 @@ fn flood(kind: Flood, socket: &UdpSocket, done: &AtomicBool, sent: &AtomicU32) {
     }
 }
 
-fn serve_flood_replies(
-    socket: &UdpSocket,
-    model: &mut Model,
-    request: &[u8],
-    source: SocketAddr,
-    silent: bool,
-) {
+fn serve_flood_replies(socket: &UdpSocket, model: &mut Model, request: &[u8], source: SocketAddr) {
     let port = socket.local_addr().unwrap().port();
     let replies = model.serve(port, request);
-    for reply in replies.iter().filter(|_| !silent) {
+    for reply in &replies {
         socket.send_to(reply, source).unwrap();
     }
 }
@@ -332,7 +332,7 @@ fn run_flood_servers(
     servers: &[UdpSocket; 2],
     model: &mut Model,
     sent: &AtomicU32,
-    silent: bool,
+    stop_after_burst: Option<&AtomicBool>,
     begun: Instant,
 ) {
     let mut bytes = [0; 2048];
@@ -341,14 +341,16 @@ fn run_flood_servers(
     while child.0.as_mut().unwrap().try_wait().unwrap().is_none()
         && begun.elapsed() < Duration::from_secs(130)
     {
-        // Hold the first legitimate request until >100 further flood sends
-        // arrive after the client is bound and waiting.
+        // Hold the first fileserver request so the burst overlaps open admission.
         if let Some((baseline, index, source, request)) = &held {
             if sent.load(Ordering::Relaxed).saturating_sub(*baseline) <= 100 {
                 thread::sleep(Duration::from_micros(200));
                 continue;
             }
-            serve_flood_replies(&servers[*index], model, request, *source, silent);
+            if let Some(stop) = stop_after_burst {
+                stop.store(true, Ordering::Relaxed);
+            }
+            serve_flood_replies(&servers[*index], model, request, *source);
             held = None;
             flooded = true;
         }
@@ -356,7 +358,7 @@ fn run_flood_servers(
             let Ok((len, source)) = socket.recv_from(&mut bytes) else {
                 continue;
             };
-            if !flooded {
+            if !flooded && socket.local_addr().unwrap().port() == fs::PORT {
                 held = Some((
                     sent.load(Ordering::Relaxed),
                     index,
@@ -365,9 +367,56 @@ fn run_flood_servers(
                 ));
                 break;
             }
-            serve_flood_replies(socket, model, &bytes[..len], source, silent);
+            serve_flood_replies(socket, model, &bytes[..len], source);
         }
         thread::sleep(Duration::from_micros(200));
+    }
+}
+
+#[track_caller]
+fn check_flood_output(output: &Output, report: &str, kind: Flood, silent: bool, expected: &[u8]) {
+    let suspect: u64 = report
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("suspect=")
+        .unwrap()
+        .split_once(' ')
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
+    // A complete model exchange contributes one reset. Require additional
+    // suspect packets in each of the floods that can cross a read.
+    if kind == Flood::Acks {
+        assert_eq!(suspect, 1, "{report}");
+        assert_eq!(output.status.code(), Some(0), "{report}");
+    } else {
+        assert!(suspect > 1, "{kind:?}: {report}");
+    }
+    if output.status.code() == Some(0) {
+        assert_eq!(output.stdout, expected);
+        assert!(!silent);
+    } else {
+        assert_eq!(output.status.code(), Some(1), "{kind:?}: {report}");
+        assert_eq!(output.stdout, b"");
+        let refusal = report
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("failed: ")
+            .unwrap();
+        let crossed = [
+            ListingError::Stale(Procedure::FetchStatus),
+            ListingError::Stale(Procedure::FetchData64),
+            ListingError::Publish(PublishError::Stale),
+        ];
+        let peer_lost = ListingError::NoReply(Procedure::FetchData64, NoReplyCause::PeerLost);
+        assert!(
+            crossed.iter().any(|err| refusal == err.to_string())
+                || (silent && refusal == peer_lost.to_string()),
+            "{kind:?}: {report}"
+        );
     }
 }
 
@@ -379,7 +428,8 @@ fn run_flood_servers(
 #[ignore = "requires an isolated Linux network namespace with loopback up and UDP ports 7000, 7001 and 7003 available; takes two minutes"]
 fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it() {
     for (prefix, kind, silent) in [
-        (&[][..], Flood::Noise, false),
+        (&[][..], Flood::Acks, false),
+        (&[], Flood::Noise, false),
         (&[], Flood::Oversized, false),
         (&[], Flood::Starts, false),
         (&[], Flood::Noise, true),
@@ -400,6 +450,9 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
         let done = AtomicBool::new(false);
         let sent = AtomicU32::new(0);
         let mut model = Model::new(FILESERVER, Reply::Directory);
+        if silent {
+            model.interrupt(3, Reply::Silent);
+        }
         let file;
         let expected = match prefix.first() {
             Some(&"--directory") => {
@@ -418,7 +471,15 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
             scope.spawn(|| flood(kind, &stranger, &done, &sent));
             let spawned = program(prefix).stdout(Stdio::piped()).spawn().unwrap();
             let mut child = Program(Some(spawned));
-            run_flood_servers(&mut child, &servers, &mut model, &sent, silent, begun);
+            let stop_after_burst = (kind == Flood::Acks).then_some(&done);
+            run_flood_servers(
+                &mut child,
+                &servers,
+                &mut model,
+                &sent,
+                stop_after_burst,
+                begun,
+            );
             done.store(true, Ordering::Relaxed);
             let mut child = child.0.take().unwrap();
             let _ = child.kill(); // Without effect on a program that ended.
@@ -426,31 +487,10 @@ fn process_under_a_strangers_flood_reads_rightly_or_refuses_and_never_answers_it
         });
         let elapsed = begun.elapsed();
         let sent = sent.into_inner();
-        let report = String::from_utf8(output.stderr).unwrap();
+        let report = std::str::from_utf8(&output.stderr).unwrap();
         println!("{kind:?} silent={silent}: {elapsed:?}, {sent} sent, {report}");
         assert!(sent > 100, "{kind:?}");
-        // Only the server's own callback counts as suspect here, never the
-        // stranger's noise.
-        let calm = ["suspect=0 ", "suspect=1 "];
-        assert!(
-            kind == Flood::Starts || calm.iter().any(|count| report.contains(count)),
-            "{kind:?}: {report}"
-        );
-        if output.status.code() == Some(0) {
-            assert_eq!(output.stdout, expected);
-            assert!(!silent);
-        } else {
-            assert_eq!(output.status.code(), Some(1), "{kind:?}: ended by itself");
-            assert_eq!(output.stdout, b"");
-            assert!(report.starts_with("failed: "), "{report}");
-            // Any flood can keep the waiting packets from running out before
-            // the client's bound, and that refuses the read.
-            let unread = format!("({})", PublishError::Stale);
-            assert!(
-                silent || kind == Flood::Starts || report.contains(&unread),
-                "{kind:?}: {report}"
-            );
-        }
+        check_flood_output(&output, report, kind, silent, expected);
         // Silence ends the call after a minute, and the deadline after two.
         assert!(elapsed < Duration::from_secs(if silent { 65 } else { 20 }));
         let answered = stranger.recv_from(&mut [0; 64]).map(|(len, _)| len);

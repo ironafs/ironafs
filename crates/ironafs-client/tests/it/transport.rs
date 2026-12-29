@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use ironafs_client::{CallError, Close, Io, Owner, Received, Server};
+use ironafs_client::{CallError, Close, Io, Received, Server};
 use ironafs_rx::{
     EndpointGeneration, NoReplyCause, NotSentCause, RpcError,
     machine::READ_BATCH,
@@ -17,22 +17,6 @@ use super::script::{
     Draw, LOCAL, Sample, Script, Time, answer, call, callback, cell, feedback, open, owner, packet,
     peer, reply, request,
 };
-
-#[test]
-fn owner_refuses_a_different_identity_exemption() {
-    let (time, draw) = (Time::new(), Draw::new());
-    let break_opcode = 204_u32.to_be_bytes();
-    let result = Owner::new(
-        Script::default(),
-        &time,
-        &draw,
-        LOCAL,
-        None,
-        (&[], &break_opcode),
-        (Duration::ZERO, 1024),
-    );
-    assert!(matches!(result, Err(ironafs_rx::acceptor::BadService)));
-}
 
 #[test]
 fn receive_counts_identity_question_near_misses() {
@@ -169,6 +153,41 @@ fn receive_counts_data_with_initiator_or_high_flags() {
                 before + delta,
                 "flags {flags:#04x}, cut {cut}"
             );
+        }
+    }
+}
+
+#[test]
+fn short_data_prefix_uses_direction_for_both_counts() {
+    for len in 22..28 {
+        for cut in [false, true] {
+            for (flags, suspect, outgoing, incoming) in
+                [(0x04, 0, 1, 0), (0x05, 1, 0, 1), (0x24, 1, 1, 0)]
+            {
+                let (time, draw, cell, script) =
+                    (Time::new(), Draw::new(), cell(), Script::default());
+                let mut site = owner(&time, &draw, &cell, script.clone());
+                open(&mut site, Server::File);
+                let mut bytes = reply(1, b"late");
+                bytes[21] = flags;
+                bytes.truncate(len);
+                script.read_at(peer(), LOCAL, cut, bytes);
+                site.turn();
+                let reason = if cut {
+                    DropReason::TooLong
+                } else {
+                    DropReason::TooShort
+                };
+                assert_eq!(
+                    (
+                        site.suspect_count(),
+                        site.outgoing_counts().dropped(reason),
+                        site.incoming_counts().dropped(reason),
+                    ),
+                    (suspect, outgoing, incoming),
+                    "length {len}, flags {flags:#04x}, cut {cut}",
+                );
+            }
         }
     }
 }

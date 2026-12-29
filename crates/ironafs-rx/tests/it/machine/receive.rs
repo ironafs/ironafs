@@ -7,7 +7,7 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use ironafs_rx::SecurityLevel;
 use ironafs_rx::machine::{DrainRequired, Failure};
-use ironafs_rx::packet::DropReason;
+use ironafs_rx::packet::{DropReason, Frame};
 
 use super::*;
 
@@ -23,6 +23,14 @@ fn call(cap: usize) -> (Script, Vec<u8>) {
     );
     let req = script.handed(0, 0);
     (script, req)
+}
+
+#[track_caller]
+fn routed(bytes: &[u8]) -> Input<'_> {
+    Input::ReadFrame {
+        local: LOCAL,
+        frame: Frame::decode_routed(bytes, PEER).unwrap(),
+    }
 }
 
 #[track_caller]
@@ -313,7 +321,7 @@ fn abort_matches_the_whole_live_tuple_and_purges_ack_only_for_its_call() {
 }
 
 #[test]
-fn time_wins_over_abort_and_cancelled_or_closed_calls_do_not_match() {
+fn time_wins_over_routed_abort_and_cancelled_or_closed_calls_do_not_match() {
     for control in [Input::Tick, Input::Cancel(CALL), Input::Close(HANDLE)] {
         let mut script = Script::opened();
         script.at(
@@ -339,7 +347,7 @@ fn time_wins_over_abort_and_cancelled_or_closed_calls_do_not_match() {
         if !matches!(control, Input::Tick) {
             script.at(10_000, control);
         }
-        script.read(10_000, &abort(&req, -7));
+        script.at(10_000, routed(&abort(&req, -7)));
         script.outcome(CALL, Outcome::Failed(cause, true));
         assert_eq!(script.machine.matched_aborts(HANDLE), count);
         assert!(script.send().is_none());
@@ -347,22 +355,18 @@ fn time_wins_over_abort_and_cancelled_or_closed_calls_do_not_match() {
 }
 
 #[test]
-fn full_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
+fn full_routed_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
     let (mut script, req) = call(256);
     for seq in 1..=64 {
         // Repeated ordinary ticks with an undrained ACK can only use a
         // new timer that a separate read armed.
         let ms = u64::from(seq) * 100;
-        script.read(ms, &data(&req, seq, 0, b"x"));
+        script.at(ms, routed(&data(&req, seq, 0, b"x")));
         script.at(ms + 100, Input::Tick);
         script.at(ms + 100, Input::Tick);
     }
     let bytes = data(&req, 65, 4, b"x");
-    let read = || Input::Read {
-        local: LOCAL,
-        peer: PEER,
-        bytes: &bytes,
-    };
+    let read = || routed(&bytes);
     assert_eq!(
         script
             .machine
@@ -380,8 +384,22 @@ fn full_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
         Err(DrainRequired)
     );
     assert!(script.send().is_none());
-    script.read(6500, &bytes);
+    script.at(6500, read());
     completed(&mut script, &[b'x'; 65], 6500);
+}
+
+#[test]
+fn routed_initiator_abort_is_unmatched_and_leaves_the_call_live() {
+    let (mut script, req) = call(1);
+    let mut incoming = abort(&req, -7);
+    incoming[21] = 1;
+    script.at(1, routed(&incoming));
+    assert_eq!(script.notices, []);
+    assert_eq!(script.machine.matched_aborts(HANDLE), Some(0));
+    let drops = script.machine.counts().source(PEER.0.ip()).unwrap();
+    assert_eq!((drops.unmatched, drops.over_rate), (1, 0));
+    script.at(2, routed(&data(&req, 1, 4, b"x")));
+    completed(&mut script, b"x", 2);
 }
 
 #[test]
