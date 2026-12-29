@@ -368,7 +368,7 @@ jobs:
         linux_poll_read::tests::kernel::a_waiting_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole
-        linux_poll_read::tests::kernel::a_refused_connected_udp_peer_reports_socket_error_and_recovers
+        linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -779,7 +779,7 @@ jobs:
         linux_poll_read::tests::kernel::a_waiting_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it
         linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole
-        linux_poll_read::tests::kernel::a_refused_connected_udp_peer_reports_socket_error_and_recovers
+        linux_poll_read::tests::kernel::a_pending_udp_error_is_classified_kept_and_survived
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

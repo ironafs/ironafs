@@ -1430,50 +1430,37 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, save the boot and awake due
-   instants, take the normal owner sample (including the lab cutoff
-   check), and return to the turn if cancellation is now set. Tick both
-   roles in their existing order, and return to the turn if a previously
-   present due instant has been reached, a call result is staged or an
-   incoming answer is runnable. Take the current boot and awake dues
-   once after the tick. At the decision to wait, use the latest owner
-   sample, including the lab cutoff. A prospective socket wait takes a
-   fresh sample here, checks tick-to-wait doubt and regression changes,
-   and checks cancel again. If either doubt count changed since the tick
-   sample, or either monotonic instant regressed, return to the turn
-   without waiting; let that turn apply the affected clock's existing
-   rules (a sampling error still takes the existing owner fault path).
-   Apply the same guard to either path using a second sample. Take the
-   earlier present due on each clock from the saved and current pairs,
-   and return to the turn if either is due; otherwise compute each
-   remaining duration against its own clock (an absent due contributes
-   no bound). Only a live handed call on the direct Linux IPv4 owner
-   with clear pacing and every present remaining duration at least 10 ms
-   may request the socket read wait (`Datagram::wait_read`, backed by
-   single-descriptor `poll(2)`, whose wrapper leaves the borrowed
-   descriptor's mode unchanged and consumes no payload; the direct IPv4
-   caller supplies its owned nonblocking UDP socket). The requested
-   timeout is exactly 1 ms. All other paths, including `Unsupported`,
-   use the existing clock wait, shortened to the smaller of 1 ms and the
-   remaining time, building that deadline from the stamp used to compute
-   the duration. A rejected datagram
-   can produce readiness without a successful receive. It does not
-   restart a poll timeout. Kernel rounding and scheduling can delay the
-   return. The wait neither supplies a read stamp nor changes how a
-   received packet is judged. Keep one owner pacing flag, initially
-   clear: set it on each supported, nonterminal socket-wait return,
-   including timeout and interruption, and clear it when the following
-   live receive turn consumes a datagram (even if the ordinary receive
-   path truncates, discards or refuses it), or when the existing clock
-   wait returns without a clock fault; `WouldBlock`, an OS error, a
-   due-now exit and a publication or idle drain do not clear it, and
-   with the flag set the next eligible pause uses the shortened clock
-   wait. On a supported return, the normal owner path rechecks time and
-   applies cancellation and due work before the next ordinary receive or
-   send; in the lab, sample at return first and invoke the existing
-   cutoff if its clock or bounds require it; a non-interruption poll
-   error counts once as a hint (`Interrupted` is an ordinary result with
-   no hint). `Unsupported` goes directly to the existing clock wait.
+   every latched refusal. When idle, follow five steps: (1) save the
+   boot and awake due instants, take the normal owner sample (including
+   the lab cutoff check) and tick both roles in their existing order;
+   if cancellation is set, a call result is staged, an incoming answer
+   is runnable or a saved due has been reached, return to the turn;
+   (2) decide whether a socket wait is a candidate: a live handed call
+   on the direct Linux IPv4 owner, pacing clear, and every present due
+   (saved and current) at least 10 ms away from the tick sample; if not,
+   take the existing clock wait unchanged (at most 1 ms, same arrival
+   stamp, constructor sample and fault path); (3) for a candidate, take
+   one more owner sample with the lab cutoff, and return to the turn
+   with no wait if cancel is set, either doubt count changed, either
+   monotonic instant went back or a present due is less than 10 ms away;
+   otherwise request 1 ms from `Datagram::wait_read` (single-descriptor
+   `poll(2)`, leaving the borrowed descriptor's mode unchanged and
+   consuming no payload, over the direct IPv4 caller's owned
+   nonblocking UDP socket); (4) on `Unsupported`, take the existing
+   clock wait unchanged from the tick stamp (the owner may remember
+   `Unsupported` for its life and skip step 3); (5) on any other result,
+   in the lab sample and apply the cutoff first, then set the owner's
+   pacing flag, then count one hint for a non-interruption error
+   (`Interrupted` is an ordinary result with no hint), then return to
+   the turn. Keep one pacing flag, initially clear, and clear it when
+   the following plain live receive turn consumes a datagram (even if
+   truncated, discarded or refused) or when the clock wait returns
+   without a clock fault; `WouldBlock`, an OS error, a due-now exit and
+   a publication or idle drain do not clear it. In the Linux Arm64
+   rejected-ingress test, `poll` did not restart its requested timeout.
+   Repeat on x86-64 or record MISSING under sheet 30. Kernel rounding
+   and scheduling can delay return. The wait supplies no read stamp and
+   changes no packet judgement.
    ADR 0015's gates hold as written. The lab mount's sending mark ends
    the child even while its binding waits for work (first-read-only-mount.md,
    5.11).

@@ -131,3 +131,14 @@ fn replay_unexpected_negative() {
         }
     );
 }
+
+#[test]
+fn replay_unexpected_high_bytes() {
+    assert_eq!(
+        replay_seed("unexpected-high-bytes"),
+        Outcome::Unexpected {
+            status: i32::from_le_bytes([0x31, 0x32, 0x33, 0x34]),
+            revents: i16::from_le_bytes([0xC3, 0x80]),
+        }
+    );
+}

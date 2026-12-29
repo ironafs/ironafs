@@ -5,9 +5,9 @@
 //! Linux kernel, so Miri does not build them: timeout on a quiet loopback
 //! UDP socket, a waiting datagram left unconsumed, an empty datagram left
 //! unconsumed, a datagram arriving between an empty non-blocking receive
-//! and the wait still reaching ordinary receive whole, and an isolated
-//! connected loopback UDP refused-peer error reported through `poll_read`,
-//! preserved for normal I/O, and followed by working ordinary I/O.
+//! and the wait still reaching ordinary receive whole, and a pending
+//! connected loopback UDP error classification, preservation and recovery
+//! test against a reserved destination socket.
 
 use std::io::ErrorKind;
 use std::net::UdpSocket;
@@ -94,14 +94,31 @@ fn a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole() {
     assert_eq!(&buffer[..length], payload);
 }
 
+/// Pending-error classification, preservation and recovery test.
+///
+/// Keeps the destination port reserved by a UDP socket connected to a
+/// distinct, held source so no parallel binder can reuse it; probes from
+/// another bound socket connected to that destination, checks that
+/// `poll_read` classifies the pending error as `Socket` without clearing
+/// it, verifies `ConnectionRefused` on ordinary `recv`, and proves later
+/// send/receive traffic works on the same socket. Unconnected wake
+/// behavior remains with Q6 (`docs/specs/rx.md`).
 #[test]
-fn a_refused_connected_udp_peer_reports_socket_error_and_recovers() {
-    let closed_peer = loopback_udp();
-    let refused_addr = closed_peer.local_addr().unwrap();
-    drop(closed_peer);
+fn a_pending_udp_error_is_classified_kept_and_survived() {
+    let held_source = loopback_udp();
+    let reserved_dest = loopback_udp();
+    reserved_dest
+        .connect(held_source.local_addr().unwrap())
+        .unwrap();
 
     let socket = loopback_udp();
-    socket.connect(refused_addr).unwrap();
+    let dest_addr = reserved_dest.local_addr().unwrap();
+    assert_ne!(
+        socket.local_addr().unwrap(),
+        held_source.local_addr().unwrap()
+    );
+    assert_ne!(socket.local_addr().unwrap(), dest_addr);
+    socket.connect(dest_addr).unwrap();
     let sent = socket.send(b"probe").unwrap();
     assert_eq!(sent, 5);
 
@@ -112,7 +129,7 @@ fn a_refused_connected_udp_peer_reports_socket_error_and_recovers() {
             Ok(PollRead::TimedOut | PollRead::Interrupted) if awake_now() < deadline => {}
             other => {
                 panic!(
-                    "expected PollReadError::Socket for refused peer within deadline, got {other:?}"
+                    "expected PollReadError::Socket for unmatched-tuple refusal within deadline, got {other:?}"
                 )
             }
         }
@@ -125,6 +142,10 @@ fn a_refused_connected_udp_peer_reports_socket_error_and_recovers() {
     let mut buffer = [0_u8; 32];
     let pending = socket.recv(&mut buffer).unwrap_err();
     assert_eq!(pending.kind(), ErrorKind::ConnectionRefused);
+
+    // Keep the reserved pair bound until after the refusal is observed.
+    drop(reserved_dest);
+    drop(held_source);
 
     // Prove subsequent ordinary send and receive still work on the same
     // socket once reconnected to a live loopback peer.

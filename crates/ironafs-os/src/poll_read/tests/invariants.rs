@@ -11,11 +11,10 @@ use crate::poll_read::{PollFlags, PollRead, PollReadError, checked};
 /// (bytes 4..6).
 pub(super) const WIDTH: usize = 6;
 
-/// Linux `<poll.h>` bitmasks stated afresh for the independent oracle.
-const BIT_IN: i16 = 0x0001;
-const BIT_ERR: i16 = 0x0008;
-const BIT_HUP: i16 = 0x0010;
-const BIT_NVAL: i16 = 0x0020;
+/// Bit 0 (`POLLIN`) and bits 3..=5 (`POLLERR | POLLHUP | POLLNVAL` =
+/// `0x0038`) on Linux `<poll.h>`.
+const MASK_IN: i16 = 0x0001;
+const MASK_ERRORS: i16 = 0x0038;
 
 /// The validator's outcome in a form two runs can compare directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +27,7 @@ pub(super) enum Outcome {
         revents: i16,
     },
     /// A variant `checked` must never return (`Interrupted` or `Failed`),
-    /// which always fails the oracle assertion below.
+    /// which always fails the outcome predicates below.
     Other,
 }
 
@@ -46,24 +45,10 @@ fn decode(input: &[u8]) -> (i32, i16) {
     )
 }
 
-/// What `checked` must return, stated afresh from ADR 0005 sheet 30 and
-/// ADR 0017.
-fn expected(status: i32, revents: i16) -> Outcome {
-    if status == 0 && revents == 0 {
-        return Outcome::TimedOut;
-    }
-    if status == 1 {
-        if (revents & BIT_IN) != 0 {
-            return Outcome::Readable;
-        }
-        let err = (revents & BIT_ERR) != 0;
-        let hup = (revents & BIT_HUP) != 0;
-        let nval = (revents & BIT_NVAL) != 0;
-        if err || hup || nval {
-            return Outcome::Socket(PollFlags { err, hup, nval });
-        }
-    }
-    Outcome::Unexpected { status, revents }
+/// Re-encodes returned `PollFlags` into its 3-bit `<poll.h>` intersection
+/// mask (`0x0038`) for inverse comparison against `revents & 0x0038`.
+fn flag_bits(flags: PollFlags) -> i16 {
+    (i16::from(flags.err) << 3) | (i16::from(flags.hup) << 4) | (i16::from(flags.nval) << 5)
 }
 
 /// Converts `checked`'s result to a comparable [`Outcome`].
@@ -80,25 +65,78 @@ fn observe(result: &Result<PollRead, PollReadError>) -> Outcome {
     }
 }
 
-/// Validates the fixture once and asserts it matches the oracle.
+/// Validates the fixture once and asserts biconditional outcome predicates:
+/// - `TimedOut` iff `(status, revents) == (0, 0)`;
+/// - `Readable` iff `status == 1 && (revents & 0x0001) != 0`;
+/// - `Socket(flags)` iff `status == 1 && (revents & 0x0001) == 0 &&
+///   (revents & 0x0038) != 0`, with `flag_bits(flags) == revents & 0x0038`;
+/// - `Unexpected` iff none of the above, echoing `(status, revents)`.
 #[track_caller]
 fn check(input: &[u8]) -> Outcome {
     let (status, revents) = decode(input);
-    let wanted = expected(status, revents);
     let got = observe(&checked(status, revents));
-    assert!(
-        got == wanted,
-        "poll_read::checked({status}, {revents:#x}) returned {got:?} where the oracle gives {wanted:?}"
+
+    let is_timeout = status == 0 && revents == 0;
+    let is_readable = status == 1 && (revents & MASK_IN) != 0;
+    let error_intersection = revents & MASK_ERRORS;
+    let is_socket = status == 1 && (revents & MASK_IN) == 0 && error_intersection != 0;
+
+    assert_eq!(
+        got == Outcome::TimedOut,
+        is_timeout,
+        "timeout predicate disagreed for ({status}, {revents:#x}): got {got:?}"
     );
+    assert_eq!(
+        got == Outcome::Readable,
+        is_readable,
+        "readable predicate disagreed for ({status}, {revents:#x}): got {got:?}"
+    );
+    assert_eq!(
+        matches!(got, Outcome::Socket(_)),
+        is_socket,
+        "socket-error predicate disagreed for ({status}, {revents:#x}): got {got:?}"
+    );
+    match got {
+        Outcome::Socket(flags) => {
+            assert_eq!(
+                flag_bits(flags),
+                error_intersection,
+                "socket flags {flags:?} did not match error intersection {error_intersection:#x}"
+            );
+        }
+        Outcome::Unexpected {
+            status: echoed_status,
+            revents: echoed_revents,
+        } => {
+            assert!(
+                !is_timeout && !is_readable && !is_socket,
+                "unexpected returned when another predicate held for ({status}, {revents:#x})"
+            );
+            assert_eq!(
+                (echoed_status, echoed_revents),
+                (status, revents),
+                "unexpected did not echo input fields"
+            );
+        }
+        Outcome::TimedOut | Outcome::Readable => {}
+        Outcome::Other => {
+            assert_eq!(
+                got,
+                Outcome::Unexpected { status, revents },
+                "poll_read::checked returned a wrapper-only outcome"
+            );
+        }
+    }
     got
 }
 
-/// Validates the fixture twice, checking each result against the oracle
-/// and determinism, and returns it.
+/// Validates the fixture twice, checking each result against the outcome
+/// predicates and determinism, and returns it.
 ///
 /// # Panics
 ///
-/// Panics if the validator disagrees with the oracle or two runs differ.
+/// Panics if the validator violates an outcome predicate or two runs
+/// differ.
 #[track_caller]
 pub(super) fn check_input(input: &[u8]) -> Outcome {
     crate::determinism::check_twice(input, check)
