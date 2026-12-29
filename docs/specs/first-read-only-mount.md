@@ -59,11 +59,12 @@ purges, writes, other systems or layers in their own process.
 
 ## 2. Scope
 
-1. **Covered** `[OWN]`: a read-only, anonymous Linux mount that keeps no
-   server answer between requests. It serves one read/write volume, or, in the
+1. **Covered** `[OWN]`: a read-only, anonymous Linux mount. Outside the
+   lab trial of ADR 0019 it keeps no server answer between requests.
+   It serves one read/write volume, or, in the
    isolated models and the lab case of 5.11, two named read/write volumes
    of one cell on one fileserver. Only the two-volume case crosses mount
-   points (5.8).
+   points (5.8). In the lab trial of ADR 0019 see [cache.md](cache.md).
 2. **Left to other pages** `[OWN]`: FUSE messages, the RPCs with their caps and
    errors, directory contents, tickets and the suspect count, Rx (section 12).
 3. **Left out** `[OWN]`: a second worker, context or credential generation;
@@ -84,7 +85,8 @@ purges, writes, other systems or layers in their own process.
    object it is and who looked it up; a handle keeps the closed list of 5.7
    `[ADR 0016, point 3: Working]`. Between requests the mount also
    keeps the bounded record of kind-call failures (5.10, point 1) and, with
-   idle service, the bounded state of 5.10, point 3.
+   idle service, the bounded state of 5.10, point 3. The lab trial of
+   ADR 0019 also keeps the images and proof in [cache.md](cache.md).
 
 ## 4. Terms
 
@@ -128,7 +130,8 @@ purges, writes, other systems or layers in their own process.
    and no POSIX ACL `[ADR 0004 L4.1, L4.3: Firm; L5.1 to L5.3: Working]`.
 5. **Trust** `[ADR 0004 C24.7: Firm]`: callback trust stays at none, no
    keepalive is sent, and the promise fields of a status are dropped.
-   See [cache §3](cache.md#3-evidence-and-comparisons) for trial proof.
+   In the lab trial of ADR 0019 see
+   [cache §5.6](cache.md#56-states-and-ordering) for retained proof.
 6. **IPv4 only** `[OWN]`, as the owner is today.
 7. **Crossing limits** `[OWN]`. Depth is at most 32 (5.8). Allow up to
    65,536 edge records and 32 MiB for their storage, including keys, names,
@@ -185,11 +188,10 @@ purges, writes, other systems or layers in their own process.
    5. an operation that the handle's kept right does not cover: `Access` (5.7);
    6. a cookie that is not good: `Stale` (5.9);
    7. for an open, a full handle table: `Busy`.
-5. **Fetch** `[OWN]`. For the retained-page path in
-   [proposed ADR 0019](../adr/0019-kept-listings-lab-trial.md), see
-   [cache §4](cache.md#4-pages-and-settlement). Otherwise drain the
-   sockets (5.10, point 5). Then ask for location, status and data by calls
-   made for this request. In two-volume
+5. **Fetch** `[OWN]`. Drain the sockets (5.10, point 5). In the lab
+   trial of ADR 0019, select a page under
+   [cache §5.6.3](cache.md#563-pages) after this drain. For fresh work
+   ask for location, status and data by calls made for this request. In two-volume
    mode, follow 5.8, point 10 for the order of location checks, replay and
    the final operation. In the one-volume case follow 5.6 and 5.8 in order.
 6. **Prepare the reply** `[OWN]`. Build it. If it gives away a reference, a
@@ -197,15 +199,16 @@ purges, writes, other systems or layers in their own process.
    including any chain record and users (5.7). Reserve the room, the
    count's next value, the id and the capability's random value.
    What cannot be had is `Busy`. Recording can then not fail.
-   For a page, find the fitting prefix and ask the core for its kinds
-   (5.5, point 2). Then encode the reply once and hold it unfinished
+   For a page, find the fitting prefix and use the kind rule of
+   5.5, point 2. Then encode the reply once and hold it unfinished
    for point 7. If the codec refuses a value, drop what was set aside
    and hold an error in its place.
 7. **The last check** `[ADR 0004 C16.2, C16.3, C22.6: Firm]`. **Every
    completion** of a request that was given a deadline, `Busy` and the other
    errors too, needs point 7.2. **Every answer that says something about an
-   object or a name** needs all five, also "no such name", a wrong kind, a
-   link, an unknown kind, a file that is too large and a right that is missing.
+   object or a name** needs all five, subject to the held check below
+   for a page from a kept image. This includes "no such name", a wrong
+   kind, a link, an unknown kind, a file that is too large and a missing right.
    In the two-volume case classify by the evidence used. An object-dependent
    `Stale`, `Offline` or `Protocol` needs the same check as a success.
    A broken frame or unmapped abort on a required call supplies only
@@ -228,6 +231,22 @@ purges, writes, other systems or layers in their own process.
       still checked for liveness and permission here.
    4. **Ask the policy again** for both servers.
    5. **Require the right** that 5.8 names, from this request's own replies.
+
+   **A page from a kept image** `[ADR 0019, point 1: Firm]`, served
+   entirely from retained proof. There are
+   no RPC tickets of this request. Drain and sample under points 7.1
+   and 7.2 as for a fresh page. Apply the idle owner's count rule at
+   that sample. This table is the held check in place of points 7.3
+   to 7.5.
+
+   | Item | Where taken and what to compare | On failure |
+   |---|---|---|
+   | Count and admission period | Take both at the first hand-off of each proof's own 527 (5.6, point 7). Compare each pair with the owner's current values from hand-off through installation to the claim sample. | `Stale`. |
+   | Owner, connections, endpoint generation and permits | Take from each proof's qualified location pair and fileserver connection. Require the same owner and endpoint generation, live links and current permits. Recheck policy for both servers. | `Stale`. |
+   | Admission, stop, lasting veto and service | Read the owner's state at claim. Require Open admission, no stop or veto, and a service still able to answer the fileserver. | Refuse the page. Apply 5.10, point 3 on terminal stop. |
+   | Sample, deadline and socket gap | Use the sample of point 7.2 and the idle owner's [socket-gap rule](callbacks.md#the-single-threaded-mount) for a fileserver result. | Apply the clock and cutoff rules. Missing fresh socket evidence gives `Stale`. |
+   | Both proof expiries | The image and the open each have an expiry under [cache §5.2](cache.md#52-caps). Both must be later than the claim sample. | `Stale`. |
+   | Authority and page | Match the live handle, binding, reader, generation, incarnation, open right and listing grants, and the Start reservation or cookie and pin. Require both proofs still eligible. | Refuse under the handle and grant checks. A changed reservation, cookie or proof gives `Stale`. |
 
    **The two-volume check** also matches the request, caller or handle,
    context, binding and generation. For an open compare the same live
@@ -283,8 +302,8 @@ reads no packet and no request. **What remains:**
   asleep. A reply claimed in time may then be written late, with no fixed
   bound. Neither the helper (5.3) nor the lab watcher (5.11) guarantees when
   the write will finish: neither acts while the process is stopped or the
-  host sleeps, and on resumption the writer may run first. No
-  authority here has a lifetime of its own;
+  host sleeps, and on resumption the writer may run first. The trial's
+  retained authority has the limit in the table above;
 - **a break may arrive and lie unread.** It is recorded before the next
   request's first call. C16 speaks of what is recorded.
 
@@ -413,7 +432,9 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    of records encoded) or "not
    accepted". What the driver answers without `answer` is not settled.
    After `answer` gives a page, the driver borrows its READDIR token to
-   find the fit (fuse-codec.md, 5.5, point 12). For a nonempty fit it calls
+   find the fit (fuse-codec.md, 5.5, point 12). In the lab trial of
+   ADR 0019, a page from a kept image has unknown kinds and skips the
+   kind call. For any other nonempty fit the driver calls
    `directory_kinds` once with that prefix length. The core matches it
    to the current held page and returns exactly that many optional kinds
    in entry order (5.9). An absent result for an entry is `None`. Optional
@@ -427,8 +448,7 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    of the answer follows 5.2, point 7. Call `check` only after encoding,
    then write, settle and end in the usual order. The lab cutoff is
    outside this entry point and trait (5.11). The kept-listing trial
-   also needs the reviewed retry contract in
-   [cache §4](cache.md#4-pages-and-settlement).
+   also needs the [retry gate of ADR 0019](../adr/0019-kept-listings-lab-trial.md#gates).
 3. **The driver's own handle map** (handle number to kind and capability)
    follows 5.2: room before the write, the entry after it, and out again only
    when `release` said yes. A release of the other kind gets `ESTALE`, and
@@ -484,7 +504,8 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    Before first file contact register callbacks and record the peer as in
    callbacks.md, 5.1.1. Both send guards still apply (5.10 and 5.11).
 3. **How C33, point 7, is read here** `[ADR 0004 C33.7: Working]`. The lifetime
-   of a location is zero, so "moved" and "offline" never meet an old entry.
+   of a location used to choose a server is zero. In the lab trial of
+   ADR 0019, a location pair also serves as retained page proof under 5.2.
    **Nothing is tried again after a server's refusal,** also with time left:
    no abort code has an established meaning yet (vl-fs-read.md, Q1, row 9), and
    each new try would hold up all other programs.
@@ -502,14 +523,15 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    | the read/write volume id | not 0 | the name stands for another volume |
    | the read-only volume id, which does not say that such a version exists | not 0, and below 2³¹ | the volume was made anew |
    | the server's identity, from the row with flag 0x14 | the entry has one of the layouts that vl-fs-read.md, 5.4, point 11, qualifies for the read/write version | the volume moved, or was restored elsewhere |
-5. **Every later operation of the handle compares them** `[ADR 0016, point 1:
+5. **Every later server-backed operation of the handle compares them** `[ADR 0016, point 1:
    Firm]` with its own entry: each read, each page, the empty last one too, and
    attributes through the handle. All known values are compared before any
-   error about the site or the address is given. **One difference decides:**
-   the answer is `Stale` and the handle is finished at once, for good, with all
+   error about the site or the address is given. In the lab trial of
+   ADR 0019 use the checked-change rule below. Otherwise one difference
+   decides: the answer is `Stale` and the handle is finished at once, with all
    its cookies. This does not wait for the write, since it only takes away.
-   Other handles and the node are not touched `[ADR 0004 C24.3: Firm]`, and the
-   file can be opened anew. Another address of the same server is no
+   Outside the trial rule below, other handles and the node are not
+   touched `[ADR 0004 C24.3: Firm]`. The file can be opened anew. Another address of the same server is no
    incarnation difference, but the two-volume case still needs the fixed
    peer. In that case compare all known values of each accepted entry
    with the handle's own values for that name at point 2's entry check.
@@ -521,18 +543,30 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    refusal needs the selecting edge's proof (5.2, point 7).
    **Advance for an owner with idle service.** Compare a qualified
    entry against this request's earlier checked evidence and the
-   current handle's open evidence for the named volume. In the proposed
-   kept-listing trial include the evidence in
-   [cache §3](cache.md#3-evidence-and-comparisons) in this comparison.
-   Use [volume-incarnation.md](volume-incarnation.md), 5.4, point 3 and
+   current handle's open evidence for the named volume. Use the
+   [incarnation comparison](volume-incarnation.md#54-decoding-comparing-an-observation)
+   of 5.4, point 3 and
    5.6's T1 to T4, only for values that both observations establish.
    The handle comparisons above still apply. After checking the entry's
    own ticket, raise the run-wide count once for any known difference
    before using the new location, including when the request will
    fail. A change of address for the same site, ranking alone, a failed
    or unqualified lookup and a missing value supply no difference.
-   Handle retirement is as above. For trial image and snapshot effects,
-   see [cache §3](cache.md#3-evidence-and-comparisons).
+   Handle retirement is as above, subject to the trial rule.
+
+   **In the lab trial of ADR 0019** `[ADR 0019, point 2: Firm]`, include
+   all the qualified T1–T4 fields that both observations establish.
+   Compare each qualified entry for the named volume with every held
+   image and every open proof whose count and period still match, as
+   well as the evidence above. While the site has a release flag use
+   fresh answers only (incarnation §5.4, point 4). Treat checked T1–T4,
+   T7 and T8 alike. After checking the deciding reply's own proof,
+   advance the run-wide count once, drop that volume's images and end
+   all its handles and snapshots in the observing context, before
+   any answer. The request that found the difference gives `Stale`,
+   including a caller operation or open. Do not renew its proof or
+   retry it. Use the deciding reply for the refusal and preserve
+   release cleanup.
 6. **Missing evidence** `[ADR 0016, point 1: Firm]` is neither a match nor a
    difference: a lookup that failed or was refused, a value that is not known,
    no usable site or address. It fails the operation and finishes nothing. The
@@ -548,9 +582,15 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 7. **Location tickets** `[OWN]`. The entry call and the address call each need
    one, taken at hand-off: owner, connection, call, permit, deadline and its
    doubt. They carry no suspect count or period, since a file server's break
-   says nothing about them. The address call names the entry call as the one it
-   was planned from, and its reply must repeat the server identity that it
-   asked for. The last check also requires that
+   says nothing about them. In the lab trial of ADR 0019, a pair for
+   the image or the open also carries count and period. Take both at
+   its 527's guarded first hand-off. On `WouldBlock` take them afresh
+   on the next attempt, with the same guards as for a first send.
+   Keep the handed values through retransmission. Compare them at
+   533, before each later send and use, and at installation and
+   claim. A changed pair can supply no retained proof. The address call
+   names the entry call it was planned from. Its reply must repeat the
+   server identity it asked for. The last check also requires that
    - the entry's volume is that of the `FileId` used in every file server call;
    - every file server call went to the address that this request obtained.
 
@@ -593,7 +633,9 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 4. **What a handle holds** `[ADR 0004 C13.1: Firm; ADR 0016, point 3:
    Working]`, and nothing else: context, generation and binding; its `FileId`,
    `NodeId` and kind; the open mode; the kept right; the location copy, and
-   whether it is finished; for a directory the state of 5.9. It works on after
+   whether it is finished; for a directory the state of 5.9. In the lab
+   trial of ADR 0019 an eligible directory open also holds the proof
+   in [cache §5.6.1](cache.md#561-state-and-room). It works on after
    its node was forgotten, and still names that id. In the two-volume case
    it holds the chain and the open's per-volume values of 5.6. The saved
    node id matches a handle operation or release only. It cannot stand for
@@ -606,7 +648,9 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
      for the planned file at that moment.
 
    The kept right only narrows: reading and listing need it and the server's
-   grant for this very request. A right that was lost is refused at the next
+   grant for this very request. In the lab trial of ADR 0019, a page
+   from a kept image takes its grant from the proof checked in 5.2.
+   A right that was lost is refused at the next
    use; the handle stays, and works again if the right returns. **Attributes**
    do not depend on it: any open gives the right to ask for them, and each time
    the server must give this caller the status anew.
@@ -934,13 +978,13 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 ### 5.9 Listing a directory
 
 ADR 0016, point 1 (Firm), sets the rule and names its cost. The mechanism is
-this page's `[OWN]` where no other tag stands. For trial pages under
-[proposed ADR 0019](../adr/0019-kept-listings-lab-trial.md), see
-[cache §4](cache.md#4-pages-and-settlement). Use the fit and cookie rules
-in this section for both fresh and kept pages.
+this page's `[OWN]` where no other tag stands. In the lab trial of
+[ADR 0019](../adr/0019-kept-listings-lab-trial.md), use
+[cache §5.6.3](cache.md#563-pages) for the image, pin, revalidation and
+early snapshot endings. The fit and cookie rules apply to both kinds.
 
-1. **Positions.** Each page fetches the whole directory, after replay if
-   crossed, and decodes it under the fetch's grant (5.8, point 2). A page
+1. **Positions.** Each fresh page fetches the whole directory, after replay
+   if crossed, and decodes it under the fetch's grant (5.8, point 2). A page
    lists names without crossing them. The entries other than `.` and `..`
    are numbered from 1, without a gap, in the directory's order
    (directory-format.md, 5.6, point 2). The core hands out
@@ -948,7 +992,8 @@ in this section for both fresh and kept pages.
    compared is that of the whole enumeration, those two included. The version
    is that of the status that came with the contents.
 2. **The state** of a directory handle: a mark, the version, the count, and the
-   **furthest** position. It is empty after the open.
+   **furthest** position. It is empty after the open. In the lab trial of
+   ADR 0019 the state also has the kind and pin named in cache §5.6.1.
 3. **The cookie** is a number of 64 bits. Bits 0 to 15 hold the position of its
    entry (1 to 1,600, the most records that the contents can have), bits 16 to
    62 the mark (1 to 2⁴⁷ − 1), and bit 63 is 0. None is 0, which means "from
@@ -956,9 +1001,10 @@ in this section for both fresh and kept pages.
 4. **Marks** come from one counter for the process and are never given out
    twice, also not after a page that failed. When none is left, every start
    gets `Busy`, and listings under way go on.
-5. **A page from the start** draws a new mark and compares nothing. **A page
-   from a cookie** needs the state's version and count again, both, else
-   `Stale`, and gives the entries after the cookie's position.
+5. **A page from the start** draws a new mark and does not use the previous
+   snapshot's position or version. **A fresh page from a cookie** needs
+   the state's version and count again, both, else `Stale`. A page from
+   a cookie gives the entries after its position.
 6. **What is recorded** when a page with n entries was accepted. Count
    only the records that fit (point 9).
    - After a start: the new mark, this fetch's version and count, and furthest
@@ -968,7 +1014,8 @@ in this section for both fresh and kept pages.
 
    A page that was not accepted changes nothing, also if it was one from the
    start: the listing before it and its cookies go on `[ADR 0016, point 1:
-   Firm]`. The one exception is a known location difference (5.6, point 5).
+   Firm]`. Retirement takes effect even on an unaccepted reply (5.6,
+   point 5 and the trial rule linked above).
 7. **A cookie is good** if bit 63 is clear, its mark is the state's, and its
    position is between 1 and furthest. Any other but 0 is `Stale`, before any
    call. That is exactly the cookies whose entry was put into an accepted
@@ -992,7 +1039,8 @@ in this section for both fresh and kept pages.
    which records fit. A program can still take fewer records and
    resume at one of their cookies.
 
-   **Ask on the page's own file connection,** in its request and context.
+   **For a server-backed page, ask on its own file connection,** in its
+   request and context. For a page from a kept image follow 5.5, point 2.
    Take the full file ids from the checked entries, with the directory's
    volume id and each entry's vnode and uniquifier. Send consecutive
    batches of at most `fs.bulk.fids_max` to `fs.inline_bulk_status`, once
@@ -1042,7 +1090,7 @@ in this section for both fresh and kept pages.
    a directory in a recursive listing. The mount still checks every
    actual descent, lookup and access under its own grant.
 10. **The end** `[ADR 0016, point 1: Firm]`. A page after the last entry is
-    fetched, compared and granted like any other, and is then empty. The saved
+    checked and granted like any other, and is then empty. The saved
     count alone never ends a listing.
 
 ### 5.10 Connections and a server's own calls
@@ -1121,10 +1169,12 @@ in this section for both fresh and kept pages.
    for retirement. Keep the permitted link after a reply that passes
    those checks or a matched abort. Neither counts as silence.
 
+   In the lab trial of ADR 0019, settle failed fileserver calls under
+   [cache §5.6.2](cache.md#562-evidence-and-comparison) as well.
    Silence and a malformed answer to the kind call can show that the
    call failed. Neither establishes a break or reset of the directory's
-   promise. This mount drops that promise and keeps callback trust at
-   none (5.1, point 5). The directory's own fetch, grant and tickets are
+   promise. The mount keeps no callback trust (5.1, point 5).
+   Keep directory proof only in the lab trial of ADR 0019. The directory's own fetch, grant and tickets are
    already held. Any received packet that can be a break or reset still
    goes through the before-drop fence (callbacks.md, 5.1.1, point 2),
    including during the last drain.
@@ -1149,7 +1199,8 @@ in this section for both fresh and kept pages.
    `ls -l` earns the same promises today through its per-file status
    calls. A plain listing can now earn them for all its names, up to
    the entry limit in section 6. The mount drops the promise records,
-   but another client's write may wait for us (ADR 0015, row 7).
+   except for the directory proof in the lab trial of ADR 0019.
+   Another client's write may wait for us (ADR 0015, row 7).
    Measure that wait at this listing scale before release under row 7.
 
    A break for any such child raises the run-wide suspect count under
@@ -1176,7 +1227,8 @@ in this section for both fresh and kept pages.
 4. **A server's call that comes again** can look new on the sponsored
    path, where the call-number record ends with the sponsor. Apply the
    before-drop fence before looking up the record `[OWN]`.
-5. **The drain,** before a request's first call and at its last check `[OWN]`.
+5. **The drain,** before fetch or selection of a kept page and at the
+   last check `[OWN]`.
    Subject to the lab cutoff (5.11), the owner reads its sockets until each
    would block, and counts each datagram
    before it is judged `[ADR 0004 C16.1, C24.7: Firm]`. After each batch of at
@@ -1184,7 +1236,8 @@ in this section for both fresh and kept pages.
    (`TimedOut`), at the tickets taken so far (`Stale`), and at the number of
    receives, those that gave an error included: 1,024 without an end are
    `Stale`. It does not look whether more waits; the next request reads on. A
-   break counted in the first drain does no harm: no ticket exists yet.
+   break counted in the first drain cannot cross a ticket from that
+   request. It can cross retained proof in the lab trial of ADR 0019.
    A receive error leaves the silent mount's suspect count unchanged, an
    allowance for the isolated lab only.
 6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
@@ -1344,10 +1397,10 @@ in this section for both fresh and kept pages.
    requests keep the connections, node and handle tables, any bounded
    crossing chains, the bounded kind-call failure records of 5.10, point 1,
    and with idle service the bounded state of 5.10, point 3. Beyond these keep
-   no answer of a server, no grant and no trust. Use a host UUID for this
+   no answer of a server, no grant and no trust, subject to the lab
+   trial of ADR 0019. Use a host UUID for this
    run and throw it away after it. No login, write or shipped build uses this
-   path. See [proposed ADR 0019](../adr/0019-kept-listings-lab-trial.md) for
-   the kept-listing trial.
+   path.
 7. **What to show** `[OWN]`. Show again on the running revision any evidence
    taken from the evidence program. Cover each input, event, failure and
    server kind the mount can meet, including its start, last check before a

@@ -520,10 +520,13 @@ is broken.
    | Any other number or length | Read only the number if present `[OWN]` | Discard silently `[OWN]`. Unsupported abort evidence is MISSING (Q3). |
 
    **What a fresh read means.** Take each fileserver status, name lookup
-   (including absence), listing and data from RPCs of that request;
-   discard the promise words. Keep no reusable status, negative
-   entry, data, listing, fetch or grant derived from it, including in
-   the OS. Use zero entry and attribute lifetimes, direct file I/O and
+   (including absence), listing and data from RPCs of that request.
+   In the lab trial of ADR 0019, use the
+   [retained page check](first-read-only-mount.md#52-one-request-from-the-device-to-the-device)
+   for a page from a kept image. Discard the promise words and keep
+   no reusable status, negative entry, data, listing, fetch or grant
+   derived from the request, including in the OS, subject to
+   [the trial's retained proof](cache.md#56-states-and-ordering). Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
    location keeps C33's own rules.
    [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
@@ -653,6 +656,15 @@ is broken.
    break, including in the bounded-revalidation branch. Retaining
    anonymous file data for reuse also requires revisiting C20.
    In-flight and submission fencing are required before reuse begins.
+
+   In the lab trial of ADR 0019, require the single-threaded mount
+   bullet of [Rx Q28](rx.md#13-open-questions), shown on the exact
+   revision with retained proof through installation and claim under
+   [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+   The trial has one idle owner, one endpoint and one in-process
+   binding in the isolated lab. The wider daemon paths for loss,
+   overload and binding submission are absent. This exception covers
+   only the trial's images and grants.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -669,8 +681,9 @@ is broken.
 #### The single-threaded mount
 
 An idle-service owner keeps no server answer, grant or callback trust between
-requests. The lab mount uses this path only as ADR 0015, "Prerequisites",
-allows.
+requests, subject to the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md)
+for images and grants. The lab mount uses this path only as ADR 0015,
+"Prerequisites", allows.
 Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
 and one local endpoint per run. Rebind requires first mount 5.10,
 point 3's terminal stop. Rx 5.10, point 11 covers idle replies.
@@ -721,7 +734,10 @@ Keep the handed ticket through post-send and retransmission.
 A planned send checks every earlier request ticket.
 Check tickets again on return before use and at claim, including
 for object-dependent errors. Plain location tickets use first mount
-5.6, point 7. Before claiming a fileserver result, drain to `WouldBlock`
+5.6, point 7. That point also defines the trial's retained location
+proof. For a local kept page use
+[first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+Before claiming a fileserver result, drain to `WouldBlock`
 without sending, within first mount 5.10, point 5's budget. Apply the count
 rule to the final sample, then check tickets, authority and the live
 binding and claim before the one write, without another input or wait. A full drain

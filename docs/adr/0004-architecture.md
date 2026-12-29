@@ -21,7 +21,8 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
-See [proposed ADR 0019](0019-kept-listings-lab-trial.md) for the lab trial exceptions.
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) has the
+exceptions listed in that record.
 
 ## Context
 
@@ -621,6 +622,9 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) records its
+exceptions to this architecture in its supersession sweep.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).

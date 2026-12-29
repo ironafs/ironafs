@@ -4648,6 +4648,9 @@ fields and comparisons.
     An observed loss must cross earlier proof before claim. Record a
     missing reset or error as a residual for the owner to accept.
     A new server-backed request fetches its evidence afresh or fails.
+    In the lab trial of ADR 0019 the retained-page residual and check
+    are in [ADR 0019](../adr/0019-kept-listings-lab-trial.md#consequences)
+    and [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
     TC2 still supplies A14 and ADR 0015, row 5 for trust without a cap.
     Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. The lab mount
     serves while idle only as ADR 0015, "Prerequisites", allows. Idle

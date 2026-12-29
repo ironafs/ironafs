@@ -3,117 +3,140 @@
 
 # 0019: Kept listings in the anonymous lab trial
 
-Status: proposed. Class S.
+Status: proposed (2026-12-29). Class S. Numbers 0018 and 0020 are reserved.
 
 ## Context
 
-ADR 0016 requires a fresh whole directory for every page in a mount that
-keeps nothing. The [cache specification](../specs/cache.md) gives the
-bounds and the call model for a trial that keeps directory pages.
-[Volume incarnation](../specs/volume-incarnation.md#56-states-and-ordering)
-defines the evidence that a volume has changed, including different
-bytes with a repeated version.
+- **DECISION.** ADR 0016 point 1 requires a fresh whole directory for every
+  page in the mount that keeps nothing. ADR 0004 C32 point 2 bounds reuse
+  without raised callback trust.
+- **OBSERVED.** The [first mount's model fixture](../specs/first-read-only-mount.md#121-observed-behaviour)
+  made 31 calls for one plain listing of 768 names. The trial tests how
+  many calls can be saved by keeping the first accepted page's image.
 
 ## Decision
 
-1. **Firm.** In the approved lab trial, an accepted Start fixes its
-   enumeration as fresh or kept. A kept snapshot pins a checked image
-   of one ordinary directory. Every page, including EOF, needs the
-   handle's open right and a current listing grant. If retained proof
-   fails, require a fresh, authorised whole fetch with matching
-   incarnation, version, extent and bytes for that page. Compare every
-   authorised whole fetch with every comparable image still held,
-   including expired and defeated images. The open's incarnation check
-   and the cookie's binding to its own snapshot still apply.
-2. **Firm.** Apply the [cache evidence rules](../specs/cache.md#3-evidence-and-comparisons)
-   in the observing context before answering. A checked location
-   difference ends the volume's kept snapshots and drops its images.
-   Apply the first mount's own open comparison as well. A lower version
-   outside wide suspicion ends the directory's kept snapshots and drops
-   its images. T7 or T8 ends all the volume's handles and snapshots and
-   drops its images. A higher revalidation version ends that snapshot.
-   An ended handle or snapshot gives `Stale`. A caller operation may
-   use its own checked evidence if it still qualifies.
-3. **Working.** The trial keeps one directory in client memory, with
-   no kernel caching, on one direct binding to one read/write volume.
-   The reader is anonymous and the data synthetic. Each open is fresh.
-   Limit each reused observation to 30 boot seconds from its own first
-   send and to its earlier expiry. Kept state reserves capacity from
-   the client's single byte account. A local page uses matched location
-   proof. Every request to a server still qualifies its location afresh.
-   Use the current [single-threaded mount rules](../specs/callbacks.md#the-single-threaded-mount)
-   and their observed network changes. Send no keepalives. Revisit if:
-   the paired trials show stale answers beyond the bound or too few
-   useful repeats, or a different kept state or network scope is needed.
-4. **Working.** On approval, ADR 0015's lab mount paragraph may cover
-   idle service and the state in point 3. Its evidence for rows 1, 1a
-   and 2 covers retained images and grants, the idle interval, the
-   direct owner's part of Rx Q28, the last check, settlement and every
-   stop on the exact revision. A supplier waiver covers only what that
-   revision lacks. Qualify promise scope and expiry under
-   [callbacks Q1](../specs/callbacks.md#13-open-questions). The isolated
-   venue, cutoff and separate approval of each run still apply. Revisit
-   if: the evidence no longer covers the revision or the idle service
-   cannot meet row 2.
+1. **Firm.** In the isolated lab trial, an accepted Start chooses a fresh
+   or kept enumeration. A kept snapshot pins one checked directory image.
+   Each page, including EOF, needs current listing authority and the
+   [mount's last check](../specs/first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+   After loss of retained proof a fresh, authorised whole fetch may serve
+   that page on matching incarnation, version, extent and bytes. The
+   release and cookie rules still apply.
+2. **Firm.** Compare every authorised whole fetch with every comparable
+   image still held, including defeated and expired images, as
+   [cache §5.6.2](../specs/cache.md#562-evidence-and-comparison) specifies.
+   For a checked incarnation change apply the single retirement rule in
+   [first mount §5.6 point 5](../specs/first-read-only-mount.md#56-where-the-volume-is).
+   A lower version outside wide suspicion drops that directory's images
+   and ends its kept snapshots. A higher revalidation version ends that
+   snapshot. Ended snapshots give `Stale`.
+3. **Working.** The trial never runs on the silent owner. It uses the
+   idle-service owner already authorised by ADR 0015, with one in-process
+   binding, one anonymous context and one read/write volume in the
+   isolated lab. Keep one ordinary directory and the page proof named in
+   the [cache specification](../specs/cache.md) in client memory. Charge
+   it to the client's single byte account. Apply the cache rules for
+   failed calls and the 30 boot-second cap from each observation's own
+   first send. Each open and server route selection is
+   fresh. Kernel cache lifetimes are zero. Revisit if: paired trials show
+   stale answers beyond this bound or too few useful repeats, or a
+   different kept state or network scope is needed.
+4. **Working.** The trial adds retained state to the lab mount's
+   [Prerequisites](0015-callback-admission.md#prerequisites). For Q28
+   apply the [trial's direct-owner gate](../specs/callbacks.md#511-framing-and-registration).
+   Use the existing venue, cutoff and approval of each run. Revisit if:
+   a retained answer crosses proof that the owner recorded as defeated,
+   the evidence no longer covers the running revision, or the idle
+   service cannot meet row 2.
 
 ### What it supersedes
 
-These changes take effect only on approval and only for the trial.
+These exceptions take effect on approval, for the lab trial alone.
 Every other line stands.
 
 | Line and level | Trial exception |
 |---|---|
-| [ADR 0004](0004-architecture.md) C20, points 1 and 2 (Working) | Permit the bounded anonymous images and page proof under point 3. |
-| ADR 0004 C22, point 7 (Firm) | A checked change can end a kept snapshot before handle release under point 2. A cookie still names its own snapshot. |
-| ADR 0004 C23, point 2 (Working) | Fence retained proof on changes of local addresses or routes that the lab owner observes. A network watch is a separate gate for wider use. |
-| ADR 0004 C27, points 1 to 3 (Working) | The trial keeps whole images and their proof in bounded memory slots, with the cache specification's reclamation rule. The disk chunk layout, index and eviction policy apply to the store they describe. |
-| ADR 0004 C32, point 4 (Working) | The trial keeps bounded proof without sending keepalives or earning raised trust. |
-| ADR 0004 O27, point 1 (Working) | The site requirement for OS storage encryption has an exception for paging, hibernation and dumps of synthetic trial data. |
-| ADR 0004 O27, point 3 (Working) | Allow bounded memory-backed retention without qualifying paging, hibernation and dump protection in this isolated trial. |
-| ADR 0004 O50, point 1 (Working), fresh anonymous acceptance line | Permit this isolated lab trial. Ordinary anonymous acceptance stays fresh. |
-| [ADR 0016](0016-uncached-mount-listings-and-times.md#decision), point 1 (Firm), fresh-page, fresh-Start comparison and kept-contents lines | Points 1 and 2 above allow kept pages, compare checked whole fetches against held images even at Start, and define when the trial ends a kept snapshot. |
-| ADR 0016, point 3 (Working), fresh current rights, node-or-handle lifetime and purpose of retained state | Permit the one directory's retained page proof and images, including beyond their filling handle, under point 3 above. |
-| [ADR 0015](0015-callback-admission.md#prerequisites), Prerequisites (Working), lab mount paragraph and its revisit trigger | Permit the approved trial's idle service and bounded retention, with the evidence and scope in point 4. |
+| [ADR 0004](0004-architecture.md) C20, points 1 and 2 (Working) | Allow bounded anonymous images and proof and a page from them. |
+| ADR 0004 C22, point 7 (Firm) | A kept snapshot can end on checked evidence under point 2. Its cookie still names that snapshot. |
+| ADR 0004 C23, point 2 (Working) | The network observer is the lab owner's existing observation of local address or route changes. |
+| ADR 0004 C27, points 1–3 (Working) | Use whole images, an in-memory index and the trial's slot reclamation in place of the disk chunk store's rules. |
+| ADR 0004 C31, table rows on breaks, resets and overload (Working) | For the trial's retained proof use the run-wide effects already specified for the idle owner. |
+| ADR 0004 C32, point 4 (Working) | Use bounded proof without keepalives. |
+| ADR 0004 O23, “What remains” for network attackers and hostile fileservers (Firm) | State the extra residual for unauthenticated trial proof in Consequences. The threat scope and defences stand. |
+| ADR 0004 O27, points 1 and 3 (Working), OS storage protection | Allow retention of synthetic data without qualifying paging, hibernation and dump protection on the lab machine. |
+| ADR 0004 O50, point 1 (Working), fresh anonymous acceptance line | Add this isolated kept-listing trial. |
+| [ADR 0006](0006-rx-unprotected-packets.md#1-an-unprotected-control-packet-must-match-before-it-acts-and-then-acts-narrowly), decision 1, points 5 and 6 (Firm), call-level ABORT effects | A matched abort that ends a fileserver call also suspends the same server's retained proof in this trial. Point 9 still governs whether the abort can end the call. |
+| [ADR 0016](0016-uncached-mount-listings-and-times.md#decision), point 1 (Firm), snapshot contents, fresh pages, Start comparison and kept-contents lines | Permit the pinned image, compare checked whole fetches even at Start, and apply the trial endings. |
+| ADR 0016, point 3 (Working), closed handle-contents list, current-rights freshness, lifetime and purpose | Add the open's reusable proof and the bounded images and their grants, including beyond the filling handle. |
+| ADR 0015, Prerequisites (Working), lab retention limit, evidence waiver, fresh-answer residual and revisit trigger | Add only the trial's retained state and the evidence and residual below. Idle service follows the existing permission. |
 
 ### Gates
 
-Review retained-proof checks, the direct-driver retry and the byte
-account before the trial runs. Reuse requires the reviewed incarnation,
-directory and callback specifications. Combining kept directory pages
-with locations that choose a server needs its own ADR.
+1. **Direct owner.** On the running revision show that both the open and
+   image proofs hold from their separate 527 hand-offs through installation
+   and claim, including a blocked first send and every row of the mount's
+   last check. Show that a recorded change before claim defeats retained
+   proof. Show the direct part of Q28 under callbacks §5.1.1, plus ADR 0015
+   rows 1, 1a and 2 with retained entries, reusable grants, last drain,
+   settlement and terminal stop included. Waive only suppliers absent
+   from that revision.
+2. **Promise.** Qualify the anonymous directory promise forms, object
+   scope and expiry conversion under [callbacks Q1](../specs/callbacks.md#13-open-questions).
+   Show expiry at claim and that zero, negative and unqualified lifetimes
+   retain nothing.
+3. **Retry.** Review the direct owner and driver's one fresh attempt after
+   a kept-page fence refusal. It must preserve the attestation, reply
+   slot and original deadline, settle the failed attempt unaccepted,
+   end the request once and start at most one device write. Exclude
+   terminal stop, cutoff and the request that found an incarnation change.
+4. **Byte account.** Review the client's single byte account before any
+   retention. Show reserved capacity, overlapping allocations, room
+   for fresh work, charges required by C11.10 and C27.4 or their separately
+   approved replacement, and the measured process bound. TODO(#41)
+   Track the byte-account specification under the cache work.
+
+C6.3's directory, incarnation and callback specification gate still
+applies. Measure paired cold and repeated listings, calls and memory.
+Reusing locations to choose a server needs its own ADR.
 
 ## Consequences
 
-- Unseen changes to contents, rights, volume or route can leave proof
-  usable for up to 30 boot seconds from its first send at claim. A
-  submitted write may finish later. A forged answer can be renewed by
-  another forgery. Equal evidence can hide a replacement.
-- Unrelated breaks and lost receive continuity can force refetch or
-  prevent an answer. Revalidation takes four base calls per page.
-  Without keepalives, another writer may wait for this client.
-- Synthetic data held in memory can reach swap, a hibernation image
-  or a dump. The trial writes no cache or journal.
-- Kept listings save calls within the measured page stream. The
-  account and caps can force a fresh Start.
+- An unseen change can leave retained names or rights usable until their
+  first-send bound at claim. A forged anonymous reply can affect later
+  pages within that bound, in this context, and another forgery can
+  repeat it. Equal evidence can hide replacement. Identify the retained
+  anonymous mode before mounting.
+- A write claimed in time can finish later. Unrelated breaks, failed
+  calls and observed loss can force fresh work or stop a listing.
+  Revalidation costs four base calls per page.
+- Synthetic bytes can reach swap, a hibernation image or a dump. The
+  trial keeps no disk cache or journal. Capacity can force a fresh Start.
+- Without keepalives another writer may wait, as ADR 0015 row 7 records.
+
+The next step, LOOKUP from a kept image, needs its own approval, a current
+reader's lookup grant, a fresh child status and a final check of both proofs.
 
 ## Alternatives considered
 
-Fetching every page removes the time window for reused proof and
-forgoes those saved calls. Keeping a listing after a differing refetch
-would serve bytes after checked evidence of replacement.
+A fresh fetch on every page avoids reliance on retained proof and forgoes
+the saved calls. Serving after a differing refetch would use old contents
+after checked evidence of change.
 
 ## Review
 
 ### Supersession sweep
 
-- The ADR index and the affected architecture lines and lab ADRs point to
-  this proposal. Their accepted text still governs pending approval.
-- The first mount and VFS listing sections point to the trial's page and
-  settlement rules. The incarnation specification applies the full
-  configuration generation and retires authority before notification.
-- The size account, route reuse, the direct owner's service and the
-  wider binding delivery rules have their own gates.
+| Passages | Trial treatment |
+|---|---|
+| ADR 0004 overview, C20, C22, C23, C27, C31, C32, O23, O27 and O50 | Retention, snapshot life, route observation, slots, callback effects, keepalives, threat residual, storage protection and venue point here. |
+| ADR 0006 decision 1 and first mount §5.10 point 2 | The matched abort effect on retained proof extends only to this trial. |
+| ADR 0015 Prerequisites and ADR 0016 points 1 and 3 | Bound the additional state, fresh-answer residual, evidence and snapshot exceptions. |
+| Callbacks §5.1.1 and the single-threaded mount, Rx Q28, seams §5.4 | The narrower reuse gate and publication check are scoped to the direct lab owner. |
+| First mount §§2–3, 5.1–5.2, 5.5–5.11 and VL/FS §5.7 | The kept answer, the last check, checked changes, grant decisions and venue follow the trial rules. |
+| ADR and specification indexes, cache specification | Index the proposed decision and scope. |
 
-The maintainer records approval and verifies the revision and evidence
-for each run. Contributors implement within the trial's bounds. Automated
-checks supply evidence for review. Review is pending.
+At acceptance mark ADRs 0004, 0006, 0015 and 0016 partly superseded by
+0019 for these lines and update their index entries. The maintainer
+checks gates and approves each run. Contributors implement and test
+those rules. Automated checks supply evidence.

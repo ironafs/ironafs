@@ -152,8 +152,9 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
    The operating system comes back with a node or a handle and no name, so the
    client has to know which object that stands for, and what the open was allowed.
 
-See [proposed ADR 0019](0019-kept-listings-lab-trial.md) for the trial
-exceptions to points 1 and 3.
+In the lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) use
+its exceptions to the snapshot and fresh-page rules of point 1 and the
+retained state of point 3.
 
 ### What it supersedes
 
@@ -219,6 +220,9 @@ C22, point 6, and the last sentence of C22, point 7, are applied.
   on any server that we have evidence for.
 
 ## Review
+
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) records its
+exceptions to points 1 and 3 in its supersession sweep.
 
 **Who decides.** As the status line says. All of the text but the owner's two
 paragraphs was written by `claude-code:claude-opus-5-6`.
