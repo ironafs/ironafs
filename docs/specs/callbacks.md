@@ -533,9 +533,9 @@ is broken.
    From the merge of the crossing amendment, a node or handle may also keep
    its crossing chain for the lab mount under ADR 0015, and a handle may keep
    its open's location evidence for each volume on that chain. For the lab
-   mount under ADR 0015, ADR 0016 point 3 also permits the bounded kind-call
-   failure record of first-read-only-mount.md, 5.10, point 1. The record only
-   suppresses optional kind calls.
+   mount under ADR 0015, ADR 0016 point 3 also permits the bounded table of kind-call
+   failure records of first-read-only-mount.md, 5.10, point 1. The records
+   only suppress optional kind calls.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew

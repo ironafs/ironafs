@@ -217,7 +217,6 @@ fn f85_kind_prefix_requires_one_valid_call_on_a_held_page() {
         stage: Stage::Answered,
         check: None,
         page: None,
-        kind_refusal: None,
     };
     let file = |vnode, uniquifier| FileId {
         volume: VolumeId(8),

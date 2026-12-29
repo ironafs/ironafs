@@ -244,9 +244,8 @@ fn f78_deferred_kind_retirement_keeps_every_last_check() {
 fn f78_deferred_kind_retirement_does_not_bypass_process_cutoff() {
     use crate::{
         SendCutoff, SendLimit,
-        owner::{kinds::KindFailure, tests::Stop},
+        owner::{kinds::KindFailure, tests::Stop, transport::tests::send_limit::stopped},
     };
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     for clock in [false, true] {
         with_prepared_directory_time(DirectoryRead::List, |time, owner, check| {
             let link = owner.links[&check.tickets.last().unwrap().connection()];
@@ -268,14 +267,15 @@ fn f78_deferred_kind_retirement_does_not_bypass_process_cutoff() {
             } else {
                 time.advance(Duration::from_secs(1));
             }
-            let stopped = catch_unwind(AssertUnwindSafe(|| owner.check_read(check))).unwrap_err();
-            assert_eq!(
-                *stopped.downcast::<SendCutoff>().unwrap(),
+            stopped(
+                || {
+                    let _ = owner.check_read(check);
+                },
                 if clock {
                     SendCutoff::Clock
                 } else {
                     SendCutoff::Mark
-                }
+                },
             );
         });
     }
@@ -478,41 +478,50 @@ fn held_check_reports_a_crossed_ticket_before_a_lost_right() {
     });
 }
 
+#[track_caller]
+fn start_scripted_mount<'a, 'owner>(
+    owner: &'a mut Owner<'owner, Script>,
+    frames: &Frames,
+    random: &'a ironafs_test_support::SeededRng,
+) -> crate::MountRunner<'a, 'owner, Script> {
+    use crate::{MountConfig, MountRunner};
+    use ironafs_vfs::{BindingId, ContextId, CredentialGeneration, Mint};
+
+    for (step, call) in [(0, 1), (1, 2), (2, 1)] {
+        frames.queue(&owner.io, step, call);
+    }
+    MountRunner::start(
+        owner,
+        MountConfig {
+            volume: frames.name,
+            location: fixture::VL,
+            location_loopback_only: false,
+            file_addresses: &[fixture::FILE],
+            binding: BindingId(5),
+            context: ContextId(6),
+            generation: CredentialGeneration(7),
+            permitted_uid: 1000,
+        },
+        Mint::new(),
+        random,
+        Arc::new(Flag::default()),
+    )
+    .unwrap()
+}
+
 #[test]
 fn held_answer_and_live_call_stop_on_lasting_refusal() {
-    use crate::{Close, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
-    use fixture::{VL, requests_on_wire, status_body, suspect};
+    use crate::{Close, HeldReply, MountRequest, SettledReply};
+    use fixture::{requests_on_wire, status_body, suspect};
     use ironafs_test_support::SeededRng;
-    use ironafs_vfs::{
-        Attestation, BindingId, ContextId, CredentialGeneration, Envelope, Extensions, Mint,
-        RequestId, VfsError,
-    };
+    use ironafs_vfs::{Attestation, BindingId, Envelope, Extensions, RequestId, VfsError};
 
     for (during_call, unknown_kind) in [(false, false), (false, true), (true, false)] {
         let frames = Frames::new(0);
         let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
-        for (step, call) in [(0, 1), (1, 2), (2, 1)] {
-            frames.queue(&script, step, call);
-        }
         let random = SeededRng::new(48);
-        let mut mount = MountRunner::start(
-            &mut owner,
-            MountConfig {
-                volume: frames.name,
-                location: VL,
-                location_loopback_only: false,
-                file_addresses: &[fixture::FILE],
-                binding: BindingId(5),
-                context: ContextId(6),
-                generation: CredentialGeneration(7),
-                permitted_uid: 1000,
-            },
-            Mint::new(),
-            &random,
-            Arc::new(Flag::default()),
-        )
-        .unwrap();
+        let mut mount = start_scripted_mount(&mut owner, &frames, &random);
 
         script.would_block();
         frames.queue(&script, 0, 3);
@@ -560,5 +569,131 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
         assert!(mount.end());
         assert_eq!(mount.arrive(RequestId(2)).unwrap_err(), VfsError::Stale);
         assert_eq!(requests_on_wire(&script).len(), 6);
+    }
+}
+
+#[track_caller]
+fn hold_scripted_kind_page(
+    mount: &mut crate::MountRunner<'_, '_, Script>,
+    frames: &Frames,
+    script: &Script,
+) {
+    use crate::{HeldReply, MountRequest, SettledReply};
+    use ironafs_vfs::{
+        Attestation, BindingId, Cookie, Envelope, Extensions, ListingBudget, Reply, RequestId,
+    };
+
+    let root = mount.root();
+    script.would_block();
+    for (step, call) in [(0, 3), (1, 4), (2, 2)] {
+        frames.queue(script, step, call);
+    }
+    let env = Envelope {
+        binding: BindingId(5),
+        ingress: mount.arrive(RequestId(1)).unwrap(),
+        extensions: Extensions::new(),
+    };
+    let caller = mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap();
+    let Reply::DirectoryOpened(handle) = mount
+        .answer(
+            &env,
+            MountRequest::OpenDirectory {
+                caller: &caller,
+                node: root,
+            },
+        )
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected a directory handle");
+    };
+    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+    mount.settle(SettledReply::Accepted { entries: 0 });
+    assert!(!mount.end());
+
+    script.would_block();
+    for (step, call) in [(0, 5), (1, 6), (2, 3), (3, 4)] {
+        frames.queue(script, step, call);
+    }
+    let env = Envelope {
+        ingress: mount.arrive(RequestId(2)).unwrap(),
+        ..env
+    };
+    assert!(matches!(
+        mount
+            .answer(
+                &env,
+                MountRequest::ReadDirectory {
+                    handle: &handle,
+                    node: root,
+                    cookie: Cookie::START,
+                    budget: ListingBudget::new(4096).unwrap(),
+                }
+            )
+            .outcome,
+        Ok(Reply::Listing(_))
+    ));
+}
+
+#[test]
+fn kind_refusal_keeps_lasting_closure_when_the_driver_holds_an_error() {
+    use crate::{Close, HeldReply, SettledReply};
+    use ironafs_test_support::SeededRng;
+    use ironafs_vfs::{RequestId, VfsError};
+
+    #[derive(Debug)]
+    enum Refusal {
+        Shutdown,
+        Veto,
+        Policy,
+        Permit,
+    }
+    for refusal in [
+        Refusal::Shutdown,
+        Refusal::Veto,
+        Refusal::Policy,
+        Refusal::Permit,
+    ] {
+        let mut frames = Frames::new(0);
+        patch(&mut frames.replies[2], 16, 22);
+        for offset in [28, 32] {
+            patch(&mut frames.replies[2], offset, 8);
+            patch(&mut frames.replies[3], STATUS_START + offset, 8);
+        }
+        let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
+        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
+        let random = SeededRng::new(48);
+        let mut mount = start_scripted_mount(&mut owner, &frames, &random);
+        hold_scripted_kind_page(&mut mount, &frames, &script);
+        let owner = mount.test_owner();
+        match refusal {
+            Refusal::Shutdown => owner.close(Close::Shutdown),
+            Refusal::Veto => owner.veto = true,
+            Refusal::Policy => owner.close(Close::Policy(None)),
+            Refusal::Permit => {
+                let link = owner
+                    .links
+                    .values_mut()
+                    .find(|link| link.kind == Server::File)
+                    .unwrap();
+                link.wire.permit += 1;
+            }
+        }
+        let (held, error) = match mount.directory_kinds(1) {
+            Ok(_) => (HeldReply::Answer, None),
+            Err(error) => (HeldReply::Error, Some(error)),
+        };
+        assert_eq!(
+            mount.check(held).err().or(error),
+            Some(VfsError::Stale),
+            "{refusal:?}"
+        );
+        mount.settle(SettledReply::NotAccepted);
+        assert!(mount.end(), "{refusal:?}");
+        assert_eq!(
+            mount.arrive(RequestId(3)).unwrap_err(),
+            VfsError::Stale,
+            "{refusal:?}"
+        );
     }
 }

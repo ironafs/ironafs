@@ -72,7 +72,7 @@ use std::sync::Arc;
 
 use ironafs_proto::{Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
-    ConnId, ReplyEvidence,
+    ConnId,
     machine::Input,
     packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_reply, encode_request},
 };
@@ -297,45 +297,6 @@ fn f78_late_completion_checks_framing_without_taking_hints() {
                 .kind_records
                 .skips(key, site.clock.sample().unwrap().boot),
             fault.is_some()
-        );
-    }
-}
-
-#[test]
-fn f77_f78_settled_unknown_procedure_skips_but_discarded_abort_does_not() {
-    for (code, late) in [(-455, false), (-455, true), (101, false)] {
-        let site = Site::new();
-        let (mut owner, connection) = setup(&site);
-        let key = owner.links[&connection].into();
-        let now = site.clock.sample().unwrap();
-        owner
-            .kind_records
-            .record(key, KindFailure::Silence, now.boot);
-        queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
-        owner.turn();
-        stage_reply(&mut owner, &one_reply());
-        let call = owner.active.as_mut().unwrap();
-        let Some(Outcome::Completed(reply)) = call.outcome.take() else {
-            panic!("expected reply evidence")
-        };
-        let evidence: ReplyEvidence = reply.via;
-        call.outcome = Some(Outcome::Aborted(code, evidence));
-        if late {
-            site.advance(SECOND);
-        }
-        assert!(matches!(take(&mut owner), Batch::Stop));
-        assert_eq!(owner.deferred_file_retirement, None);
-        let record = owner
-            .kind_records
-            .take_live(key, site.clock.sample().unwrap().boot)
-            .unwrap();
-        assert_eq!(
-            record.failure,
-            if code == -455 && !late {
-                KindFailure::Skip
-            } else {
-                KindFailure::Silence
-            }
         );
     }
 }
@@ -699,6 +660,228 @@ fn scripted_page(
     verify(&time, &mut owner, connection, ticket);
 }
 
+fn abort_packet(call: u32, code: i32) -> Vec<u8> {
+    script::packet([42, 4, call, 0, 1], 4, 0, 1, &code.to_be_bytes())
+}
+
+#[test]
+fn f77_f78_matched_abort_keeps_record_and_next_page_tries_again() {
+    for (code, late) in [(-455, false), (-455, true), (101, false)] {
+        for silence in [false, true] {
+            scripted_page(|time, owner, connection, ticket| {
+                let now = time.sample().unwrap().boot;
+                let key = owner.links[&connection].into();
+                if silence {
+                    owner.kind_records.record(key, KindFailure::Silence, now);
+                }
+                let io = owner.io.clone();
+                let cancel: WatchRef = Arc::new(Flag::default());
+                let deadline = time.deadline();
+                io.would_block();
+                if late {
+                    let time = time.clone();
+                    io.after_queued_reads(move || {
+                        time.samples([
+                            Some(Duration::from_millis(999)),
+                            Some(Duration::from_millis(1)),
+                        ]);
+                    });
+                }
+                io.read(abort_packet(2, code));
+                assert_eq!(
+                    owner.page_kinds(&[FID; 33], &[ticket], deadline, &cancel),
+                    (vec![None; 33], None)
+                );
+                assert_eq!(
+                    owner.kind_records.0.front().map(|record| record.failure),
+                    silence.then_some(KindFailure::Silence),
+                    "abort {code}, late {late}, silence {silence}"
+                );
+                if silence {
+                    assert_eq!(
+                        owner.kind_records.0[0].expires,
+                        now.checked_add(RECORD_TTL).unwrap()
+                    );
+                }
+                assert_eq!(owner.deferred_file_retirement, None);
+                assert!(owner.machine.is_open(connection));
+
+                io.read(script::reply(3, b"page"));
+                let next = owner
+                    .fetch(script::call(connection, time.deadline(), None))
+                    .unwrap()
+                    .ticket
+                    .unwrap();
+                io.would_block();
+                fixture::queue_body(&io, 4, (script::peer(), 1, 4), &one_reply());
+                assert_eq!(
+                    owner.page_kinds(&[FID], &[next], time.deadline(), &cancel),
+                    (vec![Some(NodeKind::File)], None)
+                );
+                assert_eq!(fixture::requests_on_wire(&io).len(), 4);
+            });
+        }
+    }
+}
+
+#[test]
+fn f88_page_kinds_returns_clock_failure_from_each_source() {
+    for (stage, good_samples) in [
+        ("first sample", 0),
+        ("window", 1),
+        ("drain", 2),
+        ("batch", 4),
+    ] {
+        scripted_page(|time, owner, _, ticket| {
+            let deadline = time.deadline();
+            let cancel: WatchRef = Arc::new(Flag::default());
+            let sends = fixture::requests_on_wire(&owner.io).len();
+            time.samples(std::iter::repeat_n(Some(Duration::ZERO), good_samples).chain([None]));
+            assert_eq!(
+                owner.page_kinds(&[FID], &[ticket], deadline, &cancel),
+                (vec![None], Some(NotSentCause::ClockFailed)),
+                "{stage}"
+            );
+            assert_eq!(fixture::requests_on_wire(&owner.io).len(), sends, "{stage}");
+            assert!(owner.kind_records.0.is_empty(), "{stage}");
+        });
+    }
+}
+
+#[test]
+fn f77_a_skip_in_use_outlives_older_records_and_a_policy_change_clears() {
+    let site = Site::new();
+    let (mut owner, connection) = setup(&site);
+    let key = RecordKey::from(owner.links[&connection]);
+    let mut other = key;
+    let now = BootInstant::from_nanos(1);
+    owner.kind_records.record(key, KindFailure::Skip, now);
+    for port in 1..=63 {
+        other.peer.0.set_port(port);
+        owner.kind_records.record(other, KindFailure::Skip, now);
+    }
+    assert!(owner.kind_records.skips(key, now));
+    other.peer.0.set_port(64);
+    owner.kind_records.record(other, KindFailure::Skip, now);
+    assert!(
+        owner.kind_records.skips(key, now),
+        "a hit makes that record most recent"
+    );
+    owner.close(Close::Policy(None));
+    assert!(
+        owner.kind_records.0.is_empty(),
+        "policy change clears the table"
+    );
+}
+
+#[test]
+fn f77_kind_records_distinguish_each_context_field() {
+    let cell = ironafs_config::CellName::new(b"another.example").unwrap();
+    let site = Site::new();
+    let (mut owner, connection) = setup(&site);
+    let key = RecordKey::from(owner.links[&connection]);
+    let (context, generation) = key.context.credential;
+    let now = BootInstant::from_nanos(1);
+    owner.kind_records.record(key, KindFailure::Skip, now);
+    for (field, context) in [
+        (
+            "cell",
+            Context {
+                cell: &cell,
+                ..key.context
+            },
+        ),
+        (
+            "configuration",
+            Context {
+                configuration: key.context.configuration + 1,
+                ..key.context
+            },
+        ),
+        (
+            "credential context",
+            Context {
+                credential: (context + 1, generation),
+                ..key.context
+            },
+        ),
+        (
+            "credential generation",
+            Context {
+                credential: (context, generation + 1),
+                ..key.context
+            },
+        ),
+    ] {
+        assert!(
+            !owner.kind_records.skips(RecordKey { context, ..key }, now),
+            "{field}"
+        );
+    }
+    assert!(owner.kind_records.skips(key, now));
+}
+
+#[track_caller]
+fn clean_batch_keeps_hints_and_silence_on_partial_page(abort: bool) {
+    scripted_page(|time, owner, connection, ticket| {
+        let now = time.sample().unwrap().boot;
+        let key = owner.links[&connection].into();
+        owner.kind_records.record(key, KindFailure::Silence, now);
+        let io = owner.io.clone();
+        io.would_block();
+        fixture::queue_body(&io, 2, (script::peer(), 1, 4), &bulk_reply(32));
+        io.would_block();
+        if abort {
+            io.read(abort_packet(3, 101));
+        } else {
+            let time = time.clone();
+            // From the first completion ACK, seven good samples settle
+            // it, drain, and start the second call. The pre-send sample
+            // then puts that unhanded call below the half-window bound.
+            let sends = io.clone();
+            io.before_read(3, move || {
+                sends.after_next_send(move || {
+                    time.samples(
+                        std::iter::repeat_n(Some(Duration::ZERO), 7)
+                            .chain([Some(Duration::from_millis(501))]),
+                    );
+                });
+            });
+        }
+        let deadline = time.deadline();
+        let cancel: WatchRef = Arc::new(Flag::default());
+        let (hints, local) = owner.page_kinds(&[FID; 65], &[ticket], deadline, &cancel);
+        assert_eq!(local, None);
+        assert_eq!(&hints[..32], &[Some(NodeKind::File); 32]);
+        assert!(hints[32..].iter().all(Option::is_none));
+        assert_eq!(fixture::requests_on_wire(&io).len(), 2 + usize::from(abort));
+        if !abort {
+            assert_eq!(
+                time.boot().unwrap().checked_duration_since(now),
+                Some(Duration::from_millis(501))
+            );
+        }
+        let record = owner
+            .kind_records
+            .0
+            .front()
+            .expect("partial page keeps the silence");
+        assert_eq!(record.failure, KindFailure::Silence);
+        assert_eq!(record.expires, now.checked_add(RECORD_TTL).unwrap());
+        assert!(owner.machine.is_open(connection));
+    });
+}
+
+#[test]
+fn f77_partial_page_keeps_hints_and_record_after_abort() {
+    clean_batch_keeps_hints_and_silence_on_partial_page(true);
+}
+
+#[test]
+fn f77_partial_page_keeps_hints_and_record_after_unsent() {
+    clean_batch_keeps_hints_and_silence_on_partial_page(false);
+}
+
 #[test]
 fn f78_only_a_final_late_batch_completes_a_clean_page() {
     for (count, crossed) in [(33, false), (65, false), (33, true)] {
@@ -712,13 +895,7 @@ fn f78_only_a_final_late_batch_completes_a_clean_page() {
             fixture::queue_body(&io, 2, (script::peer(), 1, 4), &bulk_reply(32));
             io.would_block();
             if crossed {
-                io.read(script::packet(
-                    [81, 12, 1, 1, 1],
-                    1,
-                    5,
-                    1,
-                    &204_u32.to_be_bytes(),
-                ));
+                io.read(fixture::suspect());
             }
             fixture::queue_body(
                 &io,
@@ -761,7 +938,7 @@ fn f90_each_batch_checks_the_original_page_tickets() {
         scripted_page(|time, owner, _, ticket| {
             let io = owner.io.clone();
             io.would_block();
-            let reset = script::packet([81, 12, 1, 1, 1], 1, 5, 1, &204_u32.to_be_bytes());
+            let reset = fixture::suspect();
             if during {
                 io.read(reset.clone());
             }

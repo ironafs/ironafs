@@ -118,10 +118,11 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      comparison and refusal rules apply to each of them. A node keeps no
      location evidence. The mount specification says how the chain is checked.
    - **For the lab mount under ADR 0015,** the mount may also keep a bounded
-     kind-call failure record between requests as specified in
+     table of kind-call failure records between requests as specified in
      first-read-only-mount.md, 5.10, point 1, and vl-fs-read.md, 5.6, point 2.
-     The record only suppresses optional kind calls in its own context. It
-     supplies no answer, grant or trust.
+     The records only suppress optional kind calls in their own context.
+     They supply no answer, grant or trust, choose no server, and no request
+     made under a credential uses them (C19, point 1).
    - **The rights at open only narrow.** Current rights are fetched afresh for
      each operation. Where the layer can tell which open an operation belongs
      to, the operation gets no more than that open's rights and the current ones
@@ -133,30 +134,30 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      generation retires, and no later generation inherits it, an anonymous one
      included (C18, points 1 and 7). A node's or handle's state goes with its
      holder at the latest. A crossing chain ends with its last holder at the
-     latest. The kind-call failure record can survive handle close and link
-     retirement. It ends when cleared under the specification, when it expires
-     or is evicted, or when its generation or the mount ends.
-   - **What the node and handle state is for.** Use it to name the object in a
+     latest. Kind-call failure records can survive handle close and link
+     retirement. They end when cleared under the specification, when they
+     expire or are evicted, or when their generation or the mount ends.
+   - **What it is for,** the kind-call records apart: to name the object in a
      new call, to compare, to narrow and to refuse. It is never served as an
-     answer and never crosses contexts (C18, point 2). A handle passed on purpose
-     keeps its opener's context (C18, point 3). No request made under a
-     credential uses this state (C19, point 1). Choose servers under C33, point
-     7, independently of the location evidence kept by the handle.
+     answer and never crosses contexts (C18, point 2); a handle passed on
+     purpose keeps its opener's (C18, point 3). No request made under a
+     credential uses it (C19, point 1). Kept location evidence chooses no
+     server: that stays with C33, point 7.
    - **Left to the specification of each such mount:** how a lookup is recorded
      and checked, and how the binding's reference is checked when an open claims
      its reply. vfs-contract.md, section 13, Q11 and Q12, stay open here. No
      node or handle of such a mount is built until that is said.
 
-   The mount needs the node and handle state because the operating system comes
-   back with a node or a handle and no name. The client has to know which object
-   that stands for and what the open was allowed.
+   Why, the kind-call records apart: without it there can be no such mount.
+   The operating system comes back with a node or a handle and no name, so the
+   client has to know which object that stands for, and what the open was allowed.
 
 ### What it supersedes
 
 | Line | Its words | Now |
 |---|---|---|
 | C22, point 7 (Firm) | "the cookie is checked against the handle's own snapshot, not against the directory's live version." | point 1, only where nothing may be kept between requests |
-| C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | C20, point 1, stands subject to these exceptions. Point 1's snapshot took effect with the original decision of 2026-12-26. Point 3's original closed lists took effect with the merge of this record. Its crossing provisions took effect with the merge of the 2026-12-27 amendment (#606). The lab mount's bounded kind-call failure record takes effect with the merge of the kind-call amendment (#625). |
+| C20, point 1 (Working) | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." | C20, point 1, stands subject to these exceptions. Point 1's snapshot took effect with the original decision of 2026-12-26. Point 3's original closed lists took effect with the merge of this record. Its crossing provisions took effect with the merge of the 2026-12-27 amendment (#606). The lab mount's bounded table of kind-call failure records takes effect with the merge of the kind-call amendment (#625). |
 | C11, point 1 (Working) | "A mount point anchor is the node id of that mount point, whose own key carries its own anchor, so the anchor names the whole chain of mounts." | for the lab mount's crossing under ADR 0015, point 3 gives the crossing chain its own identity |
 
 Read, not superseded:
@@ -336,17 +337,21 @@ report their results.
 **Amendment of 2026-12-29 (#625), point 3.** The lab mount under ADR 0015 may
 keep one more thing between requests: a bounded record that an optional kind
 call failed. It suppresses such calls for a time and says nothing about any
-object. The points on lifetime and purpose now say which of their sentences
-speak of a node's or a handle's state and which of this record, because the
-record outlives a handle and a connection. The rules for nodes, handles and
-crossing chains are worded anew and not changed. Drafted by
+object. The point on lifetime now says which of its
+sentences speak of a node's or a handle's state and which of these records,
+because they outlive a handle and a connection. The paragraphs on purpose and
+reason keep their words and set the records apart. The bullet that permits the
+records states their own limits, C19, point 1, among them. The rules for
+nodes, handles and crossing chains are not changed. The point's title and the
+C20 row of "What it supersedes" follow. The "Revisit if" trigger stands. Drafted by
 `codex:gpt-6.2-sol`; the owner decides with the approval of the merge.
 
 The texts were reviewed with the change they serve, by
 `gemini:gemini-4-neon-high` as the independent seat and by a fresh session of
 `claude-code:claude-mythos-5-2` as the second seat, under "The second seat" in
-docs/workflow.md: Claude wrote most of ADRs 0015 and 0016, and GLM's quota was
-scarce. The [review record](../reviews/2026-12-29-625-listing-kinds.md) has
+docs/workflow.md: Claude wrote most of ADRs 0015 and 0016, and
+`claude-code:claude-opus-5-6` wrote this amendment's status lines, notes and
+Review entries. GLM's quota was scarce. The [review record](../reviews/2026-12-29-625-listing-kinds.md) has
 every round.
 
 The sweep is in ADR 0015's entry of the same day.

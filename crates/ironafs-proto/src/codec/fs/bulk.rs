@@ -75,7 +75,6 @@ impl<'a> InlineBulkStatus<'a> {
     /// An outer error means the reply cannot be used to keep the link.
     /// A decoded success-check refusal is returned inside `Ok`.
     pub fn decode(&self, bytes: &[u8]) -> Result<ListingKinds, Error> {
-        let invalid = |field| PROCEDURE.error(ErrorKind::ReplyInvalid, field);
         if bytes.len() != self.reply_cap() {
             return Err(invalid("reply length"));
         }
@@ -119,6 +118,10 @@ impl<'a> InlineBulkStatus<'a> {
     }
 }
 
+fn invalid(field: &'static str) -> Error {
+    PROCEDURE.error(ErrorKind::ReplyInvalid, field)
+}
+
 fn kind_hint(
     status: &[u8; STATUS_SIZE],
     callback: &[u8; PROMISE_SIZE],
@@ -129,7 +132,6 @@ fn kind_hint(
         StatusRecord::Known(reply) => reply.status,
         StatusRecord::UnknownKind { refusal, .. } => return Err(refusal),
     };
-    let invalid = |field| PROCEDURE.error(ErrorKind::ReplyInvalid, field);
     if !raw_status.starts_with(&1_u32.to_be_bytes())
         || status.link_count() == 0
         || raw_status.last_chunk::<20>() != Some(&[0; 20])

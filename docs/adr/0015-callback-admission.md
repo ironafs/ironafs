@@ -818,13 +818,18 @@ of the merge.
 The texts were reviewed with the change they serve, by
 `gemini:gemini-4-neon-high` as the independent seat and by a fresh session of
 `claude-code:claude-mythos-5-2` as the second seat, under "The second seat" in
-docs/workflow.md: Claude wrote most of ADRs 0015 and 0016, and GLM's quota was
-scarce. The [review record](../reviews/2026-12-29-625-listing-kinds.md) has
+docs/workflow.md: Claude wrote most of ADRs 0015 and 0016, and
+`claude-code:claude-opus-5-6` wrote this amendment's status lines, notes and
+Review entries. GLM's quota was scarce. The [review record](../reviews/2026-12-29-625-listing-kinds.md) has
 every round.
 
 The sweep checked the rules on kept state in ADRs 0004, 0015 and 0016 and in
 the specifications. It updated ADR 0016, point 3, the notes at C20 and in the
-overview of ADR 0004, the ADR index, callbacks.md, 5.1.1, and
-first-read-only-mount.md, 5.10 and 10.5. No gate, no limit of a lab run and no
+status lines of ADR 0004, the ADR index, callbacks.md, 5.1.1,
+first-read-only-mount.md, sections 1, 3 and 9, 5.9, 5.10 and 10.5, and
+vl-fs-read.md, section 4, 5.2, 5.6 and its source row D5 with the
+specifications' index. ADR 0004, N19 (Firm), was read too: what a server's
+abort says about a procedure belongs to its connection, so such an abort sets
+no record. No gate, no limit of a lab run and no
 approval changes, so nothing changes for the maintainer's session, for
 contributors and their agents, or for bots.

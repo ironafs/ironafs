@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C20, point 1; C22, point 7), 2026-12-26. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes C11, point 1, for the lab mount's crossing under ADR 0015 only.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C20, point 1; C22, point 7), 2026-12-26. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended 2026-12-29 (#625), it also covers the lab mount's table of failed kind calls (C20, point 1).
 
 ## Context
 
@@ -1175,7 +1175,7 @@ C19.
    requests: by its point 1 for a listing's snapshot, and by its point 3, in
    effect with the owner's approval of that record's merge, for what names a
    node, what binds an open handle and, as amended 2026-12-29 (#625), the lab
-   mount's record of failed kind calls.)
+   mount's table of kind-call failure records.)
 2. Anonymous reads therefore fetch every time.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on

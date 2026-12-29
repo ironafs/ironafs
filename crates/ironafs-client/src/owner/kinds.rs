@@ -328,10 +328,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Some(Ok(Ok(kinds))) => Batch::Accepted(kinds),
             Some(Ok(Err(_))) => Batch::Doubtful,
             None => {
-                if matches!(outcome, Outcome::Aborted(-455, _)) && !late {
-                    self.kind_records
-                        .record(call.link.into(), KindFailure::Skip, now.boot);
-                }
                 if let Outcome::Failed(failure, sent) = outcome
                     && self.deferred_file_retirement != Some(call.link.wire.handle)
                 {

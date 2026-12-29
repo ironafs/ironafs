@@ -30,6 +30,54 @@ fn reply() -> Vec<u8> {
 }
 
 #[test]
+fn inline_bulk_refuses_invalid_fid_counts_and_volumes() {
+    let zero = FileId {
+        volume: VolumeId(0),
+        ..IDS[0]
+    };
+    let high = FileId {
+        volume: VolumeId(1 << 31),
+        ..IDS[0]
+    };
+    let other = FileId {
+        volume: VolumeId(20),
+        ..IDS[1]
+    };
+    for (case, ids, kind, field) in [
+        ("empty", &[][..], ErrorKind::RequestInvalid, "fid count"),
+        (
+            "33 ids",
+            &[IDS[0]; 33][..],
+            ErrorKind::RequestInvalid,
+            "fid count",
+        ),
+        (
+            "volume zero",
+            &[zero][..],
+            ErrorKind::RequestInvalid,
+            "fid.volume",
+        ),
+        (
+            "volume at 2^31",
+            &[high][..],
+            ErrorKind::RangeNotSupported,
+            "fid.volume",
+        ),
+        (
+            "mixed volumes",
+            &[IDS[0], other][..],
+            ErrorKind::RequestInvalid,
+            "fid.volume",
+        ),
+    ] {
+        let error = InlineBulkStatus::new(ids)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {case}"));
+        assert_eq!((error.kind, error.field), (kind, field), "{case}");
+    }
+}
+
+#[test]
 fn f75_f76_f81_inline_bulk_uses_only_qualified_positional_kinds() {
     let call = InlineBulkStatus::new(&IDS).unwrap();
     assert_eq!(

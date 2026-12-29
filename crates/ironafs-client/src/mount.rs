@@ -127,7 +127,6 @@ struct ActiveRequest {
     stage: Stage,
     check: Option<ReadFence>,
     page: Option<Vec<FileId>>,
-    kind_refusal: Option<ironafs_rx::NotSentCause>,
 }
 
 impl ActiveRequest {
@@ -295,7 +294,6 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             stage: Stage::Arrived,
             check: None,
             page: None,
-            kind_refusal: None,
         });
         Ok(ingress)
     }
@@ -377,6 +375,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// # Errors
     ///
     /// Returns `Protocol` for a missing or consumed page, or an invalid count.
+    /// Returns a local kind-call refusal for the driver to hold as an error.
     pub fn directory_kinds(&mut self, count: usize) -> Result<Vec<Option<NodeKind>>, VfsError> {
         let active = self.request.as_mut().ok_or(VfsError::Protocol)?;
         let ids = active.take_kind_prefix(count)?;
@@ -387,7 +386,10 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         let (kinds, refusal) = self
             .owner
             .page_kinds(&ids, tickets, active.deadline, &self.cancel);
-        active.kind_refusal = refusal;
+        if let Some(cause) = refusal {
+            self.stop |= cause == ironafs_rx::NotSentCause::Closed;
+            return Err(error::not_sent(cause));
+        }
         Ok(kinds)
     }
 
@@ -450,11 +452,6 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 return Err(VfsError::Stale);
             }
         };
-        let result = result.and_then(|()| {
-            active
-                .kind_refusal
-                .map_or(Ok(()), |cause| Err(error::not_sent(cause)))
-        });
         if result.is_ok() && held == HeldReply::Answer {
             active.stage = Stage::CheckedAnswer;
         } else {
