@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Tests for the deadline constructors and the waiting vocabulary (seams
-//! and scheduling specification, 5.3, points 1 and 2).
+//! and scheduling specification, 5.3, points 1, 2 and 4).
 
 use alloc::string::ToString;
+use core::ops::ControlFlow::{Break, Continue};
 use core::time::Duration;
 
-use super::{Deadline, DeadlineError, Doubt, Registration, Stamp, WatchFull};
+use super::{Deadline, DeadlineError, Doubt, Registration, Stamp, Waited, WatchFull};
 use crate::{
     AwakeDeadline, AwakeInstant, BootDeadline, BootInstant, ClockError, ClockKind, WallTime,
 };
@@ -151,6 +152,45 @@ fn overflow_is_refused_never_clamped() {
     assert_eq!(
         Deadline::awake_after(&at_end, &at_end, SECOND),
         Err(DeadlineError::Overflow)
+    );
+}
+
+#[test]
+fn evaluate_wait_orders_doubt_before_expiry_before_signal() {
+    let start = stamp(100, 200, 3, 7);
+    let delay = Duration::from_nanos(10);
+    for deadline in [
+        Deadline::boot_after(&start, &start, delay).unwrap(),
+        Deadline::awake_after(&start, &start, delay).unwrap(),
+    ] {
+        for (sample, outcome) in [
+            (stamp(110, 210, 4, 8), Waited::ClockFailed),
+            (stamp(110, 210, 3, 7), Waited::DeadlinePassed),
+            (start, Waited::Signalled),
+        ] {
+            assert_eq!(
+                deadline.evaluate_wait(&sample, true),
+                Break(outcome),
+                "{:?}: {sample:?}",
+                deadline.clock()
+            );
+        }
+    }
+}
+
+#[test]
+fn evaluate_wait_returns_the_pending_time_on_the_deadline_clock() {
+    let start = stamp(100, 200, 3, 7);
+    let delay = Duration::from_nanos(10);
+    let boot = Deadline::boot_after(&start, &start, delay).unwrap();
+    let awake = Deadline::awake_after(&start, &start, delay).unwrap();
+    assert_eq!(
+        boot.evaluate_wait(&stamp(102, 204, 3, 8), false),
+        Continue(Duration::from_nanos(8))
+    );
+    assert_eq!(
+        awake.evaluate_wait(&stamp(102, 204, 4, 7), false),
+        Continue(Duration::from_nanos(6))
     );
 }
 

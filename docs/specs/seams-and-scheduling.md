@@ -217,7 +217,8 @@ if it is broken.
 1. **Covered:** the `Rpc` and `Disk` interfaces, with their crates,
    shapes, error sets and deadlines; the one blocking primitive,
    `Clock::wait`, and the waiting primitives built on it (with the direct
-   owner's Linux IPv4 socket read wait of 5.4, point 5); the scheduling
+   owner's Linux IPv4 socket read wait of 5.4, point 5, and the Linux
+   mount owner's wait in 5.7a); the scheduling
    model under the simulator (tasks, yield points, the hand-off protocol,
    choosing, time, crash and restart, stuck detection, replay, trace
    rules); the crates that perform real RPC and real file I/O; the rule
@@ -568,13 +569,14 @@ encoding is the simulator's specification's.
        /// The same on the awake clock, its instant and its doubt count.
        pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration)
            -> Result<Self, DeadlineError>;
-       /// Read-only views, for `Clock::wait` implementations and the call
-       /// owner's arbitration.
+       /// Read-only views of the deadline's clock, instant and doubt latch.
        /// `ClockKind::Boot` or `ClockKind::Awake`, never `Wall`.
        pub fn clock(&self) -> ClockKind;
        pub fn boot_at(&self) -> Option<BootDeadline>;
        pub fn awake_at(&self) -> Option<AwakeDeadline>;
        pub fn latched_doubt(&self) -> u64;
+       /// Applies point 4's order after the cancel check, from a signal snapshot and a sample.
+       pub fn evaluate_wait(&self, sample: &Stamp, raised: bool) -> ControlFlow<Waited, Duration>;
    }
 
    pub enum Waited { Cancelled, ClockFailed, DeadlinePassed, Signalled }
@@ -951,16 +953,17 @@ encoding is the simulator's specification's.
 4. **Wait evaluation.** Each evaluation first checks the cancel token. If
    it has fired, return `Cancelled` without observing the signal or the
    clock. Otherwise take a snapshot of the signal's flag with neither the
-   clock's state lock nor the waker's mutex held. Then observe the
-   deadline's clock and its doubt count together once.
+   clock's state lock nor the waker's mutex held. Then take one full
+   `Clock::sample` (point 2), using the deadline's time and doubt count
+   from that sample.
 
-   A failed clock read or a doubt count above the deadline's latched
-   count (point 2) gives `ClockFailed`. Otherwise a reading at or past the
-   deadline gives `DeadlinePassed`. Otherwise a raised snapshot gives
+   A failed sample or a doubt count above the deadline's latched count
+   gives `ClockFailed`. Otherwise a reading at or past the deadline gives
+   `DeadlinePassed`. Otherwise a raised snapshot gives
    `Signalled`. With no outcome yet, follow the wait protocol in point 3.
 
    `Signalled` requires a raised snapshot followed by a valid, unexpired
-   clock observation. While the deadline's clock does not go back, the
+   clock sample. While the deadline's clock does not go back, the
    snapshot therefore precedes the deadline. If the awake clock goes back
    below a deadline it had already passed, the wait can return
    `Signalled`: the regression moves only the boot doubt count (point 2).
@@ -2046,16 +2049,14 @@ encoding is the simulator's specification's.
 
 5. **The enabled list,** in a fixed order: tasks whose wake condition
    holds, by task id; then world events due now, by kind and creation
-   order. A wake condition holds when the signal is raised, the cancel
-   token has fired, the deadline's virtual clock is failing under a
-   scripted fault, the deadline's latched doubt has moved (5.3, point 2)
-   whether or not the clock is still failing, the deadline has passed in
-   virtual time, or a `Disk` call is ready to complete. Wake conditions
-   are read from the watches' flags and the virtual clocks' doubt counts
-   while no task runs, so the read is deterministic. A parked waiter whose
-   deadline's doubt has moved stays enabled until it runs and its wait
-   returns `ClockFailed`, so a clock fault that clears before the waiter
-   is chosen never takes it off the list.
+   order. A wake condition holds when a wait has an outcome (5.3, point 4)
+   or a `Disk` call is ready to complete. The scheduler evaluates waits
+   while no task runs. Every evaluation that samples the clocks sees a
+   scripted read failure on any clock at the same decision. A regression
+   makes only boot deadlines fail. A parked wait with doubt above its
+   deadline's latch stays enabled if the clock fault clears before it is
+   chosen. If nothing is enabled, the scheduler uses the time left from
+   this scan to choose the next jump (point 7).
 
 6. **Choosing.** The scheduler draws an index from the seed's schedule
    stream and logs the decision: the index and the whole enabled list,
@@ -2396,6 +2397,110 @@ encoding is the simulator's specification's.
 
    The contract specification names the completion owner and the request
    table. Under the simulator the model front end plays it.
+
+### 5.7a The Linux mount owner's wait
+
+Accepted 2026-12-29 (#632) for the single-threaded Linux mount driver.
+[ADR 0005 sheet 31](../adr/0005-ironafs-os.md#2-the-closed-list) supplies
+the wait. Use it only on a turn that can serve every included role.
+
+1. **Idle bound.** Request at most 250 ms. The
+   [socket-gap rule](callbacks.md#the-single-threaded-mount) counts
+   a gap after 1 boot second without an empty receive.
+   Schedule a nonblocking UDP receive check every 250 boot ms while
+   idle. Keep this due time across wakes from other roles. Run the
+   check up to 1 ms early, so that its fraction needs no wait of its
+   own (point 3). An empty
+   receive sampled at entry leaves
+   750 ms for overrun and service. Evidence age at entry, requested
+   wait, overrun and time to the next receive sample must total less
+   than 1 boot second to keep freshness. A longer delay or a stream
+   that prevents an empty receive can lose it. Criterion 4 measures one late return,
+   actual boot and awake intervals, and quiet idle cost. The budget is
+   at most 241 wait returns and 50 ms owner-thread CPU per quiet awake
+   minute. Bring misses to the owner.
+
+2. **Due times and active requests.** Sample under C37 and run stop
+   and due work first. Bound each pause by the earliest remaining
+   request deadline, Rx pacing, retransmission or keepalive timer,
+   expiry, refresh, maintenance or lab cutoff, on its own clock
+   (5.3). The lab request and cutoff use boot time. Rx pacing and
+   retransmission use awake time. Re-sample before waiting after due
+   work and after every return. Interruption keeps the original due
+   times. While a request runs, cap any wait at 1 ms. Apply stop and expiry before read, send or claim. While the
+   direct mount waits for a server answer, use row 30 as in 5.4,
+   point 5, including its existing fallback. Check the stop latch each
+   turn. The direct loop reads the next device frame only after settling
+   the current request. INTERRUPT is then ignored, and FORGET, RELEASE
+   and DESTROY are served in sequence (first mount 3.1, 5.3 and 5.4).
+   Device end is seen on a refused write or the next receive. Keep
+   the final fresh claim and one-write rule and the existing helper
+   and lab cutoff (first mount 5.2, points 7–9, and 5.11). A stop or
+   expired deadline forbids claiming a success. Host delay after
+   claim remains the residual recorded in first mount 5.2.
+
+3. **Fractional milliseconds.** Floor the positive interval for row
+   31. If less than 1 ms fits, use `Clock::wait` on the original
+   earliest due instant with the stop watch. Readiness can wait
+   through that fraction plus host delay. Due work runs directly.
+
+4. **Clock faults and sleep.** Apply 5.3, point 2 and 5.7, point 1.
+   At the first sample after return, apply doubt and trust changes and
+   re-evaluate due boot times even below the suspend threshold.
+   The requested slice plus host delay bounds sampling opportunity.
+   A failed sample supplies no new deadline. In the
+   [single-threaded mount](callbacks.md#the-single-threaded-mount) that
+   serves while idle, any failed sample is terminal, during an idle wait
+   too (5.4, points 4 and 5, and first mount 5.10, point 3): end service
+   without another wait, hand-off or reply. **Open under #553:** idle
+   deadline startup, and waiting through failed clocks only for a later
+   driver whose rules allow recovery. Prove startup failure, the
+   terminal stop on a fault during a wait, and resume below and above
+   the suspend threshold with overdue boot work. Sheet 31 needs only a
+   checked integer interval.
+
+5. **Device readiness.** [OBSERVED, S8] On the hosted Ubuntu 24.04
+   and 26.04 kernels on x86-64 and Arm64, a quiet device or a withdrawn
+   request gave no device flags and the nonblocking read gave `EAGAIN`.
+   A pending request gave `POLLIN`. After unmount or abort, `poll` gave
+   `POLLERR` and the read gave `ENODEV`. Both device modes at poll
+   agreed, including with other ready descriptors. The owner may use
+   these results on the measured kernels. Readiness is a hint. The
+   read decides whether a request was obtained. The service-loop issue
+   must name and prove the opener's `O_NONBLOCK` flag against the target
+   headers, keep the mode set across aliases and verify `WouldBlock`
+   after withdrawal with the actual opener. Criterion 4 still owes
+   the site's quiet-idle cost.
+
+6. **Stop and dispatch.** Use a standard-library nonblocking Unix
+   stream pair with a sole writer. To stop or close the writer, latch
+   stop and signal the stop watch first. Try one nonblocking byte for
+   a wake. A full buffer coalesces it; another write failure closes the
+   writer. Stop first on the latch, byte, EOF or hangup, even after
+   interruption or with all roles ready. End service on a terminal
+   state of the device, socket or stop channel. Device EOF or error,
+   hangup or invalidity, and socket hangup or invalidity are terminal.
+   Record a stop-channel error as failure. On a live UDP socket's
+   error flag without readability, attempt one nonblocking receive to
+   take the pending error. A receive that returns the error is
+   progress. A repeat without progress takes the bounded pause below.
+
+   Serve ready work in bounded batches with due and stop checks between
+   them. If readiness persists without progress, take a `Clock::wait`
+   pause of at most 1 ms awake and never beyond the earliest due time,
+   with the stop watch. After the pause check all roles again.
+   A persistent wait error ends service.
+
+7. **Optional network change.** With no descriptor, use three entries
+   and report observation unavailable. A fourth role is a readiness
+   hint. #97 owns the source and policy; a stand-in proves the role.
+
+8. **Caller evidence.** Criterion 4 proves each real wake, all four
+   ready together, and the timeout and idle budget. Criterion 5 must
+   exercise bad datagrams with no progress, a second device request
+   during a slow answer, stale readiness with the actual opener,
+   late return and repeated interruption, fractional time, faults and
+   resume with #553, and stop in every wait and dispatch state.
 
 ### 5.8 A worked operation
 
@@ -2910,13 +3015,17 @@ Mutations listed with a case are each run and must be caught.
    suspect before the reply starts. A keepalive sent before a suspend
    whose reply is delivered after it settles the call but does not raise
    trust. A scripted clock failure with tasks waiting on boot and on
-   awake deadlines: every one is enabled at that decision and ends
-   `ClockFailed`, and no deadline is built until a valid sample returns
-   (the core's sampling function returns `Err(Clock)` meanwhile, given a
-   `from` stamp from before the failure too). A deadline built after the
-   failure clears, with a `from` stamp taken before it, is already failed
-   at its first evaluation, and so is one built from a `now` and a `from`
-   both kept from before the failure. A boot-clock regression between a
+   awake deadlines, in either task order: every one is enabled at that
+   decision and ends `ClockFailed`. A boot read failure after a lone
+   awake waiter parks enables it at the next decision without a time
+   jump. A raised signal followed by a failed read on another clock
+   ends the wait as `ClockFailed`. No deadline is built until a valid
+   sample returns (the core's sampling function returns `Err(Clock)`
+   meanwhile, given a `from` stamp from before the failure too). A
+   deadline built after the failure clears, with a `from` stamp taken
+   before it, is already failed at its first evaluation, and so is one
+   built from a `now` and a `from` both kept from before the failure. A
+   boot-clock regression between a
    request's arrival and its deadline's construction: the deadline is
    failed at its first evaluation, or refused, never counted from the
    arrival on the regressed clock (a regression larger than the time
@@ -3045,6 +3154,7 @@ This page's own triggers:
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the callback overload fence; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
+| S8 | OBSERVED | [#632 hosted probe](../reviews/evidence/632/README.md), run 52500872496, four Ubuntu 24.04 and 26.04 runners and 160 reached cases | 5.7a, point 5 |
 
 No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
@@ -3057,8 +3167,8 @@ that states it before code relies on it (section 13, Q16). No other implementati
 
 ### 12.1 Observed behaviour
 
-None yet. 10.5, points 1, 4 and 8, produce the first observations on
-real platforms.
+S8 records the FUSE descriptor observations for 5.7a. The seam
+observations in 10.5, points 1, 4 and 8, remain due.
 
 ## 13. Open questions
 
@@ -3235,3 +3345,10 @@ real platforms.
 ## 14. Review
 
 The review record is [2026-11-21-m2a-71-seams](../reviews/2026-11-21-m2a-71-seams.md).
+
+- **Amended 2026-12-29 (#632): 5.7a.** The repair bounds the no-progress pause
+  and keeps 5.4, point 5 for the active request. The idle bound accounts
+  for the socket-gap rule of callbacks.md (#476). Both repair reviews passed
+  at `93ab0623`. Source S8 supplies criterion 1. The
+  [review record](../reviews/2026-12-29-632-one-mount-wait.md) gives
+  the dispositions and remaining checks.

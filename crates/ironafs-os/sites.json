@@ -1188,6 +1188,24 @@
           ]
         }
       }
+    },
+    {
+      "row": 31,
+      "id": "linux-poll-mount",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `arg(poll, 1, one_of(3, 4))`, `arg(poll, 2, at_least(1))`, `arg(poll, 2, at_most(250))`, `pointee(poll, 0, length(4))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(poll, 0, every_field(revents, eq(0)))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)`, `proof(poll_mount_call_and_result)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(poll, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "poll.h"
+      ]
     }
   ]
 }
