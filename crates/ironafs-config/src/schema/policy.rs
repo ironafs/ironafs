@@ -51,6 +51,13 @@ pub enum PolicyFile {
 }
 
 /// History established by the caller before validating the delivery.
+///
+/// Only managed history can carry copy eligibility.
+///
+/// ```compile_fail,E0559
+/// use ironafs_config::History;
+/// let _ = History::Unmanaged { has_eligible_last_good: true };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum History {
     /// Clear flag and no eligible saved policy.
@@ -150,8 +157,16 @@ pub struct PolicyDecision {
 }
 
 /// A release version in numeric comparison order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReleaseVersion(pub [u32; 3]);
+
+impl fmt::Debug for ReleaseVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ReleaseVersion")
+            .finish_non_exhaustive()
+    }
+}
 
 /// A known required path and its referring array element.
 #[derive(PartialEq, Eq)]
@@ -197,6 +212,15 @@ impl fmt::Debug for PolicyEnvelope {
 }
 
 /// The complete, validated settings of one managed policy.
+///
+/// Private fields keep whole-delivery validation as the construction path.
+///
+/// ```compile_fail,E0451
+/// use ironafs_config::{PolicyEnvelope, PolicyLayer, RefusalRules};
+/// fn policy_layer_cannot_be_forged(envelope: PolicyEnvelope, rules: RefusalRules) -> PolicyLayer {
+///     PolicyLayer { settings: Vec::new(), cells: Vec::new(), envelope, rules }
+/// }
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct PolicyLayer {
     settings: Vec<Setting>,

@@ -12,7 +12,7 @@ use super::catalogue::{
     DefaultValue, Endpoints, EnvelopeForm, ROWS, Row, ValueRule, presence_bit, presence_bit_in,
     suggestions,
 };
-use super::diagnostic::{cell_kind, feature_expectation, syntax_error};
+use super::diagnostic::{cell_kind, feature_expectation, source_failure, syntax_error};
 use super::reader::{local_with_catalogue, policy_with_catalogue};
 use super::*;
 use crate::{
@@ -802,6 +802,15 @@ fn assert_schema_error_prose(kind: SchemaErrorKind) {
         assert_prose(error.expected(), kind);
         assert_prose(error.hint(), kind);
     };
+    if matches!(
+        kind,
+        SchemaErrorKind::Unreadable
+            | SchemaErrorKind::Untrusted
+            | SchemaErrorKind::TooMany
+            | SchemaErrorKind::LimitExceeded
+    ) {
+        check(&source_failure(Layer::Policy, kind, read(b"").name));
+    }
     let local_err =
         |input: &[u8]| validate_local(outcomes(FileOutcome::Read(read(input)))).unwrap_err();
     match kind {

@@ -128,6 +128,8 @@ fn policy_composes_split_envelope_and_witnesses_in_either_order() {
         assert!(!debug.contains("cells.*.dns_interface"), "{debug}");
         let (minimum, origin) = layer.envelope().minimum.as_ref().unwrap();
         assert_eq!(*minimum, ReleaseVersion([2, 9, u32::MAX]));
+        let debug = format!("{minimum:?}");
+        assert!(!debug.contains("4294967295"), "{debug}");
         assert_eq!(origin.key.source, name("b"));
         assert_eq!(
             layer
@@ -179,6 +181,24 @@ fn policy_reserved_value_refuses_only_its_cell_and_witnesses_requirement() {
 }
 
 #[test]
+fn policy_retains_security_rules_from_later_files() {
+    let decision = decide(
+        vec![
+            checked("a", "home_cell = \"x\"\n"),
+            checked("b", "[cells.x]\nmin_class = \"rxgk\"\n"),
+        ],
+        None,
+        "2.10.0",
+        MANAGED,
+    );
+    let layer = valid(&decision);
+    let cell = CellName::new(b"x").unwrap();
+    let rule = layer.is_refused(&cell).unwrap();
+    assert_eq!(rule.key, SecurityKey::MinClass);
+    assert_eq!(rule.value.source, name("b"));
+}
+
+#[test]
 fn policy_cell_override_supplies_the_reason_for_its_security_key() {
     let decision = policy("[security]\nmin_class = \"global\"\n[cells.x]\nmin_class = \"cell\"\n");
     let layer = valid(&decision);
@@ -215,6 +235,25 @@ fn policy_refuses_duplicate_assignments_of_every_kind() {
             assert_eq!(Some(reason.related().unwrap().position), at(2, 1));
             assert!(!format!("{reason:?} {reason}").contains("first-value"));
         }
+    }
+}
+
+#[test]
+fn policy_accepts_the_same_key_for_different_cells() {
+    let decision = decide(
+        vec![
+            checked("a", "[cells.x]\nprotocol = \"afs3\"\n"),
+            checked("b", "[cells.y]\nprotocol = \"afs3\"\n"),
+        ],
+        None,
+        "2.10.0",
+        MANAGED,
+    );
+    let settings = valid(&decision).settings();
+    assert_eq!(settings.len(), 2);
+    for (setting, cell) in settings.iter().zip(["x", "y"]) {
+        assert_eq!(setting.path(), "cells.*.protocol");
+        assert_eq!(setting.cell.as_ref().map(CellName::as_str), Some(cell));
     }
 }
 
@@ -298,6 +337,27 @@ fn policy_presence_has_no_default_local_or_last_good_witness() {
             incompatible(&decision, Kind::MissingRequirement).position(),
             at(2, 13)
         );
+    }
+}
+
+#[test]
+fn policy_reports_the_first_missing_requirement_in_list_order() {
+    for (settings, column) in [("home_cell = \"x\"\n", 26), ("", 13)] {
+        let decision = decide(
+            vec![
+                checked(
+                    "a",
+                    "[policy]\nrequired = [\"home_cell\", \"discovery.enabled\"]\n",
+                ),
+                checked("b", settings),
+            ],
+            None,
+            "2.10.0",
+            MANAGED,
+        );
+        let reason = incompatible(&decision, Kind::MissingRequirement);
+        assert_eq!(reason.source_name(), &name("a"));
+        assert_eq!(reason.position(), at(2, column));
     }
 }
 
@@ -456,7 +516,10 @@ fn policy_source_errors_outrank_composition_and_envelope() {
         "2.10.0",
         MANAGED,
     );
-    assert_eq!(incompatible(&decision, Kind::Untrusted).position(), None);
+    let reason = incompatible(&decision, Kind::Untrusted);
+    assert_eq!(reason.position(), None);
+    let display = reason.to_string();
+    assert!(display.contains("untrusted policy source"), "{display}");
 }
 
 #[test]
@@ -659,6 +722,12 @@ fn policy_withdrawal_reports_both_sites_in_either_source_order() {
                 reason.position(),
                 if reverse { directive } else { position }
             );
+            let display = reason.to_string();
+            assert_eq!(
+                display.contains(": policy.mode: expected "),
+                reverse,
+                "{display}"
+            );
             let earlier = reason.related().unwrap();
             assert_eq!(earlier.source, name(if reverse { "b" } else { "a" }));
             assert_eq!(
@@ -841,6 +910,19 @@ fn policy_report_counts_omissions_at_the_delivery_limit() {
 }
 
 #[test]
+fn policy_untrusted_directory_without_files_is_incompatible() {
+    let decision = decide(
+        vec![],
+        Some(DirectoryFailure::Untrusted(name("ancestor"))),
+        "2.10.0",
+        MANAGED,
+    );
+    let reason = incompatible(&decision, Kind::Untrusted);
+    assert_eq!(reason.source_name(), &name("ancestor"));
+    assert_eq!(reason.position(), None);
+}
+
+#[test]
 fn policy_overflow_reports_only_the_bounded_prefix() {
     for failure in [
         None,
@@ -868,7 +950,10 @@ fn policy_overflow_reports_only_the_bounded_prefix() {
         "2.10.0",
         MANAGED,
     );
-    assert_eq!(incompatible(&decision, Kind::TooMany).position(), None);
+    let reason = incompatible(&decision, Kind::TooMany);
+    assert_eq!(reason.position(), None);
+    let display = reason.to_string();
+    assert!(display.contains("too many policy sources"), "{display}");
     assert_eq!(decision.report.named(), []);
     assert_eq!(decision.report.omitted(), 0);
 }

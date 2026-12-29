@@ -261,16 +261,16 @@ impl Assignment {
 }
 
 fn mixed(directive: &LocatedSite, other: &LocatedSite) -> Box<SchemaError> {
-    let (earlier, later) = if directive.order() < other.order() {
-        (directive, other)
+    let (earlier, later, path) = if directive.order() < other.order() {
+        (directive, other, None)
     } else {
-        (other, directive)
+        (other, directive, Some(diagnostic_path("policy.mode")))
     };
     positioned(
         later.site.clone(),
         Kind::MixedDirective,
         Some(earlier.site.clone()),
-        Some(diagnostic_path("policy.mode")),
+        path,
         (
             "a withdrawal directive without managed assignments or configured cells",
             "deliver the directive alone",
