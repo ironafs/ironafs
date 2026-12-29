@@ -36,7 +36,9 @@ def report(state, fault):
     success = state.exited == "clean" and not state.cutoff_due and state.confirmed
     if fault == "detach means success" and state.confirmed:
         success = True
-    reason = "cut off" if state.cutoff_due or state.exited == "helper" else "failed"
+    reason = "cut off" if state.cutoff or state.exited == "aborted" else "failed"
+    if fault == "label late exit cutoff" and state.cutoff_due and reason == "failed":
+        reason = "cut off"
     return (
         0 if success else 1,
         "" if success else reason,
@@ -69,8 +71,10 @@ def mount_steps(state, fault):
             yield "internal stop", replace(state, stop=True)
         if not state.helper and not state.cutoff:
             yield "helper requests exit", replace(state, helper=True)
-        if state.helper and state.write != "held":
-            yield "helper ends child", replace(state, exited="helper")
+        if state.write != "held":
+            if state.helper:
+                yield "helper ends child", replace(state, exited="helper")
+            yield "process cutoff ends child", replace(state, exited="aborted")
         if state.recorded or (state.stop and state.write == "idle"):
             end = "failed" if state.stop else "clean"
             yield "child exits", replace(state, exited=end)
@@ -148,8 +152,10 @@ def mount_rule(before, action, after):
         assert (status == 0) == proved, "wrong run status"
         assert missing_detach == (not after.confirmed), "wrong detach evidence"
         assert missing_reap == (not after.reaped), "wrong reap evidence"
-        if after.cutoff_due or after.exited == "helper":
+        if after.cutoff or after.exited == "aborted":
             assert (status, reason) == (1, "cut off"), "wrong cutoff report"
+        elif not proved:
+            assert (status, reason) == (1, "failed"), "ordinary failure mislabeled"
 
 
 @dataclass(frozen=True)
@@ -306,7 +312,8 @@ if __name__ == "__main__":
     check(
         "F98 mount and parent", (Mount(),), mount_steps, mount_rule,
         ("mark", "kill takes effect", "detach confirms", "reporting deadline",
-         "helper requests exit", "helper ends child", "observe child exit", "write returns",
+         "helper requests exit", "helper ends child", "process cutoff ends child",
+         "observe child exit", "write returns",
          "ordinary attempt fails", "replace target", "clean exit and detach",
          "mark with helper and writer held", "write returns after kill",
          "late exit and ordinary detach", "failed clock sample", "doubtful clock sample"),
@@ -319,6 +326,7 @@ if __name__ == "__main__":
             "detach means success": "wrong run status",
             "skip ordinary detach": "ordinary detach skipped",
             "skip late ordinary detach": "ordinary detach skipped",
+            "label late exit cutoff": "ordinary failure mislabeled",
             "ignore clock fault": "parent ignored a due cutoff",
             "unchecked path": "replacement detached",
             "stop both": "sibling changed",

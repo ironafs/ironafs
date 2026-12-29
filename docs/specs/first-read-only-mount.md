@@ -274,9 +274,10 @@ here within the account and allocate cleanup and safety storage at start.
    recorded, and the mount ends. This holds for every write, also of an error,
    of the driver's own answers, and for INIT and DESTROY. If a kernel refuses
    the reply to a program that was killed meanwhile, that ends the mount too.
-   Until the write returns, the serving thread cannot check time or stop,
-   receive or send, or clean up. Its request deadline cannot free it.
-   The parent acts independently (5.4, point 6). Never retry the write.
+   While inside the device write, the serving thread cannot check time or
+   stop, receive or send packets, or clean up. Its deadline cannot free it.
+   On return use 5.4, point 5. The lab cutoff and parent act independently.
+   Never retry the write.
 9. **Record** `[OWN]`. Only now the tables change: one more reference, the new
    handle, the listing's state (5.9), or the chain records and users those
    give away. A reserved id that was not used is never given out again.
@@ -357,12 +358,15 @@ a server snapshot.
    - it opens the device, mounts, records the mount ID, and starts the child under an unprivileged
      uid and gid. It passes the device on standard input; in lab mode it
      also follows 5.11. Then it drops its own copy of the descriptor;
-   - it checks for child exit without blocking and watches the mark
-     (point 6). For an exit observed when point 6 has not begun, at whatever
-     time, or failed startup, it runs `umount`, then on failure or timeout `umount -l`, for up to
-     10 awake seconds each, capped by the lab end. On timeout stop
-     waiting for the command and leave reaping to the fixture. An exit
-     first observed at or after the mark gives status 1, “cut off”.
+   - Without 5.11's times it waits for child exit. In a timed run it
+     checks exit without blocking and watches the mark (point 6). For
+     failed startup or exit observed before point 6 begins, it runs
+     `umount`, then `umount -l` on failure or timeout.
+     Allow up to 10 awake seconds per attempt. The lab end caps timely
+     detach proof. After that end, ordinary cleanup uses its own bounds
+     (5.11). On timeout leave reaping to the fixture. A late observed exit
+     fails the run. Report “cut off” for a child process abort or for
+     point 6.
 2. **The child** serves `[OWN]`. First it looks at its own ids, groups and
    capabilities, and ends if any privilege is left. In the lab it validates the
    handoff and starts its watchers before serving (5.11). The serving
@@ -417,8 +421,9 @@ a server snapshot.
       The child ends with success only if the loop ended by DESTROY or
       the end of the device, no other stop was seen before it, step 2's
       Closing ended without a veto or terminal fault, and every write
-      was accepted. The parent detaches under points 1 and 6 and reports
-      other child ends as failures (5.11, point 5).
+      was accepted. `DirectEnded` carries the `Stopped` cause and
+      the write result (5.5). The parent sees the child's exit status.
+      It applies points 1 and 6 and the lab bounds in 5.11.
 
 6. **Detach from outside** `[OWN; ADR 0004 O24.1: Firm; L7: Working]`.
    The parent checks the lab sending mark itself on the boot clock
@@ -1418,9 +1423,11 @@ this page's `[OWN]` where no other tag stands.
      takes effect it sends or writes nothing further. See 5.4, point 6
      for requests on a forced detach. Until then, ordinary request
      timeouts still give `TimedOut` and the driver follows 5.2, 5.4 and 5.5.
-     The parent uses 5.4, point 6 at the mark without waiting for reaping.
-     The absolute end caps confirmation on the boot clock. If the host
-     wakes past the end, record failure and finish cleanup under 5.4.
+     The parent uses 5.4, point 6 if the child is still present at the
+     mark or at a parent clock fault. If it has observed exit, use ordinary
+     detach. The boot-clock end caps timely proof. If proof is missing at
+     the end, the run has failed. Finish any ordinary cleanup under 5.4's
+     own bounds. The fixture takes over a forced attempt left hung.
      Cleanup sends nothing. If either watcher cannot be started, the child
      serves nothing.
    - **Loss of the parent.** Use a pipe (`std::io::pipe`) with the write end
@@ -1562,9 +1569,12 @@ place for the first run (Q6). A changed program needs its evidence renewed
 
 `ironafs-os` can mount, but neither make a mount namespace nor unmount. The
 fixture therefore starts the parent in a new namespace, and the parent runs the
-system's `umount` `[OWN]`. Still owed are the parent's mark check,
-kill-before-detach, and a bounded command wait that leaves reaping to
-the fixture (5.4). The held kernel write is an outside probe (F98).
+system's `umount` `[OWN]`. It checks the mount ID today. The timed
+parent checks the mark after waiting for child exit. Still owed are the
+mark check during that wait, kill before forced detach, and a command
+bound that leaves reaping to the fixture (5.4). The driver still returns
+`Ended`; the idle and stop interface in 5.5 is specified. A held kernel
+write needs the outside probe (F98).
 
 ## 6. Arithmetic
 
@@ -1841,10 +1851,10 @@ hold a reply buffer of the client itself. Run the
 
 | Id and venue | Must be seen | Planted fault |
 |---|---|---|
-| F98a model servers | The test stop is unseen during a fixture hold before the write | act on test stop during the hold |
+| F98a model servers | Hold the claimed reply after `check`, as in F97c. Latch the test stop. Write and settle the reply once, then stop before another request | ask `stopped` again before the claimed write |
 | F98a finite model | A helper cutoff can leave the child present at the mark. No service occurs while the write is held. After effective kill, even a whole late return cannot record, serve or send | service while held; allow late service after kill |
 | F98b parent with stubbed child and umount | Keep the child unreapable at the mark, and repeat with a failed or doubtful boot-clock sample. Record kill request before forced detach and status 1 “cut off”. A hung command reaches the reporting bound, with missing detach or reap proof named | wait for child exit; ignore the clock fault; reverse kill and detach; wait for the hung command |
-| F98c parent with stubs | Observe clean exit before mark and ordinary detach for status 0. An exit first observed after the mark takes the ordinary detach and status 1, “cut off”. Repeat with early helper failure and with failed or timed-out ordinary detach. All failures give status 1, even if later cleanup succeeds | use detach success as the exit status; skip ordinary detach |
+| F98c parent with stubs | Observe clean exit before mark and ordinary detach for status 0. An exit first observed at or after the mark takes ordinary detach and fails. A child abort reports “cut off”. Repeat with early helper failure and with failed or timed-out ordinary detach. All failures give status 1, even if later cleanup succeeds | use detach success as the exit status; skip ordinary detach |
 | F98d parent with stubs | Replace the mount ID before the mark and refuse detach. With the original ID, record only its path as the detach target | ignore mount ID; also detach the sibling |
 | F98e outside kernel probe | Withhold a reply page. Run the actual forced-lazy command and record the call and flags and compare them with #554; time the reader result, detach and reaping; test with a kill request while held and separately with the server already dead. Check a sibling read in each case | omit force; also detach the sibling |
 | F98f outside kernel probe | Repeat FM26 with zero attribute lifetime in buffered mode. Record marker bytes or errors on the old descriptor and mapping after abort with the server alive, then with the server ended | omit cache priming and accept the round as reached |

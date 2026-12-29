@@ -157,9 +157,10 @@ The invariants this page must keep, word for word:
    process, submission registers a sequence number, takes the object locks
    of every node the reply depends on in one order, compares the reply's
    ticket with the core's counters and gates, claims the request's entry,
-   releases the locks, then writes to the kernel. A break recorded after
-   the claim finds the reply delivered; the notifier drains every
-   registered submission before it purges.
+   releases the locks, then writes if device entry is admitted (5.8,
+   point 9). For fencing, a break recorded after the claim finds the
+   reply submitted. The notifier drains every registered submission
+   before it purges.
 7. **Invalidations are coalesced per node and acknowledged by revision**
    after the operating system's purge. A purge that fails is reported, never
    acknowledged.
@@ -178,7 +179,8 @@ The invariants this page must keep, word for word:
   FUSE layer). **Out-of-process binding:** one whose layer runs in its own
   process (the FSKit extension, the SMB front end; C16, point 6).
 - **Contract request:** a request from the operating system, through a
-  layer, that the core must complete once (the seams specification, 4).
+  layer. When a reply is owed, the core chooses its completion once
+  (5.6, point 6). Delivery follows 5.8, point 9.
 - **Request table:** a binding's bounded table of open contract requests
   (5.8).
 - **Claim:** the one compare-and-set that moves a request's entry from
@@ -901,17 +903,22 @@ Until that is settled, nothing is built on them but what Q11 excepts.
    handles and ends its node holds [ADR 0004 C14.3: Working]. For FUSE the
    connection's abort fails waiting requests (E72; FM25). Keep writing-set
    entries and any other state a writer already in the device can touch
-   until that write settles. Teardown, logout and administrator revocation
-   can each advance independently, including across bindings (Q11).
+   until that write settles. Keep retained storage charged until freed
+   (process-byte-account.md, section 3). Teardown, logout and
+   administrator revocation can each advance independently, including
+   across bindings (Q11).
 
-   **The first mount** uses its own 5.4. Its network owner closes before
-   the final reply on ordinary stop. A held write stalls the serving
-   thread while the parent can force detach. This anonymous mount has
-   no logout, credential revocation or purge protocol.
+   **The first mount** uses its own 5.4. The network owner closes before
+   a reply owed at stop. A reply already claimed by `check` is written
+   and settled before acting on a stop found after the write. In a timed
+   run the parent can force detach while the thread is held in the write.
+   This mount has no logout, credential revocation or purge protocol.
 10. **Suspend.** If a suspend crosses an open request's boot-clock
-    deadline, complete it with point 4's deadline error at the first
+    deadline, claim point 4's deadline error at the first
     instant the host runs after the suspend [ADR 0004 O45.3: Working;
     the seams specification, 5.6, point 7].
+    In O45.3 a request completes when its entry is claimed with its
+    completion. Delivery to the device follows point 9.
 
 ### 5.9 The fence check at submission
 
@@ -1441,7 +1448,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
    purge, a drain that did not finish, an unreadable deadline and an
    unknown critical extension all end in a refusal or a purge failure,
    never in a served reply or an applied purge.
-6. A forced end, an uncertain write, or unproved detach fails the first
+6. A process cutoff, an uncertain write, or unproved detach fails the first
    mount's run under its 5.4. A FUSE abort cannot turn an uncertain write
    or purge into a successful logout or revocation (5.10, point 11).
 
@@ -1909,8 +1916,8 @@ What was not observed is in the
     No break in that interval is missed.
   - a release: it completes only when the handle's share access,
     byte-range locks and subscription have ended;
-  - teardown: it admits nothing after it begins, and leaves nothing held
-    or charged;
+  - teardown admits nothing after it begins. It releases holds and
+    charges, except for state still held by a writer (5.8, point 9);
   - a pin, a byte-range lock and a subscription: like a reference, none
     shows before its request wins its claim, or stays if it does not;
   - `reclaim`, `volume_sync`, `pin`, `unpin` and the releases: no fence

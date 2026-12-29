@@ -2410,7 +2410,7 @@ encoding is the simulator's specification's.
 4. **Completion does not wait on a worker.** A worker held in a `Disk`
    call or an `Rpc` wait cannot answer its request in time. The request's
    owner on the ingress side, which already handles cancellation and
-   cleanup (C39, point 2), claims the timeout error at the deadline.
+   cleanup (C39, point 2), claims the deadline's error at expiry.
    This page requires of that completion owner:
    - **it is independent of the worker, and is not a thread that blocks
      on the device:** a layer's reader can be held in a device read for
@@ -2418,16 +2418,11 @@ encoding is the simulator's specification's.
      loop that waits with `Clock::wait` on the earliest open request
      deadline (proposed: the housekeeping loop, over the request table;
      C39, point 1, already gives it expiry);
-   - **one completion, arbitrated, with expiry in the claim:** each
-     request's entry moves from open to completed once, in one serialised
-     step. The worker's submission (5.8, point 2) and the deadline
-     completion each try that step; the first wins, and the other finds
-     the entry completed and is discarded. The step itself evaluates the
-     request's deadline (5.3, point 4, doubt included): if it has passed,
-     the step completes the entry with the timeout error, whoever makes
-     it, and a worker's success is discarded. So a worker that submits
-     after the deadline, before the completion owner's timer has run,
-     never delivers success late;
+   - **one completion decision, with expiry in the claim:** each entry
+     moves from open to claimed once. The worker and the deadline owner
+     each try that step. The claim checks the deadline, including doubt
+     (5.3, point 4). After expiry the chosen reply is the deadline's
+     error, whoever claims it (vfs-contract.md, 5.8, point 4);
    - the request table bounds completions. Shutdown claims every open
      entry once with an error. The claim chooses the completion;
      closing bars device entry (vfs-contract.md, 5.8, point 9).

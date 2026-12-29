@@ -12,8 +12,8 @@ a case with no purge owed. The mount cases cover stop, early or late
 child exit, the mark or a clock fault, and kill request and effect.
 
 **EXECUTED.** From the repository root, run
-`python3 -B docs/reviews/evidence/555/model555.py`. Exit 0 covered 680 mount
-states and 23,760 FUSE states. All 22 planted faults failed their intended
+`python3 -B docs/reviews/evidence/555/model555.py`. Exit 0 covered 1,088 mount
+states and 23,760 FUSE states. All 23 planted faults failed their intended
 assertions.
 
 The model uses only the Python standard library. It makes no kernel calls
