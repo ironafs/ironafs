@@ -62,7 +62,7 @@ Round 1 findings have origin **pre-existing** in the proposal. All were accepted
 | Mythos 5, minor | missing mechanism | The opener's `O_NONBLOCK` source and proof were absent. Deferred the constant and native opener proof to the service-loop issue. |
 | Mythos 6, minor | contract | Proposal markings would survive the merge and make acceptance ambiguous. §14 records the review. Dated acceptance wording follows #626. |
 | Mythos 7, minor | correctness | Retiring a required role leaves no valid wait. Terminal states end service. A live UDP error-only report first gets a nonblocking receive. |
-| Mythos 8, minor | contract | No reason given for the 250 ms cap. The design uses the margin inside #476's proposed 1 boot second socket-gap rule. |
+| Mythos 8, minor | contract | No reason given for the 250 ms cap. The design uses the margin inside the 1 boot second socket-gap rule (#476). |
 | Gemini 1, major | correctness | Both the blind pause and in-flight device readiness could starve work. Bounded the pause and kept row 30 for the serial request. |
 | Gemini 2, major | consistency between parts | ADR 0005 status, 5.2 and glibc accounting omitted row 31. All three now cover it. |
 | Gemini 3, major | consistency between parts | Index and appendix links and actor sweep were incomplete. Added the cross-references, search terms, dispositions and actor checks. |
