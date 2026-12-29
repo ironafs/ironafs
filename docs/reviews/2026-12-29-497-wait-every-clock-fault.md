@@ -67,6 +67,8 @@ It found nothing against the code, the tests or the contract text. It checked ev
 - in `ironafs-sim`: `sched.rs`, its tests and `sched/task.rs`;
 - in `ironafs-client`: `calls.rs`, `send_limit.rs` and `transport.rs` of `owner`, their tests, and `tests/it/script.rs`.
 
+`main` was joined twice after this read: at `5a9d41da90a595afb7dae1bd937127147549f920` with the measurement of an aborted FUSE connection (#554, `625a40e7`), and at `578b6b9dd58e63e591b80934568d603fbaf5909c` with the idle service of the lab mount (#66, `28c2866e`). Neither shares a file with this change, and neither changes Rust code. The lines that this change adds and removes stayed the same. So the verdicts are carried forward. The maintainer's session made this comparison. No seat has read the joined tree.
+
 Its two findings, both contract, are about this record. Both are corrected, and it has not read the corrections:
 
 - **minor, introduced by the join:** the head of this record named only the state before the join, and "What is owed" still listed the join. The pins stand above now.
@@ -113,11 +115,12 @@ All counted findings were confirmed. Corrections to lines of the list are not co
 - The author's own runs of the workspace had 16 failures at each of these two stages. All 16 were socket tests that its sandbox refused. They pass in the runs above.
 - EXECUTED at `73a62df19d0f65f7c14ea7e4d0bda8de59ebb7d5`, and again at `5ab404104066f5ed6d9fa74d8773f00a3b48c002`: the 557 tests of `ironafs-sim`, `ironafs-time` and `ironafs-test-support` pass.
 - MISSING at `5ab40410`: a run of the whole workspace and the Linux runs. After `50066c6d` only `ironafs-sim` changed: one expression in the scheduler, and tests.
-- After the join with `main`: @@CHECKS@@
+- EXECUTED at `5a9d41da90a595afb7dae1bd937127147549f920`, the second join with `main` (`625a40e7`), macOS Arm64: `cargo xtask check` ends with exit 0, with 3,905 of 3,905 tests passed and 3 skipped.
+- EXECUTED at the same revision, Linux Arm64, in a container without outside network: the tests of `ironafs-client`, `ironafs-net`, `ironafs-rx` and `ironafs-rx-lab` pass, with the slowed network, the refused routes and the ignored lab tests.
 
 ## Consistency pass
 
-Commit: 5ab404104066f5ed6d9fa74d8773f00a3b48c002
+Commit: 578b6b9dd58e63e591b80934568d603fbaf5909c
 
 The report is `cargo xtask reuse-report 569afcbd0d132c064dcfb22602f4a2528f19b86e..5ab404104066f5ed6d9fa74d8773f00a3b48c002`, with floor 40 and at most 5 candidates for each definition. It has 23 added or changed definitions, and there is one line for each. It left out lower matches for 8 of them, 39 in all; the line of each says how many ("Cut").
 
@@ -125,7 +128,9 @@ First seat: `gemini:gemini-4-neon-high`, high, wrote the list. Second seat: `cla
 
 - **First check, at `a97644e3`, 20 lines.** The second seat corrected seven. Four became findings (F1, and F2 in three lines), one of them also with three wrong line numbers. One line said something wrong about what a test proves, and two gave a wrong line number. It also corrected three positions and one claim in the prose, and asked for the callers.
 - **Second check, at `73a62df1`, 22 lines.** One line was corrected: the new helper was labelled `[new]` while an older test still held the same code (F3).
-- **Third check, at the commit above, 23 lines.** The eight lines that had changed were read against the code, and the other 15 had not changed. A script compared all identities with the report. No line was corrected, and no finding is open.
+- **Third check, at `5ab40410`, 23 lines.** The eight lines that had changed were read against the code, and the other 15 had not changed. A script compared all identities with the report. No line was corrected, and no finding is open.
+
+The commit named above is the third join with `main`. Its report against `28c2866e` has the same 23 identities, and no file under `crates/` that this change touches differs from `5ab40410`. The maintainer's session compared them by script. No seat read the lines again.
 
 The labels are 16 `[reuses]`, 2 `[extends]` and 5 `[new]`.
 
