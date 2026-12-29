@@ -23,14 +23,20 @@ target follow owner acceptance and the ADR 0011 pin.
   its own, uncalibrated on IronAFS, at its lane's default effort, which was
   not reported. It is not listed in `AI-Reviewed-by:`.
 - **A departure for the owner to accept.** Criterion 6 of the issue asks for
-  "two families that wrote neither it nor the points it changes". Only one
-  such family, Gemini, reviewed this change. "The second seat" in
-  `docs/workflow.md`, §2, would let a session of the controller's family take
-  the second seat, but it leaves out work whose own plan is stricter, as this
-  issue's is. GLM had scarce quota until 2026-12-31. DeepSeek is used only
-  when the owner asks for it, and was not asked for here. So the merge needs
-  the owner's explicit acceptance of the second read in place of a second
-  independent family.
+  "two families that wrote neither it nor the points it changes". Neither
+  reviewing family meets all of it.
+  - Gemini wrote none of this change, so it is independent by
+    `docs/workflow.md`, §2. But it wrote the wait of #626 (`136127b9`,
+    `9e1b2b7d`): parts of ADR 0005, points 1.3, 2, 5.2 and 5.5, of ADR 0004,
+    C5.5, and of ADR 0017, which this change amends or extends.
+  - Anthropic wrote small parts of this change and of the amended points.
+    "The second seat" in §2 would let a session of that family take the
+    second seat, but it leaves out work whose own plan is stricter, as this
+    issue's is.
+  - GLM had scarce quota until 2026-12-31. DeepSeek is used only when the
+    owner asks for it, and was not asked for here.
+
+  So the merge needs the owner's explicit acceptance of these two readers.
 - Quota headroom was unreported.
 
 ## Rounds
@@ -110,11 +116,23 @@ records or evidence pages; and all of `evidence/632`.
 | minor | contract | The probe is in the change, although criterion 1 says it is never merged. The evidence page now says what stays unmerged and why the script is kept, and marks this as a departure for the owner to accept. |
 | minor | contract | Uncalibrated uses, the second seat's effort and the results of the checks were missing. Added. |
 
-@@DELTA@@
+The same family then checked the corrected record twice:
+
+- at `96e3e3e5464b83e5f34bf049521460907695116e`, FAIL 0/1/3, SECURITY PASS.
+  The workflow's fallback had been used for the second read, although this
+  issue's plan is stricter. Authorship and uncalibrated uses were
+  incomplete, and keeping the probe was not marked as a departure;
+- at `885a304488a9178810e3b892f622182963481536`, FAIL 0/1/2, SECURITY PASS.
+  The record hid that Gemini wrote the wait of #626. The entry on the
+  consistency pass lacked its pin's facts, and ADR 0005 gave an imprecise
+  reason.
+
+All are contract findings on this record and on ADR 0005's Review entry. Each
+was corrected as the finding says. @@LAST@@
 
 ## Checks
 
-EXECUTED on macOS Arm64 on the corrected text: @@CHECKS@@
+`cargo xtask check` on the final commit: in the pull request.
 
 ## Consistency pass
 
@@ -122,7 +140,7 @@ Commit: bfcb96dfe9e7983322a6ed484c22363a99b8b45d
 
 - [extends] crates/xtask/src/os/inventory/tests.rs:113 - EXPECTED	const	4214..5104 | Extends the existing independent list of row identities with ("31", "linux-poll-mount") in table order; compared rows 25, 26, 29 and 30 in EXPECTED and its direct readers in crates/xtask/src/os/inventory/tests.rs (approved_linux_row_accepts_its_staged_headers, wipe_number, Table::current, Table::extended_inputs, complete_rows_rejects_empty_tables, complete_rows_rejects_mirrored_addition, complete_rows_rejects_mirrored_removal, complete_rows_rejects_missing_adr_tail, complete_rows_rejects_mirrored_reorder, complete_rows_rejects_mirrored_id_and_number_substitutions, assert_malformed_lines, extended_tables_preserve_rendered_rows_and_lookup_cells, data_rows_cannot_stand_in_for_the_header_pair) and complete_rows, which takes the list as a parameter; all stay unchanged.
 
-- **Writer and verifier.** `gemini:gemini-4-neon-high` (high) wrote the verdict. The second seat, `claude-code:claude-opus-5-6` in a session of its own, checked it against the difference, the code and the full report: the label is right, but the reason named one function that takes the list as a parameter among its readers, and left out ten readers. It wrote the reason above. @@CORR@@
+- **Writer and verifier.** `gemini:gemini-4-neon-high` (high) wrote the verdict. The second seat was `claude-code:claude-opus-5-6` in a session of its own, by the fallback of `docs/workflow.md`, §2, for the reasons above. It ran at its default effort, not reported, and is uncalibrated on IronAFS. It checked it against the difference, the code and the full report: the label is right, but the reason named, among its readers, one function that takes the list as a parameter and one wrapper, and left out eleven of the 13 direct readers. It wrote the reason above, and `gemini:gemini-4-neon-high` confirmed all 13.
 - **Report.** `cargo xtask reuse-report 569afcbd..bfcb96df`: one changed definition, floor 40, cap 5, no candidate and none cut.
 - **By hand.** Row 31 of `crates/ironafs-os/sites.json` was compared with rows 25, 26, 29 and 30 and with its row and sheet in ADR 0005: its eight cells are equal, and its form is that of the approved rows.
 

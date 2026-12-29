@@ -3370,9 +3370,10 @@ no macOS or Windows component's status: that is the owner's (below).
   Both readers reported FAIL and SECURITY FAIL on `f945f878`.
   `gemini:gemini-4-neon-high` passed `93ab0623` (0/0/1, SECURITY PASS).
   `claude-code:claude-mythos-5-2` passed the same pin (0/0/3,
-  SECURITY PASS). It is of the controller's family, so the review record
-  names it as a departure from the issue's plan for the owner to accept. Commit `826c0307` addresses the four
-  minors. The [hosted probe](../reviews/evidence/632/README.md) reached
+  SECURITY PASS). Its family wrote small parts of this change and of
+  the points it amends, and Gemini wrote parts of those points in #626. The
+  review record names this departure from the issue's plan for the owner to
+  accept. Commit `826c0307` addresses the four minors. The [hosted probe](../reviews/evidence/632/README.md) reached
   all 160 cases. The [review record](../reviews/2026-12-29-632-one-mount-wait.md)
   lists the dispositions and the final read still due.
   - **Sweep.** Searched for `linux-poll-mount`, `sheet 31`, `#632`,
