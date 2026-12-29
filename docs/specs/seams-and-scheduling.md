@@ -1177,7 +1177,7 @@ encoding is the simulator's specification's.
    | Pace or delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | PING response ACK (reason 7) | Yes | Yes | FS | FS | Yes | Yes |
    | Completion ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
-   | Incoming reply | Yes | Yes | Requires Open | Yes | Sponsor | Yes |
+   | Incoming reply | Yes | Yes | First read requires Open; proposed wider profile allows permitted break/reset replies during a healthy Closing | Yes | Sponsor for first read; registered endpoint and live incoming call in the wider profile | Yes |
    | Accept staged reply or ABORT | Yes | Yes | FS | FS | Yes | Yes |
    | Publish read result | Yes | Yes | Requires Open | Yes | Every ticket | Every ticket |
 
@@ -1427,62 +1427,82 @@ encoding is the simulator's specification's.
    cannot be measured ends all connections, latches the lasting veto
    and still reaches Closed. Shutdown ends all connections for good.
    Service loss ends fileserver connections for good. Closed retains
-   every latched refusal. When idle, poll through `Clock::wait` for at
-   most 1 ms, shortened to the next due time.
+   every latched refusal. The current first-read evidence program and
+   lab mount keep their request-driven wait and first-read sponsor.
    ADR 0015's gates hold as written. The lab mount's sending mark ends
    the child even while its binding waits for work (first-read-only-mount.md,
    5.11).
 
-   **Proposed direct idle profile** `[OWN; Class S review owed]`.
-   One existing owner retains both Rx roles and the socket. The
-   binding hands in at most one waiting request and signals readiness.
-   Stop and policy controls have reserved space and take effect ahead
-   of ordinary work. The binding can wait for device input independently
-   of the owner. The owner runs controls and due work, a bounded send
-   step and at most `rx.read_batch` nonblocking receives, then handles
-   due work and callback events before another batch. Count up to 64
-   socket attempts per turn, including retries, with 16 reserved for
-   ready callback work. Alternate ready classes and lend unused slots
-   while preserving order within a call. It services a waiting binding
-   request between batches. Its request drains and last checks still
-   apply. The simulator drives the same turns.
+   **Proposed lab direct idle profile** `[OWN; Class S review owed]`.
+   In the isolated model and later lab evidence build, one existing
+   direct owner has both Rx roles and the socket. A binding reader
+   can block separately and signal one waiting frame. Reserve
+   control space for stop and policy. Process controls, due work,
+   service effects and sends between batches of at most
+   `rx.read_batch` nonblocking receives. Give ready binding work
+   a turn between batches. Count up to 64 socket attempts per turn.
+   Reserve 16 for callback work while outgoing work is ready.
+   Give known addresses half of every callback allocation, including
+   any slots made available by unused outgoing capacity. Keep the
+   known and unmatched queues separate. A class may lend its
+   unused slots once its ready work has had its opportunity. This
+   composition uses the existing lab direct owner. The daemon keeps
+   C30.2's socket thread and cache-lock exclusion and C39.1's
+   separate service threads.
 
-   While a call is open request at most 1 ms of wait. Use #626's Linux
-   single-socket readiness wait only when the full 1 ms fits. Sample
-   and check controls, cutoff, deadlines and cancellation on return
-   before ordinary work. On a wake with no consumed datagram use a
-   due-bounded `Clock::wait` at the next pause. With no call open, wait
-   through `Clock::wait` for up to 10 ms on a binding/control signal.
-   UDP arriving in this idle interval is read at the next turn. In
-   both modes use the earliest due awake or boot timer and the send
-   mark. Pending due work or a closing ready to finish takes no wait.
+   The turn result distinguishes idle, more work, clock fault and
+   stopped. Only an open outgoing call uses a wait of at most 1 ms.
+   On the single Linux UDP socket, #626's fixed 1 ms readiness wait
+   is eligible when a full millisecond fits. A wake without a read
+   uses the due-bounded clock wait at the next pause. With no open
+   outgoing call, start a boot-clock wait only after receive reaches
+   `WouldBlock`. Cap it at 10 ms until one boot-clock second after
+   the last traffic, then at the next 250 ms heartbeat. Shorten any
+   wait to the nearest due instant, translating awake durations
+   from one fresh sample; sample again when it returns and apply
+   control, cutoff and deadlines before further work. The model
+   can signal the watch when a packet arrives. A clock fault cuts
+   off and leaves the lab or model loop. For the daemon, Q20 asks
+   how recovery is paced while its clock fails.
 
-   In the proposed profile, enter Closing and fence file results in
-   the same owner step that applies the restrictive policy. For each
-   server kind retire refused outgoing connections before acknowledging
-   that policy is effective, including while admission is Closed.
-   Check the effective policy and permit at every outgoing attempt.
-   While Closing, healthy incoming breaks and resets still get their
-   effects before any permitted reply. Publish the closing deadline
-   with the entry fence and complete purge within 50 ms awake from
-   entry. An independent supervisor checks the closing
-   deadline and the 100 ms boot-clock progress lease in callbacks.md.
-   On a missed or unmeasurable bound, latch veto without waiting for
-   the owner, prevent further claims, and use the serving process's
-   fail-stop path if the owner cannot finish. Known loss of service
-   or shutdown latches its cutoff immediately. The supervisor never
-   receives or sends on the socket.
+   Before a successful request claim, including one relying entirely
+   on kept state, drain all of the owner's receive sockets to
+   `WouldBlock` and apply newly visible fences. Run due work between
+   bounded batches. A paused socket has yet to reach an empty read.
+   Expiry, cancellation or reaching the drain budget before an empty
+   read refuses the claim. Use the simulator
+   for a queued break just before a kept-only claim and the real
+   binding's loopback test for the last drain-to-submission boundary.
+   The receive buffer must cover the accepted burst plus traffic
+   during the longest idle wait, with kernel accounting verified
+   by the row 3 load test. UDP can still lose work before Rx.
+   Before shipping, measure laptop idle wakeups and replace the
+   periodic UDP inspection with a wait on both sockets and a
+   submission/control wake under 5.4, point 9 and 5.7, point 3.
+   That needs review of the mapping and a separate ADR 0005 call
+   approval if an OS site is needed. #626 approves one descriptor.
 
-   Order every final hand-off and binding submission start with the
-   effective cutoff. The last check and nonblocking attempt have one
-   short hold, ordered with closing or stop. A stop posted during a
-   hold prevents the next hold. Finish the stop after the hold returns
-   or the serving process exits. A watchdog or submitter can refuse
-   immediately on a stale lease without waiting for that hold. A
-   preempted hold and process exit need measured bounds. A wait
-   timeout or a pre-send clock sample alone cannot prove them. The
-   gates stay closed if the measured cutoff or purge fails its bound.
-   Out-of-process binding claims still wait for VFS Q9.
+   Enter Closing and fence file results in the same step that
+   applies restrictive policy. Retire refused links of every kind
+   before acknowledging the policy, including while admission is
+   Closed. While Closing, apply effects before permitted break and
+   reset replies. Publish the closing deadline with the entry fence.
+   Before releasing service-owned work on teardown, record its
+   effect or complete the closing's covering advance.
+   Purge within 50 ms awake. A failed or unmeasurable closing
+   latches veto; a supervised lab child that cannot finish must be
+   cut off within the measured closing bound. Cached serves and
+   their submissions independently reject a stale heartbeat after
+   1 s boot time and recover after the required advance (callbacks
+   7, point 5). Only a known stop latches that service cutoff.
+
+   Order the last check and nonblocking socket attempt or binding
+   submission start in one short hold with effective stop. A posted
+   stop bars new holds; it completes after any hold in progress
+   returns or the child exits. Measure preemption and process exit
+   against the closing and known-stop bounds. A stale heartbeat
+   rejects a claim independently of that hold. Out-of-process
+   submission still waits on VFS Q9.
 
 6. **Bulk data.** A call carries its whole request and reply in memory,
    within their caps. With 1 MiB chunks (C27, point 8, a proposal) this
@@ -1514,39 +1534,17 @@ encoding is the simulator's specification's.
    depend on `ironafs-client` (5.2, points 2 and 5), so that code lives in
    a crate both may use; which one is section 13, Q2's.
 
-   **Callback overload** (C31; C16, points 1 and 6). An incoming call for
-   the callback service that the endpoint has received but cannot hand
-   to `accept` (the service's accept queue is full in bytes, or the
-   source is over its rate limit) is dropped by the loop, never
-   acknowledged as accepted. Before the drop, in the same transition, the
-   loop records the overload in a shared overload record (an
-   `ironafs-sync` primitive, so no core `Lock`): a counter and the bounded
-   set of source addresses, which overflows to "unknown source".
-   - **The record is part of the fence from the drop.** A fetch's ticket
-     records the record's counter with the break counters (C16, point
-     2), and every comparison of a ticket, at the fetch's install and at
-     submission (5.8, point 2), reads the record: a counter moved since
-     the ticket, with a recorded source matching the ticket's server or
-     an unknown source, fails the comparison as a moved break counter of
-     that server would.
-   - **No ticket over a pending overload.** The core keeps the record's
-     counter as of its last fold. At a read's admission and at every
-     ticket's creation, before the ticket captures any counter or any
-     callback trust, the core reads the record: if its counter is ahead
-     of the last fold, the core folds it then, in the same step (the
-     matching servers' callbacks marked suspect), and only then takes the
-     ticket. So a ticket never pairs the record's new counter with
-     callback trust from before the drop [ADR 0004 C16.1: Firm].
-   - **Out of process** (C16, point 6). Moving the record raises the
-     callback service's signal. That task, at its next step, pushes a
-     fence-epoch advance on the ordered stream of every binding in its
-     own process that holds data from the matching servers (of every
-     binding, if a source is unknown); the stream keeps space for an
-     advance, so it is never dropped.
-
-   The record's exact form and its matching are the callback service
-   specification's. The production loop is tested on loopback and in the
-   interoperability cell (O48, point 1).
+   **Callback overload** (C31; C16, points 1 and 6). Use Rx 5.10,
+   points 4 to 6 and callbacks 5.6, points 2 and 7. Rx holds work
+   under sealed event ids. Publish the pending generation covering
+   the loss before ticket recording or claim. Advance then confirm
+   the sealed batch. At a pause, the driver publishes the affected
+   pause generations before it stops reading. Tickets compare those
+   generations and the suspect epoch. The binding observes advances
+   under C16, point 6 and VFS Q9. The daemon's hand-off between the
+   socket and callback threads must preserve this order without the
+   socket thread taking a cache lock. Prove it under the production
+   loopback and interoperability tests (O48, point 1).
 
 8. **Admission.** The ingress has lanes, each bounded in bytes (C39,
    point 3): status, data and stores separately (C30, point 3), and a
@@ -2947,20 +2945,16 @@ Mutations listed with a case are each run and must be caught.
    a regression that also fails awake deadlines; a wall jump not counted
    as an episode; trust compared on doubt counts only.
 
-9. **Callback overload.** A flood of callback calls from one known server
-   and from unknown sources, past the accept queue's cap and the rate
-   limit, with a real break among those dropped: no queue exceeds its
-   cap; no dropped call is acknowledged as accepted; the overload record
-   moves before the drop's step ends; no read reply that relies on the
-   affected servers' callbacks starts after that step without
-   revalidation. A fetch whose ticket predates the drop fails at its
-   install. For a binding in its own process, a fence-epoch advance is
-   pushed on its stream, and a reply sent before the drop and not yet
-   started is discarded. A read admitted, and its ticket taken, in the
-   step after the drop and before the core's scheduled fold revalidates.
-   Mutations: record the overload after the drop; compare tickets at
-   submission only; push no advance to a binding in its own process; take
-   a ticket without folding a pending overload.
+9. **Callback overload.** Flood from one known server and from
+   unmatched sources with a real break among the losses. Hold work
+   within the octet limits. Observe the pending generation before
+   dropping work and confirm only a sealed batch after its advance.
+   A ticket from before the edge fails install and submission. A
+   ticket from after it may deliver before the next advance.
+   A binding in its own process receives the ordered advance before
+   claiming old queued replies under C16, point 6 and VFS Q9.
+   Plant omitting the pending edge, an early confirmation, blocking
+   every fresh ticket while pending and skipping the binding advance.
 
 ### 10.6 Gaps
 
@@ -3241,6 +3235,14 @@ real platforms.
   unserved when a measurement ends. Blocks: the conformance body's wake
   bound case (5.9, point 4), which is #156's, so #156 waits on #263.
   Tracked in issue #263.
+
+- **Q20. Pacing an idle clock fault in the daemon.** A failing
+  `Clock::wait` can return at once on every iteration. How does the
+  daemon wait for a recovery or health signal without asking the failed
+  clock to pace retries? Qualify a bounded, non-spinning retry path
+  and its wake/stop behavior in the simulator and production binding.
+  Blocks daemon idle fault recovery. The lab and model cut off and
+  leave the loop on a clock fault.
 
 ## 14. Review
 

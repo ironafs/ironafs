@@ -545,7 +545,7 @@ here changes by a pull request of class S.
 | `rx.in.peer_bytes` | 262 144 bytes | all charges for one peer address | at least one call at both ceilings with its records (65 536 + 65 536 + 512 + 512 = 132 096 bytes), with room for several concurrent small breaks from one server; far below the total |
 | `rx.in.total_bytes` | 8 388 608 bytes | all charges of the acceptor role, the held allowance included; every charge other than a held datagram's must fit `rx.in.total_bytes` less `rx.in.held_bytes` (5.10, point 2) | bounds the whole callback service's memory in Rx, and keeps the held allowance free inside it |
 | `rx.in.held_bytes` | 524 288 bytes | datagrams held until their overload event is confirmed, counted inside `rx.in.total_bytes` | 5.10, point 5 |
-| `rx.in.overloads_max` | 64 events | unconfirmed overload events at once | a fixed table; beyond it, one "unknown source" event (5.10, point 4) |
+| `rx.in.overloads_max` | 64 events | unconfirmed overload events at once | a fixed table of named events, plus one open and one sealed "unknown source" slot (5.10, point 4) |
 | `rx.in.conns_per_peer_max` | 16 connections | incoming connections from one peer address | stops one source fragmenting its charge into many small records |
 | `rx.in.request_deadline` | 30 s | the time an incomplete incoming request is kept (ADR 0006, item 9) | 5.10, point 9 |
 | `rx.in.conn_idle` | 60 s | an incoming connection with no live call is retired after this | frees acceptor state |
@@ -586,7 +586,7 @@ Derived values:
   − `rx.in.held_bytes`) ÷ `rx.in.conn_charge` = 15 360.
 - The event queue holds at most `rx.event_queue_bytes` plus its reserved
   slots, each one fixed-size event that merging never grows: one per
-  pending overload event (at most `rx.in.overloads_max` + 1), one per
+  pending overload event (at most `rx.in.overloads_max` + 2), one per
   address family for its pause state, one for the overflow summary, and
   for each outgoing connection live or reserved, one for an `AbortHint`
   and one for an `AbortReceived` (at most 2 × `rx.identity_bound`)
@@ -1391,13 +1391,19 @@ wire fact, since it governs only what IronAFS sends.
     request packets into the assembled request, charged under 5.10,
     point 2. It gives the request to the service once, whole, when
     complete. The window bounds the DATA held beyond the contiguous
-    prefix. While the call is live and the socket has yet to accept its
-    last reply DATA, a higher start on the same channel that passes 5.4,
-    point 15 draws one BUSY for that call number, sent within the
-    unverified budget (5.10, point 7), and is dropped `[X1 "Packet
-    Types": UNVERIFIED]`. The BUSY path opens no call. The proposed
-    Q28 rule requires its loss fence before BUSY or discard. This rule
-    waits for Q28 and the wire evidence in Q1. The
+    prefix. At completion the charged request passes to the service
+    before any later input or expiry. Record effects due at completion
+    then, and publish scope for work due at the advance tick. Keep
+    its octets charged until the effect is recorded, even when ABORT,
+    a deadline or connection end clears the channel and cancels sends.
+    While the call is live and the socket has yet to accept its last
+    reply DATA, a higher start on the same channel that passes 5.4,
+    point 15 enters the overload hold (5.10, points 4 to 6). After
+    confirmation it may draw one BUSY within the unverified budget
+    (5.10, point 7) and is discarded `[X1 "Packet Types": UNVERIFIED]`.
+    Recheck the old call and current permit before the BUSY. The path
+    never opens a call, refreshes the old one or acknowledges its reply.
+    It waits for Q28 and Q1 wire evidence. The
     service submits the reply whole; Rx takes it only if it is at most
     the service's reply cap and its bytes can be charged (5.10, point 2),
     and otherwise refuses the submission, counts it (`reply_refused`),
@@ -1415,8 +1421,9 @@ wire fact, since it governs only what IronAFS sends.
     after the request was complete if by then the reply is not submitted
     or not every reply packet is acknowledged (`reply_expired`) `[OWN]`:
     the service's effects stand, the reply and its retransmissions stop,
-    its queued sends are dropped (5.12, point 4), its charge is released,
-    and no ABORT is sent (point 15). A peer that withholds its ACKs so
+    its queued sends are dropped (5.12, point 4) and reply storage is
+    released. The completed request remains charged until its effect is
+    recorded. No ABORT is sent (point 15). A peer that withholds its ACKs so
     holds reply state for at most `rx.in.reply_deadline`.
 
 **Aborts IronAFS sends.**
@@ -1442,6 +1449,13 @@ wire fact, since it governs only what IronAFS sends.
     | DATA for ended `k` or a lower number other than 0 | nothing | `stale_call` |
     | Any other packet for ended `k` | nothing | `unmatched`, or `over_rate` (5.9, point 4) |
     | A valid start above ended `k` | no BUSY | 5.10, point 3 decides |
+
+    **Proposed silent `Discard` (callbacks Q8)** `[OWN; Class S review owed]`.
+    After recording the effect, the service may end the call and free
+    its channel immediately. Drop its queued sends and release its
+    charges in that step. No packet is sent for this action. Keep the
+    ended-call watermark as for a refusal. An already-ended call needs
+    only the service's completion of its charged work record.
 
 **What an outgoing call sends, and when.**
 
@@ -1733,8 +1747,9 @@ Q1 and Q22 give the limits of the observations.
      whose effects stand; the ABORT never suppresses, delays or undoes
      them. The call then ends: its reply, whether queued, in flight or
      not yet submitted, is never sent or sent again, its queued sends are
-     dropped (5.12, point 4), and its charge is released `[OWN]`, so the
-     call holds no state without a timer;
+     dropped (5.12, point 4), and reply storage is released. The
+     service retains its charged complete request until its effect is
+     recorded `[OWN]`;
    - if the request was incomplete, the call is kept until
      `rx.in.request_deadline` and given to the service if it completes.
 
@@ -1846,63 +1861,58 @@ Q28. The first anonymous read uses points 1 and 11.
    the new call and completes the old one in the same machine
    transition. A refusal leaves the previous call, its charge and
    its queued reply intact.
-4. **At a cap: the overload event** (C31, the rate-limit row). A packet
-   that point 3 refuses only because of a cap is an **overload**. A
-   failed payload or class check takes precedence over every cap and
-   cannot hold bytes, queue overload, request pause, or acknowledge
-   or complete an older call. Rx records an overload with the peer
-   address and hands the user an `Overload`
-   event with an id and that source. If `rx.in.overloads_max` events are
-   already unconfirmed, the new overload joins one pending event whose
-   source is "unknown"; while that event is pending, every further
-   overload joins it. An overload of an incoming call that a peer had
-   already been admitted for is the same event, and the call keeps the
-   bytes it was admitted with.
-5. **Hold until confirmed.** The datagram is not discarded when the
-   overload is recorded. It is held, charged to `rx.in.held_bytes` and
-   the total, under its event's id. It is not charged to its peer
-   `[OWN]`: it was held because a cap refused it, often that peer's own,
-   and charging it there could only refuse it again. So one source can
-   fill the held allowance and cause point 6's pause; the cost is the
-   fence that pause raises for every server on the socket. While paused,
-   the kernel may drop any server's datagrams, but none before that
-   server's suspect epoch has moved (point 6; section 8). While held,
-   the datagram is not processed further, acknowledged or answered.
-   When the user **confirms** an
-   event (the callback service confirms only after the suspect epoch of
-   the affected servers has advanced, under its own specification),
-   every datagram held under it is dropped and counted (`overload_dropped`), and its
-   charge released. So the epoch moves before any work is dropped or
-   acknowledged (C31, the rate-limit row). A datagram that would not fit
-   `rx.in.held_bytes` is not held: it is point 6's. One that does fit
-   `rx.in.held_bytes` always fits the total too, since the held
-   allowance is kept free inside the total (point 2).
-6. **Pause** (the issue's fence; C30, point 1; C31, the rate-limit row).
-   When a datagram cannot be held (point 5), the machine tells the
-   driver to pause the socket it arrived on, and that datagram joins the
-   "unknown source" event of point 4. The driver then:
-   - raises that socket's pause generation by 1, itself, with no lock and
-     no wait on the user, as an atomic store visible to every thread
-     before its next step (5.12, point 5);
-   - only then stops reading the socket;
-   - and hands the machine a `Paused` notice, from which the machine
-     hands the user a `Pause` event naming the socket.
-   A pause is an overload from an unknown source for every server whose
-   traffic arrives on that socket, because the kernel may then drop a
-   packet from any of them. The pause generation is part of the suspect
-   epoch of each such server, under the callback service's
-   specification, so raising it advances all those epochs at once,
-   before any datagram can be dropped by the kernel. No user action is
-   awaited for that: the fence holds before the first unread interval,
-   however late the user handles any event.
-   **Resume.** When confirmations leave at least half of
-   `rx.in.held_bytes` free, the machine tells the driver to resume. The
-   driver raises the pause generation by 1 again, itself, before its
-   first read after the pause, then reads, and the machine hands the
-   user a `Resume` event.
-   The `Pause` and `Resume` events are for counters and diagnostics
-   only; the fence never waits on them. While paused, the machine still
-   runs timers and sends.
+4. **Overload events and sealing** (C31, the rate-limit row).
+   `[OWN; Class S review owed]` A cap refusal under point 3, an
+   incomplete request at receive expiry (point 9), and a validated
+   higher start otherwise due a BUSY (5.7, point 14) produce
+   `Overload` events with the normalized peer address. A failed
+   validation creates no cap event. A receive-window refusal leaves
+   the sequence missing and the request live. Its transport feedback
+   acknowledges no unretained bytes or completed request. If that
+   request stays incomplete, its expiry takes the overload path.
+   Duplicates of retained bytes follow ordinary transport feedback.
+
+   Give each event a reserved id and keep its covered work under it.
+   There are at most `rx.in.overloads_max` named slots. When none
+   fits, put later work in the open unknown-source slot. The service
+   seals a batch before advancing it. Once sealed, an id acquires
+   no more work. There is one open and one sealed slot for the
+   unknown source. A later unknown loss goes into the open slot
+   even while the sealed slot is being confirmed. Do not seal another
+   batch until the preceding one is confirmed. Published scope and
+   confirmation obey callbacks 5.6, point 7.
+5. **Hold until confirmed.** Keep a refused datagram in the held-octet
+   allowance, charged to the total and the hold, outside the peer
+   charge. At receive expiry detach the incomplete call from its
+   channel. Keep its charged record and octets under the event until
+   confirmation. Transfer its payload charge to the hold if it fits.
+   Otherwise pin it against its existing live charge until confirmation;
+   expiry itself needs no additional payload capacity. Such a pin and
+   the event descriptor are reserved when the live call is charged.
+   Held work earns no new receive credit. It draws neither ACK nor
+   BUSY while held. After the service advances the covered scope and
+   confirms the sealed id, discard the held work, release its charge
+   and count it. A held higher start may then draw its one rechecked
+   BUSY. Clear the confirmed batch's scope only after accounting for
+   later work. At receive-hold exhaustion use point 6.
+6. **Pause** (C30, point 1; C31, the rate-limit row).
+   Keep the triggering datagram in reserved receive scratch for that
+   socket, until the service confirms its event. Widen that event to
+   unknown-source scope when attribution is insufficient. Before
+   stopping reads, publish the pause generation used by the affected
+   keys. For loss whose scope can be both families, publish a shared
+   cross-family generation before the pause, as well as the socket's
+   own generation. A socket pause can hide an unmatched input, so use
+   the cross-family fence whenever the unread stream can contain one.
+   The driver publishes before discarding any work it cannot hold.
+   The independent claims see the generation without waiting for an
+   event. Keep the scratch occupied and the socket paused while that
+   work is unconfirmed. Timers and sends continue.
+
+   **Resume.** When confirmation releases the scratch and at least
+   half of the relevant held-octet allowance is free, raise the same
+   generations before the next read. `Pause` and `Resume` are
+   diagnostics; their scope indicates what the driver already fenced.
 7. **What is sent to a source with no established connection** (C39,
    point 3; coding standards rule 3; the issue's "unverified source").
    - To a source with no connection at all: nothing. Every packet that
@@ -1951,11 +1961,12 @@ Q28. The first anonymous read uses points 1 and 11.
      inside its per-peer and total caps (section 8; section 13, Q7).
 8. **Incoming call lookup** (ADR 0006, item 9) is the exact call lookup
    of 5.6, point 7, with the direction "client-initiated set".
-9. **Receive deadline.** An incoming request that is not complete
-   `rx.in.request_deadline` after its first packet was admitted is
-   dropped with its charge released, and counted (`request_expired`); no
-   ABORT is sent (5.7, point 15). Proposed Q28 orders the loss fence
-   before this release for the wider service.
+9. **Receive deadline.** At `rx.in.request_deadline` after first
+   admission, count an incomplete request as `request_expired` and
+   move its record into the overload hold of points 4 and 5. While it
+   waits for its deadline it raises no pending generation. At expiry
+   publish the loss scope, then let the advance and confirmation release
+   the request. Send no ABORT.
 10. **Retirement.** An incoming connection with no live call for
     `rx.in.conn_idle` is retired, every queued send on it is dropped, and
     its charge released. A packet for it then matches nothing.
@@ -2052,31 +2063,74 @@ Q28. The first anonymous read uses points 1 and 11.
       it can look like a new start. Q28 and ADR 0015, row 4, require the
       reopening test before reachable use.
 
-12. **Proposed idle test limits** `[OWN; Class S review owed]`. For the
-    wider simulator and isolated loopback profile in Q28, use 256 KiB
-    for incoming Rx and callback work together. Reserve 64 KiB within
-    it for held datagrams, 32 KiB for fixed scratch, tables and loss
-    events, and at most 160 KiB for incoming records and payloads.
-    Count capacities and queue descriptors as well as used bytes.
-    Allow at most 128 held datagrams, 32 incoming connections, 32 live
-    calls and four of each connection and call per normalized address,
-    up to 80 KiB per address for live storage. Up to 32 registered
-    server endpoints and 64 callback keys are caller-owned and charged
-    inside the fixed allowance. Refuse an opening that would require
-    more registrations. Check reservations before growth. Budget every
-    callback socket attempt, including ACK, BUSY, PING, refusal, retry
-    and failed attempt, by octets and count: at most 128 attempts and
-    184,832 octets globally, and 16 attempts and 23,104 octets per
-    normalized address, in a rolling boot-clock second across ports
-    and admission periods. Reserve half the global count and byte
-    allowance for known addresses and retain 5.10, point 7's byte-credit
-    rule before verification. Use at most 64 rate rows (32 reserved for
-    known addresses) and 128 stamps.
-    If a new row cannot be reserved, refuse the attempt. Clock doubt
-    uses point 11's quiet-second rule before clearing attempt history.
-    Count outgoing Rx and its reserved ABORT events under their own
-    bounds in 5.2 and 5.11. Socket buffers are outside this allowance
-    and need separate measurement for ADR 0015, row 3.
+12. **Proposed wider-service reservations** `[OWN; Class S review owed]`.
+    Keep 5.2's limits. Reserve half of the derived 15 360 incoming
+    connections, half of the derived 15 360 live call records and half
+    of the 7 864 320 live octets for known-server addresses. Reserve
+    262 144 of the 524 288 held octets for those addresses. Count the
+    hold in octets, including each datagram's Rx header. Unmatched
+    sources use only the unreserved half; known sources can use free
+    capacity in either half. A known-address match grants queue budget
+    only. Reachability, admission and procedure checks still apply.
+
+    Count all callback socket attempts, including ACK, BUSY, refusal,
+    PING, retransmission and errors. Reserve half of the callback send
+    slots per turn for known addresses (seams 5.4, point 5). Set the
+    known-server attempt budget from the rate of breaks it must answer
+    (callbacks 5.2 and Q4). One result per work unit gives up to 4 096
+    result attempts/s per key, burst 8 192, and 32 768/s in total,
+    burst 65 536, before transport feedback, resets and retries.
+    Count all keys that an address can name toward its allocation.
+    For the isolated test use an attempt bucket at four times these
+    rates and bursts, with a byte bucket at those counts times
+    `rx.packet_max`. First results take precedence over retries.
+    The fourfold factor budgets transport feedback, resets, over-work
+    B3 results and retries; qualify it under the row 3 load before use
+    outside the isolated test. When a reply cannot attempt a send,
+    keep its recorded effect and apply the reply deadline.
+    For unmatched sources the
+    isolated test ceiling is 16 attempts per address and 64 globally,
+    or 23 104 and 92 416 octets respectively, per rolling boot second.
+    Allow one identity reply attempt per normalized address per
+    rolling boot second across ports, rebind and periods. Spend the
+    allowance at the socket attempt, including an error or retry.
+    Refuse on boot-clock doubt until a full good second has elapsed.
+    Apply the
+    unverified-source budget as well. Q7's random first serial and
+    interoperability evidence gate reachable wider admission.
+
+    **Storage charged to the isolated idle service.** The totals are
+    reservation ceilings in bytes, checked against actual allocation
+    capacity. The live incoming charge includes each service call
+    descriptor until its effect is recorded. Saturation takes the
+    applicable loss path. General outgoing RPC payloads and existing
+    cache, VFS and binding allocations keep their own caps; the table
+    includes the extra binding ingress frame for this composition.
+
+    | Storage | Bytes |
+    |---|---:|
+    | Live incoming charges, including complete service-owned requests | 7 864 320 |
+    | Held ingress octets, within `rx.in.total_bytes` with the live charges above | 524 288 |
+    | Held ingress descriptors: at most 18 724 datagrams of at least 28 octets, up to 32 bytes per descriptor, plus bookkeeping | 655 360 |
+    | Ordinary Rx event queue, including its queued `DropCounts` report | 262 144 |
+    | Reserved loss/control events: 64 named, two unknown, two pause diagnostics and one overflow summary | 16 384 |
+    | Rx diagnostic source tables and aggregate counters | 131 072 |
+    | Callback fixed tables and scheduler state: 32 endpoints, 64 keys, known and unmatched rate state, unmatched/refusal tables and aggregates | 262 144 |
+    | Outgoing ABORT reservations and original connection-to-key and credential-context mapping: three × 4 096 × 128 bytes | 1 572 864 |
+    | Fixed transport scratch: two 1 445-byte receive slots (including pause spill) and one 1 444-byte send slot | 8 192 |
+    | One waiting binding ingress frame | 1 052 672 |
+    | **Userspace subtotal** | **12 349 440** |
+    | Kernel receive buffers, qualification starting point (two × 2 097 152 bytes of effective buffer charge) | 4 194 304 |
+    | **Total at that buffer setting** | **16 543 744** |
+
+    Size each kernel receive buffer for the tested burst plus the peak
+    packet rate over the 250 ms wait at the measured kernel charge per
+    packet. For example, 64 burst datagrams and 4 096/s give 1 088
+    packets in 250 ms, or 1 571 072 bytes of full-size datagrams before
+    kernel overhead. Raise the candidate buffer or narrow the measured
+    profile if that total with overhead exceeds the buffer setting.
+    The model equivalent is a bounded byte queue. Row 3 still measures
+    shared kernel queue loss and contention from one hostile known server.
 
 ### 5.11 Counters and events
 
@@ -2097,8 +2151,8 @@ ABORT's, or any key material.
 | `RekeyRequested` | connection, repeat count | 5.8, point 6 |
 | `IcmpHint` | family, peer address or "unattributed", counts by kind since the entry's last queued event | 5.9, point 9, at most once per `rx.icmp_hint_interval` per entry |
 | `EventsDropped` | per kind, the events not queued because the queue was full, and the `DropCounts` and `IcmpHint` events deferred | 5.11, "The event queue" |
-| `Overload` | event id, source or "unknown", count of overloads under it | 5.10, point 4 |
-| `Pause`, `Resume` | address family, the latest local endpoint generation, the latest of the two, the number of each since the user last took the slot | 5.10, point 6 |
+| `Overload` | reserved event id, peer address or "unknown", counts by reason (cap, incomplete expiry or higher start) | 5.10, points 4 and 5. A sealed id names only the work present at sealing |
+| `Pause`, `Resume` | address family, latest local endpoint generation, affected scope, latest of the two, number of each since the user last took the slot | 5.10, point 6 |
 | `IdentityExhausted` | the reason: redraws or bound; repeat count | 5.6, point 1 |
 | `Diagnostic` | connection, `service_mismatch` or `security_index_mismatch`, repeat count | 5.4, point 8: every mismatch is counted, and an event is made at most once per connection and reason per `rx.drop_report_interval` |
 
@@ -2197,8 +2251,8 @@ outcomes (section 7) never pass through it: each is returned with its
 call, so an event the queue does not hold never loses an outcome.
 
 1. **Reserved slots**, never refused and outside
-   `rx.event_queue_bytes`: one per pending overload event id (at most
-   `rx.in.overloads_max` + 1, 5.10, point 4); one per address family for
+   `rx.event_queue_bytes`: one per named overload id and two for the
+   unknown source (open and sealed, 5.10, point 4); one per address family for
    its pause state; one for `EventsDropped`; and, for each outgoing
    connection, one for its `AbortHint` and one for its `AbortReceived`.
    Those two carry the `eligible` flag on which ADR 0006 D1.6's move to
@@ -2237,7 +2291,7 @@ call, so an event the queue does not hold never loses an outcome.
 | `ChallengeReceived` | connection | one per connection; Rx keeps only the latest CHALLENGE's RESPONSE for it, so the user's one answer covers it |
 | `RekeyRequested` | connection | one per connection; a repeat count rises by 1 |
 | `IcmpHint` | family and peer address, or "unattributed" | counts added by kind |
-| `Overload` | event id (reserved slot) | never merged into another id's; a further overload under the same id adds to its count (5.10, point 4) |
+| `Overload` | event id (reserved slot) | never merged into another id's; a further overload adds to its count only while that id is open (5.10, point 4) |
 | `Pause`, `Resume` | address family (reserved slot) | the slot keeps the latest of the two, its local endpoint generation, and the number of each since the user last took it |
 | `IdentityExhausted` | the reason | a repeat count rises by 1 |
 | `Diagnostic` | connection and reason | a repeat count rises by 1 |
@@ -2356,8 +2410,9 @@ call, so an event the queue does not hold never loses an outcome.
    alike, before it returns; and it never builds one for a call that has
    ended. For an outgoing call 5.7, point 16, rules 5 and 7 say what
    else is removed and what may still leave. An incoming call under the
-   wider rules (Q28) also loses its queued ACKs; only the ABORT of 5.7,
-   point 15 may be built as it ends. First-read sends follow 5.7, point 14
+   wider rules (Q28) also loses its queued ACKs; only the refusal ABORT
+   of 5.7, point 15 may be built as it ends. A silent `Discard` builds
+   no packet. First-read sends follow 5.7, point 14
    and 5.10, point 11. So no request DATA of a call leaves after the call
    ended with `Aborted` or `Timeout` (ADR 0006 D1.5: Firm), and no reply
    DATA after a matching incoming ABORT (ADR 0006 D1.8: Firm).
@@ -2366,7 +2421,9 @@ call, so an event the queue does not hold never loses an outcome.
    thread. A raise is a sequentially consistent store, made before the
    thread's next read decision. It starts at 0 and only rises; an odd
    value means "paused". The callback service's serve path reads it on
-   every serve (its specification).
+   every serve (its specification). The driver also publishes a shared
+   cross-family generation for pauses covering both families (5.10,
+   point 6). Both values are checked without waiting for the events.
 6. **Time and randomness.** The driver supplies point 4's acceptance
    time and, with each input, a stamp or notice of its absence and an
    `Rng` for identity draws and keepalive call numbers (C3, point 1; coding
@@ -2583,7 +2640,7 @@ this section differs.
 | Holding reply state by withholding ACKs | `rx.in.reply_deadline` or an earlier end of the first-read sponsor drops the call and its queued sends. The flat charge ends with the slot (5.7, point 14; 5.10, point 11; 5.12, point 4) |
 | Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
-| Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). A start dropped under 5.7, point 14 and a request that ends incomplete (5.10, point 9) raise no event. How cached data is fenced after a loss is open: section 13, Q28 |
+| Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). Under proposed Q28 an incomplete expiry and a refused higher start also hold under a reserved event. Loss before Rx still needs Q28 and TC2 evidence |
 | Breaks lost in the kernel during a flood, without a pause | not detected by Rx in this version: the operating system's own drop counters are not read (section 13, Q6). C32 bounds the effect: trust lapses when keepalive replies stop arriving |
 | Starving live calls with unmatched traffic | bounded work per packet, no allocation, bounded reads per loop (5.9, point 4; 5.12, point 3) |
 | Evicting drop records with many sources | a fixed table that traffic never clears, and an aggregate counter (5.9, point 4) |
@@ -2911,21 +2968,18 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   `rx.in.total_bytes` less `rx.in.held_bytes` (7 864 320 bytes, 5.10,
   point 2); the next is an overload. Charges are released
   when calls complete and connections retire.
-- **A12 Hold until confirmed.** At a cap, the datagram is held and an
-  `Overload` event handed; until the user confirms it, the held datagram
-  is neither processed, acknowledged nor answered; on confirmation it is
-  dropped and counted, its charge released. With `rx.in.overloads_max`
-  events pending, the next overload joins one "unknown" event. With the
-  other charges at `rx.in.total_bytes` less `rx.in.held_bytes`, an
-  overload datagram is still held and charged to the total.
-- **A13 Pause and resume.** The held allowance fills: the machine asks
-  for a pause; the driver raises the socket's pause generation, then
-  stops reading; the generation is odd. A thread that never handles the
-  `Pause` event still sees the raised generation before the first
-  datagram the driver did not read. Confirmations free the allowance;
-  the driver raises the generation again before its first read; it is
-  even and two above where it started. Timers and sends run during the
-  pause.
+- **A12 Hold until confirmed.** Test a cap refusal, incomplete expiry
+  and a higher start pending BUSY with reserved events. Confirm a sealed
+  unknown id after another unknown loss arrives. The second loss stays
+  charged until its own advance and confirmation. Plant an early
+  expiry release, an early BUSY and a merge into the sealed id. With
+  the live allowance full, the separate held allowance is still usable.
+- **A13 Pause and resume.** Fill the held allowance and retain the last
+  datagram in reserved scratch. The driver raises each applicable
+  generation before reading stops. On cross-family loss, independent
+  claims on both sockets see the shared generation before any notice
+  is taken. After confirmation, raise it again before reading resumes.
+  Timers and sends continue. Plant narrowing the loss to one family.
 - **A14 The fence order against the serve path** (with the callback
   service's tests). An entry validated before a pause is suspect when
   served after the pause generation was raised, with no event handled
@@ -2935,7 +2989,10 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   reply is submitted no reply is sent; after, no further retransmission,
   including a reply DATA already queued earlier in the same read batch
   as the ABORT (5.12, point 4). The request was given to the service in
-  both; the call then ends and its charge is released. An ABORT between
+  both; the channel is freed and the service retains the charged
+  request until recording its effect. Repeat with reply expiry and
+  connection end. Plant freeing the complete request on each transport
+  end while the service owns it. An ABORT between
   packets of a multi-packet request: the request still completes within
   `rx.in.request_deadline` and is given to the service. A BUSY on an
   incoming call: a counter only.
@@ -4355,8 +4412,10 @@ fields and comparisons.
   serials at 1, so a forged connection can pass with a guessed echo
   (5.10, point 7). Compare the replies and echoes for the 46-byte plain
   PING and a full PING like SA25. Vary the initial serial separately
-  on incoming connections. If a random first serial interoperates,
-  this specification adopts it.
+  on incoming connections. Reachable wider admission requires a
+  random first serial from the injected `Rng` and interoperability
+  evidence for that choice and the chosen PING form. The fixed serial
+  is limited to the isolated test path while Q7 stays open.
 - **Q8. User status.** No IronAFS service defines the user status field;
   it is ignored on receipt and sent as 0. A service specification that
   needs it amends 5.4, point 11.
@@ -4610,30 +4669,28 @@ fields and comparisons.
     the old period. Reapply all checks to a datagram replayed after
     reopening. A fresh match can reuse old wire numbers (row 4).
 
-    Before feedback or local loss of a possible break or reset,
-    publish a pending loss fence for every server the address could
-    name. If even the scope is uncertain, use all scopes the packet
-    could cover, both families for an unattributed break or overload.
-    Input that provably cannot be a callback follows its ordinary
-    transport drop. An incomplete candidate keeps its scope pending
-    until classified and handled, including across receive-window drops
-    and between parts. Before dropping for a limit, expiry or a higher
-    start that draws BUSY, advance the applicable scope and then release
-    the pending fence when no other work needs it. An admitted higher
-    start completes the old reply only after its own checks pass.
-    Match, assemble and dispatch once. A duplicate may draw permitted
-    transport feedback but cannot repeat a completed callback's effect.
-    A complete break or reset records its effect before an answer as
-    done. Reply expiry and a peer's ABORT suppress sends and leave
-    recorded or pending effects in force. A held overload is released
-    only on confirmation of its own covered batch. Publish the pause
-    generation before stopping reads and advance it before resuming.
+    Partial requests raise nothing while they wait. On complete
+    delivery, the service owns the charged octets until it records
+    the effect. A complete deferred break or reset and a received
+    overload raise the pending generation on the clear-to-pending
+    transition. A call recorded afterwards can install and be
+    delivered while that same generation holds. For incomplete
+    expiry and refused higher starts, apply the
+    reserved, source-scoped hold of 5.10, points 4 to 6. Advance,
+    confirm that sealed batch, then discard or send permitted BUSY.
+    An admitted higher start completes the preceding reply only after
+    the new start passes every check. A duplicate cannot repeat an
+    effect. Reply expiry, connection end and a peer ABORT suppress
+    sends while leaving all service-owned or pending work in force.
+    Apply both-family pause scope wherever an unmatched loss could
+    cover both families.
 
     A fetch records the fence before sending and checks it at install
     and publication. A kept serve and the binding's submission claim
-    check the same scope, pending work, loss and pause generations,
-    admission and service health. Use the proposed idle rules of
-    [callbacks.md](callbacks.md) 7, point 5 and
+    compare the recorded pending, suspect and pause generations and
+    check admission and service health. The owner drains receive to
+    `WouldBlock` before the request claim, even for a kept answer.
+    Use the idle profile in [callbacks.md](callbacks.md) 7, point 5 and
     [seams-and-scheduling.md](seams-and-scheduling.md) 5.4, point 5.
     Apply an observable receive gap before another claim. A datagram
     lost before Rx may be invisible. Silence, a successful local
