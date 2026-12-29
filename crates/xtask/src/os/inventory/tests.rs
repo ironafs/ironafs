@@ -139,6 +139,7 @@ const EXPECTED: &[Identity<'_>] = &[
     ("26", "linux-capabilities"),
     ("29", "linux-userns-probe"),
     ("30", "linux-poll-read"),
+    ("31", "linux-poll-mount"),
 ];
 
 fn wipe_number() -> &'static str {

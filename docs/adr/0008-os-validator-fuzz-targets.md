@@ -11,6 +11,8 @@ adds two validators to ADR 0005's list and provides an appendix supplement.
 [ADR 0017](0017-poll-result-fuzz-target.md) (accepted 2026-12-28) adds one
 validator (`linux-poll-read`) to ADR 0005's list and provides an appendix
 supplement.
+[ADR 0018](0018-mount-poll-result-fuzz-target.md) proposes a supplement
+for the mount wait validator (`linux-poll-mount`).
 
 ## Context
 

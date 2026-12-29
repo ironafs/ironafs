@@ -21,6 +21,7 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
+Proposed amendment (#632): C5, point 5.
 
 ## Context
 
@@ -620,6 +621,10 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed (#632): C5, point 5.** Adds the finite Linux mount wait
+  in ADR 0005 sheet 31. The owner accepts by approving the merge.
+  ADR 0005's proposed amendment records the sweep and reviews due.
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).

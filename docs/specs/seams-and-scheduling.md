@@ -217,7 +217,8 @@ if it is broken.
 1. **Covered:** the `Rpc` and `Disk` interfaces, with their crates,
    shapes, error sets and deadlines; the one blocking primitive,
    `Clock::wait`, and the waiting primitives built on it (with the direct
-   owner's Linux IPv4 socket read wait of 5.4, point 5); the scheduling
+   owner's Linux IPv4 socket read wait of 5.4, point 5, and the proposed
+   Linux mount owner's wait in 5.7a); the scheduling
    model under the simulator (tasks, yield points, the hand-off protocol,
    choosing, time, crash and restart, stuck detection, replay, trace
    rules); the crates that perform real RPC and real file I/O; the rule
@@ -2390,6 +2391,116 @@ encoding is the simulator's specification's.
 
    The contract specification names the completion owner and the request
    table. Under the simulator the model front end plays it.
+
+### 5.7a The Linux mount owner's wait
+
+Proposed under #632, for a future single-threaded Linux mount owner in
+the driver. [ADR 0005 sheet 31](../adr/0005-ironafs-os.md#2-the-closed-list)
+supplies the readiness mechanism. The existing direct owner's
+socket-only wait in 5.4, point 5, governs its existing caller.
+
+1. **Wait bound.** The longest idle request to `poll` is 250 ms.
+   On a quiet, connected mount with valid clocks, no due work and no
+   external wake, the proposed budget for 60 awake seconds is at most
+   241 returns from waits and 50 ms of owner-thread user plus system CPU
+   time. Start the count after setup. The 250 ms slice bounds how long
+   the owner asks to go without another sample, while avoiding a
+   1,000-wakes-per-second idle loop. The requested interval is a bound
+   on the argument. Kernel rounding and scheduling can delay return.
+   Measure actual awake and boot intervals, wake counts and owner CPU
+   time on each target in criterion 4, including the shortest 1 ms
+   request. If a budget fails, bring the measurements to the owner.
+
+2. **Due times.** With a request running, also cap each wait at 1 ms.
+   Before every wait, take the checked C37 sample and run stop,
+   settlement and all work that is already due before waiting. Take
+   the minimum remaining time across the request deadline, the next Rx
+   pacing and retransmission times, the next expiry or refresh, and any
+   already armed maintenance timer or lab cutoff. Evaluate each
+   absolute instant on its own clock under 5.3. On Linux, use
+   `CLOCK_BOOTTIME` for boot times, including the lab request deadline
+   and sending mark in the mount spec, and `CLOCK_MONOTONIC` for awake
+   times, including Rx retransmission. Wall time contributes to the
+   clock checks. Re-sample after due work before deciding to wait.
+   Retain absolute due times across each return, including
+   `Interrupted`. Sample again on every outcome before using readiness
+   to read, send or publish. Recheck due times and apply stop or expiry
+   first. As in 5.7, point 4, an expired request cannot gain a successful
+   completion from a readiness report.
+
+3. **Fractional milliseconds.** Floor the positive minimum to whole
+   milliseconds after capping it. For a remainder below 1 ms, use the
+   existing deadline-bounded `Clock::wait` with the original earliest
+   due instant and the stop watch, then re-sample. Readiness of the
+   other descriptors may have to wait through that remaining fraction,
+   plus host delay. Due-now work goes straight to service. The owner
+   never passes zero or rounds a timeout up to reach 1 ms.
+
+4. **Clock faults and machine sleep.** At each sample apply 5.3, point 2
+   and 5.7, point 1, including clock doubt, the episode rules and the
+   C37 boot/awake bracket. The first sample after waking re-evaluates
+   every due boot time, even for a sleep below the suspend-detection
+   threshold. For a detected suspend or wall jump, apply the prescribed
+   trust change before service. On a failed read or regression apply
+   the corresponding deadline and trust rules before further work. A
+   failed sample supplies no new deadline. Detection starts at the
+   first post-return sample, so the requested slice plus host delay
+   determines the sampling opportunity after resume or a fault.
+   **Open under #553:** how an idle owner starts deadlines and sleeps
+   while a clock is unreadable. Its caller must demonstrate startup
+   with failed reads, failure during a wait, repeated failure and
+   recovery, and suspend below and above the detection threshold,
+   including overdue boot work on resume. Sheet 31 needs only a
+   checked integer interval.
+
+5. **Device readiness.** [MISSING] The registered FUSE passages
+   (E70–E73) give the device protocol and interrupt rule. The exact
+   poll masks and stale-read outcome need criterion 1's hosted probe
+   on Ubuntu 24.04 and 26.04, x86-64 and Arm64. Record pending, quiet,
+   withdrawn, unmounted and aborted cases for both device modes,
+   including mixed readiness and whether each state was reached. If
+   any runner fails to establish the states or shows behaviour that
+   defeats this design, ask the owner. The opener must open the device
+   with `O_NONBLOCK` before handing the descriptor to the owner.
+   Aliases must never clear the shared mode. Verify that a request gone
+   after readiness gives a
+   nonblocking no-progress result on each target before enabling the
+   caller. On `WouldBlock`, return through the turn with no request.
+   Treat device error, hangup, invalidity or end of input as an end
+   of service, including mixed bits. Never issue a blocking fallback.
+
+6. **Stop and dispatch.** Use a nonblocking standard-library Unix
+   stream pair for the pollable stop wake. Give the sending end one
+   owner. In ordinary thread context it latches stop, signals the stop
+   watch used by the fractional wait, and tries one byte on the
+   nonblocking writer. A full writer
+   coalesces the notification. On other write failures close the writer
+   so the reader can see end of input. The latch, a readable stop
+   byte, EOF or hangup all request shutdown. A stop-channel error
+   also ends service, with failure recorded. Check stop before ordinary
+   descriptor work even if all roles were reported, or the wait failed.
+   Service ready work in bounded batches. Each ordinary descriptor
+   that stays ready without progress must be retired if terminal, or
+   suppressed for the next due-bounded clock pause with the stop watch
+   before polling it again. Retire or fail on persistent wait errors
+   instead of repolling them. Re-enter the due and stop checks between
+   batches so a busy device or socket cannot hide stop or due work.
+
+7. **Optional network change.** With no descriptor the wait uses three
+   entries and reports absence. The caller records that network-change
+   observation is unavailable. With a descriptor the fourth role's
+   flags are a hint to its owner. #97 supplies the source and its
+   policy. The fourth role can be proved with a stand-in.
+
+8. **Caller evidence.** Criterion 4 proves each wake on a real kernel,
+   all four ready together, and the idle timeout and budget. The
+   service-loop change under criterion 5 must additionally prove no
+   spin with sticky readiness or error, no block after withdrawal with
+   the actual device opener, fresh samples and expiry before service
+   (including late return and repeated interruption), the C37 fault
+   and suspend cases with #553, and stop first with everything ready
+   and when the sender closes. Exercise the fractional-millisecond
+   path and verify it neither polls with zero nor renews the due time.
 
 ### 5.8 A worked operation
 

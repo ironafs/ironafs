@@ -34,6 +34,9 @@ Amended 2026-12-28 (#626): points 1.3, 2, 5.2 and 5.5 (row 30,
 `linux-poll-read`).
 Amended 2026-12-28 (#626): point 2, sheet 30, and point 5.2, with the
 row's implementation.
+Proposed amendment (#632): points 1.3, 2 and 5.5, adding row and sheet 31.
+Proposed partial supersession by [ADR 0018](0018-mount-poll-result-fuzz-target.md)
+of point 6.5's validator list. The owner accepts both by approving their merge.
 
 ## Context
 
@@ -342,7 +345,9 @@ Revisit point 6 if: C33 is revisited.
    one IPv6-only UDP socket, reads one filesystem's free space, opens,
    writes to and reads from one route-notification socket, waits for it
    or a wake with a finite timeout, on Linux, requests a 1 ms readability
-   wait once on one borrowed descriptor (sheet 30), and overwrites
+   wait once on one borrowed descriptor (sheet 30), requests one
+   finite readiness wait on the mount's borrowed descriptors
+   (proposed sheet 31), and overwrites
    one byte buffer with zeros in a way the compiler keeps. On Linux,
    it also applies and verifies an ID and supplementary-group transition,
    clears and checks the calling thread’s effective, permitted and
@@ -635,6 +640,7 @@ header here. The cell does not replace any platform proof.
 | 26 | `linux-capabilities` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)` | `unistd.h`, `sys/syscall.h`, `linux/capability.h` |
 | 29 | `linux-userns-probe` | `targets(linux)` | `decl(unshare, "int(int)")`, `arity(probe_userns, 1)`, `arg(probe_userns, 0, eq(CLONE_NEWUSER))`, `abi_names(EPERM)`, `proof(userns_result)` | `items(c_library)` | `items(C, unsafe)` | `call(unshare, probe_userns, 1)` | `sched.h`, `errno.h` |
 | 30 | `linux-poll-read` | `targets(linux)` | `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(poll, 1, eq(1))`, `arg(poll, 2, eq(1))`, `pointee(poll, 0, type(pollfd))`, `pointee(poll, 0, fields(events, POLLIN, revents, 0))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)`, `proof(poll_read_call_and_result)` | `items(c_library)` | `items(C, unsafe)` | `call(poll, 1)` | `poll.h` |
+| 31 | `linux-poll-mount` | `targets(linux)` | `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(poll, 1, one_of(3, 4))`, `arg(poll, 2, at_least(1))`, `arg(poll, 2, at_most(250))`, `pointee(poll, 0, length(4))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(poll, 0, every_field(revents, eq(0)))`, `abi_names(POLLERR, POLLHUP, POLLNVAL)`, `proof(poll_mount_call_and_result)` | `items(c_library)` | `items(C, unsafe)` | `call(poll, 1)` | `poll.h` |
 
 - **The boot clock** is `CLOCK_BOOTTIME`, `CLOCK_MONOTONIC_RAW` and
   `GetTickCount64`. **The awake clock** is `CLOCK_MONOTONIC`,
@@ -1971,6 +1977,58 @@ before their own rows or sheets can be included.
     restart its timeout under rejected ingress ships, or another timeout
     value is needed.
 
+31. **`linux-poll-mount` (proposed).**
+    *Why this row is needed:* One Linux mount owner needs to wait once
+    for device, UDP, stop and optional network-change readiness. The
+    standard library has no such wait over borrowed descriptors. See
+    [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
+    for deadline and service policy. The four Linux targets are approved
+    only in the proposed inventory, with ordered header list `poll.h`.
+
+    *Interface:* A safe `poll_mount` over three `BorrowedFd` values
+    and an optional fourth, with a signed integer timeout in milliseconds.
+    The result distinguishes a timeout, interruption, per-role flags,
+    and typed input, system and unexpected-result errors. An absent
+    network role remains absent for both timeout and readiness results.
+
+    *Obligations, `poll_mount_call_and_result`:* Take safe borrows in
+    the order device, UDP, stop, optional network change. Hold the
+    borrows through the synchronous call. Use one initialized, writable
+    local array of four `pollfd` entries, each with `events = POLLIN`
+    and `revents = 0`. With no network descriptor the fourth slot is
+    excluded from the count and never observed by the kernel. Prove
+    that the first three entries and the fourth when present carry the
+    matching input descriptors. Call `poll` once with count 3 or 4 as
+    appropriate. Refuse timeouts outside 1–250 integer milliseconds
+    before the call, including signed conversion overflow. Leave
+    descriptor ownership, mode and contents alone. No pointer escapes.
+
+    Read errno immediately on `-1`. Return `Interrupted` for `EINTR`
+    with no retry and a system error for other errno values. On every
+    other return, give the safe validator the signed status, the active
+    count and all four signed `revents` copies. It refuses an active
+    count other than 3 or 4, nonzero output in the excluded slot, any
+    unknown flag bit, or a status unequal to the number of active
+    nonzero masks. Valid status zero is `TimedOut`. For a positive
+    valid status return the four known bits for each role, including
+    simultaneous bits and simultaneous roles. An inactive network role
+    reports absent even on timeout. A malformed result is an error,
+    distinct from a valid `POLLNVAL` report and from a system error.
+
+    *Test:* Use the owned result validator and the fixed-width fixture in
+    [ADR 0018](0018-mount-poll-result-fuzz-target.md). Check every
+    role's bits singly and together, optional absence, timeout and both
+    errno paths. The Miri stand-in checks argument order, active count,
+    zeroed outputs, a single call on interruption and refusal before the
+    call for invalid timeouts. Plant swapped roles, a wrong count, a
+    retry on interruption, and acceptance of zero, negative and above-cap
+    timeouts. Under ADR 0011, prove the ABI with `poll.h` on each Linux
+    target separately, alongside native successes, failures and refusals.
+    Record kernel wake, timeout and idle-cost evidence as specified in
+    [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait).
+    *Revisit if:* a safe equivalent ships, a required role or wait bound
+    changes, or the hosted measurements cannot establish a viable caller.
+
 - **Two callbacks, both for DNS.** No other site passes a function
   pointer to foreign code, and no other foreign code calls into Rust. The
   macOS reply callback (point 3.3) is called only from within
@@ -2733,7 +2791,8 @@ decision and a change to this point (point 7).
    POSIX and BSD calls (UNVERIFIED at a glibc 2.17 source; the
    run on 2.17 settles it). That musl offers `eventfd` with the same
    flags is UNVERIFIED; the musl run settles it. Row 30 uses `poll`,
-   under the same evidence.
+   under the same evidence. Proposed row 31 uses the same call and
+   needs its own proofs under point 5.6.
 6. **An ABI check per target, in CI.** For each site with a foreign item
    (a site with none, `mem-wipe`, is gated by sheet 24's release-assembly
    check instead, under the same MISSING rule), a small C file is
@@ -3291,6 +3350,17 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Proposed (#632): row and sheet 31.** Class S, strongest tier.
+  The owner accepts by approving the merge. Two independent families
+  that wrote neither the proposal nor the affected decisions and a
+  security review are due. Sweep the mechanism list (points 1.3 and
+  5.5, ADR 0004 C5.5), the ordered table, both inventory mirrors of
+  identity, the validator ADR chain, and the caller's scheduling spec.
+  ADR 0011 governs the implementation's base and merge-candidate
+  comparisons. The implementer pins the approval before writing the
+  site. The inventory and fuzz gates continue to key implementation
+  obligations to per-target status.
 
 - **Amended 2026-12-28 (#626): point 2, sheet 30 (`linux-poll-read`),
   and point 5.2.** The change that implements the row changes one rule of
