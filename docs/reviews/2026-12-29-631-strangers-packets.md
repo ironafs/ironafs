@@ -19,6 +19,7 @@ Class S, text only: `docs/specs/callbacks.md` 5.1.1 and Q12,
 | 4, fix round 2 | `2918e886`, tree `9855e75b6ca0ef2012864f18112c5741fa17d370` | `gemini:gemini-4-neon-high`* | FAIL 0/4/1, all on this record | PASS* |
 | 4, fix round 2, specifications only | `2918e886` | `claude-code:claude-mythos-5-2`* | PASS 0/0/1 | PASS* |
 | 5, fix round 3: this record and one sentence of the mount page | `993d7200`, tree `de5ef787021d7b80645f0dd4f71a1d12351ae8cb` | `gemini:gemini-4-neon-high`*, fresh session | PASS 0/0/2 | PASS* |
+| 6, whole change after the join with #497 | base `2f2a22f48d53afd0248a09d07dfa93128d3f66ff`, head `527af6d93390f34239fa5a35cd87fe5aa335f148`, tree `5f8ce3f544e3cf1170698c41c10d0884c393c310` | `gemini:gemini-4-neon-high`*, fresh session | PASS 0/0/3, all on this record | PASS* |
 
 Counts are blockers, majors and minors. `*` marks a use that is
 uncalibrated on IronAFS. Every seat read the repository. Quota headroom was
@@ -28,6 +29,8 @@ not reported.
   maintainer's session, `claude-code:claude-opus-5-6`, wrote the issue's
   brief, which was reviewed before it was filed, decided on the findings, and
   wrote the wording at `4acacd05`, the repairs of rounds 3 and 4 and this record.
+  The sentence added at `993d7200` is in the words of
+  `claude-code:claude-mythos-5-2`.
 - **First seat and security review.** `gemini:gemini-4-neon-high` (high). Its
   family wrote none of this change.
 - **A departure for the owner to accept.** Criterion 5 of the issue asks for
@@ -51,12 +54,15 @@ of #476 and of the mount's issue briefs, and the review index; `callbacks.md`,
 0015 and 0016; `docs/workflow.md`; the client's `owner/transport.rs` with its
 tests; and `packet.rs` of the Rx crate.
 
-Round 4 checked the repairs at `2918e886` against the same base and passed
-the specifications: no finding there and SECURITY PASS for the whole change.
-Its five findings are about this record. After it only one sentence of the
-specifications changed, in `first-read-only-mount.md` 5.2, point 7.3, and
-round 5 checked it. On that basis the read of the specifications is carried
-forward.
+Round 6 is the read that counts for the merge. It covers the change joined
+with `main` after #554, #66, #632 and #497. The join resolved two files by
+hand. In `first-read-only-mount.md` the glossary keeps this change's Suspect
+count, and the table of cases keeps its F92 and takes the fuller lab-mount
+row of `main`. In `rx.md`, Q28 keeps this change's evidence rules and takes
+the idle-service sentences of `main`. The read compared both sides, found no
+sentence lost and no contradiction with what `main` had gained, and read the
+three specifications, ADR 0015, 0016 and 0018 and this record. After it only
+this record changed.
 
 ## Findings and what became of them
 
@@ -86,13 +92,15 @@ forward.
 | 4, major · the departure misstated the workflow's rule for DeepSeek and what Anthropic wrote | introduced by fix round 2 | contract | Rewritten above. |
 | 4, minor · round 1's findings were attributed wrongly | introduced by fix round 2 | correctness | Corrected. |
 | 4, Mythos, minor · 5.2, point 7.3 no longer said that a read keeps the other checks of callbacks.md, 5.1.1 | introduced by fix round 2 | contract | Said, in words that fit the sentence before it: the count stands in for the daemon's counters only. |
-
 | 5, minor · the origin of one finding of round 4 was wrong | introduced by fix round 3 | correctness | Corrected. |
 | 5, minor · the note below lacked two of its counts, and did not say that no separate request was made | introduced by fix round 3 | contract | Added. |
+| 6, minor · a blank line cut the table of findings in two | introduced by fix round 3 | other | Removed. |
+| 6, minor · the authors left out Mythos, whose words stand in one sentence | introduced by fix round 3 | contract | Named. |
+| 6, minor · the basis for carrying the read forward was out of date after the join | introduced by the join | contract | Replaced by round 6. |
 
-Blockers and majors by reading: Gemini 4, 0, 5, 4, 0; Mythos 1, 0, 0.
+Blockers and majors by reading: Gemini 4, 0, 5, 4, 0, 0; Mythos 1, 0, 0.
 Confirmed correctness or contract findings of any severity: Gemini 4, 0, 4, 5,
-2; Mythos 2, 0, 1. Of round 3's five majors, two were defects of the
+2, 2; Mythos 2, 0, 1. Of round 3's five majors, two were defects of the
 specification that the earlier rounds had missed and three were in this
 record. All four majors of round 4 are in this record. Fix round 2 introduced
 five of round 4's six findings, three majors and both minors: the defects had
@@ -105,8 +113,8 @@ more then 2, you can decide if you think a few more rounds might get us there
 or we need to do something else". That is a standing permission. It names no
 change and was not given for this one. There was no separate request,
 recommendation or convergence note before the round, so the owner accepts its
-use here with the merge. The two findings of round 5 were then corrected in
-this record, in the reviewer's words, and not read again.
+use here with the merge. The findings of rounds 5 and 6 were then corrected in
+this record. Round 6 read the repairs of round 5; its own were not read again.
 
 ## What is owed
 
