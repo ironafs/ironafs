@@ -21,7 +21,7 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
-Proposed amendment 2026-12-29 (#633): C4, C7, C11 and C27.
+Amended 2026-12-29 (#633): C4, C7, C11 and C27.
 
 ## Context
 
@@ -622,10 +622,12 @@ invariant.
 
 ## Review
 
-- **Proposed amendment 2026-12-29 (#633).** C4.1 and C4.4 put the process
-  account in the pure leaf `ironafs-budget`. C7.1 passes its types through
-  `ironafs-vfs`, an allowed direct edge under L1. The owner still needs to
-  sign off on that re-export. C11.10 and C27.4 state how one context is
+- **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
+  the process account in the future pure leaf `ironafs-budget`. C7.1
+  specifies that `ironafs-vfs` will re-export its types. FUSE will reach
+  those types through its allowed direct edge to VFS under L1. The owner
+  accepts the amendment and the re-export by approving the merge.
+  C11.10 and C27.4 state how one context is
   charged and when separate accounts and quotas start. The
   [specification](../specs/process-byte-account.md) gives the capacity
   contract and the alternatives. Sweep terms were `ADR 0004`, `C4.4`, `knows nothing of AFS`,

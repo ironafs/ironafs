@@ -3,9 +3,11 @@
 
 # Process byte account
 
-Status: draft (2026-12-29).
+Status: reviewed (2026-12-29).
 
 Kind: behaviour. Class: S.
+
+[Review record](../reviews/2026-12-29-633-byte-account.md).
 
 ## 1. What this implements
 
@@ -37,11 +39,11 @@ Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
    program image and ordinary fixed call stacks are outside this capacity.
    The ceiling covers admitted capacity. See 3.4 for allocator excess during
    a failed admission, and 5 for the scope of the sizing evidence.
-3. **Home** [ADR 0004 C4.1, C4.4, C7.1: Working; L1: Firm]. Use
-   `ironafs-budget`, a `no_std` pure leaf. Rx, the cache and the composition
-   use it directly. Composition supplies the same account to core and driver.
-   VFS re-exports the account, reservation and error types for in-process
-   setup. The pass-through re-export requires the owner's sign-off.
+3. **Home** [ADR 0004 C4.1, C4.4, C7.1: Working; L1: Firm]. The account
+   will live in `ironafs-budget`, a `no_std` pure leaf yet to be added.
+   Rx, the cache and composition will use it directly. Composition will
+   supply the same account to core and driver. `ironafs-vfs` will re-export
+   the account, reservation and error types for in-process setup.
 
 | User | Normal dependency path under C4 | L1 consequence |
 |---|---|---|
