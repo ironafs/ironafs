@@ -830,10 +830,14 @@ waits for the measurements in Q1. `[B1 §12.1: OBSERVED]`
   including 2³¹ − 1 seconds, the latest the venue accepts, and one
   before 1970 if it accepts one. For WT1 also check whether and how
   the server rounds sub-second input. For WT2 vary its timestamp
-  independently and check w14 (S3 Q7). For WT3, two calls at known intervals,
-  which tells a span (the same value) from a timestamp (a value that
-  grows with the server's clock), and, if it is a timestamp, the same
-  calls with the server's clock set to known values, including past
+  independently and check w14 (S3 Q7). For WT3, use two calls at known
+  intervals to tell a span (the same value, or one that falls with elapsed
+  time until it is renewed, as in B1) from a timestamp (a value that grows
+  with the server's clock). In B1, word 1 decreased with elapsed time
+  between steps of about 128 s on one release. Measure how word 1 follows
+  a controlled server clock change, what happens at the computed expiry,
+  and the same cases on a second server release. If WT3 is a timestamp,
+  repeat the calls with the server's clock set to known values, including past
   2038-01-19T03:14:07Z where the venue allows it: the server chooses the
   expiry, so its width, epoch and signedness show only through how the
   value follows the server's clock, and, past the signed boundary,
@@ -845,8 +849,6 @@ waits for the measurements in Q1. `[B1 §12.1: OBSERVED]`
   rule applies to it; for WT5, the server's clock set to
   known values (S2's TK1). This evidence is needed to extend WT1
   beyond its agreed range and qualify the other conversions.
-  For WT3 after B1, measure how word 1 follows a controlled server
-  clock change and what happens at the computed expiry.
   Recommendation: one campaign with S1's Q1, S2's Q1 and S3's Q1.
 - **Q2. Signedness, which bytes cannot show.** A 32-bit word means the
   same bits under either reading (5.3, point 7), so a capture settles a

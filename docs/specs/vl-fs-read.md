@@ -323,12 +323,13 @@ Section 9 shows where each is kept and which test fails if it is broken.
    that the sender sent no more than expected `[X1 "RPC Layer":
    UNVERIFIED]`: here, the decoder rejects trailing bytes ([xdr.md](xdr.md),
    5.4, point 10) and the reply cap bounds what Rx accepts.
-3. **A failure** reaches the caller as an Rx abort with a 32-bit code
+3. **A failure** can reach the caller as an Rx abort with a 32-bit code
    ([rx.md](rx.md), section 7, `Aborted`). Codes from the server are
    normally positive and codes from the Rx layer are negative `[V1
-   errors.html, "AFS com_err tables": UNVERIFIED]`. Whether a procedure
-   can also report a failure inside its results (for example per item of
-   a bulk status) is MISSING (section 13, Q5).
+   errors.html, "AFS com_err tables": UNVERIFIED]`. Procedure 65536 also
+   reported per-item failures inside its results in one run (12.1, B11).
+   `[B11 §12.1: OBSERVED]` For other procedures it is MISSING (section 13,
+   Q5).
 4. **A data fetch** returns, after any fixed results, a length, then that
    many bytes of file data, then the rest of the results: X1 names this
    as one convention for streaming calls `[X1 "RPC Layer": UNVERIFIED]`.
@@ -2413,8 +2414,9 @@ They included exact unaligned and clipped requests, proofs on OPEN
 and an empty READ, and a 1 MiB request split by the kernel. See Q3a
 and the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 
-**B11 (EXECUTED).** `observe-1` used one anonymous stock client and two
-servers of one release in the isolated lab. The [run record](../reviews/2026-12-28-observe-1.md)
+**B11 (EXECUTED).** In `observe-1` one anonymous stock client watched two
+servers of one release. A second stock client and the servers' administration
+commands made the changes. The [run record](../reviews/2026-12-28-observe-1.md)
 describes the venue.
 
 1. **Failed items.** Fourteen 65536 replies across two steps carried as
@@ -2422,9 +2424,9 @@ describes the venue.
    15 failed items in the first step and eight carried 33 in the second,
    including failures for files and two links. For each failed item,
    only w0 (1) and w20 (49733388) of its 21 status words were nonzero.
-   The failed items were at their request positions. Only w0 (1798515362)
-   of the six-word volume sync was nonzero. Procedure 132 returned
-   abort 49733388 six times in the first window and eight in the other.
+   The failed items were at their request positions. The six-word volume
+   sync carried a nonzero word at w0 and five zero words. Procedure 132
+   returned abort 49733388 six times in the first window and eight in the other.
    One further 30-id reply, during a removal still in progress, had the
    same form at item index 2 with w20 set to 102. The table leaves the
    removal's effect and the good items' payload alignment undecided.
@@ -2434,7 +2436,7 @@ describes the venue.
    times after the volume went offline. Each returned a 104-word reply
    without a call abort. Each had a count of 4 at w0 and w85, four
    21-word status records with only w0 (1) and w20 (106) nonzero, twelve
-   promise words and six zero volume-sync words. The reducer classified
+   zero promise words and six zero volume-sync words. The reducer classified
    the reply as an unknown form. The same number occurs as the
    offline-volume abort in L17.
    `[B11 §12.1: OBSERVED]`
