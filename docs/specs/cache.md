@@ -135,13 +135,17 @@ proof to EOF as to a page with entries.
 3. Compare each checked directory status, including a data reply's,
    with all its images and grants. Changed kind, version or extent,
    or loss of positive `l`, defeats conflicting proof and grants.
-   A version below any image under wide suspicion gives T8
-   (volume-incarnation §5.6 point 8). Otherwise a fall below an image
-   drops the directory's images and ends all its kept snapshots with
-   `Stale` (C25.4). Status alone cannot prove T7.
-   Compare each fully checked whole fetch under the reader's grant with images
-   of that directory and version reusable when the request began. With
-   matching incarnation, different extent or bytes give T7 (§5.6.3 point 3).
+   A version below any image under wide suspicion gives T8 (volume-incarnation
+   §5.6 point 8). Otherwise a fall below an image drops the directory's
+   images and ends all its kept snapshots with `Stale` (C25.4).
+   Compare each fully checked whole fetch under its own fence and the
+   reader's grant with every held image matching context, directory fid,
+   version and incarnation evidence. Compare before reclaiming a slot.
+   Include pinned, staged, defeated and expired images. Released images
+   cannot be compared. The check grants nothing. A different extent or
+   byte disproves the match (T7). Status alone cannot prove T7.
+   On T7 or T8 drop the volume's images and end all its handles and snapshots
+   in this context, files included, before `Stale` (volume-incarnation §5.4 point 1).
 4. Follow [the mount rule](callbacks.md#the-single-threaded-mount).
    First mount §5.6 point 7's count-free location tickets suffice for
    ordinary fresh operations. For kept pages and reusable grants the
@@ -164,15 +168,10 @@ proof to EOF as to a page with entries.
    four calls in point 1 under the same reader. Apply §5.6.2 to each
    reply. Stop if status or refetch refuses `l` (`Access`) or leaves it
    undecided (`Stale`). Other disagreement with FetchStatus gives `Stale`.
-3. With matching incarnation and the refetch's own fence intact,
-   compare version, extent and all checked bytes with the pin.
-   - Equality authorises this page only. The next still refetches.
-   - Equal version with different extent or bytes gives T7. For T7
-     or T8 apply the trial rule in volume-incarnation §5.4 point 1. Drop
-     the volume's images and end all its handles and snapshots in this
-     context, including files, before `Stale`.
-   - Otherwise a higher version ends just this snapshot with `Stale`.
-     First mount §5.9 point 5 also refuses the page. See §5.6.2 for a fall.
+3. Subject to §5.6.2, require matching incarnation and the refetch's own fence.
+   Equality with the pin in version, extent and every byte authorises this
+   page only. The next still refetches. A higher version ends just this
+   snapshot with `Stale`. First mount §5.9 point 5 also refuses the page.
 4. Encode, drain and apply the mount rule through the final claim sample
    (first mount §5.2 point 7.2). Then check deadline, cancellation, permit,
    readiness, live handle, reservation or cookie and §5.6.2 authority
@@ -274,7 +273,8 @@ Use the existing wire and directory targets.
 | CA4, fence | Change count between 527 and install, after staging or at the claim sample. Repeat during refetch. Reject earlier proof. Plant starting at 533 or checking only at install. |
 | CA5, age and rights | Reach expiry at claim despite a younger open or location. Refuse or leave `l` undecided at status or refetch on EOF. Plant renewal, borrowing a revoked grant or returning `Stale` for refusal. |
 | CA6, retry and slots | A fifth pin or a fill with only valid unpinned slots goes fresh. Fence retained and fresh proof separately. Allow one fresh retry. Plant overwriting a valid image, recycling a mark or repeating a write. |
-| CA7, versions | Lower status ends both kept listings at equal count, all volume handles under wide suspicion. Equal-version extent change blocks reuse. Confirm T7 on differing refetch or a checked fetch conflicting with an image reusable at request start, even if status defeated it. End sibling and file handles. Plant T7 on status alone or a crossed refetch, or ignore changed bytes of equal length. |
+| CA7, versions | Lower status ends both kept listings at equal count, all volume handles under wide suspicion. Equal-version extent change blocks reuse. Confirm T7 on differing refetch and on a whole fetch whose own status defeated the conflicting image. End sibling and file handles. Plant T7 on status alone or a crossed refetch, or ignore changed bytes of equal length. |
+| CA7, two Starts | Open A and B on one directory. Keep a file open in its volume. Start on A pins an image. Count a reset. Leave A idle. B's Start fetches different bytes with unchanged version, extent and incarnation evidence. Require T7. Drop the volume's images and end all its handles and snapshots before answering B with `Stale`. Plant skipping images defeated before B's Start. |
 
 ## 11. Revisit if
 
