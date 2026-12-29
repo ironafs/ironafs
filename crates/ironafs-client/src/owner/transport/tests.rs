@@ -697,7 +697,7 @@ fn a_disallowed_endpoint_cannot_sponsor_a_ready_callback_reply() {
 }
 
 #[test]
-fn deferred_retirement_refuses_a_ready_callback_reply() {
+fn f74_f78_deferred_retirement_refuses_a_ready_callback_reply() {
     for deferred in [false, true] {
         let site = Site::new();
         let (mut owner, fs) = ready_callback(&site);

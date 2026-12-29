@@ -10,7 +10,7 @@ use ironafs_time::{Deadline, Rng, WatchRef};
 use ironafs_vfs::{
     AccessMask, Attestation, BindingId, ByteRange, CallerCap, Completion, ContextId, Cookie,
     CredentialGeneration, Envelope, HandleCap, IgnoredExtensions, Ingress, ListingBudget, Mint,
-    Name, NodeId, Open, RequestId, VfsError,
+    Name, NodeId, NodeKind, Open, RequestId, VfsError,
 };
 
 use crate::{Datagram, ListingRequest, Owner, mount_tables::MountTables};
@@ -126,6 +126,22 @@ struct ActiveRequest {
     deadline: Deadline,
     stage: Stage,
     check: Option<ReadFence>,
+    page: Option<Vec<FileId>>,
+    kind_refusal: Option<ironafs_rx::NotSentCause>,
+}
+
+impl ActiveRequest {
+    fn take_kind_prefix(&mut self, count: usize) -> Result<Vec<FileId>, VfsError> {
+        if !matches!(self.stage, Stage::Answered)
+            || count == 0
+            || self.page.as_ref().is_none_or(|ids| count > ids.len())
+        {
+            return Err(VfsError::Protocol);
+        }
+        let mut ids = self.page.take().ok_or(VfsError::Protocol)?;
+        ids.truncate(count);
+        Ok(ids)
+    }
 }
 
 /// Only a checked original reply can record a reservation.
@@ -278,6 +294,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             deadline,
             stage: Stage::Arrived,
             check: None,
+            page: None,
+            kind_refusal: None,
         });
         Ok(ingress)
     }
@@ -338,7 +356,11 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                     Operations::new(self.owner, &request, &self.mint, self.random, crossing);
                 let outcome = operations.answer(&mut self.tables, &envelope.extensions, operation);
                 self.stop |= operations.stop;
-                operations.check.hold(outcome, &mut self.tables)
+                let held = operations.check.hold(outcome, &mut self.tables);
+                if matches!(held.0, Ok(ironafs_vfs::Reply::Listing(_))) {
+                    active.page = operations.page;
+                }
+                held
             };
             active.check = check;
             active.stage = Stage::Answered;
@@ -348,6 +370,25 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             outcome,
             ignored_extensions,
         }
+    }
+
+    /// Fills hints for the fitted prefix of the current directory page.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Protocol` for a missing or consumed page, or an invalid count.
+    pub fn directory_kinds(&mut self, count: usize) -> Result<Vec<Option<NodeKind>>, VfsError> {
+        let active = self.request.as_mut().ok_or(VfsError::Protocol)?;
+        let ids = active.take_kind_prefix(count)?;
+        let tickets = match active.check.as_ref().ok_or(VfsError::Protocol)? {
+            ReadFence::Legacy(check) => check.kind_tickets(),
+            ReadFence::Crossing(check, ..) => check.kind_tickets(),
+        };
+        let (kinds, refusal) = self
+            .owner
+            .page_kinds(&ids, tickets, active.deadline, &self.cancel);
+        active.kind_refusal = refusal;
+        Ok(kinds)
     }
 
     /// Claims the deadline and checks a held answer immediately before writing.
@@ -409,6 +450,11 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 return Err(VfsError::Stale);
             }
         };
+        let result = result.and_then(|()| {
+            active
+                .kind_refusal
+                .map_or(Ok(()), |cause| Err(error::not_sent(cause)))
+        });
         if result.is_ok() && held == HeldReply::Answer {
             active.stage = Stage::CheckedAnswer;
         } else {

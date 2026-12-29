@@ -14,6 +14,8 @@ pub enum Procedure {
     GetAddrs,
     /// File status.
     FetchStatus,
+    /// Inline bulk file status.
+    InlineBulkStatus,
     /// File data.
     FetchData64,
 }
@@ -26,6 +28,7 @@ impl Procedure {
             Self::GetEntryByName => "vl.get_entry_by_name",
             Self::GetAddrs => "vl.get_addrs",
             Self::FetchStatus => "fs.fetch_status",
+            Self::InlineBulkStatus => "fs.inline_bulk_status",
             Self::FetchData64 => "fs.fetch_data64",
         }
     }
@@ -36,6 +39,8 @@ impl Procedure {
 pub enum ErrorKind {
     /// A reply violates its wire layout or field rules.
     ReplyInvalid,
+    /// A bulk list count disagrees with its request.
+    BulkCountMismatch,
     /// A status names an unknown object kind.
     UnknownFileType,
     /// A data count disagrees with the request plan or reply status.
@@ -64,6 +69,7 @@ impl ErrorKind {
     const fn message(self) -> &'static str {
         match self {
             Self::ReplyInvalid => "invalid reply",
+            Self::BulkCountMismatch => "bulk count mismatch",
             Self::UnknownFileType => "unknown file type",
             Self::FetchLengthMismatch => "fetch length mismatch",
             Self::FetchObjectMismatch => "fetch object mismatch",

@@ -861,3 +861,5 @@ fn mount_text_fetch_checks_kind_extent_and_version_before_exposing_text() {
         );
     }
 }
+
+mod bulk;

@@ -33,7 +33,7 @@ fn page_is_built_right_including_non_consecutive_directory_records() {
     let mut marks = Marks::new();
     let mut snapshot = None;
     let budget = ListingBudget::new(60).unwrap();
-    let (page, update) = marks
+    let ((page, ids), update) = marks
         .prepare(
             snapshot,
             Cookie::START,
@@ -53,6 +53,7 @@ fn page_is_built_right_including_non_consecutive_directory_records() {
             (b"tiny".as_slice(), 92, None, Cookie(65_538)),
         ]
     );
+    assert_eq!(ids, [content[0].id, content[2].id]);
     assert!(!page.ended());
     update.apply(&mut snapshot, 2);
     assert_eq!(snapshot.unwrap().count, 5);
@@ -81,7 +82,7 @@ fn listing_budget_counts_rounded_names_and_reports_an_empty_non_end() {
     let long = [b'a'; 255];
     let decoded = [entry(&long, 2)];
     for (bytes, expected) in [(279, 0), (280, 1)] {
-        let page = build_page(
+        let (page, _) = build_page(
             decoded.into_iter(),
             0,
             1,
@@ -109,7 +110,7 @@ fn page_stops_at_the_first_entry_that_exceeds_the_budget() {
     let decoded = [entry(b"a", 2), entry(b"large", 3), entry(b"c", 4)];
     // Two one-byte names fit, but the five-byte name costs 32 bytes.
     let budget = ListingBudget::new(56).unwrap();
-    let page = build_page(decoded.into_iter(), 0, 1, budget).unwrap();
+    let (page, _) = build_page(decoded.into_iter(), 0, 1, budget).unwrap();
     assert_eq!(
         page.entries()
             .iter()

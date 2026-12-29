@@ -16,7 +16,7 @@ use ironafs_rx::{
 };
 use ironafs_time::{ClockKind, Deadline, Stamp, Waited, Watch, WatchRef};
 
-use super::{Connection, Owner};
+use super::{Connection, Owner, kinds::KindHandOff};
 use crate::{Context, Datagram, Io, Server};
 
 const DRAIN_LIMIT: usize = 1_024;
@@ -147,6 +147,7 @@ pub(super) struct Active<'a> {
     pub(super) retried: bool,
     pub(super) outcome: Option<Outcome>,
     pub(super) refusal: Option<CallError>,
+    pub(super) kind_hand_off: Option<KindHandOff>,
 }
 
 impl<'a, D: Datagram> Owner<'a, D> {
@@ -165,11 +166,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     _ => RpcError::NotSent(NotSentCause::Admission),
                 })?;
         }
-        self.begin_call(call).map(|_| ())
+        self.begin_call(call, None).map(|_| ())
     }
 
-    fn begin_call(&mut self, call: Call<'_>) -> Result<Connection<'a>, RpcError> {
-        self.pending_read = None;
+    pub(super) fn begin_call(
+        &mut self,
+        call: Call<'_>,
+        kind_hand_off: Option<KindHandOff>,
+    ) -> Result<Connection<'a>, RpcError> {
+        if kind_hand_off.is_none() {
+            self.pending_read = None;
+        }
         self.finish_close();
         let link = self
             .links
@@ -217,6 +224,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             retried: false,
             outcome: None,
             refusal: None,
+            kind_hand_off,
         };
         self.start(active);
         Ok(link)
@@ -400,11 +408,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
         fence: ListingFence<'_>,
         mut fits: impl FnMut(&[u8]) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), CallError> {
-        let link = self.begin_call(call).map_err(CallError::Rpc)?;
+        let link = self.begin_call(call, None).map_err(CallError::Rpc)?;
+        self.drive_call(|owner| owner.take_with(fence, &mut fits))
+            .map(|reply| (reply, link))
+    }
+
+    pub(super) fn drive_call<T>(&mut self, mut settle: impl FnMut(&mut Self) -> Option<T>) -> T {
         loop {
-            let idle = self.turn();
-            if let Some(result) = self.take_with(fence, &mut fits) {
-                return result.map(|reply| (reply, link));
+            let idle = self.call_turn();
+            if let Some(result) = settle(self) {
+                return result;
             }
             if idle && let Some(call) = &self.active {
                 let cancel = call.cancel.clone();

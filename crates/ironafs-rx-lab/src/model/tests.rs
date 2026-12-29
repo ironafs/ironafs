@@ -385,3 +385,57 @@ fn deep_routes_have_full_directories_and_distinct_edges() {
         }
     }
 }
+
+#[test]
+fn f73_f75_f79_f81_model_bulk_uses_ordered_ids_from_each_volume() {
+    let models = Models::two_volumes().unwrap();
+    for (volume, directory, link) in [(VOLUME_ID, 31, 24), (SECOND_ID, 31, 32)] {
+        let fid = |node| FileId {
+            volume,
+            vnode: Vnode(node),
+            uniquifier: Uniquifier(1),
+        };
+        let ids = [fid(4), fid(directory), fid(link), fid(4)];
+        let request = fs::InlineBulkStatus::new(&ids).unwrap();
+        let wire = request.encode().unwrap();
+        let bytes = models.file_reply(&wire).expect("model bulk reply");
+        assert_eq!(
+            request.decode(&bytes).unwrap().unwrap(),
+            [
+                Some(ObjectKind::File),
+                Some(ObjectKind::Directory),
+                None,
+                Some(ObjectKind::File),
+            ]
+        );
+        let mut wrong = wire;
+        write_word(&mut wrong, 16, 2).unwrap();
+        assert_eq!(models.file_reply(&wrong), None);
+    }
+}
+
+#[test]
+fn f79_complete_permutation_changes_hints_and_leaves_fresh_status_independent() {
+    let models = Models::new().unwrap();
+    let fid = |node| FileId {
+        volume: VOLUME_ID,
+        vnode: Vnode(node),
+        uniquifier: Uniquifier(1),
+    };
+    let ids = [fid(4), fid(3)];
+    let bulk = fs::InlineBulkStatus::new(&ids).unwrap();
+    let mut reply = models.file_reply(&bulk.encode().unwrap()).unwrap();
+    reply[4..172].rotate_left(84);
+    assert_eq!(
+        bulk.decode(&reply).unwrap().unwrap(),
+        [Some(ObjectKind::Directory), Some(ObjectKind::File)]
+    );
+    for (id, expected) in ids
+        .into_iter()
+        .zip([ObjectKind::File, ObjectKind::Directory])
+    {
+        let status = fs::FetchStatus::new(id).unwrap();
+        let fresh = models.file_reply(&status.encode().unwrap()).unwrap();
+        assert_eq!(status.decode(&fresh).unwrap().status.kind(), expected);
+    }
+}

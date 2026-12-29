@@ -251,7 +251,7 @@ fn only_delivered_cookies_are_good_and_the_high_water_mark_never_recedes() {
     assert_eq!(rest.entries().len(), 6);
     tables.settle(Some(6)).unwrap();
 
-    let short = handle(&mut tables, &cap, root)
+    let (short, _) = handle(&mut tables, &cap, root)
         .unwrap()
         .prepare_page(
             entries[0].next,

@@ -17,6 +17,7 @@ use ironafs_time::{Clock, Rng, Stamp};
 use crate::{Context, Datagram, Policy, Server};
 
 mod calls;
+mod kinds;
 mod listing;
 pub(crate) use listing::crossing::{
     CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput, CrossingOperation,
@@ -95,6 +96,7 @@ pub struct Owner<'a, D> {
     sequence: u64,
     pending_read: Option<u64>,
     deferred_file_retirement: Option<ConnId>,
+    kind_records: kinds::KindRecords<'a>,
     count: u64,
     period: u64,
     shutdown: bool,
@@ -147,6 +149,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             sequence: 0,
             pending_read: None,
             deferred_file_retirement: None,
+            kind_records: kinds::KindRecords::default(),
             count: 0,
             period: 0,
             shutdown: false,
@@ -347,7 +350,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 let _ = self.retire(id);
                 return;
             }
-            Close::Policy(policy) => self.policy = policy,
+            Close::Policy(policy) => {
+                if self.policy.and_then(Policy::permit) != policy.and_then(Policy::permit) {
+                    self.kind_records.clear();
+                }
+                self.policy = policy;
+            }
             Close::ServiceLost => self.service_lost = true,
             Close::Shutdown => self.shutdown = true,
         }
@@ -586,6 +594,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             {
                 result = Outcome::Failed(Failure::Cancelled, sent);
             }
+        }
+        if let Some((link, failure)) = self.kind_transport_failure(id, &result) {
+            self.defer_kind_failure(link, failure, now);
         }
         let _ = self.acceptor.sponsor_ended(wire.handle, id, false);
         if let Some(call) = &mut self.active {

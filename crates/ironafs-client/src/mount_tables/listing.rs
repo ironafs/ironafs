@@ -6,7 +6,7 @@
 #[cfg(test)]
 mod tests;
 
-use ironafs_proto::{DataVersion, directory::DirectoryEntry as DecodedEntry};
+use ironafs_proto::{DataVersion, FileId, directory::DirectoryEntry as DecodedEntry};
 use ironafs_vfs::{Cookie, DirectoryEntry, EntryName, Listing, ListingBudget, Name, VfsError};
 
 const MAX_POSITION: usize = 1_600;
@@ -55,7 +55,7 @@ impl Marks {
         count: usize,
         entries: impl Iterator<Item = DecodedEntry<'d>>,
         budget: ListingBudget,
-    ) -> Result<(Listing, PageUpdate), VfsError> {
+    ) -> Result<((Listing, Vec<FileId>), PageUpdate), VfsError> {
         let start = Snapshot::position(snapshot, cookie)?;
         let (mark, advance) = if start == 0 {
             let mark = self
@@ -79,7 +79,7 @@ impl Marks {
             (prior.mark, PageAdvance::Continue { start })
         };
         let page = build_page(entries, start, mark, budget)?;
-        let offered = page.entries().len();
+        let offered = page.0.entries().len();
         if start == 0 {
             self.last_mark = mark;
         }
@@ -135,9 +135,10 @@ fn build_page<'d>(
     start: usize,
     mark: u64,
     budget: ListingBudget,
-) -> Result<Listing, VfsError> {
+) -> Result<(Listing, Vec<FileId>), VfsError> {
     let mut remaining = usize::try_from(budget.bytes()).map_err(|_| VfsError::Protocol)?;
     let mut entries = Vec::new();
+    let mut ids = Vec::new();
     let mut ended = true;
     let visible = decoded.filter(|entry| !matches!(entry.name, b"." | b".."));
     for (index, entry) in visible.enumerate() {
@@ -147,6 +148,7 @@ fn build_page<'d>(
         if position <= start || !ended {
             continue;
         }
+        let id = entry.id;
         let entry = DirectoryEntry {
             name: EntryName::Name(name),
             display: u64::from(entry.id.vnode.0),
@@ -159,8 +161,9 @@ fn build_page<'d>(
         };
         remaining = left;
         entries.push(entry);
+        ids.push(id);
     }
-    Listing::new(entries, ended)
+    Ok((Listing::new(entries, ended)?, ids))
 }
 
 /// The upper field is a mark, with its high bit reserved.

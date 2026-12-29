@@ -348,7 +348,8 @@ fn driver_relays_requests_and_settles_delivered_entries() {
         directory.extend(display.to_le_bytes());
         directory.extend(((1 << 16) | u64::try_from(index + 1).unwrap()).to_le_bytes());
         directory.extend(u32::try_from(name.len()).unwrap().to_le_bytes());
-        directory.extend(0_u32.to_le_bytes());
+        let kind = if index < 2 { 4_u32 } else { 8 };
+        directory.extend(kind.to_le_bytes());
         directory.extend(name.as_bytes());
         directory.resize(directory.len().next_multiple_of(8), 0);
     }
@@ -685,4 +686,291 @@ fn child_start_does_not_drop_an_unavailable_second_name() {
         },
     )
     .unwrap();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ModelCall {
+    opcode: u32,
+    connection: u32,
+    ids: Vec<(u32, u32, u32)>,
+}
+
+struct KindTraceLink<'a> {
+    link: ModelLink,
+    clock: &'a SeededClock,
+    calls: &'a Mutex<Vec<ModelCall>>,
+    kind_calls: usize,
+    silence: Vec<usize>,
+    slow: Option<usize>,
+    receive_delay: Option<Duration>,
+}
+
+impl Datagram for KindTraceLink<'_> {
+    fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        if let Some(delay) = self.receive_delay.take() {
+            self.clock.advance(delay).unwrap();
+        }
+        self.link.receive(bytes)
+    }
+
+    fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        if let Some(raw) = bytes.first_chunk::<HEADER_SIZE>()
+            && let Ok(header) = Header::decode(raw)
+            && header.starts_incoming()
+        {
+            let body = &bytes[HEADER_SIZE..];
+            let opcode = u32::from_be_bytes(body[..4].try_into().unwrap());
+            let kinds = opcode == 65_536;
+            let ids = if kinds {
+                let (ids, tail) = body[8..].as_chunks::<12>();
+                assert_eq!(tail, []);
+                assert_eq!(
+                    ids.len(),
+                    u32::from_be_bytes(body[4..8].try_into().unwrap()) as usize
+                );
+                ids.iter()
+                    .map(|id| {
+                        (
+                            u32::from_be_bytes(id[0..4].try_into().unwrap()),
+                            u32::from_be_bytes(id[4..8].try_into().unwrap()),
+                            u32::from_be_bytes(id[8..12].try_into().unwrap()),
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            lock(self.calls).push(ModelCall {
+                opcode,
+                connection: header.connection,
+                ids,
+            });
+            if kinds {
+                self.kind_calls += 1;
+                if self.silence.contains(&self.kind_calls) {
+                    self.receive_delay = Some(Duration::from_secs(1));
+                    return Io::Accepted(());
+                }
+                if self.slow == Some(self.kind_calls) {
+                    self.receive_delay = Some(Duration::from_millis(750));
+                }
+            }
+        }
+        self.link.send(local, peer, bytes)
+    }
+}
+
+#[test]
+fn f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence() {
+    for drop_first in [false, true] {
+        let mut models = Models::new().unwrap();
+        models.add_kind_workload().unwrap();
+        let clock = SeededClock::from_seed(4);
+        let random = SeededRng::new(21);
+        let calls = Mutex::new(Vec::new());
+        let link = KindTraceLink {
+            link: ModelLink::new(models),
+            clock: &clock,
+            calls: &calls,
+            kind_calls: 0,
+            silence: if drop_first { vec![1] } else { Vec::new() },
+            slow: None,
+            receive_delay: None,
+        };
+        let cell = CellName::new(b"model.invalid").unwrap();
+        let script = Script::new([
+            frame(1, 2, 1, b"kinds\0"),
+            frame(27, 3, 2, &[0; 8]),
+            frame(28, 4, 2, &read_body(1, 0, 4096)),
+            frame(28, 5, 2, &read_body(1, 65_600, 2048)),
+            frame(28, 6, 2, &read_body(1, 65_664, 4096)),
+            frame(3, 7, 2, &[0; 16]),
+        ]);
+        with_owner(link, &cell, &clock, &random, |owner| {
+            let mut owner = owner.with_allowed_endpoints(&ENDPOINTS);
+            assert_eq!(
+                run(
+                    &script,
+                    &mut start(&mut owner, model_config(UID), None, &random).unwrap()
+                )
+                .unwrap()
+                .reason,
+                EndReason::Eof,
+            );
+            Ok(())
+        })
+        .unwrap();
+        let writes = lock(&script.writes);
+        let payload = |id| {
+            let reply = writes.iter().find(|reply| word64(reply, 8) == id).unwrap();
+            assert_eq!(&reply[4..8], &[0; 4], "request {id}");
+            &reply[16..]
+        };
+        for (id, count) in [(4, 128), (5, 64), (6, 0)] {
+            let bytes = payload(id);
+            assert_eq!(bytes.len(), count * 32);
+            for entry in bytes.as_chunks::<32>().0 {
+                assert_eq!(
+                    &entry[20..24],
+                    &(if drop_first && id == 4 { 0_u32 } else { 8 }).to_le_bytes()
+                );
+            }
+        }
+        let calls = lock(&calls);
+        let batches: Vec<_> = calls.iter().filter(|call| call.opcode == 65_536).collect();
+        let expected = if drop_first { 3 } else { 6 };
+        assert_eq!(batches.len(), expected);
+        assert!(batches.iter().all(|call| call.ids.len() == 32));
+        assert_eq!(batches[0].connection == batches[1].connection, !drop_first);
+        let opcodes: Vec<_> = calls.iter().map(|call| call.opcode).collect();
+        eprintln!("drop_first={drop_first} model RPCs: {opcodes:?}");
+        assert_eq!(
+            &opcodes[opcodes.len() - 7..],
+            &[527, 533, 132, 65_537, 527, 533, 132]
+        );
+        assert_attrs(&writes, 7, false, 2, 6144, 0o40755);
+    }
+}
+
+#[test]
+fn f77_f86_only_completed_clean_page_clears_first_silence() {
+    for complete in [false, true] {
+        let mut models = Models::new().unwrap();
+        models.add_kind_workload().unwrap();
+        let clock = SeededClock::from_seed(4);
+        let random = SeededRng::new(21);
+        let calls = Mutex::new(Vec::new());
+        let link = KindTraceLink {
+            link: ModelLink::new(models),
+            clock: &clock,
+            calls: &calls,
+            kind_calls: 0,
+            silence: vec![1, if complete { 6 } else { 3 }],
+            slow: (!complete).then_some(2),
+            receive_delay: None,
+        };
+        let cell = CellName::new(b"model.invalid").unwrap();
+        let script = Script::new([
+            frame(1, 2, 1, b"kinds\0"),
+            frame(27, 3, 2, &[0; 8]),
+            frame(28, 4, 2, &read_body(1, 0, 4096)),
+            frame(28, 5, 2, &read_body(1, 0, 4096)),
+            frame(28, 6, 2, &read_body(1, 0, 4096)),
+            frame(28, 7, 2, &read_body(1, 0, 4096)),
+        ]);
+        with_owner(link, &cell, &clock, &random, |owner| {
+            let mut owner = owner.with_allowed_endpoints(&ENDPOINTS);
+            run(
+                &script,
+                &mut start(&mut owner, model_config(UID), None, &random).unwrap(),
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let writes = lock(&script.writes);
+        for (id, known) in [
+            (4, 0),
+            (5, if complete { 128 } else { 32 }),
+            (6, 0),
+            (7, if complete { 128 } else { 0 }),
+        ] {
+            let reply = writes.iter().find(|reply| word64(reply, 8) == id).unwrap();
+            assert_eq!(&reply[4..8], &[0; 4]);
+            let (entries, tail) = reply[16..].as_chunks::<32>();
+            assert_eq!(entries.len(), 128);
+            assert_eq!(tail, []);
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry[20..24] == 8_u32.to_le_bytes())
+                    .count(),
+                known,
+                "complete={complete}, id={id}"
+            );
+        }
+        assert_eq!(
+            lock(&calls)
+                .iter()
+                .filter(|call| call.opcode == 65_536)
+                .count(),
+            if complete { 10 } else { 3 },
+        );
+    }
+}
+
+#[test]
+fn f73_f75_f81_crossed_model_page_uses_target_objects_without_crossing_names() {
+    let models = Models::two_volumes().unwrap();
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(21);
+    let calls = Mutex::new(Vec::new());
+    let link = KindTraceLink {
+        link: ModelLink::new(models),
+        clock: &clock,
+        calls: &calls,
+        kind_calls: 0,
+        silence: Vec::new(),
+        slow: None,
+        receive_delay: None,
+    };
+    let cell = CellName::new(b"model.invalid").unwrap();
+    let script = Script::new([
+        frame(1, 2, 1, b"left\0"),
+        frame(1, 3, 2, b"enter\0"),
+        frame(27, 4, 3, &[0; 8]),
+        frame(28, 5, 3, &read_body(1, 0, 4096)),
+        frame(28, 6, 3, &read_body(1, 65_541, 4096)),
+    ]);
+    with_owner(link, &cell, &clock, &random, |owner| {
+        let mut owner = owner.with_allowed_endpoints(&ENDPOINTS);
+        run(
+            &script,
+            &mut start(
+                &mut owner,
+                model_config(UID),
+                Some(crate::model::SECOND_VOLUME.as_bytes()),
+                &random,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let writes = lock(&script.writes);
+    let page = writes.iter().find(|reply| word64(reply, 8) == 5).unwrap();
+    assert_eq!(&page[4..8], &[0; 4]);
+    let (entries, tail) = page[16..].as_chunks::<32>();
+    assert_eq!(tail, []);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (
+                std::str::from_utf8(&entry[24..])
+                    .unwrap()
+                    .trim_end_matches('\0'),
+                u32::from_le_bytes(entry[20..24].try_into().unwrap()),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("one", 8),
+            ("sub", 4),
+            ("back", 0),
+            ("empty", 4),
+            ("many", 4)
+        ],
+    );
+    assert_reply(&writes, 6, 0, &[]);
+    let calls = lock(&calls);
+    let batches: Vec<_> = calls.iter().filter(|call| call.opcode == 65_536).collect();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(
+        batches[0].ids,
+        [4, 31, 32, 3, 5].map(|node| (0x2000_000c, node, 1))
+    );
+    eprintln!(
+        "crossed page RPCs: {:?}",
+        calls.iter().map(|call| call.opcode).collect::<Vec<_>>()
+    );
 }

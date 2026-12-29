@@ -25,3 +25,8 @@ the complete reduced body. The fuzz seeds contain the same reply octets.
 The historical whole-object request is a framing vector for the directory
 request form. The current profile asks for 262,144 octets when fetching a
 link.
+
+
+The inline bulk request and reply are independent reductions of the successful
+layout in L9. Their file ids and all variable words are made up. The refused
+forms in the tests do not describe a server's error layout.

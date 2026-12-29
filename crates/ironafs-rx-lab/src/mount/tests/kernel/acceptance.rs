@@ -37,6 +37,8 @@ struct ObservedDevice {
     trace: Mutex<File>,
     actions: Arc<Mutex<KernelActions>>,
     crossing: bool,
+    trace_kinds: bool,
+    listing: Mutex<Option<u64>>,
     short_reply: std::sync::atomic::AtomicU64,
     local_call: Mutex<Option<(u32, u64)>>,
     access: Mutex<Option<(u64, u64, u32, u64)>>,
@@ -60,6 +62,9 @@ impl Device for ObservedDevice {
             let uid = u32::from_le_bytes(buf[24..28].try_into().unwrap());
             let mut trace = lock(&self.trace);
             trace.write_all(format!("request {opcode} {unique} {node} {uid}\n").as_bytes())?;
+            if self.trace_kinds && opcode == Opcode::Readdir as u32 {
+                *lock(&self.listing) = Some(unique);
+            }
             if opcode == 34 && count >= 48 {
                 let mask = u32::from_le_bytes(buf[40..44].try_into().unwrap());
                 *lock(&self.access) = Some((unique, node, mask, self.rpc_bytes()?));
@@ -116,6 +121,16 @@ impl Device for ObservedDevice {
         let unique = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
         lock(&self.trace)
             .write_all(format!("reply {unique} {error} {}\n", bytes.len()).as_bytes())?;
+        if lock(&self.listing).take() == Some(unique) && error == 0 {
+            let mut payload = &bytes[16..];
+            while !payload.is_empty() {
+                let name_len = u32::from_le_bytes(payload[16..20].try_into().unwrap()) as usize;
+                let kind = u32::from_le_bytes(payload[20..24].try_into().unwrap());
+                let name = std::str::from_utf8(&payload[24..24 + name_len]).unwrap();
+                writeln!(lock(&self.trace), "kind {unique} {kind} {name}")?;
+                payload = &payload[(24 + name_len).next_multiple_of(8)..];
+            }
+        }
         if let Some((request, node, mask, start)) = lock(&self.access).take() {
             assert_eq!(unique, request);
             let end = self.rpc_bytes()?;
@@ -144,7 +159,10 @@ impl Device for ObservedDevice {
         Ok(count)
     }
 
-    fn protocol_settled(&self, _: Negotiated) {
+    fn protocol_settled(&self, negotiated: Negotiated) {
+        if self.trace_kinds {
+            assert_eq!(negotiated.flags().bits() & ((1 << 13) | (1 << 14)), 0);
+        }
         self.fixture.mark("mounted");
     }
 }
@@ -182,6 +200,12 @@ fn model_child() {
     if action == "model-crossing-depth" {
         models.full_crossing_directories().unwrap();
     }
+    if action == "model-kinds" {
+        models.add_kind_workload().unwrap();
+    }
+    if action == "model-kind-loss" {
+        models.lose_first_kind_request();
+    }
     if action == "model-links" {
         models.add_link_fixtures().unwrap();
     }
@@ -209,6 +233,8 @@ fn model_child() {
         fixture,
         actions,
         crossing,
+        trace_kinds: matches!(action.as_str(), "model-kinds" | "model-kind-loss"),
+        listing: Mutex::default(),
         short_reply: 0.into(),
         local_call: Mutex::default(),
         access: Mutex::default(),
@@ -1210,4 +1236,127 @@ fn outside_unmount_ends_slow_read() {
     assert!(matches!(reader.status.code(), Some(1 | 110)), "{reader:?}");
     assert!(matches!(parent_status(parent), 0 | 1));
     assert!(!is_mounted(&fixture.mount).unwrap());
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn f80_nested_kernel_commands_get_kinds_within_call_bounds() {
+    let action = "model-kinds";
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, action);
+    let directory = fixture.mount.join("kinds");
+    let expected: Vec<_> = (0..128).map(|index| format!("kind{index:03}")).collect();
+    let release = fs::read_to_string("/etc/os-release").unwrap();
+    let plain_ls_bound = if release.lines().any(|line| line == "VERSION_ID=\"24.04\"") {
+        31
+    } else {
+        55
+    };
+    let gnu_ls = env::var_os("IRONAFS_TEST_GNU_LS").unwrap_or_else(|| OsString::from("/bin/ls"));
+    for (index, program, args, bound) in [
+        (0, OsStr::new("/bin/ls"), &[][..], plain_ls_bound),
+        (1, gnu_ls.as_os_str(), &["-l"][..], 1_060),
+        (2, OsStr::new("/usr/bin/find"), &[".", "-type", "f"][..], 39),
+    ] {
+        let ready = format!("kinds-ready-{index}");
+        let go = format!("kinds-go-{index}");
+        let child = user_command(UID, GID)
+            .arg("/bin/sh")
+            .args([
+                "-c",
+                "cd \"$1\" || exit 1; : > \"$2\"; while [ ! -f \"$3\" ]; do sleep 0.01; done; shift 3; exec \"$@\"",
+                "kind-test",
+            ])
+            .arg(&directory)
+            .arg(fixture.signals.join(&ready))
+            .arg(fixture.signals.join(&go))
+            .arg(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        fixture.wait_for(&ready);
+        let rpc_start = complete_lines(&trace(&fixture, action, "rpc")).len();
+        let fuse_start = complete_lines(&trace(&fixture, action, "fuse")).len();
+        fixture.mark(&go);
+        let output = request_output(child);
+        assert_success(&output);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut names: Vec<_> = stdout
+            .lines()
+            .filter_map(|line| line.split_ascii_whitespace().last())
+            .map(|name| name.trim_start_matches("./"))
+            .filter(|name| name.starts_with("kind"))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, expected);
+        let rpc = trace(&fixture, action, "rpc");
+        let calls: Vec<_> = complete_lines(&rpc)
+            .get(rpc_start..)
+            .unwrap()
+            .lines()
+            .collect();
+        assert_eq!(calls.iter().filter(|&&call| call == "1 65536").count(), 4);
+        assert!(
+            calls.len() <= bound,
+            "{program:?} {args:?}: {} calls",
+            calls.len()
+        );
+        if index == 1 {
+            assert!(calls.iter().filter(|&&call| call == "1 132").count() >= 128);
+        }
+        let fuse = trace(&fixture, action, "fuse");
+        let events = complete_lines(&fuse).get(fuse_start..).unwrap();
+        assert!(!events.lines().any(|event| event.starts_with("request 44 ")));
+        let mut listed: Vec<_> = events
+            .lines()
+            .filter_map(|event| {
+                let mut fields = event.split_ascii_whitespace();
+                if fields.next()? != "kind" {
+                    return None;
+                }
+                fields.next()?;
+                assert_eq!(fields.next(), Some("8"));
+                fields.next()
+            })
+            .collect();
+        listed.sort_unstable();
+        assert_eq!(listed, expected);
+        eprintln!("{program:?} {args:?}: {} logical calls", calls.len());
+    }
+    shutdown(&fixture, parent, action);
+}
+
+#[test]
+#[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
+fn f87_kernel_listing_continues_after_one_lost_kind_request() {
+    let action = "model-kind-loss";
+    let fixture = Fixture::new();
+    let parent = boot(&fixture, action);
+    let expected: Vec<_> = (0..768)
+        .map(|index| format!("entry-{index:04}-abcdefghijklmnopqrstuvwxyz"))
+        .collect();
+    assert_eq!(names(&fixture, &fixture.mount.join("many")), expected);
+    let fuse = trace(&fixture, action, "fuse");
+    let mut kinds = fuse.lines().filter_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        if fields.next()? != "kind" {
+            return None;
+        }
+        fields.next()?;
+        let kind = fields.next()?;
+        fields.next()?.starts_with("entry-").then_some(kind)
+    });
+    assert_eq!(kinds.next(), Some("0"));
+    assert!(kinds.any(|kind| kind == "8"));
+    assert!(
+        trace(&fixture, action, "rpc")
+            .lines()
+            .filter(|&call| call == "1 65536")
+            .count()
+            > 1
+    );
+    shutdown(&fixture, parent, action);
 }

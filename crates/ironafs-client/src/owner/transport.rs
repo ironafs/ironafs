@@ -26,6 +26,10 @@ impl<D: Datagram> Owner<'_, D> {
     /// Returns true when idle polling can make progress.
     pub fn turn(&mut self) -> bool {
         self.pending_read = None;
+        self.call_turn()
+    }
+
+    pub(super) fn call_turn(&mut self) -> bool {
         self.finish_close();
         let Ok(now) = self.sample() else { return false };
         self.tick(now);
@@ -253,6 +257,17 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let own = (call.deadline, margin);
         check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
+        if action.kind == SendKind::Request
+            && !call.handed
+            && let Some(kind) = call.kind_hand_off
+        {
+            self.check(call.link.kind, Some(wire), true)
+                .map_err(error)?;
+            check_time(call.deadline, now, kind.half).map_err(error)?;
+            if kind.fence != (self.count, self.period) {
+                return Err((CallError::Stale, false));
+            }
+        }
         if let Some(plan) = plan {
             if plan.connection() != wire.handle {
                 return Err((CallError::Stale, false));

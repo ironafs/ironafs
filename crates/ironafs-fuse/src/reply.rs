@@ -718,6 +718,33 @@ impl ReplyTo<shape::Data> {
 }
 
 impl ReplyTo<shape::Readdir> {
+    /// Finds the prefix the encoder can carry, leaving the reply token usable.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DirectoryTooSmall` if the reply cannot carry its first record
+    /// or would be empty with more entries to come.
+    pub fn directory_fit(
+        &self,
+        entries: &[DirEntry<'_>],
+        listing: Listing,
+    ) -> Result<usize, EncodeError> {
+        let mut end = 0;
+        let mut count = 0;
+        for entry in entries {
+            let Some(next) = dirent_end(end, entry.name.as_bytes().len(), self.limit) else {
+                break;
+            };
+            end = next;
+            count += 1;
+        }
+        if count == 0 && (!entries.is_empty() || listing == Listing::Continues) {
+            Err(EncodeError::DirectoryTooSmall)
+        } else {
+            Ok(count)
+        }
+    }
+
     /// READDIR's reply: a record for each entry, in order, up to the first
     /// that does not fit the size asked for (fuse-codec.md 5.5, point 12).
     /// `listing` is the core's word on whether more follows. Only a listing
@@ -764,11 +791,7 @@ impl ReplyTo<shape::Readdir> {
 /// `limit` bytes. Otherwise it leaves `out` alone and returns `false`.
 fn put_dirent(out: &mut Vec<u8>, entry: &DirEntry<'_>, limit: u32) -> bool {
     let name = entry.name.as_bytes();
-    let end = DIRENT_HEAD_SIZE
-        .checked_add(name.len())
-        .and_then(|size| size.checked_next_multiple_of(DIRENT_ALIGN))
-        .and_then(|size| size.checked_add(out.len()))
-        .filter(|end| u32::try_from(*end).is_ok_and(|end| end <= limit));
+    let end = dirent_end(out.len(), name.len(), limit);
     let (Some(end), Ok(namelen)) = (end, u32::try_from(name.len())) else {
         return false;
     };
@@ -779,6 +802,14 @@ fn put_dirent(out: &mut Vec<u8>, entry: &DirEntry<'_>, limit: u32) -> bool {
     out.extend_from_slice(name);
     out.resize(end, 0);
     true
+}
+
+fn dirent_end(start: usize, name_len: usize, limit: u32) -> Option<usize> {
+    DIRENT_HEAD_SIZE
+        .checked_add(name_len)?
+        .checked_next_multiple_of(DIRENT_ALIGN)?
+        .checked_add(start)
+        .filter(|end| u32::try_from(*end).is_ok_and(|end| end <= limit))
 }
 
 impl ReplyTo<shape::Readlink> {

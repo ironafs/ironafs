@@ -199,3 +199,38 @@ fn crossing_claim_rechecks_caller_live_open_reference_and_handle() {
         Err(PublishError::Stale)
     );
 }
+
+#[test]
+fn f85_kind_prefix_requires_one_valid_call_on_a_held_page() {
+    use ironafs_time::Clock;
+    let clock = ironafs_test_support::SeededClock::from_seed(48);
+    let now = clock.sample().unwrap();
+    let mut active = ActiveRequest {
+        id: RequestId(5),
+        deadline: crate::time::deadline_after(
+            &clock,
+            ironafs_time::ClockKind::Boot,
+            &now,
+            REQUEST_TIME,
+        )
+        .unwrap(),
+        stage: Stage::Answered,
+        check: None,
+        page: None,
+        kind_refusal: None,
+    };
+    let file = |vnode, uniquifier| FileId {
+        volume: VolumeId(8),
+        vnode: Vnode(vnode),
+        uniquifier: Uniquifier(uniquifier),
+    };
+    assert_eq!(active.take_kind_prefix(1), Err(VfsError::Protocol));
+    active.page = Some(vec![file(4, 1), file(4, 1), file(4, 2), file(9, 3)]);
+    assert_eq!(active.take_kind_prefix(0), Err(VfsError::Protocol));
+    assert_eq!(active.take_kind_prefix(5), Err(VfsError::Protocol));
+    assert_eq!(
+        active.take_kind_prefix(3),
+        Ok(vec![file(4, 1), file(4, 1), file(4, 2)])
+    );
+    assert_eq!(active.take_kind_prefix(1), Err(VfsError::Protocol));
+}

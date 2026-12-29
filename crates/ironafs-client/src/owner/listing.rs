@@ -185,6 +185,12 @@ pub struct ReadCheck {
     publication: ReadPublication,
 }
 
+impl ReadCheck {
+    pub(crate) fn kind_tickets(&self) -> &[Ticket] {
+        &self.tickets
+    }
+}
+
 impl fmt::Debug for ReadCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReadCheck").finish_non_exhaustive()
@@ -1920,7 +1926,9 @@ fn check_path(path: &[&[u8]]) -> Result<(), ListingError> {
 const fn procedure_server(procedure: Procedure) -> Server {
     match procedure {
         Procedure::GetEntryByName | Procedure::GetAddrs => Server::Location,
-        Procedure::FetchStatus | Procedure::FetchData64 => Server::File,
+        Procedure::FetchStatus | Procedure::FetchData64 | Procedure::InlineBulkStatus => {
+            Server::File
+        }
     }
 }
 

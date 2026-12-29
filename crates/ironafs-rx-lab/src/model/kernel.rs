@@ -19,6 +19,10 @@ pub(super) struct CrossingControls {
 }
 
 impl Models {
+    pub(crate) fn lose_first_kind_request(&mut self) {
+        self.drop_kind_request.set(true);
+    }
+
     pub(crate) fn set_crossing_condition(&mut self, condition: String) {
         if let Some(second) = self.second.as_mut() {
             second.id = if condition == "second-replaced" {
@@ -77,6 +81,9 @@ impl Models {
                 word(body, 4)?,
                 word(body, 8)?
             ),
+            fs::InlineBulkStatus::OPCODE => {
+                writeln!(calls, "kinds {} {connection}", word(body, 4)?)
+            }
             65_537 => writeln!(
                 calls,
                 "fetch {:x} {} {} {} {connection}",
@@ -148,7 +155,7 @@ impl CrossingControls {
                 Some("uuid") => return Some(vec![packet(key, 0, 4, 0, &1_u32.to_be_bytes())]),
                 _ => {}
             }
-        } else if endpoint == ENDPOINTS[1] {
+        } else if endpoint == ENDPOINTS[1] && opcode != fs::InlineBulkStatus::OPCODE {
             self.file(opcode, request, &mut answer)?;
         }
         reply(key, &answer).ok()

@@ -12,7 +12,7 @@
 )]
 
 use ironafs_proto::fs::{
-    FetchPlan, FetchReply, FetchStatus, FileAssembly, StatusRecord, StatusReply,
+    FetchPlan, FetchReply, FetchStatus, FileAssembly, InlineBulkStatus, StatusRecord, StatusReply,
 };
 use ironafs_proto::{
     DataVersion, Decision, ErrorKind, FileId, ObjectKind, Operation, ProtectionId, Uniquifier,
@@ -433,7 +433,36 @@ fn check_range_assembly(
 }
 
 #[track_caller]
+fn check_bulk(bytes: &[u8]) {
+    let ids = [FID; InlineBulkStatus::MAX_IDS];
+    for count in [1, 3, InlineBulkStatus::MAX_IDS] {
+        let request = InlineBulkStatus::new(ids.get(..count).unwrap()).unwrap();
+        let got = request.decode(bytes);
+        if bytes.len() != 32 + 96 * count {
+            assert_eq!(got.unwrap_err().kind, ReplyInvalid);
+        } else if word(bytes, 0) as usize != count || word(bytes, 1 + 21 * count) as usize != count
+        {
+            assert_eq!(got.unwrap_err().kind, ErrorKind::BulkCountMismatch);
+        } else if let Ok(kinds) = got.unwrap() {
+            assert_eq!(kinds.len(), count);
+            for (index, hint) in kinds.into_iter().enumerate() {
+                let start = 1 + 21 * index;
+                let expected = match word(bytes, start + 1) {
+                    1 => Some(ObjectKind::File),
+                    2 => Some(ObjectKind::Directory),
+                    _ => None,
+                };
+                let qualified =
+                    word(bytes, start + 3) < 1 << 31 && word(bytes, start + 13) < 1 << 31;
+                assert_eq!(hint, expected.filter(|_| qualified));
+            }
+        }
+    }
+}
+
+#[track_caller]
 pub(crate) fn check(bytes: &[u8]) {
+    check_bulk(bytes);
     let _ = check_status(bytes);
     let count = if bytes.len() >= 8 { word(bytes, 1) } else { 0 };
     for (kind, length, offset) in [
