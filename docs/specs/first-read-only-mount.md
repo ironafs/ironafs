@@ -1149,7 +1149,8 @@ this page's `[OWN]` where no other tag stands.
    Rx roles ClockFault. A failed sample or exhausted count or period latches
    the veto. On either fault or a needed rebind, end the owner and serving
    process without any further hand-off or reply, closing the device.
-   This replaces the fault outcomes of 5.2, points 2 and 7.2 and 5.4, point 4.
+   For the idle-service owner only, this replaces the fault outcomes
+   of 5.2, points 2 and 7.2 and 5.4, point 4.
    Require exit without a reply for sample failure in F1 and F2 or count
    exhaustion in F36. The startup repeat keeps point 2's plain location
    tickets, deadline and cancellation watch. Discard only the crossed
@@ -1172,9 +1173,8 @@ this page's `[OWN]` where no other tag stands.
 6. **Where packets may go** `[OWN]`. In model mode the owner refuses any
    destination other than the two model endpoints before hand-off, whatever
    a location reply says. The model transport refuses it again as a last
-   guard. In the lab the checks are those of 5.11. Except for a freshness
-   deferral in point 3, a refusal ends an unsent call as `NotSent` and
-   a call that may have sent as `NoReply`.
+   guard. In the lab use 5.11. Refusal ends an unsent call as `NotSent`
+   or a call that may have sent as `NoReply`.
 7. **What arrived in the idle interval** `[OWN]`. In the lab mount, count and
    discard queued calls from the server before the next request can start a
    call of its own. Apply the before-drop fence even to these packets. No

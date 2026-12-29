@@ -1151,15 +1151,15 @@ encoding is the simulator's specification's.
 
    **Direct owner** `[OWN]`. In the evidence program and lab mount,
    `begin(call)`, `turn()` and `take()` are separate owner steps.
-   `begin(call)` queues without sending. `turn()` hands off eligible
-   work before reading. Freshness deferral leaves the send queued and
-   lets the turn read. `take()` finishes the staged outcome.
-   When the owner services calls while idle, it runs turns even with no
-   request, and before completing local requests. Apply the
-   [mount's count rule](callbacks.md#the-single-threaded-mount) to all
-   owner samples, including at each hand-off. Report a helper or venue
-   guard's failed sample in that step. Follow first mount 5.10, point 3
-   for terminal faults.
+   `begin(call)` queues, `take()` settles, and `turn()` sends before
+   reading. An idle-service turn drains first if no receive has found the
+   socket empty, as at startup, or its pre-receive sample is at least
+   1 boot second old at turn entry. Use first mount 5.10, point 5's budget
+   and draw a send or reply only after `WouldBlock`. The idle owner turns between
+   requests and before local completions. Apply the
+   [count rule](callbacks.md#the-single-threaded-mount) on every sample.
+   Report failed helper or guard samples in that step and stop under
+   first mount 5.10, point 3.
    `fetch` drives these steps and refuses a connection of the wrong
    server kind before any send. The owner's steps provide the exclusion
    of the call guard and send lock below. The caller runs `close`
@@ -1226,10 +1226,9 @@ encoding is the simulator's specification's.
      prepare under [rx.md](rx.md#510-the-server-role-admission-caps-overload-and-pause),
      point 11, make one attempt if prepared and report it with `sent`.
      For the lab mount, apply 5.11's checks and refusal outcome.
-     For idle service use Rx 5.10, point 11's guard and deferral,
-     with the same exclusion against close as outgoing sends. Tick both
-     roles from the guard's stamp and apply cancellation or retirement
-     before the final checks.
+     For idle service use Rx 5.10, point 11 with the outgoing send's
+     exclusion against close. Tick both roles from the guard's stamp
+     and apply cancellation or retirement before the final checks.
    - At `take()`, drain the call's allowed queued ACKs in order before
      returning or retrying. The lab mount follows 5.11 on refusal,
      including cutoff. Apply [rx.md](rx.md#13-open-questions), Q1,
