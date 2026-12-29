@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: FUSE readiness measurement for issue 632
+
+on:
+  push:
+    branches: [measure-632-hosted]
+
+permissions: {}
+
+jobs:
+  measure:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 7
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare result directory
+        run: mkdir -p "$RUNNER_TEMP/measure-632"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the probe
+        timeout-minutes: 1
+        working-directory: probe
+        run: |
+          python3 -B -m unittest discover -s . -v 2>&1 |
+            tee "$RUNNER_TEMP/measure-632/unit-tests.log"
+
+      - name: Measure FUSE readiness
+        timeout-minutes: 5
+        working-directory: probe
+        run: |
+          results="$RUNNER_TEMP/measure-632"
+          marker=/run/ironafs-632-throwaway
+          test ! -e "$marker"
+          test ! -L "$marker"
+          marker_source=$(mktemp)
+          trap 'rm -f "$marker_source"' EXIT
+          printf 'ironafs-632 disposable runner\n' > "$marker_source"
+          sudo -n install -o root -g root -m 600 "$marker_source" "$marker"
+          trap 'sudo -n rm -f "$marker"; rm -f "$marker_source"' EXIT
+          status=0
+          # Keep the output files writable by the runner for artifact upload.
+          # shellcheck disable=SC2024
+          sudo -n timeout -k 5s 240s python3 -B probe.py \
+            > "$results/fuse-readiness.jsonl" 2> "$results/probe.stderr" || status=$?
+          printf '%s\n' "$status" > "$results/probe.exit"
+          cat "$results/fuse-readiness.jsonl"
+          cat "$results/probe.stderr" >&2
+          exit "$status"
+
+      - name: Upload results
+        if: ${{ always() }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuse-readiness-${{ matrix.runner }}
+          path: ${{ runner.temp }}/measure-632/
+          if-no-files-found: warn
+          retention-days: 7
