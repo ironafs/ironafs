@@ -51,7 +51,9 @@ this mount only.
 of L4, point 2, both Firm, want a file's mapped pages dropped when authority
 over it is revoked. C18, point 7, Firm, retires a generation when the user's
 session or account ends. Nothing here does either. Neither line is relaxed: the
-mount does not run where they would matter.
+mount does not run where they would matter. See
+[ADR 0020](../adr/0020-personal-read-only-mount.md) for the separate
+personal mapping exceptions and session gate.
 
 **Nothing here for them to act on:** C13, points 3 and 5; C15, points 3 and 6
 to 8; C16, points 4 to 6; C22, points 1, 4, 5 and 8. They speak of caches,
@@ -120,7 +122,9 @@ purges, writes, other systems or layers in their own process.
    in one run. When one is full the request gets `Busy`, and it is counted.
 4. **What the kernel is told.** The mount options are those that
    `ironafs_os::mount_fuse` sets: `nosuid`, `nodev` and `allow_other`
-   `[ADR 0004 L3.1: Firm]`. Entry and attribute lifetimes are zero in every
+   `[ADR 0004 L3.1: Firm]`. The personal mount of
+   [ADR 0020](../adr/0020-personal-read-only-mount.md) omits `allow_other`.
+   Entry and attribute lifetimes are zero in every
    reply; every open is direct I/O, without the keep-cache or cache-directory
    flag; `max_readahead` is 0; there is no writeback, no `default_permissions`
    and no POSIX ACL `[ADR 0004 L4.1, L4.3: Firm; L5.1 to L5.3: Working]`.
@@ -1336,11 +1340,11 @@ such file" `[ADR 0004 C46.4: Working]`.
 
 ### 5.13 The wider contract's two open questions
 
-Both stay open for the production driver and node table `[OWN]`.
-
-For the personal build, [ADR 0020](../adr/0020-personal-read-only-mount.md) proposes reusing the one-thread
-ordering and binding-local lookup record below. The production Q11
-and Q12 decisions stay with #485 and #91.
+For this mount and the personal build of
+[ADR 0020](../adr/0020-personal-read-only-mount.md) alone, both questions
+have the narrow answers below. The personal build omits 5.7 point 7’s
+crossing chains and follows ADR 0020’s mapping gate for purges. Q11
+and Q12 stay open for every other build `[OWN]`.
 
 - **vfs-contract.md, Q11** (how checking, adding and tearing down fit
   together): one thread does all three. It adds nothing before the write (5.2),
@@ -1546,7 +1550,8 @@ F34, F35 and F57 exercise the same send guards past qualification.
    and make each request last its full deadline. 5.1 and 5.3 bound it.
 4. **Another local user** reaches the mount because of `allow_other`. The core
    refuses the uid. What a kernel answers by itself is not measured, hence
-   5.11, point 2.
+   5.11, point 2. ADR 0020 separately gates path refusal for the personal
+   mount and tests passed descriptors apart.
 5. **The kernel's requests** are untrusted: node ids, handle numbers, cookies,
    offsets and counts are looked up or checked, never used as an index. The
    process that reads them has no privilege (5.4).
@@ -1747,6 +1752,7 @@ induced failed item.
 | D9 | DECISION | [vfs-contract.md](vfs-contract.md), 5.1 to 5.8 and 5.12 | all |
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
+| D12 | DECISION | Proposed [ADR 0020](../adr/0020-personal-read-only-mount.md) | Personal scope notes in 1, 5.1, 5.11, 5.13, 8 and 13 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
@@ -1837,6 +1843,9 @@ itself near the sending mark in a separate recording. See the
 [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 
 ## 13. Open questions
+
+The Q1–Q3 and Q7 evidence for the personal mount is gated by ADR 0020.
+The venues and scope below describe this specification’s lab build.
 
 - **Q1. The device write.** Which results, `ENOENT` first, prove that the
   kernel took nothing of a reply? Does a program that is killed while it waits

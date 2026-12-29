@@ -3,336 +3,289 @@
 
 # 0020: A personal, read-only Linux mount
 
-Status: proposed. Class S (#634). The owner accepts by merging, with a
-decision on each Firm exception below. Drafts hold 0018 and 0019.
+Status: proposed (2026-12-29). Class S (#634). The owner accepts by merging
+and rules separately on each Firm line below. Drafts hold 0018 and 0019.
 
-One person runs one anonymous, foreground mount of one volume in one cell, at
-an approved path they name. It is IPv4 only and starts only on an unmanaged
-machine. It serves fresh reads, with no login, writes, kept answers, recovery,
-management endpoint or adapter endpoint. Initially it runs only in a disposable
-fixture with model servers. Ordinary machines, reachable callbacks, real-server
-use and release have separate gates. This decision authorizes no real-server
-run. The owner can accept or refuse each of decisions 5–22 independently. A
-build that needs a refused exception stays closed until it can keep that line.
+One user mounts one volume in one cell, anonymously and in the foreground.
+The mount uses IPv4 on unmanaged Linux, initially only in disposable tests
+with model servers. It takes one settings file and offers fresh reads,
+with no login, writes, kept answers, recovery or local endpoints. Ordinary
+machines and network use stay gated.
 
 ## Context
 
-**INSPECTED at `569afcbd`.** [ADR 0004](0004-architecture.md) describes the
-shared daemon. The [first mount specification](../specs/first-read-only-mount.md)
-describes the single-thread read path, the separate real-server lab case and
-open kernel questions. [ADR 0005](0005-ironafs-os.md), sheet 15, supplies the
-direct mount boundary. [ADR 0015](0015-callback-admission.md) holds the callback
-gates and [ADR 0016](0016-uncached-mount-listings-and-times.md) the uncached
-listing and times rules. No new kernel behaviour is established here.
+**INSPECTED at `6c743208`.** [ADR 0004](0004-architecture.md) describes the
+shared daemon, [ADR 0005](0005-ironafs-os.md) its OS sites, and
+[ADRs 0015](0015-callback-admission.md) and [0016](0016-uncached-mount-listings-and-times.md)
+the callback and fresh-read rules. The [first mount specification](../specs/first-read-only-mount.md)
+describes the lab launcher and records kernel questions. The configuration
+[syntax](../specs/config-syntax.md), [schema](../specs/config-schema.md) and
+[state-directory specification](../specs/state-directory.md) govern their
+respective formats. **OPEN.** The order below needs its own kernel evidence.
 
 ## Decision
 
-1. **Working. Settings and scope.** Reuse the syntax and applicable schema
-   checks of [config-syntax.md](../specs/config-syntax.md) and
-   [config-schema.md](../specs/config-schema.md). The command line names the
-   settings file, mount target and the single volume. Accept exactly one
+1. **Working. Settings.** The command line names one volume, the target and
+   an absolute settings path. Use the existing syntax. Allow exactly one
    canonical `[cells."<cell>"]` with a nonempty `servers` list of numeric
-   IPv4 location endpoints. Accept optional `protocol = "afs3"` there.
-   Require `network.families = "ipv4"` and `discovery.enabled = false`.
-   Refuse every other key, table outside those paths, value outside those
-   restrictions, or invalid file. DNS discovery's ordinary default is on.
-   Here there is no resolver, classic-file fallback, drop-in, policy reader,
-   override or reload. The mount root is the named volume. Refuse crossings,
-   including crossings that the real-server lab may make. Apply ADR 0016,
-   including its ordinary uncached node and handle limits. Its lab-only
-   crossing and kind-call records are outside this build.
+   IPv4 location endpoints and optional `protocol = "afs3"`. Require
+   `network.families = "ipv4"` and `discovery.enabled = false`. Refuse other
+   keys, tables or values. Read no drop-ins, classic files or policy. There
+   is no discovery or reload. The volume is the root. Refuse crossings.
+   Apply ADR 0016 with neither lab crossing nor lab kind-call records.
 
-   Read once under the invoking user's rights. Pin the immediate parent by
-   descriptor and require it to be a directory writable only by root or
-   that uid, owned by one of them. Use the descriptor-relative type precheck
-   and no-follow, nonblocking open of schema 5.1, point 3. Require a regular
-   file owned by root or the user and writable only by them. Take the
-   authoritative type, ownership, mode and bytes from that same open file.
-   Refuse indeterminate checks or extra write access, including via ACL.
-   Read at most 262,144 bytes plus one to detect excess, and refuse excess
-   or a failed read. Whoever controls an earlier path component can choose
-   among the fixture's model location servers by redirecting the walk.
-   Show the unmanaged and IPv4 choices at startup. Revisit if the file
-   can select a destination beyond decision 3.
+   As the user, check the immediate settings directory by path, then open
+   the file with `O_NOFOLLOW | O_NONBLOCK`. Take type, owner, mode and bytes
+   from that file descriptor. Require a directory and a regular file
+   respectively, each owned by the user or root, with
+   `mode & 0o022 == 0`. With an access ACL, the group bits show the ACL
+   mask, which bounds every named entry (acl(5)). Read no ACL attribute.
+   Read up to 262,144 bytes and one more to detect excess. Refuse a failed
+   check or read, or an oversized file. This is not #520's checked walk:
+   control of an earlier component can change the configured cell name
+   and select among the model location servers. Show IPv4 and unmanaged
+   at startup. Revisit if this profile needs a wider input contract.
 
-2. **Firm. Unmanaged for the whole run.** Propose fixed Linux paths for joint
-   adoption by the regular daemon and this build: `/etc/ironafs/policy.d/`,
-   `/var/lib/ironafs` for the regular daemon's state, and
-   `/run/ironafs/boot-record` for its N11.6 marker. Require release-matched
-   evidence that all regular-daemon starts use those paths and that the
-   marker persists until reboot even when the daemon stops. The approved
-   host setup excludes concurrent daemon activation, state creation and
-   policy delivery for the life of the binding. Use the host view of those
-   paths, including under mount isolation. Confirm absence by a
-   descriptor-relative no-follow walk of trusted ancestors. Only a
-   definite missing entry is absence. An empty policy directory, a
-   symlink, an inaccessible ancestor, or an ambiguous result refuses
-   start. Keep no boot record or state directory of this build's own.
+2. **Firm. Unmanaged admission.** Use the host's mount namespace.
+   Require positive absence of `/etc/ironafs/policy.d/`, `/var/lib/ironafs`
+   and `/run/ironafs/boot-record`. Qualify the latter two with regular-daemon
+   packaging, including marker survival until reboot. Check the paths
+   without following symlinks, treating only a definite missing entry on
+   a trusted path as absence. An empty policy directory counts as present.
 
-   The immutable effective policy is **unmanaged**: anonymous explicitly
-   allowed for this one configured cell, no token, authenticated intent,
-   pin, live attestation or legacy permission, no required authenticated
-   floor, and FIPS `auto` subject to O31.4 and supplier G. An unsupported
-   or uncertain host mode refuses use. Use a fresh in-memory configuration
-   generation and a fresh anonymous context and credential generation for
-   each run, with a fresh host UUID that is discarded at exit. No
-   reconnect, handle or reference inherits a prior run's identity. N7 and ADR 0015 judge every outgoing opening and hand-off,
-   including failover or a moved volume, against the effective inputs then.
+   Use one immutable unmanaged policy with anonymous allowed, no required
+   authenticated floor, pin, token, intent, legacy permission or
+   attestation. Keep fresh cell and credential generations and host UUID
+   in memory for this run alone. FIPS is `auto`. O31.4 requires reading the
+   host switch from the first authenticating release. This build does
+   not read it, and row 1a leaves that check gated on G.
 
-   Check the three absences at privileged preflight, before serving, at
-   outgoing opens and hand-offs and at reply submission. Check during idle
-   and pending work with a measured detection bound. The host's exclusion
-   is required because a lookup and a send cannot exclude a concurrent
-   installer. On appearance, change that defeats the check, or lost
-   observation, withdraw the effective policy permanently for this run,
-   fence sends and replies, retire the generation and close under ADR
-   0015, points 2 and 4–6. A removal or repair gives no permission back.
-   Detection latency, including a transient creation between checks, must
-   be covered by the fixture or host exclusion proof. Without it start
-   stays closed.
+   Check absence before mount, before each outgoing open and hand-off,
+   and at reply submission. The worker checks at least once a second
+   while idle or waiting for a call, using its own loop. The check and
+   open or hand-off are one turn under N7 with no earlier permit reused.
+   On presence or uncertainty, withdraw the effective policy, fence
+   sends and replies, retire the generation and close under ADR 0015,
+   points 2 and 4–6. Nothing reopens in this run. N7 tests the policy in
+   force. A delivered file never applies as policy in this build. The
+   filesystem check and the protected action are not atomic. See
+   decision 18 for the observation window.
 
-3. **Firm. Only fixture traffic.** The revision pins separate role-tagged
-   IPv4 address and port sets for model location and model file service.
-   The fixture owns both sets for the whole run. Use the existing in-process
-   model transport, with no network-capable fallback or OS callback listener.
-   The file can select a nonempty subset of the model location set. A location
-   reply can select a file endpoint only after validating it against the
-   independent model file set, including the port. Check role and exact
-   tuple before opening and at every hand-off, and again in the transport.
-   The only packets are the location and read-only file calls and their Rx
-   control traffic, plus the permitted callback replies and their Rx
-   control traffic under ADR 0015, point 6, to the fixture's file peer
-   set. In particular, a callback's claimed source supplies no destination
-   outside that set. Fixture loss ends the run. The protection applies
-   before the first call, while idle, during retries and through closing.
+3. **Firm. Model traffic.** Pin separate IPv4 address/port sets per build
+   for location and file model peers. Use the in-process model transport.
+   The file selects only location peers from its set. A location reply
+   can select only a file peer from the other set. Check role and tuple
+   at opening, each hand-off and again in the transport. Allow only
+   location and read-only file calls, ADR 0015 callback replies to file
+   model peers, and their Rx control traffic. The transport has no
+   network socket. A fatal model transport failure requests stop. Outside
+   the process, a disposable fixture signals the parent to stop on
+   fixture failure and enforces teardown. On an ordinary machine with
+   models the parent handles stop without a fixture.
 
-   Passing the ordinary-machine gate can lift the disposable-host and
-   fixture-controlled session requirements. To use an actual network, a
-   separately reviewed opening must replace in-process confinement and
-   model endpoint sets with a specified and tested destination boundary.
-   Rows 3, 4 and 7 do only the jobs in the gate table. No gate in this ADR
-   grants the real-server lab exception to the personal build.
+   The ordinary gate can lift disposable hosting and fixture session
+   control. Actual network traffic needs a new reviewed destination
+   boundary. ADR 0015's gates and the separate real-server lab permission
+   retain their own scope.
 
-4. **Working. Start, hand-off and end.** Revisit if the root-step or kernel
-   measurements below fail. The root step and the one-thread driver
-   outside tests need their own reviewed changes. The order is:
+4. **Working. Launch and end.** One `sudo` invocation starts the small
+   parent under an `env_reset`, `NOSETENV` entry for the installed launcher.
+   Revisit if the root-step evidence fails.
+   1. Root takes numeric `SUDO_UID` and `SUDO_GID` from sudo and refuses
+      missing, invalid or zero IDs. Check decision 2 and require an empty,
+      unmounted directory directly below `/mnt/ironafs-personal/<uid>/`.
+      The target and all ancestors must be root-owned directories writable
+      only by root, without symlinks or dot components. Hold an exclusive
+      lock on the uid directory through cleanup to serialize launches.
+      Refuse a busy lock or a failed check. Root ownership protects against
+      unprivileged swaps. Mount and unmount use the checked path.
+   2. Root opens the FUSE device and starts the fixed worker with the
+      device as stdin and one private duplex control pipe. Close other
+      inherited descriptors. Parent and worker apply sheet 11's dump
+      controls first on entry after exec. The worker drops IDs and groups
+      under sheet 25, reapplies and verifies the dump controls, clears
+      capabilities and sets and verifies no-new-privileges before user
+      input. Prove continuous dump, trace and device protection across the
+      exec and ID resets before use. A failed open stops. Failed spawn,
+      transition or read-back closes the device copies and reaps any child.
+   3. The worker validates the settings under the user's rights and sends
+      one fixed ready octet. Refuse on failure, wrong octet, pipe closure
+      or startup timeout. Reap the worker and close both device copies.
+      Nothing has mounted.
+   4. Root rechecks absence and mounts with the same open device under
+      sheet 15 without `allow_other`. Keep L3's flags. The driver refuses
+      writes under the first mount spec, 5.12. Verify mount identity and
+      flags in `/proc/self/mountinfo` without touching the mounted path.
+      Close root's device copy, then send the fixed serve octet. The
+      worker waits for that octet before serving or making any call. A failed
+      or uncertain mount, read-back or hand-off takes the teardown path.
+      A worker started by hand has no mount and serves nobody. The root
+      step must measure that the device opened before spawn can be mounted
+      after the child has inherited it.
+   5. Root now waits for child exit or stop. On stop allow bounded
+      cooperative exit, then kill and reap the child if needed. A failure
+      to reap or unmount by the qualified bound fails the run. The
+      worker fences under decisions 2–3 and C16 on cooperative stop.
+      After any child end, check mountinfo and unmount the launcher's
+      mount. If its identity or removal cannot be proved, report failure.
+      Claim no recovery. In disposable tests, the fixture verifies the
+      mount and all holders are gone before ending the session or recycling
+      the uid. If cleanup fails, fence and discard the system, and verify
+      its kernel and holders are gone before releasing the session record.
+      Q1 and Q7 must prove bounded teardown and session retirement before
+      ordinary use.
 
-   1. The user runs the installed one-shot launcher through `sudo` with
-      administrator authorization for the exact launcher and nominated
-      nonzero uid and gid. The launcher uses the identity approved by that
-      authorization. The fixture, and later the qualified host launcher,
-      controls the mount namespace, the root-owned `/mnt/ironafs-personal`
-      subtree and independent cleanup. Use trusted installed executables
-      and a clean launch context. IronAFS installs no setuid helper. Root
-      receives a target
-      and an opaque settings path argument and does not open the settings
-      file or parse server data.
-   2. Before opening the device, root checks decision 2, the namespace
-      identity and non-propagation, the installation and the nominated
-      identity. Permit only an absolute target naming one dedicated empty
-      root-owned leaf directly below the approved subtree. Walk from the
-      trusted namespace root using held directory descriptors, rejecting
-      links, dot components, writable or untrusted ancestors and mount
-      aliases. The leaf is inaccessible before mounting. Refuse an existing
-      mount, a nonempty directory and any target outside that subtree,
-      including `/`, `/afs`, home directories and system, runtime, device and
-      control paths. The controller excludes concurrent changes to mounts
-      or protected paths there. Record the walked leaf's identity and
-      verify that the target still names it at the mount boundary.
-      A repeated path lookup alone is insufficient. Measure the complete
-      check-to-mount and unmount paths against rename, link and namespace
-      swaps. If the kernel and launcher cannot bind these operations to
-      the checked target, the root step is closed.
-   3. Root opens and verifies the FUSE device, keeps it close-on-exec at
-      this stage, and mounts for that uid and gid under sheet 15 without
-      `allow_other`. Require read-only and no-execute mount flags as well
-      as L3. The root-step change supplies their OS inventory and native
-      proof before use. A failure before mounting closes the device and
-      stops. After the mount call root verifies the flags and records the
-      mount identity with the controller before dropping privilege. The
-      controller owns cleanup of that exact mount in the same namespace.
-      A failed read-back or uncertain mount result takes that path too.
-      The controller verifies what exists before attempting removal.
-   4. The launcher clears supplementary groups, sets all real, effective
-      and saved IDs to the nominated uid and gid, clears capabilities,
-      sets no-new-privileges and verifies the irreversible drop. Then it
-      execs the fixed serving executable with the FUSE descriptor on
-      standard input. No other copy or privileged descriptor survives exec. The worker verifies its own
-      rights, the provenance and type of the device and the launch
-      binding before reading settings. An invocation outside a verified
-      launch refuses to serve. No request is served and no transport opens
-      before all checks pass. Failed drop, hand-off, exec,
-      settings or INIT closes the serving copy and takes the cleanup path.
-   5. Stop and loss of the fixture, policy or session first fence new
-      work, retire the binding's authority and close as in decision 2.
-      Apply C16 at submission, and prevent a late fetch from reaching a
-      retired generation. End the worker and close its device. A
-      separately authorized one-shot unmount in the same namespace
-      verifies the recorded mount identity, then removes only that mount.
-      Confirm the binding is gone, with no live device, request, open or
-      mapping that can still use it, before the fixture ends the session
-      or recycles the uid. On worker death, stop timeout, failed or
-      ambiguous detach, fence the fixture from use. Enforce the external
-      deadline and discard the disposable system if normal teardown
-      cannot be proved. Verify that the discarded guest kernel and all
-      holders are gone before releasing the fixture’s session record.
-      Do not request guest logout or delete its account while the mount
-      may still exist. A detach or an abort alone proves neither that
-      waiters finished nor that pages are gone. Record failure and do
-      not reuse the session or system. The independent host stop path,
-      including failure of unmount and session or account withdrawal,
-      stays closed until proved on each ordinary kernel. There is no
-      replacement mount or automatic recovery.
+   Worker messages to the parent are fixed octets. The parent also checks
+   the child's exit status. It reads no settings, FUSE messages or network
+   data. The serving thread uses 5.13's single-binding ordering with
+   finite waits, services callbacks while a call waits, and checks stop
+   before further hand-offs or submission.
 
-   Compare the lab's privileged parent that waits for the child with this
-   launch and a separate one-shot unmount. Choose the two short privileged
-   actions because they leave no IronAFS root process waiting through
-   requests, blocked I/O or idle time.
+| OS operation | Accepted route or approval needed before code | Supplier |
+|---|---|---|
+| Clocks, fresh randomness, dumps, mount, role IDs and capability clearance | ADR 0005 sheets 1, 8, 11, 15, 25 and 26. Qualify the personal launch and reset gaps. | Root-step and worker changes, with the #394 holds |
+| Settings and path reads, mountinfo, lock, duplex control and child spawn/reap/kill | Standard library file, local stream and process APIs where supported. Native proof for the flags, lock and descriptor lifetime. | Settings reader and root-step changes |
+| No-new-privileges, parent stop wait and unmount | New or extended sites for calls outside the standard library. #394 holds remain. | Root-step change |
+| Worker wait on device and stop with a deadline | Site approval needed. Sheet 30 is a one-fd UDP wait. | Idle-loop change (#632 for related wait work) |
 
-   Use one serving thread and the direct driver's single-binding
-   check/write/record ordering in the first mount specification, 5.13.
-   The service loop must listen for device, model work and stop while
-   idle, honour finite deadlines, and service callbacks while calls are
-   pending. A ready stop is applied before another send or submission. The independent stop bound must hold even if a device write
-   cannot end. Refuse a second mount in the same session while there is
-   any live binding or unresolved cleanup. The ordinary gate measures
-   pathname denial for other uids, uid 0 included; privileged intervention
-   by a host administrator stays outside O23's protection. A deliberately
-   passed file descriptor is a separate test of C13 and C18.
-
-### Firm exceptions for this build
+### Firm lines for this build
 
 Each quoted passage is from ADR 0004. A disposition applies only to the
 personal build above. The regular daemon and the separate lab exceptions
 keep their own rules.
 
-5. **C45.1.** “**The control endpoint** is open to any local user.”
-   Omit it because the foreground process has one user and no management.
-   The user loses control and status commands; the command line and local
-   foreground outcome take their place. Ends when a control service is needed.
-6. **C45.2.** “**The adapter endpoint** is open only to adapter processes the daemon
-   itself registered.” Omit it because the binding is in the core's process.
-   External adapters cannot attach. Retain a core-owned one-shot registration
-   and binding authority under C45.3. Ends before any separate adapter.
-7. **O16.1.** “Every diagnostic surface has two projections.” Provide only
-   the invoking context's foreground diagnostics. Administrators lose the
-   aggregate view; shared or administrator-only data is withheld under
-   O16.3–4. Ends before shared diagnostics or a second context.
-8. **O19.1.** “OS policy carries a small, stable envelope that every client version
+5. **Firm, C45.1.** “**The control endpoint** is open to any local user.”
+   For one user, the command line and foreground outcome replace control
+   and status commands. Ends before a control service.
+6. **Firm, C45.2.** “**The adapter endpoint** is open only to adapter processes the daemon
+   itself registered.” No external adapters attach to this in-process
+   binding. C45.2 needs no exception. Keep C45.3's registration.
+7. **Firm, O16.1.** “Every diagnostic surface has two projections.” Provide only
+   the invoking user's view under O16.3–4. Administrators lose the aggregate
+   view. Ends before a second context or shared diagnostics.
+8. **Firm, O19.1.** “OS policy carries a small, stable envelope that every client version
    reads: `min_client_version`, a `required` list of keys, and the mode
-   directive of point 5.” This build reads none of it because it serves
-   unmanaged hosts only. Sites cannot deliver a policy to this build;
-   decision 2 refuses any policy source. Ends before managed hosting.
-9. **O19.3.** “Either makes the
+   directive of point 5.” This unmanaged build cannot take policy.
+   Decision 2 refuses any source. Ends before managed hosting.
+9. **Firm, O19.3.** “Either makes the
    policy **incompatible**: health is "failed" with the reason, new
    admissions are blocked and existing grants are fenced, at start and on
-   reload.” Refuse the entire policy channel before inspecting the envelope.
-   No minimum-version or unknown-required-key diagnosis is available;
-   decision 2's refusal and fence cover both. Ends before policy reading.
-10. **O19.5.** “Returning to unmanaged needs either the envelope directive
+   reload.” Decision 2 refuses and fences on presence. Operators lose
+   minimum-version and required-key diagnoses. Ends before policy reading.
+10. **Firm, O19.5.** “Returning to unmanaged needs either the envelope directive
     `mode = "unmanaged"`, delivered by the managed source before the host
     is unassigned, or the audited administrator command
     `afs config unmanage`, which succeeds only when no policy source is
-    present.” Use positive absence and the regular daemon's state and boot history
-    checks at a fresh launch because this build has no management history
-    of its own. It cannot diagnose a lost policy across its own runs; an
-    observed appearance ends the run and disappearance never resumes it.
-    Ends before this build can consume policy.
-11. **O19.6.** “An unknown value of a known
+    present.” Use the absence checks in decision 2. If policy disappears
+    without either step and both regular-daemon records are absent, a
+    fresh run starts unmanaged without reporting that policy was lost.
+    An observed appearance still ends the current run. Ends before policy use.
+11. **Firm, O19.6.** “An unknown value of a known
     security key (N8, point 2) refuses the cells it applies to, and only
     those.” Reject any policy because the build cannot serve it; the
-    price is loss of selective policy refusal and its diagnosis. Decision 2
-    blocks every admission and fences live work. N8.2 still refuses an
-    unknown security value in the settings of the sole cell. Ends before
-    policy reading.
-12. **O19.7.** “The daemon validates the whole policy, envelope included, as one
-    unit.” Reject its presence without opening it to keep management out
-    of this build. The operator loses schema and envelope diagnostics.
-    The same refusal and fence apply even for empty or valid policy.
-    Ends before policy reading.
-13. **N8.3.** “The state directory carries a format version from the first release
-    (M2a in the plan).” Keep no personal state to version because there is
-    no recovery. Lose stored restrictions and continuity from this build;
-    refuse any regular state directory, regardless of format. Ends before
-    persistent state or release of this build.
-14. **N11.6.** “The per-boot record lives in a daemon-only directory the service
+    cost is loss of policy-value diagnostics. With one cell there is no
+    unaffected cell to keep serving. Decision 2 fences live work and N8.2
+    still applies to the sole cell's local settings. Ends before policy use.
+12. **Firm, O19.7.** “The daemon validates the whole policy, envelope included, as one
+    unit.” The operator loses schema and envelope diagnostics. Decision
+    2 refuses even empty or valid policy. Ends before policy reading.
+13. **Firm, N8.3.** “The state directory carries a format version from the first release
+    (M2a in the plan).” No personal state survives. Decision 2 refuses
+    regular state of any format. Ends before persistence or release.
+14. **Firm, N11.6.** “The per-boot record lives in a daemon-only directory the service
     manager creates for each boot (on Linux under `/run`, as C43,
     point 4), is written before the first request is served, and its
     presence is the only evidence that an earlier instance ran in this
-    boot.” The personal build provisions neither store nor marker; once fully
-    ended it may start again in the same boot. This loses a record of a
-    previous personal run. A regular daemon's marker always refuses the
-    personal start, even with no state directory. Each personal run starts
-    anonymous with no prior authenticated context or surviving binding.
-    Ends before any persistent state, managed service or authenticated intent.
-15. **N27.6.** “Each cell has a configuration generation,
+    boot.” A personal run leaves no marker and may restart in the same
+    boot after teardown. A regular daemon marker still refuses start.
+    Ends before persistence, managed service or authenticated intent.
+15. **Firm, N27.6.** “Each cell has a configuration generation,
     kept in the state directory and changed on every change of its protocol
     identifier, so `afs3`, then another identifier, then `afs3` again is
-    three generations.” Use decision 2's ephemeral generation because no
-    identity survives a run and the only protocol is fixed. Lose committed
-    generation history and recovery; refuse regular state and protocol
-    changes. Ends before a protocol change or any cross-run reuse.
-16. **O9.4.** “Audit is never dropped silently.” Foreground output and the
-    fixture's outcome record report observed failure, interruption or missing
-    completion. With no audit store or trusted producer there are no
-    guaranteed sequence gaps after a crash. This narrows O9.4 only for
-    personal start and stop. Ends before a durable effect or release.
-17. **O9.5.** “daemon start and stop” are among the audited operations.
-    Show start, refusal and stop outcomes in foreground diagnostics for
-    this transient process. These are user-controlled records without O9
-    audit provenance. The controller checks for an unmatched start and
-    reports failed or uncertain cleanup. Ends before other audited
-    operations, durable effects or release.
-18. **O23.** “The model names who the client defends against, with what, and what
-    remains.” Add the residuals below for the anonymous, uncached mount.
-    O23.3 requires these disclosures in the guide. Confinement and the gate table limit
-    exposure. Reassess before any wider network, authority or cache use.
+    three generations.” Use decision 2's ephemeral generation. There is no
+    generation history. Ends before protocol change or cross-run reuse.
+16. **Firm, O9.4.** “Audit is never dropped silently.” Report failures and
+    cleanup outcomes in foreground output. There is no crash-gap guarantee.
+    A disposable fixture records the test outcome. Ordinary runs have
+    no outside completion check. Ends before durable effects or release.
+17. **Firm, O9.5.** “daemon start and stop” are among the audited operations.
+    Use foreground diagnostics for those events. The parent reports the
+    worker and unmount outcomes. The records have no tamper-resistant
+    audit provenance, including on ordinary machines. Ends before other
+    audited operations, durable effects or release.
+18. **Firm, O23.** “The model names who the client defends against, with what,
+    and what remains.” No adversary enters or leaves scope. Include these
+    residuals in the guide under O23.3. Revisit before wider use.
+    - **Hostile fileserver and network attacker.** Answers lack
+      authentication. Where later reachable, strangers can disturb reads
+      and other clients' writes may wait for a silent client.
+    - **Malicious cell configuration or DNS answer.** Control of an earlier
+      settings-path component can choose the cell name and model location
+      peers. The model transport bounds its effect.
+    - **Another local user.** A process of the same uid can kill or stop the
+      worker. A stop hangs the mount until root kills it. In disposable
+      mapping tests, pages can outlast revocation up to teardown.
+    - **Local administrator and site management.** A missing policy can
+      silently yield unmanaged at a fresh start (decision 10). Detection
+      of persistent appearances can take up to one second of loop time
+      plus a blocked device write. A stopped worker makes no checks.
+      Transient appearances between checks can be missed. Ordinary
+      start and stop have neither tamper-resistant audit nor crash gaps.
 
 19. **Firm, C15.2.** “On revocation the layer asks the kernel to drop the
     file's resident pages, so the next fault reaches the daemon and fails.”
-    On disposable fixtures only, skip this unproved per-file purge in
-    the direct driver. Control the life of the binding and its test
-    processes under decision 4. Ordinary calls and late replies are fenced.
-    Resident pages and even new faults served from kernel state may still
-    be readable until fixture teardown. Ends at teardown and cannot be
-    used to qualify an ordinary kernel.
+    Skip the unproved purge only in disposable tests. Decisions 2 and 4
+    fence calls and late replies. Kernel pages can still answer faults
+    until teardown. Ends before ordinary use.
 20. **Firm, C15.5.** “Where no such mechanism is demonstrated, the row does not qualify for
-    that layer (O46, point 3) until one is.” Permit disposable tests to
-    measure mappings before qualification, because there is no production
-    mapping promise. Use synthetic data, one fixture user, no execution
-    from the mount, and teardown of all holders. The fixture may still see
-    old mapped data. Ends before an ordinary machine, where the full
-    per-kernel gate or a demonstrated refusal is required.
+    that layer (O46, point 3) until one is.” Disposable tests may measure
+    unqualified private mappings. Old data can outlast revocation within
+    the one-user synthetic fixture. Q3 or demonstrated refusal is required
+    before ordinary use.
 21. **Firm, L4.2.** “When the handle's authority is revoked, the
     layer asks the kernel to drop the file's resident pages, so the next
-    fault reaches the daemon and fails” is the purge obligation. Waive that
-    request only on decision 19's disposable run. The fixture teardown
-    replaces the per-file action and leaves the same mapped-page exposure
-    until teardown. Ends before ordinary use. Shared mappings remain refused
-    and their refusal needs evidence before mounting on each kernel.
+    fault reaches the daemon and fails”. Decision 19's fixture teardown
+    replaces the purge until ordinary use, with the same exposure. Shared
+    mappings remain refused. Show that refusal before ordinary use (Q3).
 22. **Firm, L4.2.** “where none
     is demonstrated, the kernel's row does not qualify for this layer
-    (C15, point 5).” Permit only the unqualified disposable measurements
-    in decision 20. No mapping or execution qualification follows. The
-    fixture and the same per-kernel ordinary gate bound the exception;
-    it ends before ordinary use.
+    (C15, point 5).” Allow decision 20's unqualified disposable tests,
+    with the same mapped-page risk. Q3 still gates ordinary use.
 
 ADR 0015, points 1–6, and ADR 0016, points 1–2, apply. C13, C16, C18, L1,
 L3, the rest of C15 and L4, N7, N8.2, O24 and O25 apply. The disposable
 exception relies on the fixture ordering for C18.7, with no grant or
 binding carried to a successor account. C20 applies as read with ADR 0016.
 
-## Consequences and alternatives
+### Decisions that depend on each other
 
-Unmanaged machines and IPv4 only. There is no recovery. Answers are
-unauthenticated. Strangers able to reach a later exposed build can disturb
-reads, and others' writes may wait for a silent client. A newer file with
-additional keys can stop an older build. An earlier settings path component
-can redirect selection among approved model location servers. The guide
-states these and the mapping and audit limits. Reusing the shared daemon
-would require its broader privilege and persistent management contracts.
-Silently defaulting, restoring an older configuration or remounting on
-failure would cross this build's startup and lifetime fences.
+Record each ruling separately. If a needed exception is refused, the
+listed use stays closed until its Firm rules can be kept.
+
+| Decisions | What stays closed if an exception is refused |
+|---|---|
+| 5, 7 | Foreground build without the control endpoint and administrator projection |
+| 8–12, with decision 2 | Start without policy delivery or validation |
+| 10, 13–15 | Stateless start, including another start in the same boot |
+| 16–17 | Start and stop with foreground diagnostics in place of audit |
+| 19 and 21 | Disposable runs that omit the Linux page purge |
+| 20 and 22 | Disposable runs on an unqualified private mapping path |
+
+## Consequences
+
+One slow server request delays INTERRUPT, FORGET and RELEASE (C39.2).
+The build has no recovery, works only on unmanaged IPv4 hosts, and an
+older build can refuse a newer settings file. Decision 18 gives the
+security and operational residuals.
+
+## Alternatives considered
+
+Two sudo invocations leave nobody responsible for unmount on worker
+exit. The waiting parent supplies that cleanup and is privileged only
+for launch, stop and unmount. `fusermount3` would add a separate privileged
+helper contract. `SCM_RIGHTS` would add peer and descriptor checks that
+inheritance from the parent avoids. A systemd unit would add a service
+manager dependency to a foreground launch.
 
 ## Acceptance evidence
 
@@ -342,12 +295,12 @@ on missing or inconclusive evidence.
 
 | Requirement | Test | Planted fault |
 |---|---|---|
-| 1, 3. Disposable model-only run; role and tuple confinement | Capture every attempted call, callback answer and control packet at idle, startup, failure and shutdown. Try wrong roles, addresses, ports, crafted replies, DNS misses and fixture loss. Compare both boundary traces. | Allow a location or callback to pick an unlisted endpoint, bypass either boundary in turn, or let the default resolver run. |
-| 2. Unmanaged start and one-run policy | Plant each protected path, including an empty policy directory, marker without state, unreadable ancestor and alias. Repeat during idle, a pending call, a queued send and a held reply. Verify no resumption after removal. Start again in the same boot after verified personal teardown. | Treat an uncertain lookup as absence, ignore a live appearance, reuse an old generation, or allow a regular marker with no state. |
-| 1. One settings file | Run as the user with files root alone can read, swapped types and parents, ACL or mode failures, an unapproved key and the exact size boundary. Redirect an ancestor and check the role limit. | Read as root, re-open after validation, accept one extra byte, or allow a drop-in or forbidden key. |
-| 4. Root step, mount and descriptor | Observe each right and descriptor across launch and exec. Inject failure before and after every acquisition, replace a component and namespace during mount and cleanup, and test forbidden and occupied targets. Verify the flags, worker identity and bounded cleanup. | Pass the device before dropping rights, leave a copy, permit a swapped target, or unmount a different mount. |
-| 4, 19–22. One binding, fence and session end | Exercise a stop amid idle or callback work, blocked writes, late replies, unclean exit, failed unmount, live mappings and a passed handle. Check release of all holders before session end. Measure path denial separately from deliberate delegation. | Submit after retirement, leave an inherited device, enable `allow_other`, or end the session on detach alone. |
-| 1, 5–18. Limited service and disclosed price | Exercise fresh reads, refusal of writes and crossings, lost foreground output and silent-client states; inspect the warning, guide and exposed interfaces. | Keep an answer, add an endpoint, report success after lost cleanup, or omit a residual from the guide. |
+| Disposable models and confinement (3) | Trace calls, callback replies and Rx control at each boundary. Try wrong roles, addresses and ports, then stop the fixture and fail the model transport. | Bypass a tuple check or ignore fixture stop or fatal transport failure. |
+| Unmanaged and one run (2) | Plant each path, including an empty policy directory and a boot record without state. Check startup, idle, a queued send and a held reply. Remove it and check no resumption. Start again after clean teardown. | Accept uncertain lookup as absence, skip an idle or send check, or reuse a generation. |
+| One file and written choices (1) | Check uid, type, mode, ACL mask, absolute path, final symlink, read limit and ancestor redirect. Reject IPv6, two cells, missing DNS-off and extra keys. Inspect startup notice. | Read as root, reopen after checking, accept group write or an extra byte, use DNS by default, or omit the notice. |
+| Root order and L3 (4) | Trace device, privilege and mountinfo across failures and competing starts. Bad settings leave no mount. Run 10.5's set-id test and verify write refusals. | Mount before ready, skip lock or read-back, leak a device copy, reintroduce `allow_other`, or present set-id bits. |
+| O25 and O26 (4) | Test dump collector positive control, reset windows, same-uid trace and device access across exec and drop. | Omit dump disable or read-back after a reset. |
+| Fence, path, delegation and session (4, 19–22) | Test child stop or death, blocked write, failed unmount and live mappings. Test pathname denial apart from passed handles and verify teardown before fixture session end. | Submit after retirement, let a passed handle confer path access, or treat detach as proof of cleanup. |
 
 ADR 0015's [Prerequisites](0015-callback-admission.md#prerequisites) define
 the row triggers, suppliers and only evidence-gathering exceptions. Each row
@@ -360,11 +313,12 @@ mount flags, launcher, fixture and client revision for every target.
 | ADR 0015 row 1a | Outgoing owner, transport and policy inputs that run | Simulator, with the permitted isolated thread evidence | D; G for FIPS only | Opening any outgoing connection or handing a packet to its transport; host switch check as in row 1a |
 | ADR 0015 row 1 | First fileserver opening, binding and admission paths that run | Simulator and permitted isolated thread evidence | D and A; G for rxkad and FIPS | Opening admission or a fileserver connection, with row 1's additional G triggers |
 | ADR 0015 row 2 | Closing and service stop paths that run | Simulator and permitted isolated thread evidence | D | Opening admission |
-| Root step and preflight | Exact mount, hand-off, teardown and host-path agreement code | Disposable Linux kernel test with outside cleanup | Root-step change, unfiled; regular daemon packaging and state owner for path agreement | A kernel mount with this launcher; model work inside the simulator may proceed within its gates |
+| Root step and preflight | Launcher, worker and host-path packaging | Disposable Linux; inherited device mounted after spawn, dump gaps, flags and failure cleanup | Root-step change and regular daemon packaging, unfiled | Mounting with this launcher |
 | Q1 and bounded end | Exact device writer, separate stop process and runner | Each candidate Linux kernel, including blocked write and waiting callers at abort and exit | #554, #555 and separate-process follow-up, unfiled | Ordinary machine even with models |
-| Q2 and L2.5 | Exact kernel cache settings and direct driver | Each kernel, first mount spec 10.5 on this build, both accounts; repeat lookup, stat and read after a change | Kernel acceptance run and root-step change | Ordinary machine even with models |
+| Q2 and L2.5 | Cache settings and direct driver | Each kernel, 10.5 adapted to repeat lookup, stat and read after change as the permitted uid; delegation tested apart | Kernel acceptance run | Ordinary machine even with models |
 | Q3 and Q7 | Exact mount, mapping modes, fence, session and account-stop code | Each kernel; measure resident versus new faults after revocation and failed purge, mapping refusal and holder cleanup at session/account end | Mapping and session-end follow-up, unfiled | Ordinary machine even with models |
 | Path and delegation | Exact mount step and binding | Each kernel; second uid and uid 0 by path; passed file or directory descriptor with revocation and no path/extra authority | Root-step follow-up and C13/C18 binding acceptance | Ordinary machine even with models |
+| Real network | Candidate transport and destination boundary | Isolated packet and boundary tests | Separate reviewed destination-boundary change, unfiled | Any network socket or non-model peer |
 | ADR 0015 row 3 | Reachable service and receive limits that run | Row 3 load test | C | Reachable admission |
 | ADR 0015 row 4 | Reachable service and endpoint lifecycle that run | TC1, TC3 and TC5 under Prerequisites | B and D | Reachable admission |
 | ADR 0015 row 7 | Candidate and each supported server build, mode and address-change case | Two clients in the test cell under the Prerequisites | E, accepted by the owner | Release or first use outside simulator, lab and test cell |
@@ -377,12 +331,32 @@ mount flags, launcher, fixture and client revision for every target.
 
 ## Review
 
-- Proposed at `569afcbd`. Before merge, two independent strongest-tier
-  reviews covering the ADR and changed decisions, a security review,
-  `reuse lint` and `cargo xtask check`. Record each review and ruling here.
-- Sweep covers ADR 0004's overview and four parts, ADR 0005 sheets 14–15,
-  ADRs 0015–0016 and the specifications for the mount, VFS, configuration,
-  state, callbacks, FUSE codec, events, IPC, DNS, keepalives, location and
-  volume incarnation. The decision binds the maintainer, contributors
-  and automation equally. Existing lab runs and historical evidence keep
-  the scope and revisions under which they were recorded.
+- 2026-12-29. Drafted at `569afcbd`. First review by Gemini 4 Neon on
+  `6c743208`: one blocker, eight majors and one minor. Repaired the launch,
+  policy timing, path checks, flags, residuals, coupled decisions, OS gates,
+  acceptance cases, sweep and form. C45.2 needs no waiver. Kernel and
+  launcher claims remain open.
+- Before merge, record two independent strongest-tier reviews by families
+  that wrote neither the ADR nor the changed lines, and a security review.
+  Run `reuse lint` and `cargo xtask check`.
+
+### Sweep, 2026-12-29
+
+Searched the tracked tree for ADRs `0004`, `0005`, `0015`, `0016` and
+`0020`, the affected identifiers below, and `allow_other`, `unmanaged`,
+`boot record`, `configuration generation`, `FIPS switch`, `host UUID`,
+`adapter endpoint`, `private mappings`, `one thread`, `keepalive`,
+`Q11` and `Q12`. Read the governing passages at the hits. Historical runs,
+test fixtures and shared-daemon or other platform rules keep their scope.
+
+| Rules | Disposition of governing hits | Maintainer | Contributors and their agents | Bots |
+|---|---|---|---|---|
+| C1, C11–12, C39.1–2, .5, C45, O16 | ADR 0004 core and operations, IPC and VFS notes scope one in-process binding. Windows IPC and IPC scheduling remain shared-service rules. | Rule on endpoints and user view | Use one binding and projection | Test the personal interface separately |
+| L2.5, L5.1, L7, L32.1, .4, L34.1, L42.1–2 | OS layer ADR and sheets 14–15 preserve the shared launch and flags. Mount spec 5.1 and 8 and the codec note identify the personal option. | Qualify the personal target and launch | Keep the shared wrapper route | Run per-kernel mount and denial cases |
+| C15.2, .5, L4.2, C18.7, Q11–12 | Core and OS ADR, VFS note and mount spec sections 1, 5.11, 5.13 and 12–13 distinguish the disposable exception, ordinary purge gate and production lookup and driver. | Rule on the mapping pairs | Keep the session fence and omit crossings | Record teardown, kernel and driver revisions |
+| O17.1, .4, O18.1, .3, .5, O19.1, .3, .5–7, N8.3, N11.6, N27.6 | Operations and negotiation ADRs, syntax, schema, state and incarnation notes scope personal inputs and generations. DNS stays unused. | Agree on exact host paths and policy exceptions | Enforce one file and runtime fences | Plant path and generation faults |
+| O9, O10, O23 | Operations ADR and events note scope foreground diagnostics and residuals. | Rule on the audit cost | Keep the guide and report exit outcomes | Treat missing fixture completion as failure |
+| C26.5, C32.4, C34.2, ADRs 0015–0016 | Core ADR, callback, Rx, DNS, keepalive and location notes scope model traffic and per-run identity. The 0015 gates and 0016 lab-only records and crossing remain at their source. | Keep later openings gated | Keep the transport and both peer roles confined | Run exact-revision packet and refusal tests |
+
+The ADR index and ADR 0004 overview record the proposal. The specification
+index points readers to this scope.

@@ -402,9 +402,9 @@ either completes once or fails explicitly across a daemon restart (then
 `/afs` may survive a restart), or a tier 1 distribution's confinement
 blocks the direct mount.
 
-For the personal build, the one-shot launch drops privilege before serving at
-the approved target. A separate one-shot unmount ends the binding. See [ADR
-0020](0020-personal-read-only-mount.md).
+For the personal build, one parent mounts and unmounts at the approved
+target. The worker drops privilege before reading settings or serving.
+See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. A small privileged unit mounts the shared FUSE mount at `/afs` with
    `allow_other,nosuid,nodev`, hands the device descriptor to `ironafsd`, and

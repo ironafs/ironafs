@@ -663,9 +663,9 @@ policy incompatible. Revisit the
 rest if: a management system is shown to drop or reorder the envelope, or
 sites need a state this list lacks.
 
-For the personal build, require the absence of policy, state and the regular
-daemon’s boot record and fence on appearance. See [ADR
-0020](0020-personal-read-only-mount.md).
+For the personal build, [ADR 0020](0020-personal-read-only-mount.md)
+proposes exceptions to Firm points 1, 3, 5, 6 and 7. Its absence checks
+cover policy, state and the regular daemon’s boot record.
 
 1. OS policy carries a small, stable envelope that every client version
    reads: `min_client_version`, a `required` list of keys, and the mode

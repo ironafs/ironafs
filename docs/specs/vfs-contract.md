@@ -489,8 +489,9 @@ value (5.7, point 1).
    below hold for both. How the binding's reference is checked at the claim
    is open (section 13, Q11), and so is how a lookup is recorded (Q12).
    Until both are settled, `ironafs-client` opens files and directories by
-   node only in the unpublished first mount, under the single-binding
-   exception in Q11 and Q12. The scripted core of `ironafs-test-support`
+   node under the first mount's single-binding exception in Q11 and Q12.
+   [ADR 0020](../adr/0020-personal-read-only-mount.md) proposes extending
+   that exception to its one personal binding. The scripted core of `ironafs-test-support`
    may open by node under the rules below. It settles neither question.
 
    The binding must hold a reference to the node at admission and still
