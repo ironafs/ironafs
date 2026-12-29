@@ -69,6 +69,7 @@ own incarnation check. It sets no limit on which handles may end.
 | ADR 0004 O50, point 1 (Working), fresh anonymous acceptance line | Add this isolated kept-listing trial. |
 | [ADR 0016](0016-uncached-mount-listings-and-times.md#decision), point 1 (Firm), snapshot contents, fresh pages, Start comparison, failed-Start snapshot preservation and kept-contents lines | Permit the pinned image, compare checked whole fetches even at Start, and apply the trial endings. |
 | ADR 0016, point 3 (Working), closed handle-contents list, current-rights freshness, lifetime and purpose | Add the trial location record, the open's retained proof and the bounded images and grants, including beyond the filling handle. |
+| [First mount §5.6 point 5](../specs/first-read-only-mount.md#56-where-the-volume-is), “Other handles and the node are not touched” (Firm as marked there) | Finish all handles of this mount on a checked difference. The node stays. |
 | ADR 0015, Prerequisites (Working), lab retention limit, evidence waiver, fresh-answer residual and revisit trigger | Add only the trial's retained state and the evidence and residual below. Idle service follows the existing permission. |
 
 ### Gates
@@ -139,6 +140,7 @@ after checked evidence of change.
 | ADR 0015 Prerequisites and ADR 0016 points 1 and 3 | Bound the additional state, fresh-answer residual, evidence and snapshot exceptions. |
 | Callbacks §5.1.1 and the single-threaded mount, Rx Q28, seams §5.4 | The narrower reuse gate and publication check are scoped to the direct lab owner. |
 | First mount §§2–3, 5.1–5.2, 5.5–5.11 and VL/FS §5.7 | The kept answer, the last check, checked changes, grant decisions and venue follow the trial rules. |
+| First mount §5.6 point 5, “Other handles and the node are not touched” (Firm as marked there) | The trial replaces this limit within its one context. C24.3 still protects other contexts and the pool. |
 | Volume incarnation §§5.4, 5.6 and 7 | Point to the trial record and the finder's `Stale` result. |
 | ADR and specification indexes, cache specification | Index the proposed decision and scope. |
 

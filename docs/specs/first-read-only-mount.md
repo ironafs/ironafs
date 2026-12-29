@@ -257,7 +257,7 @@ here within the account and allocate cleanup and safety storage at start.
    | Item | Where taken and what to compare | On failure |
    |---|---|---|
    | Count and admission period | Take both at the first hand-off of each proof's own 527 (5.6, point 7). Compare each pair with the owner's current values from hand-off through installation to the claim sample. | `Stale`. |
-   | Owner, connections, endpoint generation and permits | Take from each proof's qualified location pair and fileserver connection. Require the same owner and endpoint generation, live links and current permits. Recheck policy for both servers. | `Stale`. |
+   | Owner, connections, endpoint generation and permits | Take from each proof's qualified location pair and fileserver connection. Require the same owner and endpoint generation, live links and current permits. Recheck policy for both servers. | An owner refusal takes the stop path (5.4, points 4 and 5). Otherwise `Stale`. |
    | Admission, stop, lasting veto and service | At claim apply [seams §5.4 point 4](seams-and-scheduling.md#54-the-rpc-interface)'s publication checks for Open admission, stop, veto and service loss. Require a live eligible fileserver connection under [Rx §5.10 point 11](rx.md#510-the-server-role-admission-caps-overload-and-pause). | Use the stop path if the loop must end. Otherwise `Stale`. |
    | Sample, deadline and socket gap | Use the sample of point 7.2 from the same serving clock as both proofs (C37, point 8). Apply the idle owner's [socket-gap rule](callbacks.md#the-single-threaded-mount) for a fileserver result. | Apply the clock and cutoff rules. Missing fresh socket evidence gives `Stale`. |
    | Both proof expiries | The image and the open each have an expiry under [cache §5.2](cache.md#52-caps). Both must be later than the claim sample. | `Stale`. |
@@ -418,8 +418,8 @@ a server snapshot.
    reply sees a stop. Write it without asking again. Ask `stopped` before
    a write without a claim and after every write (5.5, point 5).
    Settle the write before acting on a stop found after it.
-   The last check can itself find the owner's refusal (5.2, points 7.3
-   and 7.4). That refusal takes the stop path for its `Stale` reply.
+   The last check can itself find the owner's refusal (5.2, point 7).
+   That refusal takes the stop path for its `Stale` reply.
 
    1. Take no further request and send no packet, including ACKs and
       callback replies. Arm the helper as in 5.3, point 4.
@@ -528,12 +528,12 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    of records encoded) or "not
    accepted". What the driver answers without `answer` is not settled.
    After `answer` gives a page, the driver borrows its READDIR token to
-   find the fit (fuse-codec.md, 5.5, point 12). In the lab trial of
-   ADR 0019, a local kept page has unknown kinds and skips the
-   kind call. For any other nonempty fit the driver calls
-   `directory_kinds` once with that prefix length. The core matches it
+   find the fit (fuse-codec.md, 5.5, point 12). For a nonempty fit the
+   driver calls `directory_kinds` once with that prefix length. The core matches it
    to the current held page and returns exactly that many optional kinds
-   in entry order (5.9). An absent result for an entry is `None`. Optional
+   in entry order (5.9). In the lab trial of ADR 0019, the core returns
+   unknown kinds for a local kept page without a kind RPC.
+   An absent result for an entry is `None`. Optional
    RPC failures produce unknown kinds; the normal last check still
    decides whether the page can go out. An absent held page, repeat
    call, zero or too-large prefix is `Protocol` before any kind call.

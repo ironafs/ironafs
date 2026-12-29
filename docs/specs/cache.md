@@ -110,9 +110,10 @@ fit, position and cookie encoding, including EOF.
 1. `[OWN]` Bind each open's and image's retained proof under
    [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
    Keep the image's file id, kind, extent, version and record count.
-2. `[OWN]` Choose the directory on the first accepted kept Start and
-   discard eligible open records for other directories. Release open
-   records at finish or release and pins at snapshot end, accepted
+2. `[OWN]` The first accepted kept Start fixes the directory for the run.
+   For all other directories, discard eligible open records, keep no
+   new ones and always Start fresh.
+   Release open records at finish or release and pins at snapshot end, accepted
    replacement, release or teardown. EOF leaves its pin. An image can
    outlive its filling handle.
 3. `[OWN]` Prefer the newest eligible matching image. A fill uses a free
@@ -133,9 +134,12 @@ fit, position and cookie encoding, including EOF.
 2. `[OWN]` Compare checked directory status, including the status of a
    data reply, with every held image and grant. Changed kind, version
    or extent defeats conflicting proof. Denied or undecided listing
-   defeats kept listing grants for that directory. Apply T8 to a
-   lower version than any image under wide suspicion. Otherwise apply
-   C25.4 and [ADR 0019 point 2](../adr/0019-kept-listings-lab-trial.md#decision).
+   defeats kept listing grants for that directory. Apply T8 first to a
+   lower version than any image under wide suspicion. Otherwise a listing
+   refusal under [first mount §5.8 point 2](first-read-only-mount.md#58-operations)
+   gives `Access` before a version-based `Stale`. Apply C25.4 and
+   [ADR 0019 point 2](../adr/0019-kept-listings-lab-trial.md#decision)
+   even on `Access`.
 3. `[ADR 0019 point 2: Firm]` Compare each authorised whole fetch,
    including a LOOKUP's, with every image still held that matches reader,
    generation, binding, file id, incarnation and version. Compare extent
@@ -160,9 +164,10 @@ fit, position and cookie encoding, including EOF.
    Install a fill only while its proof still passes. A failed Start
    leaves any still-live snapshot.
 2. `[ADR 0019 points 1–2: Firm]` A kept continuation with unusable proof
-   refetches the entry, address, status and whole directory, including
-   for EOF. Apply §5.6.2 to each reply. If fresh proof passes, equal
-   incarnation, version, extent and bytes permit this server-backed page
+   fetches a fresh entry and address, then follows
+   [first mount §5.8 point 2](first-read-only-mount.md#58-operations)
+   for listing, including EOF. Apply §5.6.2 to each reply. If fresh proof
+   passes, equal incarnation, version, extent and bytes permit this server-backed page
    alone under its single-use grant. The pin remains and gains no new proof.
 3. `[OWN]` Use [first mount §5.5](first-read-only-mount.md#55-what-the-driver-must-offer)
    for retry, claim and settlement. Spend any drawn mark even if the
@@ -175,9 +180,7 @@ bounded cookie and clock arithmetic.
 
 ## 7. Errors and failure
 
-`[OWN]` A denied listing grant gives `Access`. An undecided planning
-status or fetch status on kept revalidation gives `Stale` at the deciding
-reply. A kept continuation that runs out of its deadline in
+`[OWN]` A kept continuation that runs out of its deadline in
 revalidation gives `TimedOut`. The mount's terminal clock and cutoff rules
 apply. Use its other errors, including a generic early call failure and
 `Offline` for missing incarnation evidence. Call failure alone leaves
@@ -225,11 +228,11 @@ adds none.
 
 | Case | Required result and planted fault |
 |---|---|
-| CA1, fill and repeat | Compare names, order and EOF. The plain 31-base-call model gives 23 cold and 19 on repeat. Plant reuse before acceptance. |
+| CA1, fill and repeat | Compare names, order and EOF. The plain 31-base-call model gives 23 cold and 19 on repeat. Open a second directory while the first is kept and again after its last image and eligible open are gone. Require fresh Starts and no eligible record for the second directory. Plant reuse before acceptance, keeping the second directory or resetting the choice. |
 | CA2, revalidation | After expiry or a count change, equal refetch allows one page in four base calls, EOF included. Zero and negative lifetimes keep nothing. Plant status-only reuse, renewal of the pin, and keeping a zero-second promise. |
 | CA3, incarnation | In accepted entries vary one word at a time: each id or candidate id word, the site count, a used row's identity and flags, and a word of unknown meaning. Repeat after a count advance and separately with a file open. Include a caller id mismatch, T7 and T8 from handles and callers, and a release flag and an unqualified layout, each before and after record creation. Change the volume while only a file handle is open and no record exists. Drop and recreate the record after the last image and eligible open go. Try two entries in one request, a failed ticket and a difference with an unusable site. Check first mount §5.6 point 5. Plant a count filter or partial retirement. |
 | CA4, claim | Change count and period independently at each open or image 527, at settlement and at claim. Block the first send and then retry. Apply the packet cases of F92 during both drains. Exercise expiry, loss, socket gap and the stops of F96 and F97 on a local kept page. Plant starting at 533, checking just one proof or skipping either drain. |
-| CA5, rights | Check denied and undecided status at EOF. Require later revalidation, with pins left for comparison. Plant a still-usable grant. |
+| CA5, rights | At EOF a denied planning status gives `Access` without a fetch. An undecided one permits a fetch. A denied or undecided fetch gives `Access`; a granting, matching fetch can serve the page. Combine denial with higher and lower versions: T8 gives `Stale`, otherwise `Access` with the version rules applied. Require later revalidation when the pin survives. Plant a still-usable grant or reversed error order. |
 | CA6, retry and caps | A fifth pin or two ineligible-for-reclaim slots cause fresh Start. Exercise the retry in first mount §5.5 and the process byte account. Plant reuse of a mark, retry after `check` or a second write. |
 | CA7, all images | Start A and pin an image. Count a reset. B's Start returns different bytes of equal version, extent and incarnation. Repeat with expired and unpinned images, and with status that defeats the image. Require T7 before reuse or reclaim. If pressure frees a comparison image early, require fresh only. Also test lower version with and without wide suspicion and the higher-version continuation. |
 
