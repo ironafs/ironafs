@@ -16,11 +16,11 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "23a89e470466a2e40a7683da6846a9d3511ceb15",
-    "c2770e3a911ffbda4e7d57200525d6f44cca7105",
+    "da863f8ae02b69cf2bbe10fae8ea4553bb40baca",
+    "637a4b2f4cfdbaa4587397a7561c7689ded39559",
 ];
 // This snapshot is approved only in base, default and prior inventories.
-const PR_BASE_BLOBS: &[&str] = &["a644dd90baec5f249ee439738d005fd2e95df467"];
+const PR_BASE_BLOBS: &[&str] = &["23a89e470466a2e40a7683da6846a9d3511ceb15"];
 const MAIN_BLOB: &str = "d4b5008ccb74c548b1511aadd54989f98e99feed";
 const MAIN_BASE_BLOB: &str = "40f51e56645017772248ff9cc00c0bace667400b";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";

@@ -1149,13 +1149,17 @@ rules below state when an unresolved value stops an operation.
      changes a profile, a floor or a pin (N6, point 1);
    - when it expires, the next call tries the preferred variant again.
 
-   **Record for listing kinds** `[OWN]`. Use the same context, cell,
-   protocol, configuration generation and server address as for F2.
-   Key it for listing kinds, in a separate entry from F2. Share the
-   table's record size and count bounds (5.2). The record holds either
-   one recent silence or a skip memo, with the same
-   `fs.variant_memo_ttl` from the event that set it. It survives link
-   retirement. The fallback catalogue never reads it.
+   **Record for listing kinds** `[OWN]`. Until the status-bearing F2
+   table exists, the mount owns a kind-only table. It keys records by
+   credential context and generation, cell, protocol, configuration
+   generation and fileserver address and port. It admits one context
+   at a time and clears the table when the permitted context changes.
+   It holds up to 64 records of at most 128 bytes each and evicts the
+   least recently used record at the cap. Once F2 is available, use a
+   distinct kind entry under the shared bounds (5.2). Each record holds
+   one recent silence or a skip memo for `fs.variant_memo_ttl` from the
+   event that set it and survives link retirement. The fallback catalogue
+   never reads it.
 
    Count a silence only after a handed kind call on an eligible
    connection times out as in first-read-only-mount.md, 5.10,

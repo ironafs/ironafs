@@ -379,6 +379,33 @@ fn f88_local_ends_do_not_record_a_kind_failure() {
 }
 
 #[test]
+fn f88_lost_permit_does_not_record_silence() {
+    let site = Site::new();
+    let (mut owner, connection) = setup(&site);
+    queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
+    owner.turn();
+    assert!(owner.active.as_ref().unwrap().handed);
+
+    // Invalidate the handed call's permit without changing policy or admission.
+    let link = owner.links.get_mut(&connection).unwrap();
+    link.wire.permit += 1;
+    assert!(owner.admission == Admission::Open);
+    assert!(owner.machine.is_open(connection));
+    site.advance(SECOND);
+    owner.turn();
+
+    assert!(
+        owner.kind_records.0.is_empty(),
+        "permit loss recorded a kind failure"
+    );
+    assert_eq!(owner.deferred_file_retirement, None);
+    assert!(matches!(
+        take(&mut owner),
+        Batch::Local(NotSentCause::Closed)
+    ));
+}
+
+#[test]
 fn f84_f90_child_packet_in_last_drain_crosses_the_page_ticket() {
     for control in [false, true] {
         let site = Site::new();

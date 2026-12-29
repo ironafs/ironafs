@@ -1238,25 +1238,66 @@ fn outside_unmount_ends_slow_read() {
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
+/// Checks the utilities under the listing UID and returns the plain ls call bound.
+#[track_caller]
+fn check_kind_listing_commands(plain_ls: &OsStr, gnu_ls: &OsStr, find: &OsStr) -> usize {
+    let release = fs::read_to_string("/etc/os-release").unwrap();
+    let (plain_ls_version, plain_ls_bound) = match release
+        .lines()
+        .find_map(|line| line.strip_prefix("VERSION_ID="))
+        .map(|id| id.trim_matches('"'))
+    {
+        Some("24.04") => ("ls (GNU coreutils) 9.4", 31),
+        Some("26.04") => ("ls (uutils coreutils) 0.10.0", 55),
+        version => {
+            panic!("the listing command bounds need Ubuntu 24.04 or 26.04, found {version:?}")
+        }
+    };
+    for (program, version, requirement) in [
+        (
+            plain_ls,
+            plain_ls_version,
+            "plain ls uses the runner's /bin/ls",
+        ),
+        (
+            gnu_ls,
+            "ls (GNU coreutils) 9.4",
+            "ls -l needs GNU coreutils 9.4. Set IRONAFS_TEST_GNU_LS to that executable",
+        ),
+        (
+            find,
+            "find (GNU findutils) 4.9.0",
+            "find -type f needs GNU findutils 4.9.0 at /usr/bin/find",
+        ),
+    ] {
+        let output = request_output(launch(UID, GID, program, &[OsStr::new("--version")]));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.lines().next() == Some(version),
+            "{requirement}. Expected {version:?} from {program:?}, got {stdout:?}, {} and stderr {:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+    plain_ls_bound
+}
+
 #[test]
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn f80_nested_kernel_commands_get_kinds_within_call_bounds() {
+    let gnu_ls = env::var_os("IRONAFS_TEST_GNU_LS").unwrap_or_else(|| OsString::from("/bin/ls"));
+    let plain_ls = OsStr::new("/bin/ls");
+    let find = OsStr::new("/usr/bin/find");
+    let plain_ls_bound = check_kind_listing_commands(plain_ls, &gnu_ls, find);
     let action = "model-kinds";
     let fixture = Fixture::new();
     let parent = boot(&fixture, action);
     let directory = fixture.mount.join("kinds");
     let expected: Vec<_> = (0..128).map(|index| format!("kind{index:03}")).collect();
-    let release = fs::read_to_string("/etc/os-release").unwrap();
-    let plain_ls_bound = if release.lines().any(|line| line == "VERSION_ID=\"24.04\"") {
-        31
-    } else {
-        55
-    };
-    let gnu_ls = env::var_os("IRONAFS_TEST_GNU_LS").unwrap_or_else(|| OsString::from("/bin/ls"));
     for (index, program, args, bound) in [
-        (0, OsStr::new("/bin/ls"), &[][..], plain_ls_bound),
+        (0, plain_ls, &[][..], plain_ls_bound),
         (1, gnu_ls.as_os_str(), &["-l"][..], 1_060),
-        (2, OsStr::new("/usr/bin/find"), &[".", "-type", "f"][..], 39),
+        (2, find, &[".", "-type", "f"][..], 39),
     ] {
         let ready = format!("kinds-ready-{index}");
         let go = format!("kinds-go-{index}");

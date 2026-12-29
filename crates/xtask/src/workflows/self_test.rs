@@ -648,7 +648,14 @@ pub(super) fn approved_base(source: &str) -> Result<String, Error> {
 /// Approved base workflows pass in base and default inventories and are refused as candidates.
 fn check_approved_bases(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
     let [pr, main] = SPLIT;
-    let base = approved_base(PR)?;
+    let base = replace(
+        "approved PR base without listing-kind kernel cases",
+        PR,
+        r"            acceptance::f80_nested_kernel_commands_get_kinds_within_call_bounds
+            acceptance::f87_kernel_listing_continues_after_one_lost_kind_request
+",
+        "",
+    )?;
     let base_main = approved_base(MAIN)?;
     let base_main = ("ci-main.yml", base_main.as_str());
     let (base_without_ci_ok, _) = base
