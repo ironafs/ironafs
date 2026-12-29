@@ -796,12 +796,12 @@ encoding is the simulator's specification's.
        function whose own parameter list crosses or is left open is not
        read as a definition, so the check fails reporting the sampling
        function missing rather than with the failure naming the list.
-     - **The allowance sits on the sampling function only.** Both
-       constructors are also on the lint's disallowed-paths list, which
+     - **The allowance sits on a listed function only.** Both
+       constructors are also on Clippy's `disallowed_methods` list, which
        flags every use of the paths and knows nothing of the rule above;
        it is a second net only. The check fails if an allowance for
-       either path sits anywhere but on the named function: on a second
-       function, a module, an `impl` or the crate. The list is the root
+       either path sits anywhere but on the named sampling function or
+       the listed mount pause below. The list is the root
        `clippy.toml`'s. Clippy reads the nearest `clippy.toml` whole, and
        inside `ironafs-time` the paths name nothing, so `ironafs-time` has
        its own file: the root file without the two constructor bans, and
@@ -825,7 +825,7 @@ encoding is the simulator's specification's.
        parameter or pattern binding sharing the fresh sample's name; a
        constructor before the binding; a constructor whose `from` is
        another parameter; a constructor called outside the sampling
-       function, and in `ironafs-time` outside its definition; a second
+       function, and in `ironafs-time` outside its definition; an unlisted second
        function in the same crate with its own allowance; a module-level
        allowance; the constructor carried out of the sampling function by
        a closure and by a function pointer, or inside a macro call; a
@@ -909,11 +909,13 @@ encoding is the simulator's specification's.
 
    **Mount pause exception (5.7a, point 3).** The code change must list
    one additional private function by full path in `cargo xtask check-seams`,
-   in the direct owner. Refuse calls outside that owner's idle path.
+   in the direct owner. Permit its `clippy::disallowed_methods` allowance.
+   Refuse a call to it from any function other than the one idle step that
+   the list names beside it.
    Only there may a constructor take the same fresh full sample as
-   `now` and `from`. Refuse a supplied sample or deadline, an indirect
-   constructor call, or any use of the constructed deadline except as
-   the local argument to `Clock::wait`. Require an outcome-only return.
+   `now` and `from`. Refuse any `&mut`, `Stamp` or `Deadline` parameter,
+   an indirect constructor call, or any use of the constructed deadline
+   except as the local argument to `Clock::wait`. Require an outcome-only return.
    Neither time value may be published or passed back to a request.
    Keep the existing list and arrival rules for every other constructor.
 
@@ -2423,7 +2425,8 @@ the wait. Use it only on a turn that can serve every included role.
    minute. Bring misses to the owner.
 
 2. **Due times and active requests.** Run one bounded owner turn
-   (5.4, point 4) before the device check and before local completions.
+   (5.4, point 4) before the device check and before local completions
+   on a continuing loop (first mount 5.5, point 5).
    Run due work before waiting. Take a fresh full sample before each
    wait and on return. Apply cutoff, terminal faults, count and doubt
    rules, then stop, before computing an interval or dispatching work.
@@ -2439,20 +2442,19 @@ the wait. Use it only on a turn that can serve every included role.
    under 5.4, point 5. The loop reads the next device frame only after settling
    the current request. INTERRUPT is then ignored, and FORGET, RELEASE
    and DESTROY are served in sequence (first mount 3.1, 5.3 and 5.4).
-   Device end is seen on a refused write or the next receive. Keep
-   the final fresh claim and one-write rule and the existing helper
+   Keep the final fresh claim and one-write rule and the existing helper
    and lab cutoff (first mount 5.2, points 7–9, and 5.11). A stop or
    expired deadline forbids claiming a success. Host delay after
    claim remains the residual recorded in first mount 5.2.
 
 3. **Short pause.** Floor the positive interval for row 31. If less
    than 1 ms fits, or a turn makes no progress as in point 6, use one
-   private function of the owner. It takes and checks its own full
-   sample as in point 2. If a pause is still needed, it builds the local
-   deadline and waits with `Clock::wait` and the stop watch. Use the
-   clock of the earliest due instant if that ends the pause sooner
-   than 1 ms awake. Keep the
-   original due times. Return only the outcome. No `Deadline` or `Stamp`
+   private function of the owner. It checks its own full sample against
+   read-only inputs and returns a turn or stop outcome if point 2 calls
+   for either. Otherwise it builds the local deadline and waits with
+   `Clock::wait` and the stop watch. The pause lasts at most 1 ms awake
+   and never beyond the earliest due time. Use that due instant's clock
+   if it ends the pause sooner. Return only the outcome. No `Deadline` or `Stamp`
    leaves the function (5.3, point 2). Readiness can wait through the
    short pause plus host delay.
 
@@ -2482,11 +2484,14 @@ the wait. Use it only on a turn that can serve every included role.
    stream pair with a sole writer. To stop or close the writer, latch
    stop and signal the stop watch first. Try one nonblocking byte for
    a wake. A full buffer coalesces it; another write failure closes the
-   writer. Stop first on the latch, byte, EOF or hangup, even after
-   interruption or with all roles ready. End service on a terminal
-   state of the device, socket or stop channel. Device EOF or error,
-   hangup or invalidity, and socket hangup or invalidity end the loop.
-   First mount 5.4 gives the stop and exit rules. On a live UDP socket's
+   writer. Stop first on the latch or byte, even after interruption or
+   with all roles ready. On device `POLLERR` or `POLLHUP`, receive once
+   without waiting. A length of 0 or `ENODEV` names the end of the
+   device. Any other error on that read is a receive error. A request
+   that arrives is served, and an empty read is no progress. Device
+   invalidity, socket hangup or invalidity, and the stop channel's
+   EOF or hangup are wait failures. First mount 5.4 gives the stop
+   and exit rules. On a live UDP socket's
    error flag without readability, attempt one nonblocking receive to
    take the pending error. A receive that returns the error is
    progress.
@@ -2507,10 +2512,15 @@ the wait. Use it only on a turn that can serve every included role.
    late return and repeated interruption, short pauses, faults and
    resume (point 4), and stop in every wait and dispatch state. Plant
    requesting 251 ms in quiet idle, skipping the pre-wait doubt check,
-   reusing the pre-wait sample on return, and running ready work before
-   checking stop, each alone.
+   reusing the pre-wait sample on return, running ready work before
+   checking stop, skipping the owner turn before a device check, taking
+   the time left to a boot due time on the awake clock across a suspend,
+   skipping the short pause on no-progress readiness or interruption,
+   and using 1 ms awake when a boot due instant is under 1 ms, each alone.
    The `check-seams` self-test `mount_pause_keeps_its_deadline` also
-   plants returning the constructed deadline.
+   plants returning the constructed deadline, calling the pause from
+   another function, accepting a supplied `Stamp`, and taking an
+   `&mut` parameter.
 
 ### 5.8 A worked operation
 
