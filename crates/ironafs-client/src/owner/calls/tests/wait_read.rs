@@ -25,8 +25,8 @@ use ironafs_time::{
 use crate::{
     CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, WaitRead,
     owner::{
-        tests::{LOCAL, Site, Socket},
-        transport::tests::send_limit::{FILE, LOCATION, Stop, checked_send, stopped},
+        tests::{LOCAL, Site, Socket, Stop},
+        transport::tests::send_limit::{FILE, LOCATION, checked_send, stopped},
     },
 };
 
