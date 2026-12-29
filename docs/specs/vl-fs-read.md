@@ -1301,7 +1301,11 @@ function, the rights report (point 4), which reads only `caller_access`.
 9. **M2a and the null class.** Over the null class every reply is a hint
    (N5, point 2). C20 requires fresh use, with the listing exception
    proposed in [ADR 0018](../adr/0018-kept-listings-lab-trial.md).
-   On a real cell in M2a a grant is minted for one request and used once.
+   On a real cell in M2a, mint the grant from the request's own fresh
+   replies and use it once before the request deadline, without relying
+   on a promise. This includes fresh pages and equal refetches in the
+   trial. Only grants kept for later pages in the trial may be reused.
+   C23 point 1 and the 30 s cap apply only to those grants.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
 

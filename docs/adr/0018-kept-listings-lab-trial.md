@@ -49,7 +49,8 @@ one read/write volume, synthetic data and the owner's approval for each run.
    > EOF. An image may outlive the handle that filled it, within the
    > specification's bounds. C18, C19 and C33.7 still apply. Each
    > open is fresh. A page needs a current listing grant under C22, C23
-   > and C32. Apply the single-threaded mount's count. Every status,
+   > and C32. C23 point 1 applies only to grants kept for later pages.
+   > Apply the single-threaded mount's count. Every status,
    > location and grant observation used without a fresh check, including
    > the data reply supplying an image promise, expires 30 boot-clock
    > seconds after its own first send, or at the promise's earlier end.
@@ -86,8 +87,8 @@ one read/write volume, synthetic data and the owner's approval for each run.
 
 ## Consequences
 
-- The trial has no network watch. An observed network or address change
-  advances the count. A personal mount must first specify the watch.
+- The trial has no network watch. Count observed changes to the client's
+  own addresses or routes. A personal mount must first specify the watch.
 - An unseen change of network, contents, rights or volume can leave old
   proof usable at claim for up to 30 boot seconds from the original sends.
   A submitted write can finish later. A listing may continue until it ends
@@ -129,6 +130,7 @@ identify the affected passages while this ADR is proposed.
 | Passages inspected | Application of this proposal |
 |---|---|
 | ADR 0004 overview, core C20/C22.6–7 and operations O50.1 | Record the trial-only exception in the status and C20/C22 notes on approval. Ordinary anonymous acceptance stays fresh under O50.1. |
+| ADR 0004 C23 point 2 | Without a watch the trial fences only observed changes to the client's own addresses or routes. |
 | ADR 0016 status, points 1 and 3 and supersession table; ADR 0015 lab Prerequisites and revisit trigger; ADR and spec indexes | Apply points 1–4 and the status notes at approval. ADR 0016 point 2 and ADR 0015 points 1–6 keep their scope. |
 | [First mount](../specs/first-read-only-mount.md) §§1, 5.2, 5.5–5.11; [user instructions](../first-mount.md) | §§1 and 5.9 point to the trial. Reconcile §5.2 points 2, 5 and 7 (clock failure, local pages, claim), §5.5 point 2 (`Again`), §5.6 point 5 (retirement), §5.7 point 4 (open state), §5.10 points 3 and 7 (idle), and §5.11 point 6 (retention). The instructions still describe the fresh modes. |
 | [VFS](../specs/vfs-contract.md) §5.5 point 3 and §5.6 point 7; [directory format](../specs/directory-format.md) §§2 and 5.6 | VFS points to the trial's snapshot endings and preserves the checked names and existing error values. The directory format and the uncached entry count still apply in their existing scope. |

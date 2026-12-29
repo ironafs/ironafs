@@ -139,9 +139,9 @@ proof to EOF as to a page with entries.
    (volume-incarnation §5.6 point 8). Otherwise a fall below an image
    drops the directory's images and ends all its kept snapshots with
    `Stale` (C25.4). Status alone cannot prove T7.
-   Compare any fully checked whole fetch under the reader's grant with
-   still reusable images of that directory and version too. Different
-   bytes with matching incarnation give T7 (§5.6.3 point 3).
+   Compare each fully checked whole fetch under the reader's grant with images
+   of that directory and version reusable when the request began. With
+   matching incarnation, different extent or bytes give T7 (§5.6.3 point 3).
 4. Follow [the mount rule](callbacks.md#the-single-threaded-mount).
    First mount §5.6 point 7's count-free location tickets suffice for
    ordinary fresh operations. For kept pages and reusable grants the
@@ -176,15 +176,17 @@ proof to EOF as to a page with entries.
 4. Encode, drain and apply the mount rule through the final claim sample
    (first mount §5.2 point 7.2). Then check deadline, cancellation, permit,
    readiness, live handle, reservation or cookie and §5.6.2 authority
-   before writing. Compare counts and §5.2 ages for all proof used.
-   For a local page include image, locations and grant. After equal
-   refetch check only fresh proof for count and age. The old pin fixes
-   identity and contents. Expiry at claim fails the fence. Check refusals
-   on their deciding evidence even after retirement.
-   For §5.2 point 4's retry, `Again` claims nothing. Discard the
-   encoding, settle unaccepted and free reservations. Keep the reply slot,
-   deadline and attestation. Spend any drawn mark, draw anew for Start
-   and keep the live cookie and pin for continuation. Never retry a write.
+   before writing. Compare every count supporting this page. For reused
+   proof (image, locations and grant), expiry at claim under §5.2 point 3
+   fails the fence. After equal refetch use only the four fresh replies'
+   fence, count, permit, deadline and [single-use grant](vl-fs-read.md#57-operation-grants) (point 9).
+   Neither promise expiry nor the 30 s cap applies. The pin fixes identity
+   and contents. Check refusals on their deciding evidence even after retirement.
+   For §5.2 point 4's retry, `Again` claims nothing. Discard the encoding,
+   settle unaccepted and free reservations. Keep the reply slot, deadline
+   and attestation. Spend any drawn mark. Start draws anew and tries a
+   fresh fill if room and guards permit, else an unkept fresh enumeration.
+   A continuation keeps its live cookie and pin. Never retry a write.
    Record only accepted entries. An uncertain write ends the mount.
 5. Preserve `arrive` and `attest`. Settle each attempt once. Run `end` once.
    Before enabling the trial reconcile these first-mount rules for it:
@@ -267,12 +269,12 @@ Use the existing wire and directory targets.
 | Case | Required result and planted fault |
 |---|---|
 | CA1, fill and local Start | Qualify promises. Expect 23 calls cold, 19 repeat versus 31 fresh, same names and EOF. Plant reuse before acceptance. |
-| CA2, expiry or changed count | Even at EOF, equal refetch serves one page. Later pages refetch. A higher version ends just that snapshot. Plant status-only reuse or checking the pin's old age or count after refetch. |
+| CA2, expiry or changed count | Equal refetch serves one page. With a 0 s promise the listing finishes at four calls per page through EOF. A higher version ends just that snapshot. Plant status-only reuse or checking the pin's old age or count after refetch. |
 | CA3, incarnation | A separate 527 differs. Advance once, drop images and end both kept listings before replying. Repeat with only an older open grant. A stable new fill succeeds. Plant ending only the asking handle or lending the old grant. |
 | CA4, fence | Change count between 527 and install, after staging or at the claim sample. Repeat during refetch. Reject earlier proof. Plant starting at 533 or checking only at install. |
 | CA5, age and rights | Reach expiry at claim despite a younger open or location. Refuse or leave `l` undecided at status or refetch on EOF. Plant renewal, borrowing a revoked grant or returning `Stale` for refusal. |
 | CA6, retry and slots | A fifth pin or a fill with only valid unpinned slots goes fresh. Fence retained and fresh proof separately. Allow one fresh retry. Plant overwriting a valid image, recycling a mark or repeating a write. |
-| CA7, versions | Lower status ends both kept listings at equal count, all volume handles under wide suspicion. Equal-version extent change blocks reuse. Confirm T7 on differing refetch or another checked fetch that conflicts with a reusable image. End sibling and file handles. Plant T7 on status alone or a crossed refetch, or ignore changed bytes of equal length. |
+| CA7, versions | Lower status ends both kept listings at equal count, all volume handles under wide suspicion. Equal-version extent change blocks reuse. Confirm T7 on differing refetch or a checked fetch conflicting with an image reusable at request start, even if status defeated it. End sibling and file handles. Plant T7 on status alone or a crossed refetch, or ignore changed bytes of equal length. |
 
 ## 11. Revisit if
 
