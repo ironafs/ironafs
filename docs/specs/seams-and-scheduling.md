@@ -48,7 +48,7 @@ Points 1 and 3 to 6:
 
 ADR 0004, C4 (**Working**), point 1, its first sentence; point 3, the
 first sentence of its `ironafs-disk` paragraph; point 4, its first, third,
-fifth and sixth items, the sixth's first sentence; point 7, its third
+sixth and seventh items, the seventh's first sentence; point 7, its third
 sentence:
 
 > **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
