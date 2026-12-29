@@ -74,6 +74,16 @@ gained the closed list of crates that `ironafs-rx` may depend on. Neither
 says which packets count, and the count is one integer that takes no storage
 per packet. READ by the maintainer's session; round 6 was not repeated.
 
+**Carried forward over #642.** `main` moved to
+`0e65ced3a17735e647d66e4e21e9ff25e58cb404`. The join (`158cfecd`, tree
+`6889ef51e3ab65caebdcc64bb83bc3daf023ab65`) had no conflict, and this
+change's added and removed lines are the same as before it. #642 shares only
+`callbacks.md` with this change and adds what one lab run observed (CB3, Q1).
+It changes no rule. The breaks and the reset it saw all count under this
+change's table, and its finding that a loss before Rx can go unseen agrees
+with the rule that an empty socket proves no more than that. READ by the
+maintainer's session; round 6 was not repeated.
+
 ## Findings and what became of them
 
 | Finding | Origin | Kind | Disposition |
