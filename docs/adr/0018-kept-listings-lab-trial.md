@@ -89,13 +89,12 @@ one read/write volume, synthetic data and the owner's approval for each run.
 
 - The trial has no network watch. Count observed changes to the client's
   own addresses or routes. A personal mount must first specify the watch.
-- An unseen change of network, contents, rights or volume can leave old
-  proof usable at claim for up to 30 boot seconds from the original sends.
-  A submitted write can finish later. A listing may continue until it ends
-  or the lab sending mark (at most 90 seconds from lab start). Each
-  revalidated page costs four calls, one more than locations and status
-  alone. Replacement can escape detection if rights, location, version,
-  extent and all bytes still match.
+- Network, contents, rights or volume can change unseen. After a restart
+  a server may delay its reset for a 65538 reply we never send. At claim,
+  kept proof must be younger than 30 boot seconds from its first send.
+  Writes may finish later. Listings may run to the lab sending mark (≤90 s
+  from start). Each refetch costs four calls, one more than locations and
+  status. Equal rights, location, version, extent and bytes can hide replacement.
 - C13, C16, C18, C19, C22.1–6 and C24 keep their authority and fencing
   rules. ADR 0016's incarnation checks and ADR 0015's admission and
   reviewed-evidence gates still apply. C20 and O50.1 otherwise still

@@ -674,23 +674,22 @@ First-read builds keep 5.1.1 and ADR 0015. The daemon waits on [Rx Q28](rx.md#13
 **One checked count for the run.** Raise it on each of these events
 before use, reply, acknowledgement, refusal, discard or the next input.
 
-- **Receive.** Count possible initiator DATA once before routing or admission.
-  Apply 5.1.1 point 2's type and direction test even if malformed, cut before
-  type, missing direction or over limit. Only its exact 65538 qualifies today.
-  206 and 212 join when Q1 fixes their whole requests. Exempt a qualified
-  question only if answered, held for reply or a copy of one already answered.
-  Count before refusal or unanswered discard, even after a hold. Count and
-  apply all breaks and resets (205 even if silent, 211, 213 and §5.6 point 11).
+- **Receive.** Count from octets alone before Rx judges the packet.
+  Only §5.1.1 point 2's exact 65538 datagram is exempt, even on refusal,
+  drop or purge. 206 and 212 join when Q1 fixes their whole requests.
+  Count all other possible initiator DATA once by type and direction,
+  even if malformed, cut before type, missing direction or over limit.
+  Count and apply all breaks and resets (205 even if silent, 211, 213 and §5.6 point 11).
 - **Loss.** Raise immediately on reported receive loss, before losing
   or freeing an incomplete request (including expiry) and before
   stopping reads where input can be lost.
-- **Time.** Even a local request runs the [owner's `turn()`](seams-and-scheduling.md#54-the-rpc-interface).
-  Sample at entry, after waits and after each datagram. Check every owner
-  sample before use. The first sets the baseline. Compare `Stamp.episodes`
-  and `Stamp.doubt.boot` with the last checked sample. Both only rise, so
-  the next check covers samples a helper does not return. Advance on either
-  rise or a turn age of at least 1 boot second. Apply due expiry. Only entry
-  resets turn age. Check and count heartbeat recovery (§7 point 5) there before any send.
+- **Time.** Even local requests run the [owner's `turn()`](seams-and-scheduling.md#54-the-rpc-interface).
+  Sample at entry, after waits and after each datagram. Before use compare
+  each owner sample with the last checked. The first sets the baseline.
+  `Stamp.episodes` and `Stamp.doubt.boot` only rise, covering samples a helper
+  never returns. Advance on either rise or a turn age of at least 1 boot second.
+  Apply due expiry. Only entry resets turn age. Count heartbeat recovery
+  (§7 point 5) once at entry before any send. Publication never recounts that gap.
 - **Change.** Count observed changes to the client's own addresses or routes,
   [checked incarnation differences T1–T4](cache.md#562-evidence-age-and-suspicion), entry to closing and service stop.
 
@@ -714,9 +713,9 @@ loss before Rx and undetected short sleeps under TC2 in the mount's part of Q28.
 |---|---|---|
 | Two resets | Reset, keep a new answer, reset again. Fail it before replying, even for silent 205. | Count only the first reset. |
 | In flight | Send, receive a break, then the result. Discard and retry within deadline. Repeat with a retransmission, and with a clock episode first seen at post. | Replace the first count. |
-| Refused input | Fail earlier claims for a refused multipart start, malformed break, channel 1, cut type, missing direction or a fresh 65538 dropped unanswered in a drain, over quota or after a hold. | Require admission or exempt every 65538. |
-| Quiet server | Interleave late ACKs, PING, duplicate replies and qualified questions answered, held for reply or copied from an answered call. Finish through EOF. ABORT, BUSY and silence separately leave the count alone. | Count every drop or failed call. |
-| Loss | Expire a prefix at claim, stop and resume reads, refuse at a limit or report loss. Fence before free, stop, BUSY or discard, immediately on report. | Wait for completion. |
+| Refused input | Fail earlier claims for a refused multipart start, malformed break, 65538 on channel 1, cut type or missing direction. | Require admission or exempt 65538 by number. |
+| Quiet server | Drop an exact 65538 and its repeat in drains. Try quota refusal and reply purge. Finish through EOF at unchanged count amid late ACKs, PING and duplicate replies. ABORT, BUSY and silence separately leave it unchanged. | Count every drop or failed call. |
+| Loss | Expire a prefix at claim, stop and resume reads, refuse a possible break at a limit or report loss. Fence before free, stop, BUSY or discard, immediately on report. | Wait for completion. |
 | Flood | Repeated full drains fail within bounds. | Treat the limit as empty. |
 | Kept use | Repeat losses between pages. Only fresh validation after the last loss can pass. | Check flights only. |
 | Clock gap | First see a wall jump past threshold after idle wait or at claim, boot doubt alone, or a 1 s turn gap in flight. Fail old proof. | Compare only at turn entry. |
