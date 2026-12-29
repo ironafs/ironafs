@@ -3298,10 +3298,12 @@ no macOS or Windows component's status: that is the owner's (below).
   eligible pause to use the socket. After any other supported outcome the
   next pause is on the clock, unless an ordinary receive for a live
   handed call has consumed a datagram. Before, a timeout had no such
-  exception. The rest of the sheet edit says that the row is implemented
-  and that its fuzz target is registered. Point 5.2 records the one
-  Linux declaration that both C libraries share for row 30 and keeps the
-  native check on each target. The owner accepts this amendment by
+  exception. The rest of the sheet edit names the receive as a bounded
+  batch and says that the row is implemented and that its fuzz target is
+  registered. Point 5.2 records the one Linux declaration that both C
+  libraries share for row 30: its two types are the same for both. The
+  native check on each target still has to prove it, and point 5's
+  trigger for row 23's own declarations stays. The owner accepts this amendment by
   approving the merge.
   - **Order.** The call was written on an unpublished local branch
     before the row was accepted, against point 7 and ADR 0011, decision
@@ -3323,7 +3325,8 @@ no macOS or Windows component's status: that is the owner's (below).
     §§2.1, 3.2 and 5.4 point 5, coding standards rule 18,
     `docs/specs/first-read-only-mount.md` §5.11 and `docs/specs/rx.md` Q6.
     ADR 0017 is unchanged: its target is now registered. ADR 0004 C5.5
-    names the mechanism only. Seams Q14 stays open: this wait serves the
+    names the mechanism only. Point 5.2's other uses, rows 7 and 23, are
+    unchanged. Seams Q14 stays open: this wait serves the
     direct owner, not the daemon. The repeat of the rejected-ingress
     check on x86-64 is recorded as MISSING.
   - **Review.** The [review record](../reviews/2026-12-28-626-socket-wait.md)
