@@ -9,7 +9,7 @@ Class S: this changes which packets from the network make a running read fail. R
 - Head of review round 3: `0454133b749818a73bc6047e63ef31bc46c13cdc`, tree `49db474faf8b835cab7caae57d822f189acc6a6b`
 - Head of the code, after the repairs from the consistency pass: `4c6dc30b656b1853c1b13833984c7af98c53c1a0`, tree `8b00574fb0ea8719373816ef0229e6c1cf5fcf2d`
 - Trial join, on which the whole-change read and the consistency pass ran: `cbb6b33c60f0ab50a3188da9fbf13208d7ddef81`, tree `947a10961025401d89f6e31f78261e37d8004833`. Its base is `55e8e6b23b0b5c6620058715851ce3f871c8b1cd`, tree `22add214913834c3b7e3af6712dc81199acb49d6`: `main` with the texts of #631 and #633, which had not landed.
-- Join for the merge: `98a1bc5906a7ab93321ae88884a808e187d7a05d`, with `main` at `6ba61f1775c83637c71ce00b5de7f71dfd86ba5e`.
+- Join for the merge: `63538c914f54b04649e1e98a20906bd7e54528e3`, with `main` at `a248eb4856c95a4cfb965ba05d1df203825850a7`. An earlier one, `98a1bc5906a7ab93321ae88884a808e187d7a05d`, was with `main` at `6ba61f1775c83637c71ce00b5de7f71dfd86ba5e`.
 
 ## What changes
 
@@ -147,13 +147,15 @@ The workflow asks for it in a fresh session, because `main` was joined after rev
 
 It started the tests of `ironafs-rx` and `ironafs-client`. The command ended with code 0 but printed no test summary, so this record does not count it as a test run. It did not run the flood test or any test that needs Linux.
 
-**Carrying it forward.** The join for the merge is `98a1bc5906a7ab93321ae88884a808e187d7a05d`, tree `ac115bbff6e8d5223f5a32a01011ab4b6f44fd3f`, with `main` at `6ba61f1775c83637c71ce00b5de7f71dfd86ba5e`, tree `1e1472a94daaee759e0fbb0c1370879ca3a16071`. The trial join was never pushed. The difference of the whole change is byte for byte the one that was read. `main` differs from the trial base in six documents and in no code: #642 added what a lab run showed of servers, and #643 landed the text of #631 with two more paragraphs in its record. `rx.md` and `first-read-only-mount.md` are the same as at the read. In `callbacks.md` only #642's observations are new; the table that this code implements is unchanged, and the breaks and the reset seen in the lab all count under it. READ by the maintainer's session; the whole-change read was not repeated.
+**Carrying it forward.** The first join for the merge was `98a1bc5906a7ab93321ae88884a808e187d7a05d`, tree `ac115bbff6e8d5223f5a32a01011ab4b6f44fd3f`, with `main` at `6ba61f1775c83637c71ce00b5de7f71dfd86ba5e`, tree `1e1472a94daaee759e0fbb0c1370879ca3a16071`. The trial join was never pushed. The difference of the whole change is byte for byte the one that was read. `main` differs from the trial base in six documents and in no code: #642 added what a lab run showed of servers, and #643 landed the text of #631 with two more paragraphs in its record. `rx.md` and `first-read-only-mount.md` are the same as at the read. In `callbacks.md` only #642's observations are new; the table that this code implements is unchanged, and the breaks and the reset seen in the lab all count under it. READ by the maintainer's session; the whole-change read was not repeated.
+
+The second join is `63538c914f54b04649e1e98a20906bd7e54528e3`, tree `0b3109701848b3eaf9240cc34858c9810178c1ac`, with `main` at `a248eb4856c95a4cfb965ba05d1df203825850a7`, tree `df3862dfc26127688ec257e8d0dd202da2a096f5`. #644 added the wait for the mount, in code. The difference of the whole change is again byte for byte the one that was read, and the two changes have no file in common. The one path from this code to what #644 changed is `poll_read` in `ironafs-os`, which the UDP socket calls. There #644 moved the layout check and the decoding of the three error flags into shared functions; the call, its results and its errors are the same. Nothing calls the new wait. READ by the maintainer's session; the whole-change read was not repeated.
 
 ## Consistency pass
 
-Commit: 98a1bc5906a7ab93321ae88884a808e187d7a05d
+Commit: 63538c914f54b04649e1e98a20906bd7e54528e3
 
-The report is `cargo xtask reuse-report 6ba61f1775c83637c71ce00b5de7f71dfd86ba5e..98a1bc5906a7ab93321ae88884a808e187d7a05d`, with floor 40 and at most 5 candidates for each definition. It was made and checked at the trial join, `55e8e6b23b0b5c6620058715851ce3f871c8b1cd..cbb6b33c60f0ab50a3188da9fbf13208d7ddef81`. It has 58 added or changed definitions, and there is one line for each. Where lower matches were left out, the line says how many.
+The report is `cargo xtask reuse-report a248eb4856c95a4cfb965ba05d1df203825850a7..63538c914f54b04649e1e98a20906bd7e54528e3`, with floor 40 and at most 5 candidates for each definition. It was made and checked at the trial join, `55e8e6b23b0b5c6620058715851ce3f871c8b1cd..cbb6b33c60f0ab50a3188da9fbf13208d7ddef81`. It has 58 added or changed definitions, and there is one line for each. Where lower matches were left out, the line says how many.
 
 First seat: `gemini:gemini-4-neon-high`, effort high, wrote the list and then its update. Second seat: `claude-code:claude-opus-5-6`, in a session apart from the maintainer's, at its lane's default effort (not reported), checked it under the fallback of "The second seat"; why no independent family took this seat is under "Seats". Both pins are uncalibrated on IronAFS for this pass. The candidates that were inspected are named in the lines.
 
