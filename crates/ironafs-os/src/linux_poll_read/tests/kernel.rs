@@ -14,33 +14,13 @@ use std::net::UdpSocket;
 use std::os::fd::AsFd;
 
 use super::super::poll_read;
-use crate::clock::OsClock;
-use crate::linux_clock::read_clock;
 use crate::poll_read::{PollRead, PollReadError};
-
-/// Upper bound (2 seconds in nanoseconds) for bounded loopback polls under
-/// CI load.
-const LOOPBACK_DEADLINE_NANOS: u64 = 2_000_000_000;
+use crate::tests::poll_mount::{LOOPBACK_DEADLINE_NANOS, awake_now, wait_until_readable};
 
 fn loopback_udp() -> UdpSocket {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_nonblocking(true).unwrap();
     socket
-}
-
-fn awake_now() -> u64 {
-    read_clock(OsClock::Awake).unwrap()
-}
-
-fn wait_until_readable(socket: &UdpSocket) {
-    let deadline = awake_now().saturating_add(LOOPBACK_DEADLINE_NANOS);
-    loop {
-        match poll_read(socket.as_fd()) {
-            Ok(PollRead::Readable) => return,
-            Ok(PollRead::TimedOut | PollRead::Interrupted) if awake_now() < deadline => {}
-            other => panic!("expected PollRead::Readable within deadline, got {other:?}"),
-        }
-    }
 }
 
 #[test]

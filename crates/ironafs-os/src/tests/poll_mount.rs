@@ -1,16 +1,36 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Native fixtures for the descriptors shared by both mount wait tests.
+//! Native test fixtures for the Linux descriptor waits.
 
 use std::io::{Read, Write};
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
-use crate::{OsClock, PollMount, PollMountFlags, poll_mount, read_clock};
+use crate::{OsClock, PollMount, PollMountFlags, PollRead, poll_mount, poll_read, read_clock};
 
 pub(crate) const WAKE_TIMEOUT_MS: i64 = 250;
+
+/// Upper bound in nanoseconds for bounded loopback polls under CI load.
+pub(crate) const LOOPBACK_DEADLINE_NANOS: u64 = 2_000_000_000;
+
+pub(crate) fn awake_now() -> u64 {
+    read_clock(OsClock::Awake).unwrap()
+}
+
+/// Waits for the UDP datagram to be queued without consuming it.
+#[track_caller]
+pub(crate) fn wait_until_readable(socket: &UdpSocket) {
+    let deadline = awake_now().saturating_add(LOOPBACK_DEADLINE_NANOS);
+    loop {
+        match poll_read(socket.as_fd()) {
+            Ok(PollRead::Readable) => return,
+            Ok(PollRead::TimedOut | PollRead::Interrupted) if awake_now() < deadline => {}
+            other => panic!("expected PollRead::Readable within deadline, got {other:?}"),
+        }
+    }
+}
 
 pub(crate) fn stream_pair() -> (UnixStream, UnixStream) {
     let (reader, writer) = UnixStream::pair().unwrap();
@@ -65,6 +85,11 @@ impl PollPeers {
     }
 
     #[track_caller]
+    pub(crate) fn wait_for_udp(&self) {
+        wait_until_readable(&self.udp.0);
+    }
+
+    #[track_caller]
     pub(crate) fn assert_payloads(&self, [udp, stop, network]: [bool; 3]) {
         let mut byte = [0];
         for (ready, mut reader, expected) in
@@ -96,6 +121,11 @@ pub(crate) fn assert_ready_before_bound(
         boot_ns < 200_000_000,
         "wake took {boot_ns} ns for {expected:?}"
     );
+    assert_ready(result, expected);
+}
+
+#[track_caller]
+pub(crate) fn assert_ready(result: PollMount, expected: [bool; 4]) {
     let PollMount::Ready(roles) = result else {
         panic!("expected readiness {expected:?}, got {result:?}");
     };

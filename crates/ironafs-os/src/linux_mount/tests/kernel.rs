@@ -18,10 +18,10 @@ use std::thread;
 use std::time::Duration;
 
 use crate::dump::harness::{Command, NOBODY, PrivateDir, own_status, status_ids};
-use crate::mount_fuse;
 use crate::tests::poll_mount::{
-    PollPeers, WAKE_TIMEOUT_MS, assert_ready_before_bound, elapsed, now,
+    PollPeers, WAKE_TIMEOUT_MS, assert_ready, assert_ready_before_bound, awake_now, elapsed, now,
 };
+use crate::{PollMount, PollMountFlags, mount_fuse};
 
 /// `CAP_SYS_ADMIN` in `/proc/self/status`'s effective capability mask.
 const CAP_SYS_ADMIN: u64 = 1 << 21;
@@ -192,7 +192,7 @@ fn poll_mount_wakes_for_real_device_requests() {
     let device_only = [true, false, false, false];
     // Establish that INIT is queued before testing ready-on-entry. Only
     // the following read can consume the request.
-    assert_mount_wake(&peers, &device, device_only);
+    wait_for_device_request(&peers, &device);
     assert_mount_wake(&peers, &device, device_only);
     fuse::serve_init(&device);
 
@@ -203,26 +203,51 @@ fn poll_mount_wakes_for_real_device_requests() {
         thread::sleep(Duration::from_millis(10));
         assert_root_attributes(&requester_path);
     });
-    let start = now();
     arm.send(()).unwrap();
-    let result = peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS);
-    assert_ready_before_bound(result, device_only, elapsed(start));
+    wait_for_device_request(&peers, &device);
     fuse::serve_getattr(&device, uid, gid, || {
-        assert_mount_wake(&peers, &device, device_only);
+        wait_for_device_request(&peers, &device);
     });
     requester.join().unwrap();
 
     let requester = thread::spawn(move || assert_root_attributes(&mountpoint));
     // Observe the queued request without reading it, then make all other
     // roles ready before the measured call.
-    assert_mount_wake(&peers, &device, device_only);
+    wait_for_device_request(&peers, &device);
     peers.send([true; 3]);
+    peers.wait_for_udp();
     assert_mount_wake(&peers, &device, [true; 4]);
     peers.assert_payloads([true; 3]);
     fuse::serve_getattr(&device, uid, gid, || {
-        assert_mount_wake(&peers, &device, device_only);
+        wait_for_device_request(&peers, &device);
     });
     requester.join().unwrap();
+}
+
+/// Observes a queued request without reading it. Startup of the stat child
+/// is part of this budget, outside the ready-on-entry measurement.
+#[track_caller]
+fn wait_for_device_request(peers: &PollPeers, device: &File) {
+    let deadline = awake_now().saturating_add(2_000_000_000);
+    loop {
+        let remaining_ms = deadline.saturating_sub(awake_now()) / 1_000_000;
+        let timeout = i64::try_from(remaining_ms).unwrap().min(WAKE_TIMEOUT_MS);
+        assert!(timeout > 0, "device request did not arrive within 2 s");
+
+        let result = peers.wait(device.as_fd(), true, timeout);
+        assert!(
+            awake_now() < deadline,
+            "device request did not arrive within 2 s"
+        );
+        if result
+            != (PollMount::TimedOut {
+                network_change: Some(PollMountFlags::default()),
+            })
+        {
+            assert_ready(result, [true, false, false, false]);
+            return;
+        }
+    }
 }
 
 #[track_caller]

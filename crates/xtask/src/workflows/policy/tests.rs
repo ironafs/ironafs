@@ -70,6 +70,31 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 }
 
 #[test]
+fn unmerged_workflows_are_refused_in_every_role() {
+    for (class, oid) in [
+        (
+            Classification::Pr,
+            "126d6a818884ec5c72a68dca80a34b09cebda31a",
+        ),
+        (
+            Classification::Main,
+            "c808c49c33e706d01e75c99f19d6ed8cd6378a92",
+        ),
+    ] {
+        for role in [
+            Role::Base,
+            Role::Default,
+            Role::Prior,
+            Role::Candidate,
+            Role::Merge,
+            Role::Other,
+        ] {
+            assert!(!reviewed_blob(class, role, oid), "{oid} as {}", role.name());
+        }
+    }
+}
+
+#[test]
 fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
     use crate::workflows::{Workflow, self_test};
 

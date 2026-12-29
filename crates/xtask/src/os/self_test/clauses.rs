@@ -1466,6 +1466,17 @@ const POINTER_PLANTS: &[(&str, &str, &[Edit], &str, &str)] = &[
         PREDICATE,
     ),
     (
+        "poll_array_shorter_than_its_clause",
+        "linux-poll-mount",
+        &[replace(
+            "src/linux_poll_mount.rs",
+            "        pollfd {\n            fd: network_change.map_or(-1, |fd| fd.as_raw_fd()),\n            events: POLLIN,\n            revents: 0,\n        },\n",
+            "",
+        )],
+        "call poll occurrence 1, operand 0,",
+        PREDICATE,
+    ),
+    (
         "poll_array_empty",
         "linux-poll-mount",
         &[replace(

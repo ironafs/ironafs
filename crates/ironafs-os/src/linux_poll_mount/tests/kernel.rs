@@ -104,6 +104,9 @@ fn assert_wake(ready: [bool; 4], delayed: bool) {
         })
     } else {
         send();
+        if ready == [true; 4] {
+            peers.wait_for_udp();
+        }
         let start = now();
         (
             peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS),
