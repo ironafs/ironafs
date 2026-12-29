@@ -109,6 +109,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ironafs-os_poll_mount"
+path = "fuzz_targets/ironafs-os_poll_mount.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ironafs-os_statvfs"
 path = "fuzz_targets/ironafs-os_statvfs.rs"
 test = false

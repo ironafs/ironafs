@@ -55,6 +55,6 @@ measurement can be checked and repeated. No crate, workflow or check of the
 repository runs them, and they add no Rust binding.
 
 **Limits.** These are two Azure builds of one kernel line, with 25 ms
-requested polls and no server load. Criterion 4 still owes the real
-site's wakes, timeout timing and quiet-idle cost. The service-loop issue
-still owes proof of the actual device opener's nonblocking flag.
+requested polls and no server load. The site's own wakes, timeout and
+quiet-idle cost are in [its record](../../2026-12-29-632-mount-wait-site.md),
+not here. The service-loop issue still owes proof of the actual device opener's nonblocking flag.
