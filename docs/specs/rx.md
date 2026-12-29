@@ -4647,9 +4647,10 @@ fields and comparisons.
     missing reset or error as a residual for the owner to accept.
     A new server-backed request fetches its evidence afresh or fails.
     TC2 still supplies A14 and ADR 0015, row 5 for trust without a cap.
-    Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. Idle service,
-    reachable admission and further wire forms each need their own
-    qualification.
+    Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. The lab mount
+    serves while idle only as ADR 0015, "Prerequisites", allows. Idle
+    service in any other build, reachable admission and further wire
+    forms each need their own qualification.
   - **Open specification item: reachable daemon callback losses.**
     The wider rules and admission stay gated. The hold, pause, tick
     and reservations must establish these properties:

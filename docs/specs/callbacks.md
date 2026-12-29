@@ -535,7 +535,9 @@ is broken.
    its open's location evidence for each volume on that chain. For the lab
    mount under ADR 0015, ADR 0016 point 3 also permits the bounded table of kind-call
    failure records of first-read-only-mount.md, 5.10, point 1. The records
-   only suppress optional kind calls.
+   only suppress optional kind calls. With idle service the lab mount also
+   keeps the bounded state of [the single-threaded mount](#the-single-threaded-mount),
+   as ADR 0015, "Prerequisites", allows.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew
@@ -667,7 +669,8 @@ is broken.
 #### The single-threaded mount
 
 An idle-service owner keeps no answer, grant or callback trust between
-requests. The lab mount needs an ADR 0015 amendment to use this path.
+requests. The lab mount uses this path only as ADR 0015, "Prerequisites",
+allows.
 Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
 and one local endpoint per run. Rebind requires first mount 5.10,
 point 3's terminal stop. Rx 5.10, point 11 covers idle replies.

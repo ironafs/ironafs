@@ -1141,7 +1141,7 @@ this page's `[OWN]` where no other tag stands.
    advance before the request's first ticket does not cross it. The
    isolated lab mount accepts those refusals under the same fence it
    already uses for single status calls.
-   For an owner qualified to serve while idle, use
+   For an owner that ADR 0015, "Prerequisites", lets serve while idle, use
    [callbacks.md](callbacks.md#the-single-threaded-mount) and Rx 5.10,
    point 11 in place of this point's silence and point 7's discard.
    Its receive-loss rule also applies during point 5's drain.
@@ -1187,7 +1187,7 @@ this page's `[OWN]` where no other tag stands.
 ### 5.11 Where it may run
 
 1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. The lab mount
-   meets rows 1, 1a and 2 under its own paragraph, with reviewed evidence
+   meets rows 1, 1a and 2 under its own paragraphs, with reviewed evidence
    on the exact revision and the owner's approval for each run (point 7,
    Q6). Rows 3 to 7 hold as written. Model servers run in the child over a
    transport that no other host reaches.
@@ -1322,15 +1322,19 @@ this page's `[OWN]` where no other tag stands.
    of point 2. Run in the lab, cut off from all other hosts. Serve one
    anonymous context with synthetic data. The invocation names one volume
    or the two of 5.1, on the fixed fileserver and in the same cell. Between
-   requests keep the connections, node and handle tables and any bounded
-   crossing chains. Keep no answer, grant or trust. Use a host UUID for this
+   requests keep the connections, node and handle tables, any bounded
+   crossing chains, the bounded kind-call failure records of 5.10, point 1,
+   and with idle service the bounded state of 5.10, point 3. Beyond these keep
+   no answer of a server, no grant and no trust. Use a host UUID for this
    run and throw it away after it. No login, write or shipped build uses this
    path.
 7. **What to show** `[OWN]`. Show again on the running revision any evidence
    taken from the evidence program. Cover each input, event, failure and
    server kind the mount can meet, including its start, last check before a
-   reply, idle interval, silent fileserver and every way it ends. Section 7
-   gives the lab cases and planted faults. Use local sockets and observe the
+   reply, idle interval, silent fileserver and every way it ends. With idle
+   service, cover the interval with the fileserver's calls answered and
+   unanswered and every case of [callbacks.md](callbacks.md#the-single-threaded-mount).
+   Section 7 gives the lab cases and planted faults. Use local sockets and observe the
    peer as well as each socket attempt. On a kernel mount observe child exit,
    failed pending requests and detach, including after killing either
    process. For parent death, timestamp parent and child exits on the same
@@ -1609,7 +1613,7 @@ Section 1 names the section that keeps each; these are the tests.
 | L4.1, L4.3, L5.1 to L5.3 | tests that exist: in `ironafs-fuse` those of the INIT, OPEN and OPENDIR replies and `entry_and_attr_timeouts_are_zero`; in `ironafs-os` the mount options of `the_mount_serves_a_getattr_request` |
 | O24.1, L7.1 | F53, F54 |
 | ADR 0015, points 2 and 5 | F36, F48, F74, F78, F88 |
-| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, on the exact run revision |
+| ADR 0015, "Prerequisites", lab mount | 5.11, point 7 and F56 to F61, and with idle service the cases of callbacks.md, "The single-threaded mount", on the exact run revision |
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
