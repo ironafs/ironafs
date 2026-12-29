@@ -786,6 +786,7 @@ This specification's own choices:
 | S5 | DECISION | [XDR profile](xdr.md): 5.1, point 7 (integers are not converted) | 4, 5.3 |
 | S6 | DECISION | The volume incarnation specification, `volume-incarnation.md` (#78), draft of 2026-11-21: section 2 (point 3), 5.1.1, 5.7 (point 3) and 13 (Q2) | 5.1, 5.2 |
 | S7 | DECISION | The seams specification, `seams-and-scheduling.md` (#71), draft of 2026-11-21 (the seam types revision): 5.3, points 1 and 2 (`Stamp`, `Deadline`, `DeadlineError` and its three values, `FromAfterNow`'s rule), and 5.4 (`Reply` and its optional `first_sent`) | 2, 5.3, 5.5 |
+| B1 | OBSERVED | `observe-1`, 2026-12-28, one anonymous stock client and two servers of one release. [Callback promise observations, CB3](callbacks.md#121-observed-behaviour) | 12.1, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-019]`, recomputed on 2026-11-21; rows `[DES-051]` and `[DES-063]`, cited only for the reserved rows WR2 and WR4, as leads | 1, 5.2, 5.3, 10 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O12, O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
 | D2 | DECISION | ADR 0006 (Rx unprotected packets), decision 2, point 1, as S4, 5.6, point 1, applies it | 5.2 |
@@ -816,6 +817,10 @@ Word 13 also matched the logged client modification time in 132 and
 The values, comparison counts and provenance are in
 [S3, 12.1, B6, L16](vl-fs-read.md#121-observed-behaviour).
 
+**WT3.** The arithmetic on promise word 1 in CB3 fits a remaining
+duration in seconds in the sampled replies. WT3's conversion still
+waits for the measurements in Q1. `[B1 §12.1: OBSERVED]`
+
 ## 13. Open questions
 
 - **Q1. Remaining capture work** (#51). Qualify the remaining cells
@@ -840,6 +845,8 @@ The values, comparison counts and provenance are in
   rule applies to it; for WT5, the server's clock set to
   known values (S2's TK1). This evidence is needed to extend WT1
   beyond its agreed range and qualify the other conversions.
+  For WT3 after B1, measure how word 1 follows a controlled server
+  clock change and what happens at the computed expiry.
   Recommendation: one campaign with S1's Q1, S2's Q1 and S3's Q1.
 - **Q2. Signedness, which bytes cannot show.** A 32-bit word means the
   same bits under either reading (5.3, point 7), so a capture settles a

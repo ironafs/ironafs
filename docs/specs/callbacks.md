@@ -2236,6 +2236,7 @@ This specification's own choices:
 | SR4 | OBSERVED | [rx.md](rx.md), 12.1, repeat of recording 001 | 5.1.1, 12.1, 13 |
 | CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
 | CB2 | OBSERVED | Program's comparison of the prototype's identity answers in the two answer runs of [rx.md](rx.md), 12.1, SR5, 2026-12-26 UTC (12.1 below) | 5.1, 5.5, 9, 10.1, 12.1, 13 |
+| CB3 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced promise and callback records (12.1 below) | 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -2302,6 +2303,21 @@ answers and completed the opening call and all reads. No 205 occurred
 `[CB2: OBSERVED]`. This is one release, one IPv4 path and first contact
 only. It gives no meaning to any field.
 
+**CB3 (EXECUTED).** `observe-1` used one anonymous stock client and two
+servers of one release in the isolated lab. Word indexes start at zero.
+The [run record](../reviews/2026-12-28-observe-1.md) gives the venue and
+the five recording windows.
+
+| Case | Evidence from this run |
+|---|---|
+| Promises in replies | In 757 known-form promises, w1 ranged from 1,802 to 14,524 on read/write volumes and 7,200 to 7,325 on the read-only volume. For two repeatedly queried objects, reply time plus w1 in seconds stepped up by about 128 s at a time. Over 252 s it rose by up to 257 s on the read/write volume and 256 s on the read-only volume. Failed inline bulk items carried three zero promise words. `[CB3 §12.1: OBSERVED]` |
+| One-object break form | Thirteen of the 14 requests recorded whole at the sender had six words. w0 was 204, w1 was 1, w2 was a volume-like word and w5 was 0. w3 and w4 were both nonzero except on the one volume release, where both were zero. The nine-word request, dropped by the filter, had nonzero words `0:204 1:1 2:536870918 3:11 4:6 5:1 6:1 8:3`. The table leaves object identity unverified. `[CB3 §12.1: OBSERVED]` |
+| Changes without the filter | One whole 204 arrived for each of ten changes, within 0.00 to 0.02 s of the start and 0.01 to 0.09 s before the command returned. The changes were a contents write, mode change, create, rename, remove, directory ACL change, crowded directory removal, volume release, a change after restart and a change after a quiet interval. The ACL change had three watched promises and the crowded removal had 201. Each break carried one tuple. The ACL case carried `2:536870918 3:21 4:11`. `[CB3 §12.1: OBSERVED]` |
+| Changes without a break | A write to the read/write source of a read-only replica drew no 204 in 6.0 s. Taking a volume offline with one directory promise drew no 204 in 6.1 s. No server call was recorded from offline through the return online in that window. `[CB3 §12.1: OBSERVED]` |
+| Filtered breaks | The filter dropped only 204, five packets each for four calls, over 4.90 to 4.91 s per call. The concurrent remove, ACL change and contents write took 7.02 s, 14.02 s and 14.02 s respectively. The corresponding unfiltered changes took 0.01 to 0.02 s. `[CB3 §12.1: OBSERVED]` |
+| Later contact after loss | After the initial break retries ended, the same server answered nine 65536 calls without a reset or whole-call abort. Two fresh steps failed. The stock client read old contents at 1.05 s and 11.06 s after the write command ended. The server sent 65538 and then 213 at 19.15 s after the end, 33.17 s after the start, between recorded client steps. The trigger is unknown. From the fresh step at 21.07 s after the end, after four good answers, all eleven reads showed the new contents. `[CB3 §12.1: OBSERVED]` |
+| Planned restart | For 40.1 s after the restart, the server sent nothing to the idle client. The cached read sent no RPC. At the next call the server sent 65538 before completing its reply. A later change with a promise held from before the restart drew a 204. No 213 reset was recorded after the restart. `[CB3 §12.1: OBSERVED]` |
+
 The capture-backed revision records the remaining layouts (#51).
 The test-cell revision records TC1 to TC5 (#47) with
 synthetic cell names, users, keys and data. Use raw bytes first and a
@@ -2318,12 +2334,29 @@ release, date, scenario and evidence label EXECUTED.
   reduced fixture, and acceptance in every other case (TC3), are MISSING. No
   stock recording and no answer run shows 205. It stays silent on the
   first-read path; TC1's other cases remain.
-  The wider revision still needs CallBack's lists, their lengths and
-  whole-volume form; the promise words and their expiry, meaning and
-  scope; and other allowlisted arguments and results. Pair the run
-  with the VL and FS read specification (#65, Q1), using one-file,
-  many-file, read-only release and restart cases. Codecs wait for their
-  evidence; admission waits for [ADR 0015](../adr/0015-callback-admission.md).
+  CB3 records promise words, one-object break forms and the timing of
+  changes, loss and restart. The answered calls in CB3 contradict next-call
+  notice in A14 and the server property in ADR 0015 row 5 for this case.
+  This strains C32, point 3 and 5.6, point 5's uncapped branch. C32,
+  points 1 and 2 still require a qualifying keepalive for trust and
+  bounded revalidation without it. TC2 still needs a run with successful
+  keepalives. The loss supports fencing reported drops locally (5.6,
+  points 7 to 9 and section 7, point 3). Loss before Rx with no report
+  still needs coverage (Q6 and Rx Q28).
+  The later reset is weak evidence under C24, points 2, 6 and 7. It can
+  make entries suspect (5.6, point 9, R1). The restart result supports
+  treating 65538 only as an identity call (I1) and measuring restart
+  separately from reset for TC1 and ADR 0015 row 4. The ACL result supports
+  per-file evidence for grants (C22, points 1 and 3) and revocation when
+  a directory ACL change is seen (C23, point 3).
+  Still measure object identity, break list lengths and fields with many
+  objects, promise scope, w0 and w2 of a promise and its expiry boundary,
+  and callbacks with promises held through a server crash, volume move,
+  volume release and restore.
+  Repeat the volume release and measure these cases on a second server
+  release. The other allowlisted arguments and results still wait.
+  Codecs wait for their evidence. Admission waits for
+  [ADR 0015](../adr/0015-callback-admission.md).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
   then ProbeUuid's row is pending, and every "listed" row rests on leads.
   TC5 covers unanswered unmatched resets (R2) on the NAT64 path, for
