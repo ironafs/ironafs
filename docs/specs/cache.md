@@ -16,12 +16,14 @@ a change to the directory, the reader's rights or the serving volume.
 | ADR 0004 C13.1–2 | Firm | Each identifiable open “takes the intersection of the rights at open with the current effective rights.” The open binds the node, reader, generation, binding, mode and volume incarnation. |
 | ADR 0004 C16.1–3 | Firm | “Break counters, staleness and credential generations change in the core before any event is queued.” “A reply that fails its fence is never served.” The last check is at submission. |
 | ADR 0004 C18.1–3, 7 and C19.1 | Firm | “Every private cache entry carries the id and credential generation of the credential context (C40) that fetched it, and is read only under them.” Anonymous evidence never feeds a request made under a credential. |
-| ADR 0004 C20.1 | Working | “Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse.” The trial needs the specific ADR 0016 exception. |
+| ADR 0004 C20.1 | Working | “Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse.” The trial needs the specific [ADR 0018](../adr/0018-kept-listings-lab-trial.md) exception. |
 | ADR 0004 C22.1, 4–7 | Firm | “A reader without a valid grant learns nothing, not even whether the data is present.” “A directory snapshot belongs to the handle that opened it.” “Resuming an enumeration needs a current rights grant on the live directory (point 6); the cookie is checked against the handle's own snapshot, not against the directory's live version.” |
-| ADR 0004 C23.1–3, C24.2 and C25.2–3 | Working, Firm, Working | “A suspect entry is not delivered until its reader has revalidated it under the reader's own credentials.” Incarnation evidence must match, and on ambiguity “data is fetched again.” |
+| ADR 0004 C23.1–3, C24.2 and C25.2–5 | Working, Firm, Working | “A suspect entry is not delivered until its reader has revalidated it under the reader's own credentials.” Incarnation evidence must match, and on ambiguity “data is fetched again.” |
 | ADR 0004 C26.2, C31 and C32.2, 5 | Working | “Callback expiry is counted from when the request was sent, on the boot clock (C37).” “The longest a dropped break can leave data stale is bounded by C32.” Compare the clocks at each serve. |
+| ADR 0006 decisions 1 and 2.5 | Firm, Working | A lowering alone ends raised trust as specified there. It does not itself establish a different incarnation. |
 | ADR 0015 point 6 and Prerequisites | Firm, Working | “Before all that a break or a reset covers is suspect, it is neither answered as done nor dropped for a limit of ours, whatever address it comes from.” |
 | ADR 0016 points 1 and 3 | Firm, Working | “A known difference ends the handle, also when other evidence is missing.” “The kept rights never grant anything.” The trial clauses need separate approval. |
+| [ADR 0018](../adr/0018-kept-listings-lab-trial.md), points 1–4 | Firm, Working, proposed | Specifies the two enumeration kinds and the limited wide-refetch exception to C22.7, and carries the Working lab and retention amendments. |
 
 ## 2. Scope
 
@@ -29,8 +31,8 @@ One ordinary directory in the direct, single-volume, single-context anonymous
 lab mount. Each open is fresh. This page specifies keeping complete directory
 images and answering pages including EOF. Crossed volumes and all other
 operations follow [first-read-only-mount.md](first-read-only-mount.md). The
-trial opens no gate until its ADR clauses, the evidence in §13 and the exact
-revision pass review. Later slices cover private authenticated state, kept
+trial opens no gate until ADR 0018 is approved and the evidence in §13
+passes review on the exact revision. Later slices cover private authenticated state, kept
 names and attributes, local opens, file grants and chunks, retained routes,
 shared fetches, purges, and bindings in their own process.
 
@@ -57,9 +59,10 @@ shared fetches, purges, and bindings in their own process.
 - A **grant** is positive `l` evidence from the same reader's qualified live
   directory status, bound to its context and generation, directory, live
   version, incarnation, authority generations and expiry.
-- **Wide suspicion** is suspicion from reset, whole-volume break, pause,
-  resume or overload. Its non-repeating covering values distinguish a
-  refetch after this event from one before it.
+- **Wide suspicion** follows [volume incarnation, §4](volume-incarnation.md#4-terms):
+  any changed fence-tuple value except the object's own break counter.
+  A missing value counts as changed. A different local volume epoch is a
+  different incarnation and ends the handle; it does not select a refetch.
 - The **claim** is the final proof check in the same serial submission step
   as starting the direct device write.
 
@@ -93,13 +96,13 @@ encoding are specified in §5.6.1.
    require their own sizing. Limit total trial cache storage to 256 KiB.
    The existing Rx and VFS request and encoded-reply limits still govern
    their buffers; the cache makes no second encoded copy.
-4. `[OWN, under C23, C25.2, C26.2 and C32.2: Working]` T is 30 boot-clock
-   seconds for the image's originating status and qualifying location
-   observation, and for the status of a grant used without a fresh check.
-   Count from first handoff of the respective status and first location
-   request in the qualifying pair. Qualified promise expiry, local grant
-   deadlines and the lab cutoff can shorten use. A pinned image's lifetime
-   and its eligibility for a no-call answer are distinct. Use the existing
+4. `[ADR 0018, point 3: Working, proposed]` T is 30 boot-clock seconds
+   from first send for every status, location and grant used without a
+   fresh check, including the data reply that supplies the image's promise.
+   A grant is aged from its own status send; each location call is aged
+   from its own send. An earlier qualified promise expiry, local grant
+   deadline or lab cutoff wins. A pin's lifetime and its eligibility for a
+   no-call answer are distinct. Use the existing
    callback-service cutoff in [callbacks §7 point 5](callbacks.md#7-errors-and-failure)
    and the incoming limits in [Rx §5.10](rx.md#510-the-server-role-admission-caps-overload-and-pause).
 5. `[OWN, proposed for #484 under C16.2: Firm]` Allow at most one further
@@ -140,7 +143,7 @@ as a nonempty page.
 
    | Record | Fields |
    |---|---|
-   | Image | Non-repeating slot identity, full directory fid and kind, extent, version and record count, complete checked bytes and position index. Owner binding, context and credential/configuration/policy generations. Qualified origin: 527/533 observations and first-send instant, compared volume ids and selected server UUID, actual permitted file-service peer, local volume epoch and network/endpoint generation. Original status and data proof, status first handoff, callback scope and expiry, send-time fences and share eligibility. |
+   | Image | Non-repeating slot identity, full directory fid and kind, extent, version and record count, complete checked bytes and position index. Owner binding, context and credential/configuration/policy generations. Qualified origin: 527/533 observations and their first-send instants, compared volume ids and selected server UUID, actual permitted file-service peer, local volume epoch and network/endpoint generation. Original status and data proof, status first handoff, callback scope and expiry, send-time fences and share eligibility. |
    | Eligible open | Existing live handle identity, node, context/generation, binding, read-only mode and open's listing right; qualified directory fid, kind, extent and version, open location and incarnation observations; the open status's own current-grant evidence when qualified. Retain only references to live shared trial evidence where identity checks can establish the same fields. |
    | Snapshot | Handle identity, context/generation, binding, directory fid, incarnation and snapshot version, count, mark, furthest accepted position, and kind chosen at Start. Kept kind adds a pin with the image's identity, current live-directory grant if still eligible, and any later pin-scoped refetch verification with its covering fence values. |
    | Claim | Original operation, request identity, cancellation and deadline; live binding, handle and reader provenance; Start reservation or snapshot kind/mark/image identity and supplied position; grant source and its live version and epochs; checked open and page incarnation and source peer; required fresh call tickets, retained fence and deadline evidence, outstanding advance/loss and current service state to check; offered page range and staged settlement. |
@@ -157,14 +160,23 @@ as a nonempty page.
 4. `[OWN]` If Start cannot reserve a kept slot, including a fifth simultaneous
    kept snapshot, stage a fresh enumeration under ADR 0016 point 1. Once a
    Start is accepted its kind stays fixed until an accepted new Start or
-   the end of that enumeration. A failed Start leaves an older live snapshot
-   and its pin. On accepted replacement, release of the handle, known other
-   incarnation, terminal wide-refetch mismatch or teardown, release the dead
-   snapshot's pin. EOF alone leaves delivered cookies valid. Grant refusal
-   or transient failure of revalidation need not kill the handle or pin.
-   An unpinned image can stay eligible after releasing its filling handle
-   until its own proof ends or the bounded slot is reclaimed. No held pin
-   can refer to a replacement image.
+   the end of that enumeration. A failed Start leaves an older live
+   snapshot and its pin. Release the dead snapshot's pin on an accepted replacement, handle finish/release,
+   a comparison that ends the snapshot, or teardown. EOF leaves delivered
+   cookies valid. A refused grant or failed revalidation alone leaves the
+   handle and pin. An unpinned image can outlive its filling handle while
+   its own proof and generation last. A held pin never names a replacement.
+5. `[OWN]` Apply four storage rules:
+   1. Free the eligible open record on handle release or finish.
+   2. Once a directory is chosen at acceptance, drop open records for other
+      directories and stop making them. Their handles still work afresh.
+   3. Use the first current grant in this order: snapshot on continuation,
+      open, image. For a Start the grant and image must agree on the live
+      version. If none qualifies, obtain fresh authority.
+   4. Select the newest eligible matching image. To fill, take an empty
+      slot, then the oldest defeated or expired unpinned slot, then the
+      oldest remaining unpinned slot. Order by fill acceptance, with slot
+      number breaking ties. If both are pinned, skip the fill.
 
 #### 5.6.2 Evidence, age and suspicion
 
@@ -195,41 +207,39 @@ as a nonempty page.
    status, location and promise deadlines. A new Start cannot select an
    expired image. A pinned continuation can use the fresh path in §5.6.3
    after expiry. It does not renew general image eligibility.
-3. `[ADR 0004 C16.1 and C24.2: Firm, OWN]` Any qualified fresh FetchStatus
-   or data-tail status for this directory and reader showing a different
-   extent, version or no positive `l` defeats the old image proof as soon
-   as checked, even if the request later refuses. This includes fresh
-   GETATTR, LOOKUP, ACCESS, OPENDIR and READDIR observations. Suspend the
-   affected authority and reject prepared claims relying on the old proof.
-   A previously pinned image remains the snapshot. A continuation with
-   fresh live-directory rights and matching incarnation can use the pin
-   under §5.6.3. A fresh positive grant used there does not revive the old
-   proof for new Starts.
-4. `[ADR 0004 C16.1, C24.2 and ADR 0015 point 6: Firm, OWN]` Once a covering
-   advance is pending or a covering overload is unresolved, no kept answer
-   may pass the preflight or claim. Apply the veto from event admission,
-   including the interval before the advance tick, under the same order as
-   the last fence check. Leave the tick and its confirmations in callbacks
-   §5.6.7. Advance suspicion before local drop or callback acknowledgement
-   and before receiver pause. Q28 must cover losses without a service
-   event, including expired incomplete incoming calls and starts dropped
-   because a channel is blocked. Keep callback receive and watchdog progress
-   independent of VFS activity. Use the ready/cutoff check of callbacks §7
-   point 5 with the shared clock episode and resume check. A service gap
-   requiring the covering advance stays wide-suspect after a new stamp.
-5. `[ADR 0004 C32.2: Working, ADR 0006 and C24: Firm]` The trial relies on
-   bounded revalidation and earns no raised trust. A lowering without
-   suspicion, including the eligible cases of callbacks §§5.6.5 and 5.6.11,
-   does not defeat an otherwise valid answer within T. Known loss that
-   suspends promises, a received break or reset, a pending advance or loss
-   of service is a veto. After a reset, whole-volume break, pause, resume
-   or overload, a status alone never lifts suspicion of retained contents.
+3. `[ADR 0004 C16.1–2 and C24.2: Firm, OWN]` A fresh FetchStatus or
+   data-tail status for this directory and reader first passes its own
+   fence. A changed extent/version or no positive `l` defeats the old
+   image proof even if the operation later refuses. Reject claims relying
+   on that proof. An ordinary change is a higher version or the same
+   version with the same extent. A lower version or equal version with a
+   different extent ends the affected snapshot with `Stale` and drops the
+   image. Apply volume-incarnation §5.6 points 2, 3 and 8: a lower version
+   outside wide suspicion is file-level ambiguity; a lower version under
+   wide suspicion is T8. An extent difference seen in status alone defeats
+   the image; it does not establish T7 without a verified refetch. An
+   ordinary change leaves the pin available under §5.6.3 and never renews
+   its eligibility for new Starts.
+4. `[ADR 0004 C16.1, C24.2 and ADR 0015 point 6: Firm, OWN]` Use the
+   idle callback specification's pending generation. It rises once when a
+   scope goes from clear to pending, enters the fence tuple, and is visible
+   before Rx holds or queues the loss. The receiver publishes it without
+   taking a cache lock. A recorded older value fails; a covering pending
+   advance or unresolved overload also vetoes a kept claim. The tick and
+   confirmations stay in callbacks §5.6.7. Q28 must cover incomplete-call
+   expiry and channel-blocked drops. Use callbacks §7 point 5 for the
+   idle-service cutoff and clock comparison. A fresh ready stamp alone
+   cannot renew the fence.
+5. `[ADR 0004 C32.2 and ADR 0006 decision 2.5: Working, C24 and ADR 0006
+   decision 1: Firm]` A lowering without suspicion does not defeat an
+   otherwise valid answer within T. A status alone never lifts wide
+   suspicion. Another local volume epoch is a known incarnation change.
 6. `[OWN, proposed #476/#541/#78 reconciliation under C16.1–2]` Index live
    fences including temporary fresh-work records with no node. Record the
-   object counter, volume counter, server suspect epoch, pause and resume
-   generations, and local volume epoch or explicit absence at send. Check
-   the immutable tuple at install and claim. Only an uncached fresh reply
-   can compare absence with absence. Qualified VL creates the private
+   object and volume counters, server suspect epoch, pause, resume and
+   pending generations, and local volume epoch or explicit absence at
+   send. Check the immutable tuple at install and claim. Only an uncached
+   fresh reply can compare absence with absence. Qualified VL creates the private
    incarnation record and its epoch copy in one step. Remove that copy and
    its fence record when the evidence is removed. Do not adopt a later
    epoch. This replaces the adoption and uncached epoch skip in callbacks
@@ -251,61 +261,62 @@ as a nonempty page.
    the write started can make the accepted image suspect before settlement;
    commit the pinned identity for its issued cookies, but do not publish
    it as eligible for new Starts or a no-call continuation under old proof.
-2. `[ADR 0004 C22.6–7: Firm, OWN]` A pinned continuation, including EOF,
-   can claim locally under the original image proof, current grant and live
-   incarnation. If a grant, image age or location proof ended or directory
-   proof became suspect, qualify fresh 527, 533 and FetchStatus under the
-   same reader within the request deadline. Check positive current `l` and
-   compare the call's own qualified incarnation evidence with the open and
-   pin. Then serve the original pinned image, even after an ordinary directory
-   change. This revalidation costs three calls on a successful attempt.
-   Once the image's general proof has ended, each further page uses fresh
-   status and locations. A grant-only expiry can instead be followed by a
-   new qualified grant for later pages while the original image proof lasts.
-3. `[ADR 0004 C25.3: Working, OWN]` On wide suspicion, also perform the whole
-   directory fetch with its own checked positive listing decision after the
-   covering advance. The successful comparison costs four calls including
-   locations and status. Check fresh planning status and data
-   tail agreement and compare qualified incarnation first. With matching
-   incarnation, continue only if extent, version and every byte of the
-   validated directory contents match the pin. Use the reserved refetch
-   buffer and a byte-for-byte comparison. Status, equal version alone or a
-   refetch from before the wide event cannot clear it. Record the checked
-   refetch against the wide fence values for this snapshot on acceptance.
-   Its content proof covers only the checked wide events. Another wide
-   advance requires another refetch. Do not retag the original image, its
-   general share eligibility or its T. With that general proof ended and
-   no new wide event, an ensuing page uses the three-call fresh grant and
-   incarnation path. The accepted pin-scoped verification still supplies
-   the exact-content check for that covered event. A qualified
-   mismatch of extent, version or bytes gives `Stale` and retires that
-   snapshot. C25.3 and the incarnation rules still apply if a comparison
-   leaves ambiguity; equality alone cannot override other evidence.
-4. `[ADR 0004 C16.1–3: Firm, OWN]` The client owner stages the page with
-   the fresh, kept or combined dependencies. The direct driver encodes it,
-   calls the core check and submits immediately in the serial step with no
-   dispatch or wait between check and the start of writing. Check live
-   binding/reader/handle, cookie or Start reservation, grant, rights and
-   incarnation, all applicable proof identities, clocks, deadline,
-   cancellation, service cutoff and pending advances/losses. Fresh
-   revalidation retains its real route/status/data tickets. For a pinned
-   page whose original proof ended, check the immutable pinned identity
-   against the new live grant and incarnation evidence and any required
-   wide-refetch proof for this snapshot. Do not require the ended tuple to
-   pass or rewrite it. A local claim uses retained evidence and does not
-   invent tickets. Discard a fenced answer's encoded bytes before starting
-   a write. Drive the bounded fresh attempt under §5.2 and #484,
-   including waiting for covering work to resolve within the original
-   deadline. Rebuild from the same pin for a valid continuation, encode
-   and perform a new last check. If revalidation cannot finish within the
-   bound, submit the error. Never retry a started device write. A sent
-   reply is governed by the write-start boundary in C16. If the driver
-   accepts the reply, settle the actual count it wrote. An accepted Start
-   commits the mark, enumeration kind and its pin if kept. An accepted
-   continuation advances furthest only to the maximum of its old value and
-   the accepted end. A failed or replaced write commits no positions, pins
-   or reusable fill. A write of uncertain outcome ends the direct mount as
-   specified by first mount §5.2.
+2. `[ADR 0004 C22.6–7: Firm, OWN]` A pinned continuation including EOF
+   claims locally only with a current grant, image proof and matching open
+   incarnation. When revalidation is required, use fresh 527, 533 and
+   FetchStatus under the same reader and compare the live incarnation with
+   the open and pin. After the ordinary-change comparison in §5.6.2 point 3
+   and a positive `l`, serve the pin, with no comparison of the cookie to
+   the live version. This costs three calls. A fresh grant can restore
+   eligibility after grant-only expiry while the image proof lasts.
+3. `[ADR 0018, point 2: Firm, proposed]` Wide suspicion requires a whole
+   directory refetch as well. The refetch reply passes its own send-time
+   fence before any comparison or state change, in the same core step as
+   the comparison under volume-incarnation §5.6 point 6. Match the open
+   incarnation and compare with the pin:
+
+   - Higher version: end only this snapshot and return `Stale`.
+   - Lower version (T8), or equal version with different extent or bytes
+     (T7): apply volume-incarnation §5.6 point 3, then return `Stale`. That
+     advances this context's volume epoch and the volume break counter and
+     ends this context's handles and snapshots for the volume. A fenced
+     lower-version status under wide suspicion already triggers T8 under
+     its point 8.
+   - Equal version, extent and checked bytes: continue from the pin with
+     current `l`. On acceptance record verification for this snapshot
+     and the checked shared fence values. The image's original proof and
+     age limit stay fixed.
+
+   A successful wide revalidation costs four calls. If the general proof
+   ended, later pages use three fresh calls while the pin's verification
+   still covers the shared values. Another wide change requires another
+   refetch. A different local volume epoch ends the handle without refetch.
+4. `[ADR 0004 C16.1–3: Firm, OWN]` The driver encodes and calls `check`.
+   Check the live reader, handle, pin, grant, incarnation, deadline,
+   cancellation, service and applicable fence values and fresh tickets.
+   A revalidated pin uses its new proof; its expired tuple is not rewritten.
+   A passed check starts writing without a dispatch or wait in between.
+   If retained proof fails on the first attempt and there is room to
+   revalidate, `check` can return `Again` once before writing. Discard the
+   encoding and settle that attempt as not accepted, releasing its drawn
+   mark and reservations. A drawn mark stays spent. Keep the original
+   reply slot, deadline and attestation. Make a fully fresh second attempt
+   under the same request, drawing new reservations and a new mark for a
+   Start. For a continuation, keep its accepted mark and pin and use fresh
+   checks and any required refetch. If the second attempt fails, use its
+   own error (§7). Never retry a started write.
+
+   Settle the accepted count after the write. A successful Start commits
+   kind, mark and any pin. A continuation advances the furthest accepted
+   position. An unaccepted write commits neither positions nor a fill.
+   An uncertain write ends the direct mount as in first mount §5.2.
+5. `[OWN]` Before enabling the trial, change first-read-only-mount.md §5.5
+   point 2's `check` signature and its “once for every request” and “A failure
+   here replaces what is held” sentences to allow the `Again` outcome of
+   point 4. Each encoding gets its own check. A terminal failure replaces
+   what is held. Its existing “Once after each `answer`” settlement sentence
+   includes settlement as not accepted on `Again`. `arrive` and `attest`
+   run only for the original request; `end` runs once after the final attempt.
 
 ## 6. Arithmetic
 
@@ -337,15 +348,18 @@ doubtful time cannot validate retained state.
 
 ## 7. Errors and failure
 
-A failed kept reservation or miss at Start takes the ordinary fresh path.
-For a valid kept continuation, expiry, a live version change or suspicion
-sends it for revalidation. Return `Stale` if the live listing right is refused,
-a different incarnation is known, revalidation cannot finish by the deadline,
-or the checked wide refetch differs. An invalid cookie is refused before
-sending, as in the first mount. Preserve the direct binding's cancellation,
-protocol and I/O error rules. Known incarnation difference ends the handle;
-missing evidence by itself does not. No refusal delivers entries or an empty
-success in place of a page.
+A miss or failed kept reservation at Start takes the ordinary fresh path.
+For a valid kept continuation, use these errors. A known incarnation
+change is handled as in §5.6.3 and returns `Stale`. Keep the existing
+invalid-cookie, cancellation and device-write rules.
+
+| Outcome | Result |
+|---|---|
+| The live listing right is refused or FetchStatus leaves it undecided | `Stale`. Do not send FetchData to resolve an undecided grant. |
+| Kept-continuation revalidation cannot finish by the deadline | `Stale` for this continuation, in place of the `TimedOut` of first mount §5.2 point 7.2. Other operations keep their deadline error. |
+| A call ends early | Its own first-mount error, for example `Protocol` for an unmapped abort. A call failure alone cannot end the snapshot. |
+| Incarnation evidence is missing without a known difference | `Offline`; leave the handle and pin. |
+| The second check fails | Its own error, `Stale` for a failed fence. No third attempt. |
 
 ## 8. Security
 
@@ -354,8 +368,8 @@ age of evidence for local hits but is not a promise against invisible changes.
 Known suspicion stops a local hit. Under C22.7 a pinned image can give older
 names after a checked ordinary edit, with current disclosure authority on the
 live directory. A following LOOKUP can fail. An expiry or forged break can
-force additional fresh calls. A wide event can stop an enumeration if fresh
-contents do not match. The trial keeps one anonymous namespace and does not
+force additional fresh calls. A wide refetch can stop an enumeration under
+ADR 0018 even when a higher version leaves the incarnation unchanged. The trial keeps one anonymous namespace and does not
 publish its answers under another identity.
 
 ## 9. How the invariants are kept
@@ -395,13 +409,13 @@ Use the existing wire and directory targets. Report #91's state-model bound.
 | Case | Start, events and result | Planted fault |
 |---|---|---|
 | CA1, accepted fill and immediate repeat | Qualify callbacks Q1 first. On the Ubuntu 24.04 modeled 768-name stream, cold directory Start makes fresh calls and is accepted. Pages 2 and 3 go local. Close, reopen afresh, and keep the image with new cookies. Model counts are 23 cold and 19 repeat against 31 with reuse off. Verify names/EOF, counted calls and positive median repeat gain in at least five matched pairs. | Reuse before settle, carry a mark across opens or call 527 for a hit. |
-| CA2, narrow revalidation | Expire grant or image after page 1. Change the live directory, leave a current `l` and matching incarnation, and request the next page. Check three fresh calls and names from the pinned bytes. Test EOF and explicit rights refusal. | Compare the cookie to live version, swap images or grant from open rights alone. |
-| CA3, wide suspicion | Raise each wide reason in turn. Give matching fresh location/status but changed bytes at equal extent/version. Require the fourth call and `Stale`. With equal bytes continue the same snapshot. | Skip refetch, compare only version or use a refetch from before the event. |
-| CA4, pending or stalled | Stage a page then queue an advance or unresolved overload before tick. Suppress idle progress, expire an incomplete request or block its channel. No old answer passes. A lowering alone within T leaves a qualified hit. | Check only the applied epoch, or treat a lowering as a break. |
+| CA2, narrow revalidation | Expire proof with live `l` and matching incarnation. A higher version or equal version/extent allows three-call continuation. A lower status version or same version with another extent gives `Stale` and drops the image. Test undecided status at EOF. | Treat every version difference as an edit, or send FetchData to turn an undecided status into a grant. |
+| CA3, wide suspicion | Change each shared tuple value or remove its record. Equal checked contents resume. Higher version ends only the snapshot. Lower version or equal version with different extent/bytes ends this context's volume handles and snapshots. A different local volume epoch ends the handle without refetch. | Skip the refetch's own fence, infer scope from an event name, or keep sibling handles after T7/T8. |
+| CA4, pending or stalled | Stage a page then transition to pending before the tick. The recorded generation fails even if pending clears before claim. Repeated input while pending takes no new value. Check absent progress and Q28 loss orders. A lowering alone within T still permits a hit. | Check only the applied epoch, take a receiver-side cache lock, or treat a lowering as suspicion. |
 | CA5, independent ages | While an image is held, confirm another VL result and use a new open's qualifying status. Expire only the image's original location age. A new Start fetches, and a valid pinned continuation revalidates. | Extend the old image's deadline from a later location call. |
-| CA6, pressure and write order | Hold four snapshots, try a fifth, release or rewind; fail a staged Start's write; inject mismatch after tentative preparation. No fifth pin, new committed cookie or leaked reservation. Fresh slot reserve works under kept pressure. | Reassign a pinned slot or count offered entries on failed write. |
+| CA6, pressure and write order | Hold four pins and try a fifth. Choose the directory with other open candidates present, then release or finish handles. Stage a Start and fail its retained check, then use `Again`: retain the original reply slot, deadline and attestation, release its reservations and draw a new mark for the fresh Start. A failed second check reports its own error. | Keep non-chosen open records, replace a pin, reuse the first mark/attestation step, or settle twice. |
 | CA7, fresh observation | Fill and observe changed extent/version or lack of `l` via fresh status/data for the same directory, including from LOOKUP, ACCESS or GETATTR. Invalidate old proof immediately. A pinned continuation still follows the live revalidation rules. | Only OPENDIR invalidates, or a late refusal discards evidence of the change. |
-| CA8, source and generations | Change endpoint/network, fail the shared clock sample or resume, and recreate an evicted epoch record. Refuse held hits, require the appropriate fresh proof, and keep distinct reader/handle claims. | Compare only peer UUID, ignore boot episode, or adopt a later epoch. |
+| CA8, source and generations | Compare a missing server fence record with unchanged freshly checked incarnation to a known unequal local volume epoch. The first requires a wide refetch and the second ends the handle. An evicted record cannot match an old claim. | Compare only peer UUID, ignore boot episode, or adopt a later epoch. |
 
 ## 11. Revisit if
 
@@ -417,7 +431,7 @@ ADR 0016 point 3 reopens if a mount needs different kept state.
 | Id | Kind | Source and locator | Used in |
 |---|---|---|---|
 | A | DECISION | [ADR 0004](../adr/0004-architecture.md), accepted 2026-11-20, points in §1, and [ADR 0006](../adr/0006-rx-unprotected-packets.md), decisions 1 and 2 | 1–11 |
-| B | DECISION | [ADR 0015](../adr/0015-callback-admission.md), point 6 and Prerequisites, and [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3 | 1, 2, 5, 7, 13 |
+| B | DECISION | [ADR 0015](../adr/0015-callback-admission.md), point 6 and Prerequisites, [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3, and proposed [ADR 0018](../adr/0018-kept-listings-lab-trial.md) | 1, 2, 5, 7, 13 |
 | C | OWN | [First mount](first-read-only-mount.md) §§5.6, 5.8–5.11, 12.1, [callbacks](callbacks.md) §§5.6, 7, Q1, [Rx](rx.md) §5.10 and Q28, [volume incarnation](volume-incarnation.md) §§5.4, 5.6 | 2, 5–8, 10, 13 |
 
 ### 12.1 Observed behaviour
