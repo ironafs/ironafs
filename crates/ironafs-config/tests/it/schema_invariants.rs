@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use ironafs_config::{
-    ConfiguredCell, FileOutcome, LocalLayer, LocalOutcomes, LocalRefusal, PolicyKeys, Read,
-    RefusalRules, SchemaError, SchemaErrorKind, Setting, Site, SourceName, SyntaxReason,
-    validate_local, validate_policy_source,
+    ConfiguredCell, FileOutcome, History, Layer, LocalLayer, LocalOutcomes, LocalRefusal,
+    PolicyDelivery, PolicyFile, PolicyKeys, PolicyState, Read, RefusalRules, SchemaError,
+    SchemaErrorKind, Setting, Site, SourceName, SyntaxReason, validate_local, validate_policy,
+    validate_policy_source,
 };
 
 use super::invariants::position_within;
@@ -117,10 +118,55 @@ pub(crate) fn check_local(input: &[u8]) -> Result<LocalLayer, LocalRefusal> {
 #[track_caller]
 pub(crate) fn check_policy(input: &[u8]) -> PolicyKeys {
     let first = validate_policy_source(read(POLICY, input));
+    let repeated = validate_policy_source(read(POLICY, input));
     assert_eq!(
-        first,
-        validate_policy_source(read(POLICY, input)),
+        first, repeated,
         "policy validation disagrees on identical input"
+    );
+    let decision = validate_policy(
+        PolicyDelivery {
+            directory: read(b"policy.d", b"").name,
+            failure: None,
+            files: vec![
+                PolicyFile::Checked(validate_policy_source(read(b"empty.toml", b"")).into()),
+                PolicyFile::Checked(repeated.into()),
+            ],
+        },
+        "1.0.0",
+        History::Unmanaged,
+    );
+    assert_eq!(&decision.report, first.unknowns());
+    let consistent = match (&decision.state, first.values()) {
+        (PolicyState::Incompatible(actual), Err(expected)) => actual.as_ref() == expected,
+        (PolicyState::Incompatible(actual), Ok(values)) => {
+            failure(input, POLICY, actual);
+            assert_eq!(actual.layer(), Layer::Policy);
+            assert_eq!(actual.suggestions(), [] as [&str; 0]);
+            let display = actual.to_string();
+            assert!(display.contains(actual.expected()), "{display}");
+            assert!(display.contains(actual.hint()), "{display}");
+            !values.envelope().is_empty()
+        }
+        (PolicyState::Valid(layer), Ok(values)) => {
+            assert_eq!(layer.settings(), values.settings());
+            assert_eq!(layer.cells(), values.cells());
+            assert_eq!(layer.rules(), values.rules());
+            true
+        }
+        (PolicyState::Unmanaged(ironafs_config::Unmanaged::Directive(_)), Ok(values)) => {
+            assert_eq!(values.settings(), []);
+            assert_eq!(values.cells(), []);
+            values
+                .envelope()
+                .iter()
+                .any(|entry| entry.field == ironafs_config::EnvelopeKey::Mode)
+        }
+        _ => false,
+    };
+    assert!(
+        consistent,
+        "unexpected policy delivery state: {:?}",
+        decision.state
     );
     assert_eq!(first.source().as_bytes(), POLICY);
     let unknown = first.unknowns();

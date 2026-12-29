@@ -12,7 +12,7 @@ use super::catalogue::{
     DefaultValue, Endpoints, EnvelopeForm, ROWS, Row, ValueRule, presence_bit, presence_bit_in,
     suggestions,
 };
-use super::diagnostic::{cell_kind, feature_expectation, syntax_error};
+use super::diagnostic::{cell_kind, feature_expectation, source_failure, syntax_error};
 use super::reader::{local_with_catalogue, policy_with_catalogue};
 use super::*;
 use crate::{
@@ -409,6 +409,24 @@ fn retirement_retains_replacement_and_report_kind() {
     assert_eq!(keys.unknowns().named()[0].kind, IgnoredKind::Retired);
     assert_eq!(keys.unknowns().named()[0].path, ["old"]);
     assert!(!format!("{keys:?}").contains("retired sentinel"));
+    let decision = validate_policy(
+        PolicyDelivery {
+            directory: read(b"").name,
+            failure: None,
+            files: alloc::vec![PolicyFile::Checked(keys.into())],
+        },
+        "1.0.0",
+        History::Unmanaged,
+    );
+    let PolicyState::Valid(layer) = &decision.state else {
+        panic!("{decision:?}");
+    };
+    assert_eq!(layer.settings(), []);
+    assert_eq!(decision.report.named().len(), 1);
+    assert_eq!(decision.report.named()[0].kind, IgnoredKind::Retired);
+    assert_eq!(decision.report.named()[0].path, ["old"]);
+    assert_eq!(decision.report.omitted(), 0);
+    assert!(!format!("{decision:?}").contains("retired sentinel"));
 }
 
 #[test]
@@ -702,6 +720,13 @@ crate::variants! {
         CellAlias,
         DuplicateKey,
         LimitExceeded,
+        PolicyAbsent,
+        InvalidVersion,
+        NewerMinimum,
+        InvalidRequirementPath,
+        UnknownRequirement,
+        MissingRequirement,
+        MixedDirective,
     }
 }
 
@@ -767,12 +792,25 @@ fn syntax_reason_error(reason: SyntaxReason) -> SchemaError {
 }
 
 #[track_caller]
+#[expect(
+    clippy::too_many_lines,
+    reason = "rule 15: the exhaustive fixture dispatch keeps coverage tied to every diagnostic category"
+)]
 fn assert_schema_error_prose(kind: SchemaErrorKind) {
     let check = |error: &SchemaError| {
         assert_eq!(error.kind(), &kind);
         assert_prose(error.expected(), kind);
         assert_prose(error.hint(), kind);
     };
+    if matches!(
+        kind,
+        SchemaErrorKind::Unreadable
+            | SchemaErrorKind::Untrusted
+            | SchemaErrorKind::TooMany
+            | SchemaErrorKind::LimitExceeded
+    ) {
+        check(&source_failure(Layer::Policy, kind, read(b"").name));
+    }
     let local_err =
         |input: &[u8]| validate_local(outcomes(FileOutcome::Read(read(input)))).unwrap_err();
     match kind {
@@ -866,6 +904,59 @@ fn assert_schema_error_prose(kind: SchemaErrorKind) {
             let keys = policy_with_catalogue(read(b"[p]\na = 1\nb = 1\nc = 1\nd = 1\n"), &rows);
             check(keys.values().unwrap_err());
         }
+        SchemaErrorKind::PolicyAbsent => check(&policy_reason(None)),
+        SchemaErrorKind::InvalidVersion => {
+            check(&policy_reason(Some(
+                b"[policy]\nmin_client_version = \"1.0\"\n",
+            )));
+        }
+        SchemaErrorKind::NewerMinimum => {
+            check(&policy_reason(Some(
+                b"[policy]\nmin_client_version = \"2.0.0\"\n",
+            )));
+        }
+        SchemaErrorKind::InvalidRequirementPath => {
+            check(&policy_reason(Some(
+                b"[policy]\nrequired = [\"invalid..path\"]\n",
+            )));
+        }
+        SchemaErrorKind::UnknownRequirement => {
+            check(&policy_reason(Some(
+                b"[policy]\nrequired = [\"unknown\"]\n",
+            )));
+        }
+        SchemaErrorKind::MissingRequirement => {
+            check(&policy_reason(Some(
+                b"[policy]\nrequired = [\"home_cell\"]\n",
+            )));
+        }
+        SchemaErrorKind::MixedDirective => {
+            check(&policy_reason(Some(
+                b"home_cell = \"x\"\n[policy]\nmode = \"unmanaged\"\n",
+            )));
+        }
+    }
+}
+
+#[track_caller]
+fn policy_reason(input: Option<&[u8]>) -> SchemaError {
+    let decision = validate_policy(
+        PolicyDelivery {
+            directory: read(b"").name,
+            failure: None,
+            files: input
+                .into_iter()
+                .map(|bytes| PolicyFile::Checked(validate_policy_source(read(bytes)).into()))
+                .collect(),
+        },
+        "1.0.0",
+        History::Managed {
+            has_eligible_last_good: false,
+        },
+    );
+    match decision.state {
+        PolicyState::Incompatible(error) | PolicyState::Unreadable(error, _) => *error,
+        state => panic!("expected a policy refusal, got {state:?}"),
     }
 }
 
