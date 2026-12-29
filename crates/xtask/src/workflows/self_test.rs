@@ -621,18 +621,47 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 }
 
 /// Where the compatibility job starts in the PR workflow.
-const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
+pub(super) const COMPATIBILITY: &str = "\n  # Remove this compatibility job";
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
+#[cfg(test)]
 pub(super) const SMALL_READ_CASE: &str =
     "\n            acceptance::small_reads_fetch_each_content_octet_once\n";
+pub(super) const POLL_SITE: &str = " linux-poll-read";
+pub(super) const POLL_NATIVE_TESTS: &str = "\n        linux_poll_read::tests::kernel::a_quiet_udp_socket_times_out\n        linux_poll_read::tests::kernel::a_waiting_datagram_reports_readable_without_consuming_it\n        linux_poll_read::tests::kernel::an_empty_datagram_reports_readable_without_consuming_it\n        linux_poll_read::tests::kernel::a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole";
+pub(super) const POLL_MIRI_TESTS: &str = "\n              linux_poll_read::tests::timeouts_outside_one_to_ten_ms_are_refused \\\n              linux_poll_read::tests::stand_in::invalid_timeout_makes_no_poll_call \\\n              linux_poll_read::tests::stand_in::readable_and_mixed_pollin_return_readable \\\n              linux_poll_read::tests::stand_in::interrupted_returns_without_retrying \\\n              linux_poll_read::tests::stand_in::error_flags_without_pollin_return_socket_error \\\n              linux_poll_read::tests::stand_in::failed_and_unexpected_results_surface_with_details \\";
 
-/// Removes the small-read case to recover the pinned lab-mount base.
+/// Removes the row-30 `linux-poll-read` site, native and Miri entries to
+/// recover the pinned base workflow.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
-    replace(
-        "approved base without the small-read case",
+    let without_site = replace(
+        "approved base without the first linux-poll-read site",
         source,
-        SMALL_READ_CASE,
-        "\n",
+        POLL_SITE,
+        "",
+    )?;
+    let without_site = replace(
+        "approved base without the second linux-poll-read site",
+        &without_site,
+        POLL_SITE,
+        "",
+    )?;
+    let without_native = replace(
+        "approved base without the first linux-poll-read native tests",
+        &without_site,
+        POLL_NATIVE_TESTS,
+        "",
+    )?;
+    let without_native = replace(
+        "approved base without the second linux-poll-read native tests",
+        &without_native,
+        POLL_NATIVE_TESTS,
+        "",
+    )?;
+    replace(
+        "approved base without the linux-poll-read Miri tests",
+        &without_native,
+        POLL_MIRI_TESTS,
+        "",
     )
 }
 

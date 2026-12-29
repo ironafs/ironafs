@@ -1432,6 +1432,17 @@ const POINTER_PLANTS: &[(&str, &str, &[Edit], &str, &str)] = &[
         "call fstatvfs occurrence 1, operand 1,",
         POINTEE_PROVENANCE,
     ),
+    (
+        "widened_poll_interest",
+        "linux-poll-read",
+        &[replace(
+            "src/linux_poll_read.rs",
+            "events: POLLIN,",
+            "events: POLLIN | POLLERR,",
+        )],
+        "call poll occurrence 1, operand 0,",
+        VALUE_PROOF,
+    ),
 ];
 
 fn object_cases(

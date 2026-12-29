@@ -4323,11 +4323,12 @@ fields and comparisons.
     `poll(2)` with `POLLIN` and a 1 ms requested timeout), also measure
     on Linux: early wake on empty, normal and oversized datagrams
     without consuming the payload; timeout overrun; sustained
-    kernel-rejected ingress and interruption (`poll(2)` ends in its time
-    although every datagram is thrown away, while the kernel may still
-    end it late); and how `POLLIN`, `POLLERR`, `POLLHUP` and `POLLNVAL`
-    surface with a pending asynchronous error and how the following
-    receive and send behave.
+    kernel-rejected ingress and interruption (a rejected datagram can
+    produce readiness without a successful receive; it does not restart
+    a poll timeout; kernel rounding and scheduling can delay the
+    return); and independently measure how a pending asynchronous error
+    surfaces (`POLLIN`/`POLLERR`) and how the following receive and
+    send behave, separate from `POLLHUP` and `POLLNVAL` cases.
     Use in-process loopback for effects it can show and
     isolated host measurements for the rest. A scripted socket error
     checks owner behaviour only. The rest of Q6 still blocks the other

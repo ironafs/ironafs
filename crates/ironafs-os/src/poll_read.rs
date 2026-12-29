@@ -89,15 +89,34 @@ impl Error for PollReadError {
     }
 }
 
+/// Platform `revents` bitmasks passed into [`classify`] so flag decoding
+/// comes from one mask representation.
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(dead_code, reason = "used by the Linux site")
+)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EventBits {
+    pub(crate) readable: i16,
+    pub(crate) err: i16,
+    pub(crate) hup: i16,
+    pub(crate) nval: i16,
+}
+
 /// Classifies one single-descriptor `poll` result from its return status,
-/// decoded `revents` bits and captured error (when `status < 0`).
+/// `revents` mask and captured error (captured only when `status == -1`).
+///
+/// Exact outcome table:
+/// - `-1` uses `error` (`EINTR` -> [`PollRead::Interrupted`], other -> [`PollReadError::Failed`]);
+/// - `0` with `revents == 0` -> [`PollRead::TimedOut`];
+/// - `1` with `POLLIN` -> [`PollRead::Readable`], whatever else is set;
+/// - `1` with `POLLIN` clear and `POLLERR`/`POLLHUP`/`POLLNVAL` set -> [`PollReadError::Socket`];
+/// - every other `(status, revents)` pair -> [`PollReadError::Unexpected`].
 ///
 /// # Errors
 ///
-/// Returns [`PollReadError::Socket`] when `status == 1` with `POLLIN`
-/// clear and any of `POLLERR`, `POLLHUP` or `POLLNVAL` set,
-/// [`PollReadError::Failed`] for any errno other than `EINTR`, and
-/// [`PollReadError::Unexpected`] for any other status or empty `revents`.
+/// Returns [`PollReadError::Socket`], [`PollReadError::Failed`], or
+/// [`PollReadError::Unexpected`] per the table above.
 #[cfg_attr(
     all(not(target_os = "linux"), not(test)),
     expect(dead_code, reason = "used by the Linux site")
@@ -105,24 +124,28 @@ impl Error for PollReadError {
 pub(crate) fn classify(
     status: i32,
     revents: i16,
-    readable: bool,
-    flags: PollFlags,
+    bits: EventBits,
     error: Option<io::Error>,
 ) -> Result<PollRead, PollReadError> {
-    if status < 0 {
+    if status == -1 {
         let error = error.unwrap_or_else(|| io::Error::other("poll failed with no error"));
         if error.kind() == io::ErrorKind::Interrupted {
             return Ok(PollRead::Interrupted);
         }
         return Err(PollReadError::Failed(error));
     }
-    if status == 0 {
+    if status == 0 && revents == 0 {
         return Ok(PollRead::TimedOut);
     }
     if status == 1 {
-        if readable {
+        if (revents & bits.readable) != 0 {
             return Ok(PollRead::Readable);
         }
+        let flags = PollFlags {
+            err: (revents & bits.err) != 0,
+            hup: (revents & bits.hup) != 0,
+            nval: (revents & bits.nval) != 0,
+        };
         if flags.err || flags.hup || flags.nval {
             return Err(PollReadError::Socket(flags));
         }

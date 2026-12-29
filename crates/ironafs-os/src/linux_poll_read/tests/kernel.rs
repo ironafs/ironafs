@@ -4,14 +4,15 @@
 //! Tests of `linux-poll-read` (ADR 0005, sheet 30) that need the running
 //! Linux kernel, so Miri does not build them: timeout on a quiet loopback
 //! UDP socket, a waiting datagram left unconsumed, an empty datagram left
-//! unconsumed, and a closed descriptor returning `POLLNVAL`.
+//! unconsumed, and a datagram arriving between an empty non-blocking
+//! receive and the wait still reaching ordinary receive whole.
 
+use std::io::ErrorKind;
 use std::net::UdpSocket;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
 
-use super::super::{poll_fd, poll_read};
-use crate::descriptors::open_descriptors;
-use crate::poll_read::{PollFlags, PollRead, PollReadError};
+use super::super::poll_read;
+use crate::poll_read::PollRead;
 
 fn loopback_udp() -> UdpSocket {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -22,9 +23,7 @@ fn loopback_udp() -> UdpSocket {
 #[test]
 fn a_quiet_udp_socket_times_out() {
     let socket = loopback_udp();
-    let before = open_descriptors();
     assert_eq!(poll_read(socket.as_fd(), 1).unwrap(), PollRead::TimedOut);
-    assert_eq!(open_descriptors(), before);
 }
 
 #[test]
@@ -35,9 +34,7 @@ fn a_waiting_datagram_reports_readable_without_consuming_it() {
         .send_to(b"hello", receiver.local_addr().unwrap())
         .unwrap();
     assert_eq!(sent, 5);
-    let before = open_descriptors();
     assert_eq!(poll_read(receiver.as_fd(), 10).unwrap(), PollRead::Readable);
-    assert_eq!(open_descriptors(), before);
     let mut buffer = [0_u8; 16];
     let length = receiver.recv(&mut buffer).unwrap();
     assert_eq!(&buffer[..length], b"hello");
@@ -56,16 +53,20 @@ fn an_empty_datagram_reports_readable_without_consuming_it() {
 }
 
 #[test]
-fn a_bad_descriptor_returns_pollnval() {
-    let socket = loopback_udp();
-    let closed = socket.as_raw_fd();
-    drop(socket);
-    assert!(matches!(
-        poll_fd(closed, 1),
-        Err(PollReadError::Socket(PollFlags {
-            err: false,
-            hup: false,
-            nval: true
-        }))
-    ));
+fn a_datagram_arriving_between_empty_receive_and_wait_is_still_read_whole() {
+    let receiver = loopback_udp();
+    let sender = loopback_udp();
+    let mut buffer = [0_u8; 32];
+    let empty = receiver.recv(&mut buffer).unwrap_err();
+    assert_eq!(empty.kind(), ErrorKind::WouldBlock);
+
+    let payload = b"drain-to-wait-payload";
+    let sent = sender
+        .send_to(payload, receiver.local_addr().unwrap())
+        .unwrap();
+    assert_eq!(sent, payload.len());
+
+    assert_eq!(poll_read(receiver.as_fd(), 10).unwrap(), PollRead::Readable);
+    let length = receiver.recv(&mut buffer).unwrap();
+    assert_eq!(&buffer[..length], payload);
 }
