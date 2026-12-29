@@ -40,10 +40,10 @@ Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
    The ceiling covers admitted capacity. See 3.4 for allocator excess during
    a failed admission, and 5 for the scope of the sizing evidence.
 3. **Home** [ADR 0004 C4.1, C4.4, C7.1: Working; L1: Firm]. The account
-   will live in `ironafs-budget`, a `no_std` pure leaf yet to be added.
-   Rx, the cache and composition will use it directly. Composition will
-   supply the same account to core and driver. `ironafs-vfs` will re-export
-   the account, reservation and error types for in-process setup.
+   lives in `ironafs-budget`, a `no_std` pure leaf. `ironafs-vfs`
+   re-exports `Account`, `Reservation`, `ReserveError` and `PROCESS_BYTES`
+   for in-process setup. Rx, the cache and composition will use the leaf
+   directly. Composition will supply the same account to core and driver.
 
 | User | Normal dependency path under C4 | L1 consequence |
 |---|---|---|
@@ -56,17 +56,20 @@ and put byte ownership in the home of clocks, randomness and time.
 Hosting in cache or VFS would put a client-side crate in Rx's closure.
 A direct layer edge to a new home would leave L1's list.
 
-[OWN] Register the leaf as pure, with an empty third-party allowance and
-`DependencyScope::Production` as for `ironafs-xdr`. A development dependency
-on `ironafs-test-support` can run the seeded tests. Extend Rx's transitive
-allowlist and test the VFS route and a forbidden route to cache. Apply the
-workspace lints and the applicable bans in the crate's `clippy.toml`.
+[OWN] The leaf is registered as pure, with an empty third-party allowance
+and `DependencyScope::Production` as for `ironafs-xdr`. The seeded tests
+use `ironafs-test-support` as a development dependency. The graph rules
+admit the leaf in Rx's transitive allowlist and test the VFS route and a
+forbidden route to cache. The leaf inherits the workspace lints and
+the bans in the root `clippy.toml`.
 
 [OWN] Net has no direct edge or API through which it can name the account.
-Its graph reaches the leaf via Rx, which exports no account types to net.
+Once Rx uses the account, net's graph will reach the leaf through Rx.
+Rx will export no account types to net.
 Events, IPC, protocol codecs and configuration also use caller-paid bounds
-without an account API. Rx or composition charges the published bound before
-calling such a component and keeps the charge until the storage is freed.
+without an account API. Rx or composition will charge the published bound
+before calling such a component and keep the charge until the storage is
+freed.
 
 ## 3. Interface and allocation
 

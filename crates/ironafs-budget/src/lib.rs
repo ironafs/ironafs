@@ -33,6 +33,9 @@ use core::{cell::Cell, error::Error, fmt, marker::PhantomData};
 #[cfg(test)]
 mod tests;
 
+/// The working process byte ceiling for one-reader setup.
+pub const PROCESS_BYTES: usize = 134_217_728;
+
 /// The charges against one fixed ceiling.
 ///
 /// The account stays on its creating thread.

@@ -14,38 +14,98 @@ enum State {
     Break,
     Request,
     Service,
+    Suspect,
 }
 
-const START: [Row; 5] = [[1, 0], [1, 0], [0, 0], [1, 0], [1, 0]];
+const START: [Row; 6] = [[1, 0], [1, 0], [0, 0], [1, 0], [1, 0], [0, 0]];
+const CONTROL_START: [Row; 4] = [[0, 0]; 4];
 
-struct Owner<'a>(Storage<'a>);
+#[derive(Clone, Copy)]
+enum Control {
+    AuditQueue,
+    AuditGap,
+    Epoch,
+    Terminal,
+}
+
+struct Owner<'a> {
+    state: Storage<'a>,
+    control: Storage<'a>,
+}
 
 impl<'a> Owner<'a> {
-    fn start(observer: &'a Observer<'a>, injection: Injection) -> Result<Self, Refused> {
-        let mut storage = Storage::allocate(observer, START.len(), injection)?;
-        storage.rows_mut().extend_from_slice(&START);
-        Ok(Self(storage))
+    fn start(
+        observer: &'a Observer<'a>,
+        state_injection: Injection,
+        control_injection: Injection,
+    ) -> Result<Self, Refused> {
+        let mut state = Storage::allocate(observer, START.len(), state_injection)?;
+        state.extend(&START);
+        let mut control = Storage::allocate(observer, CONTROL_START.len(), control_injection)?;
+        control.extend(&CONTROL_START);
+        Ok(Self { state, control })
+    }
+
+    fn control(&self, slot: Control) -> Row {
+        self.control.rows()[slot as usize]
+    }
+
+    fn control_mut(&mut self, slot: Control) -> &mut Row {
+        &mut self.control.rows_mut()[slot as usize]
+    }
+
+    fn audit(&mut self) {
+        if self.control(Control::AuditQueue)[0] == 0 {
+            self.control_mut(Control::AuditQueue)[0] = 1;
+        } else {
+            self.control_mut(Control::AuditGap)[0] += 1;
+        }
+    }
+
+    fn advance_epoch(&mut self) {
+        self.control_mut(Control::Epoch)[0] += 1;
+    }
+
+    fn record_fallback_suspicion(&mut self, server: Option<usize>) {
+        let suspect = &mut self.state.rows_mut()[State::Suspect as usize];
+        if let Some(server) = server {
+            suspect[server] = 1;
+        } else {
+            suspect.fill(1);
+        }
+    }
+
+    fn suspects(&self) -> Row {
+        self.state(State::Suspect)
+    }
+
+    fn send_ack(&mut self) {
+        self.control_mut(Control::Terminal)[0] = 1;
+    }
+
+    fn send_refusal(&mut self) {
+        self.control_mut(Control::Terminal)[1] = 1;
     }
 
     fn state(&self, state: State) -> Row {
-        self.0.rows()[state as usize]
+        self.state.rows()[state as usize]
     }
 
     fn forget(&mut self) {
-        self.0.rows_mut()[State::Node as usize] = [0, 0];
+        self.state.rows_mut()[State::Node as usize] = [0, 0];
     }
 
     fn close(&mut self) {
-        self.0.rows_mut()[State::Handle as usize] = [0, 0];
+        self.state.rows_mut()[State::Handle as usize] = [0, 0];
     }
 
     fn record_break(&mut self) {
-        self.0.rows_mut()[State::Break as usize][0] = 1;
+        self.state.rows_mut()[State::Break as usize][0] = 1;
         self.acknowledge_break();
     }
 
     fn acknowledge_break(&mut self) {
-        let state = &mut self.0.rows_mut()[State::Break as usize];
+        let state = &mut self.state.rows_mut()[State::Break as usize];
         assert_eq!(
             state[0], 1,
             "break acknowledged before suspicion was recorded"
@@ -54,22 +114,23 @@ impl<'a> Owner<'a> {
     }
 
     fn cancel(&mut self) {
-        self.0.rows_mut()[State::Request as usize] = [0, 0];
+        self.state.rows_mut()[State::Request as usize] = [0, 0];
     }
 
     fn shutdown(&mut self) {
         self.forget();
         self.close();
         self.cancel();
-        self.0.rows_mut()[State::Service as usize] = [0, 0];
+        self.state.rows_mut()[State::Service as usize] = [0, 0];
     }
 }
 
 #[track_caller]
 fn at_ceiling(action: impl FnOnce(&mut Owner<'_>)) {
-    let account = Account::new(20);
+    let account =
+        Account::new(size_of_val(&START) + size_of_val(&CONTROL_START) + 5 * size_of::<Row>());
     let observer = Observer::new(&account, &|_| {});
-    let mut owner = Owner::start(&observer, Injection::Exact).unwrap();
+    let mut owner = Owner::start(&observer, Injection::Exact, Injection::Exact).unwrap();
     let first = Storage::allocate(&observer, 2, Injection::Exact).unwrap();
     let second = Storage::allocate(&observer, 3, Injection::Exact).unwrap();
     observer.reconciled();
@@ -141,18 +202,91 @@ fn shutdown_at_ceiling_drains_existing_state() {
 
 #[test]
 fn startup_refusal_leaves_no_safety_charge() {
-    let account = Account::new(9);
+    let account = Account::new(size_of_val(&START) - 1);
     let observer = Observer::new(&account, &|_| {});
-    assert_eq!(Owner::start(&observer, Injection::Exact).err(), Some(BUSY));
+    assert_eq!(
+        Owner::start(&observer, Injection::Exact, Injection::Exact).err(),
+        Some(BUSY)
+    );
     assert_eq!(observer.attempts.get(), 0);
     observer.reconciled();
 
-    let account = Account::new(10);
+    let account = Account::new(size_of_val(&START));
     let observer = Observer::new(&account, &|_| {});
     assert_eq!(
-        Owner::start(&observer, Injection::Fail).err(),
+        Owner::start(&observer, Injection::Fail, Injection::Exact).err(),
         Some(Refused::Allocation)
     );
     assert_eq!(observer.attempts.get(), 1);
+    observer.reconciled();
+}
+
+#[test]
+fn full_audit_queue_records_gap_at_ceiling() {
+    at_ceiling(|owner| {
+        owner.audit();
+        assert_eq!(owner.control(Control::AuditQueue), [1, 0]);
+        assert_eq!(owner.control(Control::AuditGap), [0, 0]);
+        owner.audit();
+        owner.audit();
+        assert_eq!(owner.control(Control::AuditGap), [2, 0]);
+    });
+}
+
+#[test]
+fn epoch_advances_at_ceiling() {
+    at_ceiling(|owner| {
+        owner.advance_epoch();
+        assert_eq!(owner.control(Control::Epoch), [1, 0]);
+    });
+}
+
+#[test]
+fn unstaged_break_marks_suspicion_in_place_at_ceiling() {
+    at_ceiling(|owner| {
+        owner.record_fallback_suspicion(Some(1));
+        assert_eq!(owner.suspects(), [0, 1]);
+        owner.record_fallback_suspicion(None);
+        assert_eq!(owner.suspects(), [1, 1]);
+    });
+}
+
+#[test]
+fn transport_ack_uses_startup_room_at_ceiling() {
+    at_ceiling(|owner| {
+        owner.send_ack();
+        assert_eq!(owner.control(Control::Terminal), [1, 0]);
+    });
+}
+
+#[test]
+fn refusal_uses_startup_room_at_ceiling() {
+    at_ceiling(|owner| {
+        owner.send_refusal();
+        assert_eq!(owner.control(Control::Terminal), [0, 1]);
+    });
+}
+
+#[test]
+fn second_workspace_failure_returns_the_first_workspace_charge() {
+    let startup_bytes = size_of_val(&START) + size_of_val(&CONTROL_START);
+    let account = Account::new(startup_bytes - 1);
+    let observer = Observer::new(&account, &|_| {});
+    assert_eq!(
+        Owner::start(&observer, Injection::Exact, Injection::Exact).err(),
+        Some(BUSY),
+    );
+    assert_eq!(observer.attempts.get(), 1);
+    assert_eq!(account.reserved(), 0);
+    observer.reconciled();
+
+    let account = Account::new(startup_bytes);
+    let observer = Observer::new(&account, &|_| {});
+    assert_eq!(
+        Owner::start(&observer, Injection::Exact, Injection::Fail).err(),
+        Some(Refused::Allocation),
+    );
+    assert_eq!(observer.attempts.get(), 2);
+    assert_eq!(account.reserved(), 0);
     observer.reconciled();
 }

@@ -297,8 +297,9 @@ named, and nothing else happens.
 | Acknowledgements and failure reports | only for a delivery the binding holds (5.10, point 6) | changes nothing; counted unless a repeat | [OWN] |
 
 Once the account is wired in, a single reader and context without a pool
-will pay for nodes and handles from it. The entry caps still apply. The
-contract crate will re-export the account types for in-process setup.
+will pay for nodes and handles from it. The entry caps still apply.
+`ironafs-vfs` re-exports `Account`, `Reservation`, `ReserveError` and
+`PROCESS_BYTES` for in-process setup.
 See [process-byte-account.md](process-byte-account.md), sections 2 and 3.
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open

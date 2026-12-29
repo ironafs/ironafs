@@ -624,9 +624,9 @@ invariant.
 ## Review
 
 - **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
-  the process account in the future pure leaf `ironafs-budget`. C7.1
-  specifies that `ironafs-vfs` will re-export its types. FUSE will reach
-  those types through its allowed direct edge to VFS under L1. The owner
+  the process account in the pure leaf `ironafs-budget`. C7.1
+  specifies the `ironafs-vfs` re-export. FUSE reaches those types through
+  its allowed direct edge to VFS under L1. The owner
   accepts the amendment and the re-export by approving the merge.
   C11.10 and C27.4 state how one context is
   charged and when separate accounts and quotas start. The

@@ -4,6 +4,8 @@
 //! A sorted vector map and a buffer share the ceiling during replacement.
 //! A fixed prefix forces rare refusal paths before each generated script.
 
+use std::cell::Cell;
+
 use ironafs_budget::Account;
 use ironafs_test_support::{Property, Source};
 
@@ -49,7 +51,7 @@ fn put<'a>(
     row: Row,
     injection: Injection,
 ) -> Result<(), Refused> {
-    let rows = map.as_ref().map_or(&[][..], |map| map.rows().as_slice());
+    let rows = map.as_ref().map_or(&[][..], Storage::rows);
     let index = match rows.binary_search_by_key(&row[0], |entry| entry[0]) {
         Ok(index) => {
             map.as_mut().unwrap().rows_mut()[index] = row;
@@ -57,11 +59,11 @@ fn put<'a>(
         }
         Err(index) => index,
     };
-    let capacity = map.as_ref().map_or(0, |map| map.rows().capacity());
+    let capacity = map.as_ref().map_or(0, Storage::capacity);
     if rows.len() == capacity {
         replace(map, observer, (capacity * 2).clamp(1, KEYS), injection)?;
     }
-    map.as_mut().unwrap().rows_mut().insert(index, row);
+    map.as_mut().unwrap().insert(index, row);
     Ok(())
 }
 
@@ -72,7 +74,7 @@ fn forced_transitions<'a>(
     map: &mut Option<Storage<'a>>,
 ) {
     replace(buffer, observer, 12, Injection::Excess(4)).unwrap();
-    buffer.as_mut().unwrap().rows_mut().push([0, 42]);
+    buffer.as_mut().unwrap().extend(&[[0, 42]]);
     assert!(matches!(
         observer.last.get(),
         Some(Attempt::Returned {
@@ -134,9 +136,15 @@ fn forced_transitions<'a>(
 }
 
 #[track_caller]
-fn exercise(actions: &[Action], on_peak: &dyn Fn(usize)) {
-    let account = Account::new(CEILING);
-    let observer = Observer::new(&account, on_peak);
+fn exercise(actions: &[Action], resident_rows: usize, on_admitted: &dyn Fn(usize)) -> usize {
+    let account = Account::new(CEILING + resident_rows * size_of::<Row>());
+    let observer = Observer::new(&account, on_admitted);
+    let resident = (resident_rows != 0).then(|| {
+        let mut storage = Storage::allocate(&observer, resident_rows, Injection::Exact).unwrap();
+        storage.fill_to_capacity([1, 1]);
+        std::hint::black_box(storage.rows());
+        storage
+    });
     let (mut buffer, mut map) = (None, None);
     forced_transitions(&observer, &mut buffer, &mut map);
     let mut expected = [None; KEYS];
@@ -151,7 +159,7 @@ fn exercise(actions: &[Action], on_peak: &dyn Fn(usize)) {
                 if let (Ok(()), Some(buffer)) = (result, &mut buffer)
                     && buffer.rows().is_empty()
                 {
-                    buffer.rows_mut().push([0, 42]);
+                    buffer.extend(&[[0, 42]]);
                 }
                 result
             }
@@ -163,11 +171,10 @@ fn exercise(actions: &[Action], on_peak: &dyn Fn(usize)) {
                 result
             }
             Action::Remove(key) => {
-                if let Some(map) = &mut map {
-                    let rows = map.rows_mut();
-                    if let Ok(index) = rows.binary_search_by_key(&key, |row| row[0]) {
-                        rows.remove(index);
-                    }
+                if let Some(map) = &mut map
+                    && let Ok(index) = map.rows().binary_search_by_key(&key, |row| row[0])
+                {
+                    map.remove(index);
                 }
                 expected[usize::from(key)] = None;
                 Ok(())
@@ -208,20 +215,26 @@ fn exercise(actions: &[Action], on_peak: &dyn Fn(usize)) {
             assert_eq!(buffer.rows(), &[[0, 42]]);
         }
     }
-    drop((buffer, map));
+    drop((buffer, map, resident));
     observer.reconciled();
     assert_eq!(account.reserved(), 0);
     assert_eq!(account.faults(), 0);
+    observer.peak_unreconciled.get()
 }
 
-pub(super) fn run(on_peak: &dyn Fn(usize)) {
+pub(super) fn run(resident_rows: usize, on_admitted: &dyn Fn(usize)) -> usize {
+    let peak_unreconciled = Cell::new(0);
     Property::new("process byte account buffer and map")
         .seed(SEED)
         .require_label("buffer and map script", 1)
-        .check(script, |actions| exercise(actions, on_peak));
+        .check(script, |actions| {
+            let peak = exercise(actions, resident_rows, on_admitted);
+            peak_unreconciled.set(peak_unreconciled.get().max(peak));
+        });
+    peak_unreconciled.get()
 }
 
 #[test]
 fn seeded_buffer_and_map_keep_usable_capacity_charged() {
-    run(&|_| {});
+    assert!(run(0, &|_| {}) > CEILING);
 }
