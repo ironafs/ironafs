@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use ironafs_client::{CallError, Close, Io, Received, Server};
+use ironafs_client::{CallError, Close, Io, Owner, Received, Server};
 use ironafs_rx::{
     EndpointGeneration, NoReplyCause, NotSentCause, RpcError,
     machine::READ_BATCH,
@@ -19,7 +19,23 @@ use super::script::{
 };
 
 #[test]
-fn before_drop_counts_possible_starts_except_the_exact_question() {
+fn owner_refuses_a_different_identity_exemption() {
+    let (time, draw) = (Time::new(), Draw::new());
+    let break_opcode = 204_u32.to_be_bytes();
+    let result = Owner::new(
+        Script::default(),
+        &time,
+        &draw,
+        LOCAL,
+        None,
+        (&[], &break_opcode),
+        (Duration::ZERO, 1024),
+    );
+    assert!(matches!(result, Err(ironafs_rx::acceptor::BadService)));
+}
+
+#[test]
+fn receive_counts_identity_question_near_misses() {
     for (name, cut, expected) in [
         ("exact", false, 0),
         ("optional request ack", false, 0),
@@ -29,17 +45,21 @@ fn before_drop_counts_possible_starts_except_the_exact_question() {
         ("truncated with complete prefix", true, 1),
         ("truncated before type", true, 1),
         ("empty truncated prefix", true, 1),
-        ("uncut before type", false, 0),
+        ("uncut before type", false, 1),
         ("no direction", false, 1),
         ("non-DATA", true, 0),
         ("acceptor direction", true, 0),
         ("cut control with no direction", true, 0),
         ("sequence", false, 1),
+        ("continuation without procedure", false, 1),
         ("flags", false, 1),
         ("channel", false, 1),
         ("zero call", false, 1),
         ("call above limit", false, 1),
         ("class", false, 1),
+        ("user status", false, 1),
+        ("security specific high byte", false, 1),
+        ("security specific low byte", false, 1),
         ("service", false, 1),
         ("length short", false, 1),
         ("length long", false, 1),
@@ -66,11 +86,18 @@ fn before_drop_counts_possible_starts_except_the_exact_question() {
                 bytes.truncate(21);
             }
             "sequence" => bytes[15] = 2,
+            "continuation without procedure" => {
+                bytes[15] = 2;
+                bytes.truncate(28);
+            }
             "flags" => bytes[21] = 1,
             "channel" => bytes[7] |= 1,
             "zero call" => bytes[11] = 0,
             "call above limit" => bytes[8..12].copy_from_slice(&(NUMBER_MAX + 1).to_be_bytes()),
             "class" => bytes[23] = 1,
+            "user status" => bytes[22] = 1,
+            "security specific high byte" => bytes[24] = 1,
+            "security specific low byte" => bytes[25] = 1,
             "service" => bytes[27] = 2,
             "length short" => bytes.truncate(31),
             "length long" => bytes.push(0),
@@ -82,6 +109,67 @@ fn before_drop_counts_possible_starts_except_the_exact_question() {
         site.turn();
         assert_eq!(site.suspect_count(), expected, "{name}");
         assert_eq!(script.writes(), [] as [Vec<u8>; 0], "{name}");
+    }
+}
+
+#[test]
+fn receive_exempts_only_the_listed_packet_types() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    open(&mut site, Server::File);
+    for kind in 0..=u8::MAX {
+        for cut in [false, true] {
+            let mut bytes = callback(1);
+            bytes[20] = kind;
+            bytes.truncate(21);
+            script.read_at(peer(), LOCAL, cut, bytes);
+            let before = site.suspect_count();
+            site.turn();
+            let delta = u64::from(!matches!(kind, 2 | 4));
+            assert_eq!(
+                site.suspect_count(),
+                before + delta,
+                "type {kind}, cut {cut}"
+            );
+        }
+    }
+    // The type alone exempts the complete PING and ABORT as well.
+    for bytes in [feedback(7).0, super::script::abort()] {
+        let before = site.suspect_count();
+        script.read(bytes);
+        site.turn();
+        assert_eq!(site.suspect_count(), before);
+    }
+}
+
+#[test]
+fn receive_counts_data_with_initiator_or_high_flags() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    open(&mut site, Server::File);
+    for (flags, delta) in [
+        (0, 0),
+        (0x04, 0),
+        (0x0e, 0),
+        (0x05, 1),
+        (0x14, 1),
+        (0x24, 1),
+        (0x25, 1),
+        (0x44, 1),
+        (0x84, 1),
+    ] {
+        for cut in [false, true] {
+            let mut bytes = reply(1, b"late");
+            bytes[21] = flags;
+            let before = site.suspect_count();
+            script.read_at(peer(), LOCAL, cut, bytes);
+            site.turn();
+            assert_eq!(
+                site.suspect_count(),
+                before + delta,
+                "flags {flags:#04x}, cut {cut}"
+            );
+        }
     }
 }
 

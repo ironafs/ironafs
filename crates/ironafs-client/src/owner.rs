@@ -34,6 +34,9 @@ pub use listing::{
 };
 pub use send_limit::{Cutoff, SendLimit};
 
+/// The whole request of procedure 65538 (callbacks.md, 5.1.1).
+pub const IDENTITY_QUESTION: [u8; 4] = [0x00, 0x01, 0x00, 0x02];
+
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 
 /// A fence to apply before returning to the caller.
@@ -116,7 +119,6 @@ pub struct Owner<'a, D> {
     service_lost: bool,
     veto: bool,
     identity: Arc<()>,
-    question: &'a [u8; 4],
     margin: Duration,
     budget: usize,
     active: Option<Active<'a>>,
@@ -132,7 +134,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// # Errors
     ///
-    /// Refuses a callback descriptor outside the Acceptor's limits.
+    /// Refuses a callback descriptor outside the Acceptor's limits or an
+    /// identity question other than the first-read question.
     pub fn new(
         io: D,
         clock: &'a dyn Clock,
@@ -142,13 +145,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: (&'a [Procedure<'a>], &'a [u8; 4]),
         limits: (Duration, usize),
     ) -> Result<Self, BadService> {
+        if *service.1 != IDENTITY_QUESTION {
+            return Err(BadService);
+        }
         Ok(Self {
             io,
             clock,
             random,
             local,
             policy,
-            question: service.1,
             margin: limits.0,
             budget: limits.1,
             machine: Machine::new(),
