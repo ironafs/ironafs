@@ -29,7 +29,7 @@ use std::{
     },
 };
 
-use crate::owner::listing::prepared::{fixture, script};
+use crate::owner::listing::prepared::{fixture, kind_retirement_fault, script};
 
 use fixture::{Frames, VOLUME, data_body, endpoint, inputs, patch, queue_body, status_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
@@ -736,36 +736,7 @@ fn f78_crossing_claim_after_kind_retirement_still_checks_page_tickets() {
                 crate::owner::kinds::KindFailure::Silence,
                 Some(owner.clock.sample().unwrap()),
             );
-            let expected = match fault {
-                "none" => Ok(()),
-                "reset" => {
-                    owner.io.read(script::callback(2));
-                    Err(PublishError::Stale)
-                }
-                "closed" => {
-                    owner.close(Close::Connection(connection));
-                    Err(PublishError::Refused(NotSentCause::Closed))
-                }
-                "permit" => {
-                    owner.links.get_mut(&connection).unwrap().wire.permit += 1;
-                    Err(PublishError::Refused(NotSentCause::Closed))
-                }
-                "admission" => {
-                    owner.admission = crate::owner::Admission::Closed;
-                    Err(PublishError::Refused(NotSentCause::Closed))
-                }
-                "cancel" => {
-                    let cancel = Arc::new(Flag::default());
-                    cancel.fire();
-                    check.cancel = cancel;
-                    Err(PublishError::Refused(NotSentCause::Cancelled))
-                }
-                "policy" => {
-                    owner.close(Close::Policy(None));
-                    Err(PublishError::Refused(NotSentCause::Closed))
-                }
-                _ => panic!("unexpected fault"),
-            };
+            let expected = kind_retirement_fault(owner, connection, &mut check.cancel, fault);
             assert_eq!(claim(owner, check), expected, "{fault}");
             owner.settle_crossing();
             assert!(!owner.machine.is_open(connection));

@@ -17,7 +17,6 @@ use ironafs_proto::{FileId, Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
     NotSentCause, Peer,
     machine::{Local, remaining},
-    packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_reply},
 };
 use ironafs_test_support::{Flag, SeededClock};
 use ironafs_time::{
@@ -27,7 +26,7 @@ use ironafs_time::{
 use crate::{
     CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, Ticket, WaitRead,
     owner::{
-        tests::{LOCAL, Site, Socket, Stop},
+        tests::{LOCAL, Site, Socket, Stop, reply_to},
         transport::tests::send_limit::{FILE, LOCATION, checked_send, stopped},
     },
 };
@@ -245,29 +244,15 @@ fn live_handed<'a>(
 
 #[track_caller]
 fn finish_page_read(owner: &mut Owner<'_, WaitSocket<'_>>) -> Ticket {
-    let request = owner.io.socket.0.last().unwrap();
-    let header = Header::decode(request.first_chunk::<HEADER_SIZE>().unwrap()).unwrap();
-    let mut packet = [0; PACKET_MAX];
-    let len = encode_reply(
-        SendHeader {
-            epoch: header.epoch,
-            connection: header.connection,
-            call: header.call,
-            serial: 9,
-            service: header.service,
-        },
-        b"page",
-        &mut packet,
-    )
-    .unwrap();
+    let packet = reply_to(owner.io.socket.0.last().unwrap(), b"page");
     owner.io.reads.push_back(Io::Accepted((
         Received {
-            len,
+            len: packet.len(),
             cut: false,
             local: LOCAL,
             peer: Peer(FILE.into()),
         },
-        packet[..len].to_vec(),
+        packet,
     )));
     assert!(!owner.turn());
     owner.take().unwrap().unwrap().ticket.unwrap()

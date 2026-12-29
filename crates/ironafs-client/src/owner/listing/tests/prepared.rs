@@ -151,12 +151,51 @@ fn with_prepared_directory_time(
     verify(&time, &mut owner, check);
 }
 
+#[track_caller]
+pub(in crate::owner) fn kind_retirement_fault(
+    owner: &mut Owner<'_, Script>,
+    connection: ironafs_rx::ConnId,
+    cancel: &mut ironafs_time::WatchRef,
+    fault: &str,
+) -> Result<(), PublishError> {
+    use crate::{Close, owner::Admission};
+
+    let cause = match fault {
+        "none" => return Ok(()),
+        "cancel" => {
+            let flag = Arc::new(Flag::default());
+            flag.fire();
+            *cancel = flag;
+            NotSentCause::Cancelled
+        }
+        "policy" => {
+            owner.close(Close::Policy(None));
+            NotSentCause::Closed
+        }
+        "permit" => {
+            owner.links.get_mut(&connection).unwrap().wire.permit += 1;
+            NotSentCause::Closed
+        }
+        "admission" => {
+            owner.admission = Admission::Closed;
+            NotSentCause::Closed
+        }
+        "closed" => {
+            owner.close(Close::Connection(connection));
+            NotSentCause::Closed
+        }
+        "reset" => {
+            owner.io.read(script::callback(2));
+            return Err(PublishError::Stale);
+        }
+        _ => panic!("unexpected fault"),
+    };
+    Err(PublishError::Refused(cause))
+}
+
 #[test]
 fn f78_deferred_kind_retirement_keeps_every_last_check() {
-    use crate::{
-        Close,
-        owner::{Admission, kinds::KindFailure},
-    };
+    use crate::owner::kinds::KindFailure;
 
     for fault in [
         "none",
@@ -178,13 +217,6 @@ fn f78_deferred_kind_retirement_keeps_every_last_check() {
             assert!(owner.machine.is_open(connection));
             let writes = owner.io.writes();
             let expected = match fault {
-                "none" => None,
-                "cancel" => {
-                    let cancel = Arc::new(Flag::default());
-                    cancel.fire();
-                    check.cancel = cancel;
-                    Some(PublishError::Refused(NotSentCause::Cancelled))
-                }
                 "clock" => {
                     time.samples([None]);
                     Some(PublishError::Refused(NotSentCause::ClockFailed))
@@ -198,31 +230,11 @@ fn f78_deferred_kind_retirement_keeps_every_last_check() {
                     time.advance(Duration::from_secs(120));
                     Some(PublishError::Refused(NotSentCause::Deadline))
                 }
-                "policy" => {
-                    owner.close(Close::Policy(None));
-                    Some(PublishError::Refused(NotSentCause::Closed))
-                }
-                "permit" => {
-                    owner.links.get_mut(&connection).unwrap().wire.permit += 1;
-                    Some(PublishError::Refused(NotSentCause::Closed))
-                }
-                "admission" => {
-                    owner.admission = Admission::Closed;
-                    Some(PublishError::Refused(NotSentCause::Closed))
-                }
-                "closed" => {
-                    owner.close(Close::Connection(connection));
-                    Some(PublishError::Refused(NotSentCause::Closed))
-                }
                 "veto" => {
                     owner.veto = true;
                     Some(PublishError::Refused(NotSentCause::Closed))
                 }
-                "reset" => {
-                    owner.io.read(script::callback(2));
-                    Some(PublishError::Stale)
-                }
-                _ => panic!("unexpected fault"),
+                _ => kind_retirement_fault(owner, connection, &mut check.cancel, fault).err(),
             };
             let evidence = check.evidence;
             assert_eq!(
@@ -669,10 +681,28 @@ fn settle_stale_kind_page(mount: &mut crate::MountRunner<'_, '_, Script>) {
     mount.settle(SettledReply::NotAccepted);
 }
 
+#[track_caller]
+fn with_held_kind_page(
+    verify: impl FnOnce(
+        &mut crate::MountRunner<'_, '_, Script>,
+        &ironafs_vfs::HandleCap,
+        &Frames,
+        &Script,
+        &Time,
+    ),
+) {
+    let frames = kind_page_frames();
+    let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
+    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
+    let random = ironafs_test_support::SeededRng::new(48);
+    let mut mount = start_scripted_mount(&mut owner, &frames, &random);
+    let handle = hold_scripted_kind_page(&mut mount, &frames, &script);
+    verify(&mut mount, &handle, &frames, &script, &time);
+}
+
 #[test]
 fn kind_refusal_keeps_lasting_closure_when_the_driver_holds_an_error() {
     use crate::Close;
-    use ironafs_test_support::SeededRng;
     use ironafs_vfs::{RequestId, VfsError};
 
     #[derive(Debug)]
@@ -688,26 +718,22 @@ fn kind_refusal_keeps_lasting_closure_when_the_driver_holds_an_error() {
         Refusal::Policy,
         Refusal::ServiceLost,
     ] {
-        let frames = kind_page_frames();
-        let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
-        let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
-        let random = SeededRng::new(48);
-        let mut mount = start_scripted_mount(&mut owner, &frames, &random);
-        hold_scripted_kind_page(&mut mount, &frames, &script);
-        let owner = mount.test_owner();
-        match refusal {
-            Refusal::Shutdown => owner.close(Close::Shutdown),
-            Refusal::Veto => owner.veto = true,
-            Refusal::Policy => owner.close(Close::Policy(None)),
-            Refusal::ServiceLost => owner.close(Close::ServiceLost),
-        }
-        settle_stale_kind_page(&mut mount);
-        assert!(mount.end(), "{refusal:?}");
-        assert_eq!(
-            mount.arrive(RequestId(3)).unwrap_err(),
-            VfsError::Stale,
-            "{refusal:?}"
-        );
+        with_held_kind_page(|mount, _, _, _, _| {
+            let owner = mount.test_owner();
+            match refusal {
+                Refusal::Shutdown => owner.close(Close::Shutdown),
+                Refusal::Veto => owner.veto = true,
+                Refusal::Policy => owner.close(Close::Policy(None)),
+                Refusal::ServiceLost => owner.close(Close::ServiceLost),
+            }
+            settle_stale_kind_page(mount);
+            assert!(mount.end(), "{refusal:?}");
+            assert_eq!(
+                mount.arrive(RequestId(3)).unwrap_err(),
+                VfsError::Stale,
+                "{refusal:?}"
+            );
+        });
     }
 }
 
@@ -742,57 +768,46 @@ fn kind_page_reopens_after_connection_close(
     close: impl FnOnce(&mut Owner<'_, Script>, ironafs_rx::ConnId, &Time),
 ) {
     use crate::{HeldReply, SettledReply};
-    use ironafs_test_support::SeededRng;
     use ironafs_vfs::RequestId;
 
-    let frames = kind_page_frames();
-    let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
-    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
-    let random = SeededRng::new(48);
-    let mut mount = start_scripted_mount(&mut owner, &frames, &random);
-    let handle = hold_scripted_kind_page(&mut mount, &frames, &script);
-    let owner = mount.test_owner();
-    let id = owner.file_connection.unwrap().0;
-    close(owner, id, &time);
-    settle_stale_kind_page(&mut mount);
-    assert!(
-        !mount.end(),
-        "one closed connection must leave the mount serving"
-    );
+    with_held_kind_page(|mount, handle, frames, script, time| {
+        let owner = mount.test_owner();
+        let id = owner.file_connection.unwrap().0;
+        close(owner, id, time);
+        settle_stale_kind_page(mount);
+        assert!(
+            !mount.end(),
+            "one closed connection must leave the mount serving"
+        );
 
-    script.would_block();
-    frames.queue(&script, 0, 7);
-    frames.queue(&script, 1, 8);
-    let (peer, service, wire) = endpoint(2);
-    let fresh = (peer, service, wire + 4);
-    queue_body(&script, 1, fresh, &frames.replies[2]);
-    queue_body(&script, 2, fresh, &frames.replies[3]);
-    let page = hold_listing(&mut mount, &handle, RequestId(3));
-    assert_ne!(page.entries(), []);
-    assert_ne!(mount.test_owner().file_connection.unwrap().0, id);
-    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
-    mount.settle(SettledReply::Accepted {
-        entries: page.entries().len(),
+        script.would_block();
+        frames.queue(script, 0, 7);
+        frames.queue(script, 1, 8);
+        let (peer, service, wire) = endpoint(2);
+        let fresh = (peer, service, wire + 4);
+        queue_body(script, 1, fresh, &frames.replies[2]);
+        queue_body(script, 2, fresh, &frames.replies[3]);
+        let page = hold_listing(mount, handle, RequestId(3));
+        assert_ne!(page.entries(), []);
+        assert_ne!(mount.test_owner().file_connection.unwrap().0, id);
+        assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+        mount.settle(SettledReply::Accepted {
+            entries: page.entries().len(),
+        });
+        assert!(!mount.end());
     });
-    assert!(!mount.end());
 }
 
 #[test]
 fn kind_page_rejects_one_link_permit_loss_without_stopping_the_mount() {
-    use ironafs_test_support::SeededRng;
-
-    let frames = kind_page_frames();
-    let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
-    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
-    let random = SeededRng::new(48);
-    let mut mount = start_scripted_mount(&mut owner, &frames, &random);
-    hold_scripted_kind_page(&mut mount, &frames, &script);
-    let owner = mount.test_owner();
-    let (id, _) = owner.file_connection.unwrap();
-    owner.links.get_mut(&id).unwrap().wire.permit += 1;
-    settle_stale_kind_page(&mut mount);
-    assert!(
-        !mount.end(),
-        "one link's permit must leave the mount serving"
-    );
+    with_held_kind_page(|mount, _, _, _, _| {
+        let owner = mount.test_owner();
+        let (id, _) = owner.file_connection.unwrap();
+        owner.links.get_mut(&id).unwrap().wire.permit += 1;
+        settle_stale_kind_page(mount);
+        assert!(
+            !mount.end(),
+            "one link's permit must leave the mount serving"
+        );
+    });
 }

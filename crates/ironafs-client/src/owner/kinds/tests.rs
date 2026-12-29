@@ -77,7 +77,7 @@ use ironafs_proto::{Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
     ConnId,
     machine::Input,
-    packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_reply, encode_request},
+    packet::{HEADER_SIZE, PACKET_MAX, SendHeader, encode_request},
 };
 use ironafs_test_support::Flag;
 use ironafs_time::ClockKind;
@@ -86,7 +86,7 @@ use crate::{
     Close, Received,
     owner::{
         Admission,
-        tests::{Socket, open},
+        tests::{Socket, open, reply_to},
     },
 };
 
@@ -126,29 +126,15 @@ fn queue_kind(owner: &mut Owner<'_, Socket>, site: &Site, connection: ConnId, ca
 
 #[track_caller]
 fn stage_reply(owner: &mut Owner<'_, Socket>, body: &[u8]) {
-    let raw = owner.io.0.last().unwrap();
-    let header = Header::decode(raw.first_chunk::<HEADER_SIZE>().unwrap()).unwrap();
+    let packet = reply_to(owner.io.0.last().unwrap(), body);
     let call = owner.active.as_ref().unwrap();
     let wire = call.link.wire;
-    let mut packet = [0; PACKET_MAX];
-    let len = encode_reply(
-        SendHeader {
-            epoch: header.epoch,
-            connection: header.connection,
-            call: header.call,
-            serial: 9,
-            service: header.service,
-        },
-        body,
-        &mut packet,
-    )
-    .unwrap();
     let now = owner.clock.sample().unwrap();
     owner.step(
         Input::Read {
             local: wire.local,
             peer: wire.peer,
-            bytes: &packet[..len],
+            bytes: &packet,
         },
         Some(now),
     );
@@ -810,15 +796,25 @@ fn f77_kind_records_distinguish_each_context_field() {
 }
 
 #[track_caller]
+fn queue_first_batch_with_silence(
+    time: &script::Time,
+    owner: &mut Owner<'_, script::Script>,
+    connection: ConnId,
+) -> (script::Script, BootInstant) {
+    let now = time.sample().unwrap().boot;
+    let key = owner.links[&connection].into();
+    owner.kind_records.record(key, KindFailure::Silence, now);
+    let io = owner.io.clone();
+    io.would_block();
+    fixture::queue_body(&io, 2, (script::peer(), 1, 4), &bulk_reply(32));
+    io.would_block();
+    (io, now)
+}
+
+#[track_caller]
 fn clean_batch_keeps_hints_and_silence_on_partial_page(abort: bool) {
     scripted_page(|time, owner, connection, ticket| {
-        let now = time.sample().unwrap().boot;
-        let key = owner.links[&connection].into();
-        owner.kind_records.record(key, KindFailure::Silence, now);
-        let io = owner.io.clone();
-        io.would_block();
-        fixture::queue_body(&io, 2, (script::peer(), 1, 4), &bulk_reply(32));
-        io.would_block();
+        let (io, now) = queue_first_batch_with_silence(time, owner, connection);
         if abort {
             io.read(abort_packet(3, 101));
         } else {
@@ -874,14 +870,7 @@ fn f77_partial_page_keeps_hints_and_record_after_unsent() {
 fn f78_only_a_final_late_batch_completes_a_clean_page() {
     for (count, crossed) in [(33, false), (65, false), (33, true)] {
         scripted_page(|time, owner, connection, ticket| {
-            let key = owner.links[&connection].into();
-            owner
-                .kind_records
-                .record(key, KindFailure::Silence, time.sample().unwrap().boot);
-            let io = owner.io.clone();
-            io.would_block();
-            fixture::queue_body(&io, 2, (script::peer(), 1, 4), &bulk_reply(32));
-            io.would_block();
+            let (io, _) = queue_first_batch_with_silence(time, owner, connection);
             if crossed {
                 io.read(fixture::suspect());
             }
