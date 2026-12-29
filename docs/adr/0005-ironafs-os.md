@@ -2029,7 +2029,9 @@ before their own rows or sheets can be included.
     acceptance of zero, negative and above-cap timeouts. Under ADR 0011,
     prove the ABI with `poll.h` on each Linux target separately,
     alongside native successes, failures and refusals.
-    Record kernel wake, timeout and idle-cost evidence as specified in
+    The [hosted probe](../reviews/evidence/632/README.md) supplies
+    criterion 1's FUSE readiness observations. Criterion 4 still owes
+    the site's kernel wake, timeout and idle-cost evidence under
     [the mount owner's wait](../specs/seams-and-scheduling.md#57a-the-linux-mount-owners-wait).
     *Revisit if:* a safe equivalent ships, a required role or wait bound
     changes, or the hosted measurements cannot establish a viable caller.
@@ -3358,14 +3360,13 @@ no macOS or Windows component's status: that is the owner's (below).
 
 - **Proposed (#632): points 1.3, 2, 5.2 and 5.5, row and sheet 31.**
   Class S, strongest tier. The owner accepts by approving the merge.
-  `claude-code:claude-mythos-5-2` (0 blockers, 2 majors, 6 minors) and
-  `gemini:gemini-4-neon-high` (0 blockers, 3 majors, 2 minors) both returned FAIL and SECURITY FAIL on the
-  initial proposal. All findings were accepted. The repair bounds
-  the pause, keeps row 30 for active calls, ties the idle interval to
-  the proposed #476 rule, makes the device flag an open caller proof,
-  and specifies terminal roles and the first UDP error receive.
-  It also repairs probe metadata, outcome checking and runner refusal.
-  Repair verification and hosted evidence are due.
+  Both readers reported FAIL and SECURITY FAIL on `f945f878`.
+  `gemini:gemini-4-neon-high` passed `93ab0623` (0/0/1, SECURITY PASS).
+  `claude-code:claude-mythos-5-2` passed the same pin as an extra
+  read (0/0/3, SECURITY PASS). Commit `826c0307` addresses the four
+  minors. The [hosted probe](../reviews/evidence/632/README.md) reached
+  all 160 cases. The [review record](../reviews/2026-12-29-632-one-mount-wait.md)
+  lists the dispositions and the final read still due.
   - **Sweep.** Searched for `linux-poll-mount`, `sheet 31`, `#632`,
     `struct pollfd`, `nfds_t`, `call(poll, 1)`, and `0018`. The mechanism
     list and the C5.5 amendment agree. The ordered row, JSON and expected

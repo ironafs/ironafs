@@ -634,7 +634,9 @@ invariant.
     Contributors and agents use the closed list and keep core wait
     boundaries. The OS check compares the staged inventory to
     ADR 0005 and applies the native ABI obligations on implementation.
-    ADR 0005's Review records the first round and the repairs.
+    Both repair reviews passed at `93ab0623`. Criterion 1's hosted
+    evidence and the verdicts are in the
+    [#632 review record](../reviews/2026-12-29-632-one-mount-wait.md).
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).

@@ -2448,15 +2448,18 @@ the wait. Use it only on a turn that can serve every included role.
    recovery, and resume below and above the suspend threshold with
    overdue boot work. Sheet 31 needs only a checked integer interval.
 
-5. **Device readiness.** [MISSING] Measure masks and stale reads under
-   criterion 1 on Ubuntu 24.04 and 26.04, x86-64 and Arm64. Record
-   quiet, pending, withdrawn, unmounted and aborted in both modes
-   with and without other ready roles. Ask the owner about missing
-   states or incompatible behaviour. The service-loop issue must
-   name the Linux `O_NONBLOCK` declaration and prove its value with
-   the target headers before the opener uses it. Open in that mode
-   and keep it set across aliases. Verify that the real opener gives
-   `WouldBlock` after withdrawal. Never fall back to a blocking read.
+5. **Device readiness.** [OBSERVED, S8] On the hosted Ubuntu 24.04
+   and 26.04 kernels on x86-64 and Arm64, a quiet device or a withdrawn
+   request gave no device flags and the nonblocking read gave `EAGAIN`.
+   A pending request gave `POLLIN`. After unmount or abort, `poll` gave
+   `POLLERR` and the read gave `ENODEV`. Both device modes at poll
+   agreed, including with other ready descriptors. The owner may use
+   these results on the measured kernels. Readiness is a hint. The
+   read decides whether a request was obtained. The service-loop issue
+   must name and prove the opener's `O_NONBLOCK` flag against the target
+   headers, keep the mode set across aliases and verify `WouldBlock`
+   after withdrawal with the actual opener. Criterion 4 still owes
+   the site's quiet-idle cost.
 
 6. **Stop and dispatch.** Use a standard-library nonblocking Unix
    stream pair with a sole writer. To stop or close the writer, latch
@@ -3160,6 +3163,7 @@ This page's own triggers:
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
+| S8 | OBSERVED | [#632 hosted probe](../reviews/evidence/632/README.md), run 52500872496, four Ubuntu 24.04 and 26.04 runners and 160 reached cases | 5.7a, point 5 |
 
 No outside document is cited for a fact this page relies on. Platform
 behaviour named here (per-handle writeback error reporting, directory
@@ -3172,8 +3176,8 @@ that states it before code relies on it (section 13, Q16). No other implementati
 
 ### 12.1 Observed behaviour
 
-None yet. 10.5, points 1, 4 and 8, produce the first observations on
-real platforms.
+S8 records the FUSE descriptor observations for 5.7a. The seam
+observations in 10.5, points 1, 4 and 8, remain due.
 
 ## 13. Open questions
 
@@ -3351,9 +3355,9 @@ real platforms.
 
 The review record is [2026-11-21-m2a-71-seams](../reviews/2026-11-21-m2a-71-seams.md).
 
-- **Proposed (#632), 5.7a.** The first reviews found
-  an unbounded no-progress pause and polling roles the active owner
-  could not serve. The repair bounds that pause and keeps 5.4, point
-  5 for the active request. The idle bound accounts for #476's
-  proposed socket-gap rule. See ADR 0005's Review for the sweep.
-  Hosted measurement and repair review are pending.
+- **Proposed (#632), 5.7a.** The repair bounds the no-progress pause
+  and keeps 5.4, point 5 for the active request. The idle bound accounts
+  for #476's proposed socket-gap rule. Both repair reviews passed
+  at `93ab0623`. Source S8 supplies criterion 1. The
+  [review record](../reviews/2026-12-29-632-one-mount-wait.md) gives
+  the dispositions and remaining checks.
