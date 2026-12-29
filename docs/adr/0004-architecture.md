@@ -625,7 +625,9 @@ invariant.
   ordered Linux header list and [ADR 0017](0017-poll-result-fuzz-target.md);
   it adds no implemented site, and row 30 stays `approved`, not
   implemented. C5 stays Working. The owner accepts this amendment by
-  approving its merge.
+  approving its merge. The
+  [review record](../reviews/2026-12-28-626-poll-row.md) gives the
+  rounds' pins, each finding's disposition and the consistency verdict.
   - **Sweep.** Checked ADR 0004 C5 point 5, `docs/adr/README.md`, and
     the linked ADR 0005 and ADR 0017 amendments and inventory copy. The
     current blocking rules in seams §3.2 and §5.4.5 and coding rule 18

@@ -339,8 +339,8 @@ Revisit point 6 if: C33 is revisited.
    named pipe, reads what a pipe's caller or server token says, creates
    one IPv6-only UDP socket, reads one filesystem's free space, opens,
    writes to and reads from one route-notification socket, waits for it
-   or a wake with a finite timeout, waits once for 1 ms for one borrowed
-   descriptor to be readable on Linux (sheet 30), and overwrites
+   or a wake with a finite timeout, on Linux, requests a 1 ms readability
+   wait once on one borrowed descriptor (sheet 30), and overwrites
    one byte buffer with zeros in a way the compiler keeps. On Linux,
    it also applies and verifies an ID and supplementary-group transition,
    clears and checks the calling thread’s effective, permitted and
@@ -1931,16 +1931,19 @@ before their own rows or sheets can be included.
     `<poll.h>` types and constants (`struct pollfd`, `nfds_t`, `POLLIN`,
     `POLLERR`, `POLLHUP`, `POLLNVAL`) require point 5.6's native check
     on each allowlisted Linux target.
-    *What the caller must do with the wait:* Every outcome is a hint
-    only and invites the existing bounded nonblocking receive. After
-    every result the caller samples its clocks, checks cancellation and
-    deadlines, and computes any next wait from the deadline, never from
-    the last timeout. Readiness supplies no datagram, time stamp, peer
-    authority or right to send or publish, consumes no callback, and
-    replaces no drain. If a wake takes no datagram off the socket, the
-    next actual pause goes through the due-bounded clock wait; a
-    standing `Socket`, `Failed` or `Unexpected` never leads to a loop
-    without a wait.
+    *What the caller must do with the wait:* Every result is a hint. On
+    return, sample the relevant clocks and apply the existing cutoff,
+    cancellation and deadline rules before any ordinary receive, send or
+    publication. Compute the next pause from the earliest applicable due
+    time or deadline. Use the readiness wait only if the full 1 ms
+    request fits. Readiness supplies no datagram, time stamp, peer
+    authority or right to send or publish. Use the existing bounded
+    nonblocking receive and keep the existing drains. If a wake takes no
+    datagram off the socket, the next actual pause goes through the
+    due-bounded clock wait; a standing `Socket`, `Failed` or
+    `Unexpected` never leads to a loop without a wait. Process due work
+    and settlement immediately. Persistent readiness or error without a
+    consumed datagram cannot cause immediate repolling.
     *Test:* Validate the returned status and kernel-written `revents` as
     owned values in safe Rust (`poll_read::checked`). Fuzz target
     `ironafs-os_poll_read`, `fixed_width 6` (4-byte `status` and 2-byte
@@ -3320,8 +3323,10 @@ no macOS or Windows component's status: that is the owner's (below).
     and both CI workflows' explicit presence lists (including the
     compatibility ABI lane where applicable), repeats the
     rejected-ingress non-renewal check on x86_64 or records it as
-    MISSING, and registers `ironafs-os_poll_read` (`fixed_width 6`) in
-    `fuzz/decoders.tsv`.
+    MISSING, registers `ironafs-os_poll_read` (`fixed_width 6`) in
+    `fuzz/decoders.tsv`, and makes `check-fuzz-manifest` read ADR 0017's
+    appendix supplement beside ADR 0008's, active only once
+    `linux-poll-read` is implemented.
   - **Sweep.** Checked ADR 0005 points 1.3, 2, 5.2, 5.5, 6.5 and the
     GPLv3 glibc row, ADR 0004 C5 point 5, ADRs 0008, 0010, 0011 and
     0017, `docs/adr/README.md`, `crates/ironafs-os/sites.json`, and
@@ -3332,9 +3337,11 @@ no macOS or Windows component's status: that is the owner's (below).
     registry at implementation. Confirmed no implemented site, no `code`
     record, no `fuzz/decoders.tsv` entry, and no implemented operand
     proof keys are added in this change. Two independent Class S reviews
-    (Codex `gpt-6.2-sol` and Claude `claude-opus-5-6`) reviewed the
-    prior commit; all findings were resolved in this revision, with
-    consistency verdict `[extends] EXPECTED` and `manual sites.json`.
+    of the prior commit raised the fuzz, call-proof and caller-contract
+    findings; this revision repairs them. The
+    [review record](../reviews/2026-12-28-626-poll-row.md) gives the
+    rounds' pins, each finding's disposition and the consistency
+    verdict.
   - **Actors.** The change that implements the row names this change's
     merge commit as its pin (ADR 0011, decision 3). Contributors and
     their agents place no code on an approved-only target. Bots validate

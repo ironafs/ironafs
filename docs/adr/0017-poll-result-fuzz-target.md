@@ -37,7 +37,8 @@ validator list as extended by
    row 30's result validator, `poll_read::checked(status: i32, revents: i16)`,
    for `linux-poll-read`. Retain every validator already in ADR 0005
    point 6.5, ADR 0008 and ADR 0010 unchanged.
-2. **Wrapper and validator boundary.** On `-1`, the wrapper reads
+
+   **Wrapper and validator boundary.** On `-1`, the wrapper reads
    `io::Error::last_os_error()` immediately on the calling thread and
    classifies `EINTR` as `Interrupted` and any other errno as `Failed`;
    deterministic unit and Miri stand-in tests cover that boundary. For
@@ -48,7 +49,8 @@ validator list as extended by
    - `1` with `POLLIN` clear and `POLLERR`, `POLLHUP` or `POLLNVAL` set
      -> `Socket(PollFlags)`;
    - every other `(status, revents)` pair -> `Unexpected`.
-3. **Owned fixture and D9 bound.** One fuzz target,
+
+   **Owned fixture and D9 bound.** One fuzz target,
    `ironafs-os_poll_read`, with bound `fixed_width 6`: little-endian
    `status: i32` (bytes 0..4) followed by `revents: i16` (bytes 4..6).
    No bytes for pointers, padding, descriptor or errno.
@@ -63,9 +65,11 @@ validator list as extended by
   bounds; and `fuzz/decoders.tsv` containing implemented sites only.
 - **What the implementing change must do:** implement
   `poll_read::checked`, add the `ironafs-os_poll_read` target with
-  tracked 6-byte seeds, and register the site and target in
+  tracked 6-byte seeds, register the site and target in
   `fuzz/decoders.tsv` when moving row 30 from `approved` to
-  `implemented`.
+  `implemented`, and make `check-fuzz-manifest` read this ADR's appendix
+  supplement beside ADR 0008's, active only once `linux-poll-read` is
+  implemented, as ADR 0010's Consequences say for its own.
 
 ## Alternatives considered
 
@@ -84,7 +88,9 @@ validator list as extended by
   flagged the proposed `none` fuzz classification as conflicting with
   Firm ADR 0005 point 6.5. This ADR resolves that finding by extending
   point 6.5's Firm list cleanly before implementation, following ADRs
-  0008 and 0010.
+  0008 and 0010. The
+  [review record](../reviews/2026-12-28-626-poll-row.md) gives the
+  rounds' pins, each finding's disposition and the consistency verdict.
 - **Sweep.** Updated ADR 0005's status block, sheet 30 and Review
   entry, ADR 0008's status block and cross-reference, ADR 0010's status
   block, and `docs/adr/README.md`. Confirmed `fuzz/decoders.tsv` stays
