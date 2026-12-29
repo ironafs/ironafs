@@ -336,32 +336,26 @@ fn cancel_takes_precedence_over_a_raised_signal_and_a_passed_deadline() {
 
 #[test]
 fn a_parked_waiter_stays_enabled_after_a_clock_failure_clears() {
-    let mut run = Run::new(&Config::new("clock", 1), None, None, None);
-    let clock = Arc::clone(&run.shared.clock);
-    run.start(vec![(
-        "waiter",
-        Box::new(|cx| {
-            let waited = cx.wait(Wait {
-                signal: None,
-                cancel: None,
-                deadline: boot_in(cx, Duration::from_secs(1)),
-            });
-            assert_eq!(waited, Waited::ClockFailed);
-        }),
-    )]);
+    let waiter: Body = Box::new(|cx| {
+        let waited = cx.wait(Wait {
+            signal: None,
+            cancel: None,
+            deadline: boot_in(cx, Duration::from_secs(1)),
+        });
+        assert_eq!(waited, Waited::ClockFailed);
+    });
     // Fail a different clock after the waiter parks and recover before
     // the scheduler reads the enabled list.
-    let failure = run.drive(
-        &mut [Box::new(move || {
+    let outcome = run_with_parked_clock_fault(
+        None,
+        |_| vec![("waiter", waiter)],
+        |clock| {
             clock.set_failing(ClockKind::Wall, true);
             assert_eq!(clock.wall(), Err(ClockError::new(ClockKind::Wall)));
             clock.set_failing(ClockKind::Wall, false);
             clock.sample().unwrap();
-            Ok(())
-        })],
-        &mut [],
+        },
     );
-    let outcome = run.finish(failure);
     assert_eq!(outcome.failure, None);
     assert!(outcome.trace.contains("d1 t0 waited clock-failed\n"));
     assert!(!outcome.trace.contains(" sched time "));
