@@ -32,8 +32,8 @@ Partly superseded by
 only point 6.5's validator list as extended by ADRs 0008 and 0010).
 Amended 2026-12-28 (#626): points 1.3, 2, 5.2 and 5.5 (row 30,
 `linux-poll-read`).
-Amended 2026-12-28 (#626): point 2, sheet 30, with the row's
-implementation.
+Amended 2026-12-28 (#626): point 2, sheet 30, and point 5.2, with the
+row's implementation.
 
 ## Context
 
@@ -3292,24 +3292,31 @@ no macOS or Windows component's status: that is the owner's (below).
 
 ## Review
 
-- **Amended 2026-12-28 (#626): point 2, sheet 30 (`linux-poll-read`).**
-  The change that implements the row changes one rule of its sheet: after
-  a wait that ended by its own timeout, the caller may ask the socket
-  again at once. Before, every wait that led to no datagram was followed
-  by one pause on the clock. The rest of the edit says that the row is
-  implemented and that its fuzz target is registered. The owner accepts
-  this amendment by approving the merge.
+- **Amended 2026-12-28 (#626): point 2, sheet 30 (`linux-poll-read`),
+  and point 5.2.** The change that implements the row changes one rule of
+  its sheet: a wait that ended by its own timeout allows the next
+  eligible pause to use the socket. After any other supported outcome the
+  next pause is on the clock, unless an ordinary receive for a live
+  handed call has consumed a datagram. Before, a timeout had no such
+  exception. The rest of the sheet edit says that the row is implemented
+  and that its fuzz target is registered. Point 5.2 records the one
+  Linux declaration that both C libraries share for row 30 and keeps the
+  native check on each target. The owner accepts this amendment by
+  approving the merge.
+  - **Order.** The call was written on an unpublished local branch
+    before the row was accepted, against point 7 and ADR 0011, decision
+    3. It was published only afterwards, with the accepted cells and
+    header list. The owner decides on this departure with the merge.
   - **Evidence.** MEASURED on 2026-12-28 with recorded calls played back
     in a closed Linux Arm64 container on a busy machine, in alternating
     pairs of the same build with and without the pause: 1.26 to 1.30
     times faster with answers after 1.5 ms, 1.07 times after 5 ms, no
-    difference after 0.25 ms and 20 ms. A timeout has already spent the
+    clear difference after 0.25 ms and 20 ms. A timeout has already spent the
     requested time, so the pause protected nothing. The rule rests on
     the documented timeout of `poll(2)`: a system that answered `0` too
     early would cost processor time until the call's deadline, while
     cancellation, due work and the lab cutoff are still served in each
-    turn. Every other result keeps the pause, so that standing readiness
-    or a standing error cannot lead to a loop without a wait.
+    turn.
   - **Sweep.** Searched the tracked tree for row 30, `linux-poll-read`,
     `poll_read`, `wait_read`, the 1 ms wait and the core's blocking
     points. The caller's rules agree in `docs/specs/seams-and-scheduling.md`
