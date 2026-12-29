@@ -302,8 +302,9 @@ each and the hold of point 5:
 From [rx.md](rx.md) (a specification this one rests on), the parts it
 leaves to the callback service: the confirmation of each `Overload` event
 only after the suspect epoch of the affected servers has advanced (rx.md,
-5.10, point 5); the pause generation, a separate value of the fence
-tuple for every key on its socket, compared on every serve
+5.10, point 5); the pause generation, which rx.md calls part of the
+suspect epoch of every server on its socket, and which is here a value
+of the fence tuple of every key on that socket, compared on every serve
 (rx.md, 5.10, point 6, and 5.12, point 5; 5.6, point 2); and ADR 0006's test 3's hold and exit, which the
 callback service's tests carry (rx.md, 10.5). Rx's review record names
 two items left here as well: the policy that confirms overloads and so
@@ -389,11 +390,22 @@ is broken.
 4. The client keeps, per server, address family and local endpoint
    generation, a suspect epoch (from one client-wide counter that never
    repeats), a trust state, a lowering count and a hold. A cached entry
-   records the fence tuple in 5.6, point 2 at send time and keeps the
-   lowering count beside it. The serve and submission checks compare
-   that tuple under the current authority on every use.
-5. The advance tick of 5.6, point 7 covers deferred breaks, resets and
-   overloads.
+   records its fence tuple when its validating call is sent: the
+   object's and volume's break counters, the server's suspect epoch, the
+   socket's pause generation, a resume generation and the context's
+   local volume epoch; beside it, the server's lowering count, which
+   decides only whether the entry may be served under trust. The serve
+   path compares the C37 clocks, then every value of the tuple, on every
+   serve, so a break during a fetch, an Rx pause, a sleep or a new volume
+   incarnation fences the entry before anything stale is served. The
+   credential and rights generations are the request's ticket's, checked
+   at submission, not the fence's.
+5. Work that needs a tick, including resets, Rx overloads and breaks
+   over a rate limit, waits for one **advance tick**: at most once per
+   second, the service advances every affected suspect epoch, and only
+   then confirms the overloads and answers or discards the calls. Work
+   at the tick is covered before it is dropped or acknowledged, and a
+   sustained flood moves any one epoch at most once a second.
 6. Identity and probe calls are answered only to eligible addresses.
    The first-read identity answer carries the host UUID, no addresses
    and no capability bit. Nothing the service receives raises trust.
@@ -417,23 +429,32 @@ is broken.
   addresses equals the source address of the call, on the receiving
   family. A source that is none of them **matches no known server**.
 - **Unknown source:** a source Rx could not name: an `Overload` event
-  whose source is "unknown" ([rx.md](rx.md), 5.10, point 4). An address that matches no known server is not an unknown
+  whose source is "unknown", and a pause ([rx.md](rx.md), 5.10, points 4
+  and 6). An address that matches no known server is not an unknown
   source; it is a source that matches no known server.
 - **Server key:** a server, an address family and the local endpoint
   generation of that family's socket: C32, point 1's key. Written K.
 - **Callback state record:** the per-K record of 5.6, point 1.
 - **Suspect epoch:** the per-K counter of 5.6, point 1. It is the
   server's break counter of C16, point 2.
-- **Pause generation:** the per-socket value published by the driver
-  under [rx.md](rx.md), 5.10, point 6 and 5.12, point 5.
-- **Resume generation:** the client-wide generation of 5.6, point 2.
+- **Pause generation:** the per-socket counter Rx's driver raises before
+  it stops reading and again before it reads after a pause
+  ([rx.md](rx.md), 5.12, point 5).
+- **Resume generation:** a client-wide counter the fence check raises
+  when its comparison of the C37 clocks detects a suspend or a jump (5.6,
+  point 2).
 - **Local volume epoch:** a context's epoch for a volume, kept by the
   volume incarnation specification (#78) in its evidence record; the
-  fence table uses that record's key ([volume-incarnation.md](volume-incarnation.md),
-  5.1.2) for its copy (5.6, point 3).
-- **Fence tuple:** the seven values defined in 5.6, point 2.
-- **Fence table:** the cache's locked state used to record and compare
-  the fence tuple (5.6, point 2).
+  cache's fence table keeps a copy per context and volume (5.6,
+  point 3).
+- **Fence tuple:** for an object of server key K, in one context, the
+  values (the object's break counter, its volume's break counter, the
+  suspect epoch of K, the pause generation of K's family's socket, the
+  resume generation, the context's local volume epoch for the object's
+  volume). The local endpoint generation is part of K itself.
+- **Fence table:** the cache's table of each context's object and
+  volume break counters and local volume epoch copies, with the resume
+  generation, behind one lock (5.6, point 2).
 - **Ticket:** what a request carries to submission: the recorded tuple,
   the credential and rights generations, and the grant (C16, point 3;
   the contract specification, #67).
@@ -452,7 +473,9 @@ is broken.
 - **Break-class call:** a call to CallBack, ExtendedCallBack or one of
   the three reset procedures (5.1.2). **Identity-class call:** a call to Probe, ProbeUuid,
   WhoAreYou or TellMeAboutYourself. **Refused call:** any other call.
-- **Advance tick:** the coverage and confirmation step of 5.6, point 7.
+- **Advance tick:** the step of 5.6, point 7, that advances pending
+  suspect epochs and then confirms and acknowledges the work waiting on
+  them.
 - **Work unit:** the cost the rate limits count: one per call, plus one
   for each file id the call names in each cell it is looked up in (5.2;
   5.4, point 6).
@@ -595,9 +618,12 @@ is broken.
    lab mount use the first-read path only as their paragraphs in ADR 0015,
    "Prerequisites" allow. The mount uses its own binding and idle rules
    ([first-read-only-mount.md](first-read-only-mount.md), 5.10 and 5.11).
+   The [single-threaded mount](#the-single-threaded-mount) has its own
+   fence. The daemon-only requirements remain open in [Rx Q28](rx.md#13-open-questions).
    C16 fences reads in flight even with no cache:
 
-   - Record the fetch's fence at send under 5.6, points 2 and 3.
+   - Record the fetch's fence at send (object and volume break counters,
+     server suspect epoch, socket pause and clock resume generations).
      Recheck on return and reject and retry a crossed fetch within the
      retry bound. Local changes still fence where supported (5.6,
      points 2 and 3; C16, points 2 and 4).
@@ -633,6 +659,52 @@ is broken.
 4. **The procedure number** is the first 4 bytes of the request. A
    request shorter than 4 bytes has no procedure number: it is discarded
    (5.7, point 3).
+
+#### The single-threaded mount
+
+This proposal is for a personal mount and its isolated cache trial.
+Use the existing first-read rules and ADR 0015 prerequisites for
+evidence builds. Keeping answers needs approval under its own
+prerequisites. Send only replies qualified for the mount's path.
+The daemon's reachable service waits on
+[Rx Q28](rx.md#13-open-questions).
+
+The thread that owns the sockets runs receive, expiry and replies
+between requests. It raises one checked, run-wide count **before**
+any reply, BUSY or discard for a complete break or reset, an expired
+incomplete incoming call, or any incoming start or call datagram it
+drops for a local limit. Raise it before stopping reads on **any**
+socket if input could be lost, and immediately on any loss the system
+reports. Apply a complete request's effect before acknowledging
+completion or taking another input. The count applies across all sockets.
+
+Record the count with every fence and kept answer at the send that
+validates it. Compare it at install, kept use and submission. A changed
+count fails the fence. Before claiming a reply, drain to `WouldBlock`
+within the existing mount drain budget (first-read-only-mount.md,
+5.10, point 5) and apply any new counts. Whilst reading is stopped,
+start no validating call or claim; resume and drain first. Under a
+flood, crossed reads fail with their usual error after bounded retries
+and never return the old answer. Loss the client cannot observe
+remains a qualification gate.
+
+A failed clock sample refuses recording and delivery. If ingress
+must be discarded, advance the count first; the lab or model cuts off
+and leaves the loop without sending. Count exhaustion or a known
+stop also cuts off. The current permit, deadline, grant and closing
+checks still apply. A trial that keeps answers checks the heartbeat
+in section 7, point 5 and uses the count for its recovery advance.
+
+| Case | Order and required result | Planted fault |
+|---|---|---|
+| Two resets | Reset, fetch and keep a new answer, reset again, try that answer before the second reply. It fails. | Advance only on the first reset. |
+| Break during a fetch | Send, receive a break, then receive the fetch result. Discard it and retry within the original deadline. | Compare only at send. |
+| Incomplete call lost | Receive only a prefix; its deadline expires before a kept claim. Fail the claim before freeing the incomplete call. | Free on expiry before advancing. |
+| One socket stops | Keep an answer from one socket, stop reading the other where input can be lost, then resume and claim. The earlier answer fails. | Fence only the stopped socket. |
+| Drop for a limit | Prepare an answer, refuse a start or call datagram for a limit, then check the answer. Fence it before drop or BUSY. | Advance after the drop or BUSY. |
+| Flood | Fill the drain budget repeatedly; exhaust bounded retries with the usual failure and deliver no crossed answer. | Treat budget exhaustion as an empty read. |
+| Kept use | Repeat each input-loss case with no new fetch before the kept claim. Every earlier answer fails. A fresh qualified reply after the last loss may pass. | Check in-flight fetches only. |
+| Clock fault | Prepare an answer, then fail a sample before work or during idle wait. Refuse the answer, stop within a bounded number of turns, and send nothing further. | Retry the failed wait as runnable work. |
 
 #### 5.1.2 The allowlist
 
@@ -964,7 +1036,6 @@ point 7). The service never sends a datagram itself.
    | `suspect_epoch` | `u64`, taken from one client-wide counter that only rises; a new record starts at that counter's next value, and every advance takes the next value again. The counter is changed only by one sequentially consistent atomic read-modify-write, a compare-and-swap that rises by 1 and never wraps (section 6, point 3), the only way any thread takes a value, whether it creates a record or advances one; the value is taken before the record is published or the advance is visible, so no two takers ever get the same value `[OWN]`. The field is written, at creation and at each advance, and read for a recording or a check, under the fence table's lock (point 2) `[OWN]` | this specification (points 6 to 9) | the server's break counter of C16, point 2. No value is ever used twice, by any record, so an entry recorded under a retired record can never match a later one `[OWN]` |
    | `recorded_since_advance` | `bool` | the cache, when a call records the current tuple (point 3); cleared by an advance | whether any call to the server has recorded the current suspect epoch |
    | `advance_pending` | `bool` | this specification (point 7) | an advance waits for the next tick |
-   | `pending_generation` | checked `u64` | this specification (point 7) | rises once on each clear-to-pending transition |
    | `trust` | none, or trusted until an instant on the boot clock, with the network generation and episode count in force at the raise (#81, its 5.6, point 1) | raised only by the keepalive specification (#81, under C32, point 1); lowered here (point 11) | C32, points 1 and 3 |
    | `lowerings` | `u64`, from 0, rising by 1 at every lowering, checked (section 6); read and changed, with `trust`, only in a K step (point 11) | this specification (point 11) | the lowering count: an entry is served under trust only if its recorded lowering count equals it (point 5), so a raise of trust never covers an entry validated before a lowering (the keepalive specification, #81, its 5.6, point 7) `[OWN]` |
    | `hold` | count of live outgoing connections to the server, on any family, that fail ADR 0006 decision 1, point 9's condition | the connection layer, from each connection's `eligible` flag ([rx.md](rx.md), 5.6, point 1) | ADR 0006 D2.5 (point 12) |
@@ -974,35 +1045,31 @@ point 7). The service never sends a datagram itself.
    The record is created by the first call the client sends to the server
    on that family, and retires as point 10 says. Callbacks never persist
    across a restart `[ADR 0004 C26.3: Working]`: no record survives one.
-2. **The fence tuple** `[ADR 0004 C16.2: Firm; C25.3: Working]`.
-   For an object of server key K in one context, record these seven
-   values:
-   1. the object's break counter;
-   2. its volume's break counter;
-   3. K's suspect epoch;
-   4. K's pending generation;
-   5. the pause generation of K's socket;
-   6. the client-wide resume generation;
-   7. the local volume epoch, using the evidence-record key of
-      [volume-incarnation.md](volume-incarnation.md), 5.1.2.
-
-   The cache's break counters rise under B1 or B2. Points 6 and 7
-   govern the two K values. The driver supplies the pause generation
-   under [rx.md](rx.md), 5.12, point 5. The last two values come from
-   the shared clock check below and the incarnation rules in point 3.
-   A keepalive uses the K-wide projection of the tuple: the values
-   independent of object, volume and context. The endpoint generation
-   is part of K itself. A rebind therefore starts a new K without
-   trust or promises ([rx.md](rx.md), 5.12, point 7).
+2. **The fence tuple** of an object of K, in a context, is (the
+   object's break counter, its volume's break counter, `suspect_epoch` of
+   K, the pause generation of K's family's socket, the resume generation,
+   the context's local volume epoch for the object's volume) `[ADR 0004
+   C16.2: Firm; C25.3: Working]`. The object's and volume's break
+   counters are the cache's (#91), held per context and raised by rows
+   B1 and B2 in every context that holds them; the suspect epoch is this
+   record's; the pause generation is the driver's ([rx.md](rx.md), 5.12,
+   point 5); the resume generation is the fence check's (below); the
+   local volume epoch is the incarnation specification's (#78), which
+   this specification only compares (point 3). The local endpoint
+   generation is part of K: a rebinding makes a new K, whose record
+   starts with no trust and no promise ([rx.md](rx.md), 5.12, point 7)
+   `[OWN]`.
    **What is not in the tuple** `[OWN]`. The tuple is the cache's part
    of a request's ticket; the ticket adds the credential and rights
    generations and the grant, which submission checks (C16, point 3; the
-   contract specification, #67). A check uses the request's current
-   context and credential generation. For the epoch copy it uses the
-   full evidence-record key in [volume-incarnation.md](volume-incarnation.md),
-   5.1.2. C31 uses this tuple through the pending edge and covering tick
-   in point 7 and the driver pause generation in [rx.md](rx.md), 5.10,
-   point 6. The pending flag selects work for the tick. Telling a
+   contract specification, #67). The fence table is keyed by context and
+   credential generation, so a check made with the request's current
+   ones after a credential change finds no record and fails, but the
+   generations are not values of the tuple. There is no overload
+   counter: C31's rate-limit row reaches the tuple through the suspect
+   epoch, advanced at the tick before Rx drops what it held (point 7),
+   and through the pause generation, raised before Rx stops reading what
+   it cannot hold ([rx.md](rx.md), 5.10, points 5 and 6). Telling a
    binding in its own process that a value changed (C16, point 6) is the
    contract specification's (#67).
    **Values never repeat** `[OWN]`. Every break counter value, made or
@@ -1018,15 +1085,13 @@ point 7). The service never sends a datagram itself.
    **The fence check** is one function used both where a reply is
    installed, where an entry is served (points 3 and 4) and at in-process
    submission ([vfs-contract.md](vfs-contract.md), 5.9, point 2) `[OWN]`. It
-   first samples the shared Clock episode count
-   ([seams-and-scheduling.md](seams-and-scheduling.md), 5.3, point 2).
-   A failed sample refuses recording and checking. Apply each unseen
-   episode to the resume generation before comparison, even when
-   another worker sampled it or the first valid stamp follows a
-   failure (C32, point 5). Then load K's socket pause generation
-   sequentially consistently without a driver lock, read the rest of
-   the current tuple, and compare it with the recorded one. For a cached
-   fileserver serve or a submission relying on one, fail at the service cutoff
+   first compares the C37 clocks, as C32, point 5, requires, and raises
+   the resume generation if the comparison shows a suspend or a jump not
+   seen before; then it loads the pause generation from the driver, a
+   sequentially consistent load with no lock of the driver's, and reads
+   the rest of the object's current fence tuple, and compares every
+   value with the recorded one. For a cached fileserver serve or a
+   submission relying on one, it also fails at the service cutoff
    (section 7, point 5). A recording (point 3) takes the same clock and
    tuple reads in order before it records the tuple.
    **The fence table's lock** `[OWN, within ADR 0004 C39.4: Working]`.
@@ -1043,22 +1108,26 @@ point 7). The service never sends a datagram itself.
    the table held exclusively, so no caller can check without it. A
    break, an advance or an epoch change is recorded under it before any
    event is queued (C16, point 1), so every later check sees it. The
-   saved episode watermark belongs to the fence table and survives
-   worker recovery. The same episode applies once. A stale stamp cannot
-   move the watermark backwards. The next check uses the applied
-   resume generation even when no serve observed the original episode.
+   comparison is edge-triggered: a
+   suspend or jump raises the resume generation once, and the same check
+   moves the comparison's baseline to the current clocks, so later
+   checks do not raise it again (the detection rule and its baseline are
+   C37's and the keepalive specification's, #81). Every install,
+   including a keepalive's (point 11), and every serve runs it, so a
+   call in flight across a suspend fails its fence even when no serve
+   comes between.
 3. **What a call records.** Every call the client sends to a server that
    can validate an entry or grant a promise (a status or data fetch, a
    bulk status, a keepalive) records, when it is sent, the fence tuple of
-   each object it names (a keepalive records the K-wide projection from
-   point 2), records K's `lowerings` beside it, and sets K's
+   each object it names (a keepalive, which names none, records K's
+   three shared values), records K's `lowerings` beside it, and sets K's
    `recorded_since_advance` `[ADR 0004 C16.2: Firm]`. An entry it
    installs keeps the recorded lowering count with its recorded tuple
    `[OWN]`; a lowering never fails a fence (point 5 says what it
    changes). Its reply is installed for an object only if the fence
    check (point 2) finds that object's fence tuple unchanged, every value
-   of it, when the reply is installed; otherwise it fails its fence and
-   C16, point 2, applies
+   of it, when the reply is installed (for a reply that is never cached,
+   every value but the local volume epoch, below); otherwise it fails its fence and C16, point 2, applies
    (discarded, retried a bounded number of times, then `Stale`, and
    never handed to the request that started it). So a break that names
    the object, or its volume, while the fetch is in flight fails the
@@ -1066,26 +1135,60 @@ point 7). The service never sends a datagram itself.
    keeps the recorded tuple, and installing it never clears a break: the
    break's raised counter is already in the recorded tuple of any later
    fetch, and an earlier one fails.
-   The lab path in 5.1.1 uses the run-wide ticket and location values
-   of [first-read-only-mount.md](first-read-only-mount.md), 5.2 and 5.6,
-   until the wider service replaces it. The following reservation and
-   tuple rules apply to the wider service.
+   The first-read lab path uses its run-wide ticket and the location
+   values of first-read-only-mount.md, 5.2 and 5.6. For the wider tuple,
+   reserve live object and volume fence records before sending, even
+   if there is no node. Return `Busy` if reservation fails. Keep the
+   reservation through submission or discard.
 
-   Before sending a file-service call, reserve its object and volume
-   fence records even if it has no node. If they cannot be reserved,
-   return `Busy` before sending. Keep temporary reservations through
-   install and submission or discard, then release them.
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
-   Obtain the route and reserve its evidence before the file-service
-   send ([volume-incarnation.md](volume-incarnation.md), 5.6, point 1).
-   A call sent with no local volume epoch can answer only as a fresh
-   uncached reply. Compare every other tuple value at install and
-   submission. Creating an epoch for unchanged evidence does not fence it:
-   the temporary volume counter covers changed evidence under
-   [volume-incarnation.md](volume-incarnation.md), 5.6, point 1.
-   Missing object or volume break records still fail the check (point 2).
-   For a reply that itself establishes T7 or T8 after passing the
-   send-time check, use volume-incarnation.md, 5.6, point 3.
+   - **Write path.** The incarnation specification (#78) writes a
+     context's copy into the fence table in the same step, under the
+     volume's lock, in which it sets, confirms or changes that context's
+     epoch for the volume (its outcomes "new", "confirmed" and
+     "ambiguous"), taking the table's lock inside the volume's (point
+     2). A write on "confirmed" puts back a copy the table evicted while
+     the evidence record lived. A changed epoch fails every tuple
+     recorded under the old one, and a copy lost when the table evicts
+     its volume record fails every tuple recorded under it. An evidence
+     record evicted leaves its last copy in the table; the next "new"
+     outcome replaces it, and a tuple recorded under the old copy fails
+     once. Making the copy's record can evict another record. A write
+     is refused only when the table is exhausted, and then every check
+     already fails and no call is sent under a new tuple (point 2;
+     section 6, point 3).
+   - **A call sent with no copy** records no epoch, and its tuple fails
+     its check, with one exception: the install whose own observation
+     wrote or confirmed the epoch may adopt it into the recorded tuple.
+     The table adopts the volume record's current epoch only if no
+     record holding a copy has ever been evicted (the first such
+     eviction sets a latch that refuses every later adoption), the table
+     is not exhausted, and the context's volume record has the recorded
+     tuple's counter value. Together these show that the context had no
+     epoch for the volume when the call was sent, since every epoch it
+     had was written to the table and none was lost, and that no
+     ambiguity or volume break came since. They do not show which
+     observation wrote the epoch adopted: an epoch can be written with
+     no ambiguity and no break (an outcome "new" after the evidence
+     record was evicted). So the install makes its own observation's
+     write and the adoption one step under the volume's lock, with no
+     other write between; the table does not check that the epoch it
+     adopts is the one this install wrote (section 13, Q11). A refused
+     adoption fails the fence, and C16, point 2, applies: the retry
+     records the epoch the observation wrote. Once the latch is set,
+     the cost is a refetch whenever a call is sent while its context
+     holds no copy for the volume.
+   - **A reply that is never cached** `[ADR 0004 C16.2: Firm; C20.1:
+     Working]`: data from an unauthenticated call, or from a volume the
+     incarnation specification leaves unrecorded, is handed only to the
+     request that sent it, and its context may hold no copy. Its install
+     is fenced on the other five values: the check names each value that
+     changed, and a change of the local volume epoch alone does not fail
+     it. No entry keeps its tuple, so no serve compares it again, and
+     no later reader can reach it under any epoch. What a node
+     or an open handle keeps by the lists of ADR 0016, point 3 (5.1.1,
+     point 2), once that point is in force, is no such answer: it is served to
+     no one and grants nothing.
 4. **What the serve path compares** `[ADR 0004 C32.5: Working]`
    Before giving an answer from K, the cache runs the fence check
    (point 2) against the entry's recorded tuple. A failed check makes the entry
@@ -1129,54 +1232,43 @@ point 7). The service never sends a datagram itself.
    An advance never evicts, never destroys bytes and never changes any
    other context's data (C24, points 3 and 6): it only makes entries
    suspect.
-7. **The advance tick** `[OWN; Class S review owed]`.
-   - **Scope.** For O1, cover every key of every server the matched
-     address could name from receipt through coverage, including keys
-     created since receipt. For O2, O3 or a mapping change that prevents
-     bounding the scope, cover both families. Waiting complete calls
-     use their row's scope (point 9).
-   - **Pending edge.** Publish the scope when receiving the event or
-     classifying the complete call, before a later recording or claim.
-     Include newly created or remapped keys before they become visible
-     to a claim. Under the fence table lock, raise each affected key's
-     pending generation once when it goes from clear to pending.
-     Exhaustion fails closed as in point 2. An earlier recorded tuple
-     fails install, serve or submission. A fresh fetch recorded after
-     the edge can install and deliver while its tuple still matches.
-     Incomplete requests raise nothing while waiting for more packets.
-     Expiry enters this path through E1.
-   - **Coverage.** Run the tick on arrival if none ran within
-     `cb.advance_interval`, otherwise at the end of that interval.
-     Seal the Rx batch and take the waiting calls for this tick. Advance
-     the then-current covered keys under point 6, including keys used
-     by fetches recorded after the pending edge. Record the binding
-     changes under [vfs-contract.md](vfs-contract.md), 5.9, points 3 and 7.
-     Order scope changes with coverage and confirmation so no key can
-     enter the sealed scope between them without coverage.
-   - **Confirmation.** Confirm only the covered, sealed ids. Then finish
-     recorded effects and answer or discard the covered calls. A peer
-     ABORT or another transport end can suppress the reply only. Later
-     arrivals stay open and charged through their own tick, including a
-     loss after the advance and before confirmation. Clear a key's
-     pending flag only when no batch still covers it. The generation
-     keeps its value on clear.
-
-   Per key, deferred work can change the fence twice in a one-second
-   tick interval, once at the tick and once at the pending edge. A
-   rolling second straddling a tick may contain an edge on either side
-   and the tick advance. These are failure instants; an instant can
-   affect multiple in-flight tickets. Per-object breaks and pause use
-   their own bounds. This order covers each loss before discard or
-   acknowledgement as done (ADR 0015, point 6).
+7. **The advance tick** (the policy that confirms overloads and so ends
+   a pause). Work the service cannot do at once waits for the tick:
+   - **Taking an `Overload` event** ([rx.md](rx.md), 5.10, point 4): the
+     service takes it from Rx's event queue and sets `advance_pending` on
+     every key of every server its source could be (O1). For an
+     unmatched address or unknown source set it on every key of both
+     families (O2, O3). Confirmation waits for the tick.
+   - **A call that waits** holds its record and sets `advance_pending`
+     on the keys of every server its source could be (R1, B0, B3, X1,
+     M1). For B4 and every case handled as B4, set it on every key of
+     both families.
+   - **The tick** runs at most once per `cb.advance_interval`; it runs at
+     once when work arrives and no tick ran in the last interval, and
+     otherwise at the end of the interval. In order:
+     1. every key with `advance_pending` is advanced (point 6), and the
+        flag is cleared;
+     2. only then is every `Overload` event taken since the last tick
+        confirmed to Rx ([rx.md](rx.md), 5.10, point 5), so Rx may drop
+        what it held;
+     3. only then answer the waiting calls (5.5) or discard them as
+        their rows require (5.7, point 3).
+   So the tick covers every affected key before discarding or
+   acknowledging the work `[ADR 0004 C31: Working, the rate-limit row]`.
+   A peer ABORT while a call waits suppresses only the reply. Every
+   pending advance still runs at the tick (point 9, row A1).
+   A local deadline must not bypass that ordering (ADR 0015, point 6).
+   Rx deadline and overload paths that can drop a break before its
+   scope is suspect remain gated by Q28.
 8. **The rate limit** `[ADR 0004 C31.2: Working]`. Each break-class call
    from a known server costs its work units against its key's bucket and
    the total bucket (5.2). A call whose units are available is processed
    at once (point 9). A call whose units are not is an over-limit call:
    it is not processed per file, and the keys of the servers its source
    could be wait for the tick (point 7; row B3). Identity-class calls
-   are not charged to the break buckets and never wait for the tick
-   `[OWN]`. Use a prebuilt reply (5.5, point 7) under Rx 5.10,
-   point 12's proposed identity and send limits. One from
+   are not charged, never wait for the tick and are never dropped for
+   load `[OWN]`: each is answered from a prebuilt reply in O(1) (5.5,
+   point 7), so none is ever more than the service can process. One from
    a source that matches no known server, or over its message cap, is
    discarded by rows I2 and I4, for what it is, not for load. Their
    only wait is their queue's (point 14), which C24 bounds. So the
@@ -1214,7 +1306,7 @@ point 7). The service never sends a datagram itself.
    | B0 | CallBack from a known server naming no file, within the rate limit | as R1: every key of each server the source could be waits for the tick and advances there, before the reply `[ADR 0004 C31, row 3: Working]` | empty result, after the advance |
    | B2 | CallBack from a source that matches no known server, within its rate | as B1, for the named files only, in every cell (5.4, point 6) `[ADR 0004 C31, row 2; C34.6: Working]` | empty result |
    | B3 | CallBack from a known server, over the rate limit | waits for the tick: every key of the servers the source could be advances, then the reply (point 7) | empty result, after the advance |
-   | B4 | a break-class call from a source that matches no known server, over its work limit or directed here by another row | counted, charges no units and covers every key of both families. The tick advances those keys (point 7) before silent discard (5.7, point 3) `[ADR 0015 point 6: Firm]` | none |
+   | B4 | a break-class call from a source that matches no known server, over its work limit or directed here by another row | counted, charges no units and sets `advance_pending` on every key of both families. The tick advances those keys (point 7) before silent discard (5.7, point 3) `[ADR 0015 point 6: Firm]` | none |
    | B5 | CallBack naming no file, from a source that matches no known server | as B4 `[ADR 0004 C31, row 3; C34.6: Working]` | none |
    | X1 | ExtendedCallBack from a known server | a plain break (N22, point 7): until its layout is captured, as B0 (the widest plain break its source allows, 5.1.2, note 2); its extension part is never used. Over the rate limit, as B3 | empty result, after the advance (5.5, point 1) |
    | X2 | ExtendedCallBack from a source that matches no known server | before its layout is known, as B4. Once known, a break naming files uses B2 within its work limit and B4 over it. A break naming no file uses B5 | as the applicable row |
@@ -1225,20 +1317,20 @@ point 7). The service never sends a datagram itself.
    | O1 | an `Overload` event naming a known server's address | the keys of the servers that source could be wait for the tick; the event is confirmed after they advance (point 7) | Rx's, as it holds and then drops |
    | O2 | an `Overload` event naming an address that matches no known server | as O3 | as O1 |
    | O3 | an `Overload` event whose source is unknown | every key of both families waits for the tick; confirmed after they advance | as O1 |
-   | P1 | pause or resume on a covered socket | the driver raises that socket's pause generation under [rx.md](rx.md), 5.10, point 6. Claim checks see it without handling either diagnostic event | none |
+   | P1 | a pause, then a resume, of one family's socket | none by the service: the driver's raise of the pause generation changes the fence tuple of every key of that family before the first unread datagram (point 4); the `Pause` and `Resume` events are counted and shown in diagnostics only | none |
    | I1 | an identity-class call from a known server, within its message cap | none: counted; never raises trust, and is never authority over any data `[ADR 0004 C24.7: Firm; C31, row 5: Working]` | 5.5, points 2 to 5 |
    | I4 | an identity-class call from a known server longer than `cb.identity.request` | none: counted; no advance (5.4, point 4) | none: discarded (5.7, point 3) |
    | I2 | an identity-class call from a source that matches no known server | none: counted. The client answers identity calls only from servers it has called `[OWN]`: a server that calls them first has already been called by the client (a record exists from the first call sent, point 1), and anyone else learns nothing (O15, "Why") | none: discarded (5.7, point 3) |
    | U1 | a call to a procedure not in the allowlist | none (N21, point 2): counted by number class (5.9) | the unsupported-operation abort, at most once, within `cb.refuse.rate` and Rx's budget (5.7, point 1) |
    | A1 | a matching ABORT on an incoming call ([rx.md](rx.md), 5.9, point 6) | none here: the effects the call's row applied stand, and an advance its row left pending still runs at the tick `[ADR 0006 D1.8: Firm; D2.3: Working]` | Rx stops the reply and its retransmissions |
    | A2 | a BUSY on an incoming call | none: Rx counts it ([rx.md](rx.md), 5.9, point 8) | none |
-   | E1 | an incomplete incoming request at its receive deadline | Rx counts `request_expired` and holds its charged record under a reserved overload id. O1 to O3 determine the scope. Advance and confirm before release (Q6) | none |
+   | E1 | an incomplete incoming request that Rx drops at its receive deadline | none here: Rx counts it (`request_expired`). It can be a lost break: 5.1.1, point 2; section 13, Q6 | none |
 
 10. **Retirement of a record.** A record retires when, for
     `cb.key_idle`, the client has held no promise from its server on
     that key, has had no live outgoing connection to it, and has had no
-    call to it in flight `[OWN]`. Resolve pending work for the key first
-    (point 7). A retired key's addresses no longer make a source match.
+    call to it in flight `[OWN]`. Its keys' `advance_pending` work runs
+    first. A retired key's addresses no longer make a source match.
 11. **What lowers trust** (`trust` becomes none, and `lowerings` rises
     by one before the core queues any notification, C16, point 1, whatever
     `trust` was before), and nothing else does:
@@ -1257,10 +1349,11 @@ point 7). The service never sends a datagram itself.
       C32.3: Working]`: in this version, every call to the server on K
       that failed by the keepalive specification's split (#81, its 5.6,
       point 8). The core lowers trust in its K step before reporting a
-      settled failure, including `Aborted`. Use the event ordering
-      below when a local outcome overrides an eligible ABORT. An
-      ineligible ABORT changes only counters `[ADR 0006 D1.6, D1.9: Firm;
-      D2.5: Working]`.
+      settled failure, including `Aborted`. An eligible
+      `AbortHint` or `AbortReceived` lowers trust when taken: Rx queues an
+      eligible `AbortReceived` only when a local outcome overrides
+      `Aborted` ([rx.md](rx.md), 5.9, point 1). An ineligible ABORT
+      changes only counters `[ADR 0006 D1.6, D1.9: Firm; D2.5: Working]`.
       Which codes a server uses to report a
       lost callback is A14's question; until the test cell answers it,
       every failure counts (section 13, Q7);
@@ -1278,26 +1371,11 @@ point 7). The service never sends a datagram itself.
     keepalive call whose recorded tuple is still K's current fence tuple,
     and whose recorded lowering count is still K's `lowerings`, when its
     reply arrives (point 3) `[OWN]`: a keepalive sent before the latest
-    applicable pause-generation raise, K's latest pending edge or
-    advance, or K's latest lowering raises nothing. A raise
+    pause-generation raise of K's family, before K's latest advance, or
+    before K's latest lowering, raises nothing, because a break from that
+    server may have been dropped, or a loss shown, in between. A raise
     never lowers `lowerings`, and covers only entries whose recorded
     lowering count is the current one (point 5).
-    **Proposed idle ABORT delivery (#543)** `[OWN; Class S review owed]`.
-    Drain the reserved outgoing events of [rx.md](rx.md) 5.11 in owner
-    turns even with no active call. Resolve each `ConnId` through the
-    original server key and mandatory credential context, including
-    for retired connections and keepalive probes. Drain before a later
-    result, probe reply or claim uses that key's lowering count. An
-    eligible merged hint lowers once when taken under the K step; an
-    ineligible hint changes only counters. A delivered `Aborted`
-    lowers through its outcome. If arbitration overrides an eligible
-    matching ABORT with a local outcome and queues `AbortReceived`,
-    that arbitration leaves the callback lowering to the event alone,
-    even if the local outcome would ordinarily lower. The call still
-    reports the local outcome. Release the event reservation after
-    consumption under Rx's retirement rules. The live wire paths
-    and probe mapping retain their gates.
-
     **The K step** `[OWN]`. Every lowering, every end, every raise, a
     call's recording when it is sent (point 3: its fence tuple and K's
     `lowerings`), and a serve's decision (points 4 and 5: any end that
@@ -1343,22 +1421,26 @@ point 7). The service never sends a datagram itself.
     For work that waits for the tick (point 7), advance before answer,
     discard or confirmation.
     A call end leaves recorded effects and pending advances in force (A1).
-14. **Queues** `[OWN; Class S review owed]`. Queue fixed service
-    records referring to the charged complete requests. The service
-    owns those octets from completion through recording the effect.
-    Record immediate effects or publish the deferred scope on
-    delivery, before another owner input or claim.
-    ABORT, expiry and connection end may clear the channel, but
-    cannot free those octets or cancel the effect. Separate known
-    breaks, known identity calls, unmatched breaks and refusals or
-    discards into FIFO queues. Give known work its reserved turn
-    before unmatched work, allow unmatched work a bounded turn, and
-    give a waiting identity call a turn after `cb.fair_batch` known
-    breaks. Take reserved Rx events before ordinary work. Run each
-    sealed tick's advance, confirmations and effects in order.
-    For the proposed lab direct-owner profile only the owner runs
-    those service steps. The daemon keeps its separate callback
-    threads under C30.2 and C39.1.
+14. **Queues.** The service sorts Rx's deliveries, by procedure number
+    and source in O(1), into three FIFO queues of fixed-size call records:
+    break-class calls; identity-class calls from known servers; and all
+    others (refusals and discards) `[OWN]`. The callback thread takes:
+    - from the break-class queue first, except that after every
+      `cb.fair_batch` break-class calls it takes one identity-class call
+      if one waits;
+    - from the identity-class queue when the break-class queue is empty;
+    - from the third queue only when both others are empty.
+    So a refusal or diagnostic flood never delays a break or a probe, a
+    break flood delays a probe by at most `cb.fair_batch` breaks' work per
+    identity call ahead of it, and each identity call ahead costs O(1). A
+    refused call starved by the others holds only its Rx charge, until
+    `rx.in.reply_deadline` ends it ([rx.md](rx.md), 5.7, point 14). All
+    three queues are bounded by Rx's live incoming calls (5.2, "Derived
+    bounds"). Rx's own events (`Overload`, `Pause`, `Resume`,
+    `AbortReceived`, `AbortHint`) are taken before any queue. **The tick**
+    (point 7) runs as one step on the callback thread: no event is taken
+    and no call is processed between its advance, its confirmations and
+    its answers.
 
 ### 5.7 What is refused, and what is discarded
 
@@ -1386,9 +1468,11 @@ wider service uses the following rules.
 3. **Discarded without a reply.** Discard a call with no procedure
    number, in a discard row of 5.6, point 9, or over `cb.refuse.rate`
    `[ADR 0004 O15.4: Working]`. A waiting call is discarded only after
-   the advance tick (5.6, point 7). Use the proposed silent `Discard`
-   to free its channel and drop queued sends immediately after the
-   effect is recorded (Q8; [rx.md](rx.md), 5.7, point 15).
+   the advance tick (5.6, point 7). A refusal given to Rx sends
+   an ABORT whenever Rx's budget allows one, and Rx has no other action
+   that ends a call at once (section 13, Q8). Until it has, the service
+   submits no reply and Rx ends the call at `rx.in.reply_deadline`, its
+   charge released then ([rx.md](rx.md), 5.7, point 14).
 4. **Required traffic under diagnostic load** `[ADR 0004 O15.5:
    Working]`. Diagnostic refusals and discards never take work units
    from the break buckets, never enter the break-class queue, and never use a
@@ -1512,9 +1596,9 @@ Every value read from a request is untrusted (coding standards rule 2).
    local discard, reply or confirmation (5.6, points 7 and 9; ADR 0015,
    point 6). Rx losses without a service event still need coverage
    (5.1.1, point 2; [rx.md](rx.md), Q28).
-4. **State left behind.** A transport end cancels sends. The service
-   retains a complete request until its effect is recorded, including
-   effects deferred to the tick (5.6, points 7 and 14).
+4. **State left behind.** A call's record is freed when its call ends;
+   its key's pending advance is not, until the tick runs it (5.6, point
+   7).
 5. **Callback service stops or cannot go on** `[OWN]`. The callback
    loop publishes a `Stamp` when ready and at the end of the first turn
    at or after each 250 ms boot-clock deadline. Wake at the deadline
@@ -1560,14 +1644,14 @@ local user hold where this section differs.
 |---|---|
 | Making stale data look fresh with a forged probe, reply or identity call | nothing the service receives raises trust (5.6, point 9, row I1, and point 11; C24, point 7) |
 | Destroying cached data or pending writes with forged breaks | a break only suspends, revokes grants and marks entries suspect; nothing is evicted, no handle or journal record is retired (5.6, point 9; C24, points 3 and 6) |
-| Hiding a genuine break by flooding | The tick in 5.6, point 7 orders B3/B4 and O1–O3 work, including E1 and a refused higher start, before reply or release. P1 uses the Rx pause fence. Loss before Rx still needs TC2. |
-| Forcing repeated revalidation by a sustained flood that names one known server | 5.6, point 7 bounds the pending edge and tick advance. A fresh fetch can complete while pending. C8 checks progress and isolation of a second server under matched scope. |
+| Hiding a genuine break by flooding | B3 and B4 cover over-limit breaks before reply or discard. O1 to O3 advance affected epochs before Rx drops held datagrams. A pause fences its family before Rx stops reading (P1). Rx losses without an event wait for Q28 |
+| Forcing repeated revalidation by a sustained flood that names one known server | not stopped; bounded: that server's epoch moves at most once per `cb.advance_interval`, and only if a call recorded the current epoch (5.6, points 6 and 7), so a validation fails its fence only when a tick falls inside its round trip; C16, point 2's retries are bounded (10.5, C8). Other servers are unaffected |
 | Keeping one file's fetches failing their fence with forged breaks that name it, from its server's address | not stopped; bounded only by the server key's bucket (`cb.rate.key_units`): within it, each break raises the file's break counter at once, as C16, point 2, and C31, point 1, require, so a fetch of that file in flight fails its fence and C16, point 2's bounded retries can end in `Stale`. The attacker must know the server's address, the client's port and the file id. A forged break can cost refetches, and here a failed read of that file; it never serves stale data and never destroys anything (section 13, Q10) |
 | The same, from the attacker's own address | within the unmatched budget, a break covers the named objects or volumes (B2). Over that budget, B4 can fence entries and in-flight reads across both families. B5, M2, R2 and pre-layout X2 do the same without charging units or drawing a reply |
-| Forcing global revalidation | Scope and the bound for deferred work are in 5.6, point 7. Rx 5.10, point 6 governs pause scope. |
+| Forcing global revalidation | any host that can reach the port can force every entry to be rechecked once per `cb.advance_interval` through B4, B5, M2, R2 or pre-layout X2, and gets no reply. O2 and O3 use the same tick. Confirmations, and so resumes, happen only at ticks, so a family's pause generation rises at most twice per interval (5.6, points 6 and 7) |
 | Using the client as a reflector or amplifier | every reply goes through Rx's unverified-source budget (5.5); a refusal is 32 bytes and rate-limited per source and in total (5.7, point 1); identity calls from sources that match no known server get nothing (row I2) |
 | Forcing revalidation with forged probes | the service moves no epoch for a probe (5.6, point 8). A probe flood that fills Rx's caps is an overload like any other, and moves the affected keys at most once per `cb.advance_interval`, only if a call recorded the current epoch (rows O1 to O3; 5.6, points 6 and 7): the same bound as section 8's other floods |
-| Spending the client's time and bandwidth on probes | One identity reply per address per rolling boot second in proposed Rx 5.10.12. Replies also fit the unverified-source rule and the total attempt budget. Identity by itself changes no trust, epoch or data. |
+| Spending the client's time and bandwidth on probes | not capped by the service: each answer is O(1), prebuilt and allocation-free, and the identity queue is served after breaks (5.6, point 14). To a peer Rx has not verified, replies are at most twice the bytes received ([rx.md](rx.md), 5.10, point 7); a peer that answers Rx's reachability test (a real host at that address, such as a hostile server) can draw replies at its own rate, bounded only by Rx's caps and the callback thread. Neither changes trust, epochs or data |
 | Serving data cached before a sleep or a clock jump | the serve path compares the C37 clocks first and raises the resume generation, which is in every fence tuple (5.6, points 2 and 4; C32, point 5). After a service gap, every key advances before cached serves resume (7, point 5) |
 | Reusing an old entry after its record retired and a new one was made | suspect epochs come from one client-wide counter that never repeats a value (5.6, point 1) |
 | Learning the client's state remotely | diagnostic procedures are refused like any unknown number (5.1.2, note 4); identity replies carry the host UUID, no address and no capability bit, and only to known servers (5.5, points 3 and 4) |
@@ -1628,7 +1712,7 @@ scope (C23, point 3), in every context, whatever the data version:
 | file break | the named objects | rows B1, B2 |
 | volume break | every object of the volume | 5.4, point 6 |
 | server advance | every object whose entry recorded an affected key | the advance tick (5.6, point 7), the hold's exit (5.6, point 12) and recovery from a service gap (7, point 5) |
-| fence change | every key on each covered socket | row P1 |
+| fence change | every object of every server on one family | row P1 |
 
 ## 10. Tests
 
@@ -1729,12 +1813,11 @@ with a callback state record on the family named.
   server's epoch and the pause generation unchanged), is not handed to
   its request, and a retry sent after the break is installed; the same
   with a break that names the fetched file's volume; nothing is evicted; a layer that never
-  acknowledges its invalidation does not delay the reply. Repeat with
-  only temporary fence records on the wider service (cold, anonymous
-  and unrecorded-volume reads), across two live credential generations,
-  for B1 and B2.
-  Repeat with lookup and notification overflow: the covering advance
-  fences the fetch before reply or discard.
+  acknowledges its invalidation does not delay the reply.
+  Repeat with only temporary fence records, an unmatched source and
+  two live credential generations. All matching counters move before
+  reply or notification. Plant a node-only lookup.
+
 - **C3 Unmatched source** (rows B2, R2, X2). A CallBack naming a file
   from an address matching no known server: the file is suspect in every
   cell that holds that file id. From that address send a reset and,
@@ -1761,44 +1844,27 @@ with a callback state record on the family named.
   families' covered entries to be suspect and the fetches fenced
   before silent discard. A matching ABORT during the wait leaves the
   advance pending.
-- **C6 Overload order** (rows O1 to O3). Exercise a matched address, an
-  unmatched address and an unknown source. Create a key after taking
-  the event and before the tick. Add losses after sealing and again
-  after advancing but before confirmation. The successor stays held,
-  unprocessed and unanswered. Only covered work is confirmed.
-  Later losses are covered at
-  their own tick or by a pause. Under sustained arrivals the oldest
-  batch drains within its bounded tick and confirmation steps; bytes
-  and slots stay bounded. Plant stale scope, a late merge, or a
-  confirmation that clears the successor.
-- **C7 The pause fence** (row P1; ADR 0006 is not involved). With
-  validated entries on both families, fill the held allowance. A matched
-  IPv4 address whose servers use only IPv4 fences that socket before
-  discard; IPv6 is unaffected. Repeat with a matched server on both
-  families, an unmatched address and an unknown source. Both sockets'
-  generations rise before discard, with no event handled. The resume
-  raise fences an attempt recorded while paused. A validation in flight
-  across either raise fails its fence; a keepalive sent before the raise
-  does not raise trust when its reply arrives after it.
+- **C6 Overload order** (rows O1 to O3). Drive Rx's caps to overload
+  from a known server, an unmatched address and an unknown source.
+  At the tick the service advances the matched server's keys for O1
+  and all keys on both families for O2 and O3, then confirms. Rx drops
+  nothing held before confirmation, even if service handling is delayed.
+- **C7 The pause fence** (row P1; ADR 0006 is not involved). Entries of
+  two servers on the IPv4 socket and one on IPv6 are validated; Rx
+  pauses the IPv4 socket; with no event handled, a serve of each IPv4
+  entry finds it suspect, and the IPv6 entry is not; the same after the
+  resume raise, for an entry validated while paused; a validation in
+  flight across the raise fails its fence; a keepalive sent before the
+  raise does not raise trust when its reply arrives after it.
 - **C8 Sustained flood from one spoofed source.** For 60 simulated
   seconds, over-limit breaks and overloads name one known server's
   address at a high rate while a reader reads that server's files with a
-  round trip of 50 ms, with matched scope and no socket pause.
-  Keep the flood continuous, adding a successor before each sealed
-  batch confirms. The server's epoch advances at most 61 times from
-  ticks, each batch drains within the tick and confirmation bound,
-  and every read completes within the original deadline and the
-  attempt limit in [vfs-contract.md](vfs-contract.md), 5.9, point 6. Hold the tick and compare a
-  ticket recorded before the pending edge with one recorded after it.
-  The former fails; the latter installs and delivers before the tick.
-  Count the deferred failure instants against point 7, including a read
-  straddling the edge and the next tick. A second server's reads are
-  never fenced by this matched scope. Plant a blanket pending veto.
+  round trip of 50 ms: the server's epoch advances at most 61 times; with
+  C16, point 2's retry bound at 3, every read completes; a second
+  server's reads are never fenced.
 - **C9 Flood from the attacker's own address.** The same flood from an
   address that matches no known server: B4, B5, M2, R2, pre-layout X2 and O2
-  can fence every key on both families on the pending edge and at the
-  advance. Plant an incomplete request just before a fetch and leave
-  it incomplete until expiry. Only expiry moves the pending generation. Calls
+  can advance every key on both families at most once per tick. Calls
   handled as B4 draw no replies. With Rx below its caps, a
   flood of B5, M2, R2 and pre-layout X2 leaves both unmatched work buckets
   available for a genuine B2, which is applied per file. Known servers'
@@ -1817,8 +1883,7 @@ with a callback state record on the family named.
   unchanged. The same calls from any other source: no packet. Identity
   calls from a known server's address at the highest rate Rx admits
   without an overload, for 10 simulated seconds, while a reader keeps
-  recording that server's epoch: at most one identity reply per address
-  per rolling second, no epoch moves from identity alone,
+  recording that server's epoch: every one is answered, no epoch moves,
   and its entries stay servable. Then the same at a rate that passes
   Rx's per-peer cap: Rx hands `Overload` events naming that address, and
   the server's epoch advances at most once per `cb.advance_interval`
@@ -1877,6 +1942,8 @@ with a callback state record on the family named.
   naming vnode 0 of a read/write volume: every entry of that volume is
   suspect, in every context; a break naming an unknown file id creates
   nothing.
+  Repeat with a vnode-zero or whole-volume break and no node. A true
+  miss counts `break_unknown_fid` without creating a record.
 - **C18 Bounds.** Requests from more sources than
   `cb.unmatched.table_entries` and `cb.refuse.table_entries`: the tables
   stay fixed and the aggregate entries count the rest; the service's
@@ -1905,12 +1972,7 @@ with a callback state record on the family named.
   not raise it again. A validation sent before the suspend whose reply
   arrives after it, with no serve between, fails its fence at install
   and is not handed to its request; a keepalive in flight across it
-  raises no trust. Repeat for a failed sample seen only by another
-  worker, worker recovery, repeated errors before the next valid
-  sample, and a second outage after that sample. Repeat for each
-  monotonic regression. During failure refuse new recordings and
-  checks. Recovery applies the unseen episode before rechecking a
-  held reply, including at submission.
+  raises no trust.
 - **C23 Retirement and recreation** (5.6, points 1 and 10). A server's
   record retires after `cb.key_idle` while the cache still holds entries
   recorded under it; a new call creates a new record and its reply
@@ -1923,8 +1985,8 @@ with a callback state record on the family named.
   connection: before the core reports `Aborted`, trust is none,
   `lowerings` rises by one, no suspect epoch moves, and A is not suspect.
   Repeat with cancel and with deadline expiry between the match and
-  settlement. For each override the drained event alone lowers, before
-  a later probe raise. A keepalive sent after the lowering
+  settlement. The cancel lowers on the drained event and the deadline
+  on `NoReply(Deadline)`, once each. A keepalive sent after the lowering
   raises trust. A read of A within T of its validation is served from
   bounded revalidation. Past T, A is revalidated before delivery. Once
   validated by a call sent after the lowering, A or a new entry B is
@@ -1941,22 +2003,29 @@ with a callback state record on the family named.
   none is it served under trust.
 - **C24 Fairness** (5.6, point 14). A within-rate break flood from one
   known server, a refusal and diagnostic flood from many sources, and
-  a second known server probing within its identity limit: each eligible probe is answered
+  probes from a second known server, together: each probe is answered
   after at most `cb.fair_batch` breaks' work per identity call ahead of
   it, whatever the refusal backlog; the refusal backlog never delays a
   break.
 - **C25 The local volume epoch** (5.6, points 2 and 3; C25, point 3).
-  With a qualified VL reply and room, reserve its epoch before sending
-  the fetch; pressure on the table cannot evict that reservation.
-  When the table cannot make a record, send two parallel uncached reads
-  with equal VL answers. Both pass on their first attempt. Repeat with
-  a slot opening and an epoch created from the unchanged evidence:
-  the uncached reply still passes. A qualified difference in the route
-  or compared values while the volume is unrecorded fences the old
-  reply, as does an object or volume break while no node exists. Also change a recorded epoch
-  while a fresh reply is held for submission. The reply fails without
-  adopting the new epoch. Each positive control holds the recorded
-  values unchanged.
+  A fetch is sent; the context's epoch for the volume then changes
+  without a break (its evidence record made again after eviction): the
+  reply fails its fence on the local volume epoch, is not handed to its
+  request, and a retry is installed. A fetch sent while the context held
+  no copy: its install adopts the epoch its own observation wrote; the
+  same after the table has evicted a record holding a copy, or after the
+  volume's counter rose meanwhile, refuses the adoption and the fetch is
+  retried. A copy evicted while its evidence record lives is written
+  again by the next "confirmed" outcome. An anonymous read, and a read
+  of an unrecorded volume, succeed with no copy, and fail on a break of
+  the object. Another observation writing an epoch with no break between
+  a fetch's send and its install is open (section 13, Q11).
+  Evict a temporary object or volume fence record before a check:
+  the old tuple fails, including an uncached reply. Check the bounded
+  retry and final `Stale` under repeated named breaks.
+  With two parallel uncached attempts, open a volume record from
+  equal VL evidence. Both pass at the first attempt. Change the
+  qualified route in a separate run and reject the crossed result.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -2242,12 +2311,18 @@ release, date, scenario and evidence label EXECUTED.
   supported case needs count 1, the owner decides whether to disclose
   that one address. A translated path or a socket's wildcard bind gives
   no additional address to advertise.
-- **Q6. An incomplete break that expires.** Proposed resolution
-  `[OWN; Class S review owed]`: hold the expired request under a
-  reserved `Overload` with its peer address. Mark the scope pending
-  at expiry, then advance and confirm before release (E1; Rx 5.10,
-  points 4–6 and 9). Receipt of some parts permits this fence before
-  local discard. Loss before Rx still needs TC2 and A14.
+- **Q6. An incomplete break that expires.** Rx drops an incomplete
+  request at its receive deadline without an event (row E1;
+  [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
+  server, the client never suspects that server for it. How cached data
+  is fenced then is open for the wider service. Fresh reads still
+  need their in-flight fence (5.1.1, point 2; [rx.md](rx.md), Q28). A14
+  assumes that the client learns of the loss by its next call, through a reset of its
+  callback state or an error; it does not close this. Recommendation: an
+  rx.md amendment (class S) that hands the service a notice, with the
+  source, for each expired incomplete request on a service that asks for
+  it, so the service advances the key afterwards. It cannot be "before",
+  since the bytes never arrived; it narrows A14's dependence.
 - **Q7. Which failures end trust.** 5.6, point 11, counts every failed
   call outcome and every abort code (except ADR 0006's ineligible
   ABORT) as a loss of callback continuity. That is the conservative
@@ -2256,12 +2331,16 @@ release, date, scenario and evidence label EXECUTED.
   which codes servers use for a lost callback. Recommendation: keep the
   conservative reading for M2a and narrow it only from TC2's evidence,
   by an amendment of this specification.
-- **Q8. Discarding an incoming call in Rx.** Proposed resolution
-  `[OWN; Class S review owed]`: after effects are recorded, `Discard`
-  releases the channel and storage immediately, drops queued sends
-  and emits no packet. A valid higher start can then take the free
-  channel under Rx 5.10, point 3. Plant retaining the channel until
-  reply expiry and retaining a queued ACK.
+- **Q8. Discarding an incoming call in Rx.** [rx.md](rx.md), 5.7,
+  point 14 defines immediate silent discard for the first read. On
+  the wider path Rx lets a service refuse a call (5.7, point 15), which sends an ABORT whenever
+  the budget allows one, but names no action that ends an incoming call
+  at once and never sends. Until it has one, a discarded call (5.7,
+  point 3) holds its Rx charge until `rx.in.reply_deadline`, and Rx
+  drops a higher start on its channel meanwhile (5.1.1, point 2).
+  Recommendation: an rx.md amendment (class S) adding a `Discard`
+  action: the call ends at once, its queued sends are dropped and its
+  charge released, and nothing is sent.
 - **Q9. The host UUID.** C26, point 5, and O42, point 5, say it persists
   and when it is replaced; no specification yet says how it is created
   and stored. This service only reads it. Blocks: the identity replies'
@@ -2278,9 +2357,17 @@ release, date, scenario and evidence label EXECUTED.
   its fence on the object's counter alone may be answered from a fetch
   sent after the read began, which would need C16, point 2 (Firm) to
   allow it; until then the residual stands as stated.
-- **Q11. Which epoch an install adopts.** A reply cannot adopt another
-  observation's epoch (5.6, point 3). C25 exercises equal and competing
-  observations.
+- **Q11. Which epoch an install adopts** (5.6, point 3). The fence
+  table adopts the volume record's current epoch without checking that
+  it is the one the installing reply's own observation wrote. Another
+  observation can write an epoch with no ambiguity and no volume break
+  (an outcome "new" after the evidence record was evicted), so adoption
+  is safe only while the install makes its own write and the adoption
+  one step under the volume's lock, a duty on the caller that the table
+  does not enforce. Recommendation: the cache (#91) takes the epoch the
+  install wrote and adopts only if the record's epoch equals it, with a
+  test in which another observation writes an epoch with no break
+  between a fetch's send and its install.
 
 ## 14. Review
 
