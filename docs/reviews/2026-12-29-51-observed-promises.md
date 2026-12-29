@@ -63,6 +63,13 @@ The join with `2f2a22f48d53afd0248a09d07dfa93128d3f66ff` (`d2b7e857`, tree
 and its added and removed lines are the same as before it. Round 3 read
 the joined change whole and checked round 2's repairs.
 
+`main` then moved to `d2550ce38082a7d31fe7ca9bedd87e08e992c083` (#641). The
+join (`d81b320f`, tree `98c82c5fa101c6850920ca523728a9384265c5ce`) had no
+conflict, this change's added and removed lines are the same as before it,
+and the two changes have no file in common. #641 decides how the client
+counts its own memory and says nothing about what a server announces, so
+round 3's read is carried forward. READ by the maintainer's session.
+
 ## What is owed
 
 - The measurements that Q1 of `callbacks.md` and the open questions of the
