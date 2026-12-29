@@ -183,16 +183,11 @@ The invariants this page must keep, word for word:
   (5.8, point 4).
 - **Completion owner:** the loop that completes a request at its deadline
   independently of the worker serving it (5.8, point 6).
-- **Ticket:** what a reply carries to submission: the recorded fence
-  tuple of each object it carries state of (the callback specification,
-  issue #66, section 4 and 5.6, points 2 and 3: the object's and the
-  volume's break counters, the server's suspect epoch, the pause
-  generation, the resume generation and the context's local volume
-  epoch), the credential and rights generations, and the grant (C16,
-  point 3).
-- **Fence table:** the cache's table that holds each context's break
-  counters and local volume epoch copies and the resume generation, behind
-  one lock (the callback specification, 5.6, point 2).
+- **Ticket:** what a reply carries to submission: each object's
+  recorded [fence tuple](callbacks.md#56-states-and-ordering),
+  credential and rights generations, and the grant (C16, point 3).
+- **Fence table:** the cache's table defined in
+  [callbacks.md](callbacks.md), 5.6, point 2.
 - **Submission:** the step that checks a reply's ticket and claims its
   request's entry; a reply whose submission succeeded counts as delivered
   (C16, point 3).
@@ -578,19 +573,12 @@ C13.2, C13.3: Firm].
    holds an entry; it never takes an empty page that has not ended for the
    end of the directory [OWN]. A listing that fails after
    entries were returned in earlier replies fails its next call; a cookie
-   the core did not issue for this handle fails with `Stale` [OWN; ADR 0004
-   C46.4: Working]. What else a cookie is checked against depends on what
-   the handle keeps:
-   - **It keeps the directory's contents.** The cookie is checked against
-     those, and a change of the live directory alone does not make it stale
-     [ADR 0004 C22.7: Firm] (issue #496).
-   - **Nothing may be kept between requests.** Each page is fetched afresh.
-     A page from cookie 0 begins a new snapshot, the directory's version and
-     entry count. Every later page, the empty last one too, fails with
-     `Stale` if either differs from it [ADR 0016, point 1: Firm]. The rest of
-     what that point asks (cookies, a page's tie to its snapshot, the volume's
-     incarnation) is met as the mount's own specification says, and no code is
-     written before it does.
+   the core did not issue for this handle fails with `Stale` [OWN; ADR
+   0004 C46.4: Working]. Every page needs a current listing grant.
+   Where the handle may keep contents, check the cookie against its own
+   snapshot [ADR 0004 C22.7: Firm] (issue #496). Where it may keep no
+   answers, use ADR 0016, point 1 [Firm], and the mount's own specification
+   for its fresh pages, snapshot, cookies and incarnation check.
 
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
@@ -920,8 +908,10 @@ this page does not claim that no old data is delivered after a break.
    object locks of those nodes, one lock per file object (aliases of one
    file share it), taken in ascending order of the object's key (cell,
    volume, vnode, uniquifier) and released together. This order sits at
-   the object level of C39, point 4's order (server, volume, object, chunk)
-   and is the only order in which two object locks are ever held together
+   the object level of C39, point 4's order (server, volume, object, chunk).
+   Take all needed server keys before object locks, in ascending order
+   of (server, address family, local endpoint generation) (callbacks.md,
+   section 4 and 5.6, point 11). Use the same order for every submission
    [ADR 0004 C39.4: Working; OWN: the order within the level].
 
    | Reply of | Lock set |
@@ -941,23 +931,24 @@ this page does not claim that no old data is delivered after a break.
       `u64::MAX` (6, point 4). The advance itself puts the number in
       flight: every number below the counter is in flight until step 7
       marks it done, with no separate step that could be missed;
-   2. take the lock set (point 1);
+   2. take the server keys and object lock set in the order of point 1;
    3. **check:** run the fence check of the callback specification, 5.6,
       point 2, on each recorded tuple of the ticket, under the fence
       table's lock (point 3), including the service cutoff for replies
-      relying on a cached fileserver serve. It compares the clocks first
-      (C32, point 5), then every tuple value (for a reply that is never cached,
-      every value but the local volume epoch, its point 3), looked up
-      with the request's current context and credential generation, so a
-      credential change finds no record and fails it; then compare the
-      ticket's credential and rights generations with the current ones;
-      check that the handle or caller
-      is still live, that no node of the lock set has a gate in this
-      binding for the state the reply needs (point 5), and that the
-      binding has no overflow pending;
-   4. **claim:** attempt the claim of 5.8, point 4, with the reply if the
-      check passed, or attempt nothing if it failed;
-   5. release the lock set;
+      relying on a cached fileserver serve. Compare every fresh or
+      retained dependency under the current context and credential
+      generation, including the grant for its operation, object and
+      binding, the rights generation, and any trust branch the reply
+      relied on (callbacks.md, 5.6, points 4, 5 and 11). Check caller or
+      handle liveness, handle incarnation (below), any gate for the
+      state needed by the reply (point 5), and binding overflow. Read
+      the handle's current epoch from the fence table using the evidence
+      record key (volume-incarnation.md, 5.1.2). Take no volume lock;
+   4. **claim:** compare the episode count of the fresh claim sample
+      (5.8, point 4) with the count used in step 3. A higher count fails
+      the check. Attempt the atomic claim of 5.8, point 4, only if the
+      check passed;
+   5. release the locks;
    6. if the claim was won with the reply, write the reply to the kernel,
       with no core lock held; if it was won with the deadline's error,
       write that error instead and discard the reply;
@@ -969,6 +960,18 @@ this page does not claim that no old data is delivered after a break.
    nothing is written and `submit` returns `Late`; if the claim is won with
    the deadline's error, `submit` writes that error and returns `Late`. A
    discarded reply is never written [ADR 0004 C16.2: Firm].
+
+   **Handle incarnation** [ADR 0004 C13.1: Firm; C25.5: Working;
+   ADR 0016, point 1: Firm]. An open binds its qualified incarnation at
+   claim. For a handle with a pinned record, compare its bound epoch
+   with the current epoch at admission and again at claim. When the
+   operation asks a server it also needs its own qualified selected
+   route and evidence matching the open. Apply ADR 0016, point 1, to
+   handles that keep no answers. A known difference ends the handle and
+   its cookies, even before its change event is applied. Missing
+   evidence alone calls for the fresh path and, if still missing,
+   refuses the operation without ending the handle. Release still
+   completes.
 3. **Recording a change, and why the step holds.** Whoever records a
    break, a revocation, a staleness, a generation change or an overflow
    does so in the core before any event is queued (C16, point 1), and in
@@ -979,15 +982,14 @@ this page does not claim that no old data is delivered after a break.
    generation, gate or overflow flag that step 3 reads is either made
    under a lock that step 3 holds while it reads the value, or is a
    sequentially consistent atomic store that step 3 reads with a
-   sequentially consistent load [OWN]. The fence table's values (the
-   break counters, the local volume epoch copies, the resume generation)
-   and the suspect epoch are of the first kind, written and read under the
-   fence table's lock; the pause generation is of the second, stored by
-   Rx's driver with no lock and loaded by the fence check (the callback
-   specification, 5.6, points 1 and 2; the Rx specification, 5.12, point 5).
+   sequentially consistent load [OWN]. The table values and K's
+   fence values recorded by the service use its lock. The driver
+   pause generation uses atomic publication
+   ([callbacks.md](callbacks.md), 5.6, point 2;
+   [rx.md](rx.md), 5.12, point 5).
    **The fence table's lock is a leaf** in C39, point 4's order: step 3
-   takes it after the lock set, holds it for the fence check and no
-   longer, and takes no lock while it holds it [OWN, within ADR 0004
+   takes it after the lock set, holds it through the check and claim,
+   and takes no lock while it holds it [OWN, within ADR 0004
    C39.4: Working; the callback specification, 5.6, point 2]. The check
    needs the table held exclusively, so no submission can check without
    it. Then, for any submission and any recorded change:
@@ -1006,7 +1008,11 @@ this page does not claim that no old data is delivered after a break.
    lock against every submission whose lock set holds the node. A change
    recorded after step 5 finds the reply submitted, which counts as
    delivered (C16, point 3). Steps 2 to 5 hold the lock set, and step 3
-   the fence table's lock within it, never across a wait or a write.
+   the fence table's lock within it through the claim, never across a
+   wait or a write.
+   The successful check and claim form one step with respect to the
+   changes above. Keep the compared core state stable through claim;
+   Q11 includes the ordering of driver publication against that step.
 4. **The drain.** When the notifier takes an event for a binding, it reads
    the binding's sequence counter, then waits with `Clock::wait`, bounded
    by the event's deadline (5.10, point 8), until every sequence number
@@ -1025,24 +1031,24 @@ this page does not claim that no old data is delivered after a break.
    for a reply that needs the purged state, and new operations needing it
    wait for the acknowledgement within their deadline [ADR 0004 C16.5:
    Firm].
-6. **Retries.** A reply that fails its fence at the install or at
-   submission is discarded, and the read is retried at most 3 times in all,
-   then fails with `Stale` [ADR 0004 C16.2: Firm; OWN: three attempts
-   outlast a single break and a racing revalidation, and bound the work a
-   break storm can cause; the seams specification's `fence_retries`]. A
-   fenced mutation reply is never retried: its outcome is read back (C28,
-   point 4).
+6. **Retries.** Discard every fenced reply. A read has at most three
+   attempts in all within its original deadline, then fails with
+   `Stale` when the fence budget is exhausted [ADR 0004 C16.2: Firm;
+   OWN for the bound]. A new attempt records its own evidence. No
+   retry revives an ended handle. A fenced mutation reply is never
+   retried: its outcome is read back (C28, point 4).
 7. **Out of process, the fence epoch carries the fence tuple** [ADR 0004
    C16.6: Firm]. A binding in its own process cannot run step 3's fence
    check, so this page owns telling it that a value of the check changed
    (the callback specification, 5.6, point 2, "What is not in the tuple").
    The daemon advances an out-of-process binding's fence epoch, and pushes
    it on the binding's ordered stream, after it records (C16, point 1)
-   any change that could fail a reply of that binding at step 3:
-   - every advance of the suspect epoch of a server key the binding holds
-     data from;
-   - every raise of a pause generation, for every binding holding data
-     from a server on that family's socket, and every raise of the resume
+   any change that could fail a reply of that binding at step 3,
+   including the first reply that would give it a dependency:
+   - every pending edge and covering suspect-epoch advance for a
+     dependency the binding holds (callbacks 5.6, point 7);
+   - both edges of a pause generation, for every binding with a reply
+     or held state depending on that socket, and every applied resume
      generation, for every binding;
    - every raise of an object's or a volume's break counter in a context
      the binding serves;
@@ -1057,11 +1063,17 @@ this page does not claim that no old data is delivered after a break.
    - every change of a credential or rights generation, and every
      revocation, as C16, point 6, already says.
 
-   This is a duty, not a mechanism: which task observes each change and
-   pushes the advance, how the daemon knows which bindings hold data from
-   a server key or a record, and how a change made with no event behind
-   it (a raise, an eviction, exhaustion) reaches the push are open
-   (section 13, Q9).
+   One daemon-side sender owns each binding's reply and advance order
+   [OWN]. It observes all recorder changes above, including those
+   without an invalidation event, before an affected reply is queued.
+   If it cannot narrow scope it advances every potentially affected
+   binding. Reserve space for an advance. Coalesce only before
+   publication and with no intervening reply relying on a skipped
+   epoch. The front end applies and acknowledges advances in stream
+   order, checking the applied epoch at its own submission (C16,
+   point 6). If progress fails within the stream's deadline, close the
+   binding under 5.10. S1 and Q9 must qualify this order, including the
+   service cutoff, before out-of-process reuse.
 
 ### 5.10 The invalidation stream and its acknowledgements
 
@@ -1504,6 +1516,24 @@ cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
 
 ### 10.5 Acceptance cases
 
+- **Directory continuation.** With contents retained under C22.7,
+  change the live directory and continue with a cookie from the
+  handle's own snapshot and a current grant. Refuse a different
+  snapshot's cookie or a revoked grant. For the ADR 0016 case use a
+  fresh page, including EOF, and refuse changed version or entry count.
+  A cancelled start preserves the previous snapshot unless a qualified
+  incarnation difference ends the handle. A missing comparison alone
+  refuses the page and preserves the handle.
+- **Submission changes.** Hold a reply between preparation and claim.
+  Plant a grant revocation, local epoch change or clock episode. For the
+  episode, repeat with the first sight of it in the claim's sample
+  after a successful check. In a separate run replace the worker between
+  detection and the check.
+  Reject the old reply. On an out-of-process stream include the first
+  reply depending on the changed state; an older reply may start only
+  before the advance is applied (C16, point 6). Test both pause edges,
+  full stream and a withheld acknowledgement (5.9, point 7).
+
 1. **No layer mints.** Compile-fail tests: a literal capability, a
    changed binding, a cloned `HandleCap`, a `HandleCap` passed as a
    `CallerCap`, a `Default` capability, a `Default` or cloned `Mint`, and a
@@ -1749,31 +1779,14 @@ point 4) is recorded in [fuse-codec.md](fuse-codec.md) 12.1, FM11.
   table is [OWN]. **Recommendation:** the FUSE codec's review (issue #92)
   re-checks the Linux column against each operation's documented errors;
   S2 fixes the Windows column.
-- **Q9. Who pushes a fence-epoch advance out of process** (5.9, point 7;
-  C16, point 6). The callback specification records suspect-epoch
-  advances and object and volume breaks in the core, and counts its
-  `Pause` and `Resume` events for diagnostics only (its 5.6, point 9,
-  row P1); the incarnation specification writes local volume epoch
-  changes; Rx's driver raises the pause generation with no lock; the
-  resume generation is raised by the clock comparison that every fence
-  check and every recording makes first (its 5.6, point 2), so a resume
-  with neither behind it raises nothing; and the fence table evicts
-  records, or becomes exhausted, inside a recording or a write of an
-  epoch copy, with no event of its own. Open: which task turns
-  each kind of change into an advance and pushes it (the callback
-  service's task, the notifier, or the housekeeping loop running the
-  clock comparison after a resume); how the daemon finds the bindings
-  holding data from a server key, or whether it advances every
-  out-of-process binding; and how advances are coalesced so that a
-  break storm stays within the stream's bounds (5.10, point 9). The
-  push must follow the record (C16, point 1) and must never let a reply
-  produced before the change be written after the binding applied the
-  advance. This design must also enforce the callback-service cutoff at
-  submission for replies that rely on a cached fileserver serve
-  ([callbacks.md](callbacks.md), 7, point 5).
-  **Recommendation:** settle it with S1 (the adapter endpoint),
-  before the first out-of-process binding is built. Blocks: every
-  out-of-process binding; nothing in the daemon's process.
+- **Q9. A fence-epoch advance out of process.** Point 7 of 5.9
+  assigns the sender and the order. S1 still specifies and qualifies
+  the stream and its progress bound. Cover a pause or clock episode
+  with no intervening serve, a first hold on an object, an eviction
+  with no event, a full stream and a stalled acknowledgement. Exercise
+  the service cutoff (callbacks.md, 7, point 5) at binding submission.
+  Blocks: every out-of-process binding.
+
 - **Q10. A rename with flags on a read-only mount.** May a layer refuse it
   with `ReadOnly`? N46, point 1, has a reserved rename flag "refused with
   'not supported'", and C10, point 6, has "do not replace" refused with

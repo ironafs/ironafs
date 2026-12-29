@@ -618,9 +618,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    |---|---|---|---|
    | `trust` | none, or trusted until an instant on the boot clock, with the network generation and the episode count in force at the raise (callbacks.md's field) | raised only here (point 6); lowered by callbacks.md, 5.6, point 11, and by point 7's end | C32, points 1 and 3 |
    | `lowerings` | `u64`, rises by 1 at every lowering, checked (callbacks.md's field, 5.6, point 1) | callbacks.md, 5.6, point 11, which includes point 7's end | the lowering count; recorded by every call that records a fence tuple (callbacks.md, 5.6, point 3), so a raise can tell which promises it covers (point 7) |
-   | `ka_due` | none, or a boot-clock deadline | points 4 and 5 | when the next keepalive may be sent |
+   | `ka_due` | none, or a boot-clock deadline | point 5 | the scheduled send time or the end of failure backoff |
+   | `ka_gap` | none, or a boot-clock deadline | point 5 | the earliest send allowed by `ka.min_gap` |
    | `ka_in_flight` | none, or the call's record: the K values it recorded (callbacks.md, 5.6, point 3), the network generation, and `lowerings`, all as at the send | point 4 | at most one keepalive in flight per K |
-   | `ka_from` | none, or the stamp the next due time counts from (point 5) | point 5 | the reply's send stamp after a `Completed` outcome that has one; otherwise the arrival of the housekeeping step that handled the outcome, or that made an attempt which sent nothing |
    | `ka_conn` | none, or the keepalive connection and the count of its channels used (0 to 4) | point 4 | the connection's identity is Rx's; this field never holds it |
    | `ka_failures` | `u8`, saturating at 255 | points 6 and 8 | consecutive failed keepalives, for the gap of point 5 |
    | `ka_last` | none, or the receive stamp and round trip of the last keepalive that raised trust | point 6 | `afs status` (5.9) |
@@ -667,23 +667,19 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    server makes to the client is needed before trust can be earned
    `[OWN]`: C24, point 7, makes the client's own call the only evidence.
 4. **The keepalive connection and the call** `[OWN]`:
-   - each K has at most one keepalive connection: an outgoing
-     connection to the file service (5.1.1, point 2), with the null
-     security class and no credential context. Its connection key
-     (C30, point 3) names the server, the service, the transport, the
-     null class, and in place of a credential context the value "none",
-     which no other connection uses; it is never shared with a
-     credential context's connections (C18), since trust is per K and
-     not per context (C32, point 1) (section 13, Q6);
+   - each K has at most one keepalive connection, an outgoing
+     fileserver connection keyed by its credential context under C40.
+     ADR 0015, row 6a requires current N7 permission at send and at
+     any trust raise. The mode and context-selection rules still
+     need Q6. Trust remains per K within the contexts row 6a allows;
    - its wire identity is drawn as [rx.md](rx.md), 5.6, point 1, draws
      every outgoing connection's `[ADR 0006 D2.1, D2.4: Working]`;
    - each keepalive takes a channel of `ka_conn` that has carried no
      call. When all `ka.calls_per_conn` channels have been used and the
      last call has ended, the connection is closed and retires
      ([rx.md](rx.md), 5.6, point 2); the next keepalive opens a new one.
-     A keepalive start that Rx refuses (`StartRefused`) opens a new
-     connection and is started there; nothing was sent (rx.md, section
-     7);
+     A refused start (`StartRefused`) sends nothing (rx.md, section 7).
+     The next attempt opens a new connection when due under point 5;
    - the keepalive connection is opened with `ka.conn_idle` as its idle
      time (5.2);
    - a keepalive connection is opened only if the identity table (point
@@ -691,72 +687,58 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      Rx fails the open with `IdentityExhausted` (rx.md, 5.6, point 1),
      no keepalive is sent: K's trust lapses at its end (point 7) and K
      stays in bounded revalidation, which is safe and costs only
-     revalidation `[ADR 0006 D2.1: Working]`. The skip is counted
-     (`identity_skip`), the housekeeping step's arrival becomes
-     `ka_from`, and the keepalive is due again `ka.min_gap` after it;
+     revalidation `[ADR 0006 D2.1: Working]`. Count `identity_skip`
+     and schedule as a local outcome (points 5 and 8);
    - the keepalive connection is closed, and never reused, when K's
      record retires (callbacks.md, 5.6, point 10), when K stops being
      active and its last keepalive has ended, or when the address the
      client's calls to the server use changes (5.1.1, point 2);
    - at most one keepalive per K is in flight. A cause that would make
      one due while one is in flight (point 5) makes the next one due
-     when the current one ends, still no sooner than `ka.min_gap` after
-     `ka_from` (point 5);
-   - **what the call records when it is sent:** the K values
-     callbacks.md, 5.6, point 3, records for a keepalive (K's suspect
-     epoch, the pause generation of K's family's socket, the resume
-     generation), the network generation (C23, point 2), and K's
+     when the current one ends, subject to the retained deadlines
+     (point 5);
+   - **what the call records when it is sent:** the K-wide projection
+     defined in [callbacks.md](callbacks.md), 5.6, point 2, the network
+     generation (C23, point 2), and K's
      `lowerings`, read and recorded in one K step before the call is
      handed to the transport (point 10). It sets K's
      `recorded_since_advance` (callbacks.md, 5.6, point 3).
 5. **When a keepalive is due** `[ADR 0004 C32.4: Working; OWN for the
    values]`:
-   - **steady state:** while K is active, a keepalive is due a gap after
-     `ka_from` (point 1), the gap drawn from `Rng` as `ka.jitter` says
-     (5.2);
-   - **early causes:** K becoming active (point 2); a change of the
-     network generation; an episode (section 4); an advance of K's
-     suspect epoch (callbacks.md, 5.6, point 6); a raise of the pause
-     generation of K's family's socket (callbacks.md, 5.6, point 9, row
-     P1); and a lowering of K's trust by any cause (callbacks.md, 5.6,
-     point 11, a failed keepalive included): every change that can fail
-     condition 4, 5 or 6 of point 6. Each makes a keepalive due at once,
-     but no sooner than `ka.min_gap` after `ka_from`;
-   - **after failures:** while `ka_failures` is n ≥ 1, the gap after the
-     previous send is the smaller of `ka.interval` and `ka.min_gap` ×
-     2ⁿ⁻¹, counted from `ka_from`, and an early cause cannot shorten it
-     below that `[OWN]`: a
-     server that does not answer, or an attacker who makes every
-     keepalive fail, costs a doubling gap up to one keepalive per
-     interval. A published client probes servers it has marked down
-     every 180 seconds by default `[L1 fs_checkservers(1),
-     "DESCRIPTION": UNVERIFIED]`; IronAFS keeps to `ka.interval`,
-     because trust, not only reachability, waits on the next reply;
+   - **steady state:** wait for both retained deadlines, `ka_due` and
+     `ka_gap`. Draw the steady gap as `ka.jitter` says (5.2);
+   - **early causes:** K becoming active, a network or clock episode
+     change, a suspect-epoch or pause-generation advance, or a lowering
+     of trust. A probe can be due at once on activation with a valid
+     arrival. Otherwise an early cause may use the retained `ka_gap`
+     in place of the steady due time, subject to the failure backoff;
+   - **after failures:** while `ka_failures` is n ≥ 1, the due gap is
+     the smaller of `ka.interval` and `ka.min_gap` × 2ⁿ⁻¹. Use the
+     retained due deadline for this backoff despite an early cause;
    - **inactive:** a K that is not active sends no keepalive. Its trust
      lapses at its end (point 7), and its record retires as callbacks.md,
      5.6, point 10, says.
-   **What a due time counts from** `[OWN]`. Every due time is a
-   boot-clock deadline counted from `ka_from` and built by the core's
-   sampling function (#71, its 5.3, point 2). After a `Completed`
-   outcome, `ka_from` is the reply's send stamp, `first_sent` (#71, its
-   5.4, point 1), a source that function accepts. After any other
-   outcome, after a `Completed` one whose `first_sent` is none (its
-   hand-off sample failed: condition 7 fails, and the reply is dropped
-   as stale, point 6), and after any attempt that sends nothing (no
-   identity slot, a failed deadline build), no send stamp exists (#71's
-   `RpcError` carries none), and `ka_from` is the arrival the
-   housekeeping step that handles the outcome or the attempt records, as any ingress records its request's arrival; that
-   step runs after the call ended, so after any packet of it was sent,
-   and the gap from it is never shorter than the gap from the true send.
-   Before K's first keepalive, `ka_from` is none and a keepalive is due
-   at once. That housekeeping steps record an arrival is section 13,
-   Q5's amendment of #71; until it lands, the failure path has no
-   accepted `from`, and the code for it waits with the rest of this
-   version's code. The housekeeping thread sends keepalives (C39, point
-   1).
+
+   **Building the deadlines** `[OWN]`. Build and retain both boot-clock
+   deadlines in the outcome or scheduling step, under the sampling rule
+   in seams-and-scheduling.md, 5.3, point 2. Use a completed reply's
+   `first_sent` when present and valid. When no send stamp exists, use
+   the valid arrival of the step that handles the outcome or the unsent
+   attempt. The minimum gap is `ka.min_gap`. The due gap is the steady
+   gap, the minimum gap for a local outcome or missing send stamp, or
+   the failure backoff when it is longer. An early cause selects a
+   retained deadline, with no new build from the old arrival.
+
+   **Clock failure** `[OWN]`. On a failed sample, failed deadline
+   build or wait, or expired clock provenance, suppress sends until a
+   fresh valid housekeeping arrival. Build both deadlines from that
+   arrival, with at least the minimum gap and the full failure backoff
+   if it is longer. Never retry the build from an earlier arrival.
 6. **The one input that raises trust** `[ADR 0004 C24.7: Firm; C32.1:
    Working; ADR 0006 D2.4: Working]`. A keepalive's outcome raises K's
-   trust if, and only if, every one of these holds when it is handled:
+   trust if, and only if, every one of these holds when it is handled.
+   First apply the shared clock episode and drain eligible ABORT
+   events as callbacks.md, 5.6, points 2 and 11, require:
    1. the outcome is `Completed` ([rx.md](rx.md), section 7), and the
       driver settled it so (#71, its 5.4, point 4), on K's keepalive
       connection, for the call this specification started
@@ -771,14 +753,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
       `local_generation`): a reply on a socket bound again since K was
       created belongs to another K, and raises nothing for this one
       ([rx.md](rx.md), 5.12, point 7; callbacks.md, 5.6, point 2);
-   4. the fence check (callbacks.md, 5.6, point 2) finds K's three
-      shared fence values, the suspect epoch, the pause generation of
-      K's family's socket and the resume generation, unchanged since the
-      keepalive recorded them (a keepalive names no object or volume, so
-      no per-object, per-volume or per-context value of the fence tuple
-      is part of its check) (callbacks.md, 5.6, points 3 and 11): no
-      advance of K, no pause of the socket and no detected suspend or
-      clock jump came between its send and now;
+   4. the fence check finds the recorded K-wide projection unchanged
+      ([callbacks.md](callbacks.md), 5.6, points 2, 3 and 11);
    5. the network generation is unchanged since the send (C23, point 2;
       C32, point 1's "since the last network change");
    6. K's `lowerings` is unchanged since the recording, before the
@@ -893,8 +869,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    For a local outcome: trust is not lowered by it and `ka_failures` is
    unchanged; it is counted by kind (5.9); the connection is closed if
    Rx retired or fenced it, so the next keepalive opens a new one
-   (point 4); and the next keepalive is due `ka.min_gap` after `ka_from`
-   `[OWN]`. A local outcome that repeats (no identity slot, for example)
+   (point 4). Schedule the next attempt under point 5, including its
+   clock failure rule. A local outcome that repeats (no identity slot, for example)
    keeps K untrusted at its end (point 7), which is safe.
    Neither set ever advances a suspect epoch, evicts, or changes another
    context's data (C24, points 3 and 6; ADR 0006 D1.5).
@@ -1112,9 +1088,9 @@ and, once measured, the skew.
   and its round trip. In the user projection, per-server state only as
   the caller's own credential context observed it (O12, point 1): the
   callbacks that context holds, the revalidation mode over its own
-  entries, and the last contact and round-trip time of its own calls
-  (not keepalives, which belong to no context; their definition is not
-  this specification's); a K that context has not called does not
+  entries, and the last contact and round-trip time of its own
+  application calls. Keepalive timing appears in the administrator
+  projection; a K that context has not called does not
   appear. It shows no skew in either projection: skew is a check of
   `afs diagnose` (O12, point 2).
 - **`afs diagnose`** (O12, points 2, 4 and 5, and O40, point 2; O12,
@@ -1149,9 +1125,8 @@ Every value read from a reply is untrusted (coding standards rule 2).
 1. **Due times and deadlines** are built by the seams specification's
    constructors from a stamp and a duration, with their checked
    arithmetic (#71, its 5.3, point 1, and its section 6); an overflow is
-   a failed build, and the keepalive is then not sent: the housekeeping
-   step's arrival becomes `ka_from`, and the keepalive is due again
-   `ka.min_gap` after it `[OWN]`.
+   a failed build. It sends nothing and waits for a fresh arrival
+   under 5.6, point 5 `[OWN]`.
 2. **The gap** of 5.6, point 5: `ka.min_gap` × 2ⁿ⁻¹ is computed as a
    checked shift on `u64` nanoseconds, with n at most 255 by
    `ka_failures`'s saturation; a shift past 63 bits, or an overflow, is
@@ -1453,13 +1428,18 @@ bounded revalidation.
   an open with no identity slot, a `NotSent(Admission)` and a
   connection retired by Rx before the next keepalive: trust is not
   lowered by any of them, `ka_failures` is unchanged, the housekeeping
-  step's arrival becomes `ka_from`, and the next keepalive is due
-  `ka.min_gap` later; a failed open frees its identity slot, so 3 000
+  step builds and retains both deadlines from its recorded arrival.
+  The next keepalive waits at least `ka.min_gap` and any longer
+  failure backoff; a failed open frees its identity slot, so 3 000
   failed opens in a row leave the table's free slots as they were; a
   `Completed` reply whose send stamp is missing raises nothing, is not a
-  failure, and the next keepalive is due `ka.min_gap` after the step
-  that handled it; a `NoReply(PeerLost)` after the request was
-  sent is a failed keepalive and lowers trust.
+  failure, and the handling step builds both deadlines from its
+  recorded arrival; a `NoReply(PeerLost)` after the request was
+  sent is a failed keepalive and lowers trust. Add a clock failure
+  seen by a different worker, a failed wait, and overflow while a
+  longer failure backoff applies. No probe sends until a valid
+  arrival starts the full gap. The old reply cannot raise trust,
+  repeated errors cause no spin, and a second outage repeats the check.
 - **KA20 Hostile replies.** Every reply of the reject corpus, in turn:
   no panic, the outcomes of 10.3.
 - **KA23 Diagnose in the user projection.** Two credential contexts, A
@@ -1644,32 +1624,25 @@ server release, date, scenario and the evidence label EXECUTED.
   words on a protected channel (N22), or if TK1 shows a target server
   that answers the capability query without a token and not the time
   procedure.
-- **Q5. The seams for the keepalive.** Two gaps in the seams
-  specification (#71): its `Rpc::call` has no way to mark a call as the
-  keepalive, which [rx.md](rx.md), 5.7, point 1, requires; and its
-  sampling function takes `from` only from a request's arrival or a
-  reply's `first_sent`, while the keepalive's due times and call
-  deadline start from housekeeping, which has neither for its first
-  keepalive. Recommendation: amend #71 with a separate
-  `Rpc::keepalive` call (same arguments and `Reply`, so only the
-  keepalive owner can ask for a random call number on an unused
-  channel), and with housekeeping's tick recorded as an arrival, so a
-  due time counts from a recorded stamp like any other deadline. A
-  third gap: #71's `Rpc::open` takes no idle time, while the keepalive
+- **Q5. The seams for the keepalive.** Its `Rpc::call` has no way to
+  mark the keepalive (rx.md, 5.7, point 1). Recommendation: a separate
+  `Rpc::keepalive` call with the same arguments and `Reply`, so only the
+  keepalive owner can ask for a random call number on an unused channel.
+  The deadline sources are specified in 5.6, point 5. Another gap:
+  #71's `Rpc::open` takes no idle time, while the keepalive
   connection is opened with `ka.conn_idle` (5.2); add it to the same
   amendment (an idle-time argument to `open`, or to `Rpc::keepalive`'s
-  connection). A fourth: `Rpc::open`'s error has no cause for rx.md's
+  connection). `Rpc::open`'s error has no cause for rx.md's
   `IdentityExhausted`; add one (a `NotSent` cause), so an identity skip
   is counted as such. Every failed open frees its slot whatever its
   cause (5.6, point 1), so the slot table does not wait on it. Until then a connection Rx retires early is a local
   outcome (5.6, point 8), which costs a new connection and never
   lowers trust.
-- **Q6. The keepalive's connection key.** C30, point 3, names a
-  credential context in every connection key; the keepalive belongs to
-  none (5.6, point 4). Recommendation: the client's connection
-  specification names the value "none" for the keepalive only, so no
-  credential context's connection can carry a keepalive and no keepalive
-  connection carries a context's call.
+- **Q6. Choosing a keepalive context.** C40 and ADR 0015, row 6a
+  require a credential context and current N7 permission. Specify
+  how the client selects that context and profile, rechecks permission,
+  and qualifies which contexts may use the resulting trust. Blocks
+  keepalive sends and trust raises under row 6a.
 - **Q7. Server time once the lab has reported.** In this version server
   time is "not measured" (5.7, point 1). If the capture-backed version
   qualifies all three of 5.7, point 1's items, it opens the gate, and the
