@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use crate::dump::harness::{Command, NOBODY, PrivateDir, own_status, status_ids};
 use crate::tests::poll_mount::{
-    PollPeers, WAKE_TIMEOUT_MS, assert_ready, assert_ready_before_bound, awake_now, elapsed, now,
+    PollPeers, WAKE_BOUND_NS, WAKE_TIMEOUT_MS, assert_ready, assert_ready_before_bound, awake_now,
+    elapsed, now,
 };
 use crate::{PollMount, PollMountFlags, mount_fuse};
 
@@ -189,26 +190,13 @@ fn poll_mount_wakes_for_real_device_requests() {
     let peers = PollPeers::new();
     mount_fuse(&path, device.as_fd(), ROOT_MODE, uid, gid).unwrap();
 
-    let device_only = [true, false, false, false];
     // Establish that INIT is queued before testing ready-on-entry. Only
     // the following read can consume the request.
     wait_for_device_request(&peers, &device);
-    assert_mount_wake(&peers, &device, device_only);
+    assert_mount_wake(&peers, &device, DEVICE_ONLY);
     fuse::serve_init(&device);
 
-    let (arm, armed) = std::sync::mpsc::channel();
-    let requester_path = mountpoint.clone();
-    let requester = thread::spawn(move || {
-        armed.recv().unwrap();
-        thread::sleep(Duration::from_millis(10));
-        assert_root_attributes(&requester_path);
-    });
-    arm.send(()).unwrap();
-    wait_for_device_request(&peers, &device);
-    fuse::serve_getattr(&device, uid, gid, || {
-        wait_for_device_request(&peers, &device);
-    });
-    requester.join().unwrap();
+    assert_delayed_device_wake(&peers, &device, &mountpoint, uid, gid);
 
     let requester = thread::spawn(move || assert_root_attributes(&mountpoint));
     // Observe the queued request without reading it, then make all other
@@ -224,11 +212,107 @@ fn poll_mount_wakes_for_real_device_requests() {
     requester.join().unwrap();
 }
 
+const DEVICE_ONLY: [bool; 4] = [true, false, false, false];
+const DEVICE_REQUEST_BUDGET_NS: u64 = 2_000_000_000;
+
+/// Uses one measured poll per fresh child request, independently of
+/// any polls needed to drain that request before the next attempt.
+#[track_caller]
+fn assert_delayed_device_wake(
+    peers: &PollPeers,
+    device: &File,
+    mountpoint: &Path,
+    uid: u32,
+    gid: u32,
+) {
+    let mut attempts = Vec::with_capacity(3);
+    for _ in 0..3 {
+        let (arm, armed) = std::sync::mpsc::channel();
+        let requester_path = mountpoint.to_path_buf();
+        let requester = thread::spawn(move || {
+            armed.recv().unwrap();
+            thread::sleep(Duration::from_millis(10));
+            assert_root_attributes(&requester_path);
+        });
+        arm.send(()).unwrap();
+        let start = now();
+        let result = peers.wait(device.as_fd(), true, WAKE_TIMEOUT_MS);
+        let [boot_ns, _] = elapsed(start);
+        let proved = proves_device_wake(result, boot_ns);
+        attempts.push((result, boot_ns));
+
+        // A timeout needs another wait before the first read. That wait
+        // and the optional wait after refusing STATX share one budget.
+        let drain_deadline = awake_now().saturating_add(DEVICE_REQUEST_BUDGET_NS);
+        if matches!(result, PollMount::TimedOut { .. }) {
+            wait_for_device_request_before(peers, device, drain_deadline);
+        }
+        fuse::serve_getattr(device, uid, gid, || {
+            wait_for_device_request_before(peers, device, drain_deadline);
+        });
+        requester.join().unwrap();
+        if proved {
+            return;
+        }
+    }
+    panic!("no delayed device wake in three attempts (result, boot ns) {attempts:?}");
+}
+
+#[test]
+fn delayed_device_wake_requires_a_ready_result_inside_the_timing_window() {
+    let quiet = PollMountFlags::default();
+    let ready = PollMount::Ready(crate::PollMountRoles {
+        device: PollMountFlags {
+            readable: true,
+            ..quiet
+        },
+        udp: quiet,
+        stop: quiet,
+        network_change: Some(quiet),
+    });
+    for (result, boot_ns, expected) in [
+        (
+            PollMount::TimedOut {
+                network_change: Some(quiet),
+            },
+            10_000_000,
+            false,
+        ),
+        (ready, 0, false),
+        (ready, 1_000_000, true),
+        (ready, 199_999_999, true),
+        (ready, 200_000_000, false),
+        (ready, 250_000_000, false),
+    ] {
+        assert_eq!(
+            proves_device_wake(result, boot_ns),
+            expected,
+            "{result:?} after {boot_ns} ns"
+        );
+    }
+}
+
+/// Classifies a measured attempt and fails on any unexpected outcome.
+#[track_caller]
+fn proves_device_wake(result: PollMount, boot_ns: u64) -> bool {
+    if let PollMount::TimedOut { network_change } = result {
+        assert_eq!(network_change, Some(PollMountFlags::default()));
+        return false;
+    }
+    assert_ready(result, DEVICE_ONLY);
+    (1_000_000..WAKE_BOUND_NS).contains(&boot_ns)
+}
+
 /// Observes a queued request without reading it. Startup of the stat child
 /// is part of this budget, outside the ready-on-entry measurement.
 #[track_caller]
 fn wait_for_device_request(peers: &PollPeers, device: &File) {
-    let deadline = awake_now().saturating_add(2_000_000_000);
+    let deadline = awake_now().saturating_add(DEVICE_REQUEST_BUDGET_NS);
+    wait_for_device_request_before(peers, device, deadline);
+}
+
+#[track_caller]
+fn wait_for_device_request_before(peers: &PollPeers, device: &File, deadline: u64) {
     loop {
         let remaining_ms = deadline.saturating_sub(awake_now()) / 1_000_000;
         let timeout = i64::try_from(remaining_ms).unwrap().min(WAKE_TIMEOUT_MS);
@@ -244,7 +328,7 @@ fn wait_for_device_request(peers: &PollPeers, device: &File) {
                 network_change: Some(PollMountFlags::default()),
             })
         {
-            assert_ready(result, [true, false, false, false]);
+            assert_ready(result, DEVICE_ONLY);
             return;
         }
     }

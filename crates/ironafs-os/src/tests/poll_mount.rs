@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use crate::{OsClock, PollMount, PollMountFlags, PollRead, poll_mount, poll_read, read_clock};
 
 pub(crate) const WAKE_TIMEOUT_MS: i64 = 250;
+pub(crate) const WAKE_BOUND_NS: u64 = 200_000_000;
 
 /// Upper bound in nanoseconds for bounded loopback polls under CI load.
 pub(crate) const LOOPBACK_DEADLINE_NANOS: u64 = 2_000_000_000;
@@ -118,7 +119,7 @@ pub(crate) fn assert_ready_before_bound(
         "{expected:?}: requested {WAKE_TIMEOUT_MS} ms, boot {boot_ns} ns, awake {awake_ns} ns"
     );
     assert!(
-        boot_ns < 200_000_000,
+        boot_ns < WAKE_BOUND_NS,
         "wake took {boot_ns} ns for {expected:?}"
     );
     assert_ready(result, expected);
