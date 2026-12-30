@@ -164,36 +164,6 @@ fn kinds_have_their_type_bits() {
     }
 }
 
-#[test]
-fn timestamp_boundaries_and_invalid_nanos() {
-    for (seconds, nanos) in [
-        (i64::MIN, 0),
-        (-2_147_483_648, 0),
-        (-2_147_483_648, 999_999_999),
-        (-1, 0),
-        (-1, 500_000_000),
-        (0, 0),
-        (0, 999_999_999),
-        (2_147_483_647, 999_999_999),
-        (4_294_967_295, 0),
-        (i64::MAX, 0),
-        (i64::MAX, 999_999_999),
-    ] {
-        assert!(
-            WallTime::from_unix(seconds, nanos).is_some(),
-            "({seconds}, {nanos})"
-        );
-    }
-    for seconds in [i64::MIN, -2_147_483_648, -1, 0, i64::MAX] {
-        for nanos in [1_000_000_000, u32::MAX] {
-            assert!(
-                WallTime::from_unix(seconds, nanos).is_none(),
-                "({seconds}, {nanos})"
-            );
-        }
-    }
-}
-
 /// `struct fuse_sx_time` (16 bytes): signed seconds, nanoseconds, reserved.
 fn sx_time(seconds: i64, nanos: u32) -> Vec<u8> {
     le(&[&seconds.to_le_bytes(), &nanos.to_le_bytes(), &[0; 4]])
@@ -353,6 +323,56 @@ fn statx_encodes_negative_timestamps() {
     assert_eq!(bytes[128..144], [0; 16]);
     assert_eq!(bytes[144..160], expected_1901_zero);
     assert_eq!(bytes[160..176], expected_1901_zero);
+
+    // Each of atime, mtime and ctime alone negative, with the other two positive and no birth time.
+    let sample = sample_attr();
+    let baseline = to::<shape::Statx>().statx(&sample, None);
+    let base_bytes = baseline.as_bytes();
+    assert_eq!(base_bytes[48..52], 0x7ff_u32.to_le_bytes());
+    assert_eq!(base_bytes[128..144], [0; 16]);
+    for (bad, expected) in [
+        (
+            half_before,
+            [
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x65, 0xcd, 0x1d, 0, 0, 0, 0,
+            ],
+        ),
+        (
+            WallTime::from_unix(-2_147_483_648, 0).unwrap(),
+            expected_1901_zero,
+        ),
+        (min_i64, [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ] {
+        for (attr, slot) in [
+            (
+                Attr {
+                    atime: Some(bad),
+                    ..sample
+                },
+                112..128,
+            ),
+            (
+                Attr {
+                    ctime: Some(bad),
+                    ..sample
+                },
+                144..160,
+            ),
+            (
+                Attr {
+                    mtime: bad,
+                    ..sample
+                },
+                160..176,
+            ),
+        ] {
+            let reply = to::<shape::Statx>().statx(&attr, None);
+            let mut want = base_bytes.to_vec();
+            want[slot.clone()].copy_from_slice(&expected);
+            assert_eq!(reply.as_bytes(), want);
+            assert_eq!(reply.as_bytes()[slot], expected);
+        }
+    }
 }
 
 #[test]

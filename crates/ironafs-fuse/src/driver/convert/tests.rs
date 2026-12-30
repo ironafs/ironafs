@@ -176,6 +176,19 @@ fn attributes_map_unmapped_owner_and_group_to_reserved_non_root_id() {
     assert_eq!((attr.uid, attr.gid), (501, UNMAPPED_ID));
 }
 
+#[track_caller]
+fn assert_converted_times(attrs: &Attributes) {
+    let attr = attributes_to_attr(1, attrs).unwrap();
+    assert_eq!(
+        (attr.atime, attr.mtime, attr.ctime),
+        (attrs.accessed, attrs.modified, attrs.changed)
+    );
+    let entry = attributes_to_entry(1, attrs).unwrap();
+    assert_eq!(entry.attr, attr);
+    let statx = attributes_to_statx(1, attrs).unwrap();
+    assert_eq!((statx.attr, statx.birth), (attr, None));
+}
+
 #[test]
 fn attributes_preserve_negative_and_boundary_times() {
     let before_epoch = [
@@ -185,44 +198,21 @@ fn attributes_preserve_negative_and_boundary_times() {
     ];
     for bad in before_epoch {
         let sample = sample_attributes();
-        for (attrs, expected_atime, expected_mtime, expected_ctime) in [
-            (
-                Attributes {
-                    accessed: Some(bad),
-                    ..sample.clone()
-                },
-                Some(bad),
-                sample.modified,
-                sample.changed,
-            ),
-            (
-                Attributes {
-                    modified: bad,
-                    ..sample.clone()
-                },
-                sample.accessed,
-                bad,
-                sample.changed,
-            ),
-            (
-                Attributes {
-                    changed: Some(bad),
-                    ..sample
-                },
-                sample.accessed,
-                sample.modified,
-                Some(bad),
-            ),
+        for attrs in [
+            Attributes {
+                accessed: Some(bad),
+                ..sample.clone()
+            },
+            Attributes {
+                modified: bad,
+                ..sample.clone()
+            },
+            Attributes {
+                changed: Some(bad),
+                ..sample
+            },
         ] {
-            let attr = attributes_to_attr(1, &attrs).unwrap();
-            assert_eq!(
-                (attr.atime, attr.mtime, attr.ctime),
-                (expected_atime, expected_mtime, expected_ctime)
-            );
-            let entry = attributes_to_entry(1, &attrs).unwrap();
-            assert_eq!(entry.attr, attr);
-            let statx = attributes_to_statx(1, &attrs).unwrap();
-            assert_eq!((statx.attr, statx.birth), (attr, None));
+            assert_converted_times(&attrs);
         }
     }
 
@@ -231,15 +221,7 @@ fn attributes_preserve_negative_and_boundary_times() {
     bounds.accessed = Some(WallTime::UNIX_EPOCH);
     bounds.modified = wall(i64::MAX, 999_999_999);
     bounds.changed = Some(wall(4_294_967_295, 0));
-    let attr = attributes_to_attr(1, &bounds).unwrap();
-    assert_eq!(attr.atime, Some(WallTime::UNIX_EPOCH));
-    assert_eq!(attr.mtime, wall(i64::MAX, 999_999_999));
-    assert_eq!(attr.ctime, Some(wall(4_294_967_295, 0)));
-    assert_eq!(attributes_to_entry(1, &bounds).unwrap().attr, attr);
-    assert_eq!(
-        attributes_to_statx(1, &bounds).unwrap(),
-        StatxValues { attr, birth: None }
-    );
+    assert_converted_times(&bounds);
 }
 
 #[test]
@@ -321,15 +303,7 @@ fn attributes_preserve_pre_epoch_modified_with_each_presence_combination() {
                 changed,
                 ..sample.clone()
             };
-            let attr = attributes_to_attr(1, &attrs).unwrap();
-            assert_eq!(
-                (attr.atime, attr.mtime, attr.ctime),
-                (accessed, modified, changed)
-            );
-            let entry = attributes_to_entry(1, &attrs).unwrap();
-            assert_eq!(entry.attr, attr);
-            let statx = attributes_to_statx(1, &attrs).unwrap();
-            assert_eq!((statx.attr, statx.birth), (attr, None));
+            assert_converted_times(&attrs);
         }
     }
 }

@@ -1264,7 +1264,7 @@ fn f73_f85_f91_direct_fits_then_applies_exact_kinds_before_encoding() {
 fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
     use Event::*;
 
-    let mut neg = make_attrs(NodeId(FILE), NodeKind::File, 0o644);
+    let mut neg = make_attrs(NodeId(10), NodeKind::Directory, 0o755);
     neg.accessed = None;
     neg.modified = WallTime::from_unix(-1, 0).unwrap();
     neg.changed = None;
@@ -1272,7 +1272,7 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
     let (device, mut core) = pair([
         default_init_frame(),
         lookup_frame(2, 1, UID, b"old"),
-        getattr_frame(3, FILE, UID, None),
+        getattr_frame(3, 10, UID, None),
         lookup_frame(4, 1, UID, b"good"),
         opendir_frame(5, DIR, UID, 0),
         readdir_frame(6, DIR, 0, 1, 0, 280),
@@ -1297,6 +1297,7 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
         ]
     );
     let replies = lock(&device.replies);
+    assert_eq!(replies[3][16..24], FILE.to_le_bytes());
     assert_eq!(parse_dirents(&replies[5]), [(1, 1, 0, b"b".to_vec())]);
 
     let events = lock(&device.events);
