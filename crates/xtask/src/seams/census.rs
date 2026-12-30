@@ -1125,12 +1125,18 @@ impl Census<'_> {
         mut scope: ScopeId,
         name: &str,
         lexical: bool,
+        skip_prefix_root: Option<&str>,
         depth: usize,
     ) -> Option<Binding> {
         let mut found: Option<Binding> = None;
         loop {
             let current = self.scopes.get(scope)?;
             for glob in &current.globs {
+                if skip_prefix_root
+                    .is_some_and(|root| glob.prefix.first().map(String::as_str) == Some(root))
+                {
+                    continue;
+                }
                 if !lexical {
                     match self.visibility_from(requester, scope, &glob.visibility) {
                         Visible::No => continue,
@@ -1194,7 +1200,7 @@ impl Census<'_> {
                 return Some(self.resolve_bindings(module, name, &visible, &[], depth + 1));
             }
         }
-        self.resolve_from_globs(requester, module, name, false, depth + 1)
+        self.resolve_from_globs(requester, module, name, false, None, depth + 1)
     }
 
     fn is_std_conditional_import(&self, scope: ScopeId, imported: &[String]) -> bool {
@@ -1302,9 +1308,15 @@ impl Census<'_> {
             }
             [Binding::Import(imported)] => self.resolve(origin, imported, true, depth + 1),
             [Binding::ConditionalImport(imported)] => {
-                if self
-                    .resolve_from_globs(origin, origin, name, true, depth + 1)
-                    .is_some()
+                let has_enclosing = self
+                    .scopes
+                    .get(origin)
+                    .and_then(|scope| scope.block_parent)
+                    .is_some_and(|parent| self.binding(parent, name, true).is_some());
+                if has_enclosing
+                    || self
+                        .resolve_from_globs(origin, origin, name, true, Some(name), depth + 1)
+                        .is_some()
                     || !matches!(self.resolve_fallback(origin, name, depth), Binding::Other)
                 {
                     Binding::Unresolved
@@ -1377,7 +1389,8 @@ impl Census<'_> {
             return self.resolve_bindings(origin, name, &bindings, rest, depth);
         }
         let result = if allow_globs
-            && let Some(from_glob) = self.resolve_from_globs(scope, scope, name, lexical, depth)
+            && let Some(from_glob) =
+                self.resolve_from_globs(scope, scope, name, lexical, None, depth)
         {
             from_glob
         } else if lexical {

@@ -74,6 +74,18 @@ fn rule_a_edge_cases() {
              pub fn sneaky() -> [u8; { impl ironafs_time::Clock for LabClock {} 0 }] { [] }\n",
             "crates/ironafs-rx-lab/src/lib.rs:2: ironafs-rx-lab implements Clock outside the allowed roles",
         ),
+        (
+            "seams-clock-cfg-import-shadows-enclosing-std",
+            "mod compat { pub trait Debug {} }\n\
+             use std::fmt::Debug;\n\
+             pub fn f() {\n\
+                 #[cfg(unix)]\n\
+                 use crate::compat::Debug;\n\
+                 struct Local;\n\
+                 impl Debug for Local {}\n\
+             }\n",
+            "crates/ironafs-rx-lab/src/lib.rs:7: ironafs-rx-lab has an impl whose trait the census cannot resolve to a non-Clock trait",
+        ),
     ] {
         let mut fixture = clean_clock_workspace();
         fixture.file("ironafs-rx-lab", "src/lib.rs", Some(source));
@@ -558,6 +570,16 @@ fn cfg_import_and_super_glob_controls_pass() {
                  pub struct D(S);\n\
                  impl Drop for D { fn drop(&mut self) {} }\n\
              }\n",
+        ),
+        (
+            "seams-clock-control-cfg-import-std-io-glob",
+            "#[cfg(unix)]\n\
+             use std::io;\n\
+             #[cfg(unix)]\n\
+             use io::prelude::*;\n\
+             pub struct Reader;\n\
+             #[cfg(unix)]\n\
+             impl io::Read for Reader {}\n",
         ),
     ] {
         let mut fixture = clean_clock_workspace();
