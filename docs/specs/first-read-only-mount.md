@@ -1565,7 +1565,10 @@ real-server permission.
      interrupted system call, every outgoing ACK and an answer to a server.
      The outgoing ACK count and byte bounds are in [rx.md](rx.md),
      section 6, points 10 and 11. For an incoming answer, the owner checks
-     before preparing it and again before attempting the send.
+     before preparing it and again before attempting the send. With idle
+     service this second owner check and the socket layer's clock check are
+     one sample, taken by the owner's hook inside the checked send, directly
+     before the attempt.
    - **Refusals.** At either layer a destination or clock refusal is `refused,
      not handed over`, distinct from `WouldBlock` and an OS send error. On
      refusal, end as `NotSent` if there has been no possible hand-off, or as
