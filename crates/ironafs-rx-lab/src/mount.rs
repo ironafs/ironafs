@@ -20,11 +20,16 @@ pub use lab::LabMount;
 #[cfg(any(target_os = "linux", test))]
 mod limit;
 #[cfg(any(target_os = "linux", test))]
-pub use limit::{RunMode, RunTimes, RunVerdict};
+pub use limit::{
+    RunMode, RunTimes, RunVerdict, finish_mount_result, report_timed_verdict,
+    write_final_diagnostic,
+};
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(any(target_os = "linux", test))]
 mod nonblocking;
+#[cfg(any(target_os = "linux", test))]
+mod parent;
 pub mod stop;
 
 #[cfg(test)]

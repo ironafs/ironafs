@@ -10,22 +10,9 @@ mod linux;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    use std::io::{self, Write as _};
+    use std::io;
 
-    use ironafs_rx_lab::mount::RunVerdict;
-
-    match linux::run() {
-        Ok(RunVerdict::Good) => ExitCode::SUCCESS,
-        Ok(RunVerdict::CutOff) => {
-            eprintln!("mount failed: cut off");
-            ExitCode::FAILURE
-        }
-        Ok(RunVerdict::Failed) => ExitCode::FAILURE,
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "mount failed: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ironafs_rx_lab::mount::finish_mount_result(linux::run(), &mut io::stderr().lock())
 }
 
 #[cfg(not(target_os = "linux"))]

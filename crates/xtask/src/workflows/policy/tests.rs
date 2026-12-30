@@ -71,6 +71,12 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 
 #[test]
 fn unmerged_workflows_are_refused_in_every_role() {
+    use crate::workflows::{Workflow, self_test::without_namespace_scan};
+
+    let pr_before_scan =
+        Workflow::new("ci.yml".into(), without_namespace_scan(PR).unwrap()).unwrap();
+    let main_before_scan =
+        Workflow::new("ci-main.yml".into(), without_namespace_scan(MAIN).unwrap()).unwrap();
     for (class, oid) in [
         (
             Classification::Pr,
@@ -80,6 +86,8 @@ fn unmerged_workflows_are_refused_in_every_role() {
             Classification::Main,
             "c808c49c33e706d01e75c99f19d6ed8cd6378a92",
         ),
+        (Classification::Pr, pr_before_scan.oid.as_str()),
+        (Classification::Main, main_before_scan.oid.as_str()),
     ] {
         for role in [
             Role::Base,
@@ -114,10 +122,13 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
-        let idle_callback_parent = self_test::without_idle_callback_rename(source).unwrap();
+        let lab_shutdown_parent = self_test::without_lab_shutdown(source).unwrap();
+        let idle_callback_parent =
+            self_test::without_idle_callback_rename(&lab_shutdown_parent).unwrap();
         let o_nonblock_parent = self_test::without_o_nonblock_abi(&idle_callback_parent).unwrap();
         let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
         for (label, parent) in [
+            ("lab shutdown", &lab_shutdown_parent),
             ("idle_callback", &idle_callback_parent),
             ("o_nonblock_abi", &o_nonblock_parent),
             ("poll_mount", &mount_parent),
@@ -204,9 +215,9 @@ fn classify_refuses_changed_mount_test_steps() {
     use crate::workflows::{
         Workflow,
         self_test::{
-            IDLE_CALLBACK_CASE, LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST, MOUNT_POLL_MIRI_TESTS,
-            MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, O_NONBLOCK_ABI_STEP, POLL_MIRI_TESTS,
-            POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
+            IDLE_CALLBACK_CASE, LAB_SHUTDOWN_CASES, LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST,
+            MOUNT_POLL_MIRI_TESTS, MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, O_NONBLOCK_ABI_STEP,
+            POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
         },
     };
 
@@ -243,6 +254,7 @@ fn classify_refuses_changed_mount_test_steps() {
             (MOUNT_POLL_DEVICE_TEST, ""),
             (O_NONBLOCK_ABI_STEP, ""),
             (IDLE_CALLBACK_CASE, "\n"),
+            (LAB_SHUTDOWN_CASES, ""),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

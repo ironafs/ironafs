@@ -268,6 +268,7 @@ pub(super) fn end_process(status: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mount::tests::{CapturedChild, bounded_output, test_command};
 
     fn guard_without_watcher(signals: &Signals) -> GuardedDevice<'_, std::fs::File> {
         GuardedDevice {
@@ -329,12 +330,9 @@ mod tests {
 
     #[test]
     fn signalling_a_gone_helper_exits_with_125() {
-        use super::super::tests::{bounded_output, test_command};
-
-        let child = test_command("mount::helper::tests::gone_helper_child")
-            .env(DEAD_HELPER, "1")
-            .spawn()
-            .unwrap();
+        let mut command = test_command("mount::helper::tests::gone_helper_child");
+        command.env(DEAD_HELPER, "1");
+        let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, false, false);
         assert_eq!(bounded_output(child).status.code(), Some(125));
     }
 
@@ -364,12 +362,9 @@ mod tests {
 
     #[test]
     fn watchdog_refuses_startup_without_room_for_shared_state() {
-        use super::super::tests::{bounded_output, test_command};
-
-        let child = test_command("mount::helper::tests::exhausted_watchdog_child")
-            .env(EXHAUSTED_ACCOUNT, "1")
-            .spawn()
-            .unwrap();
+        let mut command = test_command("mount::helper::tests::exhausted_watchdog_child");
+        command.env(EXHAUSTED_ACCOUNT, "1");
+        let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, false, false);
         assert_eq!(bounded_output(child).status.code(), Some(1));
     }
 
@@ -404,12 +399,9 @@ mod tests {
 
     #[test]
     fn abandoning_a_device_exits_with_125() {
-        use super::super::tests::{bounded_output, test_command};
-
-        let child = test_command("mount::helper::tests::abandoned_device_child")
-            .env(ABANDON_DEVICE, "1")
-            .spawn()
-            .unwrap();
+        let mut command = test_command("mount::helper::tests::abandoned_device_child");
+        command.env(ABANDON_DEVICE, "1");
+        let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, false, false);
         assert_eq!(bounded_output(child).status.code(), Some(125));
     }
 }

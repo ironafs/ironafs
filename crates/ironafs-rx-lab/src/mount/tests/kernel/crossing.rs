@@ -18,14 +18,14 @@ fn condition(fixture: &Fixture, state: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o666)).unwrap();
 }
 
-fn start(action: &str) -> (Fixture, Child) {
+fn start(action: &str) -> (Fixture, CapturedChild) {
     let fixture = Fixture::new();
     condition(&fixture, "");
     let parent = boot(&fixture, action);
     (fixture, parent)
 }
 
-fn python(fixture: &Fixture, script: &str, words: &[&str]) -> Child {
+fn python(fixture: &Fixture, script: &str, words: &[&str]) -> CapturedChild {
     let mut args = vec![
         OsStr::new("-c"),
         OsStr::new(script),
@@ -33,7 +33,7 @@ fn python(fixture: &Fixture, script: &str, words: &[&str]) -> Child {
         fixture.signals.as_os_str(),
     ];
     args.extend(words.iter().map(OsStr::new));
-    launch(UID, GID, "/usr/bin/python3", &args)
+    launch(fixture, UID, GID, "/usr/bin/python3", &args)
 }
 
 /// Checks the returned directory, its contents, and ordinary link semantics.
@@ -302,7 +302,7 @@ fn refused_starts(fixture: &Fixture) {
         ),
     ] {
         condition(fixture, state);
-        let output = output_for(Fixture::parent(MODEL), PARENT_WAIT);
+        let output = output_for(fixture.parent(MODEL), PARENT_WAIT);
         assert_eq!(
             output.status.code(),
             Some(1),
@@ -774,7 +774,7 @@ else:
     );
     fixture.wait_for("short-crossing-write");
     assert!(
-        poll_awake(WITNESS_WAIT, || parent.try_wait().unwrap().is_some()),
+        poll_awake(WITNESS_WAIT, || parent.child.try_wait().unwrap().is_some()),
         "uncertain crossed OPEN did not stop serving"
     );
     assert_success(&request_output(request));

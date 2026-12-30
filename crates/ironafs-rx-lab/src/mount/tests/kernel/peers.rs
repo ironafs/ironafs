@@ -21,7 +21,7 @@ use super::super::callback_trace::{
     FIRST_CONTACT, IDENTITY_BYTES, IDLE_QUESTION, RESET_QUESTION, UNANSWERED_QUESTION,
     identity_allowance_ready, is_answer, matches_callbacks,
 };
-use super::{cutoff::process_ended, *};
+use super::{acceptance::launch, cutoff::process_ended, *};
 use crate::{
     CALLBACK_PORT, IDENTITY_QUESTION,
     model::{ENDPOINTS, Models, SECOND_VOLUME, packet},
@@ -136,6 +136,8 @@ struct Packet {
 #[derive(Default)]
 struct Trace {
     packets: Vec<Packet>,
+    file_silent_since: Option<usize>,
+    held_file_call: Option<Vec<u8>>,
     mark_fences: Vec<(u16, usize)>,
     exit_fences: Vec<(u16, usize)>,
     quiet_fences: usize,
@@ -155,7 +157,6 @@ impl Trace {
 pub(super) struct Peers {
     sockets: [UdpSocket; 2],
     trace: Arc<Mutex<Trace>>,
-    file_silent: Arc<AtomicBool>,
     models: Arc<Mutex<Models>>,
     timely_fences: Vec<u16>,
     stop: Arc<AtomicBool>,
@@ -180,7 +181,6 @@ impl Peers {
             socket
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let file_silent = Arc::new(AtomicBool::new(false));
         let trace = Arc::new(Mutex::new(Trace::default()));
         models.replace_file(4, SOCKET_BYTES.to_vec()).unwrap();
         let models = Arc::new(Mutex::new(models));
@@ -189,21 +189,15 @@ impl Peers {
             .zip(ENDPOINTS)
             .map(|(socket, endpoint)| {
                 let socket = socket.try_clone().unwrap();
-                let (stop, file_silent, trace, models) = (
-                    stop.clone(),
-                    file_silent.clone(),
-                    trace.clone(),
-                    models.clone(),
-                );
+                let (stop, trace, models) = (stop.clone(), trace.clone(), models.clone());
                 thread::spawn(move || {
-                    record(&socket, endpoint, &trace, &models, &stop, &file_silent);
+                    record(&socket, endpoint, &trace, &models, &stop);
                 })
             })
             .collect();
         Self {
             sockets,
             trace,
-            file_silent,
             models,
             timely_fences: Vec::new(),
             stop,
@@ -217,10 +211,20 @@ impl Peers {
             .map(|socket| socket.local_addr().unwrap().to_string())
     }
 
-    pub(super) fn silence_file(&self) -> usize {
-        let trace = lock(&self.trace);
-        self.file_silent.store(true, Ordering::Release);
-        trace.packets.len()
+    /// Answers the newest held call and lets later file calls proceed.
+    pub(super) fn resume_file(&self) {
+        let mut trace = lock(&self.trace);
+        let call = trace.held_file_call.take().expect("missing held file call");
+        let [_, file] = ENDPOINTS;
+        let replies = lock(&self.models).exchange(file, &call).unwrap();
+        assert!(!replies.is_empty(), "held file call produced no reply");
+        for reply in replies {
+            assert_eq!(
+                self.sockets[1].send_to(&reply, CLIENT).unwrap(),
+                reply.len()
+            );
+        }
+        trace.file_silent_since = None;
     }
 
     pub(super) fn silence_second_entry(&self) -> usize {
@@ -230,13 +234,21 @@ impl Peers {
     }
 
     #[track_caller]
-    pub(super) fn wait_for_file_call(
-        &self,
-        fixture: &Fixture,
-        after: usize,
-        pid: u32,
-        request: Child,
-    ) -> Child {
+    pub(super) fn hold_file_read(&self, fixture: &Fixture, pid: u32) -> CapturedChild {
+        let after = {
+            let mut trace = lock(&self.trace);
+            let after = trace.packets.len();
+            trace.held_file_call = None;
+            trace.file_silent_since = Some(after);
+            after
+        };
+        let request = launch(
+            fixture,
+            UID,
+            GID,
+            "/usr/bin/cat",
+            &[fixture.mount.join("one").as_os_str()],
+        );
         let port = self.sockets[1].local_addr().unwrap().port();
         self.wait_for_call(fixture, after, pid, request, |p| {
             p.port == port && p.header.starts_incoming()
@@ -249,8 +261,8 @@ impl Peers {
         fixture: &Fixture,
         after: usize,
         pid: u32,
-        request: Child,
-    ) -> Child {
+        request: CapturedChild,
+    ) -> CapturedChild {
         self.wait_for_call(fixture, after, pid, request, |p| p.second_entry)
     }
 
@@ -260,16 +272,16 @@ impl Peers {
         fixture: &Fixture,
         after: usize,
         pid: u32,
-        mut request: Child,
+        mut request: CapturedChild,
         matches: impl Fn(&Packet) -> bool,
-    ) -> Child {
+    ) -> CapturedChild {
         if poll_awake(WITNESS_WAIT, || {
             lock(&self.trace).packets.iter().skip(after).any(&matches)
         }) {
             return request;
         }
         let serving = !process_ended(pid);
-        let status = request.try_wait();
+        let status = request.child.try_wait();
         eprintln!(
             "expected request did not reach the silent peer, serving child {pid} running: {serving}, client status: {status:?}, {:?} left to mark",
             fixture.mark_left(),
@@ -288,20 +300,28 @@ impl Peers {
             }
         }
         if matches!(status, Ok(None)) {
-            let _ = request.kill();
+            let _ = request.child.kill();
         }
         let output = request_output(request);
         panic!("expected request did not reach the silent peer, client output: {output:?}");
     }
 
     /// Sends the idle probes and returns the trace range witnessed before the read.
-    pub(super) fn witness_idle_callback_answer(&self) -> Range<usize> {
+    pub(super) fn witness_idle_callback_answer(&self, mark: Option<BootDeadline>) -> Range<usize> {
         let file = &self.sockets[1];
         let file_port = file.local_addr().unwrap().port();
         let ready = lock(&self.trace).identity_allowance_ready(file_port);
         let clock = SystemClock::polling();
+        let before_mark = || {
+            let now = clock.boot().unwrap();
+            assert!(
+                mark.is_none_or(|mark| !mark.has_passed(now)),
+                "idle callback was not witnessed before the mark"
+            );
+            now
+        };
         loop {
-            let left = ready.remaining(clock.boot().unwrap());
+            let left = ready.remaining(before_mark());
             if left.is_zero() {
                 break;
             }
@@ -315,10 +335,12 @@ impl Peers {
             (IDLE_QUESTION, &IDENTITY_QUESTION[..]),
         ] {
             let bytes = packet(question, 1, 1, 5, body);
+            before_mark();
             assert_eq!(file.send_to(&bytes, CLIENT).unwrap(), bytes.len());
         }
         assert!(
             poll_awake(WITNESS_WAIT, || {
+                before_mark();
                 lock(&self.trace).packets.iter().skip(start).any(|p| {
                     p.port == file_port && is_answer(p.header, p.len, IDLE_QUESTION, IDENTITY_BYTES)
                 })
@@ -350,15 +372,6 @@ impl Peers {
 
     pub(super) fn fence_before_mark(&mut self, mark: BootInstant) {
         let clock = SystemClock::polling();
-        let fence_at = BootDeadline::at(mark);
-        let margin = Duration::from_millis(20);
-        loop {
-            let left = fence_at.remaining(clock.boot().unwrap());
-            let Some(until_fence) = left.checked_sub(margin).filter(|time| !time.is_zero()) else {
-                break;
-            };
-            thread::sleep(until_fence.min(Duration::from_millis(100)));
-        }
         for socket in &self.sockets {
             let address = socket.local_addr().unwrap();
             assert_eq!(
@@ -450,7 +463,6 @@ fn record(
     trace: &Mutex<Trace>,
     models: &Mutex<Models>,
     stop: &AtomicBool,
-    file_silent: &AtomicBool,
 ) {
     let clock = SystemClock::polling();
     let mut bytes = [0; PACKET_MAX + 1];
@@ -498,7 +510,22 @@ fn record(
         } else {
             Box::default()
         };
-        lock(trace).packets.push(Packet {
+        let mut trace = lock(trace);
+        let silent_since = trace.file_silent_since.filter(|_| endpoint == file);
+        // First observation of a distinct call wins over any retransmission,
+        // including one for an older call that arrives after the newest call.
+        if let Some(start) = silent_since
+            && header.starts_incoming()
+            && !trace.packets[start..].iter().any(|p| {
+                p.port == port
+                    && p.header.starts_incoming()
+                    && (p.header.epoch, p.header.connection, p.header.call)
+                        == (header.epoch, header.connection, header.call)
+            })
+        {
+            trace.held_file_call = Some(bytes[..len].to_vec());
+        }
+        trace.packets.push(Packet {
             received_by,
             awake_received_by,
             header,
@@ -507,10 +534,11 @@ fn record(
             port,
             second_entry,
         });
+        drop(trace);
         // Every fresh lookup needs the location peer before it can call the file peer.
         let replies = if endpoint != file {
             lock(models).exchange(endpoint, &bytes[..len])
-        } else if file_silent.load(Ordering::Acquire) {
+        } else if silent_since.is_some() {
             None
         } else {
             first_contact.exchange(&lock(models), endpoint, header, &bytes[..len])

@@ -10,7 +10,7 @@ use std::{
 };
 
 use ironafs_test_support::SeededClock;
-use ironafs_time::{AwakeDeadline, AwakeInstant, ClockKind, WallTime};
+use ironafs_time::{AwakeInstant, ClockKind, WallTime};
 
 use super::*;
 
@@ -344,22 +344,111 @@ fn parent_verdict_requires_both_timely_observations_and_success() {
     }
 }
 
-#[test]
-fn detach_poll_uses_the_earliest_bound() {
-    let clock = clock(0);
-    let boot = BootDeadline::at(BootInstant::from_nanos(25_000_000));
-    let awake = AwakeDeadline::at(AwakeInstant::from_nanos(15_000_000));
-    let step = || detach_step(clock.sample().unwrap(), boot, awake);
-    assert_eq!(step(), Duration::from_millis(10));
-    clock.suspend(Duration::from_millis(22)).unwrap();
-    assert_eq!(step(), Duration::from_millis(3));
-    clock.advance(Duration::from_millis(3)).unwrap();
-    assert_eq!(step(), Duration::ZERO);
+pub(in crate::mount) struct FailingSink {
+    kind: io::ErrorKind,
+    only_matching: Option<&'static [u8]>,
+    pub(in crate::mount) failed: usize,
+    pub(in crate::mount) written: Vec<u8>,
+}
 
-    let clock = self::clock(0);
-    clock.advance(Duration::from_millis(14)).unwrap();
+impl FailingSink {
+    pub(in crate::mount) const fn always(kind: io::ErrorKind) -> Self {
+        Self {
+            kind,
+            only_matching: None,
+            failed: 0,
+            written: Vec::new(),
+        }
+    }
+
+    pub(in crate::mount) const fn matching(kind: io::ErrorKind, needle: &'static [u8]) -> Self {
+        Self {
+            kind,
+            only_matching: Some(needle),
+            failed: 0,
+            written: Vec::new(),
+        }
+    }
+}
+
+impl Write for FailingSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let should_fail = match self.only_matching {
+            None => true,
+            Some(needle) => buf.windows(needle.len()).any(|w| w == needle),
+        };
+        if should_fail {
+            self.failed += 1;
+            return Err(io::Error::new(self.kind, "sink write failed"));
+        }
+        self.written.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.only_matching.is_none() {
+            return Err(io::Error::new(self.kind, "sink flush failed"));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn final_diagnostics_ignore_sink_failure_and_preserve_exit_status() {
+    for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::StorageFull] {
+        let mut sink = FailingSink::always(kind);
+        write_final_diagnostic(&mut sink, format_args!("final line"));
+        assert_eq!(
+            report_timed_verdict(RunVerdict::Failed, &mut sink),
+            RunVerdict::Failed
+        );
+        assert_eq!(
+            report_timed_verdict(RunVerdict::CutOff, &mut sink),
+            RunVerdict::CutOff
+        );
+        assert_eq!(
+            report_timed_verdict(RunVerdict::Good, &mut sink),
+            RunVerdict::Good
+        );
+        assert_eq!(
+            finish_mount_result(Ok(RunVerdict::Good), &mut sink),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            finish_mount_result(Ok(RunVerdict::CutOff), &mut sink),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            finish_mount_result(Ok(RunVerdict::Failed), &mut sink),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            finish_mount_result(Err(io::Error::other("startup failed")), &mut sink),
+            ExitCode::FAILURE
+        );
+    }
+
+    let mut out = Vec::new();
     assert_eq!(
-        detach_step(clock.sample().unwrap(), boot, awake),
-        Duration::from_millis(1)
+        report_timed_verdict(RunVerdict::Failed, &mut out),
+        RunVerdict::Failed
     );
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "mount failed: child exit or detach did not satisfy the run limit\n"
+    );
+
+    let mut out = Vec::new();
+    assert_eq!(
+        finish_mount_result(Ok(RunVerdict::CutOff), &mut out),
+        ExitCode::FAILURE
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), "mount failed: cut off\n");
+
+    let mut out = Vec::new();
+    assert_eq!(
+        finish_mount_result(Err(io::Error::other("boom")), &mut out),
+        ExitCode::FAILURE
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), "mount failed: boom\n");
 }

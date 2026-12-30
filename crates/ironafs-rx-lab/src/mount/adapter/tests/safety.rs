@@ -8,7 +8,7 @@ use ironafs_budget::PROCESS_BYTES;
 use super::*;
 use crate::mount::{
     ServeError, WatchdogStorage, close_owner, serve_idle, serve_prepared,
-    tests::{bounded_output, test_command},
+    tests::{CapturedChild, bounded_output, test_command},
 };
 
 const OBSERVED: u64 = 11;
@@ -507,19 +507,13 @@ fn guarded_exit_child() {
 
 #[test]
 fn guarded_wrappers_close_before_dropping_the_device() {
-    use std::process::Stdio;
-
     for mode in ["blocking", "idle"] {
         for ending in ["eof", "read", "write", "init"] {
             let case = format!("{mode}/{ending}");
-            let output = bounded_output(
-                test_command("mount::adapter::tests::safety::guarded_exit_child")
-                    .env(EXIT_CASE, &case)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap(),
-            );
+            let mut command = test_command("mount::adapter::tests::safety::guarded_exit_child");
+            command.env(EXIT_CASE, &case);
+            let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, true, true);
+            let output = bounded_output(child);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(
                 output.status.code(),

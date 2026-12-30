@@ -3,6 +3,7 @@
 
 //! Linux process and mount-table guards.
 
+use super::super::tests::TempDir;
 use super::*;
 
 #[test]
@@ -41,12 +42,13 @@ fn child_status_refuses_any_retained_privilege() {
 #[test]
 fn mountinfo_preserves_escaped_paths_and_detects_propagation() {
     let table = b"1 2 0:1 / /tmp/a\\040b rw,nosuid,nodev - tmpfs tmpfs rw\n2 1 0:2 / /other rw shared:8 - tmpfs tmpfs rw\n";
-    let entries: Vec<_> = mount_entries(table).unwrap().collect();
+    let entries = mount_entries(table).unwrap();
     assert_eq!(
         entries,
         [
             MountEntry {
                 id: 1,
+                parent_id: 2,
                 path: b"/tmp/a\\040b",
                 options: b"rw,nosuid,nodev",
                 filesystem: b"tmpfs",
@@ -55,6 +57,7 @@ fn mountinfo_preserves_escaped_paths_and_detects_propagation() {
             },
             MountEntry {
                 id: 2,
+                parent_id: 1,
                 path: b"/other",
                 options: b"rw",
                 filesystem: b"tmpfs",
@@ -93,62 +96,33 @@ fn zero_uid_or_gid_is_refused() {
 fn detach_requires_the_recorded_id_type_and_source() {
     let target = Path::new("/tmp/a b");
     let ours = b"12 1 0:2 / /tmp/a\\040b rw - fuse ironafs rw";
-    assert!(mount_at_in(ours, target).unwrap().may_detach(12).unwrap());
+    assert_eq!(inspect_mount_table(ours, target, 12), MountCheck::Matches);
     for table in [
         b"13 1 0:2 / /tmp/a\\040b rw - fuse ironafs rw".as_slice(),
         b"12 1 0:2 / /tmp/a\\040b rw - fuse other rw",
         b"12 1 0:2 / /tmp/a\\040b rw - tmpfs ironafs rw",
         b"12 1 0:2 / /tmp/a\\040b rw - fuse ironafs rw\n13 12 0:3 / /tmp/a\\040b rw - tmpfs tmpfs rw",
+        b"12 1 0:2 / /moved rw - fuse ironafs rw",
+        b"12 1 0:2 / /tmp/a\\040b rw - fuse ironafs rw\n14 12 0:4 / /tmp/a\\040b/sub rw - tmpfs tmpfs rw",
     ] {
-        assert_eq!(
-            mount_at_in(table, target).unwrap().may_detach(12).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
+        assert!(
+            matches!(inspect_mount_table(table, target, 12), MountCheck::Refused(_)),
+            "{}",
+            String::from_utf8_lossy(table)
         );
     }
-    assert!(
-        !mount_at_in(ours, Path::new("/other"))
-            .unwrap()
-            .may_detach(12)
-            .unwrap()
+    assert_eq!(
+        inspect_mount_table(b"99 1 0:2 / /other rw - tmpfs tmpfs rw", target, 12),
+        MountCheck::Absent
     );
     for table in [
         b"id 1 0:2 / /tmp/a\\040b rw - fuse ironafs rw".as_slice(),
         b"12 1 0:2 / /tmp/a\\040b rw - fuse ironafs",
     ] {
-        assert_eq!(
-            mount_at_in(table, target).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-    }
-}
-
-struct TempDir(std::path::PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        use std::{
-            os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
-            sync::atomic::{AtomicU64, Ordering},
-        };
-
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "ironafs-rx-lab-{label}-{}-{id}",
-            std::process::id()
+        assert!(matches!(
+            inspect_mount_table(table, target, 12),
+            MountCheck::Unreadable(_)
         ));
-        // Non-recursive create refuses a pre-existing path; mode 0700 keeps
-        // the scratch directory private to its owner.
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        let dir = Self(path);
-        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
-        dir
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

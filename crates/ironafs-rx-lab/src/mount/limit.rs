@@ -5,7 +5,9 @@
 
 use std::{
     ffi::OsStr,
-    io::{self, Read},
+    fmt,
+    io::{self, Read, Write},
+    process::ExitCode,
     time::Duration,
 };
 
@@ -14,7 +16,7 @@ use ironafs_fuse::{driver::Device, init::Negotiated};
 use ironafs_time::{BootDeadline, BootInstant, Clock, ClockError, Stamp};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The maximum awake sleep between boot-clock observations.
 pub(super) const STEP: Duration = Duration::from_millis(10);
@@ -29,7 +31,7 @@ pub enum RunMode {
 }
 
 impl RunMode {
-    fn bounds(self) -> (Duration, Duration) {
+    pub(super) fn bounds(self) -> (Duration, Duration) {
         match self {
             Self::Lab => (Duration::from_secs(120), Duration::from_secs(30)),
             Self::Models => (Duration::from_secs(16), Duration::from_secs(2)),
@@ -287,14 +289,15 @@ pub(super) enum ChildEnd {
     Failure,
 }
 
-/// The parent's verdict for a reaped child and a completed detach.
+/// The parent's verdict for a timed mount run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunVerdict {
-    /// Successful child exit and timely proof of detach.
+    /// Successful child exit before the mark and timely detach without a timeout.
     Good,
-    /// The child ended on the abort signal.
+    /// The child ended on the abort signal, or the parent ran forced cutoff
+    /// (possibly leaving the child or detach command unreaped for the fixture).
     CutOff,
-    /// A late observation, unsuccessful exit or missing timely detach proof.
+    /// A late observation, unsuccessful exit, detach timeout, or missing timely detach proof.
     Failed,
 }
 
@@ -308,12 +311,38 @@ impl RunVerdict {
     }
 }
 
-/// Caps one detach poll by the two clock budgets.
-pub(super) fn detach_step(
-    now: Stamp,
-    end: BootDeadline,
-    attempt: ironafs_time::AwakeDeadline,
-) -> Duration {
-    STEP.min(end.remaining(now.boot))
-        .min(attempt.remaining(now.awake))
+/// Writes one final diagnostic line, ignoring write errors so a failing stderr
+/// never prevents the caller from returning its chosen exit status.
+pub fn write_final_diagnostic(out: &mut impl Write, line: fmt::Arguments<'_>) {
+    let _ = writeln!(out, "{line}");
+}
+
+/// Writes the ordinary timed-parent failure diagnostic when needed, ignoring
+/// write errors, and returns `verdict` unchanged.
+#[must_use]
+pub fn report_timed_verdict(verdict: RunVerdict, out: &mut impl Write) -> RunVerdict {
+    if verdict == RunVerdict::Failed {
+        write_final_diagnostic(
+            out,
+            format_args!("mount failed: child exit or detach did not satisfy the run limit"),
+        );
+    }
+    verdict
+}
+
+/// Writes the final CLI diagnostic for a mount run, ignoring write errors, and
+/// returns the required process exit code.
+pub fn finish_mount_result(result: io::Result<RunVerdict>, out: &mut impl Write) -> ExitCode {
+    match result {
+        Ok(RunVerdict::Good) => ExitCode::SUCCESS,
+        Ok(RunVerdict::CutOff) => {
+            write_final_diagnostic(out, format_args!("mount failed: cut off"));
+            ExitCode::FAILURE
+        }
+        Ok(RunVerdict::Failed) => ExitCode::FAILURE,
+        Err(error) => {
+            write_final_diagnostic(out, format_args!("mount failed: {error}"));
+            ExitCode::FAILURE
+        }
+    }
 }

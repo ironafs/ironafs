@@ -18,6 +18,7 @@ use ironafs_rx_lab::{
             ChildIds, run_parent, run_timed_parent, serve_lab, serve_models, serve_timed_models,
             serving_device, start_timed_child,
         },
+        report_timed_verdict,
     },
 };
 
@@ -76,12 +77,17 @@ pub(super) fn run() -> io::Result<RunVerdict> {
         }
         [mode, uid, gid, options @ .., start, mark, end] if mode == "serve-cutoff-models" => {
             let ids = ChildIds::parse(uid, gid)?;
-            let (device, limit) =
-                start_timed_child(ids, RunMode::Models, RunTimes::parse(start, mark, end)?)?;
             match options {
-                [] => serve_timed_models(device, ids, ModelLink::new(Models::new()?), &limit),
+                [] => {
+                    let (device, limit) = start_timed_child(
+                        ids,
+                        RunMode::Models,
+                        RunTimes::parse(start, mark, end)?,
+                    )?;
+                    serve_timed_models(device, ids, ModelLink::new(Models::new()?), &limit)
+                }
                 [signals, action] => {
-                    fixture::serve(device, ids, &limit, Path::new(signals), action)
+                    fixture::serve(ids, [start, mark, end], Path::new(signals), action)
                 }
                 _ => Err(io::ErrorKind::InvalidInput.into()),
             }
@@ -115,10 +121,7 @@ fn timed_parent(
         mode,
         lab,
     )?;
-    if verdict == RunVerdict::Failed {
-        eprintln!("mount failed: child exit or detach did not satisfy the run limit");
-    }
-    Ok(verdict)
+    Ok(report_timed_verdict(verdict, &mut io::stderr().lock()))
 }
 
 fn invalid_argument(error: ironafs_rx_lab::BadArgument) -> io::Error {

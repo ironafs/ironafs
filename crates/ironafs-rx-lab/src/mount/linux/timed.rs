@@ -6,7 +6,7 @@
 use std::{
     convert::Infallible,
     ffi::OsStr,
-    fs::File,
+    fs::{self, File},
     io::{self, Write as _},
     net::Ipv4Addr,
     os::{
@@ -23,22 +23,25 @@ use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Cutoff, SendLimit};
 use ironafs_clock::{SystemClock, pause};
 use ironafs_fuse::driver::Device;
-use ironafs_time::{AwakeDeadline, BootDeadline, Clock};
+#[cfg(all(test, target_env = "gnu"))]
+use ironafs_time::{BootDeadline, Clock};
 
 use crate::mount::{
     HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, ServeError, WatchdogStorage, adapter,
     close_owner,
     limit::{
-        self, ChildEnd, STEP, SampleFault, TimedDevice, clean_sample, detach_step, watch_mark,
-        watch_parent, with_dumps_disabled,
+        self, ChildEnd, SampleFault, TimedDevice, watch_mark, watch_parent, with_dumps_disabled,
+    },
+    parent::{
+        DetachKind, ParentOps, SupervisedProcess, run_ordinary_detach, supervise_timed_parent,
     },
     serve_idle, stop,
 };
 use crate::{CALLBACK_PORT, Link, MountLink, SystemRandom, model::ModelLink};
 
 use super::{
-    ChildIds, Command, detach, detach_command, detach_with, open_fuse_blocking,
-    open_fuse_nonblocking, run_models, run_mount, serving_device, user_command, with_mount,
+    ChildIds, Command, detach_command, open_fuse_blocking, open_fuse_nonblocking, run_models,
+    run_mount, serving_device, user_command, with_mount,
 };
 
 /// SIGABRT is the Linux signal raised by the process cutoff.
@@ -231,11 +234,12 @@ pub fn serve_timed_models(
     )
 }
 
-/// Mounts, passes the absolute times and lifetime pipe, then supervises detach.
+/// Mounts, passes the absolute times and lifetime pipe, then supervises child
+/// exit and bounded detach.
 ///
 /// # Errors
 ///
-/// Returns a failed clock sample, isolation, mount, launch, wait or detach error.
+/// Returns a failed clock sample, isolation, mount or child launch error.
 pub fn run_timed_parent(
     target: &Path,
     outside: &OsStr,
@@ -272,40 +276,48 @@ pub fn run_timed_parent(
         command.stdin(Stdio::from(device));
         let child = command.spawn();
         drop(command);
-        let status = child.and_then(|mut child| child.wait());
-        drop(writer);
-        let before_mark = clean_sample(&clock).is_ok_and(|now| !times.mark().has_passed(now.boot));
-        let detached = timed_detach(target, mount_id, &clock, times.end(), mode.detach_wait());
-        let status = status?;
-        let child = if status.signal() == Some(SIGABRT) {
-            ChildEnd::Aborted
-        } else if status.success() {
-            ChildEnd::Success
-        } else {
-            ChildEnd::Failure
-        };
-        let before_end = match detached {
-            Ok(false) => {
-                eprintln!("detach was not proved before the run end");
-                false
+        let mut ops = OsParentOps;
+        match child {
+            Ok(child) => {
+                let mut child = OsProcess {
+                    label: "serving child",
+                    child,
+                };
+                let report = supervise_timed_parent(
+                    target,
+                    mount_id,
+                    times,
+                    mode.detach_wait(),
+                    &clock,
+                    &mut child,
+                    &mut ops,
+                );
+                drop(writer);
+                report
+                    .detach
+                    .write_diagnostics(target, &mut io::stderr().lock());
+                Ok(report.verdict)
             }
-            Ok(true) => true,
-            Err(error) if matches!(child, ChildEnd::Aborted) => {
-                eprintln!("detach failed: {error}");
-                false
+            Err(error) => {
+                drop(writer);
+                let detach = run_ordinary_detach(
+                    target,
+                    mount_id,
+                    times.end(),
+                    mode.detach_wait(),
+                    &clock,
+                    &mut ops,
+                );
+                detach.write_diagnostics(target, &mut io::stderr().lock());
+                Err(error)
             }
-            Err(error) => return Err(error),
-        };
-        Ok(RunVerdict::from_observations(
-            child,
-            before_mark,
-            before_end,
-        ))
+        }
     };
     with_mount(target, outside, ids, open_device, notice, supervise)
 }
 
-/// After a late or doubtful observation, finish cleanup under ordinary bounds.
+/// Runs ordinary bounded detach for the kernel cutoff tests.
+#[cfg(all(test, target_env = "gnu"))]
 pub(in crate::mount) fn timed_detach(
     target: &Path,
     mount_id: u64,
@@ -313,87 +325,73 @@ pub(in crate::mount) fn timed_detach(
     end: BootDeadline,
     wait: Duration,
 ) -> io::Result<bool> {
-    let timely = || clean_sample(clock).is_ok_and(|now| !end.has_passed(now.boot));
-    if timely() {
-        let result = detach_with(target, mount_id, |flags| {
-            detach_attempt(
-                clock,
-                end,
-                wait,
-                &mut Command::new("/usr/bin/umount"),
-                target,
-                flags,
-                pause,
-            )
-        });
-        if timely() && !matches!(result, Ok(false)) {
-            return result;
-        }
+    use crate::mount::parent::DetachStatus;
+    let mut ops = OsParentOps;
+    let detach = run_ordinary_detach(target, mount_id, end, wait, clock, &mut ops);
+    match detach.status {
+        DetachStatus::Confirmed => Ok(detach.timely && !detach.timed_out),
+        DetachStatus::Refused => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "mountpoint is occupied by another mount",
+        )),
+        DetachStatus::Unconfirmed => Err(io::Error::other(
+            detach
+                .notes
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "mount remains after detach".into()),
+        )),
     }
-    detach(target, mount_id)?;
-    Ok(false)
 }
 
-/// Runs one umount directly so that killing it leaves no wrapper or inner process.
-fn detach_attempt(
-    clock: &dyn Clock,
-    end: BootDeadline,
-    wait: Duration,
-    command: &mut Command,
-    target: &Path,
-    flags: &[&str],
-    sleep: impl FnMut(Duration),
-) -> bool {
-    let Ok(now) = clean_sample(clock) else {
-        return false;
-    };
-    if end.has_passed(now.boot) {
-        return false;
-    }
-    let Some(attempt) = AwakeDeadline::after(now.awake, wait) else {
-        return false;
-    };
-    let Ok(mut child) = detach_command(command, target, flags).spawn() else {
-        return true;
-    };
-    let within_end = poll_detach(clock, end, attempt, &mut child, sleep);
-    // Reap a timed-out command before inspecting the mount or trying again.
-    // A kernel that will not release a killed process can delay cleanup.
-    if !within_end {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    within_end
+pub(super) struct OsProcess {
+    label: &'static str,
+    child: Child,
 }
 
-fn poll_detach(
-    clock: &dyn Clock,
-    end: BootDeadline,
-    attempt: AwakeDeadline,
-    child: &mut Child,
-    mut sleep: impl FnMut(Duration),
-) -> bool {
-    let mut killed = false;
-    while let Ok(now) = clean_sample(clock) {
-        if end.has_passed(now.boot) {
-            return false;
-        }
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Err(_) => return false,
-            Ok(None) => {}
-        }
-        let step = if killed {
-            STEP.min(end.remaining(now.boot))
-        } else {
-            detach_step(now, end, attempt)
-        };
-        if step.is_zero() {
-            let _ = child.kill();
-            killed = true;
-        } else {
-            sleep(step);
-        }
+impl SupervisedProcess for OsProcess {
+    fn name(&self) -> String {
+        format!("{} (pid {})", self.label, self.child.id())
     }
-    false
+
+    fn try_wait(&mut self) -> io::Result<Option<ChildEnd>> {
+        self.child.try_wait().map(|status| {
+            status.map(|status| {
+                if status.signal() == Some(SIGABRT) {
+                    ChildEnd::Aborted
+                } else if status.success() {
+                    ChildEnd::Success
+                } else {
+                    ChildEnd::Failure
+                }
+            })
+        })
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.child.kill()
+    }
+}
+
+pub(super) struct OsParentOps;
+
+impl ParentOps for OsParentOps {
+    type Command = OsProcess;
+
+    fn mount_table(&mut self) -> io::Result<Vec<u8>> {
+        fs::read("/proc/self/mountinfo")
+    }
+
+    fn spawn_detach(&mut self, kind: DetachKind, target: &Path) -> io::Result<Self::Command> {
+        let mut command = Command::new("/usr/bin/umount");
+        let child = detach_command(&mut command, target, kind.flags()).spawn()?;
+        Ok(OsProcess {
+            label: kind.label(),
+            child,
+        })
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        pause(duration);
+    }
 }

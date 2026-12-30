@@ -23,10 +23,19 @@ use ironafs_fuse::driver::Device;
 
 use crate::{SystemRandom, model::ModelLink};
 
+#[cfg(all(test, target_env = "gnu"))]
+pub(super) use super::parent::mount_entries_at;
+#[cfg(test)]
+use super::parent::{MountCheck, MountEntry, inspect_mount_table};
 use super::{
     DETACH_WAIT, HELPER_INTERVAL, WatchdogStorage, adapter, close_owner,
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
-    number, serve_prepared,
+    number,
+    parent::{
+        MountAt, check_sigchld_not_ignored, finish_untimed_mount, identify_new_mount, mount_at_in,
+        mount_entries, run_ordinary_detach,
+    },
+    serve_prepared,
 };
 
 mod timed;
@@ -274,8 +283,8 @@ fn check_child_status(status: &str, ids: ChildIds) -> io::Result<()> {
 /// # Errors
 ///
 /// Refuses failed isolation checks or I/O, failed child launch or wait, or a
-/// mount that remains after the two bounded detach attempts, or a mountpoint
-/// occupied by a different mount.
+/// detach timeout, mount that remains after the two bounded detach attempts,
+/// or a mountpoint occupied by a different mount.
 /// If the new mount cannot be identified after mounting, its device is closed
 /// and the owner of the mount namespace must remove the remaining mount.
 pub fn run_parent(
@@ -326,8 +335,16 @@ pub(super) fn mount_and_wait(
             // Command owns the parent's device copy even after spawn returns.
             drop(command);
             let result = child.and_then(|mut child| child.wait());
-            detach(target, mount_id)?;
-            result
+            let detach = run_ordinary_detach(
+                target,
+                mount_id,
+                None,
+                DETACH_WAIT,
+                &SystemClock::polling(),
+                &mut timed::OsParentOps,
+            );
+            detach.write_diagnostics(target, &mut io::stderr().lock());
+            finish_untimed_mount(result, detach)
         },
     )
 }
@@ -349,6 +366,7 @@ pub(super) fn with_mount<T>(
             "mountpoint is already mounted",
         ));
     }
+    check_sigchld_not_ignored(&fs::read_to_string("/proc/self/status")?)?;
     let device = open_device()?;
     before_mount()?;
     writeln!(
@@ -356,9 +374,11 @@ pub(super) fn with_mount<T>(
         "warning: the contents shown by this lab mount are not authenticated"
     )?;
     ironafs_os::mount_fuse(&target, device.as_fd(), 0o40755, ids.uid, ids.gid)?;
-    let MountAt::IronAfs(mount_id) = mount_at(&target)? else {
-        return Err(io::Error::other("could not identify the new mount"));
-    };
+    let mount_id = identify_new_mount(
+        fs::read("/proc/self/mountinfo"),
+        &target,
+        &mut io::stderr().lock(),
+    )?;
 
     run(&target, mount_id, device)
 }
@@ -372,141 +392,8 @@ pub fn is_mounted(target: &Path) -> io::Result<bool> {
     Ok(mount_at(target)? != MountAt::Empty)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MountAt {
-    Empty,
-    IronAfs(u64),
-    Occupied,
-}
-
-impl MountAt {
-    /// Authorizes a detach attempt only for the one mount recorded at startup.
-    fn may_detach(self, mount_id: u64) -> io::Result<bool> {
-        match self {
-            Self::Empty => Ok(false),
-            Self::IronAfs(id) if id == mount_id => Ok(true),
-            Self::IronAfs(_) | Self::Occupied => Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "mountpoint is occupied by another mount",
-            )),
-        }
-    }
-}
-
 fn mount_at(target: &Path) -> io::Result<MountAt> {
     mount_at_in(&fs::read("/proc/self/mountinfo")?, target)
-}
-
-fn mount_at_in(table: &[u8], target: &Path) -> io::Result<MountAt> {
-    let mut matches = mount_entries_at(table, target)?;
-    Ok(match (matches.next(), matches.next()) {
-        (None, _) => MountAt::Empty,
-        (Some(entry), None) if entry.filesystem == b"fuse" && entry.source == b"ironafs" => {
-            MountAt::IronAfs(entry.id)
-        }
-        _ => MountAt::Occupied,
-    })
-}
-
-pub(super) fn mount_entries_at<'a>(
-    table: &'a [u8],
-    target: &Path,
-) -> io::Result<impl Iterator<Item = MountEntry<'a>> + use<'a>> {
-    // The kernel quotes space, tab, newline and backslash as octal.
-    let mut encoded = Vec::new();
-    for &byte in target.as_os_str().as_bytes() {
-        match byte {
-            b' ' => encoded.extend(b"\\040"),
-            b'\t' => encoded.extend(b"\\011"),
-            b'\n' => encoded.extend(b"\\012"),
-            b'\\' => encoded.extend(b"\\134"),
-            byte => encoded.push(byte),
-        }
-    }
-    Ok(mount_entries(table)?.filter(move |entry| entry.path == encoded))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct MountEntry<'a> {
-    id: u64,
-    path: &'a [u8],
-    pub(super) options: &'a [u8],
-    pub(super) filesystem: &'a [u8],
-    pub(super) source: &'a [u8],
-    has_optional_fields: bool,
-}
-
-fn mount_entries(table: &[u8]) -> io::Result<impl Iterator<Item = MountEntry<'_>>> {
-    let mut entries = Vec::new();
-    let invalid = io::ErrorKind::InvalidData;
-    for line in table
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-    {
-        let mut fields = line.split(|byte| *byte == b' ');
-        let id = fields
-            .next()
-            .and_then(|word| str::from_utf8(word).ok())
-            .and_then(|word| word.parse().ok())
-            .filter(|id| *id != 0)
-            .ok_or(invalid)?;
-        let path = fields.nth(3).ok_or(invalid)?;
-        let options = fields.next().ok_or(invalid)?;
-        let separator = fields.position(|field| field == b"-").ok_or(invalid)?;
-        let filesystem = fields.next().ok_or(invalid)?;
-        let source = fields.next().ok_or(invalid)?;
-        let super_options = fields.next().ok_or(invalid)?;
-        if [path, options, filesystem, source, super_options]
-            .iter()
-            .any(|field| field.is_empty())
-        {
-            return Err(invalid.into());
-        }
-        entries.push(MountEntry {
-            id,
-            path,
-            options,
-            filesystem,
-            source,
-            has_optional_fields: separator != 0,
-        });
-    }
-    if entries.is_empty() {
-        return Err(invalid.into());
-    }
-    Ok(entries.into_iter())
-}
-
-fn detach(target: &Path, mount_id: u64) -> io::Result<()> {
-    let seconds = format!("{}s", DETACH_WAIT.as_secs());
-    detach_with(target, mount_id, |flags| {
-        let mut command = Command::new("/usr/bin/timeout");
-        command.args(["--signal=KILL", &seconds, "/usr/bin/umount"]);
-        let _ = detach_command(&mut command, target, flags).status();
-        true
-    })
-    .map(|_| ())
-}
-
-/// Returns false if the attempt was interrupted before detach could be proved.
-fn detach_with(
-    target: &Path,
-    mount_id: u64,
-    mut attempt: impl FnMut(&[&str]) -> bool,
-) -> io::Result<bool> {
-    for flags in [&[][..], &["-l"][..]] {
-        if !mount_at(target)?.may_detach(mount_id)? {
-            return Ok(true);
-        }
-        if !attempt(flags) {
-            return Ok(false);
-        }
-    }
-    if mount_at(target)?.may_detach(mount_id)? {
-        Err(io::Error::other("mount remains after detach"))
-    } else {
-        Ok(true)
-    }
 }
 
 fn detach_command<'a>(command: &'a mut Command, target: &Path, flags: &[&str]) -> &'a mut Command {
@@ -515,4 +402,7 @@ fn detach_command<'a>(command: &'a mut Command, target: &Path, flags: &[&str]) -
         .args(flags)
         .arg("--")
         .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
