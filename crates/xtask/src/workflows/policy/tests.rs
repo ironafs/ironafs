@@ -115,6 +115,10 @@ fn unmerged_workflows_are_refused_in_every_role() {
             Classification::Pr,
             "82e6b0916367253e56811eea38a5b265490fdb01",
         ),
+        (
+            Classification::Pr,
+            "83fa7cd2cc07987c839b138b3628c25590fc8ce0",
+        ),
     ] {
         for role in [
             Role::Base,
@@ -149,6 +153,7 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
+        let start_failure_parent = self_test::without_start_failure_cases(source).unwrap();
         let missing_parent = self_test::without_missing_mount_cases(source).unwrap();
         let lab_shutdown_parent = self_test::without_lab_shutdown(source).unwrap();
         let idle_callback_parent =
@@ -156,6 +161,7 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
         let o_nonblock_parent = self_test::without_o_nonblock_abi(&idle_callback_parent).unwrap();
         let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
         for (label, parent) in [
+            ("startup failure cases", &start_failure_parent),
             ("remaining mount cases", &missing_parent),
             ("lab shutdown", &lab_shutdown_parent),
             ("idle_callback", &idle_callback_parent),
@@ -246,7 +252,8 @@ fn classify_refuses_changed_mount_test_steps() {
         self_test::{
             IDLE_CALLBACK_CASE, LAB_SHUTDOWN_CASES, LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST,
             MOUNT_POLL_MIRI_TESTS, MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, O_NONBLOCK_ABI_STEP,
-            POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
+            POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, START_FAILURE_CASES,
+            inventory,
         },
     };
 
@@ -284,6 +291,7 @@ fn classify_refuses_changed_mount_test_steps() {
             (O_NONBLOCK_ABI_STEP, ""),
             (IDLE_CALLBACK_CASE, "\n"),
             (LAB_SHUTDOWN_CASES, ""),
+            (START_FAILURE_CASES, ""),
             (crate::workflows::self_test::MISSING_MOUNT_CASES, ""),
             (crate::workflows::self_test::QUIET_MINUTE_LOOP, ""),
         ] {

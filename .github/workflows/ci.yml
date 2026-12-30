@@ -625,6 +625,8 @@ jobs:
             idle::mount_lab_quiet_minute_stays_within_idle_budget
             lab_shutdown::mount_lab_watcher_failure_serves_nothing
             lab_shutdown::mount_lab_clean_unmount_reaps_child_and_detaches
+            lab_shutdown::mount_lab_descriptor_limits_refuse_start_before_service
+            lab_shutdown::mount_lab_root_refusal_after_location_fails_and_detaches
             crossing::crossed_model_lists_reads_and_keeps_links
             crossing::crossed_entrances_keep_linux_parents
             crossing::both_locations_precede_roots_and_replacements_are_requalified
