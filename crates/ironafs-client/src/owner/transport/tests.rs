@@ -1402,6 +1402,151 @@ fn cancelled_blocked_data_keeps_cancellation_across_post_sample_faults() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendAttempt {
+    Blocked,
+    Handed,
+    Ack,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendPost {
+    Good,
+    Regressed,
+    Missing,
+}
+
+#[test]
+fn outgoing_post_sample_verdicts() {
+    use NotSentCause::{Cancelled, ClockFailed, Deadline};
+    // Each pair gives the verdict with the watch clear and with it fired.
+    let cases = [
+        (
+            SendAttempt::Blocked,
+            SendPost::Good,
+            [None, Some(Cancelled)],
+        ),
+        (
+            SendAttempt::Blocked,
+            SendPost::Missing,
+            [Some(ClockFailed), Some(Cancelled)],
+        ),
+        (
+            SendAttempt::Blocked,
+            SendPost::Regressed,
+            [Some(ClockFailed), Some(Cancelled)],
+        ),
+        (SendAttempt::Handed, SendPost::Good, [None, Some(Cancelled)]),
+        (SendAttempt::Handed, SendPost::Missing, [Some(Deadline); 2]),
+        (
+            SendAttempt::Handed,
+            SendPost::Regressed,
+            [Some(Deadline); 2],
+        ),
+        (SendAttempt::Ack, SendPost::Good, [None, Some(Cancelled)]),
+        (
+            SendAttempt::Ack,
+            SendPost::Missing,
+            [Some(ClockFailed), Some(Cancelled)],
+        ),
+        (
+            SendAttempt::Ack,
+            SendPost::Regressed,
+            [Some(ClockFailed), Some(Cancelled)],
+        ),
+    ];
+    for (attempt, post, verdicts) in cases {
+        for idle in [true, false] {
+            for (cancelled, verdict) in [false, true].into_iter().zip(verdicts) {
+                check_outgoing_post_verdict(attempt, post, idle, cancelled, verdict);
+            }
+        }
+    }
+}
+
+fn check_outgoing_post_verdict(
+    attempt: SendAttempt,
+    post: SendPost,
+    idle: bool,
+    cancelled: bool,
+    verdict: Option<NotSentCause>,
+) {
+    use std::sync::Arc;
+
+    let context = format!("idle {idle}, {attempt:?}, {post:?}, cancelled {cancelled}");
+    let time = Arc::new(script::Time::new());
+    let (draw, cell, socket) = (
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    time.advance(Duration::from_secs(10));
+    let mut owner = if idle {
+        script::idle_owner(&time, &draw, &cell, socket.clone())
+    } else {
+        script::owner(&time, &draw, &cell, socket.clone())
+    };
+    let fs = script::open(&mut owner, Server::File);
+    let cancel = Arc::new(Flag::default());
+    let mut request = script::call(fs, time.deadline(), None);
+    request.cancel = cancel.clone();
+    owner.begin(request).unwrap();
+    if attempt == SendAttempt::Ack {
+        owner.turn();
+        let mut fragment = script::reply(1, b"part");
+        fragment[21] = 2; // Request an ACK on the live call.
+        socket.read(fragment);
+        assert_eq!(owner.receive(None), Ok(Io::Accepted(())), "{context}");
+    }
+    if attempt == SendAttempt::Blocked {
+        socket.send_result(Io::WouldBlock);
+    }
+    let clock = time.clone();
+    socket.after_next_send(move || {
+        if cancelled {
+            cancel.fire();
+        }
+        match post {
+            SendPost::Good => (),
+            SendPost::Regressed => clock.regress(Duration::from_secs(1)),
+            SendPost::Missing => clock.samples([None]),
+        }
+    });
+
+    let count = owner.suspect_count();
+    owner.turn();
+    assert_eq!(
+        owner.take().map(Result::unwrap_err),
+        verdict.map(|cause| rpc(cause, attempt != SendAttempt::Blocked)),
+        "{context}"
+    );
+    assert_eq!(
+        socket.writes().len(),
+        1 + usize::from(attempt == SendAttempt::Ack),
+        "{context}"
+    );
+    assert_eq!(
+        socket.accepted(),
+        match attempt {
+            SendAttempt::Blocked => 0,
+            SendAttempt::Handed => 1,
+            SendAttempt::Ack => 2,
+        },
+        "{context}"
+    );
+    if idle && post != SendPost::Good {
+        assert_eq!(
+            owner.stopped(),
+            Some(crate::OwnerStop::ClockFailed),
+            "{context}"
+        );
+        assert_eq!(
+            owner.suspect_count(),
+            count + 2 + u64::from(post == SendPost::Regressed),
+            "{context}"
+        );
+    }
+}
+
 #[test]
 fn silence_at_the_ack_guard_ends_the_call_before_its_later_deadline() {
     let (time, draw, cell, socket) = (

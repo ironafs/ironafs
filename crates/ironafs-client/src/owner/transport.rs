@@ -284,12 +284,13 @@ impl<D: Datagram> Owner<'_, D> {
                     let _ = self.acceptor.tick_doubt(pre);
                 }
             }
-            let refusal =
-                if fault && matches!(result, SendResult::Request(RequestResult::Blocked(_))) {
-                    self.blocked_clock_refusal(post).or(refusal)
-                } else {
-                    refusal
-                };
+            let clock_ends_live_call = match result {
+                SendResult::Request(RequestResult::Blocked(_)) => true,
+                SendResult::Ack(AckResult::Accepted | AckResult::Lost) => !action.completion,
+                _ => false,
+            };
+            let refusal = refusal
+                .or_else(|| (fault && clock_ends_live_call).then(|| self.send_clock_refusal()));
             let refused = refusal.is_some();
             if let Some(error) = refusal
                 && let Some(call) = &mut self.active
@@ -603,11 +604,12 @@ impl<D: Datagram> Owner<'_, D> {
         rpc(cause, handed)
     }
 
-    fn blocked_clock_refusal(&self, post: Option<Stamp>) -> Option<CallError> {
-        self.cancelled()
-            .map(|_| NotSentCause::Cancelled)
-            .or(post.map(|_| NotSentCause::ClockFailed))
-            .map(|cause| self.send_refusal(cause))
+    fn send_clock_refusal(&self) -> CallError {
+        self.send_refusal(if self.cancelled().is_some() {
+            NotSentCause::Cancelled
+        } else {
+            NotSentCause::ClockFailed
+        })
     }
 
     pub(super) fn hint(&mut self, _kind: std::io::ErrorKind) {
