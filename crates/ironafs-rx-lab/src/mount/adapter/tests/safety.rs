@@ -75,15 +75,10 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
     let random = SeededRng::new(9);
     let cell = CellName::new(b"model.invalid").unwrap();
     let link = IdleLink {
-        models: Some(ModelLink::new(Models::new().unwrap())),
-        clock: &clock,
         waits: (0..8)
             .map(|_| (Duration::ZERO, device_hint(DEVICE_HINT)))
             .collect(),
-        closed: &closed,
-        advance_on_close: Duration::ZERO,
-        late_read: None,
-        claim_input: None,
+        ..IdleLink::new(&clock, &closed)
     };
     let mut device = SafetyDevice::new(
         [
@@ -516,13 +511,8 @@ fn observed_exit_child() {
     let random = SeededRng::new(9);
     let cell = CellName::new(b"model.invalid").unwrap();
     let link = IdleLink {
-        models: Some(ModelLink::new(Models::new().unwrap())),
-        clock: &clock,
         waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 4]),
-        closed: &closed,
-        advance_on_close: Duration::ZERO,
-        late_read: None,
-        claim_input: None,
+        ..IdleLink::new(&clock, &closed)
     };
     let interval = Duration::from_secs(5);
     let watchdog = WatchdogStorage::new(&account).unwrap();

@@ -15,6 +15,34 @@ use ironafs_time::{Waker, Watch, WatchFull};
 
 use super::*;
 
+#[test]
+fn stop_watch_charge_covers_the_shared_allocation() {
+    use ironafs_budget::Account;
+    use ironafs_test_support::allocations::AllocationProbe;
+
+    AllocationProbe::verify();
+    let account = Account::new(usize::MAX);
+    let charge = reserve_watch(&account).unwrap();
+
+    let before = AllocationProbe::count();
+    let before_bytes = AllocationProbe::requested_bytes();
+    let watch = std::hint::black_box(Arc::new(StopWatch::new()));
+    let requests = AllocationProbe::count() - before;
+    let bytes = AllocationProbe::requested_bytes() - before_bytes;
+    if requests != 0 {
+        assert_eq!(requests, 1);
+        assert!(
+            charge.bytes() >= bytes,
+            "stop watch charged {} bytes for a {bytes}-byte request",
+            charge.bytes()
+        );
+    }
+    assert!(charge.bytes() >= size_of::<StopWatch>() + size_of::<[AtomicUsize; 2]>());
+    drop(watch);
+    drop(charge);
+    assert_eq!(account.reserved(), 0);
+}
+
 struct CountingWaker {
     wakes: AtomicUsize,
     on_wake: Option<Box<dyn Fn() + Send + Sync>>,

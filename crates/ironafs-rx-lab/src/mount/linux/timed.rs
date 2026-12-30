@@ -173,9 +173,7 @@ pub fn serve_lab(
 
     let watchdog = WatchdogStorage::new(&account).map_err(io::Error::other)?;
     // All stop-watch holders stay in the serving process until teardown.
-    let _stop_charge = account
-        .reserve(core::mem::size_of::<stop::StopWatch>())
-        .map_err(io::Error::other)?;
+    let _stop_charge = stop::reserve_watch(&account).map_err(io::Error::other)?;
     let account = &account;
     let poll_device = device.try_clone()?;
     let (reader, writer) = stop::channel()?;

@@ -270,18 +270,22 @@ mod tests {
     use super::*;
     use ironafs_test_support::allocations::AllocationProbe;
 
+    fn guard_without_watcher(signals: &Signals) -> GuardedDevice<'_, std::fs::File> {
+        GuardedDevice {
+            device: std::fs::File::open("Cargo.toml").unwrap(),
+            helper: Helper(signals),
+            settled: OnceLock::new(),
+            serving: Serving::Blocking,
+        }
+    }
+
     #[test]
     fn arm_burst_does_not_wait_for_helper() {
         AllocationProbe::verify();
         let signals = Signals::new();
         drop(signals.changed.wait_timeout(signals.lock(), Duration::ZERO));
         signals.lock().watcher = WatcherState::Running;
-        let device = GuardedDevice {
-            device: std::fs::File::open("Cargo.toml").unwrap(),
-            helper: Helper(&signals),
-            settled: OnceLock::new(),
-            serving: Serving::Blocking,
-        };
+        let device = guard_without_watcher(&signals);
         let before = AllocationProbe::count();
         for _ in 0..4096 {
             device.arm();
@@ -309,12 +313,7 @@ mod tests {
         }
         let signals = Signals::new();
         drop(Watcher(&signals));
-        let device = GuardedDevice {
-            device: std::fs::File::open("Cargo.toml").unwrap(),
-            helper: Helper(&signals),
-            settled: OnceLock::new(),
-            serving: Serving::Blocking,
-        };
+        let device = guard_without_watcher(&signals);
         device.arm();
     }
 

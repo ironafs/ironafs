@@ -443,6 +443,26 @@ fn late_interrupt_ignored() {
     );
 }
 
+struct DirectStateFixture<'a> {
+    state: DirectState<'a>,
+    _buffer: Vec<u8>,
+    _charges: [Allocation<'a>; 2],
+}
+
+fn direct_state<'a>(core: &TestCore, account: &'a Account) -> DirectStateFixture<'a> {
+    let DirectStorage {
+        _charges: charges,
+        buffer,
+        session,
+        handles,
+    } = DirectStorage::new(account).unwrap();
+    DirectStateFixture {
+        state: DirectState::new(core.root(), core.binding, false, session, handles).unwrap(),
+        _buffer: buffer,
+        _charges: charges,
+    }
+}
+
 #[test]
 fn unclear_write_ends_mount() {
     for fault in [
@@ -516,13 +536,8 @@ fn unclear_write_ends_mount() {
     let (mut device, mut core) = pair([]);
     device.fault = Some((3, WriteFault::Short));
     let account = Account::new(PROCESS_BYTES);
-    let DirectStorage {
-        _charges,
-        buffer: _buffer,
-        session,
-        handles,
-    } = DirectStorage::new(&account).unwrap();
-    let mut state = DirectState::new(core.root(), core.binding, false, session, handles).unwrap();
+    let mut fixture = direct_state(&core, &account);
+    let state = &mut fixture.state;
     state
         .serve_frame(&device, &mut core, &default_init_frame())
         .unwrap();
@@ -1409,13 +1424,8 @@ fn handle_number_of_a_refused_open_is_not_given_again() {
 fn exhausted_handle_numbers_refuse_open_after_release() {
     let (device, mut core) = pair([]);
     let account = Account::new(PROCESS_BYTES);
-    let DirectStorage {
-        _charges,
-        buffer: _buffer,
-        session,
-        handles,
-    } = DirectStorage::new(&account).unwrap();
-    let mut state = DirectState::new(core.root(), core.binding, false, session, handles).unwrap();
+    let mut fixture = direct_state(&core, &account);
+    let state = &mut fixture.state;
     state.handles.next = Some(u64::MAX);
     for request in [
         default_init_frame(),

@@ -365,9 +365,9 @@ a server snapshot.
    `serve_direct` tells it when the protocol is settled. After INIT, an
    empty device check leaves the helper resting (F94).
 5. **The helper's clock** `[OWN]` stops while the host sleeps. The helper
-   does not read `Clock`: it waits on a
-   channel with the standard library's timed wait, which has no failed reading
-   to report. If the channel is lost, the process ends. The lab watchers are
+   does not read `Clock`: it waits on a condition variable with the standard
+   library's timed wait, which has no failed reading to report. If either
+   side of the signalling is lost, the process ends. The lab watchers are
    independent (5.11).
 6. **What the decisions say to this.** L1, point 7, is kept: once received, a
    request waits for nothing that the deadline or the helper does not end,

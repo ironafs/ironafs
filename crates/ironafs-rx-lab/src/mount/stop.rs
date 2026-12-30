@@ -25,6 +25,21 @@ use ironafs_time::{Registration, Waker, Watch, WatchFull};
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn reserve_watch(
+    account: &ironafs_budget::Account,
+) -> Result<ironafs_budget::Reservation<'_>, ironafs_budget::ReserveError> {
+    use core::{alloc::Layout, sync::atomic::AtomicUsize};
+    use ironafs_budget::ReserveError;
+
+    // Arc does not expose its backing layout. This bound for the pinned
+    // standard library includes both atomic counts, the value and padding.
+    let (layout, _) = Layout::new::<[AtomicUsize; 2]>()
+        .extend(Layout::new::<StopWatch>())
+        .map_err(|_| ReserveError::Overflow)?;
+    account.reserve(layout.pad_to_align().size())
+}
+
 /// Maximum concurrent wakers registered on one stop watch.
 const MAX_WAKERS: usize = 16;
 

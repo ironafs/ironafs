@@ -34,6 +34,7 @@
 //!
 //! observe ironafs-rx-lab mount::adapter::tests::safety
 //! observe ironafs-rx-lab mount::helper::tests::arm_burst_does_not_wait_for_helper
+//! observe ironafs-rx-lab mount::stop::tests::stop_watch_charge_covers_the_shared_allocation
 //! observe ironafs-rx creating_and_draining_ack_at_queue_limit_allocates_nothing
 //! observe ironafs-fuse direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot
 //! observe ironafs-client lab_refusal_after_an_indeterminate_send_preserves_possible_handoff
@@ -45,10 +46,12 @@ use std::{
 };
 
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static REQUESTED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Counts an allocation reported by the sanitizer. The linker aliases
 /// this symbol to its malloc hook in the observed test binary.
-pub extern "C" fn allocation_observed(_: *const u8, _: usize) {
+pub extern "C" fn allocation_observed(_: *const u8, bytes: usize) {
+    REQUESTED_BYTES.fetch_add(bytes, Ordering::Relaxed);
     ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -63,6 +66,12 @@ impl AllocationProbe {
     pub fn count() -> usize {
         black_box(allocation_observed as extern "C" fn(*const u8, usize));
         ALLOCATIONS.load(Ordering::Relaxed)
+    }
+
+    /// Total bytes requested in allocations observed by the hook.
+    #[must_use]
+    pub fn requested_bytes() -> usize {
+        REQUESTED_BYTES.load(Ordering::Relaxed)
     }
 
     /// In an observed run, verifies that a known heap allocation reaches the hook.

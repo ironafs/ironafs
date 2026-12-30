@@ -2129,13 +2129,8 @@ fn funded_idle_loop_replies_and_closes_at_the_account_ceiling() {
         .map(|_| (Duration::ZERO, device_hint(DEVICE_HINT)))
         .collect();
     let link = IdleLink {
-        models: Some(ModelLink::new(Models::new().unwrap())),
-        clock: &clock,
         waits,
-        closed: &closed,
-        advance_on_close: Duration::ZERO,
-        late_read: None,
-        claim_input: None,
+        ..IdleLink::new(&clock, &closed)
     };
     with_owner(link, &cell, &clock, &random, |owner| {
         let owner = owner
