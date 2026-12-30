@@ -759,7 +759,7 @@ exceptions to this architecture in its supersession sweep.
   L7, L32.1 and .4, L34.1, L42.1–2 and O10, O17.1 and .4, O18.1, .3
   and .5, and the Working parts of O19 describe their personal branches. Revisit those
   branches if the one-user, single-volume, stateless and unmanaged
-  boundary changes or its qualification fails. Inspected at `569afcbd`.
+  boundary changes or its qualification fails. Inspected at `0f8c46e1`.
   See the [review record](../reviews/2026-12-29-634-personal-mount.md).
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux

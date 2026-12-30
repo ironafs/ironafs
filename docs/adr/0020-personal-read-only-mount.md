@@ -15,7 +15,7 @@ machines and network use stay gated.
 
 ## Context
 
-**INSPECTED at `569afcbd`.** [ADR 0004](0004-architecture.md) describes the
+**INSPECTED at `0f8c46e1`.** [ADR 0004](0004-architecture.md) describes the
 shared daemon, [ADR 0005](0005-ironafs-os.md) its OS sites, and
 [ADRs 0015](0015-callback-admission.md) and [0016](0016-uncached-mount-listings-and-times.md)
 the callback and fresh-read rules. The [first mount specification](../specs/first-read-only-mount.md)
@@ -141,7 +141,7 @@ fault. Any direct call needs an accepted ADR 0005 site and ADR 0011 ABI proof.
 The §5.4a references below all refer to pending #647 text.
 
 - **Installed entry and exec.** Qualify `env_reset` and `NOSETENV`, an empty worker environment and checked arguments. The fixed absolute path must name a regular executable. Every component, including the executable, is root-owned, free of links and writable only by root. Plant PATH, argv[0], environment or caller path substitution, a nonregular file or a component with the wrong owner or write permissions.
-- **IDs and role.** Verify that all parent UIDs are root and that the parent has mount authority in the host mount namespace. Check nonzero numeric `SUDO_UID` and `SUDO_GID`. Verify the worker’s IDs, empty groups, cleared capabilities and no-new-privileges before input. Check `Threads: 1` in `/proc/self/status` immediately before and after the sheet 25 drop. Plant UID 0 without host mount authority, a wrong ID, retained group, privilege or extra thread.
+- **IDs and role.** Verify that all parent UIDs are root and that the parent has mount authority in the host mount namespace. Check numeric `SUDO_UID` and `SUDO_GID` in sheet 25's range, 1 to 4294967294. Verify the worker’s IDs, empty groups, cleared capabilities and no-new-privileges before input. Check `Threads: 1` in `/proc/self/status` immediately before and after the sheet 25 drop. Plant UID 0 without host mount authority, a wrong ID, retained group, privilege or extra thread.
 - **Dump control.** Apply sheet 11 first in both images, before the parent mask or worker descriptor checks; prove zero core limits and dump, trace and device protection across exec and ID resets (#394 holds). Use a positive-control collector and plant a skipped reset or read-back.
 - **Inherited state and budgets.** Qualify umask, directory, terminal, scheduling and timers. Root owns parent limits, with no CPU ceiling and enough descriptors and memory through cleanup. Parent file writes are diagnostics only; file-size errors cannot delay cleanup. Plant hostile state and tight `RLIMIT_AS`, `RLIMIT_DATA` and `RLIMIT_STACK`.
 - **Signal mask.** No handlers (ADR 0005.1.2). Qualify the mask before opens or spawn and through cleanup, its inheritance and the worker process group. Include SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU and other safely maskable signals; exclude synchronous fault and platform-reserved signals. Plant an unmasked terminal or timer signal or spawn with stop pending.
@@ -160,6 +160,11 @@ The §5.4a references below all refer to pending #647 text.
   immediate launch refusal.
 - **Options and refusal.** Read back user and group IDs and flags under sheet 15; test L3 and 5.12. Close launch descriptors if spawn fails; a definite mount refusal ends the worker with no detach, and uncertainty takes 5.4a’s path. Plant `allow_other`, wrong IDs, a launch leak or detach after definite refusal.
 - **OS routes.** Use 5.4a.8, including sheets 1, 8, 11, 15, 25 and 26.
+  ADR 0004 C5, point 5, and ADR 0005 admit sheets 25 and 26 only for the private
+  A6 supervisor and launcher. This ADR does not widen them. The personal
+  worker may use them only after an accepted amendment of both decisions
+  names it as a caller, and after both rows are implemented. The launcher
+  specification brings that amendment or another approved route.
   Cover checked `openat` and flags, no-new-privileges and limit read-back,
   and mask and wait sites. Row 30 covers one UDP descriptor. Row 31
   (#632) covers three or four descriptors, including UDP. The
@@ -360,7 +365,7 @@ mount flags, launcher, fixture and client revision for every target.
 | Launcher specification | Accepted specification and security review on its exact revision | Design review of the required faults and evidence plan | Its own issue and a security seat | Any launcher code, even for disposable runs |
 | Root step and preflight | Launcher, worker and host-path packaging | Disposable Linux with launcher specification checks and 10.5 Personal stop cases | Launcher specification, accepted #647 text, site approvals and regular daemon packaging | Mounting with this launcher |
 | Q1, Q9 and Q10 | Device writer, 5.4a stopper and driver on each exact kernel | 10.5 Personal stop cases, held writes, attachment identity and parent loss | #554, #555 and #485; first mount Q1, Q9 and Q10 | Ordinary machine even with models |
-| Q2 and L2.5 | Cache settings and direct driver | Each kernel, 10.5 adapted to repeat lookup, stat and read after change as the permitted uid; delegation tested apart | Kernel acceptance run | Ordinary machine even with models |
+| Q2 and L2.5 | Cache settings and direct driver | Each kernel: every measurement of first mount Q2 as the permitted uid, with FM26 repeated as a buffered control, also after server exit; actual direct opens and zero lifetimes against it; a fresh open and read of the primed file after an abort while still attached. Also 10.5 adapted to repeat lookup, stat and read after change; delegation tested apart | #555 and first mount Q2; kernel acceptance run | Ordinary machine even with models |
 | Q3 and Q7 | Exact mount, mapping modes, fence, session and account-stop code | Each kernel; measure resident versus new faults after revocation and failed purge, mapping refusal and holder cleanup at session/account end | 5.4a with first mount Q3 and Q7 measurements | Ordinary machine even with models |
 | Path and delegation | Exact mount step and binding | Each kernel; second uid and uid 0 by path; passed file or directory descriptor with revocation and no path/extra authority | 5.4a and 10.5, with C13/C18 binding acceptance | Ordinary machine even with models |
 | Real network | Candidate transport and destination boundary | Isolated packet and boundary tests | Separate reviewed destination-boundary change, unfiled | Any network socket or non-model peer |

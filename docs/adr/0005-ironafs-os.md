@@ -3416,7 +3416,7 @@ no macOS or Windows component's status: that is the owner's (below).
     header mirror and will check the implemented calls by site ID and count.
     The fuzz gate takes the new appendix at implementation (ADR 0018).
 
-- **Proposed amendment, 2026-12-29 (#634).** At `569afcbd`, sheet 15
+- **Proposed amendment, 2026-12-29 (#634).** At `0f8c46e1`, sheet 15
   unconditionally adds `allow_other` and sheet 14 describes socket
   hand-off. [ADR 0020](0020-personal-read-only-mount.md) calls for a typed
   mount choice and an inherited device with a worker-side privilege drop. See its
