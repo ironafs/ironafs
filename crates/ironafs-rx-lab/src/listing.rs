@@ -24,7 +24,7 @@ use ironafs_proto::{
 };
 use ironafs_time::{Clock, ClockKind, Registration, Rng, Waker, Watch, WatchFull};
 
-use crate::{IDENTITY_QUESTION, Identity, LINK_ENDPOINT, Start};
+use crate::{Identity, LINK_ENDPOINT, Start};
 
 #[cfg(test)]
 mod tests;
@@ -259,7 +259,7 @@ fn list(
         random,
         LINK_ENDPOINT,
         Some(policy),
-        (&procedures, &IDENTITY_QUESTION),
+        &procedures,
         (MARGIN, BUDGET),
     )
     .map_err(|_| RunError::Service)?;

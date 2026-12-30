@@ -66,7 +66,9 @@ ADR 0004, C4, point 4, the items that apply (**Working**):
 
 > - no pure crate depends on a driver or on `ironafs-client`;
 > […]
-> - `ironafs-rx` knows nothing of AFS.
+> - `ironafs-rx` knows nothing of AFS. Its workspace closure is limited
+>   to `ironafs-xdr`, `ironafs-time`, `ironafs-crypto` and
+>   `ironafs-budget`;
 
 ADR 0004, C5, point 1 (**Working**), the part that applies:
 
@@ -1374,8 +1376,9 @@ wire fact, since it governs only what IronAFS sends.
     (client-initiated and last-packet, optional request-ack) `[OWN]`.
     Check the procedure and length ([callbacks.md](callbacks.md), 5.1.1,
     point 2), the clock-doubt wait and the rate quotas (5.10, point 11) before
-    changing any slot or watermark. A refused start changes only a
-    count.
+    changing any slot or watermark. Within Rx a refused start increments
+    only its drop counter. The owner applies the packet rule at receive
+    (5.12, point 2), before this table, including on a refusal or drain.
 
     | Event | Result |
     |---|---|
@@ -1393,8 +1396,10 @@ wire fact, since it governs only what IronAFS sends.
     Its request DATA is received by point 8, up to the service's request cap. Rx moves contiguous
     request packets into the assembled request, charged under 5.10,
     point 2. It gives the request to the service once, whole, when
-    complete. The window bounds the DATA held beyond the contiguous
-    prefix. While the call is live and the socket has yet to accept its
+    complete. Its effects belong to the service at completion.
+    Keep the request charged until the call ends or its effect is
+    recorded, whichever is later. The window bounds the DATA held
+    beyond the contiguous prefix. While the call is live and the socket has yet to accept its
     last reply DATA, a higher start on the same channel that passes 5.4,
     point 15 draws one BUSY for that call number, sent within the
     unverified budget (5.10, point 7), and is dropped `[X1 "Packet
@@ -1418,8 +1423,8 @@ wire fact, since it governs only what IronAFS sends.
     after the request was complete if by then the reply is not submitted
     or not every reply packet is acknowledged (`reply_expired`) `[OWN]`:
     the service's effects stand, the reply and its retransmissions stop,
-    its queued sends are dropped (5.12, point 4), its charge is released,
-    and no ABORT is sent (point 15). A peer that withholds its ACKs so
+    its queued sends are dropped (5.12, point 4), and its reply charge
+    is released. The request follows the charge rule above. No ABORT is sent (point 15). A peer that withholds its ACKs so
     holds reply state for at most `rx.in.reply_deadline`.
 
 **Aborts IronAFS sends.**
@@ -1736,8 +1741,8 @@ Q1 and Q22 give the limits of the observations.
      whose effects stand; the ABORT never suppresses, delays or undoes
      them. The call then ends: its reply, whether queued, in flight or
      not yet submitted, is never sent or sent again, its queued sends are
-     dropped (5.12, point 4), and its charge is released `[OWN]`, so the
-     call holds no state without a timer;
+     dropped (5.12, point 4), and its reply charge is released. A
+     complete request remains charged under 5.10, point 2;
    - if the request was incomplete, the call is kept until
      `rx.in.request_deadline` and given to the service if it completes.
 
@@ -1811,7 +1816,8 @@ Q28. The first anonymous read uses points 1 and 11.
    The wider acceptor charges `rx.in.conn_charge` per connection and
    `rx.in.call_charge` per call plus the payload bytes it
    holds: its request, in order or held in the window, until the call
-   ends, and its reply from submission until the reply is acknowledged
+   ends and any completed request's effect is recorded, and its reply
+   from submission until the reply is acknowledged
    or the call ends (5.7, point 14); each held datagram (point 5) its
    length. Every charge but a held datagram's is made to the peer
    address (its normalised address, any port) and to the total; a held
@@ -1868,8 +1874,8 @@ Q28. The first anonymous read uses points 1 and 11.
    and charging it there could only refuse it again. So one source can
    fill the held allowance and cause point 6's pause; the cost is the
    fence that pause raises for every server on the socket. While paused,
-   the kernel may drop any server's datagrams, but none before that
-   server's suspect epoch has moved (point 6; section 8). While held,
+   the kernel may drop any server's datagrams, but only after the
+   socket's pause generation has risen (point 6; section 8). While held,
    the datagram is not processed further, acknowledged or answered.
    When the user **confirms** an
    event (the callback service confirms only after the suspect epoch of
@@ -1890,14 +1896,11 @@ Q28. The first anonymous read uses points 1 and 11.
    - only then stops reading the socket;
    - and hands the machine a `Paused` notice, from which the machine
      hands the user a `Pause` event naming the socket.
-   A pause is an overload from an unknown source for every server whose
-   traffic arrives on that socket, because the kernel may then drop a
-   packet from any of them. The pause generation is part of the suspect
-   epoch of each such server, under the callback service's
-   specification, so raising it advances all those epochs at once,
-   before any datagram can be dropped by the kernel. No user action is
-   awaited for that: the fence holds before the first unread interval,
-   however late the user handles any event.
+   The unknown-source `Overload` event of point 4 covers both families
+   (callbacks.md, 5.6, point 7). On the paused socket, the driver
+   generation is a separate fence value, visible before the unread
+   interval without waiting for the event. Reachable coverage before
+   both edges still needs Q28.
    **Resume.** When confirmations leave at least half of
    `rx.in.held_bytes` free, the machine tells the driver to resume. The
    driver raises the pause generation by 1 again, itself, before its
@@ -1954,20 +1957,25 @@ Q28. The first anonymous read uses points 1 and 11.
      inside its per-peer and total caps (section 8; section 13, Q7).
 8. **Incoming call lookup** (ADR 0006, item 9) is the exact call lookup
    of 5.6, point 7, with the direction "client-initiated set".
-9. **Receive deadline.** An incoming request that is not complete
-   `rx.in.request_deadline` after its first packet was admitted is
-   dropped with its charge released, and counted (`request_expired`); no
-   ABORT is sent (5.7, point 15).
+9. **Receive deadline.** Expire an incomplete request at
+   `rx.in.request_deadline` from its first admitted packet, even while
+   there is no outgoing call. With idle service the [owner](seams-and-scheduling.md#54-the-rpc-interface)
+   raises the [mount count](callbacks.md#the-single-threaded-mount) before
+   releasing the incomplete call or its queued packets.
+   Count `request_expired` and send nothing. The single-packet
+   path retains no incomplete request. The daemon's before-release
+   coverage remains open in Q28.
 10. **Retirement.** An incoming connection with no live call for
     `rx.in.conn_idle` is retired, every queued send on it is dropped, and
-    its charge released. A packet for it then matches nothing.
+    its connection charge released. A completed request keeps its
+   own charge under point 2. A packet for the connection then matches nothing.
 
 11. **First-read limits** `[OWN]`. Admission follows
     [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6.
     Register service 1 and publish its known server addresses on the
     endpoint generation before the first permitted fileserver request
-    can leave. A reply needs an open admission and a live, still
-    permitted anonymous fileserver call whose request DATA the socket
+    can leave. On the sponsored path a reply needs open admission and a
+    live, still permitted anonymous fileserver call whose request DATA the socket
     actually accepted on that local generation to the exact normalised
     peer address **and UDP port**. An attempted send or `sent_any`
     inferred after an error does not suffice. This condition confers no
@@ -1984,12 +1992,12 @@ Q28. The first anonymous read uses points 1 and 11.
       question does not silence the client towards that server for the
       rest of the connection. A repeat of a number already used stays
       unanswered, also after a failed send or a lost reply, and the read
-      can then fail (TC1). Count across ports, local endpoints, rebinds and admission periods
-      within the run. All replies together are capped at four per such
+      can then fail (TC1). Count across ports and admission periods, and
+      across endpoints and rebinds in builds that use them, within the run. All replies together are capped at four per such
       second per address and 32 globally. Immediately before the one
       nonblocking send, sample the clock and check admission, generation,
-      sponsor and quotas. Hold the admission, generation and live-call checks
-      through the socket call. A quota refusal ends the call. At the
+      eligibility and quotas. Use the sponsor on the sponsored path.
+      Hold those checks through the socket call. A quota refusal ends the call. At the
       socket attempt, subject to the lab's refusal rule in 5.11 of the
       mount spec, commit the call's wire identity and number as
       the slot's identity and watermark and spend its quotas. An error
@@ -1998,8 +2006,9 @@ Q28. The first anonymous read uses points 1 and 11.
     - **Clock doubt.** A failed `Clock::sample` or a rise in
       `Stamp.doubt.boot` (seams 5.3, point 2) ends all live first-read
       incoming calls and purges their queued replies without spending.
-      Start the wait at the first good `Stamp` after a failed sample,
-      or at the `Stamp` that reports the rise. Refuse starts and sends
+      Start the wait at the `Stamp` that reports the rise or, on the
+      sponsored path, at the first good `Stamp` after a failed sample.
+      An idle-service owner follows first mount 5.10, point 3 on failure. Refuse starts and sends
       until one boot-clock second elapses at that same doubt count,
       then remove all older rate entries. Further doubt restarts the
       wait.
@@ -2019,8 +2028,8 @@ Q28. The first anonymous read uses points 1 and 11.
     - **State.** Keep one slot per eligible endpoint, with the last
       attempted reply's wire identity and channel watermark, if any,
       and at most one live incoming call. Match that live call by its
-      own wire identity and number. Its sponsor is one eligible outgoing
-      call. For a new slot take the call with the earliest socket-accepted
+      own wire identity and number. On the sponsored path its sponsor is
+      one eligible outgoing call. For a new slot take the call with the earliest socket-accepted
       request (machine input order breaks ties). For the next start on
       an existing slot, choose the sponsor on the same outgoing
       connection by that order.
@@ -2040,19 +2049,46 @@ Q28. The first anonymous read uses points 1 and 11.
       counts (5.11). No callback work queue, held-overload datagrams,
       pause or receive assembly on this path. No sender creates an
       eligibility record. Check eligibility and validate in place,
-      with fixed work per datagram; bound the reply queue by the slots
-      and run timers and outgoing sends every `rx.read_batch` (5.12,
-      point 3). This bounds the work once a packet is read. Shared
-      socket loss under load still needs the proof in ADR 0015, row 3.
-    - **Lifetime.** Any end of the sponsor, including completion, ends
-      the live incoming call and purges its queued reply. Keep the slot
-      and watermark only while that outgoing connection has an eligible
-      call. Rebind ends all slots on the old local generation. Closing under
+      in fixed work per datagram. Bound the reply queue by the slots.
+      Follow [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface).
+      Socket loss under load still needs proof under ADR 0015, row 3.
+    - **Lifetime.** On the sponsored path the end of the sponsor ends
+      the incoming call and purges its reply. Keep the slot and watermark
+      while that outgoing connection has an eligible call. Rebind, where
+      supported, ends all slots on the old generation. Closing under
       ADR 0015 ends all of this period's incoming state and sends
       by its end. A later packet with the old peer numbers has no
       standing from the earlier period. If it passes fresh eligibility,
       it can look like a new start. Q28 and ADR 0015, row 4, require the
       reopening test before reachable use.
+
+    **Mount with idle service.** Use the same wire forms, slot and byte
+    caps and attempt quotas. In place of a live sponsor, use the mount's
+    current anonymous fileserver connection for the endpoint. It must
+    still be permitted on this generation and in this admission period,
+    with no send fence such as deferred retirement. Its request DATA must
+    have been accepted by the socket to this exact address and port since
+    it was opened.
+    Bind the slot to that outgoing connection's identity for eligibility
+    only. The incoming call keeps its own Rx identity with no credential
+    context, grant or token.
+    Ending an outgoing call alone leaves the slot eligible. Retirement
+    of its connection or end of its period or generation purges the slot
+    and queued reply. The same forged-source cost and caps apply at
+    any time while the connection is eligible.
+
+    Inside the owner's send guard take one full `Clock::sample()`.
+    Apply the mount count first. Use that stamp for both roles' ticks,
+    doubt, reply deadline and socket gap. Apply cancellation and
+    retirement. Check stop, cutoff, Open admission, live incoming identity,
+    outgoing eligibility, destination and quotas. Hold the guard through
+    the nonblocking attempt without a wait or other input.
+    Refusal discards the reply and spends nothing. A full socket
+    (`WouldBlock`) or any socket error at the attempt spends the number
+    and quotas, ends the call and drops the reply. There is no repeat or
+    wait for a writable socket; the first-DATA retry of 5.12 does not
+    apply. Use a post-attempt sample before the next action. Apply the
+    received break or reset before the attempt or purge, even in Closing.
 
 ### 5.11 Counters and events
 
@@ -2229,7 +2265,15 @@ call, so an event the queue does not hold never loses an outcome.
    `rx.packet_max` + 1 bytes and hands the machine the bytes, the
    receiving local endpoint, the peer endpoint and a stamp (point 6)
    taken when it was read. A datagram whose stamp failed is not handed
-   over: point 6 says what is.
+   over: point 6 says what is. For the first-read owner apply the
+   [packet rule](callbacks.md#which-datagrams-raise-the-count) here,
+   before size, source, routing, connection lookup, feedback or discard.
+   A receive that fills the `rx.packet_max` + 1 buffer is over the
+   cap, including a longer datagram cut to that length. Its prefix
+   holds octet 20. Truncation before type is a stand-in case. On the
+   single-threaded idle path also apply the
+   [loss and clock rules](callbacks.md#the-single-threaded-mount),
+   including on failed samples and in the last drain.
 3. **Loop.** The `rx` thread repeats: read at most `rx.read_batch`
    datagrams that are ready, without waiting past the machine's next
    timer; hand each to the machine; run the machine's timers; perform
@@ -2298,7 +2342,8 @@ call, so an event the queue does not hold never loses an outcome.
    row 2, the owner closes the connection. For the first mount's
    optional kind call, apply that row's deferred retirement rule.
 
-   **What a send returns** `[OWN]`:
+   **What a send returns** `[OWN]`. Incoming answers under 5.10,
+   point 11 use that point's single-attempt rule. For the other sends:
    - On "would block", only a first send of DATA stays queued, one
      per sequence in the call's send window (section 6, point 2), with
      one live call per channel (5.6, point 3) and bounded connections (5.2).
@@ -2353,8 +2398,9 @@ call, so an event the queue does not hold never loses an outcome.
    reports the next instant it waits for on each clock.
    - **Which clock.** A call's deadline is on the clock on which its
      user set it. R (5.6, point 2) and the first-read send budget and
-     clock-doubt wait (5.10, point 11) use the boot clock. Other times
-     on this page use the awake clock, as the seams
+     clock-doubt wait (5.10, point 11) use the boot clock, as does
+     `rx.in.reply_deadline` for a mount with idle service. Other times
+     use the awake clock, as the seams
      specification, 5.4, point 3, has it for Rx's timers `[OWN]`.
    - **When a deadline has come.** When its instant is at or before the
      stamp's on its clock, or when the stamp's doubt count for that
@@ -2494,8 +2540,11 @@ Every value read from a packet is untrusted (coding standards rule 2).
     or 4,160 ACKs. This also covers a machine with one live call per
     outgoing connection and a timer ACK due on each. The queue holds
     at most 270,400 octets of encoded ACKs, plus record overhead. The
-    machine refuses more reads after a full batch until the send drain
-    reaches its end. Apply 5.12, point 4 to each send attempt. With one
+    machine refuses further reads after `rx.read_batch` reads. The
+    [direct owner's drain](seams-and-scheduling.md#54-the-rpc-interface)
+    ends when no ACK or retransmission remains. It resets even a partial
+    count to zero regardless of waiting first DATA or replies.
+    Apply 5.12, point 4 to each send attempt. With one
     permitted repeat per ACK after an OS send error, the direct owner's
     drain makes at most 130 ACK attempts, or 8,450 octets attempted.
     The incoming reply quotas in 5.10, point 11 apply to the separate
@@ -2557,8 +2606,8 @@ this section differs.
 | Forged or hostile DATA on a live outgoing call | Require the call and endpoint match and the DATA checks (5.4). Each accepted datagram can account for at most one ACK, including timer ACKs (section 6, point 10). Each first-read ACK is 65 Rx octets, even for a shorter DATA datagram. The wider outgoing form is bounded by 5.5, point 4. First-read duplicates and exceeds-window DATA draw no ACK. Send attempts follow 5.12, point 4. |
 | Exhausting memory with new connections or calls | per-peer and total byte caps, a per-peer connection limit, all checked before state is made (5.10, points 2 and 3); the identity bound (5.6, point 1) |
 | Exhausting memory with large requests or replies | outgoing calls use caps and the receive window (5.2 and 5.7). Incoming calls use the service caps and either the flat slot charge (first read, 5.10, point 11) or request and reply byte charges (wider acceptor, 5.10, points 1 and 2) |
-| Holding reply state by withholding ACKs | `rx.in.reply_deadline` or an earlier end of the first-read sponsor drops the call and its queued sends. The flat charge ends with the slot (5.7, point 14; 5.10, point 11; 5.12, point 4) |
-| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), but none before that server's suspect epoch has moved, because the pause generation rises before reading stops (5.10, point 6) |
+| Holding reply state by withholding ACKs | `rx.in.reply_deadline` or earlier loss of eligibility drops the call and its queued sends. The flat charge ends with the slot (5.7, point 14; 5.10, point 11; 5.12, point 4) |
+| Filling the held allowance from one source | not stopped: held datagrams are charged to the held allowance and the total, not to their peer (5.10, point 5), so one source can cause a pause. The cost is the pause's fence for every server on the socket, which the callback service sees and revalidates. While paused the kernel may drop any server's datagrams, undetected by Rx (the row below), after the socket's pause generation has risen (5.10, point 6) |
 | Flooding the user with events | a queue bounded by `rx.event_queue_bytes` plus fixed reserved slots; call-level events keyed by connection, not call; events past the bound counted, never queued (5.11, "The event queue"); ICMP and socket errors at most one event per entry per `rx.icmp_hint_interval` (5.9, point 9) |
 | Hiding dropped breaks from the callback service | the overload event and hold until confirmation (5.10, points 4 and 5); the pause generation, raised before reading stops (5.10, point 6). A start dropped under 5.7, point 14 and a request that ends incomplete (5.10, point 9) raise no event. How cached data is fenced after a loss is open: section 13, Q28 |
 | Breaks lost in the kernel during a flood, without a pause | not detected by Rx in this version: the operating system's own drop counters are not read (section 13, Q6). C32 bounds the effect: trust lapses when keepalive replies stop arriving |
@@ -2757,7 +2806,7 @@ In `fuzz/fuzz_targets/`, named under coding standards rule 20; where
 3. `ironafs-rx_acceptor`: first-read calls with an independent model of
    slots, watermarks and rolling quotas. Mix synthetic whole exchanges,
    faults, timer steps and arbitrary datagrams. Assert exact matching
-   for ABORT, live sponsorship at each hand-off, and that no attempt
+   for ABORT, path-specific eligibility at hand-off, and that no attempt
    follows the end of its call or exceeds the first-read caps. The wider
    acceptor's incoming byte-cap and receive-window coverage waits for Q28.
 
@@ -2999,11 +3048,11 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   null-class response (SA17, SA25). Each PING is 46 bytes, with no
   trailers (5.5, point 4).
   One is sent after a single 28-byte request. With no PING-RESPONSE,
-  the reply never leaves and the call fails at `rx.in.reply_deadline` (`reply_expired`), its
-  charge released. Total bytes sent before verification never exceed
+  the reply never leaves. The deadline ends the call (`reply_expired`) and
+  releases its reply charge. Total bytes sent before verification never exceed
   twice those received. A verified peer that never acknowledges the
   reply: retransmissions stop and the call fails at
-  `rx.in.reply_deadline`, its charge released.
+  `rx.in.reply_deadline`. The request charge follows 5.10, point 2.
 - **A24 Retransmission and flow control.** A lossy simulated link: lost
   packets are retransmitted with new serials and the same sequence;
   packets in flight never exceed the windows; an ACK with a first
@@ -3215,7 +3264,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | A 65 536-byte reply in order at cap, no events taken. Repeat one byte over cap, then exceed the cap beyond a gap | `Completed` in the first run, window respected, every ACK advertises 32. Otherwise `ReplyTooLarge` at the excess packet, no ACK for it. |
   | One read batch, DATA 1 with request-ack then final DATA 2 without | `Completed`. Reason 1, then reason 8. |
   | One read batch, DATA 1 to 5, with DATA 5 final. Repeat with request-ack on DATA 5 | `Completed`. Drain two pace ACKs, first 3 then first 5, and one completion ACK, first 6. The completion reason is 8, or 1 echoing DATA 5 in the repeat. Further timer steps and a copy of DATA 5 draw nothing. |
-  | With the direct owner outside the lab mount, hand off the request at 0 ms for a call due at 100 ms. Read DATA 1 to 5 at 99 ms in one batch with DATA 5 final and hold the ACKs for `take()`. Before `take()`, in separate runs fire cancel at 99 ms, reach the deadline at 100 ms, or raise doubt on the call's deadline clock at 99 ms. Repeat all three with request-ack on DATA 5 | The machine reports `Completed` at 99 ms and the owner stages it. At `take()`, refuse both queued pace ACKs (reason 8, first 3 then 5, previous 2 then 4, echo 0, `N = 0`). The only ACK handed over is the reason-8 completion ACK, first 6, previous 5, echo 0 and `N = 0`. In the repeats, also refuse the reason-1 completion ACK (first 6, previous 5, DATA 5's serial, `N = 0`), so nothing is handed over. The caller gets `NoReply(Cancelled)`, `NoReply(Deadline)` or `NoReply(ClockFailed)`, respectively. |
+  | With the direct owner outside the lab mount, hand off the request at 0 ms for a call due at 100 ms. Read DATA 1 to 5 at 99 ms in one batch with DATA 5 final. Test the turn's ACK drain and separately seed `take()` with those ACKs still queued. Before each drain, in separate runs fire cancel at 99 ms, reach the deadline at 100 ms, or raise doubt on the call's deadline clock at 99 ms. Repeat all three with request-ack on DATA 5 | The machine reports `Completed` at 99 ms and the owner stages it. In each drain refuse both queued pace ACKs (reason 8, first 3 then 5, previous 2 then 4, echo 0, `N = 0`). The only ACK handed over is the reason-8 completion ACK, first 6, previous 5, echo 0 and `N = 0`. In the repeats, also refuse the reason-1 completion ACK (first 6, previous 5, DATA 5's serial, `N = 0`), so nothing is handed over. The caller gets `NoReply(Cancelled)`, `NoReply(Deadline)` or `NoReply(ClockFailed)`, respectively. |
   | Q1, row 6 only: DATA 1 and 2, then the pace ACK's socket attempt returns would-block. Repeat DATA 2, then keep non-final DATA 3. Run through DATA 3's delay deadline. In a separate run, return an OS error on the first attempt at the pace ACK and accept the second | Drop the pace ACK after one socket attempt on would-block. The repeated DATA draws nothing and DATA 3 alone arms the timer. One reason-8 ACK 100 ms after DATA 3, first 4, previous 3, echo 0 and `N = 0`. After the OS error, make exactly one more socket attempt with the same ACK. |
   | After handing off the request, seed the first-read machine with 4,159 ACKs for other calls. At 0 ms read DATA 1 with request-ack. Without draining, at 1 ms read DATA 2 with request-ack | At 0 ms, queue reason 1, first 2, previous 1, DATA 1's serial and `N = 0`, reaching 4,160 entries. At 1 ms the enqueue fails and the call ends with `ProtocolViolation`, `sent_any` true. Purge its queued ACK, leaving the other 4,159 entries. No ACK for the failed call is handed over. |
   | One read batch, DATA 1 with request-ack then a call ABORT. Repeat with over-cap DATA instead of ABORT | `Aborted`, then `ReplyTooLarge` in the repeat. Nothing sent in either run. |
@@ -3274,8 +3323,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   Q1, row 8). Use SR4's first-contact forms and a simulator socket
   that reports actual acceptance. Use the 65538 and 213 results of
   callbacks.md 5.1.1, point 2. Each row fails with its named
-  guard removed. The wider acceptor's cases exercise a separate
-  path.
+  guard removed. The table covers the sponsored path.
 
   | Start and inputs | Result |
   |---|---|
@@ -3293,6 +3341,17 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Spend a large reply. Vary incoming identity, then outgoing connection, peer port, local generation and admission period within a second. Repeat on 33 eligible addresses | No repeat of the large allowance to that address inside its window. At most four packets and 552 octets per address, 32 and 14,976 total. |
   | With prior rate entries and unsent 65538 replies queued, fail the pre-send sample. Repeat with a boot doubt rise and an awake-deadline sponsor. Try starts just before and at one boot-clock second from the first good stamp after failure or from the stamp reporting the rise, respectively | Doubt purges queued replies. During the wait no start changes a slot or watermark and nothing is spent. At the boundary retire the older rate entries and answer the same unattempted number on an eligible sponsor. |
   | At slot and byte caps, interleave excess unknown inputs and traffic from one known hostile source with an eligible other server and outgoing replies. Rebind or complete a closing with an answer queued, then replay its old numbers before and after a new accepted fileserver request | No excess state, receive pause or stale queued send. Timers and outgoing sends run between batches. Replay before fresh eligibility draws nothing. After it, any answer uses only the new state's checks and quotas. Test-cell delivery and timing under load are still ADR 0015, row 3. |
+
+  **Idle reply cases for a mount.** End the outgoing call before the
+  first incoming request, and separately between preparing and sending
+  its answer. The answer can leave while the same connection remains
+  eligible. Retire the outgoing connection while admission stays Open,
+  before the incoming call or between preparing its reply and the send.
+  Repeat with a different port, a new connection before accepted DATA,
+  deferred retirement, Closing, expiry across suspend, boot doubt or a
+  failed guard sample. Require no send. With a valid guard and full
+  socket, require one spent attempt and no retry. Plant sponsorship by an ended connection,
+  use of the preparation stamp and retry on a full socket.
 
   **Load measurement for row 3.** In the isolated test venue, for
   10 s offer 4,096 callback datagrams per second from unrelated
@@ -4259,8 +4318,8 @@ fields and comparisons.
   | 5 | Reading a plain ACK (5.1, point 5; 5.4, point 12; 5.7, point 6) | narrowed | SA19 to SA24; SC11, SC12: 65 + N octets in all but two of them, which were longer | An ACK with bit 3 set is dropped as `ack_trailer_count` before any body check, and one shorter than 65 + N octets as `ack_short`. Reports and trailers change no send | Q14; Q26 |
   | 6 | Send plain ACKs on live outgoing calls, flags `0x21`, `N = 0`, words 1444, 1444, 32, 1 (5.5, point 4). Use reasons 1, 7 and 8 under 5.7, points 12 and 16 | narrowed | SR3 records reasons 1 and 7 and the reason-8 form on delay and completion in the completed prototype calls. The pace threshold of rule 2 is `[OWN]` | PINGs after reply DATA, locally initiated PINGs and duplicate, out-of-sequence and exceeds-window feedback stay out. Use 5.7, point 16 for gaps, including the timer and the receive state after the last gap closes | Q15, Q16 and Q26 |
   | 7 | Receive an ABORT on an eligible live outgoing call, decode its big-endian code and hand it on unchanged (5.1, point 4 for received codes; 5.4, point 13; 5.9, point 1) | narrowed | SR1's bodies `0000006a`, `00058c04`, `02f6df0c` for G7. SR4 records type 4 on the live opening call with body `0xffffffff` | In both row 8 builds also look up an initiator ABORT with a nonzero call number before checking its body. On an exact live incoming match, require four body octets (5.4, point 13). Count a valid ABORT once and end its reply alone (5.9, point 6) `[OWN]`. Drop an ABORT that matches neither an eligible live outgoing call nor an exact live incoming call as `unmatched` before checking body length. Drop the other control types as in row 1. Send none. The signed reading in 5.1, point 4 stands | Q22, including a removed file, call-0 ABORTs, BUSY, ACKALL, CHALLENGE and RESPONSE |
-  | 8 | Fileserver first contact in the [evidence program](callbacks.md#511-framing-and-registration) and the [lab mount](first-read-only-mount.md#511-where-it-may-run) (5.7, point 14; 5.10, point 11) | narrowed | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Code only the single-packet path in 5.7, point 14 and 5.10, point 11, driven by the direct owner in one process `[OWN]`. A refused incoming candidate leaves the committed identity, watermark and serial cursor as they were. The reduced 65538 fixture is required before any 65538 wire fact enters code (Q1, bullet 3; ADR 0004, N31, point 1). 205 stays silent. [ADR 0015](../adr/0015-callback-admission.md) holds as written. Before lab-network use, record and review the full evidence for gates 1, 1a and 2, including the actual owner loop, under each build's own Prerequisites paragraph. Keep the TC cases and the reachable-read fence in [callbacks.md](callbacks.md#511-framing-and-registration) | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
-  | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | narrowed | `[OWN]` and decisions | The outgoing machine keeps fixed counters. Count matched ABORTs per connection, including a valid match when the same input's stamp ends the call by the deadline or T. After an earlier end the ABORT is `unmatched`. Each source has unmatched and over-rate counts and one bucket per awake second. Events, latches, report ticks, reclamation, merging and hints wait for the wider driver. In both row 8 builds use the [direct owner's order](seams-and-scheduling.md#54-the-rpc-interface) for 5.12, points 3 and 4. Keep a fixed generation for the bound socket. Run due work and expiry first, then drain `next_send`. Hand off a started call's request before reading, subject to the send and refusal rules. Read at most `rx.read_batch` datagrams. Stop sooner for a due timer, a pending incoming reply or a staged outcome. On each read apply the [before-drop fence](callbacks.md#511-framing-and-registration). Each role uses the fixed source table, awake bucket and aggregate fallback of 5.2 and 5.9, point 4. Count other drops in fixed aggregate slots. The owner alone counts pre-lookup drops, once each. While admission is closed, count incoming starts as `no_service` and other incoming frames as `unmatched`. Count a matched ABORT once even if the owner overrides the verdict. Count socket hints in bounded totals in the owner. Count a local Acceptor send refusal as `acceptor_reply_refused`, separate from peer slot, byte and quota refusals and the service's `reply_refused`. Keep these counts in process | Q6, for the driver |
+  | 8 | Fileserver first contact in the [evidence program](callbacks.md#511-framing-and-registration) and the [lab mount](first-read-only-mount.md#511-where-it-may-run) (5.7, point 14; 5.10, point 11) | narrowed | SC10 and SR4 give the single-packet exchange. CB1 records the 65538 word classes in two identical-configuration samples, an empty 213 result and no stock 205. SR5 shows two servers of one release accepting the answers at first contact on one IPv4 path and completing the reads | Code only the single-packet path in 5.7, point 14 and 5.10, point 11, driven by the direct owner in one process `[OWN]`. A refused incoming candidate leaves the committed identity, watermark and serial cursor as they were. The reduced 65538 fixture is required before any 65538 wire fact enters code (Q1, bullet 3; ADR 0004, N31, point 1). 205 stays silent. [ADR 0015](../adr/0015-callback-admission.md) holds as written. Before lab-network use, record and review the full evidence for gates 1, 1a and 2, including the actual owner loop, under each build's Prerequisites in ADR 0015. Keep the TC cases and the reachable-read fence in [callbacks.md](callbacks.md#511-framing-and-registration) | Q28; callbacks.md Q1, TC1, TC3 and TC5; ADR 0015 |
+  | 9 | IronAFS's own rules, which read no fact about a peer: 5.2, 5.3, 5.4, point 16, 5.5, points 6, 7 and 9, 5.7, point 12's rules on hearing and timeouts and point 13, 5.9, points 4 and 9, 5.11, 5.12, sections 6 and 7, for the parts that rows 1 to 7 use | narrowed | `[OWN]` and decisions | The outgoing machine keeps fixed counters. Count matched ABORTs per connection, including a valid match when the same input's stamp ends the call by the deadline or T. After an earlier end the ABORT is `unmatched`. Each source has unmatched and over-rate counts and one bucket per awake second. Events, latches, report ticks, reclamation, merging and hints wait for the wider driver. Both direct owners use a fixed local generation and the [turn in seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface) for 5.12, point 3. Each role uses the fixed source table, awake bucket and aggregate fallback of 5.2 and 5.9, point 4. Count other drops in fixed aggregate slots. The owner alone counts pre-lookup drops, once each. While admission is closed, count incoming starts as `no_service` and other incoming frames as `unmatched`. Count a matched ABORT once even if the owner overrides the verdict. Count socket hints in bounded totals in the owner. Count a local Acceptor send refusal as `acceptor_reply_refused`, separate from peer slot, byte and quota refusals and the service's `reply_refused`. Keep these counts in process | Q6, for the driver |
 
   Still due under #55: ADR 0006's test 14 at the test cell, the
   sender-dependent cases in #236 and the keepalive receipt on #81. Q26
@@ -4340,7 +4399,7 @@ fields and comparisons.
     isolated host measurements for the rest. A scripted socket error
     checks owner behaviour only. The rest of Q6 still blocks the other
     driver paths. The lab mount shows them on the exact revision that
-    runs, under its paragraph in ADR 0015.
+    runs, under its paragraphs in ADR 0015.
 - **Q7. Strength and shape of the reachability test.** IronAFS starts
   serials at 1, so a forged connection can pass with a guessed echo
   (5.10, point 7). Compare the replies and echoes for the 46-byte plain
@@ -4586,17 +4645,57 @@ fields and comparisons.
     first contact for one release on one IPv4 path.
     Callbacks 5.1.1, point 2 gives the core fence requirements for any
     reachable real-server read.
-  - **Still open.** The other server-role paths in 5.2, 5.4 to 5.12
-    and section 6, and every path that retains or serves
-    callback-dependent state, wait for the complete Q28. Settle
-    how breaks lost before Rx, dropped at a limit or left incomplete
-    fence an in-flight fetch, a cached serve and its binding submission,
-    with the known-server and before-drop rules of C31 and ADR 0015.
-    Also settle multipart receive and reply, higher starts and
-    completion under their ACK forms, and budgeting each possible
-    socket attempt on that wider path. Use A12, A13, A14 and the
-    callback specification's TC2, and measure real loss and multipart
-    behavior at both ends. An isolated run opens no ship gate on its own.
+  - **Single-threaded mount.** The run-wide count in
+    [callbacks.md](callbacks.md#the-single-threaded-mount) covers
+    observed loss. In the fresh path without keepalives, drop a break
+    and every repeat before Rx, including at a full receive buffer, and
+    separately exercise the loss reports the build can receive. Include
+    idle and in-flight loss, the last drain and a short suspend. Capture
+    both ends through the next completed call. Show which losses are
+    visible before claim, including when the drop report needs a later
+    datagram. An empty receive proves only that the socket is drained.
+    The model marks unreported loss as lost and refuses success.
+    Observed loss crosses earlier proof before claim. Unreported loss
+    and an unobserved suspend under 1 s still owe evidence. Until the exact
+    build can detect or rule out such loss before claim, no reachable
+    read rests on this case. For the lab mount alone, ADR 0015,
+    "Prerequisites", states what the request in progress can then
+    return, and until when.
+    A new server-backed request fetches its evidence afresh or fails.
+    For a local kept page, see [ADR 0019](../adr/0019-kept-listings-lab-trial.md#consequences)
+    and [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+    TC2 still supplies A14 and ADR 0015, row 5 for trust without a cap.
+    Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. Row 3 still
+    needs total work, packet and byte bounds, including what a forged
+    address can draw. Under a stated load of strangers and one hostile
+    known server show that other servers' breaks and replies to our
+    calls arrive in time. Include full buffers, bursts and a drain at its limit.
+    The lab mount serves while idle only as ADR 0015, "Prerequisites",
+    allows. Idle service in any other build, reachable admission and
+    further wire forms each need their own qualification.
+  - **Open specification item: reachable daemon callback losses.**
+    The wider rules and admission stay gated. The hold, pause, tick
+    and reservations must establish these properties:
+    - Stopping reads on any socket covers every source and both
+      families, before the stop and before reading resumes.
+    - A second loss before the next advance fences fetches and keepalives
+      in flight and kept answers recorded since the first loss, including
+      before confirmation.
+    - Before freeing or dropping an incomplete request, a start refused
+      for its form, a BUSY-dropped higher start or a local-limit drop,
+      fence everything that input could cover. Every such advance reaches
+      the install, kept-use and binding-submission checks.
+    - Strangers cannot consume the overload budget for known servers.
+      Neither strangers nor one hostile known server can stop reads of
+      other known servers. Bound socket attempts on the wider path too.
+    - Feedback acknowledges no request whose effect is unrecorded.
+      On ingress without a valid clock sample, preserve the
+      before-discard fence and refuse time-dependent work.
+    - Scope inferred from an address requires a current map maintained
+      on the receiving thread. Unresolved scope widens.
+    Qualify loss before Rx through TC2, and qualify multipart and
+    higher-start wire behavior under Q1. These are requirements for
+    resolving Q28, not daemon implementation rules.
 
 - **Q29. Outgoing calls.**
   - when permitted by 5.7, point 16, the last ACK of a call is sent once.

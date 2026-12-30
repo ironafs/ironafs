@@ -34,6 +34,9 @@ pub use listing::{
 };
 pub use send_limit::{Cutoff, SendLimit};
 
+/// The whole request of procedure 65538 (callbacks.md, 5.1.1).
+pub const IDENTITY_QUESTION: [u8; 4] = [0x00, 0x01, 0x00, 0x02];
+
 const CLOSE_BOUND: Duration = Duration::from_millis(50);
 
 /// A fence to apply before returning to the caller.
@@ -116,7 +119,6 @@ pub struct Owner<'a, D> {
     service_lost: bool,
     veto: bool,
     identity: Arc<()>,
-    question: &'a [u8; 4],
     margin: Duration,
     budget: usize,
     active: Option<Active<'a>>,
@@ -126,9 +128,7 @@ pub struct Owner<'a, D> {
 
 impl<'a, D: Datagram> Owner<'a, D> {
     /// Composes a fixed-generation direct owner and its callback service.
-    /// The caller provides the exact identity request, and the byte and
-    /// hand-off limits for this owner. Pass the hand-off margin and then the
-    /// in-flight byte budget in `limits`.
+    /// Pass the hand-off margin and then the in-flight byte budget in `limits`.
     ///
     /// # Errors
     ///
@@ -139,7 +139,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         random: &'a dyn Rng,
         local: Local,
         policy: Option<Policy<'a>>,
-        service: (&'a [Procedure<'a>], &'a [u8; 4]),
+        procedures: &'a [Procedure<'a>],
         limits: (Duration, usize),
     ) -> Result<Self, BadService> {
         Ok(Self {
@@ -148,11 +148,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             random,
             local,
             policy,
-            question: service.1,
             margin: limits.0,
             budget: limits.1,
             machine: Machine::new(),
-            acceptor: Acceptor::new(ServiceId(1), service.0)?,
+            acceptor: Acceptor::new(ServiceId(1), procedures)?,
             links: BTreeMap::new(),
             allowed_endpoints: None,
             send_limit: None,

@@ -21,8 +21,15 @@ C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended
 2026-12-29 (#625), it also lets the lab mount keep a table of kind-call failure
 records (C20, point 1).
 Amended 2026-12-28 (#626): C5, point 5.
-Proposed amendment and partial supersession 2026-12-29 (#634), by [ADR 0020](0020-personal-read-only-mount.md),
-for the personal Linux mount only.
+Amended 2026-12-29 (#632): C5, point 5.
+Amended 2026-12-29 (#633): C4, C7, C11 and C27.
+Amended 2026-12-29 (#498): C4 and C37.
+Amended 2026-12-29 (#240): C37, point 1, and O45, point 3.
+Amended 2026-12-29 (#555): L7, point 3, and L37, point 1.
+Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
+2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
+Proposed amendment and partial supersession 2026-12-29 (#634),
+by [ADR 0020](0020-personal-read-only-mount.md), for the personal Linux mount only.
 
 ## Context
 
@@ -413,7 +420,7 @@ Each decision's mark is in its part.
 - C34: Addresses and IPv6
 - C35: Security classes and their order
 - C36: Performance choices made at the start
-- C37: Three clocks behind one seam
+- [C37: Three clocks behind one seam](0004-architecture-1-core.md#c37-three-clocks-behind-one-seam)
 - C38: Time is 64-bit inside; wire times are converted in one place
 - C39: Threads and locking
 - C40: One credential context, built from what the OS attests
@@ -516,7 +523,7 @@ Each decision's mark is in its part.
 - O42: Backups, images and clones
 - O43: Release and support policy
 - O44: Generated troubleshooting reference and runbooks
-- O45: A deterministic whole-system simulator
+- [O45: A deterministic whole-system simulator](0004-architecture-3-operations.md#o45-a-deterministic-whole-system-simulator)
 - O46: The acceptance rule
 - O47: Model-based, property and fuzz tests
 - O48: Interoperability and acceptance cases
@@ -623,6 +630,128 @@ invariant.
 
 ## Review
 
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) records its
+exceptions to this architecture in its supersession sweep.
+
+- **Amended 2026-12-29 (#498): C4.3, C4.7 and C37.** A safe
+  driver reuses the lab adapter without giving the OS bindings a dependency
+  or adding host time to #239's shared primitives. Keeping the adapter in
+  the executable would require sharing or moving it when the daemon arrives.
+  Evidence inspected at `6a2e969b`: the lab adapter, `ironafs-time`'s
+  seam and #497 wait evaluation, the Linux raw reads and the xtask checks.
+  C4.3 adds the driver row and its edges, with the OS edge target-gated. C4.7 names the production
+  `Clock`'s home. C37.2 states the raw pairs and wall conversion. C37.8
+  adds the wrapper's surface, instance rules, wait constructors, startup
+  and refusal count. C4 and C37 add triggers.
+  The sweep searched `0004`, `C4.7`, `C37`, production clock, clock adapter,
+  `read_clock`, `Waker`, condition variable, `IMPLEMENTERS` and the wake
+  tests, and `SystemTime`. It covers the ADR index, seams and its trigger links and Q16,
+  first mount, testing's benchmark edge and trigger link, and the
+  opaque-reference quote. DNS, keepalive, VFS and wire-time link to C37's
+  triggers. ADR 0005 covers the raw bindings. Historical
+  evidence retains its original implementation. The driver change updates
+  `crates/ironafs-time/src/lib.rs`'s crate documentation,
+  `crates/xtask/src/seams.rs`'s `IMPLEMENTERS` row and
+  `crates/ironafs-rx-lab/src/clock.rs`'s adapter header as the code moves.
+  The maintainer supplies the driver at composition. Contributors and
+  their agents use the seam. Bots enforce the graph and source rules when
+  the driver is built (seams §9).
+  C4 and C37 stay Working. The owner accepts the amendment by approving
+  its merge. The [review record](../reviews/2026-12-29-498-clock-home.md)
+  gives the seats, each round and its dispositions.
+
+- **Amended 2026-12-29 (#555): L7.3 and L37.1, both Working.** L7.3 withdraws
+  “fails every access”. FM26 showed cached reads after abort with a live
+  server. The old mount still stays until replacement is ready. L37.1
+  replaces the hosted kernel flavour with qualified booted builds:
+  #554 and #632 recorded different builds on one label. See
+  [FM22–FM26](../specs/fuse-codec.md#121-observed-behaviour),
+  [#554](../reviews/evidence/554/README.md#the-hosted-runners) and
+  [#632](../reviews/evidence/632/README.md). The
+  [review record](../reviews/2026-12-29-555-binding-end.md) gives the rounds,
+  the departure and the evidence still owed. Owner approval: by merge.
+  - **Sweep.** Search ADR 0004, L7 and L37, and the old phrases about
+    every access, dead mounts and the hosted kernel flavour. Checked
+    README.md, the layer Consequences, VFS Q11, the first mount and
+    specification index, and codec Q11. The per-account criteria record
+    the L7.3 residual beside the original IC8.6 falsifier and qualify
+    venues by booted build (T-L7, IC8.6, IC16.6 and per-row evidence);
+    DF5a and DF5b align the completion wording. Their change trail
+    distinguishes these draft edits from the accepted revision.
+    Earlier review and probe records describe the decision or venue as
+    it stood at their pin. The Linux ABI target list still names the
+    same architectures; it makes no claim about a booted build.
+  - **Maintainer.** Approve the exact Working text and claim only measured
+    builds. Keep the cache residual in site-facing restart claims.
+  - **Contributors and agents.** Qualify a forced detach by mount identity
+    and record what remains readable. Attach booted-build evidence to
+    every kernel claim and repeat the applicable cases on a changed build.
+  - **Bots.** Smoke jobs keep their four labels. Evidence and release gates
+    use the recorded build, never a label as a substitute. Any automation
+    change and kernel qualification evidence are owed with implementation.
+- **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
+  the process account in the pure leaf `ironafs-budget`. C7.1
+  specifies the `ironafs-vfs` re-export. FUSE reaches those types through
+  its allowed direct edge to VFS under L1. The owner
+  accepts the amendment and the re-export by approving the merge.
+  C11.10 and C27.4 state how one context is
+  charged and when separate accounts and quotas start. The
+  [specification](../specs/process-byte-account.md) gives the capacity
+  contract and the alternatives. Sweep terms were `ADR 0004`, `C4.4`, `knows nothing of AFS`,
+  `allowed dependencies`, `C7, point 1`, `pinning context's budget`,
+  `Every physical byte`, `cache.size_max`, `coverage` and `MAX_PENDING`.
+  Checked the core and layer ADRs, crate manifests and `deps.rs`, plus the
+  Rx, seams, VFS, configuration, FUSE codec, mount, testing and index
+  specifications. Composition supplies the account. Contributors pass its
+  types through permitted edges. The dependency checker
+  and the coverage table of the testing specification carry the crate's rows.
+  The [review record](../reviews/2026-12-29-633-byte-account.md) gives the
+  seats, each round and disposition, the whole-change reads and the peak
+  figures.
+- **Amended 2026-12-29 (#632): C5, point 5.** Adds the finite Linux
+  mount wait of ADR 0005 sheet 31 (`linux-poll-mount`). This amendment
+  approves the call kind alongside row 31, its ordered Linux header
+  list and [ADR 0018](0018-mount-poll-result-fuzz-target.md). Row 31
+  stays `approved`. C5 stays Working. The owner accepts this amendment
+  by approving its merge.
+  - **Sweep.** Searched `C5, point 5`, `sheet 30`, `sheet 31` and
+    `#632`. C5.5, the architecture status and the ADR index record
+    the new call. The direct socket caller stays under row 30 and
+    scheduling 5.4, point 5. Scheduling 5.7a covers the driver
+    that can serve all of row 31's roles. The coding standards'
+    core blocking exception continues to describe the row 30 caller.
+  - **Actors.** The maintainer accepts the amendment by merge.
+    Contributors and agents use the closed list and keep core wait
+    boundaries. The OS check compares the staged inventory to
+    ADR 0005 and applies the native ABI obligations on implementation.
+    Both repair reviews passed at `93ab0623`. Criterion 1's hosted
+    evidence and the verdicts are in the
+    [#632 review record](../reviews/2026-12-29-632-one-mount-wait.md).
+
+- **Amendment, 2026-12-29 (#240).** C37, point 1, assigns the request
+  deadline's clock. O45, point 3, states when a request completes if
+  suspend crosses its deadline. Evidence: C39, point 3, and
+  [vfs-contract.md](../specs/vfs-contract.md#58-the-request-table-deadlines-and-the-completion-owner),
+  5.8, points 2, 4 and 10, agree with the simulator ordering in
+  [seams-and-scheduling.md](../specs/seams-and-scheduling.md#56-the-scheduling-model-under-the-simulator),
+  5.6, point 7. See their 10.5 cases for the clock and suspend order.
+  Review rounds and revisions:
+  [review record](../reviews/2026-12-29-553-240-idle-and-stop.md).
+  Owner approval: by merge.
+  - Sweep: searched ADR 0004, C37, O45, #240, Q1, Q3 and the old wording.
+    Updated both indexes, `vfs-contract.md` sections 1, 2, 3, 5.8, 9,
+    10.5, 11 and Q1, and `seams-and-scheduling.md` sections 2, 5.4,
+    5.6, 10.5, 11 and Q3. Updated citations or triggers in
+    `first-read-only-mount.md`, `testing.md`, `dns-client.md`,
+    `keepalive-and-server-time.md` and `wire-time.md`. Updated the
+    clock comments in `crates/ironafs-time/src/lib.rs`,
+    `crates/ironafs-time/src/instant.rs` and `crates/ironafs-os/src/clock.rs`.
+    C37, point 4's “every boot-clock deadline” includes request deadlines
+    (VFS 5.8, point 4). Checked C39, ADR 0005's clock context and ADR 0015,
+    row 5. Earlier review records retain their evidence.
+  - Actors: the maintainer, contributors and their agents, and bots all
+    use the amended points in the same binding and simulator checks.
+
 - **Proposed amendment, 2026-12-29 (#634).** [ADR 0020](0020-personal-read-only-mount.md) records the scoped Firm
   exceptions, including O19 points 1, 3, 5, 6 and 7, the gates and the
   sweep. Working lines
@@ -631,7 +760,7 @@ invariant.
   and .5, and the Working parts of O19 describe their personal branches. Revisit those
   branches if the one-user, single-volume, stateless and unmanaged
   boundary changes or its qualification fails. Inspected at `569afcbd`.
-  Independent reviews pending.
+  See the [review record](../reviews/2026-12-29-634-personal-mount.md).
 
 - **Amended 2026-12-28 (#626): C5, point 5.** Adds the bounded Linux
   socket readability wait of ADR 0005 sheet 30 (`linux-poll-read`).

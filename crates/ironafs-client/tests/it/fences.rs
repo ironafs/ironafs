@@ -457,11 +457,11 @@ fn publication_drain_counts_hints_and_pre_lookup_drops_without_routing() {
     script.read(reply(2, b"late"));
     assert_eq!(
         site.publish([&plan, &result], &Flag::default(), |_| true, 7),
-        Ok(7)
+        Err(PublishError::Stale)
     );
     assert_eq!(script.unread(), 0);
     assert_eq!(site.socket_hints(), 1);
-    assert_eq!(site.suspect_count(), 0);
+    assert_eq!(site.suspect_count(), 2);
     assert_eq!(site.acceptor_reply_refused(), 0);
     assert_eq!(site.outgoing_counts().dropped(DropReason::TooShort), 1);
     assert_eq!(site.incoming_counts().dropped(DropReason::UnknownType), 1);
@@ -482,6 +482,9 @@ fn publication_drain_counts_hints_and_pre_lookup_drops_without_routing() {
     site.turn();
     assert_eq!(script.writes(), writes);
 
+    let plan = ticket(&mut site, &script, fs, 3, deadline, None);
+    let result = ticket(&mut site, &script, fs, 4, deadline, Some(&plan));
+    let writes = script.writes();
     let mut wrong_service = callback(1);
     wrong_service[27] = 2;
     script.read(wrong_service);
@@ -489,7 +492,7 @@ fn publication_drain_counts_hints_and_pre_lookup_drops_without_routing() {
         site.publish([&plan, &result], &Flag::default(), |_| true, 7),
         Err(PublishError::Stale)
     );
-    assert_eq!(site.suspect_count(), 1);
+    assert_eq!(site.suspect_count(), 3);
     assert_eq!(site.incoming_counts().dropped(DropReason::NoService), 0);
     assert_eq!(
         site.incoming_counts()

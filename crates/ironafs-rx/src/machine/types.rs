@@ -8,7 +8,9 @@ use core::time::Duration;
 use ironafs_time::{AwakeInstant, Deadline, Stamp};
 
 use super::call::deadline_failure;
-use crate::{AddrFamily, ConnId, EndpointGeneration, Peer, Reply, ReplyEvidence, ServiceId};
+use crate::{
+    AddrFamily, ConnId, EndpointGeneration, Peer, Reply, ReplyEvidence, ServiceId, packet::Frame,
+};
 
 /// The receiving or sending socket's family and generation.
 pub type Local = (AddrFamily, EndpointGeneration);
@@ -78,6 +80,13 @@ pub enum Input<'a> {
         peer: Peer,
         /// Datagram bytes.
         bytes: &'a [u8],
+    },
+    /// Process a frame already decoded for role dispatch.
+    ReadFrame {
+        /// Receiving socket.
+        local: Local,
+        /// Borrowed frame for the outgoing role.
+        frame: Frame<'a>,
     },
     /// End live calls for a failed sample.
     ClockFault,

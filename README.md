@@ -143,8 +143,8 @@ decision ([part 2](docs/adr/0004-architecture-2-os-layers.md), L15).
 **Planned platforms** ([part 2](docs/adr/0004-architecture-2-os-layers.md),
 L37 to L39):
 
-- tier 1: Ubuntu 24.04 and 26.04 (x86_64 and aarch64), on the kernels of
-  GitHub's hosted runners; macOS 27 on Apple silicon; Windows 11 Pro 26H2
+- tier 1: Ubuntu 24.04 and 26.04 (x86_64 and aarch64), on qualified hosted
+  kernel builds; macOS 27 on Apple silicon; Windows 11 Pro 26H2
   (x64), in a workgroup at first;
 - tier 2: Windows 11 Pro 26H2 (Arm64), in a workgroup at first; Windows 10
   Pro 22H2 (x86_64), in a workgroup, SMB only, with Extended Security
@@ -193,6 +193,7 @@ The client crates, under `crates/`, and what each holds now:
   the control schema's digest and for opaque references.
 - `ironafs-time`: the clock and randomness interfaces and the 64-bit time
   types. Interfaces and types only.
+- `ironafs-budget`: the pure process byte account and its reservation receipts.
 - `ironafs-vfs`: the contract between the core and the platform layers: its
   values (capabilities, names, attributes, errors, extensions and
   invalidations) and the operations of the read-only milestone. The

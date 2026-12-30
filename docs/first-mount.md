@@ -19,7 +19,8 @@ One request runs at a time. Each operation served by the client gets a
 asleep. If three requests are ahead of yours, it may wait through four such
 deadlines, plus the work between calls. The helper ends the serving process
 if startup through INIT, one request, or shutdown takes 30 seconds of running
-time. Time spent asleep does not count against the helper. An interrupt is
+time. Time spent asleep does not count against the helper, and it cannot act
+while the process is stopped. An interrupt is
 read and ignored after the request in progress has finished.
 The lab mode also has a separate process cutoff under the lab limits.
 

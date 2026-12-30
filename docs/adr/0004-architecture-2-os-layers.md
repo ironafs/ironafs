@@ -400,7 +400,8 @@ journal behind it are C9 and C29.
 **Working.** Revisit if: crash tests prove that every outstanding request
 either completes once or fails explicitly across a daemon restart (then
 `/afs` may survive a restart), or a tier 1 distribution's confinement
-blocks the direct mount.
+blocks the direct mount. Also revisit if a qualified-build test finds a
+different post-abort cache or request result.
 
 For the personal build, one parent mounts and unmounts at the approved
 target. The worker drops privilege before reading settings or serving.
@@ -412,10 +413,16 @@ See [ADR 0020](0020-personal-read-only-mount.md).
 2. `ironafsd` runs under its own user, sandboxed, with `NoNewPrivileges`.
    There is no setuid helper and no edit to the system's FUSE configuration.
    `/afs` is hidden inside the daemon's own sandbox.
-3. **No transparent recovery at first.** If the daemon exits, the old
-   connection is aborted. The dead mount stays and fails every access until
-   the replacement is ready. Open files and working directories stay on the
-   dead connection.
+3. **No transparent recovery at first.** If the daemon exits, abort the
+   old connection. It fails waiting and new requests to that connection
+   [E72, “Control filesystem”]. The dead mount stays until the replacement
+   is ready. Open files and working directories stay on the old connection.
+   With the server alive, a cached page remained readable through an
+   existing descriptor and shared mapping after abort (FM26). #554 did not
+   measure cached reads after server exit or forced detach after a kill
+   request (first-read-only-mount.md, F98). Connection end alone proves
+   neither purge nor revocation
+   (C15, C16).
 4. Detach and replacement are serialised over an empty, access-denied mount
    point. A no-gap replacement (mount-beneath) is used only where the kernel
    and the namespace layout are verified. **Residual:** where mount-beneath
@@ -433,8 +440,8 @@ See [ADR 0020](0020-personal-read-only-mount.md).
 
 Why: the helper's limits do not bind a root mount `[DES-035]`, and
 `NoNewPrivileges` would defeat a setuid helper anyway `[DES-041]`
-`[PLT-059]`. A dead mount that fails loudly is safer than a path that
-silently shows the local disk `[DES-036]`. Mount-beneath needs Linux 6.5
+`[PLT-059]`. Leaving the old mount in place avoids exposing the local
+path during recovery `[DES-036]`. Mount-beneath needs Linux 6.5
 `[DES-037]`.
 
 ### L8. macOS uses FSKit on macOS 27 and later, Apple silicon only
@@ -1618,15 +1625,21 @@ hope, not a commitment.
 ### L37. Tier 1 targets
 
 **Working.** Revisit if: a hosted runner image is retired or replaced, a
-vendor moves a servicing date, or a row fails qualification.
+vendor moves a servicing date, or a row fails qualification. Also revisit
+if an image or label changes the booted kernel and the new build cannot
+meet the row's qualification.
 
-1. **Ubuntu 24.04 and 26.04, x86_64 and aarch64, on the hosted runners'
-   kernel flavour.** The mount smoke runs on every change on the four
+1. **Ubuntu 24.04 and 26.04, x86_64 and aarch64, on qualified hosted kernel
+   builds.** The mount smoke runs on every change on the four
    GitHub-hosted labels (`ubuntu-24.04`, `ubuntu-24.04-arm`, `ubuntu-26.04`,
    `ubuntu-26.04-arm`;
    [runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).
-   Each run records the image, the booted kernel and the active
-   confinement. Release jobs install the exact artefacts being shipped.
+   Each run records the label, image, architecture, exact booted kernel
+   build and active confinement. A label can boot different builds with
+   the same image. Mount evidence qualifies the recorded build in its
+   venue; rerun the applicable cases before claiming a different build
+   (FUSE codec 13, Q11; #554 and #632). Release jobs install the exact
+   artefacts being shipped.
    Ubuntu's generic kernels are candidates until tested on a native kernel.
    Standard maintenance ends in May 2029 and May 2031 `[PLT-042]`. When the
    24.04 image is retired, that row moves to a self-hosted runner or a
@@ -1903,9 +1916,11 @@ excluded by the overview's constraint.
 - **What an existing AFS user will notice.**
   - Linux: set-uid programs in AFS do not gain privilege, and device files
     do not appear (L3). Shared mappings fail, and private mappings work
-    only on kernels that pass the mapping gate (L4, C15). `/afs` goes dead
-    until remount if the daemon crashes, and without mount-beneath root
-    can see the empty local directory while it is replaced (L7).
+    only on kernels that pass the mapping gate (L4, C15). After a crash,
+    `/afs` retains the old mount until replacement. Abort fails requests to
+    the connection. With a live server, cached pages survived abort (FM26);
+    after server exit this remains unmeasured. Without mount-beneath root
+    can see the empty local directory during replacement (L7).
   - macOS: each user has their own mount, `/afs` may be a per-user link or
     absent (L10), locks are local to the machine (L33), and the layer is
     read-only if no error-reporting commit exists (L12). An editor that

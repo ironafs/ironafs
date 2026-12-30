@@ -23,27 +23,23 @@ mod abi;
 use core::ffi::c_int;
 use std::os::fd::{AsRawFd, BorrowedFd};
 
+use crate::linux_poll_layout::poll_layout_matches;
 use crate::poll_read::{PollRead, PollReadError, checked, classify_error};
 use abi::{POLLERR, POLLHUP, POLLIN, POLLNVAL, nfds_t, pollfd};
 
 #[cfg(test)]
 mod tests;
 
-// The layout `struct pollfd` has on every allowlisted 64-bit Linux target
-// (glibc and musl alike; `check-abi` proves each field's offset and type),
-// and agreement between the proved ABI flags and `poll_read::checked`'s
-// bitmasks.
-const _: () = assert!(
-    size_of::<pollfd>() == 8
-        && align_of::<pollfd>() == 4
-        && core::mem::offset_of!(pollfd, fd) == 0
-        && core::mem::offset_of!(pollfd, events) == 4
-        && core::mem::offset_of!(pollfd, revents) == 6
-        && POLLIN == crate::poll_read::POLLIN
-        && POLLERR == crate::poll_read::POLLERR
-        && POLLHUP == crate::poll_read::POLLHUP
-        && POLLNVAL == crate::poll_read::POLLNVAL
-);
+const _: () = assert!(poll_layout_matches(
+    [
+        size_of::<pollfd>(),
+        align_of::<pollfd>(),
+        core::mem::offset_of!(pollfd, fd),
+        core::mem::offset_of!(pollfd, events),
+        core::mem::offset_of!(pollfd, revents),
+    ],
+    [POLLIN, POLLERR, POLLHUP, POLLNVAL],
+));
 
 /// Waits until `socket` is readable or 1 ms elapses.
 ///

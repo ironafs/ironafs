@@ -28,8 +28,10 @@ and callback-cache machinery wait for [rx.md](rx.md), Q28.
 
 ## 1. What this implements
 
-See [ADR 0020](../adr/0020-personal-read-only-mount.md) for the proposed personal mount’s model transport and
-run scope. ADR 0015’s prerequisites still govern callback admission.
+[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes a personal
+mount with a model transport. It uses ADR 0015’s ordinary prerequisites.
+The kept-proof allowance under “The single-threaded mount” is for the
+ADR 0019 lab trial.
 
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR):
 
@@ -523,10 +525,12 @@ is broken.
    | Any other number or length | Read only the number if present `[OWN]` | Discard silently `[OWN]`. Unsupported abort evidence is MISSING (Q3). |
 
    **What a fresh read means.** Take each fileserver status, name lookup
-   (including absence), listing and data from RPCs of that request;
-   discard the promise words. Keep no reusable status, negative
-   entry, data, listing, fetch or grant derived from it, including in
-   the OS. Use zero entry and attribute lifetimes, direct file I/O and
+   (including absence), listing and data from RPCs of that request.
+   In the lab trial of ADR 0019, use the
+   [last check for a local kept page](first-read-only-mount.md#52-one-request-from-the-device-to-the-device). Discard the promise words and keep
+   no reusable status, negative entry, data, listing, fetch or grant
+   derived from the request, including in the OS, subject to
+   [the trial's retained proof](cache.md#56-states-and-ordering). Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
    location keeps C33's own rules.
    [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
@@ -538,7 +542,9 @@ is broken.
    its open's location evidence for each volume on that chain. For the lab
    mount under ADR 0015, ADR 0016 point 3 also permits the bounded table of kind-call
    failure records of first-read-only-mount.md, 5.10, point 1. The records
-   only suppress optional kind calls.
+   only suppress optional kind calls. With idle service the lab mount also
+   keeps the bounded state of [the single-threaded mount](#the-single-threaded-mount),
+   as ADR 0015, "Prerequisites", allows.
    For every page of a listing, the empty last one too, fetch the listing and
    authority afresh (C22, point 6). A page that continues a listing fails with
    `Stale` if the directory changed; one from the start begins anew
@@ -575,17 +581,10 @@ is broken.
    `\` as `\\`. Write each octet below `0x20`, equal to `0x7f` or at
    least `0x80` as `\xHH` with lower-case hex digits.
 
-   - **Before dropping a read.** While admission is open or closing,
-     advance the run-wide fileserver suspect count once for every
-     possible initiator DATA before source validation, routing or a
-     drop. Use the type and direction octets even in malformed or
-     oversized input. Treat DATA with missing direction as suspect.
-     The sole exception is the exact 65538 question above in a
-     32-octet datagram on service 1, index 0, channel 0, sequence 1,
-     with a call number from 1 through 2³¹ − 1 and flags `0x05` or
-     `0x07`. Sample just after each datagram. On a good sample apply
-     this check first, then route the datagram. If the sample fails,
-     advance once while open or closing, give both Rx machines
+   - **Before dropping a read.** Sample just after each datagram. On a
+     good sample apply the [packet rule below](#which-datagrams-raise-the-count),
+     then route. If the sample fails, advance once while open or closing,
+     give both Rx machines
      ClockFault and discard the octets. If the count or period cannot
      advance, latch the lasting veto in
      [seams](seams-and-scheduling.md#54-the-rpc-interface), point 4,
@@ -624,7 +623,10 @@ is broken.
    lab mount use the first-read path only as their paragraphs in ADR 0015,
    "Prerequisites" allow. The mount uses its own binding and idle rules
    ([first-read-only-mount.md](first-read-only-mount.md), 5.10 and 5.11).
-   C16 fences reads in flight even with no cache:
+   C16 fences reads in flight even with no cache. A mount that also
+   services calls while idle uses the [run-wide count below](#the-single-threaded-mount)
+   at the same receive, settlement and submission boundaries.
+   For the daemon:
 
    - Record the fetch's fence at send (object and volume break counters,
      server suspect epoch, socket pause and clock resume generations).
@@ -651,6 +653,15 @@ is broken.
    break, including in the bounded-revalidation branch. Retaining
    anonymous file data for reuse also requires revisiting C20.
    In-flight and submission fencing are required before reuse begins.
+
+   In the lab trial of ADR 0019, require the single-threaded mount
+   bullet of [Rx Q28](rx.md#13-open-questions), shown on the exact
+   revision with retained proof through installation and claim under
+   [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+   The trial has one idle owner, one endpoint and one in-process
+   binding in the isolated lab. The wider daemon paths for loss,
+   overload and binding submission are absent. This exception covers
+   only the trial's images and grants.
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -663,6 +674,113 @@ is broken.
 4. **The procedure number** is the first 4 bytes of the request. A
    request shorter than 4 bytes has no procedure number: it is discarded
    (5.7, point 3).
+
+#### Which datagrams raise the count
+
+On either first-read path, apply this table in order on a good clock
+sample while admission is Open or Closing. Count a datagram once,
+before Rx classifies, acts on or drops it. Read type and direction from the received prefix
+([rx.md](rx.md), 5.1, points 1 to 3). A failed sample follows point 2
+or the mount's stop rule. Loss, time and change events count separately.
+
+| Received | Count | Evidence and near miss for each exclusion |
+|---|---|---|
+| Exact identity question: untruncated 32 octets, DATA type 1, flags exactly `0x05` or `0x07`, sequence 1, channel 0, call number 1 through 2³¹ − 1, service 1, index 0, user status 0, bytes 24–25 zero and body `00 01 00 02` | Does not raise the count | SR4 and CB1 show the question. Rx SA14–SA17 support the zero fields and clear bits. Change sequence to 2. |
+| Type present and `0x02` (ACK, including PING) | Does not raise the count | Rx SA1, SA8, SA19–SA25 and SC10–SC14 show ACK framing and feedback. Change type to `0x03`. |
+| Type present and `0x04` (ABORT) | Does not raise the count | Rx SR1, SR4 and Q1 row 7 show the ABORT code and call placement. Change type to `0x05`. |
+| DATA with direction present and acceptor, with bits `0x10`, `0x20`, `0x40` and `0x80` clear | Does not raise the count | Rx SA1 and SA8–SA9 show type and direction. SA13–SA14 show the clear bits. Rx 5.4, point 7 separates call directions. Set the initiator bit on a non-identity reply. |
+| Everything else, including a missing type, any other type, DATA with missing direction, and jumbo-marked DATA in either direction | Raises the count | A complete receive too short for type counts too. SA1 and SA8 establish the header for observed forms. |
+
+Rx 5.1, point 2 and 5.4, point 7 restrict call bytes to DATA in
+IronAFS's receive path. ACK and ABORT effects follow Rx 5.7 and 5.9.
+Under Rx 5.7, point 14 the identity question is a whole sequence-1
+request in the incoming null-class service, even on
+a committed connection. Its four body octets identify the procedure.
+Rx Q1, row 8 still requires the reduced fixture under N31.
+
+Doubt raises the count. A further exception needs evidence under N31
+and proof that the complete packet, in its direction, connection and
+place in the call, is no break, no reset and no part of either. Source,
+route, size, a header service or security mismatch, and a guessed
+procedure in a jumbo body or later sequence prove none of that.
+
+#### The single-threaded mount
+
+An idle-service owner keeps no server answer, grant or callback trust between
+requests, subject to the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md)
+for images and grants. The lab mount uses this path only as ADR 0015,
+"Prerequisites", allows.
+Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
+and one local endpoint per run. Rebind requires first mount 5.10,
+point 3's terminal stop. Rx 5.10, point 11 covers idle replies.
+Daemon loss, overload and submission stay under Rx Q28.
+
+**One checked count for the run.** It survives admission periods. Apply
+each event before taking another input, using a result, or acknowledging,
+refusing, discarding or freeing the affected input. Count repeated events separately.
+
+| Event | When to raise |
+|---|---|
+| Receive | Apply the packet rule above at Rx 5.12, point 2, from every address. |
+| Loss | On a receive-loss report, and, where supported, before freeing an incomplete call or disabling reads while input can still arrive. These are separate events from the original receive. On resumption drain before sending a new validation or claiming an answer. |
+| Time | Compare every sample with the last checked sample. A rise in `Stamp.episodes` or `Stamp.doubt.boot` advances before work or expiry. These fields include changes detected by helpers. Apply the socket-gap rule below on every sample. |
+| Change | On observed changes to the client's own addresses or routes, a [checked incarnation difference](first-read-only-mount.md#56-where-the-volume-is), entry to Closing or service stop. |
+
+A receive-loss report is a receive error other than `WouldBlock` or
+`Interrupted`, counted once per error, or a new loss reported by the
+driver's drop counter where available. A full receive buffer can lose a
+break before Rx. A report carried on a later datagram takes
+effect on receipt. Name the loss source and network observer in the
+build's evidence. Without a network observer local changes go unseen (#97).
+
+**Socket gap.** Sample before each receive. Only a receive that returns
+`WouldBlock` supplies evidence, dated by that sample. Start the counting
+reference when the endpoint opens. A rise in `Stamp.doubt.boot` clears the evidence and
+resets the reference to that sample. On each sample use the later of
+the reference and the last evidence. If at least 1 boot second has
+elapsed, advance the count and make this sample the reference.
+
+Evidence is fresh if the boot doubt matches and
+`0 <= check.boot - evidence.boot < 1 s`. Require it at the guard of each
+first hand-off attempt and idle reply and at claim of a fileserver result.
+All other actions skip it, including ACKs, retransmissions, same-hold
+repeats after socket errors and local refusals without a fileserver result.
+Failure at the send guard gives `NotSent(SocketGap)` or discards the reply.
+This check replaces the daemon heartbeat here.
+
+**Request checks.** At first hand-off, after the guard sample and
+earlier-ticket checks, bind the fileserver ticket to the count, period,
+connection, permit, deadline and doubt. `WouldBlock` leaves it unsent.
+Recheck freshness and earlier tickets and bind afresh on the next attempt.
+Keep the handed ticket through post-send and retransmission.
+A planned send checks every earlier request ticket.
+Check tickets again on return before use and at claim, including
+for object-dependent errors. Plain location tickets use first mount
+5.6, point 7. That point also defines the trial's retained location
+proof. For a local kept page use
+[first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+Before claiming a fileserver result, drain to `WouldBlock`
+without sending, within first mount 5.10, point 5's budget. Apply the count
+rule to the final sample, then check tickets, authority and the live
+binding and claim before the one write, without another input or wait. A full drain
+fails the request. The retry rules are first mount 5.6, point 3 and
+5.10, point 2.
+
+| Case | Required result | Planted fault |
+|---|---|---|
+| Two resets | Start fresh validation after the first reset. The second crosses it, including silent 205. | Count only the first reset. |
+| In flight | Reject a result crossed by a break or a clock change first seen after hand-off, also on a repeat. | Replace the original ticket. |
+| Refused input | On both paths, vary each fixed identity field alone so it fails the table. Test unassigned flag bits on a reply, jumbo in both directions, each other type, a continuation without a procedure, missing type or direction and oversized initiator DATA. Use a stand-in for truncation before type (Rx 5.12, point 2). Change service or index on a break on an existing connection. Each crosses the ticket before any Rx action. | Use an unproved type, header or flag (jumbo included) as an exclusion, or classify after dispatch or drop. |
+| Break coverage | Forge a break naming the file being read and a reset. Also supply 65540 and repeat from an alternate or translated address. Each crosses a held ticket, including on silent discard. | Count only from known peers, or take 65540 as harmless. |
+| Harmless control | The same read succeeds with the exact question, a late ACK, an unmatched ABORT or an exempt duplicate reply in the final drain. The count stays steady even on discard. | Count every drop. |
+| Loss | Fill the buffer with harmless packets and lose a break before Rx, including at the last drain. A receive error other than `WouldBlock` or `Interrupted`, or a new drop report, advances before a later empty receive. It crosses a held ticket. Between requests compare the count. For unreported loss the model marks the read lost and refuses success. A completed lab read gives no loss proof for reachable use (Rx Q28). | Ignore a loss report or equate drained with loss-free. |
+| Flood | A full drain cannot claim a reply. | Treat the limit as empty. |
+| Clock gap | After 1 s idle, answer the waking question after an empty receive in that turn. Likewise send at startup. Hold 1 s from draw to guard, also after a blocked first send. Require `NotSent(SocketGap)` and no packet. Hold 1 s from sample to empty receive. The evidence is stale. Two 0.99 s steps without an empty receive count a gap. | Draw before receiving. Date evidence after receipt or refresh it on an advance. Reset at step entry. |
+| Blocked first send | Start fresh with idle service and a valid fileserver planning ticket. Let the first DATA send return `WouldBlock` once. Turn every 10 ms without a writable signal. At 100 ms inject an eligible 65538 question of the exempt shape as the only input. Answer it in that turn and send the retry at 1 s with the count unchanged. | Skip reads while first DATA is unsent. |
+| Boot doubt | Regress the boot clock after an empty receive. That evidence is gone, the count advances and the regressed sample starts the next gap. Require an empty receive with current boot doubt before a new hand-off. | Keep the evidence across the rise. |
+| Read gate | With stale evidence, 64 or 17 reads carried over and ACKs queued, send ACKs before and between batches. Completion in batch three ends the turn before `WouldBlock`. The next request sends only after an empty receive. Separately, expire a call due at entry before reading. Send a timer ACK due at an immediate empty receive before an idle reply. | Skip the entry or empty batch drain. Draw first DATA between batches. |
+| Clock fault | Fail a sample before work, at a send guard or during idle wait. Stop before discard and send no further packet. | Retry the wait or send. |
+| Change | A qualified incarnation difference advances at the location reply before use or rejection. An equal or missing value raises nothing. An observed route change, entry to Closing or stop advances and rejects a staged result. | Omit a required advance, or advance on an equal or missing location value. |
 
 #### 5.1.2 The allowlist
 
@@ -829,7 +947,7 @@ Other limits `[OWN]`:
 |---|---|---|---|
 | `cb.request_max` | 65 536 bytes | the request cap the service registers with Rx | `rx.in.request_ceiling` ([rx.md](rx.md), 5.2). Overload advances every affected key (rows O1 to O3). The largest break is MISSING (Q1) |
 | `cb.reply_max` | 1 024 bytes | the reply cap the service registers with Rx | the largest reply is `cb.identity.reply`; a small reply cap leaves Rx's per-peer budget to requests |
-| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | a work unit is one file id applied in one cell: one indexed lookup of that file id in the node table, and one counter change per context that holds it, so its work is bounded by the cache's count of contexts (#91); the genuine rate of a server's breaks is MISSING (Q4) |
+| `cb.rate.key_units` | 4 096 work units per second | the rate at which one server key's break-class calls are processed at once; identity-class calls are not charged (5.6, point 8) | charge at least one unit per file id and cell, with bounded index and notification work (5.4, point 6); the genuine rate of a server's breaks is MISSING (Q4) |
 | `cb.rate.key_burst` | 8 192 work units | the bucket size for one server key | holds one break at `cb.callback.request`'s largest from a source whose servers are in one cell (2 731 units if a file id is 12 bytes) with room for more; a largest break looked up in four or more cells (1 + 2 730 × 4 = 10 921 units; three cells is 8 191, within the burst), rare, passes the burst and goes to the over-limit path (row B3), which covers it with a server-wide advance and never discards it |
 | `cb.rate.total_units` | 32 768 work units per second, burst 65 536 | all break-class calls from known servers together | bounds the callback thread's time per second, so breaks from one server cannot starve the others or the service's other work |
 | `cb.unmatched.table_entries` | 256 sources | the per-source table for sources that match no known server | a fixed table, as Rx's drop table ([rx.md](rx.md), 5.9, point 4); one aggregate entry beyond it |
@@ -889,18 +1007,25 @@ and nothing from the request is used beyond what the outcome names
    any field (xdr.md, 5.4, point 11): none has a source that shows a
    supported peer needs one. A CallBack that fails is malformed (rows M1
    and M2). Trailing bytes are a failure (xdr.md, 5.4, point 10).
-6. **File ids in a break.** Each named file id costs one work unit per
-   cell it is looked up in (5.2). Each is looked up in the
-   cache's node table of every context, in the cell of each server the
-   source could be; for a source that matches no known server, in every
-   cell `[OWN]`, since such a break can only suspend (C31's table, row
-   2) and a file id names no cell. A file id whose volume the client
-   holds a whole-volume promise for (5.1.3, point 3) breaks that volume
-   `[OWN]`. A file id whose vnode number is 0 breaks its volume `[OWN]`:
-   it can name no file the client holds, and reading it as the widest
-   scope can only lower trust; whether servers send such ids is MISSING
-   (Q1). A file id that matches no node and no volume changes nothing
-   and is counted (`break_unknown_fid`); nothing is created for it.
+6. **File ids in a break.** Look up live fence records, including
+   temporary records for uncached calls, by cell, server scope, volume
+   and full file id. Within that scope include every affected context
+   and credential generation. A known address selects every server it
+   could be and their cells. An unmatched address selects all cells and
+   server scopes for the named ids (C31, row 2). A vnode of 0 or a
+   matching whole-volume promise selects the volume's records instead
+   `[OWN]`; whether servers send vnode 0 is MISSING (Q1).
+   A missing node does not hide a fence record. Nodes and presentations
+   are used only to notify affected aliases after recording the change.
+   A true fence miss counts `break_unknown_fid` and creates nothing.
+
+   Charge at least one unit per id and cell. #91 sets the bound on
+   index probes, record visits and alias-slot visits per unit before
+   reuse is enabled `[OWN]`. Charge extra units before continuing. Determine coverage
+   within the request's reserved work before acknowledging it. If the
+   work runs out, take B3 for a known source or B4 for an unmatched
+   source. Widen the binding invalidation as well (5.6, points 7 to 9;
+   vfs-contract.md, 5.9, point 7).
 7. **No allocation for a refused or discarded call** beyond the record
    Rx's call already has `[OWN]`: points 1 to 4 read the request in
    place.
@@ -978,6 +1103,9 @@ point 7). The service never sends a datagram itself.
    and no work that grows with the input.
 
 ### 5.6 States and ordering
+
+The daemon uses these records and steps. The direct owner uses
+5.1.1 for its receive, loss and delivery fence.
 
 1. **The callback state record**, one per server key K `[ADR 0004 C32.1:
    Working]`, kept by the cache beside its server entry:
@@ -1086,6 +1214,13 @@ point 7). The service never sends a datagram itself.
    keeps the recorded tuple, and installing it never clears a break: the
    break's raised counter is already in the recorded tuple of any later
    fetch, and an earlier one fails.
+   The first-read lab path uses its run-wide ticket and the location
+   values of first-read-only-mount.md, 5.2 and 5.6. For the wider tuple,
+   reserve object and volume fence records before sending, even with
+   no node. Temporary records use the same table, keys and caps. The
+   call holds them through submission or discard. They cannot be
+   evicted while held. Refuse admission with `Busy` if no record fits.
+
    **The local volume epoch** `[OWN, under ADR 0004 C25.3: Working]`.
    - **Write path.** The incarnation specification (#78) writes a
      context's copy into the fence table in the same step, under the
@@ -1242,7 +1377,7 @@ point 7). The service never sends a datagram itself.
 
    This table is for the wider service. B2 replies and U1 refusals to
    unmatched sources use Rx's unverified-source budget (5.5). The
-   first-read evidence path answers only the sponsor's exact endpoint
+   sponsored first-read path answers only the sponsor's exact endpoint
    ([rx.md](rx.md), 5.10, point 11).
 
    | Row | Received | Effect | Reply |
@@ -1416,8 +1551,8 @@ wider service uses the following rules.
    the advance tick (5.6, point 7). A refusal given to Rx sends
    an ABORT whenever Rx's budget allows one, and Rx has no other action
    that ends a call at once (section 13, Q8). Until it has, the service
-   submits no reply and Rx ends the call at `rx.in.reply_deadline`, its
-   charge released then ([rx.md](rx.md), 5.7, point 14).
+   submits no reply. Rx ends the call at `rx.in.reply_deadline` and releases
+   its reply charge. Release the request charge as Rx 5.10, point 2 says.
 4. **Required traffic under diagnostic load** `[ADR 0004 O15.5:
    Working]`. Diagnostic refusals and discards never take work units
    from the break buckets, never enter the break-class queue, and never use a
@@ -1451,6 +1586,10 @@ on A14 (C32, point 3; A14, "Settled by").
    "Settled by" names (every retransmission of a break dropped while
    keepalives succeed), which is planned with the test cell (#47) and is
    this specification's test-cell case TC2 (10.5).
+
+   In one anonymous run, CB3 (12.1) observed answered calls after dropped
+   breaks without a reset or abort. A14 remains open pending TC2 (13, Q1).
+   The uncapped branch stays closed.
 2. **What bounds the uncapped branch meanwhile** `[OWN]`: a promise is
    relied on only until its expiry, cut to `cb.promise.lifetime_max`
    (5.1.4); a reset or any failed call to the server ends trust, and
@@ -1545,7 +1684,8 @@ Every value read from a request is untrusted (coding standards rule 2).
    its key's pending advance is not, until the tick runs it (5.6, point
    7).
 5. **Callback service stops or cannot go on** `[OWN]`. The callback
-   loop publishes a `Stamp` when ready and at the end of the first turn
+   loop in the daemon publishes a `Stamp` when ready and at the end of
+   the first turn
    at or after each 250 ms boot-clock deadline. Wake at the deadline
    even when idle. For cached fileserver serves and submissions relying
    on one (5.6, point 2), compare the last stamp with a fresh
@@ -1569,7 +1709,7 @@ Every value read from a request is untrusted (coding standards rule 2).
    0015, "Prerequisites" says, on the closing of [seams](seams-and-scheduling.md#54-the-rpc-interface),
    points 4 and 5. The lab mount shows the cutoff and bounded closing on
    its own revision, including at its binding and while idle, under its
-   paragraph in ADR 0015 and first-read-only-mount.md, 5.11.
+   paragraphs in ADR 0015 and first-read-only-mount.md, 5.11.
 6. **`EpochExhausted`**, this specification's one local outcome: the
    client-wide counter can give no value (section 6, point 3), so a call
    to a server without a record is not started and nothing is sent. The
@@ -1759,6 +1899,10 @@ with a callback state record on the family named.
   its request, and a retry sent after the break is installed; the same
   with a break that names the fetched file's volume; nothing is evicted; a layer that never
   acknowledges its invalidation does not delay the reply.
+  Repeat with only temporary fence records, an unmatched source and
+  two live credential generations. All matching counters move before
+  reply or notification. Plant a node-only lookup.
+
 - **C3 Unmatched source** (rows B2, R2, X2). A CallBack naming a file
   from an address matching no known server: the file is suspect in every
   cell that holds that file id. From that address send a reset and,
@@ -1883,6 +2027,8 @@ with a callback state record on the family named.
   naming vnode 0 of a read/write volume: every entry of that volume is
   suspect, in every context; a break naming an unknown file id creates
   nothing.
+  Repeat with a vnode-zero or whole-volume break and no node. A true
+  miss counts `break_unknown_fid` without creating a record.
 - **C18 Bounds.** Requests from more sources than
   `cb.unmatched.table_entries` and `cb.refuse.table_entries`: the tables
   stay fixed and the aggregate entries count the rest; the service's
@@ -1952,13 +2098,21 @@ with a callback state record on the family named.
   reply fails its fence on the local volume epoch, is not handed to its
   request, and a retry is installed. A fetch sent while the context held
   no copy: its install adopts the epoch its own observation wrote; the
-  same after the table has evicted a record holding a copy, or after the
-  volume's counter rose meanwhile, refuses the adoption and the fetch is
-  retried. A copy evicted while its evidence record lives is written
+  same after the table has evicted a record holding a copy, with a
+  missing copy at adoption or after the volume's counter rose refuses
+  adoption and retries. A copy evicted while its evidence
+  record lives is written
   again by the next "confirmed" outcome. An anonymous read, and a read
   of an unrecorded volume, succeed with no copy, and fail on a break of
   the object. Another observation writing an epoch with no break between
   a fetch's send and its install is open (section 13, Q11).
+  Apply table pressure and verify that held object and volume records
+  survive through submission or discard. In a separate check with a
+  missing record, reject even an uncached reply. Check bounded retry
+  and final `Stale` under repeated named breaks.
+  With two parallel uncached attempts, open a volume record from
+  equal VL evidence. Both pass at the first attempt. Change the
+  qualified route in a separate run and reject the crossed result.
 - **C20 Rx's own drops.** Rx debug and version packets, and a call for an
   unregistered service id, from a known server's address: no packet in
   reply, no row reached (rx.md's tests carry the counters).
@@ -2125,6 +2279,7 @@ This specification's own choices:
 | SR4 | OBSERVED | [rx.md](rx.md), 12.1, repeat of recording 001 | 5.1.1, 12.1, 13 |
 | CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
 | CB2 | OBSERVED | Program's comparison of the prototype's identity answers in the two answer runs of [rx.md](rx.md), 12.1, SR5, 2026-12-26 UTC (12.1 below) | 5.1, 5.5, 9, 10.1, 12.1, 13 |
+| CB3 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced promise and callback records (12.1 below) | 5.8, 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -2191,6 +2346,22 @@ answers and completed the opening call and all reads. No 205 occurred
 `[CB2: OBSERVED]`. This is one release, one IPv4 path and first contact
 only. It gives no meaning to any field.
 
+**CB3 (EXECUTED).** In `observe-1` one anonymous stock client watched two
+servers of one release. A second stock client and the servers' administration
+commands made the changes. Word indexes start at zero.
+The [run record](../reviews/2026-12-28-observe-1.md) gives the venue and
+the five recording windows.
+
+| Case | Evidence from this run |
+|---|---|
+| Promises in replies | In 757 known-form promises, w1 ranged from 1,802 to 14,524 on read/write volumes and 7,200 to 7,325 on the read-only volume. For two repeatedly queried objects, reply time plus w1 in seconds stepped up by about 128 s at a time. Over 252 s it rose by up to 257 s on the read/write volume and 256 s on the read-only volume. Failed inline bulk items carried three zero promise words. `[CB3 §12.1: OBSERVED]` |
+| One-object break form | Thirteen of the 14 requests recorded whole at the sender had six words. w0 was 204, w1 was 1, w2 was a volume-like word and w5 was 0. w3 and w4 were both nonzero except on the one volume release, where both were zero. The nine-word request, dropped by the filter, had nonzero words `0:204 1:1 2:536870918 3:11 4:6 5:1 6:1 8:3`. The table leaves object identity unverified. `[CB3 §12.1: OBSERVED]` |
+| Changes without the filter | One whole 204 arrived for each of ten changes, within 0.00 to 0.02 s of the start and 0.01 to 0.09 s before the command returned. The changes were a contents write, mode change, create, rename, remove, directory ACL change, crowded directory removal, volume release, a change after restart and a change after a quiet interval. The ACL change had three watched promises and the crowded removal had 201. Each break carried one tuple. The ACL case carried `2:536870918 3:21 4:11`. `[CB3 §12.1: OBSERVED]` |
+| Changes without a break | A write to the read/write source of a read-only replica drew no 204 in 6.0 s. Taking a volume offline with one directory promise drew no 204 in 6.1 s. No server call was recorded from offline through the return online in that window. `[CB3 §12.1: OBSERVED]` |
+| Filtered breaks | The filter dropped only 204, five packets each for four calls, over 4.90 to 4.91 s per call. The writer's concurrent remove, ACL change and contents write took 7.02 s, 14.02 s and 14.02 s respectively. The corresponding unfiltered changes took 0.01 to 0.02 s. `[CB3 §12.1: OBSERVED]` |
+| Later contact after loss | About 1 s after the last packet of the first three breaks, while all three changing commands still ran and before the fourth filtered 204 call, the same server answered nine 65536 calls without a reset or whole-call abort. After the commands ended, two fresh steps failed. Somewhere in the `lost` recording the server refused one 132 with 4294967295. The stock client read old contents at 1.05 s and 11.06 s after the write command ended. The server sent 65538 and then 213 at 19.15 s after the end, 33.17 s after the start, between recorded client steps. The trigger is unknown. From the fresh step at 21.07 s after the end, after four good answers, all eleven reads before the filter was removed showed the new contents. The one read after the filter was removed also showed the new contents. `[CB3 §12.1: OBSERVED]` |
+| Planned restart | For 40.1 s after the restart, the server sent nothing to the idle client. The cached read sent no RPC. At the next call the server sent 65538 before completing its reply. A later change with a promise held from before the restart drew a 204. No 213 reset was recorded after the restart. `[CB3 §12.1: OBSERVED]` |
+
 The capture-backed revision records the remaining layouts (#51).
 The test-cell revision records TC1 to TC5 (#47) with
 synthetic cell names, users, keys and data. Use raw bytes first and a
@@ -2207,12 +2378,56 @@ release, date, scenario and evidence label EXECUTED.
   reduced fixture, and acceptance in every other case (TC3), are MISSING. No
   stock recording and no answer run shows 205. It stays silent on the
   first-read path; TC1's other cases remain.
-  The wider revision still needs CallBack's lists, their lengths and
-  whole-volume form; the promise words and their expiry, meaning and
-  scope; and other allowlisted arguments and results. Pair the run
-  with the VL and FS read specification (#65, Q1), using one-file,
-  many-file, read-only release and restart cases. Codecs wait for their
-  evidence; admission waits for [ADR 0015](../adr/0015-callback-admission.md).
+  CB3 records promise words, one-object break forms and the timing of
+  changes, loss and restart. If w1 counts files and w5 counts promise
+  records, the thirteen six-word breaks (w1 = 1, w5 = 0) contradict 5.1.3,
+  point 1's unverified one-record-per-file lead.
+  In CB3 nine calls completed after break packets were lost and did not
+  show the loss, so the property of ADR 0015 row 5 was not met in this
+  case. A14 remains open pending TC2. The changing commands were still
+  running, the record does not show when the server gave up delivery,
+  and the next two fresh steps after they ended failed, which A14 counts
+  as a signal if the server's error caused it. C32, point 3 and O34,
+  point 1 rest on A14. The uncapped branch (C32, point 3 and 5.6, point 5)
+  stays closed. C32, points 1 and 2 still require a qualifying keepalive
+  for trust and bounded revalidation without it. The loss supports
+  fencing reported drops locally (5.6, points 7 to 9 and section 7,
+  point 3). Rx-side drops without a service event still need coverage
+  (Q6 and Rx Q28). Unreported loss before Rx cannot be fenced locally
+  and waits on TC2 and ADR 0015 row 5 (with C32, point 2 bounding
+  revalidation without trust).
+  The later reset is weak evidence under C24, points 2, 6 and 7. It can
+  make entries suspect (5.6, point 9, R1). The restart result supports
+  treating 65538 only as an identity call (I1) and measuring restart
+  separately from reset for TC1 and ADR 0015 row 4. C22 is unchanged, and
+  for C23, point 3, one directory rights change with three watched
+  promises drew one break with one tuple, so a break may not name each
+  file and a break on a directory must count as a possible rights change
+  for its files.
+
+  Still measure these cases.
+
+  - When a server gives up an undelivered break, what the first call after
+    that returns, and what triggers the later reset. For TC2 and ADR 0015
+    row 5, use successful keepalives across supported server releases,
+    authenticated and anonymous modes and callback paths. Cover both
+    locally dropped breaks and breaks dropped before Rx.
+  - Object identity, multi-object break list lengths and fields (w1 > 1),
+    whether zero w3 and w4 name a whole volume and occur outside release,
+    and the meaning of the nine-word break fields (w5 = 1, w6 = 1,
+    w7 = 0, w8 = 3).
+  - Promise scope, w0 and w2 of a promise, and its expiry boundary.
+  - High break rates for Q4 and writer delays for ADR 0015 row 7 across
+    silent client states, address changes, authenticated mode and server
+    releases.
+  - Callbacks with file and directory promises held through a server
+    crash, volume offline, volume move, volume release, volume removal
+    and restore.
+
+  Repeat the volume release and run these measurements on a second
+  server release. The other allowlisted arguments and results still wait.
+  Codecs wait for their evidence. Admission waits for
+  [ADR 0015](../adr/0015-callback-admission.md).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until
   then ProbeUuid's row is pending, and every "listed" row rests on leads.
   TC5 covers unanswered unmatched resets (R2) on the NAT64 path, for
@@ -2244,18 +2459,10 @@ release, date, scenario and evidence label EXECUTED.
   supported case needs count 1, the owner decides whether to disclose
   that one address. A translated path or a socket's wildcard bind gives
   no additional address to advertise.
-- **Q6. An incomplete break that expires.** Rx drops an incomplete
-  request at its receive deadline without an event (row E1;
-  [rx.md](rx.md), 5.10, point 9). If it was a genuine break from a known
-  server, the client never suspects that server for it. How cached data
-  is fenced then is open for the wider service. Fresh reads still
-  need their in-flight fence (5.1.1, point 2; [rx.md](rx.md), Q28). A14
-  assumes that the client learns of the loss by its next call, through a reset of its
-  callback state or an error; it does not close this. Recommendation: an
-  rx.md amendment (class S) that hands the service a notice, with the
-  source, for each expired incomplete request on a service that asks for
-  it, so the service advances the key afterwards. It cannot be "before",
-  since the bytes never arrived; it narrows A14's dependence.
+- **Q6. An incomplete break that expires.** The single-threaded owner
+  advances before release (Rx 5.10, point 9). The daemon's before-release
+  fence remains open in Rx Q28. An expiry without a service event cannot
+  be left to A14.
 - **Q7. Which failures end trust.** 5.6, point 11, counts every failed
   call outcome and every abort code (except ADR 0006's ineligible
   ABORT) as a loss of callback continuity. That is the conservative
@@ -2269,11 +2476,11 @@ release, date, scenario and evidence label EXECUTED.
   the wider path Rx lets a service refuse a call (5.7, point 15), which sends an ABORT whenever
   the budget allows one, but names no action that ends an incoming call
   at once and never sends. Until it has one, a discarded call (5.7,
-  point 3) holds its Rx charge until `rx.in.reply_deadline`, and Rx
-  drops a higher start on its channel meanwhile (5.1.1, point 2).
+  point 3) ends at `rx.in.reply_deadline` and drops higher starts until
+  then. Request charge follows Rx 5.10, point 2.
   Recommendation: an rx.md amendment (class S) adding a `Discard`
-  action: the call ends at once, its queued sends are dropped and its
-  charge released, and nothing is sent.
+  action: the call ends at once and drops queued sends. The request
+  charge follows Rx 5.10, point 2.
 - **Q9. The host UUID.** C26, point 5, and O42, point 5, say it persists
   and when it is replaced; no specification yet says how it is created
   and stored. This service only reads it. Blocks: the identity replies'
@@ -2301,6 +2508,12 @@ release, date, scenario and evidence label EXECUTED.
   install wrote and adopts only if the record's epoch equals it, with a
   test in which another observation writes an epoch with no break
   between a fetch's send and its install.
+
+- **Q12. Strangers' packets.** Run the packet cases in the idle-service
+  model and in the mount's service loop, including each planted fault.
+  Measure the refusal rate under unrelated traffic, forged breaks and
+  forged resets. Loss and load evidence are due under Rx Q28 and
+  ADR 0015, row 3.
 
 ## 14. Review
 

@@ -3,29 +3,37 @@
 
 # The personal, read-only mount: ADR 0020 (#634)
 
-Class S, text only. It adds [ADR 0020](../adr/0020-personal-read-only-mount.md) with its sweep notes, and amends [ADR 0005](../adr/0005-ironafs-os.md), sheets 14 and 15 (Working). No Rust definition changes, so the consistency pass needs no verdict. Written by `codex:gpt-6.2-sol`; the launch design after round 1 was decided by the maintainer's session, `claude-code:claude-opus-5-6`.
+Class S, text only. This adds [ADR 0020](../adr/0020-personal-read-only-mount.md)
+and amends [ADR 0005](../adr/0005-ironafs-os.md), sheets 14 and 15 (Working).
+The consistency pass needs no verdict because Rust definitions are unchanged.
+The maintainer’s session, `claude-code:claude-opus-5-6`, decided the launch
+design after round 1.
 
 - **First family, with the security review.** `gemini:gemini-4-neon-high` (high), a new session each round. Its family wrote none of this text. Uncalibrated on IronAFS for a strongest-tier ADR review. Quota headroom was not reported.
-- **Second family (criterion 1 of the issue):** @@SECOND@@
+- **Second family.** `glm:glm-5.3` (max), uncalibrated on IronAFS.
+  PASS 0/0/2, SECURITY PASS at `6c536fe2b95b1c8fbd02209776fcaa311f77ba02`.
+- Join with main and review of the joined text. @@JOIN@@
 - Last whole-change read (base, head, tree, verdict): @@WHOLE@@
 
 ## Rounds
 
+Sections refer to [ADR 0020](../adr/0020-personal-read-only-mount.md).
+
 Counts are blockers/majors/minors. Base `569afcbd0d132c064dcfb22602f4a2528f19b86e`.
 
-| Round and head | Gemini 4 Neon |
+| Round and sections | Gemini 4 Neon |
 |---|---|
-| 1 · `6c743208d4659609bc733b5d9bc0c1dd4b0b748d` | FAIL 1/8/1, SECURITY FAIL |
-| 2 · fix 1, `f7f98ae2e5bbf11a24ad4c1fc5d24ad0171e8050` | FAIL 0/4/2, SECURITY FAIL |
-| 3 · fix 2, `7a2044ee74a75c879d60913971c34144ec458642` | FAIL 0/2/1, SECURITY FAIL |
-| 4 · fix 3, `2c00780dd22188d92554f9725385115864579752` | PASS 0/0/1, SECURITY PASS |
-| After 4 · busy-lock fix, `50fc5c6e0de81017935b11c2be6d6fbce01a5139` | No separate review |
-| 5 · stop alignment, `4f49eb57ce2a879c991c2633479343c2fa9fc4fb` | FAIL 0/5/1, SECURITY FAIL |
-| 6 · fix after 5, `2315e168f405eaa41aa39a701459c6cbed1da576` | FAIL 0/3/1, SECURITY FAIL |
-| 7 · fix after 6, `ba12d4b35710e42e222d4f35c9c7c04478b3f09c` | PASS 0/0/3, SECURITY PASS |
+| 1 · Decision, Consequences and Acceptance evidence | FAIL 1/8/1, SECURITY FAIL |
+| 2 · fix 1, decisions 2 and 4 and Acceptance evidence | FAIL 0/4/2, SECURITY FAIL |
+| 3 · fix 2, decision 4 | FAIL 0/2/1, SECURITY FAIL |
+| 4 · fix 3, decision 4 | PASS 0/0/1, SECURITY PASS |
+| After 4 · busy-lock fix, decision 4 | No separate review |
+| 5 · decision 4 and draft first mount §5.4a under #647 | FAIL 0/5/1, SECURITY FAIL |
+| 6 · fix after 5, decision 4 and launcher specification | FAIL 0/3/1, SECURITY FAIL |
+| 7 · fix after 6, launcher specification and draft first mount §5.4a under #647 | PASS 0/0/3, SECURITY PASS |
 
 **Convergence.** Blockers and majors fell 9, 4, 2, 0 before the stop alignment reopened launcher questions. After three rounds of mechanism findings, the controller redesigned decision 4. It states launch policy and moves the mechanics to a launcher specification that must be accepted before code, even for disposable runs. Round 7 found three wording omissions and passed security.
-**Fix rounds past the second.** The maintainer's session relied on what the owner wrote on 2026-12-24, “if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else”. This standing permission names no change and was not given for this one alone.
+**Fix rounds past the second.** The maintainer's session relied on what the owner wrote on 2026-12-24, “if we need more then 2, you can decide if you think a few more rounds might get us there or we need to do something else”. This standing permission names no change. Workflow §3, step 7 requires permission for this change alone. Owner ratification of the departure is owed.
 
 ## Findings
 
@@ -56,14 +64,16 @@ Round 1's findings are pre-existing. Later ones were introduced by the fix befor
 | 5 · worker executable was unspecified | contract | Fixed absolute worker path and empty worker environment. |
 | 5 · busy-lock refusal and competing-start test lost again | carried; consistency between parts | Restored immediate refusal and a blocking-lock plant. |
 | 5 · terminal signals could stop or kill the parent | correctness | Specify the safe mask and qualify delivery through sudo and the terminal. |
-| 5 · unbounded control drain | correctness | The stop specification under #647 bounds each drain and tests a worker that keeps writing. |
-| 5 · row 31 missing at the reviewed base | other | Kept the reference for the join with #644. The UDP row does not approve the model wait. |
+| 5 · unbounded control drain | correctness | Pending #647 text in first mount §5.4a bounds each drain and tests continuous worker output. It lands later. |
+| 5 · row 31 missing at the reviewed base | other | The join includes the accepted #632 row and sheet 31. The model wait still needs its own approved route. |
 | 6 · worker's original device and control descriptors survive dropping clones | contract | Only the parent starts a worker. The worker starts nothing and reserves stdout for control. Closure is proved at exit. |
-| 6 · a second user could hold a shared lock | correctness | Only the launcher may acquire the lock; test refusal of another uid’s shared lock. |
+| 6 · a second user could hold a shared lock | correctness | The launcher alone holds the lock. The joined text requires proof against shared and exclusive locks by another uid. |
 | 6 · inherited ignored signals could defeat stop or reap | correctness | Treat inherited dispositions as untrusted. The launcher specification covers ignored stops, auto-reap and safe child signalling. |
 | 6 · inherited memory and stack limits could defeat cleanup | contract | The inherited-state rule covers limits and the specification calls for memory and stack fault cases. |
 | 7 · worker file type and root ownership fell out of the checklist | contract | Restored a regular executable and root ownership of every path component, including the file. |
 | 7 · host mount authority and target dot components fell out of the checklist | contract | Require host mount authority and reject dot components, with a planted case for each. |
-| 7 · personal and lab stop wording in the companion page | consistency between parts | Follow up in #647 on child ends and the scope of the lab and model wording. |
+| 7 · personal and lab stop wording in the companion page | consistency between parts | Child ends and the lab and model wording belong to the pending #647 text, which lands later. |
+| GLM · another uid’s lock could deny launch | minor, correctness | Decision 4 forbids both shared and exclusive locks by another local uid. The launcher evidence tests both and immediate refusal on a busy lock. |
+| GLM · fix rounds relied on standing permission | minor, other | Recorded as a departure from workflow §3, step 7. Owner ratification is owed. |
 
-Written by claude-code:claude-opus-5-6 for the maintainer.
+Written by claude-code:claude-opus-5-6 and codex:gpt-6.2-sol for the maintainer.
