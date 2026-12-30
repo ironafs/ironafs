@@ -9,7 +9,9 @@ use ironafs_client::{IdleStep, IdleWaitFailure, MountEvents, OwnerStop, WaitMoun
 use ironafs_test_support::Flag;
 use ironafs_time::Clock;
 
-use super::script::{Draw, PanicCutoff, Script, Time, cell, idle_owner, owner};
+use super::script::{
+    Draw, PanicCutoff, Script, Time, cell, idle_owner, idle_owner_with_stop, owner,
+};
 
 const MS: Duration = Duration::from_millis(1);
 const READY: MountEvents = MountEvents {
@@ -145,9 +147,7 @@ fn f97f_stop_wins_over_every_wait_result() {
         let fire = stop.clone();
         script.push_mount_wait(wake);
         script.during_next_mount_wait(move |_| fire.fire());
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(stop)
-            .unwrap();
+        let mut mount = idle_owner_with_stop(&time, &draw, &cell, script.clone(), stop);
         assert_eq!(
             mount.idle_step(false),
             IdleStep::Stopped(OwnerStop::Signal),
@@ -375,9 +375,7 @@ fn f96a_each_clock_fault_during_descriptor_wait_or_pause_is_terminal() {
                 script.during_next_mount_wait(move |_| clock.set_failing(kind, true));
             }
             let stop = Arc::new(Flag::default());
-            let mut mount = owner(&time, &draw, &cell, script.clone())
-                .with_idle_service(stop.clone())
-                .unwrap();
+            let mut mount = idle_owner_with_stop(&time, &draw, &cell, script.clone(), stop.clone());
             assert_eq!(
                 mount.idle_step(false),
                 IdleStep::Stopped(OwnerStop::ClockFailed)
@@ -451,9 +449,7 @@ fn f97f_stop_before_step_in_pause_at_udp_receive_and_from_the_byte() {
             }
             State::Byte => script.push_mount_wait(Ok(ready(READY, READY, true))),
         }
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(stop)
-            .unwrap();
+        let mut mount = idle_owner_with_stop(&time, &draw, &cell, script.clone(), stop);
         assert_eq!(
             mount.idle_step(false),
             IdleStep::Stopped(OwnerStop::Signal),

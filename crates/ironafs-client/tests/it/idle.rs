@@ -11,7 +11,7 @@ use ironafs_test_support::Flag;
 
 use super::script::{
     Draw, LOCAL, Script, Time, answer, call, callback, cell, completion, feedback, idle_owner,
-    open, owner, peer, reply, request, ticket,
+    idle_owner_with_stop, open, peer, reply, request, ticket,
 };
 
 #[test]
@@ -197,9 +197,7 @@ fn a33_full_socket_spends_one_reply_and_samples_before_return() {
 fn f96a_clock_failure_beats_stop_before_a_read_and_cannot_recover() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let stop = Arc::new(Flag::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(stop.clone())
-        .unwrap();
+    let mut owner = idle_owner_with_stop(&time, &draw, &cell, script.clone(), stop.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
     script.read(callback(2));
@@ -447,9 +445,7 @@ fn f96a_failed_completion_ack_guard_and_incoming_post_are_terminal() {
 fn f97_stop_latch_precedes_wait_failure_and_terminal_rebind_beats_both() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let stop = Arc::new(Flag::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(stop.clone())
-        .unwrap();
+    let mut owner = idle_owner_with_stop(&time, &draw, &cell, script.clone(), stop.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
     owner.turn();
@@ -551,9 +547,7 @@ fn read_gate_timer_before_receive_spends_no_receive_budget() {
 fn f97_unobserved_signal_beats_an_external_wait_error() {
     let (time, draw, cell) = (Time::new(), Draw::new(), cell());
     let stop = Arc::new(Flag::default());
-    let mut owner = owner(&time, &draw, &cell, Script::default())
-        .with_idle_service(stop.clone())
-        .unwrap();
+    let mut owner = idle_owner_with_stop(&time, &draw, &cell, Script::default(), stop.clone());
     stop.fire();
     owner.request_stop(OwnerStop::WaitFailure);
     assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
