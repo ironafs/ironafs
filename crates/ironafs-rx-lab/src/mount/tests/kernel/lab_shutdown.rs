@@ -5,8 +5,8 @@
 
 use super::{
     cutoff::{
-        MARK_FENCE_MARGIN, assert_cut_off_with, observe_detached_before_end, observe_mark_exit,
-        process_ended, witnessed_pid,
+        MARK_FENCE_MARGIN, assert_cut_off_with, assert_no_detach_complaints,
+        observe_detached_before_end, observe_mark_exit, process_ended, witnessed_pid,
     },
     lab::{
         assert_failed_socket_run, launch_socket, observe_socket_parent_loss,
@@ -33,9 +33,11 @@ fn mount_lab_clean_unmount_reaps_child_and_detaches() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     observe_detached_before_end(&fixture).unwrap();
     assert!(
-        process_ended(pid),
+        read_proc_status(pid).is_none(),
         "clean parent returned with child {pid} present"
     );
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_no_detach_complaints(&diagnostic, &[], format_args!("{output:?}"));
     peers.assert_quiet(None);
 }
 

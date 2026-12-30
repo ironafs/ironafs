@@ -652,7 +652,7 @@ pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount
 pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
 
 pub(super) const MISSING_MOUNT_CASES: &str = "
-            withdrawal::withdrawn_ready_request_returns_to_owner_before_next_request
+            withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request
             idle::mount_lab_quiet_minute_stays_within_idle_budget
             lab_shutdown::mount_lab_watcher_failure_serves_nothing
             lab_shutdown::mount_lab_clean_unmount_reaps_child_and_detaches";
