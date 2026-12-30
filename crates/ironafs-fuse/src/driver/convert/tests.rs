@@ -5,11 +5,10 @@
 
 use core::num::NonZeroU32;
 
-use ironafs_time::WallTime;
 use ironafs_vfs::{
     AccessMask, AccessMode, Attributes, ByteRange, Cookie, DirectoryEntry, Displayed, Disposition,
     EntryName, FileSize, Listing as VfsListing, MAX_LISTING_BYTES, Mode, Name, NodeId, NodeKind,
-    Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess,
+    Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess, WallTime,
 };
 
 use super::{
@@ -19,9 +18,7 @@ use super::{
     read_range, readdir_request, shown_permissions,
 };
 use crate::driver::driver_support::make_attrs;
-use crate::reply::{
-    Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, ReplyTo, Timestamp, shape,
-};
+use crate::reply::{Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, ReplyTo, shape};
 use crate::request::{Open as FuseOpen, Read as FuseRead};
 use crate::{Errno, MAX_DATA};
 
@@ -77,9 +74,9 @@ fn attributes_to_attr_maps_all_fields_and_computes_blocks() {
             ino: 42,
             size: 513,
             blocks: 2,
-            atime: Some(Timestamp::new(1_700_000_001, 11).unwrap()),
-            mtime: Timestamp::new(1_700_000_002, 22).unwrap(),
-            ctime: Some(Timestamp::new(1_700_000_003, 33).unwrap()),
+            atime: Some(wall(1_700_000_001, 11)),
+            mtime: wall(1_700_000_002, 22),
+            ctime: Some(wall(1_700_000_003, 33)),
             kind: Kind::File,
             permissions: 0o1755,
             nlink: 3,
@@ -180,76 +177,68 @@ fn attributes_map_unmapped_owner_and_group_to_reserved_non_root_id() {
 }
 
 #[test]
-fn attributes_preserve_negative_times_for_statx_and_refuse_fuse_attr() {
+fn attributes_preserve_negative_and_boundary_times() {
     let before_epoch = [
-        (
-            wall(-1, 500_000_000),
-            Timestamp::new(-1, 500_000_000).unwrap(),
-        ),
-        (
-            wall(-2_147_483_648, 0),
-            Timestamp::new(-2_147_483_648, 0).unwrap(),
-        ),
-        (wall(i64::MIN, 0), Timestamp::new(i64::MIN, 0).unwrap()),
+        wall(-1, 500_000_000),
+        wall(-2_147_483_648, 0),
+        wall(i64::MIN, 0),
     ];
-    for (bad, expected_ts) in before_epoch {
+    for bad in before_epoch {
         let sample = sample_attributes();
-        let accessed = Attributes {
-            accessed: Some(bad),
-            ..sample.clone()
-        };
-        let modified = Attributes {
-            modified: bad,
-            ..sample.clone()
-        };
-        let changed = Attributes {
-            changed: Some(bad),
-            ..sample
-        };
-
-        let conv_accessed = attributes_to_attr(1, &accessed).unwrap();
-        assert_eq!(conv_accessed.atime, Some(expected_ts));
-        let conv_modified = attributes_to_attr(1, &modified).unwrap();
-        assert_eq!(conv_modified.mtime, expected_ts);
-        let conv_changed = attributes_to_attr(1, &changed).unwrap();
-        assert_eq!(conv_changed.ctime, Some(expected_ts));
-
-        for attrs in [&accessed, &modified, &changed] {
-            let attr = attributes_to_attr(1, attrs).unwrap();
-            let entry = attributes_to_entry(1, attrs).unwrap();
-            let statx = attributes_to_statx(1, attrs).unwrap();
-
-            let refused_attr = ReplyTo::<shape::Attr>::new(0, 1, 0)
-                .attr(&attr)
-                .unwrap_err();
-            assert_eq!(refused_attr.error, EncodeError::NegativeTimestamp);
-            assert_eq!(encode_error_to_errno(refused_attr.error), Errno::EIO);
-
-            let refused_entry = ReplyTo::<shape::Entry>::new(0, 2, 0)
-                .entry(entry.node, entry.generation, &entry.attr)
-                .unwrap_err();
-            assert_eq!(refused_entry.error, EncodeError::NegativeTimestamp);
-
-            let reply = ReplyTo::<shape::Statx>::new(0, 3, 0).statx(&statx.attr, statx.birth);
-            assert_eq!(reply.as_bytes().len(), 304);
+        for (attrs, expected_atime, expected_mtime, expected_ctime) in [
+            (
+                Attributes {
+                    accessed: Some(bad),
+                    ..sample.clone()
+                },
+                Some(bad),
+                sample.modified,
+                sample.changed,
+            ),
+            (
+                Attributes {
+                    modified: bad,
+                    ..sample.clone()
+                },
+                sample.accessed,
+                bad,
+                sample.changed,
+            ),
+            (
+                Attributes {
+                    changed: Some(bad),
+                    ..sample
+                },
+                sample.accessed,
+                sample.modified,
+                Some(bad),
+            ),
+        ] {
+            let attr = attributes_to_attr(1, &attrs).unwrap();
+            assert_eq!(
+                (attr.atime, attr.mtime, attr.ctime),
+                (expected_atime, expected_mtime, expected_ctime)
+            );
+            let entry = attributes_to_entry(1, &attrs).unwrap();
+            assert_eq!(entry.attr, attr);
+            let statx = attributes_to_statx(1, &attrs).unwrap();
+            assert_eq!((statx.attr, statx.birth), (attr, None));
         }
     }
 
-    // Boundary timestamps at the epoch, 2038, 2106 and i64::MAX succeed.
+    // Non-negative 64-bit boundaries pass through unchanged across all three conversions.
     let mut bounds = sample_attributes();
     bounds.accessed = Some(WallTime::UNIX_EPOCH);
     bounds.modified = wall(i64::MAX, 999_999_999);
     bounds.changed = Some(wall(4_294_967_295, 0));
     let attr = attributes_to_attr(1, &bounds).unwrap();
-    let max_ts = Timestamp::new(i64::MAX, 999_999_999).unwrap();
-    assert_eq!(attr.atime, Timestamp::new(0, 0));
-    assert_eq!(attr.mtime, max_ts);
-    assert_eq!(attr.ctime, Timestamp::new(4_294_967_295, 0));
-    assert!(ReplyTo::<shape::Attr>::new(0, 1, 0).attr(&attr).is_ok());
-    assert!(
-        ReplyTo::<shape::Entry>::new(0, 2, 0)
-            .entry(1, 0, &attr)
-            .is_ok()
+    assert_eq!(attr.atime, Some(WallTime::UNIX_EPOCH));
+    assert_eq!(attr.mtime, wall(i64::MAX, 999_999_999));
+    assert_eq!(attr.ctime, Some(wall(4_294_967_295, 0)));
+    assert_eq!(attributes_to_entry(1, &bounds).unwrap().attr, attr);
+    assert_eq!(
+        attributes_to_statx(1, &bounds).unwrap(),
+        StatxValues { attr, birth: None }
     );
 }
 
@@ -321,28 +310,26 @@ fn lookup_and_getattr_substitute_modified_for_each_missing_time() {
 }
 
 #[test]
-fn lookup_and_getattr_refuse_pre_epoch_modified_with_each_presence_combination() {
+fn attributes_preserve_pre_epoch_modified_with_each_presence_combination() {
     let sample = sample_attributes();
+    let modified = wall(-1, 500_000_000);
     for accessed in [sample.accessed, None] {
         for changed in [sample.changed, None] {
             let attrs = Attributes {
                 accessed,
-                modified: wall(-1, 500_000_000),
+                modified,
                 changed,
                 ..sample.clone()
             };
             let attr = attributes_to_attr(1, &attrs).unwrap();
+            assert_eq!(
+                (attr.atime, attr.mtime, attr.ctime),
+                (accessed, modified, changed)
+            );
             let entry = attributes_to_entry(1, &attrs).unwrap();
-            let refused_attr = ReplyTo::<shape::Attr>::new(0, 1, 0)
-                .attr(&attr)
-                .unwrap_err();
-            assert_eq!(refused_attr.error, EncodeError::NegativeTimestamp);
-            assert_eq!(refused_attr.reply.error(Errno::EIO).as_bytes().len(), 16);
-            let refused_entry = ReplyTo::<shape::Entry>::new(0, 2, 0)
-                .entry(entry.node, entry.generation, &entry.attr)
-                .unwrap_err();
-            assert_eq!(refused_entry.error, EncodeError::NegativeTimestamp);
-            assert_eq!(refused_entry.reply.error(Errno::EIO).as_bytes().len(), 16);
+            assert_eq!(entry.attr, attr);
+            let statx = attributes_to_statx(1, &attrs).unwrap();
+            assert_eq!((statx.attr, statx.birth), (attr, None));
         }
     }
 }
@@ -368,7 +355,7 @@ fn attributes_to_statx_preserves_birth_time_absence_and_presence() {
     let mut present = sample_attributes();
     present.created = Some(wall(1_600_000_000, 44));
     let statx = attributes_to_statx(12, &present).unwrap();
-    let expected_birth = Timestamp::new(1_600_000_000, 44).unwrap();
+    let expected_birth = wall(1_600_000_000, 44);
     assert_eq!(statx.birth, Some(expected_birth));
     let reply = ReplyTo::<shape::Statx>::new(0, 4, 0).statx(&statx.attr, statx.birth);
     let mask = u32::from_le_bytes(reply.as_bytes()[48..52].try_into().unwrap());
@@ -378,7 +365,7 @@ fn attributes_to_statx_preserves_birth_time_absence_and_presence() {
     let mut negative_birth = sample_attributes();
     negative_birth.created = Some(wall(-1, 0));
     let statx = attributes_to_statx(12, &negative_birth).unwrap();
-    assert_eq!(statx.birth, Timestamp::new(-1, 0));
+    assert_eq!(statx.birth, Some(wall(-1, 0)));
     let reply = ReplyTo::<shape::Statx>::new(0, 5, 0).statx(&statx.attr, statx.birth);
     assert_eq!(reply.as_bytes()[48..52], 0xfff_u32.to_le_bytes());
     assert_eq!(

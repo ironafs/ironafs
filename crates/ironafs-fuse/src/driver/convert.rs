@@ -13,12 +13,10 @@
 use ironafs_vfs::{
     AccessMask, AccessMode, Attributes, ByteRange, Cookie, Displayed, Disposition,
     ENTRY_FIXED_BYTES, EntryName, Listing as VfsListing, ListingBudget, MAX_NAME_BYTES, Mode,
-    NodeId, NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess, VfsError,
+    NodeId, NodeKind, Open as VfsOpen, OpenFlags, OpenTarget, ShareAccess, VfsError, WallTime,
 };
 
-use crate::reply::{
-    Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, SHOWN_PERMISSIONS, Timestamp,
-};
+use crate::reply::{Attr, DirEntry, EncodeError, Kind, Listing as FuseListing, SHOWN_PERMISSIONS};
 use crate::{Errno, errno, request};
 
 #[cfg(test)]
@@ -83,7 +81,7 @@ pub struct StatxValues {
     pub attr: Attr,
     /// The birth time, present only when the server supplied one (ADR 0004,
     /// N47, point 6; fuse-codec.md 5.4, point 10; 5.5, point 8).
-    pub birth: Option<Timestamp>,
+    pub birth: Option<WallTime>,
 }
 
 /// Maps a codec encoder refusal to the Linux error number the layer
@@ -133,14 +131,6 @@ pub const fn shown_permissions(mode: Mode) -> u16 {
     mode.bits() & SHOWN_PERMISSIONS
 }
 
-/// Converts a signed wall time's components into the codec's [`Timestamp`],
-/// preserving pre-1970 seconds without clamping to zero and refusing
-/// out-of-range nanoseconds (ADR 0004, C38, points 1 and 3; L1, point 2;
-/// fuse-codec.md 5.5, point 8).
-fn wall_time_to_timestamp(seconds: i64, nanos: u32) -> Result<Timestamp, Errno> {
-    Timestamp::new(seconds, nanos).ok_or_else(|| errno::for_error(VfsError::Protocol))
-}
-
 /// Translates contract [`Attributes`] into the codec's [`Attr`] for
 /// the layer's assigned `ino`, preserving absence and pre-1970 timestamps
 /// for the reply encoder.
@@ -148,30 +138,17 @@ fn wall_time_to_timestamp(seconds: i64, nanos: u32) -> Result<Timestamp, Errno> 
 /// # Errors
 ///
 /// [`Errno::EIO`] if [`Attributes::kind`] is [`NodeKind::Special`] (ADR
-/// 0004, L3, point 2), or if a supplied `accessed`, `modified` or `changed`
-/// has out-of-range nanoseconds (fuse-codec.md 5.5, point 8).
+/// 0004, L3, point 2).
 pub fn attributes_to_attr(ino: u64, attributes: &Attributes) -> Result<Attr, Errno> {
     let kind = node_kind(attributes.kind)?;
-    let atime = attributes
-        .accessed
-        .map(|time| wall_time_to_timestamp(time.seconds(), time.subsec_nanos()))
-        .transpose()?;
-    let mtime = wall_time_to_timestamp(
-        attributes.modified.seconds(),
-        attributes.modified.subsec_nanos(),
-    )?;
-    let ctime = attributes
-        .changed
-        .map(|time| wall_time_to_timestamp(time.seconds(), time.subsec_nanos()))
-        .transpose()?;
     let size = attributes.size.bytes();
     Ok(Attr {
         ino,
         size,
         blocks: size.div_ceil(BLOCK_UNIT),
-        atime,
-        mtime,
-        ctime,
+        atime: attributes.accessed,
+        mtime: attributes.modified,
+        ctime: attributes.changed,
         kind,
         permissions: shown_permissions(attributes.mode),
         nlink: attributes.links,
@@ -204,15 +181,12 @@ pub fn attributes_to_entry(ino: u64, attributes: &Attributes) -> Result<EntryVal
 ///
 /// # Errors
 ///
-/// As [`attributes_to_attr`], and [`Errno::EIO`] if [`Attributes::created`]
-/// is `Some` with out-of-range nanoseconds.
+/// As [`attributes_to_attr`].
 pub fn attributes_to_statx(ino: u64, attributes: &Attributes) -> Result<StatxValues, Errno> {
-    let attr = attributes_to_attr(ino, attributes)?;
-    let birth = match attributes.created {
-        Some(time) => Some(wall_time_to_timestamp(time.seconds(), time.subsec_nanos())?),
-        None => None,
-    };
-    Ok(StatxValues { attr, birth })
+    Ok(StatxValues {
+        attr: attributes_to_attr(ino, attributes)?,
+        birth: attributes.created,
+    })
 }
 
 /// Checks Linux `open(2)` flags for a read-only mount's OPEN or OPENDIR on

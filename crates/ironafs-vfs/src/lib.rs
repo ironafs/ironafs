@@ -74,6 +74,7 @@ pub use invalidation::{
     Scope,
 };
 pub use ironafs_budget::{Account, PROCESS_BYTES, Reservation, ReserveError};
+pub use ironafs_time::WallTime;
 pub use link::{LinkTarget, LinkTargetError, MAX_LINK_TARGET_BYTES};
 pub use listing::{
     Cookie, DirectoryEntry, ENTRY_FIXED_BYTES, EntryName, Listing, ListingBudget, MAX_LISTING_BYTES,

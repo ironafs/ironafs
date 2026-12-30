@@ -600,11 +600,12 @@ In this order; the first failure is the result.
    the mode's permission bits are the low twelve with set-uid and set-gid
    always cleared.
    **Timestamps** (ADR 0004 C38, points 1 and 3; C46, point 4; L1, point 2;
-   ADR 0007). `Timestamp` holds signed 64-bit seconds since 1970 (`i64`)
+   ADR 0007). Replies carry `ironafs_vfs::WallTime` (re-exported from
+   `ironafs-time`), which holds signed 64-bit seconds since 1970 (`i64`)
    and nanoseconds below 1,000,000,000 (counting forward from `seconds`, so
    half a second before 1970 is `(-1, 500_000_000)`); nanoseconds of
    1,000,000,000 or more cannot be built.
-   `ReplyTo::statx` encodes every `Timestamp` directly into `fuse_sx_time`'s
+   `ReplyTo::statx` encodes every `WallTime` directly into `fuse_sx_time`'s
    signed `tv_sec` (`i64`) and `tv_nsec` (`u32`, 5.1, point 5), including
    pre-1970 `atime`, `mtime`, `ctime` and `btime`.
    `ReplyTo::entry` and `ReplyTo::attr` write `fuse_attr`, where E70 types
@@ -634,7 +635,7 @@ In this order; the first failure is the result.
    timeouts are zero (L5, point 1), an entry reached through a LOOKUP with
    such a time cannot be opened through a path (nor reached by path-based
    `stat`, `lstat` or `statx`) until Q13's relaxation gate is met; the
-   signed `Timestamp` constructor accepts the value, and the ordinary
+   signed `WallTime` constructor accepts the value, and the ordinary
    encoder refuses it. When the refused node is a directory, paths that
    need a successful LOOKUP of it fail with the same error, putting healthy
    descendants out of reach along them, while a caller that already holds
@@ -962,7 +963,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L3, point 2 | 5.5, point 8 | `reply::tests::attr_clears_set_id_bits`, `statx_clears_set_id_bits`, the `Kind` type |
 | L2, point 4; N47, point 6 | 5.4, point 10 | `request::tests::statx_decodes`, `reply::tests::statx_reply_layout_without_birth_time`, `statx_reply_reports_a_birth_time_it_has` |
 | ADR 0016, point 2: an absent access or change time | 5.5, point 8 | `reply::tests::statx_marks_an_absent_time_and_shows_the_modification_time`, `driver::convert::tests::lookup_and_getattr_substitute_modified_for_each_missing_time` |
-| C38, points 1 and 3; C46, point 4; L1, point 2; ADR 0007: signed `Timestamp`, direct STATX bytes, checked `fuse_attr` refusal with token preservation and no clamping | 5.5, points 8 and 11; 7, point 4 | `reply::tests::statx_encodes_negative_timestamps`, `reply::tests::entry_and_attr_refuse_negative_timestamps_and_keep_token`, `reply::tests::timestamp_boundaries_and_invalid_nanos`, `reply::tests::entry_attr_and_statx_encode_non_negative_boundaries`, `driver::convert::tests::*`, `driver::tests::plan_answer_handles_lookup_success_and_refusals_with_undo`, `driver::tests::plan_answer_refuses_negative_getattr_and_serves_negative_statx`, `driver::direct::tests::negative_lookup_and_getattr_refuse_with_eio_and_keep_serving` |
+| C38, points 1 and 3; C46, point 4; L1, point 2; ADR 0007: signed `WallTime`, direct STATX bytes, checked `fuse_attr` refusal with token preservation and no clamping | 5.5, points 8 and 11; 7, point 4 | `reply::tests::statx_encodes_negative_timestamps`, `reply::tests::entry_and_attr_refuse_negative_timestamps_and_keep_token`, `reply::tests::timestamp_boundaries_and_invalid_nanos`, `reply::tests::entry_attr_and_statx_encode_non_negative_boundaries`, `driver::convert::tests::*`, `driver::tests::plan_answer_handles_lookup_success_and_refusals_with_undo`, `driver::tests::plan_answer_refuses_negative_getattr_and_serves_negative_statx`, `driver::direct::tests::negative_lookup_and_getattr_refuse_with_eio_and_keep_serving` |
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `a_request_that_is_not_decoded_is_owed_its_refusal`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
@@ -1049,7 +1050,7 @@ finished on another session; STATX at 7.38. In `src/init/tests.rs`: a major-7 IN
 `FUSE_INIT_EXT`, of 16, 20, 63 or 65 bytes with it, and of 64 without it;
 `FUSE_INIT_EXT` offered at 7.35 and `FUSE_NO_EXPORT_SUPPORT` at 7.39; a
 newer major's body of 4 bytes, read for its major alone, and of 3 bytes,
-refused. In `src/reply/tests.rs`: `Timestamp::new` with `nanos` of
+refused. In `src/reply/tests.rs`: `WallTime::from_unix` with `nanos` of
 `1_000_000_000` and `u32::MAX` (for negative, zero and positive `seconds`);
 `ReplyTo::entry` and `ReplyTo::attr` with a negative `atime`, `mtime` or
 `ctime` (including `(-1, 0)`, `(-1, 500_000_000)`, `(-2_147_483_648, 0)`,

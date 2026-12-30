@@ -21,7 +21,7 @@ pub use direct::{Direct, DirectCore, Held, Settled, serve_direct};
 #[cfg(test)]
 mod channel_tests;
 #[cfg(test)]
-mod driver_support;
+pub(crate) mod driver_support;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod mount_tests;

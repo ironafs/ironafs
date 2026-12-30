@@ -4,16 +4,17 @@
 //! Tests for the replies: byte vectors written by hand from fuse-codec.md
 //! 5.1, points 3 and 5, and the rules of 5.5, points 5 to 12.
 
-use ironafs_vfs::Name;
+use ironafs_vfs::{Name, WallTime};
 
 use super::{
     Attr, DirEntry, EncodeError, InitAnswer, InitReply, Kind, Listing, Refused, Reply, ReplyTo,
-    StatFs, Timestamp, shape,
+    StatFs, shape,
 };
 use crate::Errno;
+use crate::driver::driver_support::{getattr_frame, lookup_frame};
 use crate::init::{InitConfig, InitFlags, InitRequest};
 use crate::request::Request;
-use crate::session::Session;
+use crate::session::tests::ready;
 
 fn le(fields: &[&[u8]]) -> Vec<u8> {
     fields.concat()
@@ -37,9 +38,9 @@ fn sample_attr() -> Attr {
         ino: 0x0102,
         size: 5000,
         blocks: 10,
-        atime: Some(Timestamp::new(1_700_000_000, 1).unwrap()),
-        mtime: Timestamp::new(1_700_000_001, 2).unwrap(),
-        ctime: Some(Timestamp::new(1_700_000_002, 999_999_999).unwrap()),
+        atime: Some(WallTime::from_unix(1_700_000_000, 1).unwrap()),
+        mtime: WallTime::from_unix(1_700_000_001, 2).unwrap(),
+        ctime: Some(WallTime::from_unix(1_700_000_002, 999_999_999).unwrap()),
         kind: Kind::File,
         permissions: 0o644,
         nlink: 1,
@@ -179,14 +180,14 @@ fn timestamp_boundaries_and_invalid_nanos() {
         (i64::MAX, 999_999_999),
     ] {
         assert!(
-            Timestamp::new(seconds, nanos).is_some(),
+            WallTime::from_unix(seconds, nanos).is_some(),
             "({seconds}, {nanos})"
         );
     }
     for seconds in [i64::MIN, -2_147_483_648, -1, 0, i64::MAX] {
         for nanos in [1_000_000_000, u32::MAX] {
             assert!(
-                Timestamp::new(seconds, nanos).is_none(),
+                WallTime::from_unix(seconds, nanos).is_none(),
                 "({seconds}, {nanos})"
             );
         }
@@ -238,7 +239,7 @@ fn statx_reply_layout_without_birth_time() {
 
 #[test]
 fn statx_reply_reports_a_birth_time_it_has() {
-    let birth = Timestamp::new(1_600_000_000, 5).unwrap();
+    let birth = WallTime::from_unix(1_600_000_000, 5).unwrap();
     let expected = le(&[
         &head(304, 0, 7),
         &sample_statx_bytes(0xfff, &sx_time(1_600_000_000, 5)),
@@ -263,7 +264,7 @@ fn statx_clears_set_id_bits() {
 #[test]
 fn statx_marks_an_absent_time_and_shows_the_modification_time() {
     let sample = sample_attr();
-    let birth = Timestamp::new(1_600_000_000, 5);
+    let birth = WallTime::from_unix(1_600_000_000, 5);
     for (atime, ctime, birth, mask) in [
         (None, sample.ctime, None, 0x7df_u32),
         (sample.atime, None, None, 0x77f),
@@ -296,10 +297,10 @@ fn statx_marks_an_absent_time_and_shows_the_modification_time() {
 
 #[test]
 fn statx_encodes_negative_timestamps() {
-    let minus_one = Timestamp::new(-1, 0).unwrap();
-    let half_before = Timestamp::new(-1, 500_000_000).unwrap();
-    let year_1901 = Timestamp::new(-2_147_483_648, 999_999_999).unwrap();
-    let min_i64 = Timestamp::new(i64::MIN, 0).unwrap();
+    let minus_one = WallTime::from_unix(-1, 0).unwrap();
+    let half_before = WallTime::from_unix(-1, 500_000_000).unwrap();
+    let year_1901 = WallTime::from_unix(-2_147_483_648, 999_999_999).unwrap();
+    let min_i64 = WallTime::from_unix(i64::MIN, 0).unwrap();
 
     let mut value = sample_attr();
     value.atime = Some(minus_one);
@@ -340,7 +341,7 @@ fn statx_encodes_negative_timestamps() {
     // and absent btime writes zero with STATX_BTIME clear.
     let mut absent = sample_attr();
     absent.atime = None;
-    absent.mtime = Timestamp::new(-2_147_483_648, 0).unwrap();
+    absent.mtime = WallTime::from_unix(-2_147_483_648, 0).unwrap();
     absent.ctime = None;
     let reply = to::<shape::Statx>().statx(&absent, None);
     let bytes = reply.as_bytes();
@@ -359,10 +360,10 @@ fn entry_and_attr_refuse_negative_timestamps_and_keep_token() {
     let eio_reply = [16, 0, 0, 0, 0xfb, 0xff, 0xff, 0xff, 7, 0, 0, 0, 0, 0, 0, 0];
     let sample = sample_attr();
     let negatives = [
-        Timestamp::new(-1, 0).unwrap(),
-        Timestamp::new(-1, 500_000_000).unwrap(),
-        Timestamp::new(-2_147_483_648, 0).unwrap(),
-        Timestamp::new(i64::MIN, 0).unwrap(),
+        WallTime::from_unix(-1, 0).unwrap(),
+        WallTime::from_unix(-1, 500_000_000).unwrap(),
+        WallTime::from_unix(-2_147_483_648, 0).unwrap(),
+        WallTime::from_unix(i64::MIN, 0).unwrap(),
     ];
 
     for bad in negatives {
@@ -408,35 +409,14 @@ fn entry_and_attr_refuse_negative_timestamps_and_keep_token() {
     }
 
     // Session-backed token reuse: finishing the replacement error reply retires the id.
-    let mut session = Session::new();
-    let init = le(&[
-        &56u32.to_le_bytes(),
-        &26u32.to_le_bytes(),
-        &1u64.to_le_bytes(),
-        &[0; 24],
-        &7u32.to_le_bytes(),
-        &46u32.to_le_bytes(),
-        &[0; 8],
-    ]);
-    let (_, Request::Init { reply }) = session.decode(&init).unwrap() else {
-        panic!("expected init");
-    };
-    let config = InitConfig::new(0, 4096, 1, 1, 1).unwrap();
-    session.finish(reply.answer(&config).0).unwrap();
+    let mut session = ready(46);
 
     let bad_attr = Attr {
-        mtime: Timestamp::new(-1, 0).unwrap(),
+        mtime: WallTime::from_unix(-1, 0).unwrap(),
         ..sample
     };
-    let lookup_frame = le(&[
-        &42u32.to_le_bytes(),
-        &1u32.to_le_bytes(),
-        &7u64.to_le_bytes(),
-        &1u64.to_le_bytes(),
-        &[0; 16],
-        b"a\0",
-    ]);
-    let (_, Request::Lookup { reply, .. }) = session.decode(&lookup_frame).unwrap() else {
+    let lookup = lookup_frame(7, 1, 0, b"a");
+    let (_, Request::Lookup { reply, .. }) = session.decode(&lookup).unwrap() else {
         panic!("expected lookup");
     };
     let refused = reply.entry(2, 0, &bad_attr).unwrap_err();
@@ -445,14 +425,8 @@ fn entry_and_attr_refuse_negative_timestamps_and_keep_token() {
     assert_eq!(written, eio_reply);
     assert_eq!(session.pending(), 0);
 
-    let getattr_frame = le(&[
-        &56u32.to_le_bytes(),
-        &3u32.to_le_bytes(),
-        &7u64.to_le_bytes(),
-        &1u64.to_le_bytes(),
-        &[0; 32],
-    ]);
-    let (_, Request::Getattr { reply, .. }) = session.decode(&getattr_frame).unwrap() else {
+    let getattr = getattr_frame(7, 1, 0, None);
+    let (_, Request::Getattr { reply, .. }) = session.decode(&getattr).unwrap() else {
         panic!("expected getattr");
     };
     let refused = reply.attr(&bad_attr).unwrap_err();
@@ -464,10 +438,10 @@ fn entry_and_attr_refuse_negative_timestamps_and_keep_token() {
 
 #[test]
 fn entry_attr_and_statx_encode_non_negative_boundaries() {
-    let epoch = Timestamp::new(0, 0).unwrap();
-    let y2038 = Timestamp::new(2_147_483_647, 999_999_999).unwrap();
-    let y2106 = Timestamp::new(4_294_967_295, 0).unwrap();
-    let max_i64 = Timestamp::new(i64::MAX, 999_999_999).unwrap();
+    let epoch = WallTime::UNIX_EPOCH;
+    let y2038 = WallTime::from_unix(2_147_483_647, 999_999_999).unwrap();
+    let y2106 = WallTime::from_unix(4_294_967_295, 0).unwrap();
+    let max_i64 = WallTime::from_unix(i64::MAX, 999_999_999).unwrap();
 
     // Zero, 2038 and 2106 boundaries across entry, attr and statx.
     let mut bounds = sample_attr();

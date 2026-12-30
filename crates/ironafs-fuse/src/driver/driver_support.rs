@@ -645,13 +645,13 @@ pub(super) fn negotiate_default(peer: &ChannelPeer) -> Vec<u8> {
     reply
 }
 
-pub(super) fn lookup_frame(unique: u64, parent: u64, uid: u32, name: &[u8]) -> Vec<u8> {
+pub(crate) fn lookup_frame(unique: u64, parent: u64, uid: u32, name: &[u8]) -> Vec<u8> {
     let mut body = name.to_vec();
     body.push(0);
     frame(1, unique, parent, uid, &body)
 }
 
-pub(super) fn getattr_frame(unique: u64, node: u64, uid: u32, fh: Option<u64>) -> Vec<u8> {
+pub(crate) fn getattr_frame(unique: u64, node: u64, uid: u32, fh: Option<u64>) -> Vec<u8> {
     let (flags, handle) = fh.map_or((0u32, 0u64), |id| (1, id));
     let body = [&flags.to_le_bytes()[..], &[0; 4], &handle.to_le_bytes()].concat();
     frame(3, unique, node, uid, &body)

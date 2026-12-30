@@ -43,7 +43,7 @@ fn config() -> InitConfig {
 }
 
 /// A session whose INIT at 7.`minor` was answered and finished.
-fn ready(minor: u32) -> Session {
+pub(crate) fn ready(minor: u32) -> Session {
     let mut session = Session::new();
     let bytes = init(1, minor);
     let Ok((_, Request::Init { reply })) = session.decode(&bytes) else {

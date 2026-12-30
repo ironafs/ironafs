@@ -1264,15 +1264,10 @@ fn f73_f85_f91_direct_fits_then_applies_exact_kinds_before_encoding() {
 fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
     use Event::*;
 
-    let mut neg_entry = make_attrs(NodeId(10), NodeKind::Directory, 0o755);
-    neg_entry.accessed = None;
-    neg_entry.modified = WallTime::from_unix(-1, 0).unwrap();
-    neg_entry.changed = None;
-
-    let mut neg_attr = make_attrs(NodeId(FILE), NodeKind::File, 0o644);
-    neg_attr.accessed = None;
-    neg_attr.modified = WallTime::from_unix(-1, 0).unwrap();
-    neg_attr.changed = None;
+    let mut neg = make_attrs(NodeId(FILE), NodeKind::File, 0o644);
+    neg.accessed = None;
+    neg.modified = WallTime::from_unix(-1, 0).unwrap();
+    neg.changed = None;
 
     let (device, mut core) = pair([
         default_init_frame(),
@@ -1282,17 +1277,16 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
         opendir_frame(5, DIR, UID, 0),
         readdir_frame(6, DIR, 0, 1, 0, 280),
     ]);
-    core.outcomes.insert(2, Ok(VfsReply::Entry(neg_entry)));
-    core.outcomes.insert(3, Ok(VfsReply::Attributes(neg_attr)));
+    core.outcomes.insert(2, Ok(VfsReply::Entry(neg.clone())));
+    core.outcomes.insert(3, Ok(VfsReply::Attributes(neg)));
 
     assert_eq!(
         serve_pair(&device, &mut core).unwrap().reason,
         EndReason::Eof
     );
 
-    let all_headers = headers(&device);
     assert_eq!(
-        all_headers,
+        headers(&device),
         [
             (80, 0, 1),
             (16, -Errno::EIO.get(), 2),
@@ -1302,8 +1296,6 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
             (48, 0, 6),
         ]
     );
-    assert_eq!(all_headers.iter().filter(|(_, _, id)| *id == 2).count(), 1);
-    assert_eq!(all_headers.iter().filter(|(_, _, id)| *id == 3).count(), 1);
     let replies = lock(&device.replies);
     assert_eq!(parse_dirents(&replies[5]), [(1, 1, 0, b"b".to_vec())]);
 
