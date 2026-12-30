@@ -1315,6 +1315,7 @@ fn line_of(source: &str, needle: &str) -> Option<usize> {
 
 enum PauseEdit {
     Replace(&'static str, &'static str),
+    WithHelper(&'static str, &'static str, &'static str),
     AppendAfterDef(&'static str),
     WrapCall(&'static str, &'static str),
     RemoveDef,
@@ -1324,6 +1325,9 @@ impl PauseEdit {
     fn apply(&self, source: &str) -> Result<String, Violation> {
         match self {
             Self::Replace(from, to) => replace_once(source, from, to),
+            Self::WithHelper(helper, from, to) => {
+                replace_once(&format!("{helper}\n{source}"), from, to)
+            }
             Self::AppendAfterDef(extra) => {
                 replace_once(source, SHORT_PAUSE, &format!("{SHORT_PAUSE}\n{extra}"))
             }
@@ -1347,97 +1351,96 @@ enum PauseExpect {
 
 type PausePlant = (&'static str, PauseEdit, PauseExpect, Option<&'static str>);
 
-const BOTH_CTORS_LEFT: &str = "\
-    let deadline = if kind == ClockKind::Boot {
-        Deadline::boot_after(&now, &now, left)
-    } else {
-        Deadline::awake_after(&now, &now, left)
-    };";
+const BOTH_CTORS_LEFT: &str = "Deadline::boot_after(&now, &now, left)\n    } else {\n        Deadline::awake_after(&now, &now, left)";
+const BOTH_CTORS_PAUSE: &str = "Deadline::boot_after(&now, &now, PAUSE)\n    } else {\n        Deadline::awake_after(&now, &now, PAUSE)";
+const RETAINED_SAMPLE_HELPER: &str = "impl Idle { fn recover_sample(&self, sample: Result<Stamp, ClockError>) -> (Result<Stamp, ClockError>, bool) { match sample { Ok(now) => (Ok(now), false), Err(_) => (Ok(self.retained), true) } } }";
 
-const BOTH_CTORS_SLICE: &str = "\
-    let deadline = if kind == ClockKind::Boot {
-        Deadline::boot_after(&now, &now, IDLE_SLICE)
-    } else {
-        Deadline::awake_after(&now, &now, IDLE_SLICE)
-    };";
+const fn pause_fn(
+    name: &'static str,
+    from: &'static str,
+    to: &'static str,
+    needle: &'static str,
+) -> PausePlant {
+    (
+        name,
+        PauseEdit::Replace(from, to),
+        PauseExpect::Differs(PIECE_FUNCTION),
+        Some(needle),
+    )
+}
+
+const fn pause_extra(name: &'static str, code: &'static str, needle: &'static str) -> PausePlant {
+    (
+        name,
+        PauseEdit::AppendAfterDef(code),
+        PauseExpect::ExtraUse,
+        Some(needle),
+    )
+}
 
 const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
-    (
+    pause_fn(
         "returning the constructed deadline",
-        PauseEdit::Replace(
-            "Waited::DeadlinePassed | Waited::Signalled => PauseOutcome::Turn,",
-            "Waited::DeadlinePassed | Waited::Signalled => return deadline,",
-        ),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("=> return deadline,"),
+        "Waited::DeadlinePassed | Waited::Signalled => PauseOutcome::Turn,",
+        "Waited::DeadlinePassed | Waited::Signalled => return deadline,",
+        "=> return deadline,",
     ),
-    (
+    pause_extra(
         "calling the pause from another function",
-        PauseEdit::AppendAfterDef(
-            "fn other(c: &dyn Clock, i: &Idle, d: Due) -> PauseOutcome { short_pause(c, i, None, d) }",
-        ),
-        PauseExpect::ExtraUse,
-        Some("fn other("),
+        "fn other(c: &dyn Clock, i: &Idle, d: Due) -> PauseOutcome { short_pause(c, i, None, d) }",
+        "fn other(",
     ),
-    (
+    pause_fn(
         "accepting a supplied `Stamp`",
-        PauseEdit::Replace("    due: Due,", "    due: Due,\n    supplied: &Stamp,"),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("supplied: &Stamp,"),
+        "    due: Due,",
+        "    due: Due,\n    supplied: &Stamp,",
+        "supplied: &Stamp,",
     ),
-    (
+    pause_fn(
         "accepting a supplied `Deadline`",
-        PauseEdit::Replace("    due: Due,", "    due: Due,\n    supplied: &Deadline,"),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("supplied: &Deadline,"),
+        "    due: Due,",
+        "    due: Due,\n    supplied: &Deadline,",
+        "supplied: &Deadline,",
     ),
-    (
+    pause_fn(
         "taking an `&mut` parameter",
-        PauseEdit::Replace("    idle: &Idle,", "    idle: &mut Idle,"),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("idle: &mut Idle,"),
+        "    idle: &Idle,",
+        "    idle: &mut Idle,",
+        "idle: &mut Idle,",
     ),
-    (
+    pause_fn(
         "calling a constructor indirectly",
-        PauseEdit::Replace(
-            "Deadline::boot_after(&now, &now, left)",
-            "let build = Deadline::boot_after; build(&now, &now, left)",
-        ),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("let build = Deadline::boot_after"),
+        "Deadline::boot_after(&now, &now, left)",
+        "let build = Deadline::boot_after; build(&now, &now, left)",
+        "let build = Deadline::boot_after",
     ),
-    (
+    pause_fn(
         "passing the deadline to a helper",
-        PauseEdit::Replace(
-            "    match clock.wait(",
-            "    helper(&deadline);\n    match clock.wait(",
-        ),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("helper(&deadline);"),
+        "    match clock.wait(",
+        "    helper(&deadline);\n    match clock.wait(",
+        "helper(&deadline);",
     ),
-    (
+    pause_fn(
         "escaping a constructed deadline under another binding",
-        PauseEdit::Replace(
-            "Deadline::boot_after(&now, &now, left)",
-            "let built = Deadline::boot_after(&now, &now, left); idle.record(built); built",
-        ),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("let built = Deadline::boot_after"),
+        "Deadline::boot_after(&now, &now, left)",
+        "let built = Deadline::boot_after(&now, &now, left); idle.record(built); built",
+        "let built = Deadline::boot_after",
     ),
     (
         "replacing a failed sample with a retained sample",
-        PauseEdit::Replace(
+        PauseEdit::WithHelper(
+            RETAINED_SAMPLE_HELPER,
             "    let Ok(now) = sample else {",
             "    let (sample, _recovered) = idle.recover_sample(sample);\n    let Ok(now) = sample else {",
         ),
         PauseExpect::Differs(PIECE_FUNCTION),
         Some("idle.recover_sample(sample)"),
     ),
-    (
+    pause_fn(
         "wrapping a `Stamp` in a parameter type",
-        PauseEdit::Replace("    due: Due,", "    due: Due,\n    inputs: PauseInputs,"),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("inputs: PauseInputs,"),
+        "    due: Due,",
+        "    due: Due,\n    inputs: PauseInputs,",
+        "inputs: PauseInputs,",
     ),
     (
         "adding a wrapped `Stamp` variant to `PauseOutcome`",
@@ -1448,14 +1451,11 @@ const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
         PauseExpect::Differs(PIECE_OUTCOME),
         Some("Sample(Sampled),"),
     ),
-    (
+    pause_fn(
         "returning a wrapped `Stamp` variant from `short_pause`",
-        PauseEdit::Replace(
-            "        return PauseOutcome::Turn;",
-            "        return PauseOutcome::Sample(Sampled(now));",
-        ),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("PauseOutcome::Sample(Sampled(now))"),
+        "        return PauseOutcome::Turn;",
+        "        return PauseOutcome::Sample(Sampled(now));",
+        "PauseOutcome::Sample(Sampled(now))",
     ),
     (
         "moving the call into `self.idle.as_ref().map(...)`",
@@ -1466,26 +1466,29 @@ const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
         PauseExpect::Differs(PIECE_CALL),
         Some("self.idle.as_ref().map(|idle|"),
     ),
-    (
-        "ignoring the due bound with `IDLE_SLICE` in both constructors",
-        PauseEdit::Replace(BOTH_CTORS_LEFT, BOTH_CTORS_SLICE),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("Deadline::boot_after(&now, &now, IDLE_SLICE)"),
+    pause_fn(
+        "ignoring the due bound with `PAUSE` in both constructors",
+        BOTH_CTORS_LEFT,
+        BOTH_CTORS_PAUSE,
+        "Deadline::boot_after(&now, &now, PAUSE)",
     ),
-    (
+    pause_fn(
+        "changing a lifetime spelling in `short_pause`",
+        "Option<&SendLimit<'_>>",
+        "Option<&SendLimit<'static>>",
+        "SendLimit<'static>",
+    ),
+    pause_fn(
         "ignoring the stop watch in `clock.wait`",
-        PauseEdit::Replace(
-            "clock.wait(&Unraised, &deadline, idle.watch.as_ref())",
-            "clock.wait(&Unraised, &deadline, &Unraised)",
-        ),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("clock.wait(&Unraised, &deadline, &Unraised)"),
+        "clock.wait(&Unraised, &deadline, idle.watch.as_ref())",
+        "clock.wait(&Unraised, &deadline, &Unraised)",
+        "clock.wait(&Unraised, &deadline, &Unraised)",
     ),
-    (
+    pause_fn(
         "making the mount pause public",
-        PauseEdit::Replace("fn short_pause(", "pub fn short_pause("),
-        PauseExpect::Differs(PIECE_FUNCTION),
-        Some("pub fn short_pause("),
+        "fn short_pause(",
+        "pub fn short_pause(",
+        "pub fn short_pause(",
     ),
     (
         "adding a second definition of `short_pause`",
@@ -1509,27 +1512,22 @@ const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
         "wrapping the call statement in a closure",
         PauseEdit::WrapCall("let wrapped = || {\n", "\n};"),
         PauseExpect::Differs(PIECE_CALL),
-        Some("let wrapped = || {"),
+        Some("let outcome = short_pause("),
     ),
-    (
+    pause_extra(
         "using `short_pause` as a bare value",
-        PauseEdit::AppendAfterDef("fn bare_value() { let _ = short_pause; }"),
-        PauseExpect::ExtraUse,
-        Some("fn bare_value()"),
+        "fn bare_value() { let _ = short_pause; }",
+        "fn bare_value()",
     ),
-    (
+    pause_extra(
         "calling `short_pause` as a method",
-        PauseEdit::AppendAfterDef("fn method_call(owner: &Owner) { owner.short_pause(); }"),
-        PauseExpect::ExtraUse,
-        Some("fn method_call("),
+        "fn method_call(owner: &Owner) { owner.short_pause(); }",
+        "fn method_call(",
     ),
-    (
+    pause_extra(
         "calling `short_pause` through a qualified path",
-        PauseEdit::AppendAfterDef(
-            "fn qualified_call(c: &dyn Clock, i: &Idle, d: Due) { self::short_pause(c, i, None, d); }",
-        ),
-        PauseExpect::ExtraUse,
-        Some("fn qualified_call("),
+        "fn qualified_call(c: &dyn Clock, i: &Idle, d: Due) { self::short_pause(c, i, None, d); }",
+        "fn qualified_call(",
     ),
 ];
 

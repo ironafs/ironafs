@@ -175,7 +175,7 @@ impl Inventory {
 }
 
 pub(super) struct Source {
-    chars: Vec<char>,
+    pub(super) chars: Rc<[char]>,
     pub(super) tokens: Vec<Token>,
     macro_names: BTreeSet<String>,
 }

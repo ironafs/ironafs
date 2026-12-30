@@ -4,17 +4,18 @@
 //! Recorded-text check for the direct mount's local pause exception (seams and
 //! scheduling specification, 5.3, point 2, and 5.7a, point 3).
 //!
-//! Compares three recorded Rust pieces token for token against
-//! `crates/ironafs-client/src/owner/idle_wait.rs` (comments and layout do not
-//! count): `short_pause` (from its visibility or `fn` to its closing brace),
-//! `PauseOutcome` (whole), and the pause statement in `Owner::idle_step`.
-//! Requires `short_pause` and `PauseOutcome` each once at the top level of that
-//! module file with no visibility in front, the pause statement once directly
-//! in `Owner::idle_step` inside an inherent top-level `impl ... Owner` (not in
-//! a closure, macro or nested function), and no other appearance of
-//! `short_pause` in non-test `ironafs-client` source. Attributes before
-//! `short_pause` stay with the allowance check.
+//! Compares three recorded Rust pieces token for token with exact spellings
+//! against `crates/ironafs-client/src/owner/idle_wait.rs` (comments and layout
+//! do not count): `short_pause` (from its visibility or `fn` to its closing
+//! brace), `PauseOutcome` (whole), and the pause statement in
+//! `Owner::idle_step`. Requires `short_pause` and `PauseOutcome` each once at
+//! the top level of that module file with no visibility in front, the pause
+//! statement once directly in `Owner::idle_step` inside an inherent top-level
+//! `impl ... Owner` (not in a closure, macro or nested function), and no other
+//! appearance of `short_pause` in non-test `ironafs-client` source. Attributes
+//! before `short_pause` stay with the allowance check.
 //!
+//! Whether and when the pause runs is held by the owner's tests, not here.
 //! Limits that remain with review: what the names used in the recorded text
 //! mean elsewhere (`interval`, `Unraised`, `Idle`, an import that renames
 //! `Deadline`, and the constants' values), and macros defined elsewhere.
@@ -23,8 +24,7 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 use super::{
-    Found, Sampling, SourceFile, Violation, attribute_end, definitions, depth, inherent_impl_spans,
-    keyword, starts_item,
+    Found, Sampling, SourceFile, Violation, definitions, depth, inherent_impl_spans, keyword,
 };
 use crate::rust_source::{self, Token, closing, ident, is_punct, line, punct};
 
@@ -110,6 +110,7 @@ pub(super) fn control_source() -> String {
     format!(
         "impl<D: Datagram> Owner<'_, D> {{\n\
          pub fn idle_step(&mut self, device_no_progress: bool) -> IdleStep {{\n\
+         const {{ assert!(PAUSE.as_nanos() > 0); }}\n\
          {CALL}\n\
          self.idle_outcome()\n\
          }}\n\
@@ -154,11 +155,10 @@ pub(super) fn check(files: &[&SourceFile], violations: &mut Vec<Violation>) {
             path: FUNCTION.path,
         }),
         [(f, d)] => compare_recorded(
-            &f.path,
+            f,
             PIECE_FUNCTION,
-            f.tokens
-                .get(item_start(&f.tokens, d.at)..=d.body.1)
-                .unwrap_or_default(),
+            item_start(&f.tokens, d.at),
+            d.body.1,
             SHORT_PAUSE,
             violations,
         ),
@@ -178,13 +178,7 @@ pub(super) fn check(files: &[&SourceFile], violations: &mut Vec<Violation>) {
             .collect();
         match outcomes.as_slice() {
             [] => push(violations, &first.path, 1, Reason::MissingOutcome),
-            [(f, s, e)] => compare_recorded(
-                &f.path,
-                PIECE_OUTCOME,
-                f.tokens.get(*s..=*e).unwrap_or_default(),
-                PAUSE_OUTCOME,
-                violations,
-            ),
+            [(f, s, e)] => compare_recorded(f, PIECE_OUTCOME, *s, *e, PAUSE_OUTCOME, violations),
             [_, (f, s, _), ..] => push(
                 violations,
                 &f.path,
@@ -225,8 +219,13 @@ fn check_call<'a>(
     first: &'a SourceFile,
     violations: &mut Vec<Violation>,
 ) -> Option<(&'a Path, usize, usize)> {
+    let Ok((_, want)) = rust_source::spelled_tokens(CALL) else {
+        return None;
+    };
+    let call_len = want.len();
     let mut idle_step_site = None;
-    let mut stmts = Vec::new();
+    let mut first_pause = None;
+    let mut first_match = None;
     for &file in module_files {
         let impls = inherent_impl_spans(&file.tokens, CALLER_TYPE);
         for found in definitions(&file.tokens, CALLER_METHOD) {
@@ -236,72 +235,86 @@ fn check_call<'a>(
                 continue;
             }
             idle_step_site.get_or_insert((&file.path, line(&file.tokens, found.at)));
+            first_pause = first_pause.or_else(|| {
+                (found.body.0 + 1..found.body.1)
+                    .find(|&i| ident(file.tokens.get(i)) == Some(FUNCTION.name()))
+                    .map(|pos| (file, pos))
+            });
             let mut at = found.body.0 + 1;
             while at < found.body.1 {
-                if is_punct(&file.tokens, at, ';') {
-                    at += 1;
+                let end = at + call_len;
+                let exact = matches!(punct(file.tokens.get(at - 1)), Some('{' | '}' | ';'))
+                    && end <= found.body.1
+                    && is_punct(&file.tokens, end - 1, '}')
+                    && keyword(&file.tokens, end) != Some("else")
+                    && !is_punct(&file.tokens, end, '.')
+                    && spelled_slice(file, at, end - 1).is_some_and(|(_, got)| got == want);
+                if exact {
+                    first_match.get_or_insert((file.path.as_path(), at, end));
+                    at = end;
                     continue;
                 }
-                let end = next_statement(&file.tokens, at, found.body.1);
-                if (at..end).any(|i| ident(file.tokens.get(i)) == Some(FUNCTION.name())) {
-                    stmts.push((file, at, end));
-                }
-                at = end.max(at + 1);
+                at = match punct(file.tokens.get(at)) {
+                    Some('(' | '[' | '{') => {
+                        closing(&file.tokens, at).map_or(found.body.1, |c| c + 1)
+                    }
+                    _ => at + 1,
+                };
             }
         }
     }
-    let Some(&(f, s, e)) = stmts.first() else {
-        let (path, at_line) = idle_step_site.unwrap_or((&first.path, 1));
-        push(violations, path, at_line, Reason::MissingCall);
-        return None;
-    };
-    if stmts.len() > 1
-        && let Ok(want) = rust_source::tokens(CALL)
-        && let Some(&(ef, es, ee)) = stmts.iter().find(|&&(mf, ms, me)| {
-            first_diff_line(mf.tokens.get(ms..me).unwrap_or_default(), &want).is_none()
-        })
-    {
-        return Some((ef.path.as_path(), es, ee));
+    if first_match.is_some() {
+        return first_match;
     }
-    compare_recorded(
-        &f.path,
-        PIECE_CALL,
-        f.tokens.get(s..e).unwrap_or_default(),
-        CALL,
-        violations,
-    );
-    Some((f.path.as_path(), s, e))
+    if let Some((file, at)) = first_pause {
+        push(
+            violations,
+            &file.path,
+            line(&file.tokens, at),
+            Reason::Differs(PIECE_CALL),
+        );
+        return Some((file.path.as_path(), at, at + 1));
+    }
+    let (path, at_line) = idle_step_site.unwrap_or((&first.path, 1));
+    push(violations, path, at_line, Reason::MissingCall);
+    None
+}
+
+fn spelled_slice(file: &SourceFile, start: usize, end: usize) -> Option<(Vec<Token>, Vec<String>)> {
+    let from = file.tokens.get(start)?.start;
+    let to = file.tokens.get(end)?.start.checked_add(1)?;
+    let text: String = file.chars.get(from..to)?.iter().collect();
+    rust_source::spelled_tokens(&text).ok()
 }
 
 fn compare_recorded(
-    file: &Path,
+    file: &SourceFile,
     piece: &'static str,
-    actual: &[Token],
+    start: usize,
+    end: usize,
     recorded: &str,
     violations: &mut Vec<Violation>,
 ) {
-    let at_line = match rust_source::tokens(recorded) {
-        Ok(expected) => first_diff_line(actual, &expected),
-        Err(_) => Some(actual.first().map_or(1, |token| token.line)),
+    let base = line(&file.tokens, start).max(1);
+    let at_line = match (
+        spelled_slice(file, start, end),
+        rust_source::spelled_tokens(recorded).ok(),
+    ) {
+        (Some((toks, got)), Some((_, want))) => got
+            .iter()
+            .zip(&want)
+            .position(|(a, b)| a != b)
+            .and_then(|i| toks.get(i))
+            .or_else(|| match got.len().cmp(&want.len()) {
+                Ordering::Greater => toks.get(want.len()),
+                Ordering::Less => toks.last(),
+                Ordering::Equal => None,
+            })
+            .map(|t| base + t.line - 1),
+        _ => Some(base),
     };
     if let Some(at_line) = at_line {
-        push(violations, file, at_line, Reason::Differs(piece));
-    }
-}
-
-fn first_diff_line(actual: &[Token], expected: &[Token]) -> Option<usize> {
-    for (index, (got, want)) in actual.iter().zip(expected).enumerate() {
-        if got.kind != want.kind
-            || got.raw != want.raw
-            || (index > 0 && got.after_literal != want.after_literal)
-        {
-            return Some(got.line);
-        }
-    }
-    match actual.len().cmp(&expected.len()) {
-        Ordering::Greater => actual.get(expected.len()).map(|token| token.line),
-        Ordering::Less => actual.last().map(|token| token.line),
-        Ordering::Equal => None,
+        push(violations, &file.path, at_line, Reason::Differs(piece));
     }
 }
 
@@ -340,44 +353,4 @@ fn top_level_enums(tokens: &[Token], name: &str) -> Vec<(usize, usize)> {
             Some((item_start(tokens, at), closing(tokens, open)?))
         })
         .collect()
-}
-
-/// End of the direct statement starting at `start` inside a block closing at `close`.
-fn next_statement(tokens: &[Token], start: usize, close: usize) -> usize {
-    let mut at = start;
-    while let Some(next) = attribute_end(tokens, at) {
-        at = next.min(close);
-    }
-    let is_let = keyword(tokens, at) == Some("let");
-    let block_led = starts_item(tokens, at)
-        || is_punct(tokens, at, '{')
-        || matches!(
-            keyword(tokens, at),
-            Some("if" | "match" | "loop" | "while" | "for" | "unsafe" | "async")
-        );
-    while at < close {
-        match punct(tokens.get(at)) {
-            Some(';') => return at + 1,
-            Some('(' | '[') => at = closing(tokens, at).map_or(close, |c| (c + 1).min(close)),
-            Some('{') => {
-                let after = closing(tokens, at).map_or(close, |c| (c + 1).min(close));
-                let braced_macro = !is_let && at > start && is_punct(tokens, at - 1, '!');
-                if (block_led || braced_macro)
-                    && !is_punct(tokens, after, '=')
-                    && keyword(tokens, after) != Some("in")
-                {
-                    if keyword(tokens, after) == Some("else") {
-                        at = after + 1;
-                        continue;
-                    }
-                    if !is_punct(tokens, after, '.') {
-                        return after;
-                    }
-                }
-                at = after;
-            }
-            _ => at += 1,
-        }
-    }
-    close
 }
