@@ -13,7 +13,7 @@ It follows the form of the
 ## Summary for the decision
 
 - **What may run:** `ironafs-rx-mount` built from `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (SHA-256 `eebe5da4b0085eb7ade53221879b54af72bf977ff5daf87abe0d848e9ed9ec5a`), read-only, anonymous, one or two named RW volumes, in the isolated lab on synthetic data only. Decision: see [Review](#review).
-- **What was shown on this code:** full local check (4,450 tests) and CI run `52815019316` on `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (58 kernel cases on four Linux systems, 59th quiet-minute case on Ubuntu 24.04 x86-64; two further kernel cases are scheduled in both CI workflows at `2d00ae0aa2d8eb4b9da765631317190a52b2881f` and await this change's pull request CI); 91 of 91 recorded plants in `tests/planted-defects.txt` (`4fdb5bb98f51c451850d93d54cdfcc47b65c8969`); 169 of 169 local macOS Arm64 plants (154 on `4fdb5bb98f51c451850d93d54cdfcc47b65c8969`, plus `358`, `371`–`373` and `381`–`391` on `bc8bcab47e798020b5534fe0065b2f409ffa88ab`); 10 of 10 Linux Arm64 container plants (`4fdb5bb98f51c451850d93d54cdfcc47b65c8969`); 45 of 45 hosted Linux kernel plants caught with 12 of 12 unmodified controls passing in GitHub Actions run `52847926242` on `913cc84cd64405d14ae2a2ac4432253ae3b9be3c` (42 prior faults — with `S02-notice-before-pipe` scoped to `io::pipe()` failure — plus 3 new start-failure faults), plus 60 of 60 F98e/F98f rounds and 12 of 12 controls on four systems; the `x86_64-unknown-linux-musl` release kernel run in `52847926242` (61 of 61 cases on Ubuntu 24.04 (`Linux 7.0.0-1020-azure`) with 241 wait returns and `11.6 ms` owner CPU in the quiet minute, 60 of 60 on Ubuntu 26.04 (`Linux 7.0.0-1021-aws`), F60 parent exit `1.12 ms` and child exit `1.14 ms` after `SIGKILL` on 24.04 vs 100 ms limit); the F98a finite model (32 of 32 faults, [#555](evidence/555/README.md)); and the external cut F61 on kernel `6.12.122+deb13-amd64` (2026-12-27, outside the client program).
+- **What was shown on this code:** full local check (4,450 tests) and CI run `52815019316` on `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (58 kernel cases on four Linux systems, 59th quiet-minute case on Ubuntu 24.04 x86-64; two further kernel cases are scheduled in both CI workflows at `2d00ae0aa2d8eb4b9da765631317190a52b2881f` and await this change's pull request CI); 91 of 91 recorded plants in `tests/planted-defects.txt` (`4fdb5bb98f51c451850d93d54cdfcc47b65c8969`); 171 of 171 local macOS Arm64 plants (154 on `4fdb5bb98f51c451850d93d54cdfcc47b65c8969`, 15 on `bc8bcab47e798020b5534fe0065b2f409ffa88ab`, and 2 on `bf156d81a881f6d9af0670de04129de057cd2fb7`); 10 of 10 Linux Arm64 container plants (`4fdb5bb98f51c451850d93d54cdfcc47b65c8969`); 45 of 45 hosted Linux kernel plants caught with 12 of 12 unmodified controls passing in GitHub Actions run `52847926242` on `913cc84cd64405d14ae2a2ac4432253ae3b9be3c` (42 prior faults — with `S02-notice-before-pipe` scoped to `io::pipe()` failure — plus 3 new start-failure faults), plus 60 of 60 F98e/F98f rounds and 12 of 12 controls on four systems; the `x86_64-unknown-linux-musl` release kernel run in `52847926242` (61 of 61 cases on Ubuntu 24.04 (`Linux 7.0.0-1020-azure`) with 241 wait returns and `11.6 ms` owner CPU in the quiet minute, 60 of 60 on Ubuntu 26.04 (`Linux 7.0.0-1021-aws`), F60 parent exit `1.12 ms` and child exit `1.14 ms` after `SIGKILL` on 24.04 vs 100 ms limit); real ACPI S3 suspend while serving in a disposable KVM guest (Ubuntu 24.04, kernel `6.8.0-155-generic`, x86-64, GitHub Actions run `52859771111` at `e4b0b91baa963dbf39ee7da27e7c9eb30b9e76cf`, 8 of 8 cases including 2 caught faults); the F98a finite model (32 of 32 faults, [#555](evidence/555/README.md)); and the external cut F61 on kernel `6.12.122+deb13-amd64` (2026-12-27, outside the client program).
 - **What stays open before the gate:** review (see [Review](#review)) and the owner's decision.
 - **What is not a condition of an isolated lab run:** target-kernel direct-I/O mapping settlement (`first-read-only-mount.md` §5.11 point 2: a kernel with unsettled mappings does not qualify for use, which is why only isolated tests on synthetic data are allowed); the kernel UDP drop counter and network observer (ADR 0015 "Prerequisites"); dynamic step-b memory accounting (#633); and real-server loss measurement.
 - **What each lab run owes:** arming and recording the external network cut (F61) on an independent clock with margin before the end, owner approval, host and network isolation, synthetic data, per-run host UUID disposal, and real-server traffic capture.
@@ -40,11 +40,15 @@ added the line-325 fix and documentation; `4dd75188f0ee0129b95d439431135fd3b259d
 `socket_child.rs`; `4d36b96f` updated this page;
 `bc8bcab47e798020b5534fe0065b2f409ffa88ab` added the remaining tests and
 fixture checks; `2d00ae0aa2d8eb4b9da765631317190a52b2881f` scheduled the two
-new kernel cases in both CI workflows and `crates/xtask`; and `913cc84cd64405d14ae2a2ac4432253ae3b9be3c`
+new kernel cases in both CI workflows and `crates/xtask`; `913cc84cd64405d14ae2a2ac4432253ae3b9be3c`
 changed how the two new kernel tests report a failed start and moved one check
-from the peer thread to the test. Every program file
-at `913cc84cd64405d14ae2a2ac4432253ae3b9be3c` is byte-for-byte identical to
-`4fdb5bb98f51c451850d93d54cdfcc47b65c8969`.
+from the peer thread to the test; and `bf156d81a881f6d9af0670de04129de057cd2fb7`
+added two client unit tests and two rows in one device unit test. No kernel
+test changed after `913cc84cd64405d14ae2a2ac4432253ae3b9be3c`, so kernel tests
+and hosted run `52847926242` stay on `913cc84cd64405d14ae2a2ac4432253ae3b9be3c`,
+while the last unit tests are on `bf156d81a881f6d9af0670de04129de057cd2fb7`.
+Every program file at `bf156d81a881f6d9af0670de04129de057cd2fb7` is
+byte-for-byte identical to `4fdb5bb98f51c451850d93d54cdfcc47b65c8969`.
 
 ## 1. Program difference
 
@@ -186,11 +190,13 @@ run on macOS Arm64, 2026-12-30: `local 1` to `local 77` caught 77 of 77 on
 `local 343` caught 43 of 43 on `4fdb5bb98f51c451850d93d54cdfcc47b65c8969`;
 `local 351` to `local 364` caught 14 of 14 (13 on
 `4fdb5bb98f51c451850d93d54cdfcc47b65c8969`; `358` in revised form caught
-again on `bc8bcab47e798020b5534fe0065b2f409ffa88ab`); `local 371` to
-`local 373` caught 3 of 3 again on
-`bc8bcab47e798020b5534fe0065b2f409ffa88ab`; and `local 381` to `local 391`
-caught 11 of 11 on `bc8bcab47e798020b5534fe0065b2f409ffa88ab` (169 of 169
-local macOS Arm64 plants in total). All 91 of 91 recorded guards in
+again on `bc8bcab47e798020b5534fe0065b2f409ffa88ab`); `local 371` to `local 373` caught 3 of 3 again on
+`bc8bcab47e798020b5534fe0065b2f409ffa88ab`; `local 381` to `local 391`
+caught 11 of 11 on `bc8bcab47e798020b5534fe0065b2f409ffa88ab`; and
+`local 392` and `local 393` caught 2 of 2 on
+`bf156d81a881f6d9af0670de04129de057cd2fb7` (171 of 171 local macOS Arm64
+plants in total: 154 on `4fdb5bb9`, 15 on `bc8bcab4` and 2 on `bf156d81`).
+All 91 of 91 recorded guards in
 `tests/planted-defects.txt` were caught via `cargo xtask plant` on
 `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (local run on macOS Arm64,
 2026-12-30, after correcting constant overflow at line 325). Hosted plant
@@ -201,7 +207,9 @@ control runs passed (before and after across six shards) and 45 of 45 faults
 were caught (the 30 older hosted faults from run `52810754360`, re-run on the
 final tests, plus `401`–`403`, nine startup and idle faults with
 `S02-notice-before-pipe` scoped to `io::pipe()` failure, and three new
-start-failure faults). Passing Linux suites refer to CI run `52815019316` on
+start-failure faults). Real ACPI S3 suspend while serving ran in GitHub Actions
+run `52859771111` at `e4b0b91baa963dbf39ee7da27e7c9eb30b9e76cf` (8 of 8 cases, including 2 caught faults; see
+section 4). Passing Linux suites refer to CI run `52815019316` on
 `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (58 + 1 cases) and the musl
 release kernel run in `52847926242` on `913cc84cd64405d14ae2a2ac4432253ae3b9be3c` (61 + 60 cases).
 
@@ -236,7 +244,7 @@ release kernel run in `52847926242` on `913cc84cd64405d14ae2a2ac4432253ae3b9be3c
 | A.F59.5 | Mark during held reply / owed write (`RunMode::Models` fixture hold before device write with `SIGSTOP` forcing parent cutoff; F98a/b/e cover truly held writes) | `cutoff.rs`: `mark_cuts_off_startup_idle_calls_and_owed_replies` (`reply`) | hosted `H7-skip-parent-sigkill`, `H1-mark-watcher-no-cutoff` (run `52847926242`, `913cc84c`) | Caught (GitHub Actions `52847926242`, `913cc84c`; CI `52815019316`) |
 | A.F59.6 | Mark during `INIT`, `DESTROY`, `RELEASE` and driver refusal | `cutoff.rs`: `mark_cuts_off_startup_idle_calls_and_owed_replies` (`init`, `release`, `refusal`), `destroy_reply_is_subject_to_the_mark` | hosted `H1-mark-watcher-no-cutoff`, `H3-early-child-abort-1s` (run `52847926242`, `913cc84c`); recorded `tests/planted-defects.txt` line 653 (`4fdb5bb9`) | Caught (GitHub Actions `52847926242`, `913cc84c`; local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
 | A.F59.7 | Serving-thread check asking for cutoff directly (no device reply, no core dump, no parent device fd) | `limit/tests.rs`: `serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault`, `serving_thread_checks_before_receive_and_after_device_io`; `cutoff.rs`: `mark_cuts_off_startup_idle_calls_and_owed_replies` (`direct`, `assert_no_device_in_parent`) | Recorded `tests/planted-defects.txt` line 653 (`4fdb5bb9`); hosted `H1-mark-watcher-no-cutoff` (run `52847926242`, `913cc84c`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`; GitHub Actions `52847926242`, `913cc84c`) |
-| A.F59.8 | Suspend ending before mark continues; suspend crossing mark/run end ends and fails run while detach still finishes. **Not claimed as shown on a serving mount:** the serving path takes only the system clock (`timed.rs`, `ProcessLimit<SystemClock>`), so a machine suspended while a mount serves is a recorded limit (as in [2026-12-28-591-lab-mount-evidence.md](2026-12-28-591-lab-mount-evidence.md), "Suspended mount program") | Nearest proofs (scripted clock steps and non-suspend serving cutoffs): `limit/tests.rs`: `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark`, `mark_watcher_stops_after_a_suspend_crosses_the_mark`; `cutoff.rs`: `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`, `mark_cuts_off_startup_idle_calls_and_owed_replies`; `lab.rs`: `sending_mark_ends_a_pending_crossing_and_detaches`; `parent/tests/cutoff.rs`: `f98b_past_lab_end_drops_lab_cap_and_keeps_awake_bound`, `f98b_boot_doubt_drops_lab_cap_and_keeps_awake_bound` (live host suspend was recorded only on the F61 synthetic sender `mount-suspended-2`) | Recorded `tests/planted-defects.txt` line 541; `local 73` (`4fdb5bb9`) | Nearest proofs caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`; CI `52815019316`); suspended serving mount is a recorded limit (section 5) |
+| A.F59.8 | Real ACPI S3 suspend while serving: short sleep before mark continues and serves an idle callback and read; idle sleep across mark cuts off child at once after wake with detach proved before end and no packet at/after mark; idle sleep across end cuts off child, fails run, detaches after wake and fails a new read without data; with a read held, kernel `6.8.0-155-generic` refuses sleep after a ~20 s freeze (observed on one kernel version, not promised by any document) and thaw cuts off child, fails the read without data and detaches before end; parked serving child is ended by the boot-clock mark watcher. Sleep during a held write or claimed reply was not measured (remaining limits in section 5) | KVM ACPI S3 run `52859771111` (`e4b0b91baa963dbf39ee7da27e7c9eb30b9e76cf`, Ubuntu 24.04 kernel `6.8.0-155-generic`, x86-64, unchanged `x86_64-unknown-linux-musl` release binary from `913cc84c`): `clock_control`, `short`, `past_mark_idle`, `past_end_idle`, `freeze_across_mark_busy`, `watch_mark_uses_boot_clock` (section 4). Further scripted-clock evidence: `limit/tests.rs`: `mark_watcher_continues_after_a_suspend_that_ends_before_the_mark`, `mark_watcher_stops_after_a_suspend_crosses_the_mark`; `cutoff.rs`: `late_or_doubtful_detach_finishes_cleanup_and_fails_the_run`; `parent/tests/cutoff.rs`: `f98b_past_lab_end_drops_lab_cap_and_keeps_awake_bound`, `f98b_boot_doubt_drops_lab_cap_and_keeps_awake_bound` | KVM faults `watch-mark-awake`, `parent-skip-detach-after-end` (run `52859771111`, `e4b0b91baa963dbf39ee7da27e7c9eb30b9e76cf`); recorded `tests/planted-defects.txt` line 541, `local 73` (`4fdb5bb9`) | Shown (GitHub Actions `52859771111`, `e4b0b91baa963dbf39ee7da27e7c9eb30b9e76cf`: 8 of 8 cases, 2 of 2 faults caught; scripted-clock proofs caught on macOS Arm64, 2026-12-30, `4fdb5bb9`; remaining limits in section 5) |
 | A.F59.9 | Repeat after killing child (`SIGKILL` and `SIGTERM`): pending request fails, detach proved before end, run fails | `cutoff.rs`: `mark_cuts_off_startup_idle_calls_and_owed_replies` (`killed`); `lab.rs`: `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches` (`killed`); `lab_shutdown.rs`: `mount_lab_sigterm_is_a_failed_run_and_detaches` | hosted `A-sigterm-as-success` (run `52847926242`, `913cc84c`); recorded `tests/planted-defects.txt` line 618 (`4fdb5bb9`) | Caught (GitHub Actions `52847926242`, `913cc84c`; local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
 | A.F60.1 | Kill parent while child is idle, busy or blocked with helper alive (models): at most 100 ms awake bound and namespace releases mount | `cutoff.rs`: `parent_death_ends_idle_busy_and_blocked_child_with_helper_alive` | Recorded `tests/planted-defects.txt` lines 569–595 (`4fdb5bb9`); hosted `D-delay-parent-eof` (run `52847926242`, `913cc84c`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`; GitHub Actions `52847926242`, `913cc84c`) |
 | A.F60.2 | Kill parent on Lab/socket mount (busy, idle and after idle answer): at most 100 ms awake bound, peer quiet after exit, namespace released (with namespace-keeper controls) | `lab.rs`: `killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount`; `lab_shutdown.rs`: `mount_lab_parent_death_ends_idle_child_and_releases_namespace`, `mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace` | hosted `D-delay-parent-eof`, `H2-process-holds-namespace`, `H5-zombie-thread-holds-namespace` (runs `52810754360`, `52847926242`) | Caught (GitHub Actions `52847926242`, `913cc84c`; CI `52815019316`, `4fdb5bb9`); release musl on Ubuntu 24.04 (`52847926242`): parent exit `1.12 ms` and child exit `1.14 ms` after `SIGKILL`, last peer packet `3.64 ms` before `SIGKILL`, both peers quiet after exit fences (limit 100 ms) |
@@ -371,7 +379,7 @@ ADR 0015 "Prerequisites" requires the applicable Q28 loss cases on models.
 | G.S22 | `watchdog.with_device(...)` helper thread spawn (`mount.rs:181`, `EAGAIN` under `RLIMIT_NPROC=3`) | `crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs`: `mount_lab_watcher_failure_serves_nothing` (`lab-helper-limit`) | hosted `S22-helper-failure-as-success` (run `52847926242`, `913cc84c`) | Caught (GitHub Actions `52847926242`, `913cc84c`) |
 | G.S23 | `MountLink::new(...)` (`timed.rs:188`): refuses blocking `/dev/fuse` fd or unreadable `/proc/self/fdinfo` | `link/tests.rs`: `require_nonblocking_device_accepts_set_and_rejects_clear_or_unreadable`; `tests/it/link.rs`: `mount_link_new_rejects_blocking_device_and_accepts_nonblocking_alias`; `nonblocking/tests.rs`: `fdinfo_parser_reads_octal_flags_and_rejects_malformed_or_zero_flag` | `local 105`, `local 107`, `container 204` (`4fdb5bb9`) | Caught (local run on macOS Arm64 and Linux Arm64 container, 2026-12-30, `4fdb5bb9`) |
 | G.S24 | `Identity::draw` (`timed.rs:189`, `adapter::with_owner`), `with_idle_service` (`timed.rs:193-194`) and `adapter::prepare` (`timed.rs:195-196`): run-UUID draw failure, idle-service and safety-storage failures refuse start and refund prior charges (failure of the OS random call `ironafs_os::fill_random` on a running kernel remains a limit; section 5) | `crates/ironafs-rx-lab/src/mount/adapter/tests.rs`: `failed_uuid_draw_refuses_owner_before_start`; `ironafs-crypto`: `start_refuses_unavailable_source_with_its_code`; `owner/tests.rs`: `idle_setup_refuses_failed_clock_reselection_and_used_owner`, `safety_funding_refuses_used_closed_and_stopped_owners`, `funded_owner_refuses_to_replace_its_callback_storage`; `driver/direct/tests.rs`: `startup_refuses_each_driver_reservation_and_returns_prior_charges`; `mount/adapter/tests.rs`: `startup_refuses_each_network_reservation_and_returns_driver_charges` | `local 384` (`bc8bcab4`); recorded `tests/planted-defects.txt` line 110, `local 52`–`54`, `local 57`, `local 58` (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30; `384` on `bc8bcab4`; `52`–`54`, `57`, `58` and recorded line 110 on `4fdb5bb9`) |
-| G.S25 | `adapter::start(&mut owner, ...)` (`timed.rs:197-207`): both location refusal and root-call refusal (opcode 132 after location succeeds and is ACKed) in `serve_lab` call `device.stopping()`, `close_owner(&mut owner)` and exit 1 via `ServeError::Setup`, then parent detaches and fails | `crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs`: `mount_lab_watcher_failure_serves_nothing` (`lab-peer-refused`, location refusal), `mount_lab_root_refusal_after_location_fails_and_detaches` (root refusal) | hosted `S25-refused-start-hidden`, `V-root-refusal-as-success` (run `52847926242`, `913cc84c`) | Caught (GitHub Actions `52847926242`, `913cc84c`) |
+| G.S25 | `adapter::start(&mut owner, ...)` (`timed.rs:197-207`): both location refusal and root-call refusal (opcode 132 after location succeeds) in `serve_lab` call `device.stopping()`, `close_owner(&mut owner)` and exit 1 via `ServeError::Setup`, then parent detaches and fails. The root-refusal test checks that location DATA precedes root DATA and that a location ACK was sent, not the ACK's order before the root DATA; that order at the client's socket follows from the drain before the location result returns (`Owner::take_with`, `crates/ironafs-client/src/owner/calls.rs:330`), read in the code, not shown by this test | `crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs`: `mount_lab_watcher_failure_serves_nothing` (`lab-peer-refused`, location refusal), `mount_lab_root_refusal_after_location_fails_and_detaches` (root refusal) | hosted `S25-refused-start-hidden`, `V-root-refusal-as-success` (run `52847926242`, `913cc84c`) | Caught (GitHub Actions `52847926242`, `913cc84c`) |
 | G.E01 | Child exit verdicts (`mount.rs:idle_exit`, `exit_status`, `helper.rs`, `ProcessLimit::cutoff`): `0` only on `(DeviceEnd \| Destroy) && closing_clean && writes_accepted`; `1` on other `DirectEnded`/`ServeError`; `124` on armed helper expiry; `125` on a gone helper or an abandoned serving owner; `SIGABRT` on cutoff | `mount/tests.rs`: `f97f_child_success_requires_a_clean_device_end_and_accepted_writes`, `owner_closed_after_loop`, `helper_ends_what_hangs`; `mount/helper/tests.rs`: `signalling_a_gone_helper_exits_with_125`; `lab_shutdown.rs`: `mount_lab_clean_unmount_reaps_child_and_detaches`, `mount_lab_sigterm_is_a_failed_run_and_detaches`, `mount_lab_rejected_device_write_fails_after_outside_unmount`, `mount_lab_mark_ends_idle_child_and_detaches` | `local 41`, `local 42`, `local 63` (`4fdb5bb9`); hosted `E-clean-exit`, `A-sigterm-as-success`, `B-rejected-write-as-device-end`, `C-cutoff-exit-1` (runs `52810754360`, `52847926242`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`; GitHub Actions `52847926242`, `913cc84c`) |
 | G.E02 | Parent exit verdicts (`limit.rs:RunVerdict`, `parent.rs:supervise_timed_parent`): `Good` -> `0` only on `Success` before mark + detach proved before end + no detach timeout; `CutOff` -> `1`; `Failed` -> `1`; stderr sink failure never turns failure into `0` | `limit/tests.rs`: `parent_verdict_requires_both_timely_observations_and_success`, `final_diagnostics_ignore_sink_failure_and_preserve_exit_status`; `parent/tests/{reports,ordinary_detach,cutoff,process}.rs` | `local 47`, `local 48`, `local 49`, `local 64`–`67`, `local 73`–`77`; recorded `tests/planted-defects.txt` lines 611–637 (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
 | G.QUAL.1 | Target kernel direct-I/O mapping settlement (`ADR 0004 C15.5`, `first-read-only-mount.md` §5.11 point 2) | Not a condition of an isolated lab run on synthetic data. `first-read-only-mount.md` §5.11 point 2 states: *"Isolated tests only: on a machine with no ordinary user and no real data, with accounts and sessions that the fixture makes, and ends only after the mount is gone ... By C15, point 5 (Firm), a kernel whose mappings are not settled 'does not qualify'."* Unsettled mappings bar ordinary use (and ADR 0020 item 20 confirms disposable synthetic tests may run while Q3 gates ordinary use). | None | Not a condition of an isolated lab run; noted in section 5 |
@@ -385,7 +393,7 @@ ADR 0015 "Prerequisites" requires the applicable Q28 loss cases on models.
 | H.1b | Point 1 (clock-era sharing): `open`, `start` and pre-open deadline claim share the first clock era with the acceptor | `transport.rs`: `open_and_start_share_the_first_clock_era_with_the_acceptor`, `pre_open_deadline_claim_starts_the_acceptors_clock_era`; `owner/transport/tests.rs`: `constructor_and_sponsored_answer_start_doubt_recovery_at_the_observation` | `local 343` (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
 | H.2 | Point 2 (permission on both server kinds): null, anonymous and FIPS effective policy control both `Server::Location` and `Server::File`; denying anonymous or requiring FIPS closes open admission | `exchange.rs`: `null_permission_changes_apply_to_both_kinds`, `effective_policy_controls_each_server_kind`, `denying_anonymous_access_closes_open_admission`, `requiring_fips_closes_open_admission` | `local 2` (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
 | H.3a | Point 3 (closed admission vs opening on fileserver open only): while `Closed`, valid callback starts count as `NoService` and draw no answer; opening `Server::Location` leaves admission `Closed`; only opening `Server::File` opens admission | `transport.rs`: `closed_admission_counts_only_valid_starts_as_no_service` | `local 3`, `local 8` (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
-| H.3b | Point 3 (registration before first DATA): callback service is constructed on the local endpoint in `Owner::new` and admission opens on `Server::File` open before the first fileserver DATA leaves; first-contact `65538` and `213` are answered on the wire immediately on first hand-off and one crossed-opening retry succeeds | `crates/ironafs-client/tests/it/exchange.rs`: `crossed_first_contact_retries_once_then_publishes_current_tickets`; `mount/crossings.rs`: `two_volume_start_survives_first_contact`, `limited_two_volume_start_survives_first_contact` | `local 4` (`4fdb5bb9`, startup retry); `local 385` (`bc8bcab4`, registration before first DATA) | Caught (local run on macOS Arm64, 2026-12-30; `4` on `4fdb5bb9`; `385` on `bc8bcab4`) |
+| H.3b | Point 3 (registration before first DATA): callback service is constructed on the local endpoint in `Owner::new` and admission opens on `Server::File` open before the first fileserver DATA hand-off leaves the socket; first-contact `65538` and `213` are answered on the wire immediately on first hand-off and one crossed-opening retry succeeds | `crates/ironafs-client/src/owner/tests.rs`: `first_fileserver_data_handoff_has_callback_registration`; `crates/ironafs-client/tests/it/exchange.rs`: `crossed_first_contact_retries_once_then_publishes_current_tickets`; `mount/crossings.rs`: `two_volume_start_survives_first_contact`, `limited_two_volume_start_survives_first_contact` | `local 4` (`4fdb5bb9`, startup retry); `local 385` (`bc8bcab4`, registration before first DATA); `local 392` (`bf156d81`, registration at first DATA hand-off) | Caught (local run on macOS Arm64, 2026-12-30; `4` on `4fdb5bb9`; `385` on `bc8bcab4`; `392` on `bf156d81`) |
 | H.4 | Point 4 (closing triggers and 50 ms settlement): policy removal/tightening, `Close::ServiceLost`, `Close::Shutdown` and exhausted count enter `Closing`, retire file links, finish within 50 ms awake, veto location if late, spare location on clean service loss, settle each cut once and never restore location permit to a fenced link | `owner/tests.rs`: `callback_service_loss_retires_the_open_file_connection`, `failed_closing_entry_retires_location_before_finish`, `a_clean_finish_ends_a_location_call_at_its_deadline`, `an_unclean_closing_retires_the_location_connection`; `exchange.rs`: `each_policy_and_shutdown_cut_settles_once`, `late_closing_vetoes_location_even_after_policy_recovers`, `clean_service_loss_leaves_location_permitted`, `location_permit_never_returns_to_a_fenced_connection`; `fences.rs`: `closing_uses_the_same_bound_at_open_and_finish`, `begin_and_take_finish_an_overdue_closing_first`, `a_closing_outranks_a_call_that_ran_out_at_the_same_sample`, `an_overdue_closing_outranks_a_location_deadline_at_the_same_sample`, `a_location_call_ends_at_the_entry_of_a_closing_that_spares_it` | `local 5`, `local 9`, `local 116` (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
 | H.5 | Point 5 (purge and ticket fencing before reopening): `period` advances on `Closing`, acceptor slots (queued and committed) and timers purge before reopening, pre-Closing tickets fail after reopening even with same count and link, and `Closing` keeps counting cut prefixes until `Closed` | `owner/transport/tests.rs`: `publication_fences_the_ticket_period_even_with_the_same_count_and_link`, `closing_counts_cut_prefixes_until_admission_is_closed`, `staged_reply_and_publication_check_current_generation`; `fences.rs`: `a_ticket_from_before_closing_is_refused_after_admission_reopens` | `local 6` (`4fdb5bb9`); `local 386`, `local 387` (`bc8bcab4`) | Caught (local run on macOS Arm64, 2026-12-30; `6` on `4fdb5bb9`; `386`, `387` on `bc8bcab4`) |
 | H.6 | Point 6 (incoming-only trust lowering and pre-drop counting): every incoming datagram outside exact harmless controls advances the run-wide count before lookup, routing or drop and never grants, extends or restores trust | `transport.rs`: `receive_counts_identity_question_near_misses`, `receive_exempts_only_the_listed_packet_types`, `receive_counts_data_with_initiator_or_high_flags`, `short_data_prefix_uses_direction_for_both_counts`; `fences.rs`: `publication_drain_counts_hints_and_pre_lookup_drops_without_routing`; `mount/verdicts.rs`: `break_at_each_point`, `final_read_drain_fences_breaks_and_resets_and_allows_harmless_packets` | `local 7`, `local 14`, `local 33` (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
@@ -405,7 +413,7 @@ ADR 0015 "Prerequisites" requires the applicable Q28 loss cases on models.
 | I.9 | Time arithmetic, XDR, crypto, config, VFS bounds, FUSE codec, listing status and existing binding/crossing rules (F4–F17, F20–F33, F40–F47, F62–F71) | Full crate suites in `ironafs-time`, `ironafs-xdr`, `ironafs-crypto`, `ironafs-config`, `ironafs-vfs`, `ironafs-fuse`, `ironafs-proto`, `ironafs-client`, `ironafs-rx-lab`, plus `session::tests::a_no_reply_request_with_a_pending_id_is_refused` | `local 50`; all **91 of 91** recorded guards in `tests/planted-defects.txt` (`ironafs-time` lines 20–67, `ironafs-xdr` 72–91, `ironafs-crypto` 96–115, `ironafs-config` 120–139, `ironafs-vfs` 144–320, `ironafs-fuse` 325–446 with corrected line 325, `ironafs-client`/`ironafs-proto` 448–495, lab times and limits 499–679) | Caught: 91 of 91 recorded guards and `local 50` (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`; CI `52815019316`) |
 | I.10 | Fixed startup safety storage under `PROCESS_BYTES` (`Account`, `DirectStorage`, `Owner::with_safety`, `WatchdogStorage`, `StopWatch` padding/accounting, `Machine`/`Acceptor` safety) and operation at the ceiling (slot 4,096, 16-byte terminal workspace, `OpenError::Allocation`, gone helper exit 125) (#662) | `ironafs-budget`: `fixed_capacity_is_charged_before_allocation_and_excess_is_refused`; `driver/direct/tests.rs`: `startup_refuses_each_driver_reservation_and_returns_prior_charges`, `direct_ingress_keeps_a_token_for_release`, `direct_loop_writes_terminal_success_and_refusal_from_the_startup_workspace`; `owner/tests.rs`: `safety_funding_refuses_used_closed_and_stopped_owners`, `funded_owner_refuses_to_replace_its_callback_storage`; `mount/helper/tests.rs`: `watchdog_refuses_startup_without_room_for_shared_state`, `signalling_a_gone_helper_exits_with_125`; `mount/stop/tests.rs`: `stop_watch_charge_includes_counts_and_padding`; `machine/tests.rs`: `machine_refuses_second_safety_installation`, `each_open_reservation_can_fail_without_spending_an_identity`; `acceptor.rs`: `acceptor_refuses_second_safety_installation`; `owner/listing/tests/prepared.rs`: `last_identity_opens_and_the_next_open_reports_exhaustion` | `local 51`–`63` (including `local 56` for `StopWatch` accounting) (`4fdb5bb9`) | Caught (local run on macOS Arm64, 2026-12-30, `4fdb5bb9`) |
 | I.11 | Child boot-clock mark cutoff proved distinct from parent `SIGKILL` by earlier child mark, polled liveness with final observation gap bounded at `MAX_PRE_MARK_GAP = 250 ms` (polling cannot distinguish an exit inside the final 250 ms gap from an exit at the mark), and `SIGSTOP` parent-cutoff case | `cutoff.rs`: `mark_cuts_off_startup_idle_calls_and_owed_replies`; `lab.rs`: `mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches`, `sending_mark_ends_a_pending_crossing_and_detaches`; `lab_shutdown.rs`: `mount_lab_mark_ends_idle_child_and_detaches`, `mount_lab_mark_ends_child_after_idle_answer_and_detaches` | hosted `C-cutoff-exit-1`, `G-early-child-abort-250ms`, `H1-mark-watcher-no-cutoff`, `H3-early-child-abort-1s`, `H4a-busy-request-exits`, `H4b-crossing-request-exits`, `H6-lose-final-250ms`, `H7-skip-parent-sigkill` (run `52847926242`, `913cc84c`) | Caught (GitHub Actions `52847926242`, `913cc84c`; CI `52815019316`) |
-| I.12 | One-volume lookup refusal checked on both sides of its deadline (`ENOENT` `-2` at 1 ns before, `ETIMEDOUT` `-110` at deadline); non-conditions and remaining limits: kernel UDP drop counter and network observer (ADR 0015 "Prerequisites"), dynamic step-b memory charging (#633), direct `MountRunner::stop` call in `CheckedAnswer`/`CheckedReplacement` (unreachable from `serve_direct`), separate stop-time re-sample after a lasting owner refusal on the `Legacy` branch (`mount.rs:470-525`; nearest proof `f97c_f97d_stop_checks_time_after_close_and_closes_once`), OS random failure on a running kernel, and a suspended serving mount | `crates/ironafs-rx-lab/src/mount/adapter/tests/journal.rs`: `one_volume_lookup_refusal_is_replaced_at_its_deadline` (nearest proof for stop-time re-sample: `mount/adapter/tests.rs`: `f97c_f97d_stop_checks_time_after_close_and_closes_once`) | `local 391` (`bc8bcab4`) | One-volume deadline check caught (local run on macOS Arm64, 2026-12-30, `bc8bcab4`); remaining non-conditions and limits recorded in section 5 |
+| I.12 | One-volume lookup refusal checked on both sides of its deadline (`ENOENT` `-2` at 1 ns before, `ETIMEDOUT` `-110` at deadline); stop-time deadline re-sample after transport close on the `Legacy` branch (`Stale` 1 ns before, `TimedOut` at deadline, with `OwnerRefusal`) and device-side replacement (`-116` and `-110`), shown by two separate tests (core half and device half). Non-conditions and remaining limits: kernel UDP drop counter and network observer (ADR 0015 "Prerequisites"), dynamic step-b memory charging (#633), direct `MountRunner::stop` call in `CheckedAnswer`/`CheckedReplacement` (unreachable from `serve_direct`), OS random failure on a running kernel, and the remaining suspend limits in section 5 | `crates/ironafs-rx-lab/src/mount/adapter/tests/journal.rs`: `one_volume_lookup_refusal_is_replaced_at_its_deadline`; `crates/ironafs-client/src/owner/listing/tests/prepared.rs`: `legacy_lookup_stop_samples_deadline_after_transport_close` (core half); `crates/ironafs-fuse/src/driver/direct/tests.rs`: `f97c_unclaimed_reply_is_replaced_after_closing` (device half, two rows: `-116` and `-110`) | `local 391` (`bc8bcab4`); `local 393` (`bf156d81`) | Caught (local run on macOS Arm64, 2026-12-30; `391` on `bc8bcab4`; `393` on `bf156d81`); remaining non-conditions and limits recorded in section 5 |
 
 ### Owed by each lab run
 
@@ -579,6 +587,44 @@ rounds, 5 `dead` rounds, 5 `cached` rounds and 3 failing controls:
   `control-detach-sibling`, `control-abort-before-prime`, exit 1 on all four
   systems).
 
+### Real ACPI S3 suspend while serving (A.F59.8; GitHub Actions run `52859771111`)
+
+Real host sleep while the mount serves ran in a disposable KVM guest (Ubuntu
+24.04 cloud image `release-20261213`, kernel `6.8.0-155-generic`, x86-64, no
+network device) on a GitHub runner, one fresh guest per case, using real ACPI
+S3 via `rtcwake -m mem`. The guest ran the unchanged `ironafs-rx-mount` built
+as `x86_64-unknown-linux-musl` `--release` from `913cc84c` (program files
+identical to `4fdb5bb98f51c451850d93d54cdfcc47b65c8969`) against loopback
+model peers inside the guest, with the program's own 90 s mark and 120 s end
+(`watch_mark_uses_boot_clock` used the model child with 14 s mark and 16 s
+end). Evidence run `52859771111` at `e4b0b91baa963dbf39ee7da27e7c9eb30b9e76cf` (branch `measure-66-suspend`,
+never merged) passed **8 of 8** cases as expected:
+
+| Case | Kind | Setup and sleep | Observed result |
+|---|---|---|---|
+| `clock_control` | Untouched | Sleep without a mount, 6 s request | Boot minus awake grew by `6.96 s` |
+| `short` | Untouched | Mount served a read, then slept `6.20 s` well before the 90 s mark | Answered an idle callback and a new read after wake; outside unmount, exit 0, detach proved before end |
+| `past_mark_idle` | Untouched | Idle mount slept `96.08 s` across the 90 s mark, awake before the 120 s end (wake `6.372 s` after mark) | Child cut off, no core dump, run failed (exit 1), detach proved before end at once after wake (`6.372 s` after mark on boot clock); no packet at or after mark |
+| `past_end_idle` | Untouched | Idle mount slept `125.58 s` across mark and 120 s end | Child cut off, run failed and reported detach was not proved before end, detach finished after wake, new client read failed without data; no packet at or after end |
+| `freeze_across_mark_busy` | Untouched | One client read held on the mount; `rtcwake -m mem` attempted across the mark | Kernel did not sleep: `"Freezing user space processes failed after 20.00x seconds (1 tasks refusing to freeze)"`, `rtcwake` `"write error"`, success counter `0`, fail counter `1` (same in every attempt of trials 1 to 3: runs `52852994842`, `52857165636`, `52858008605`). Child and watcher stood frozen for ~20 s while both clocks ran (boot `20.10 s`, gap `0.00 s`) and the mark passed; after thaw, child cut off (`8.208 s` after mark), read failed without data (`"Transport endpoint is not connected"`), run failed, detach proved before end |
+| `watch_mark_uses_boot_clock` | Untouched | Model child (14 s mark, 16 s end) with serving thread parked so only the mark watcher can end it; slept `18.11 s` across mark | Ended by `SIGABRT` `4.381 s` after mark, no core dump |
+| `watch-mark-awake` | Fault (`crates/ironafs-rx-lab/src/mount/limit.rs`) | Mark watcher waits on the awake clock instead of the boot clock (`watch_mark_uses_boot_clock`) | Caught (`"mark watcher did not abort child after suspend"`) |
+| `parent-skip-detach-after-end` | Fault (`crates/ironafs-rx-lab/src/mount/parent.rs`) | Parent skips detach when the boot end has passed (`past_end_idle`) | Caught (`"mount still present after past-end wake"`) |
+
+With a client read held on the mount, a real sleep is not reachable by this
+path on kernel `6.8.0-155-generic`; what the client sees is a freeze of about
+20 s. That freeze refusal is observed on one kernel version, not promised by
+any document. What this measurement does not show: peers and client share one
+guest, so F61's external cut is not shown by it; it covers one kernel and ACPI
+S3 only; the target machine's own kernel is not measured; and sleep during a
+held device write or a claimed reply was not measured.
+
+Earlier measurement runs (history only; `52859771111` is the evidence here):
+trials 1 to 3 (runs `52852994842`, `52857165636`, `52858008605`) shaped the
+measurement (a second sleep in one guest returned at once, so each case uses a
+fresh guest; trial 3 had all eight cases right but lost the guest's console
+after the busy case).
+
 ## 5. What is not shown, and what it means for the run
 
 ### Named loss source and network observer
@@ -616,22 +662,20 @@ rounds, 5 `dead` rounds, 5 `cached` rounds and 3 failing controls:
   with synthetic data.
   *What this means for the run:* run only in the isolated lab on synthetic data
   with no ordinary users; end fixture sessions only after detach.
-- **In-progress request, host sleep, suspended serving mount, stopped process
-  and unread breaks (ADR 0015, "Prerequisites"; `first-read-only-mount.md`
-  §5.2, §5.11).** A break arriving after the last drain, a server sending no
-  break (such as in-place volume restore), or a sleep or process stop under
-  1 s can leave the one in-progress request answering with pre-change state.
-  If the process stops or the host sleeps between claim and `write`, the reply
-  can be written late with no fixed bound, because neither the awake helper
-  nor the boot watcher runs while stopped or asleep. A machine suspended while
-  a mount serves is **not** demonstrated: the serving path takes only the
-  system clock (`crates/ironafs-rx-lab/src/mount/linux/timed.rs`,
-  `ProcessLimit<SystemClock>`), as recorded under "Suspended mount program" in
-  [2026-12-28-591-lab-mount-evidence.md](2026-12-28-591-lab-mount-evidence.md).
-  The nearest proofs are the scripted `watch_mark` tests (`limit/tests.rs`),
-  the seeded-clock detach test (`cutoff.rs`), the non-suspend serving mark
-  tests (`cutoff.rs`, `lab.rs`), and the F61 synthetic sender recording
-  `mount-suspended-2` (power-down suspend is unrecorded).
+- **In-progress request, host sleep, stopped process and unread breaks (ADR
+  0015, "Prerequisites"; `first-read-only-mount.md` §5.2, §5.11).** A break
+  arriving after the last drain, a server sending no break (such as in-place
+  volume restore), or a sleep or process stop under 1 s can leave the one
+  in-progress request answering with pre-change state. If the process stops or
+  the host sleeps between claim and `write`, the reply can be written late
+  with no fixed bound, because neither the awake helper nor the boot watcher
+  runs while stopped or asleep; sleep during a held write or a claimed reply
+  was not measured. Real ACPI S3 suspend while serving is measured in section 4
+  (run `52859771111`, `e4b0b91baa963dbf39ee7da27e7c9eb30b9e76cf`), with these remaining limits: peers and client
+  shared one guest, so F61's external cut is not shown by that measurement; it
+  tested one kernel (`6.8.0-155-generic`) and S3 only, not the target machine's
+  own kernel or power-down suspend; and the ~20 s freeze refusal with a held
+  read is observed on one kernel version, not promised by any document.
   *What this means for the run:* keep the test host awake, treat only requests
   begun after a server change as fresh, and rely on the external network cut
   (F61) to enforce the 120 s run limit even across host suspension.
@@ -695,19 +739,12 @@ rounds, 5 `dead` rounds, 5 `cached` rounds and 3 failing controls:
   injected (the nearest proof is `failed_uuid_draw_refuses_owner_before_start`
   with `local 384`, which fails the `Rng` seam inside `adapter::with_owner`);
   `MountRunner::stop` called directly in `CheckedAnswer`/`CheckedReplacement`
-  is unreachable from `serve_direct`; on a one-volume `Legacy` owner refusal
-  (`crates/ironafs-client/src/mount.rs:470-525`), `check_read` checks §5.2's
-  deadline (`one_volume_lookup_refusal_is_replaced_at_its_deadline`, `local
-  391`), while the separate stop-time re-sample after a lasting owner refusal
-  on that `Legacy` branch remains untested directly (nearest proof:
-  `f97c_f97d_stop_checks_time_after_close_and_closes_once` in
-  `crates/ironafs-rx-lab/src/mount/adapter/tests.rs`; at most changing `Stale`
-  to `TimedOut`, never skipping the deadline check); a late signal inside
-  `Device::stopping` after a failed local write leaves `owner.stopped()` as
-  `Signal` while `DirectEnded` and exit status remain
-  `UnacceptedWrite`/failure; `RLIMIT_NPROC` watcher counts share the user
-  namespace; `o_nonblock_matches_target_fcntl_header` requires a C compiler
-  (passes in CI's native Linux lanes). None allows stale data or a late send.
+  is unreachable from `serve_direct`; a late signal inside `Device::stopping`
+  after a failed local write leaves `owner.stopped()` as `Signal` while
+  `DirectEnded` and exit status remain `UnacceptedWrite`/failure;
+  `RLIMIT_NPROC` watcher counts share the user namespace;
+  `o_nonblock_matches_target_fcntl_header` requires a C compiler (passes in
+  CI's native Linux lanes). None allows stale data or a late send.
 
 ## 6. Validity
 
@@ -930,15 +967,17 @@ macOS Arm64, 2026-12-30) and all 43 of 43 were caught (exit 100), with `303`,
 | 342 | F.6 | `crates/ironafs-client/src/owner.rs` | Omit `self.stop(SendCutoff::Clock)` in `record_clock_fault` | `idle_wait::f96b_pause_clock_fault_outranks_the_lab_mark` | Caught (100) |
 | 343 | H.1b | `crates/ironafs-rx/src/acceptor.rs` | Skip `ClockState::Initial => ClockState::Good(now)` in `tick_doubt` | `transport::pre_open_deadline_claim_starts_the_acceptors_clock_era` | Caught (100) |
 
-### Additional local plants 351 to 364, 371 to 373 and 381 to 391 (macOS Arm64, 2026-12-30)
+### Additional local plants 351 to 364, 371 to 373 and 381 to 393 (macOS Arm64, 2026-12-30)
 
 Plants `351`–`357` and `359`–`364` ran on
 `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (13 of 13 caught, exit 100).
 Plant `358` in its first form (`ATTEMPTS + 1`) did not compile; its revised
 form, `371`–`373` (caught again), and `381`–`391` ran on
-`bc8bcab47e798020b5534fe0065b2f409ffa88ab` (15 of 15 caught, exit 100; 28 of
-28 caught in total; `390` ran with `--lib` because adding a temporary
-`Drop` on `MountRunner` extends owner borrows in unrelated integration tests).
+`bc8bcab47e798020b5534fe0065b2f409ffa88ab` (15 of 15 caught, exit 100; `390`
+ran with `--lib` because adding a temporary `Drop` on `MountRunner` extends
+owner borrows in unrelated integration tests). Plants `392` and `393` ran on
+`bf156d81a881f6d9af0670de04129de057cd2fb7` (2 of 2 caught, exit 100; 30 of 30
+caught in this table, 171 of 171 local macOS Arm64 plants in total).
 
 | # | Case | File | Fault in words | Deciding test | Result |
 |---|---|---|---|---|---|
@@ -970,6 +1009,8 @@ form, `371`–`373` (caught again), and `381`–`391` ran on
 | 389 | B.F97d | `crates/ironafs-client/src/mount.rs` | Skip `self.tables.forget` in `MountRunner::forget` | `mount::tests::f97d_stop_keeps_holds_for_owed_release_or_runner_drop` | Caught (100, `bc8bcab4`) |
 | 390 | B.F97d | `crates/ironafs-client/src/mount.rs` | Leak the original `MountTables` in a temporary `Drop` on `MountRunner` | `mount::tests::f97d_stop_keeps_holds_for_owed_release_or_runner_drop` | Caught (100, `bc8bcab4`, `--lib`) |
 | 391 | I.12 | `crates/ironafs-client/src/owner/calls.rs` | Skip `check_times` at the final publication deadline sample | `mount::adapter::tests::journal::one_volume_lookup_refusal_is_replaced_at_its_deadline` | Caught (100, `bc8bcab4`) |
+| 392 | H.3b | `crates/ironafs-client/src/owner.rs`, `crates/ironafs-client/src/owner/transport.rs` | Delay opening `Admission::Open` on first `Server::File` from `Owner::open` until after `CheckedSend::Attempted` | `owner::tests::first_fileserver_data_handoff_has_callback_registration` | Caught (100, `bf156d81`) |
+| 393 | I.12 | `crates/ironafs-client/src/mount.rs` | Skip `check_stopping_deadline` in `MountRunner::stop` (return `Ok(())` when `stop_deadline` is `None`) | `owner::listing::tests::prepared::legacy_lookup_stop_samples_deadline_after_transport_close` | Caught (100, `bf156d81`) |
 
 ### Linux-only hosted mount plants 401 to 403 (GitHub Actions run `52847926242`, `913cc84c`)
 
