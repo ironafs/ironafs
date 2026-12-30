@@ -6,7 +6,7 @@
 //! how their sockets report errors is not measured.
 
 #[cfg(target_os = "linux")]
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::{
     error::Error,
     fmt,
@@ -15,7 +15,7 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-use ironafs_os::{PollRead, PollReadError};
+use ironafs_os::{PollMount, PollMountError, PollRead, PollReadError};
 use ironafs_rx::{
     Peer,
     datagram::{CheckedSend, SendCutoff, SendRefusal},
@@ -233,6 +233,47 @@ impl Udp4 {
         let _ = &self.socket;
         Ok(UdpWaitRead::Unsupported)
     }
+
+    /// Requests one bounded wait of 1 to 250 milliseconds on Linux over
+    /// `device`, this socket and `stop`, with no network-change descriptor
+    /// (ADR 0005, sheet 31; seams and scheduling §5.7a, points 1 and 7).
+    ///
+    /// Descriptors remain borrowed and their modes and contents are preserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PollMountError::InvalidTimeout`] before polling if
+    /// `timeout_ms` is outside 1 through 250 ms, [`PollMountError::Failed`]
+    /// for a system error other than interruption, or
+    /// [`PollMountError::Unexpected`] for a malformed poll result.
+    #[cfg(target_os = "linux")]
+    pub fn wait_mount(
+        &self,
+        device: BorrowedFd<'_>,
+        stop: BorrowedFd<'_>,
+        timeout_ms: i64,
+    ) -> Result<PollMount, PollMountError> {
+        wait_mount_with(
+            device,
+            self.socket.as_fd(),
+            stop,
+            timeout_ms,
+            ironafs_os::poll_mount,
+        )
+    }
+}
+
+/// Forwards the three mount roles in exact sheet-31 order with no fourth
+/// network-change descriptor.
+#[cfg(any(target_os = "linux", test))]
+fn wait_mount_with<F, R>(
+    device: F,
+    udp: F,
+    stop: F,
+    timeout_ms: i64,
+    poll: impl FnOnce(F, F, F, Option<F>, i64) -> R,
+) -> R {
+    poll(device, udp, stop, None, timeout_ms)
 }
 
 #[cfg(target_os = "linux")]

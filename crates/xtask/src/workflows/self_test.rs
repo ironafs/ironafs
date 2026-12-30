@@ -651,6 +651,18 @@ pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount
 
 pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
 
+pub(super) const O_NONBLOCK_ABI_STEP: &str = "\n      - name: Prove the lab mount's O_NONBLOCK matches the target's fcntl header\n        env:\n          CC: ${{ matrix.cc || 'cc' }}\n        run: |\n          test=mount::linux::tests::o_nonblock_matches_target_fcntl_header\n          status=0\n          cargo nextest run -p ironafs-rx-lab --lib --target \"$TARGET\" --profile ci --retries 0 --no-tests fail --locked -E \"test(=$test)\" > o-nonblock-abi.log 2>&1 || status=$?\n          cat o-nonblock-abi.log\n          test \"$status\" -eq 0\n          grep -Eq \"PASS .* ironafs-rx-lab $test\\$\" o-nonblock-abi.log";
+
+/// Removes the lab-mount `O_NONBLOCK` header-proof step to recover its parent.
+pub(super) fn without_o_nonblock_abi(source: &str) -> Result<String, Error> {
+    replace(
+        "lab mount O_NONBLOCK header proof step",
+        source,
+        O_NONBLOCK_ABI_STEP,
+        "",
+    )
+}
+
 /// Removes the mount poll test and ABI entries to recover its parent.
 pub(super) fn without_poll_mount(source: &str) -> Result<String, Error> {
     let source = replace("mount poll device test", source, MOUNT_POLL_DEVICE_TEST, "")?;
@@ -687,7 +699,9 @@ fn without_poll_entries(
 
 /// Recovers the pinned workflow preceding the later test list changes.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
-    without_poll_read(&without_listing_kinds(&without_poll_mount(source)?)?)
+    without_poll_read(&without_listing_kinds(&without_poll_mount(
+        &without_o_nonblock_abi(source)?,
+    )?)?)
 }
 
 /// Approved base workflows pass in base and default inventories and are refused as candidates.

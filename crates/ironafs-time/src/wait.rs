@@ -277,6 +277,10 @@ pub trait Watch: Send + Sync {
 
 /// What a watch wakes: a condition variable in production, a task record
 /// under the simulator.
+///
+/// A waker only notifies: it does not block, does not panic, and does not
+/// call back into the watch that wakes it. Breaking this contract is a fault
+/// in the waker itself.
 pub trait Waker: Send + Sync {
     /// Wakes the waiter.
     fn wake(&self);
