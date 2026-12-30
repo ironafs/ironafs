@@ -415,11 +415,10 @@ impl Lexer {
     }
 
     fn spelling(&self, from: usize) -> Result<String, LexError> {
-        let chars = self.chars.get(from..self.position).ok_or(LexError {
+        char_slice(&self.chars, from, self.position).ok_or(LexError {
             line: self.line,
             reason: "invalid token span",
-        })?;
-        Ok(chars.iter().collect())
+        })
     }
 
     fn is_doc_comment(&self) -> bool {
@@ -917,6 +916,26 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
 /// The recorded source line at `at`, or zero if the token is absent.
 pub(crate) fn line(tokens: &[Token], at: usize) -> usize {
     tokens.get(at).map_or(0, |token| token.line)
+}
+
+/// The characters in `from..to` as a string, or `None` if the range is out of
+/// bounds or inverted.
+pub(crate) fn char_slice(chars: &[char], from: usize, to: usize) -> Option<String> {
+    Some(chars.get(from..to)?.iter().collect())
+}
+
+/// The index of `pub` in a `pub` or `pub(...)` visibility ending just before `at`.
+pub(crate) fn visibility_start(tokens: &[Token], at: usize) -> Option<usize> {
+    let before = at.checked_sub(1)?;
+    let head = if is_punct(tokens, before, ')') {
+        opening(tokens, before)?.checked_sub(1)?
+    } else {
+        before
+    };
+    tokens
+        .get(head)
+        .is_some_and(|token| !token.raw && ident(Some(token)) == Some("pub"))
+        .then_some(head)
 }
 
 /// Reads a whole unsigned integer spelling as its magnitude, radix and

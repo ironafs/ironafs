@@ -24,10 +24,12 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 use super::{
-    Found, Sampling, SourceFile, Violation, char_slice, definitions, depth, enum_header,
-    inherent_impl_spans, keyword, visibility_start,
+    Found, Sampling, SourceFile, Violation, definitions, depth, enum_header, inherent_impl_spans,
+    keyword,
 };
-use crate::rust_source::{self, Token, closing, ident, is_punct, line, punct};
+use crate::rust_source::{
+    self, Token, char_slice, closing, ident, is_punct, line, punct, visibility_start,
+};
 
 /// The direct mount's local pause function.
 pub(super) const FUNCTION: Sampling = Sampling {

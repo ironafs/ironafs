@@ -15,14 +15,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{
-    CHECK, SEAMS, WorkspaceSources, attribute_end, char_slice, item_end, keyword, visibility_start,
-};
+use super::{CHECK, SEAMS, WorkspaceSources, attribute_end, item_end, keyword};
 use crate::Error;
 use crate::metadata::{self, Member, Target, Workspace};
 use crate::os::grammar::Vis;
 use crate::rust_source::{
-    self, Token, TokenKind, angle_closing, closing, ident, is_path_sep, is_punct, line, punct,
+    self, Token, TokenKind, angle_closing, char_slice, closing, ident, is_path_sep, is_punct, line,
+    punct, visibility_start,
 };
 
 #[derive(Clone, Copy)]
