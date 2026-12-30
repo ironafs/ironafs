@@ -166,9 +166,10 @@ impl Active<'_> {
         self.refusal.as_ref()
     }
 
-    /// Keeps the first refusal. A process cutoff can supersede it.
+    /// Preserves a final failure, whether recorded as a refusal or an outcome.
+    /// A process cutoff can supersede either.
     pub(super) fn record_refusal(&mut self, error: CallError, cutoff: bool) {
-        if cutoff || self.refusal.is_none() {
+        if cutoff || self.refusal.is_none() && !matches!(self.outcome, Some(Outcome::Failed(..))) {
             self.refusal = Some(error);
         }
     }
@@ -694,6 +695,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         rights: impl FnOnce(Stamp, Option<Context<'a>>, Local, Connection<'a>) -> bool,
         value: T,
     ) -> Result<T, PublishError> {
+        self.used = true;
         self.finish_close();
         self.drain(tickets, cancel, None)?;
         let (now, link) = self.publication(tickets, cancel, end, volume)?;

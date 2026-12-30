@@ -1462,7 +1462,14 @@ fn destination_refusal_after_late_attempt_keeps_the_ticket_and_cause() {
 }
 
 #[test]
-fn refused_idle_answer_keeps_the_late_location_verdict() {
+fn refused_idle_answer_keeps_the_final_location_verdict() {
+    for cause in [NotSentCause::Cancelled, NotSentCause::Deadline] {
+        check_refused_idle_answer(cause, false);
+    }
+    check_refused_idle_answer(NotSentCause::Deadline, true);
+}
+
+fn check_refused_idle_answer(cause: NotSentCause, handed: bool) {
     let site = Site::new();
     let mut owner = owner(&site, MARK);
     let procedures = [Procedure {
@@ -1497,26 +1504,31 @@ fn refused_idle_answer_keeps_the_late_location_verdict() {
     let (received, mut question) = queued_call(owner.local);
     question[28..].copy_from_slice(&crate::IDENTITY_QUESTION);
     owner.io.input.push_back((received, question));
-    owner
-        .begin(site.read(location, Server::Location, Duration::from_millis(950)))
-        .unwrap();
+    let cancel = std::sync::Arc::new(Flag::default());
+    let duration = Duration::from_millis(950);
+    let mut call = site.read(location, Server::Location, duration);
+    call.cancel = cancel.clone();
+    owner.begin(call).unwrap();
     assert!(owner.acceptor.ready().is_some());
 
     let attempted = owner.io.attempted.len();
-    owner.io.refuse_at = Some(attempted + 1);
-    owner.io.outcomes.push_back(Attempt {
-        result: Io::Error(ErrorKind::Interrupted),
-        after: Change::Advance(950_000_000),
-        after_sample: Change::None,
-    });
+    owner.io.refuse_at = Some(attempted + usize::from(handed));
+    if handed {
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::Error(ErrorKind::Interrupted),
+            after: Change::Advance(950_000_000),
+            after_sample: Change::None,
+        });
+    } else if cause == NotSentCause::Cancelled {
+        cancel.fire();
+    } else {
+        site.advance(duration);
+    }
     owner.turn();
-    assert_eq!(owner.io.attempted.len(), attempted + 1);
-    assert_eq!(owner.io.refused, 2);
-    assert_eq!(owner.outgoing_counts().late, 1);
+    assert_eq!(owner.io.attempted.len(), attempted + usize::from(handed));
+    assert_eq!(owner.io.refused, 1 + usize::from(handed));
+    assert_eq!(owner.outgoing_counts().late, u64::from(handed));
     assert_eq!(owner.acceptor.ready(), None);
     assert!(owner.machine.is_open(fs));
-    assert_eq!(
-        owner.take().unwrap().unwrap_err(),
-        rpc(NotSentCause::Deadline, true)
-    );
+    assert_eq!(owner.take().unwrap().unwrap_err(), rpc(cause, handed));
 }

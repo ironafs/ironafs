@@ -198,8 +198,7 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn send(&mut self, action: Send, bytes: &[u8], earlier: &[Ticket]) {
-        let fault;
-        let refusal;
+        let (fault, refusal);
         let mut pre = None;
         let mut post = None;
         let mut ticket = None;
@@ -211,18 +210,17 @@ impl<D: Datagram> Owner<'_, D> {
                     ticket = self.active.as_ref().map(|call| self.make_ticket(call));
                 }
                 self.attempt(action, bytes)
-                    .map_err(|()| (Some(self.destination_refusal()), false))
+                    .map_err(|()| (Some(self.send_refusal(NotSentCause::Admission)), false))
             });
         let result = match attempted {
             Ok((sent, refused)) => {
                 post = self.sample_clock_for_bracket().ok();
                 let bracket = Bracket { pre, post };
                 fault = post.is_none()
-                    || self.idle.is_none()
-                        && self
-                            .active
-                            .as_ref()
-                            .is_some_and(|call| bracket.regressed(call.deadline));
+                    || self
+                        .active
+                        .as_ref()
+                        .is_some_and(|call| bracket.regressed(call.deadline));
                 if action.kind == SendKind::Ack {
                     refusal = refused;
                     SendResult::Ack(if matches!(sent, Io::Accepted(())) {
@@ -232,7 +230,9 @@ impl<D: Datagram> Owner<'_, D> {
                     })
                 } else {
                     let request = if sent == Io::WouldBlock {
-                        refusal = refused;
+                        refusal = (fault && post.is_some())
+                            .then(|| self.send_refusal(NotSentCause::ClockFailed))
+                            .or(refused);
                         RequestResult::Blocked(post.map(|stamp| stamp.awake))
                     } else {
                         refusal = self.handed(action, ticket, bracket, sent).or(refused);
@@ -256,10 +256,18 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let mut outcome = None;
         if self.machine.sent(action.id, result, &mut |notice| {
-            if let Notice::Call(id, result) = notice {
+            if let Notice::Call(id, result) = notice
+                && id == action.call
+            {
                 outcome = Some((id, result));
             }
         }) {
+            if let Some(pre) = pre {
+                outcome = outcome.or(self.expire_send_guard(pre));
+                if !fault {
+                    let _ = self.acceptor.tick_doubt(pre);
+                }
+            }
             let refused = refusal.is_some();
             if let Some(error) = refusal
                 && let Some(call) = &mut self.active
@@ -282,17 +290,29 @@ impl<D: Datagram> Owner<'_, D> {
                 }
             }
         }
+        // Resolve the outgoing action and its sponsor before expiring replies.
         if fault {
             self.fault_at(post);
-            return;
-        }
-        if self.stop_work() {
-            return;
-        }
-        // Resolve the outgoing action and its sponsor before expiring replies.
-        for now in pre.into_iter().chain(post) {
+        } else if !self.stop_work()
+            && let Some(now) = post.or(pre)
+        {
             self.tick(now);
         }
+    }
+
+    /// Preserves deadline expiry at the guard without waking a retry dated
+    /// by the post sample.
+    fn expire_send_guard(&mut self, now: Stamp) -> Option<(CallId, ironafs_rx::machine::Outcome)> {
+        let active = self.active.as_ref().map(|call| call.id);
+        let mut outcome = None;
+        let _ = self.machine.expire_deadlines(now, &mut |notice| {
+            if let Notice::Call(id, result) = notice
+                && Some(id) == active
+            {
+                outcome = Some((id, result));
+            }
+        });
+        outcome
     }
 
     /// Keep the guard ticket even if the post sample crossed it. Only actual
@@ -438,7 +458,10 @@ impl<D: Datagram> Owner<'_, D> {
                 }
                 Ok(Io::WouldBlock) => (),
                 Err(()) => {
-                    let refusal = self.stopped().is_none().then(|| self.destination_refusal());
+                    let refusal = self
+                        .stopped()
+                        .is_none()
+                        .then(|| self.send_refusal(NotSentCause::Admission));
                     return Ok((result, refusal));
                 }
             }
@@ -549,12 +572,12 @@ impl<D: Datagram> Owner<'_, D> {
         Some(sent)
     }
 
-    fn destination_refusal(&self) -> CallError {
+    fn send_refusal(&self, cause: NotSentCause) -> CallError {
         let handed = self
             .active
             .as_ref()
             .is_some_and(|call| call.handed || call.retried);
-        rpc(NotSentCause::Admission, handed)
+        rpc(cause, handed)
     }
 
     pub(super) fn hint(&mut self, _kind: std::io::ErrorKind) {
@@ -717,7 +740,7 @@ impl<D: Datagram> Owner<'_, D> {
             self.stop(reason);
             return;
         }
-        let error = self.destination_refusal();
+        let error = self.send_refusal(NotSentCause::Admission);
         if let Some(call) = &mut self.active {
             call.record_refusal(error, false);
             let id = call.id;

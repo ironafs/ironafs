@@ -1230,3 +1230,47 @@ fn blocked_send_regression_starts_callback_recovery_at_its_post_stamp() {
     owner.turn();
     assert_eq!(socket.writes().last(), Some(&script::answer(1)));
 }
+
+#[test]
+fn idle_blocked_data_awake_regression_faults_before_a_retry_is_drawn() {
+    use crate::owner::listing::prepared::script;
+    use std::sync::Arc;
+
+    let site = Arc::new(Site::new());
+    site.advance(Duration::from_secs(10));
+    let socket = script::Script::default();
+    let mut owner = site
+        .owner_with(socket.clone())
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let fs = script::open(&mut owner, Server::File);
+    let arrival = owner.sample().unwrap();
+    let (deadline, _) = owner
+        .deadline_from_arrival(ClockKind::Awake, arrival, Duration::from_secs(20))
+        .unwrap();
+    owner
+        .begin(script::call(fs, deadline.unwrap(), None))
+        .unwrap();
+    let clock = site.clone();
+    socket.send_result(Io::WouldBlock);
+    socket.after_next_send(move || {
+        clock
+            .clock
+            .regress(ClockKind::Awake, Duration::from_secs(1))
+            .unwrap();
+    });
+
+    owner.turn();
+    assert_eq!(socket.writes().len(), 1);
+    assert_eq!(socket.accepted(), 0);
+    assert_eq!(owner.outgoing_counts().late, 0);
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        rpc(NotSentCause::ClockFailed, false)
+    );
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
+    assert_eq!(
+        owner.acceptor.due().0,
+        Some(BootInstant::from_nanos(11_000_000_000))
+    );
+}

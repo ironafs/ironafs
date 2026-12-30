@@ -103,6 +103,10 @@ struct ReadWait {
 ///
 /// The Rx machine reserves up to 4,096 live and retired wire identities
 /// until teardown. A long-lived run requires release after the Rx linger interval.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "rule 11: initial setup eligibility is independent of the service and veto flags"
+)]
 pub struct Owner<'a, D> {
     io: D,
     clock: &'a dyn Clock,
@@ -120,6 +124,7 @@ pub struct Owner<'a, D> {
     admission: Admission,
     closing_permit: Option<Context<'a>>,
     sequence: u64,
+    used: bool,
     pending_read: Option<u64>,
     deferred_file_retirement: Option<ConnId>,
     kind_records: kinds::KindRecords<'a>,
@@ -171,6 +176,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             admission: Admission::Closed,
             closing_permit: None,
             sequence: 0,
+            used: false,
             pending_read: None,
             deferred_file_retirement: None,
             kind_records: kinds::KindRecords::default(),
@@ -382,6 +388,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Applies a fence, or starts closing admission before returning.
     pub fn close(&mut self, close: Close<'a>) {
+        self.used = true;
         match close {
             Close::Connection(id) => {
                 let _ = self.retire(id);

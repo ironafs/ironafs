@@ -121,6 +121,7 @@ impl<'a> SendLimit<'a> {
 impl<D> Owner<'_, D> {
     /// Checks a sample before the limited owner can act on it.
     pub(super) fn check_sample(&mut self, now: Result<Stamp, ClockError>) {
+        self.used = true;
         if let Some(limit) = &mut self.send_limit
             && let Err(reason) = limit.check_time(now)
         {
@@ -141,6 +142,7 @@ impl<D: crate::Datagram> Owner<'_, D> {
         struct Start {
             arrival: Stamp,
         }
+        self.used = true;
         let start = Start { arrival };
         let clock = DeadlineClock {
             clock: self.clock,

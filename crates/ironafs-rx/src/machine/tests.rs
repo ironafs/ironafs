@@ -269,3 +269,77 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
             .is_none()
     );
 }
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "rule 7: the test supplies its stamps"
+)]
+fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
+    let (mut machine, args) = open_and_args();
+    let other = Open {
+        handle: ConnId(2),
+        ..machine.live[&4].open
+    };
+    assert_eq!(
+        machine.open(other, &mut |out| {
+            *out = [0, 0, 0, 2, 0, 0, 0, 2];
+            true
+        }),
+        Ok(())
+    );
+    let later = Deadline::boot_after(&NOW, &NOW, Duration::from_secs(20)).unwrap();
+    let blocked = Start {
+        handle: other.handle,
+        call: CallId(2),
+        deadline: later,
+        ..args
+    };
+    machine
+        .start(Some(NOW), blocked, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let action = machine
+        .next_send(&mut [0; PACKET_MAX], &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert!(machine.sent(
+        action.id,
+        SendResult::Request(RequestResult::Blocked(Some(AwakeInstant::from_nanos(
+            9_000_000_000
+        )))),
+        &mut |_| panic!("unexpected notice"),
+    ));
+    machine
+        .start(Some(NOW), args, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+
+    let pre = Stamp {
+        boot: BootInstant::from_nanos(10_000_000_000),
+        awake: AwakeInstant::from_nanos(10_000_000_000),
+        ..NOW
+    };
+    let mut notices = Vec::new();
+    machine
+        .expire_deadlines(pre, &mut |notice| notices.push(notice))
+        .unwrap();
+    assert_eq!(
+        notices,
+        [Notice::Call(
+            CALL,
+            Outcome::Failed(
+                Failure::DeadlineExceeded {
+                    clock_failed: false
+                },
+                false
+            )
+        )]
+    );
+    assert!(
+        machine
+            .next_send(&mut [0; PACKET_MAX], &mut |_| panic!("unexpected notice"))
+            .is_none()
+    );
+    assert_eq!(
+        machine.due().1,
+        Some(AwakeInstant::from_nanos(10_000_000_000))
+    );
+}

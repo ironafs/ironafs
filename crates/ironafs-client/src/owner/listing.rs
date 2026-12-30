@@ -719,6 +719,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// or one whose time, tickets, policy or authority no longer permit it.
     /// The caller uses the error to replace the held answer.
     pub fn check_read(&mut self, check: ReadCheck) -> Result<(), LocatedError> {
+        self.used = true;
         let failure = |error| LocatedError {
             error: ListingError::Publish(error),
             evidence: Some(check.evidence),
@@ -767,6 +768,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn claim_sample(&mut self, deadline: Deadline) -> Result<Stamp, PublishError> {
+        self.used = true;
         self.pending_read = None;
         let now = self.sample().map_err(PublishError::Refused)?;
         check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)?;

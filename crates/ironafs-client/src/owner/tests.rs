@@ -675,3 +675,56 @@ fn a_clock_failure_during_closing_prevents_clean_shutdown() {
     assert!(!owner.closing_clean());
     assert_eq!(owner.count, 3);
 }
+
+#[test]
+fn idle_selection_refuses_a_sampled_pre_open_owner() {
+    use crate::PublishError;
+
+    for failed in [false, true] {
+        let site = Site::new();
+        site.advance(Duration::from_secs(10));
+        let mut owner = site.owner();
+        let now = site.clock.sample().unwrap();
+        let deadline =
+            deadline_after(&site.clock, ClockKind::Boot, &now, Duration::from_secs(4)).unwrap();
+        site.clock.set_failing(ClockKind::Boot, failed);
+        assert_eq!(
+            owner.claim_deadline(deadline),
+            if failed {
+                Err(PublishError::Refused(NotSentCause::ClockFailed))
+            } else {
+                Ok(())
+            }
+        );
+        site.clock.set_failing(ClockKind::Boot, false);
+        site.clock
+            .regress(ClockKind::Boot, Duration::from_secs(1))
+            .unwrap();
+
+        assert_eq!(
+            owner
+                .with_idle_service(Arc::new(Flag::default()))
+                .unwrap_err(),
+            NotSentCause::Closed,
+            "{failed}"
+        );
+    }
+}
+
+#[test]
+fn idle_selection_refuses_an_owner_that_only_sampled_time() {
+    for failed in [false, true] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        site.clock.set_failing(ClockKind::Boot, failed);
+        assert_eq!(owner.sample().is_err(), failed);
+        site.clock.set_failing(ClockKind::Boot, false);
+
+        assert_eq!(
+            owner
+                .with_idle_service(Arc::new(Flag::default()))
+                .unwrap_err(),
+            NotSentCause::Closed
+        );
+    }
+}

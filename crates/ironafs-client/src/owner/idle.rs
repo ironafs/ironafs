@@ -225,7 +225,7 @@ impl<D: Datagram> Owner<'_, D> {
         let Callbacks::Sponsored(_, procedures) = self.acceptor else {
             return Err(NotSentCause::Admission);
         };
-        if self.sequence != 0 || self.shutdown || self.service_lost || self.veto {
+        if self.used || self.sequence != 0 || self.shutdown || self.service_lost || self.veto {
             return Err(NotSentCause::Closed);
         }
         self.acceptor = Callbacks::Idle(

@@ -224,7 +224,7 @@ impl Machine {
         if let Some((local, _, Ok(frame), now)) = read {
             self.count_overtaken_abort(local, frame, now);
         }
-        self.expire(stamp, sink);
+        self.expire(|call| call.expired(stamp), sink);
         match input {
             Input::Open(open, draw) => sink(Notice::Opened(open.handle, self.open(open, draw))),
             Input::Start(start) => {
@@ -579,13 +579,31 @@ impl Machine {
             conn.fail(failure, &mut self.acks, sink);
         }
         if missing {
-            self.expire(None, sink);
+            self.expire(|call| call.expired(None), sink);
         }
     }
 
-    fn expire(&mut self, stamp: Option<Stamp>, sink: &mut Sink<'_>) {
+    /// Applies deadline expiry observed at a send guard after resolving its
+    /// action. This cannot wake a retry or run any other timer.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn expire_deadlines(
+        &mut self,
+        now: Stamp,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DrainRequired> {
+        if self.action.is_some() {
+            return Err(DrainRequired);
+        }
+        self.expire(|call| deadline_failure(call.deadline, Some(now)), sink);
+        Ok(())
+    }
+
+    fn expire(&mut self, failure: impl Fn(&Call) -> Option<Failure>, sink: &mut Sink<'_>) {
         for conn in self.live.values_mut() {
-            if let Some(failure) = conn.call.as_ref().and_then(|call| call.expired(stamp)) {
+            if let Some(failure) = conn.call.as_ref().and_then(&failure) {
                 conn.fail(failure, &mut self.acks, sink);
             }
         }
