@@ -185,6 +185,102 @@ fn models_without_times_fail_after_ordinary_detach_times_out_and_lazy_succeeds()
 }
 
 #[test]
+fn models_without_times_fail_when_ordinary_wait_errors_and_lazy_succeeds() {
+    let clock = new_clock();
+    let mut ops = StubOps::new(&clock, Rc::default(), Rc::default());
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3003);
+    ordinary.fail_try_wait_at_call = Some(1);
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+
+    let detach = run_ordinary_detach(
+        Path::new(TARGET),
+        MOUNT_ID,
+        None,
+        Duration::from_millis(100),
+        &clock,
+        &mut ops,
+    );
+    assert_eq!(detach.status, DetachStatus::Confirmed);
+    assert!(!detach.timed_out);
+    assert_eq!(detach.unreaped.len(), 1);
+    assert!(diagnostics(&detach).contains("umount (pid 3003)"));
+    let error = detach.into_untimed_result().unwrap_err().to_string();
+    assert!(error.contains("umount wait failed:"), "{error}");
+}
+
+#[test]
+fn models_without_times_fail_on_a_clock_error_or_awake_doubt_during_wait() {
+    for doubt in [false, true] {
+        let clock = new_clock();
+        let mut ops = StubOps::new(&clock, Rc::default(), Rc::default());
+        ops.push_command(CommandSpec::exits(
+            DetachKind::Ordinary,
+            Duration::from_millis(20),
+            true,
+        ));
+        let failed_sample = FailSampleClock::new(&clock, 2);
+        let observed_clock: &dyn Clock = if doubt {
+            ops.on_sleep(|count, step, clock, _, _| {
+                clock.advance(step).unwrap();
+                if count == 1 {
+                    clock.set_failing(ClockKind::Awake, true);
+                    assert!(clock.awake().is_err());
+                    clock.set_failing(ClockKind::Awake, false);
+                }
+            });
+            &clock
+        } else {
+            &failed_sample
+        };
+
+        let detach = run_ordinary_detach(
+            Path::new(TARGET),
+            MOUNT_ID,
+            None,
+            Duration::from_millis(100),
+            observed_clock,
+            &mut ops,
+        );
+        assert_eq!(detach.status, DetachStatus::Confirmed);
+        assert!(!detach.timed_out);
+        assert_eq!(detach.unreaped, []);
+        let error = detach.into_untimed_result().unwrap_err().to_string();
+        let reason = if doubt {
+            "detach clock became doubtful"
+        } else {
+            "clock sample failed during detach:"
+        };
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn models_without_times_accept_a_clean_detach_without_end_proof() {
+    let detach = DetachOutcome {
+        status: DetachStatus::Confirmed,
+        timely: true,
+        ..DetachOutcome::default()
+    };
+    detach.into_untimed_result().unwrap();
+}
+
+#[test]
+fn models_without_times_report_the_refusal_after_an_earlier_note() {
+    let detach = DetachOutcome {
+        status: DetachStatus::Refused,
+        notes: vec![
+            "umount failed to start".into(),
+            "mount target has a replacement mount".into(),
+        ],
+        ..DetachOutcome::default()
+    };
+    let error = detach.into_untimed_result().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(error.to_string(), "mount target has a replacement mount");
+}
+
+#[test]
 fn f98c_late_ordinary_completion_after_budget_still_latches_timeout() {
     let clock = new_clock();
     let times = lab_times(&clock);

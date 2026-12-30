@@ -6,9 +6,10 @@
 use super::{
     acceptance::{assert_success, client, launch, names},
     cutoff::{
-        INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_child_cut_off, assert_cut_off,
-        assert_detached_before_end, assert_no_detach_complaints, assert_parent_loss, process_ended,
-        prove_parent_loss, record_mount_namespace, run_parent_loss_attempt, witnessed_pid,
+        INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_child_cut_off,
+        assert_detached_before_end, assert_no_detach_complaints, assert_parent_loss,
+        observe_mark_exit, process_ended, prove_parent_loss, record_mount_namespace,
+        run_parent_loss_attempt, witnessed_pid,
     },
     peers::{Peers, SOCKET_BYTES},
     *,
@@ -193,26 +194,24 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
     let fixture = Fixture::new();
     for action in ["idle", "busy", "killed"] {
         let mut peers = Peers::start();
-        let mode = if action == "busy" {
-            "lab-parent-short"
-        } else {
+        let mode = if action == "killed" {
             "socket-parent"
+        } else {
+            "lab-parent-short"
         };
         let parent = start_socket(&fixture, &peers, mode);
         let pid = witnessed_pid(&fixture, "child-pid");
         let mark = fixture.sending_mark().unwrap();
-        let pending = (action != "idle").then(|| peers.hold_file_read(&fixture, pid));
+        let mut pending = (action != "idle").then(|| peers.hold_file_read(&fixture, pid));
         if action == "killed" {
             kill_serving_process(&fixture);
             assert_failed_socket_run(&fixture, &output_for(parent, WITNESS_WAIT), pid);
         } else {
-            peers.fence_before_mark(mark, Duration::from_millis(20));
-            let output = output_for(parent, TIMED_WAIT);
-            if action == "busy" {
-                assert_child_cut_off(&fixture, &output, pid, RunMode::Lab);
-            } else {
-                assert_cut_off(&fixture, &output, pid);
-            }
+            let (output, ..) =
+                observe_mark_exit(parent, pid, mark, pending.as_mut(), TIMED_WAIT, || {
+                    peers.fence_before_mark(mark);
+                });
+            assert_child_cut_off(&fixture, &output, pid, RunMode::Lab);
         }
         assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
         if let Some(request) = pending {
@@ -364,9 +363,11 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     let mark = fixture.sending_mark().unwrap();
     let before = peers.silence_second_entry();
     let request = launch(&fixture, UID, GID, "/usr/bin/cat", &[crossed.as_os_str()]);
-    let request = peers.wait_for_second_entry(&fixture, before, pid, request);
-    peers.fence_before_mark(mark, Duration::from_millis(20));
-    assert_child_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid, RunMode::Lab);
+    let mut request = peers.wait_for_second_entry(&fixture, before, pid, request);
+    let (output, ..) = observe_mark_exit(parent, pid, mark, Some(&mut request), TIMED_WAIT, || {
+        peers.fence_before_mark(mark);
+    });
+    assert_child_cut_off(&fixture, &output, pid, RunMode::Lab);
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_client_failed(&request_output(request));
     peers.assert_quiet(Some(mark));

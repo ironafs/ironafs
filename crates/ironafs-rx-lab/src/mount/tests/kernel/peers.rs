@@ -370,16 +370,8 @@ impl Peers {
         );
     }
 
-    pub(super) fn fence_before_mark(&mut self, mark: BootInstant, margin: Duration) {
+    pub(super) fn fence_before_mark(&mut self, mark: BootInstant) {
         let clock = SystemClock::polling();
-        let fence_at = BootDeadline::at(mark);
-        loop {
-            let left = fence_at.remaining(clock.boot().unwrap());
-            let Some(until_fence) = left.checked_sub(margin).filter(|time| !time.is_zero()) else {
-                break;
-            };
-            thread::sleep(until_fence.min(Duration::from_millis(100)));
-        }
         for socket in &self.sockets {
             let address = socket.local_addr().unwrap();
             assert_eq!(

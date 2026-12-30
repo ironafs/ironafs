@@ -40,13 +40,13 @@ pub(super) fn serve(
 ) -> io::Result<Infallible> {
     let mut action = action.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     let early;
-    let mark = if let Some(case @ ("silent" | "drain")) = action.strip_prefix("early-") {
-        // Keep time to reach the held read and leave two seconds for ordinary detach.
+    let mark = if let Some(case) = action.strip_prefix("early-") {
+        // The held witness precedes the paced drain. Allow four seconds to observe ordinary detach.
         action = case;
         early = mark
             .to_str()
             .and_then(|word| word.parse::<u64>().ok())
-            .and_then(|mark| mark.checked_sub(2_000_000_000))
+            .and_then(|mark| mark.checked_sub(4_000_000_000))
             .ok_or(io::ErrorKind::InvalidInput)?
             .to_string();
         OsStr::new(&early)

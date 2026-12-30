@@ -4,7 +4,10 @@
 //! Exit and detach of the idle-service Lab mount on a real device.
 
 use super::{
-    cutoff::{assert_cut_off_with, observe_detached_before_end, process_ended, witnessed_pid},
+    cutoff::{
+        MARK_FENCE_MARGIN, assert_cut_off_with, observe_detached_before_end, observe_mark_exit,
+        process_ended, witnessed_pid,
+    },
     lab::{
         assert_failed_socket_run, observe_socket_parent_loss, prove_socket_parent_loss,
         start_socket,
@@ -14,7 +17,6 @@ use super::{
 };
 
 const EXIT_WAIT: Duration = Duration::from_secs(30);
-const MARK_FENCE_MARGIN: Duration = Duration::from_secs(1);
 // Allow 1.010 s for the identity allowance and 10 s for the witness before the fence.
 const IDLE_PROBE_WINDOW: Duration = Duration::from_secs(13);
 const PARENT_LOSS: &str = "mount::tests::kernel::lab_shutdown::parent_loss_inside_namespace";
@@ -67,7 +69,7 @@ fn mount_lab_rejected_device_write_fails_after_outside_unmount() {
 fn check_mark(after_answer: bool) {
     let fixture = Fixture::new();
     let mut peers = Peers::start();
-    let mut parent = start_socket(&fixture, &peers, "lab-parent-short");
+    let parent = start_socket(&fixture, &peers, "lab-parent-short");
     let pid = witnessed_pid(&fixture, "child-pid");
     let mark = fixture.sending_mark().unwrap();
     let deadline = BootDeadline::at(mark);
@@ -85,40 +87,9 @@ fn check_mark(after_answer: bool) {
         println!("idle callback answer witnessed with {left:?} left to the mark");
         idle
     });
-    peers.fence_before_mark(mark, MARK_FENCE_MARGIN);
-    assert!(
-        !process_ended(pid),
-        "serving child {pid} exited by the post-fence check"
-    );
-    let parent_status = parent.child.try_wait().unwrap();
-    assert!(
-        parent_status.is_none(),
-        "parent exited by the post-fence check: {parent_status:?}"
-    );
-    let before = clock.sample().unwrap();
-    assert!(
-        before.boot < mark && before.doubt.boot == 0,
-        "could not prove child and parent liveness after the fence and before the mark"
-    );
-    let until = before
-        .awake
-        .checked_add(deadline.remaining(before.boot) + EXIT_WAIT)
-        .unwrap();
-
-    let output = bounded_output_while(parent, || {
-        // An early serving exit can be hidden by the parent's detach wait.
-        if !deadline.has_passed(clock.boot().unwrap()) && process_ended(pid) {
-            assert!(
-                deadline.has_passed(clock.boot().unwrap()),
-                "serving child {pid} exited before the mark"
-            );
-        }
-        clock.awake().unwrap() < until
+    let (output, before, until) = observe_mark_exit(parent, pid, mark, None, EXIT_WAIT, || {
+        peers.fence_before_mark(mark);
     });
-    assert!(
-        clock.boot().unwrap() >= mark,
-        "parent exited before the mark"
-    );
     let detach_proof = observe_detached_before_end(&fixture);
     let detached = clock.awake().unwrap();
     assert!(detached < until, "detach proof exceeded the fixture budget");
@@ -130,7 +101,7 @@ fn check_mark(after_answer: bool) {
     println!(
         "mark boot ns {}, last live observation awake ns {}, detach proved awake ns {}, last peer packet awake ns {}",
         mark.as_nanos(),
-        before.awake.as_nanos(),
+        before.as_nanos(),
         detached.as_nanos(),
         last_packet.as_nanos()
     );

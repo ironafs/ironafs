@@ -5,6 +5,30 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn untimed_mount_reports_child_and_detach_failures_together() {
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::ExitStatus;
+
+    for (child, reason) in [
+        (Ok(ExitStatus::from_raw(7 << 8)), "exit status: 7"),
+        (
+            Err(io::Error::other("child wait broke")),
+            "child wait broke",
+        ),
+    ] {
+        let detach = DetachOutcome {
+            status: DetachStatus::Confirmed,
+            timed_out: true,
+            ..DetachOutcome::default()
+        };
+        let error = finish_untimed_mount(child, detach).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains("detach timed out"), "{error}");
+    }
+}
+
 #[test]
 fn f98c_child_abort_reports_cut_off_and_unproved_detach_fails() {
     // Subcase 1: child abort reports CutOff (exit status 1).

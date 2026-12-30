@@ -21,6 +21,7 @@ pub(super) const PROGRAM: &str = "ironafs-rx-mount";
 pub(super) const TIMED_WAIT: Duration = Duration::from_secs(26);
 pub(super) const INCONCLUSIVE_PARENT_LOSS: i32 = 75;
 const PARENT_DEATH: Duration = Duration::from_millis(100);
+pub(super) const MARK_FENCE_MARGIN: Duration = Duration::from_secs(1);
 
 #[test]
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
@@ -93,24 +94,71 @@ fn timed_reader(fixture: &Fixture, action: &str) -> CapturedChild {
 }
 
 #[track_caller]
-fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut CapturedChild>) {
-    let pid = witnessed_pid(fixture, "child-pid");
+pub(super) fn observe_mark_exit(
+    mut parent: CapturedChild,
+    pid: u32,
+    mark: BootInstant,
+    mut request: Option<&mut CapturedChild>,
+    wait: Duration,
+    fence: impl FnOnce(),
+) -> (Output, AwakeInstant, AwakeInstant) {
     let clock = SystemClock::polling();
-    let mark = BootDeadline::at(fixture.sending_mark().unwrap());
-    // The paced drain's 15.36 s minimum keeps the read pending at its 12 s mark.
-    assert!(poll_awake(TIMED_WAIT, || {
-        mark.remaining(clock.boot().unwrap()) <= Duration::from_secs(1)
-    }));
-    let child_ended = process_ended(pid);
-    let reader_status = reader.map(|child| child.child.try_wait());
+    let deadline = BootDeadline::at(mark);
     assert!(
-        !mark.remaining(clock.boot().unwrap()).is_zero(),
-        "{action}: test woke too late to check liveness before the mark"
+        poll_awake(wait, || {
+            deadline.remaining(clock.boot().unwrap()) <= MARK_FENCE_MARGIN
+        }),
+        "did not reach the pre-mark observation window"
     );
-    assert!(!child_ended, "{action}: serving child already ended");
-    if let Some(status) = reader_status {
-        assert!(status.unwrap().is_none(), "{action}: reader already ended");
-    }
+    fence();
+    let mut request_status = || {
+        request
+            .as_mut()
+            .and_then(|request| request.child.try_wait().unwrap())
+    };
+    assert!(
+        !process_ended(pid),
+        "serving child {pid} exited by the post-fence check"
+    );
+    let parent_status = parent.child.try_wait().unwrap();
+    assert!(
+        parent_status.is_none(),
+        "parent exited by the post-fence check: {parent_status:?}"
+    );
+    let pending = request_status();
+    assert!(
+        pending.is_none(),
+        "request exited by the post-fence check: {pending:?}"
+    );
+    let before = clock.sample().unwrap();
+    assert!(
+        before.boot < mark && before.doubt.boot == 0,
+        "could not prove liveness after the fence and before the mark"
+    );
+    let until = before
+        .awake
+        .checked_add(deadline.remaining(before.boot) + wait)
+        .unwrap();
+    let output = bounded_output_while(parent, || {
+        // An early child or request exit can be hidden by the parent's detach wait.
+        if !deadline.has_passed(clock.boot().unwrap()) {
+            let ended = process_ended(pid);
+            let pending = request_status();
+            if clock.boot().unwrap() < mark {
+                assert!(!ended, "serving child {pid} exited before the mark");
+                assert!(
+                    pending.is_none(),
+                    "request exited before the mark: {pending:?}"
+                );
+            }
+        }
+        clock.awake().unwrap() < until
+    });
+    assert!(
+        clock.boot().unwrap() >= mark,
+        "parent exited before the mark"
+    );
+    (output, before.awake, until)
 }
 
 pub(super) fn observe_detached_before_end(fixture: &Fixture) -> Result<(), String> {
@@ -304,7 +352,8 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
         "killed",
     ] {
         remove_witnesses(&fixture);
-        let early = matches!(action, "silent" | "drain");
+        // The held reply keeps a common mark for the parent's cutoff path.
+        let early = !matches!(action, "reply" | "clean" | "killed");
         let fixture_action = if early {
             format!("early-{action}")
         } else {
@@ -324,8 +373,15 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 let output = output_for(parent, WITNESS_WAIT);
                 assert!(output.status.success(), "{output:?}");
             } else {
-                assert_active_near_mark(&fixture, action, None);
-                assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
+                let (output, ..) = observe_mark_exit(
+                    parent,
+                    pid,
+                    fixture.sending_mark().unwrap(),
+                    None,
+                    TIMED_WAIT,
+                    || {},
+                );
+                assert_child_cut_off(&fixture, &output, pid, RunMode::Models);
             }
         } else {
             if action != "silent-start" {
@@ -350,12 +406,14 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 assert_no_detach_complaints(&diagnostic, &[], format_args!("{diagnostic}"));
             } else {
                 // RELEASE can remain owed even after close has returned.
-                assert_active_near_mark(
-                    &fixture,
-                    action,
+                let (output, ..) = observe_mark_exit(
+                    parent,
+                    pid,
+                    fixture.sending_mark().unwrap(),
                     (action != "release").then_some(&mut reader),
+                    TIMED_WAIT,
+                    || {},
                 );
-                let output = output_for(parent, TIMED_WAIT);
                 if early {
                     assert_child_cut_off(&fixture, &output, pid, RunMode::Models);
                 } else {
@@ -440,7 +498,7 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
 }
 
 /// An orphan can be observed as a zombie before the namespace init reaps it.
-pub(super) fn process_ended(pid: u32) -> bool {
+pub(super) fn process_ended(pid: impl std::fmt::Display) -> bool {
     read_proc_status(pid)
         .is_none_or(|status| status.lines().any(|line| line.starts_with("State:\tZ")))
 }
@@ -653,17 +711,42 @@ fn assert_mount_namespace_released(directory: &Path) {
         {
             continue;
         }
-        let link = entry.path().join("ns/mnt");
-        match fs::read_link(&link) {
-            Ok(other) => assert_ne!(
-                other.as_os_str().as_encoded_bytes(),
-                namespace,
-                "{} still holds mount namespace {}",
-                link.display(),
-                String::from_utf8_lossy(&namespace)
-            ),
-            Err(error) if proc_entry_gone(&error) => (),
-            Err(error) => panic!("{}: {error}", link.display()),
+        let pid = entry.file_name();
+        let pid = pid.to_string_lossy();
+        let directory = entry.path().join("task");
+        let tasks = match fs::read_dir(&directory) {
+            Ok(tasks) => tasks,
+            // A dead leader alone cannot prove that the group's other tasks are gone.
+            Err(error)
+                if proc_entry_gone(&error)
+                    && read_proc_status(&pid).is_none_or(|status| {
+                        status.lines().any(|line| line.starts_with("State:\tZ"))
+                            && status.lines().any(|line| line == "Threads:\t1")
+                    }) =>
+            {
+                continue;
+            }
+            Err(error) => panic!("{}: {error}", directory.display()),
+        };
+        for task in tasks {
+            let task = task.unwrap();
+            let link = task.path().join("ns/mnt");
+            match fs::read_link(&link) {
+                Ok(other) => assert_ne!(
+                    other.as_os_str().as_encoded_bytes(),
+                    namespace,
+                    "{} still holds mount namespace {}",
+                    link.display(),
+                    String::from_utf8_lossy(&namespace)
+                ),
+                Err(error) if proc_entry_gone(&error) => (),
+                Err(_)
+                    if process_ended(format!(
+                        "{pid}/task/{}",
+                        task.file_name().to_string_lossy()
+                    )) => {}
+                Err(error) => panic!("{}: {error}", link.display()),
+            }
         }
     }
 }

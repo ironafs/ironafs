@@ -31,8 +31,8 @@ use super::{
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
     number,
     parent::{
-        MountAt, check_sigchld_not_ignored, identify_new_mount, mount_at_in, mount_entries,
-        run_ordinary_detach,
+        MountAt, check_sigchld_not_ignored, finish_untimed_mount, identify_new_mount, mount_at_in,
+        mount_entries, run_ordinary_detach,
     },
     serve,
 };
@@ -336,8 +336,7 @@ pub(super) fn mount_and_wait(
                 &mut timed::OsParentOps,
             );
             detach.write_diagnostics(target, &mut io::stderr().lock());
-            detach.into_untimed_result()?;
-            result
+            finish_untimed_mount(result, detach)
         },
     )
 }

@@ -327,23 +327,28 @@ pub(super) struct DetachOutcome {
 
 impl DetachOutcome {
     /// Returns the cleanup result for a run without an absolute end.
-    pub(super) fn into_untimed_result(self) -> io::Result<()> {
+    fn into_untimed_result(mut self) -> io::Result<()> {
         match self.status {
             DetachStatus::Confirmed if self.timed_out => Err(io::Error::other("detach timed out")),
-            DetachStatus::Confirmed => Ok(()),
-            status => {
-                let kind = if status == DetachStatus::Refused {
-                    io::ErrorKind::AlreadyExists
+            DetachStatus::Confirmed if self.timely => Ok(()),
+            DetachStatus::Confirmed => {
+                let reason = if self.notes.is_empty() {
+                    "detach did not satisfy the wait bound".into()
                 } else {
-                    io::ErrorKind::Other
+                    self.notes.join(", ")
                 };
-                let note = self
-                    .notes
+                Err(io::Error::other(reason))
+            }
+            DetachStatus::Refused => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                self.notes.pop().unwrap_or_else(|| "detach refused".into()),
+            )),
+            DetachStatus::Unconfirmed => Err(io::Error::other(
+                self.notes
                     .into_iter()
                     .next()
-                    .unwrap_or_else(|| "mount remains after detach".into());
-                Err(io::Error::new(kind, note))
-            }
+                    .unwrap_or_else(|| "mount remains after detach".into()),
+            )),
         }
     }
 
@@ -393,6 +398,25 @@ impl DetachOutcome {
             );
         }
     }
+}
+
+#[cfg(unix)]
+pub(super) fn finish_untimed_mount(
+    child: io::Result<std::process::ExitStatus>,
+    detach: DetachOutcome,
+) -> io::Result<std::process::ExitStatus> {
+    let Err(detach) = detach.into_untimed_result() else {
+        return child;
+    };
+    let child_failure = match child {
+        Ok(status) if status.success() => return Err(detach),
+        Ok(status) => format!("mount serving process ended with {status}"),
+        Err(error) => format!("mount serving process failed: {error}"),
+    };
+    Err(io::Error::new(
+        detach.kind(),
+        format!("{child_failure}, {detach}"),
+    ))
 }
 
 /// Complete parent supervision verdict and detach outcome.
@@ -629,7 +653,16 @@ impl<O: ParentOps> DetachContext<'_, O> {
         let (sample, readings) = ClockReadings::sample(self.clock);
         budget.observe(readings);
         let clean = match sample {
-            Ok(now) => now.doubt.awake == 0,
+            Ok(now) if now.doubt.awake == 0 => true,
+            Ok(_) => {
+                if !*clock_error_noted {
+                    *clock_error_noted = true;
+                    outcome
+                        .notes
+                        .push("detach clock became doubtful during wait".into());
+                }
+                false
+            }
             Err(error) => {
                 note_ordinary_clock_error(outcome, clock_error_noted, error);
                 false
@@ -963,6 +996,7 @@ fn wait_ordinary_attempt<O: ParentOps>(
     outcome: &mut DetachOutcome,
     clock_error_noted: &mut bool,
 ) -> bool {
+    let mut in_time = true;
     loop {
         // (a) Poll every process still outstanding.
         let command_exited = match command.try_wait() {
@@ -982,11 +1016,11 @@ fn wait_ordinary_attempt<O: ParentOps>(
         };
 
         // (b) Take one clock sample and charge it.
-        let sample_clean = ctx.observe_ordinary(budget, outcome, clock_error_noted);
+        in_time &= ctx.observe_ordinary(budget, outcome, clock_error_noted);
 
         // (c) Decide: finished, bound reached, or sleep the step from that sample.
         if command_exited {
-            return sample_clean;
+            return in_time;
         }
         if budget.expired() {
             if let Err(error) = command.kill() {
