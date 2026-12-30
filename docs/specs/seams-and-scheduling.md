@@ -2518,8 +2518,10 @@ role. The owner takes its samples through the clock driver of 5.2.
    `Clock::wait` and the stop watch. Request at most 1 ms awake, capped
    by the earliest due time. Use that due instant's clock if it ends the
    pause sooner. Return only the outcome. No `Deadline` or `Stamp` leaves
-   the function (5.3, point 2). Readiness can wait through the short pause
-   plus host delay.
+   the function (5.3, point 2). The pause's own sample decides only its
+   outcome, and the owner counts changes at its sample on return, once
+   however many changes lie between the owner's samples. Readiness can wait
+   through the short pause plus host delay.
 
 4. **Clock faults and sleep.** Apply 5.3, point 2 and 5.7, point 1.
    At the first sample after return, apply doubt and trust changes and

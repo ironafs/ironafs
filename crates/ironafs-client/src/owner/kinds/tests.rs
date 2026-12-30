@@ -13,6 +13,19 @@ use crate::owner::listing::prepared::{
     script,
 };
 
+pub(in crate::owner) fn link_failure(
+    owner: &Owner<'_, impl Datagram>,
+    id: ironafs_rx::ConnId,
+) -> Option<KindFailure> {
+    let key = owner.links[&id].into();
+    owner
+        .kind_records
+        .0
+        .iter()
+        .find(|record| record.key == key)
+        .map(|record| record.failure)
+}
+
 #[test]
 fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
     let site = Site::new();
@@ -393,7 +406,7 @@ fn f74_f77_internal_kind_cancel_records_the_refusal() {
         let call = owner.active.as_mut().unwrap();
         assert!(call.handed);
         // The transport stores the refusal before cancelling the Rx call.
-        call.refusal = Some(rpc(cause, true));
+        call.record_refusal(rpc(cause, true), false);
         let id = call.id;
         let now = site.clock.sample().unwrap();
         owner.step(Input::Cancel(id), Some(now));
@@ -530,7 +543,7 @@ fn f74_f78_deferred_retirement_refuses_ready_completion_ack() {
     let now = site.clock.sample().unwrap();
     let link = owner.links[&connection];
     owner.defer_kind_failure(link, KindFailure::Silence, Some(now));
-    owner.drain_sends();
+    owner.drain_sends(&[]);
     assert_eq!(owner.io.0.len(), 1);
     assert!(owner.machine.is_open(connection));
 }
@@ -584,7 +597,7 @@ fn f78_noncompletion_ack_at_kind_deadline_records_silence() {
     );
     assert!(owner.active.as_ref().unwrap().outcome.is_none());
     site.advance(Duration::from_millis(1));
-    owner.drain_sends();
+    owner.drain_sends(&[]);
     assert_eq!(owner.io.0.len(), 1, "deadline ACK must not be handed off");
     assert_eq!(owner.deferred_file_retirement, Some(connection));
     let key = owner.links[&connection].into();
@@ -955,7 +968,7 @@ fn socket_gap_ends_kind_work_without_a_record_or_retirement() {
     let (mut owner, connection) = setup(&site);
     queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
     let call = owner.active.as_mut().unwrap();
-    call.refusal = Some(rpc(NotSentCause::SocketGap, false));
+    call.record_refusal(rpc(NotSentCause::SocketGap, false), false);
     let id = call.id;
     owner.step(Input::Cancel(id), Some(site.clock.sample().unwrap()));
 
@@ -966,4 +979,72 @@ fn socket_gap_ends_kind_work_without_a_record_or_retirement() {
     assert!(owner.machine.is_open(connection));
     assert!(owner.kind_records.0.is_empty());
     assert_eq!(owner.deferred_file_retirement, None);
+}
+
+#[test]
+fn clock_gap_at_optional_hand_off_is_a_local_refusal() {
+    let (time, draw, cell, io) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let mut owner = script::owner(&time, &draw, &cell, io.clone())
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let connection = script::open(&mut owner, Server::File);
+    owner.turn();
+    time.advance(Duration::from_millis(900));
+    let window = KindWindow {
+        deadline: time.deadline_in(SECOND),
+        half: Duration::from_millis(500),
+    };
+    let cancel: WatchRef = Arc::new(Flag::default());
+    time.samples([Some(Duration::ZERO); 3]);
+    time.samples([Some(Duration::from_millis(100))]);
+    let link = owner.links[&connection];
+    assert!(matches!(
+        owner.kind_batch(link, &[FID], window, &cancel, &[]),
+        Batch::Local(NotSentCause::SocketGap)
+    ));
+    assert!(owner.machine.is_open(connection));
+    assert!(owner.kind_records.0.is_empty());
+    assert_eq!(io.writes(), [] as [Vec<u8>; 0]);
+}
+
+#[test]
+fn kind_window_distinguishes_stop_from_bad_clock() {
+    use crate::OwnerStop;
+    use ironafs_test_support::Flag;
+    use std::sync::Arc;
+    for failing in [false, true] {
+        let site = Site::new();
+        let flag = Arc::new(Flag::default());
+        let mut owner = site.owner().with_idle_service(flag.clone()).unwrap();
+        let now = site.clock.sample().unwrap();
+        let request = site
+            .read(ironafs_rx::ConnId(1), Server::File, Duration::from_secs(10))
+            .deadline;
+        // The entry sample above was good. The deadline helper sees the change.
+        flag.fire();
+        if failing {
+            site.clock.set_failing(ClockKind::Boot, true);
+        }
+        assert_eq!(
+            owner.fit_kind_window(request, now).unwrap_err(),
+            if failing {
+                NotSentCause::ClockFailed
+            } else {
+                NotSentCause::Closed
+            }
+        );
+        assert_eq!(
+            owner.stopped(),
+            Some(if failing {
+                OwnerStop::ClockFailed
+            } else {
+                OwnerStop::Signal
+            })
+        );
+    }
 }

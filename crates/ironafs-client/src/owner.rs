@@ -16,7 +16,10 @@ use ironafs_time::{Clock, Rng, Stamp};
 
 use crate::{Context, Datagram, Policy, Server};
 
+mod callbacks;
 mod calls;
+mod idle;
+mod idle_wait;
 mod kinds;
 mod listing;
 pub(crate) use listing::crossing::{
@@ -27,12 +30,18 @@ pub(crate) use listing::{FileRead, VolumeRead};
 mod send_limit;
 mod transport;
 
+use callbacks::Callbacks;
 use calls::Active;
 pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
+use idle::Idle;
+pub use idle::OwnerStop;
+pub use idle_wait::{IdleStep, IdleWaitFailure};
 pub use listing::{
     ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck, UncheckedRead,
 };
 pub use send_limit::{Cutoff, SendLimit};
+
+const SECOND: Duration = Duration::from_secs(1);
 
 /// The whole request of procedure 65538 (callbacks.md, 5.1.1).
 pub const IDENTITY_QUESTION: [u8; 4] = [0x00, 0x01, 0x00, 0x02];
@@ -94,13 +103,18 @@ struct ReadWait {
 ///
 /// The Rx machine reserves up to 4,096 live and retired wire identities
 /// until teardown. A long-lived run requires release after the Rx linger interval.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "rule 11: initial setup eligibility is independent of the service and veto flags"
+)]
 pub struct Owner<'a, D> {
     io: D,
     clock: &'a dyn Clock,
     random: &'a dyn Rng,
     local: Local,
     machine: Machine,
-    acceptor: Acceptor<'a>,
+    acceptor: Callbacks<'a>,
+    idle: Option<Idle>,
     links: BTreeMap<ConnId, Connection<'a>>,
     policy: Option<Policy<'a>>,
     allowed_endpoints: Option<&'a [Peer]>,
@@ -110,6 +124,7 @@ pub struct Owner<'a, D> {
     admission: Admission,
     closing_permit: Option<Context<'a>>,
     sequence: u64,
+    used: bool,
     pending_read: Option<u64>,
     deferred_file_retirement: Option<ConnId>,
     kind_records: kinds::KindRecords<'a>,
@@ -151,7 +166,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             margin: limits.0,
             budget: limits.1,
             machine: Machine::new(),
-            acceptor: Acceptor::new(ServiceId(1), procedures)?,
+            acceptor: Callbacks::Sponsored(Acceptor::new(ServiceId(1), procedures)?, procedures),
+            idle: None,
             links: BTreeMap::new(),
             allowed_endpoints: None,
             send_limit: None,
@@ -160,6 +176,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             admission: Admission::Closed,
             closing_permit: None,
             sequence: 0,
+            used: false,
             pending_read: None,
             deferred_file_retirement: None,
             kind_records: kinds::KindRecords::default(),
@@ -199,6 +216,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub fn with_send_limit(mut self, limit: SendLimit<'a>) -> Self {
         self.pending_read = None;
         self.send_limit = Some(limit);
+        if self.idle.is_some() {
+            let _ = self.sample_clock();
+        }
         self
     }
 
@@ -241,7 +261,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
     ) -> Result<ConnId, OpenRefusal> {
-        let now = self.sample().map_err(RpcError::NotSent)?;
+        let now = self.sample_for_tick().map_err(RpcError::NotSent)?;
         if let Admission::Closing(entry) = self.admission
             && !closing_within_bound(entry, now)
         {
@@ -346,6 +366,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         requires_open: bool,
     ) -> Result<(), NotSentCause> {
         if self.shutdown
+            || self.stopped().is_some()
             || self.veto
             || (kind == Server::File
                 && (self.service_lost || matches!(self.admission, Admission::Closing(_))))
@@ -367,6 +388,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Applies a fence, or starts closing admission before returning.
     pub fn close(&mut self, close: Close<'a>) {
+        self.used = true;
         match close {
             Close::Connection(id) => {
                 let _ = self.retire(id);
@@ -381,6 +403,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Close::ServiceLost => self.service_lost = true,
             Close::Shutdown => self.shutdown = true,
         }
+        if self.shutdown {
+            self.latch(self.stopped().unwrap_or(OwnerStop::Shutdown));
+        } else if self.service_lost || self.permit().is_none() {
+            self.latch(self.stopped().unwrap_or(OwnerStop::OwnerRefusal));
+        }
         if self.shutdown || self.service_lost || !self.policy.is_some_and(Policy::permits_any_file)
         {
             self.enter_closing();
@@ -394,15 +421,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Ends what a closing refuses, then reports an entry that had no sample.
     fn retire_closing(&mut self) {
         self.retire_refused();
-        if matches!(self.admission, Admission::Closing(None)) {
-            self.fault();
+        if matches!(self.admission, Admission::Closing(None)) && !self.terminal() {
+            self.fault_at(None);
         }
     }
 
     fn enter_closing(&mut self) {
         if self.admission == Admission::Open {
             self.closing_permit = self.permit();
-            let entry = self.sample_clock().ok();
+            let entry = self.closing_sample();
+            self.idle_change();
             self.admission = Admission::Closing(entry);
             if entry.is_none() {
                 self.veto = true;
@@ -410,9 +438,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             if let Some(period) = self.period.checked_add(1) {
                 self.period = period;
             } else {
+                self.latch(OwnerStop::PeriodExhausted);
                 self.veto = true;
             }
-            if entry.is_some() {
+            if entry.is_some() && !self.terminal() {
                 // The refusals hold from here. A reply out of time still
                 // expires before the closing refuses it.
                 let _ = self.acceptor.tick(entry);
@@ -443,11 +472,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.file_connection = None;
         }
         if self.links.remove(&id).is_some() {
-            let now = self.sample_clock().ok();
+            let already_terminal = self.terminal();
+            let now = self.closing_sample();
             self.refuse_ready(id, now);
             self.step(Input::Close(id), now);
+            if already_terminal {
+                return Err(NotSentCause::Closed);
+            }
             if now.is_none() {
-                self.fault();
+                if !self.terminal() {
+                    self.fault_at(None);
+                }
                 return Err(NotSentCause::ClockFailed);
             }
         }
@@ -457,17 +492,40 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Refuses the ready reply of an ended connection, unless its own time is
     /// up at this sample.
     fn refuse_ready(&mut self, id: ConnId, now: Option<Stamp>) {
-        let ready = |acceptor: &Acceptor<'_>| {
-            acceptor
-                .ready()
-                .filter(|ready| ready.sponsor.connection == id)
-        };
-        if ready(&self.acceptor).is_some() && now.is_some() {
-            let _ = self.acceptor.tick(now);
+        match &mut self.acceptor {
+            Callbacks::Idle(rx) => {
+                let _ = rx.connection_retired(id);
+                if let Some(idle) = &mut self.idle
+                    && idle.link.is_some_and(|link| link.key.connection == id)
+                {
+                    idle.link = None;
+                }
+            }
+            Callbacks::Sponsored(rx, _) => {
+                let ready = |acceptor: &Acceptor<'_>| {
+                    acceptor
+                        .ready()
+                        .filter(|ready| ready.sponsor.connection == id)
+                };
+                if ready(rx).is_some() && now.is_some() {
+                    let _ = rx.tick(now);
+                }
+                if let Some(ready) = ready(rx) {
+                    let _ = rx.refuse(ready.id);
+                }
+            }
         }
-        if let Some(ready) = ready(&self.acceptor) {
-            let _ = self.acceptor.refuse(ready.id);
+    }
+
+    fn closing_sample(&mut self) -> Option<Stamp> {
+        if self.terminal() {
+            return None;
         }
+        let now = self.sample_clock().ok();
+        if now.is_none() && self.idle.is_some() {
+            self.fault_at(None);
+        }
+        now
     }
 
     /// Finishes an admission closing without a transport wait.
@@ -477,7 +535,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         self.retire_refused();
         let purged = self.acceptor.purge(None).is_ok();
-        let finish = self.sample_clock().ok();
+        let finish = self.closing_sample();
         if finish.is_some() {
             let _ = self.acceptor.tick(finish);
         }
@@ -485,17 +543,29 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.end_closing(clean);
         if clean {
             self.step_machine(Input::Tick, finish);
-        } else if finish.is_none() {
-            self.fault();
+        } else if finish.is_none() && !self.terminal() {
+            self.fault_at(None);
         }
     }
 
     fn end_closing(&mut self, clean: bool) {
         if !clean {
+            self.latch(OwnerStop::OwnerRefusal);
             self.veto = true;
             self.retire_refused();
         }
         self.admission = Admission::Closed;
+    }
+
+    /// Whether shutdown finished without a lasting veto or terminal stop.
+    /// The binding must also drop the owner to release the transport.
+    #[must_use]
+    pub fn closing_clean(&self) -> bool {
+        self.shutdown
+            && self.admission == Admission::Closed
+            && self.links.is_empty()
+            && !self.veto
+            && !self.terminal()
     }
 
     /// A direct mount cannot continue across a policy or admission refusal.
@@ -522,53 +592,103 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     .unwrap_or_default(),
             )
         });
-        let deadline = self
-            .deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)
-            .map_err(|_| {
-                if self.send_limit.is_some() {
-                    self.stop(crate::SendCutoff::Clock);
-                }
-                NotSentCause::ClockFailed
-            })?;
+        let (Some(deadline), _) =
+            self.deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)?
+        else {
+            if self.send_limit.is_some() {
+                self.stop(crate::SendCutoff::Clock);
+            }
+            return Err(NotSentCause::ClockFailed);
+        };
         Ok((ingress, deadline))
     }
 
     fn sample(&mut self) -> Result<Stamp, NotSentCause> {
-        self.sample_clock().map_err(|_| {
-            self.fault();
-            NotSentCause::ClockFailed
-        })
+        let now = self.sample_for_tick()?;
+        let _ = self.acceptor.tick_doubt(now);
+        Ok(now)
     }
 
-    /// Samples without applying the ordinary owner clock-fault machinery.
-    fn sample_clock(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
+    /// Samples before a caller's stamped Rx step, which applies doubt itself.
+    fn sample_for_tick(&mut self) -> Result<Stamp, NotSentCause> {
+        if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
+            return Err(NotSentCause::Closed);
+        }
+        let now = self.sample_clock_for_bracket().map_err(|_| {
+            self.fault_at(None);
+            NotSentCause::ClockFailed
+        })?;
+        if self.stop_work() {
+            return Err(NotSentCause::Closed);
+        }
+        Ok(now)
+    }
+
+    /// Accounts the sample without ticking either role. Outgoing send
+    /// brackets resolve the action before ticking their samples in order.
+    fn sample_clock_for_bracket(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
         let now = self.clock.sample();
-        self.check_sample(now);
+        self.check_clock_sample(now);
         now
     }
 
-    /// Samples the clock for both roles, the outgoing machine first.
+    /// Samples without reporting a clock fault and applies new boot doubt
+    /// at this boundary. No outgoing bracket or reply is outstanding.
+    fn sample_clock(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
+        let now = self.sample_clock_for_bracket()?;
+        let _ = self.acceptor.tick_doubt(now);
+        Ok(now)
+    }
+
+    fn check_clock_sample(&mut self, now: Result<Stamp, ironafs_time::ClockError>) {
+        self.check_sample(now);
+        if let Ok(stamp) = now {
+            self.account_time(stamp.boot, stamp.doubt, stamp.episodes);
+        }
+    }
+
+    /// Samples the clock and then runs due work for both Rx roles.
     fn observe(&mut self) -> Result<Stamp, NotSentCause> {
-        let now = self.sample()?;
+        let now = self.sample_for_tick()?;
         self.step(Input::Tick, Some(now));
         Ok(now)
     }
 
-    fn fault(&mut self) {
+    fn fault_at(&mut self, observed: Option<Stamp>) {
+        if self.record_clock_fault() {
+            self.deliver_clock_fault(observed);
+        }
+    }
+
+    /// Stops idle service and accounts the fault before discarding work.
+    fn record_clock_fault(&mut self) -> bool {
         if self.send_limit.is_some() {
             self.stop(crate::SendCutoff::Clock);
         }
+        if let Some(idle) = &mut self.idle {
+            if idle.clock_faulted {
+                return false;
+            }
+            idle.clock_faulted = true;
+            self.latch(OwnerStop::ClockFailed);
+            self.advance_count();
+        }
+        true
+    }
+
+    /// Delivers a fault after any prepared action has been resolved.
+    /// Only the incoming role uses an observed stamp to start recovery.
+    fn deliver_clock_fault(&mut self, observed: Option<Stamp>) {
         if let Some(call) = &mut self.active
             && matches!(
                 call.outcome,
                 Some(Outcome::Completed(_) | Outcome::Aborted(..))
             )
         {
-            call.refusal
-                .get_or_insert_with(|| calls::rpc(NotSentCause::ClockFailed, true));
+            call.record_refusal(calls::rpc(NotSentCause::ClockFailed, true), false);
         }
-        self.step(Input::ClockFault, None);
-        let _ = self.acceptor.tick(None);
+        self.step_machine(Input::ClockFault, None);
+        let _ = self.acceptor.clock_fault(observed);
     }
 
     fn step(&mut self, input: Input<'_>, now: Option<Stamp>) {
@@ -620,13 +740,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if let Some((link, failure)) = self.kind_transport_failure(id, &result) {
             self.defer_kind_failure(link, failure, now);
         }
-        let _ = self.acceptor.sponsor_ended(wire.handle, id, false);
+        if let Callbacks::Sponsored(rx, _) = &mut self.acceptor {
+            let _ = rx.sponsor_ended(wire.handle, id, false);
+        } else if matches!(result, Outcome::Failed(..))
+            && self.active.as_ref().is_some_and(|call| call.handed)
+        {
+            // A handed failure ends eligibility now, before the send drain.
+            // Settlement decides when the outgoing link itself is released.
+            self.refuse_ready(wire.handle, now);
+        }
         if let Some(call) = &mut self.active {
             call.outcome = Some(result);
         }
     }
 
-    /// Run-wide count of reads that can invalidate fileserver tickets.
+    /// Run-wide count of events that can invalidate fileserver tickets.
     #[must_use]
     pub const fn suspect_count(&self) -> u64 {
         self.count

@@ -14,6 +14,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use super::mount_pause::{
+    self, ALLOWANCE_ATTR, CALL, PIECE_CALL, PIECE_FUNCTION, PIECE_OUTCOME, SHORT_PAUSE,
+};
 use super::{
     CHECK, Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, source_file,
 };
@@ -1115,6 +1118,7 @@ fn location(found: &Violation) -> Option<(&Path, usize)> {
         | Violation::UnsplitList { file, line, .. }
         | Violation::BadFrom { file, line }
         | Violation::NotFromParameter { file, line }
+        | Violation::MountPause { file, line, .. }
         | Violation::PathAttribute { file, line }
         | Violation::Allowance { file, line, .. } => Some((file.as_path(), *line)),
         Violation::Duplicate { .. }
@@ -1166,6 +1170,38 @@ fn read(name: &'static str, fixture: Fixture) -> Result<Vec<SourceFile>, Error> 
     }
 }
 
+fn reporter(
+    output: &mut impl Write,
+    context: &'static str,
+) -> impl FnMut(String) -> Result<(), Error> {
+    move |line| writeln!(output, "{line}").map_err(Error::io(context))
+}
+
+fn check_clean(name: &'static str, fixture: Fixture, sampling: &[Sampling]) -> Result<(), Error> {
+    let files = read(name, fixture)?;
+    if files.is_empty() {
+        return Err(Error::self_test(CHECK, name, Vec::new()));
+    }
+    let found = check(&files, sampling);
+    if !found.is_empty() {
+        return Err(Error::self_test_findings(CHECK, name, &found));
+    }
+    Ok(())
+}
+
+fn check_controls(
+    controls: impl IntoIterator<Item = (&'static str, Fixture)>,
+    sampling: &[Sampling],
+    label: &str,
+    report: &mut impl FnMut(String) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for (name, fixture) in controls {
+        check_clean(name, fixture, sampling)?;
+        report(format!("{label}: {name}"))?;
+    }
+    Ok(())
+}
+
 /// Runs the controls, every planted case, the planted manifest and the
 /// recorded limits.
 ///
@@ -1173,35 +1209,24 @@ fn read(name: &'static str, fixture: Fixture) -> Result<Vec<SourceFile>, Error> 
 ///
 /// Returns the first case that did not end as planted.
 pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
-    let mut report = |line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report check-seams self-test"))
-    };
+    let mut report = reporter(output, "report check-seams self-test");
 
-    for (name, files) in [
-        ("the sampling-function control", core(CONTROL)),
-        ("the pure-crate control", pure_control()),
-        (
-            "check-bans' canary planting both constructors",
-            canary_in("ironafs-bans-canary"),
-        ),
-    ] {
-        let files = read(name, files)?;
-        if files.is_empty() {
-            return Err(Error::self_test(CHECK, name, Vec::new()));
-        }
-        let found = check(&files, SAMPLING);
-        if !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
-        report(format!("passed: {name}"))?;
-    }
+    check_controls(
+        [
+            ("the sampling-function control", core(CONTROL)),
+            ("the pure-crate control", pure_control()),
+            (
+                "check-bans' canary planting both constructors",
+                canary_in("ironafs-bans-canary"),
+            ),
+        ],
+        SAMPLING,
+        "passed",
+        &mut report,
+    )?;
 
     for (name, form) in LIST_FORMS {
-        let files = read(name, core(&list_form(*form, false)))?;
-        let found = check(&files, SAMPLING);
-        if files.is_empty() || !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
+        check_clean(name, core(&list_form(*form, false)), SAMPLING)?;
         // With `from` moved, its own position must hold the planted local.
         let files = read(name, core(&list_form(*form, true)))?;
         let found = check(&files, SAMPLING);
@@ -1244,14 +1269,12 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     }
     report(format!("caught: {RENAMED}, and only the pure one"))?;
 
-    for (name, source) in LIMITS {
-        let files = read(name, core(&source()))?;
-        let found = check(&files, SAMPLING);
-        if files.is_empty() || !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
-        report(format!("passed, as recorded: {name}"))?;
-    }
+    check_controls(
+        LIMITS.iter().map(|(name, source)| (*name, core(&source()))),
+        SAMPLING,
+        "passed, as recorded",
+        &mut report,
+    )?;
 
     let found = check(&[], SAMPLING);
     if found != [Violation::NothingScanned] {
@@ -1281,5 +1304,328 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         CASES.len() + 3,
         LIST_FORMS.len(),
         LIMITS.len()
+    ))
+}
+
+fn replace_once(source: &str, from: &str, to: &str) -> Result<String, Violation> {
+    crate::fixture::replace_one(source, from, to).map_err(|count| Violation::Unreadable {
+        file: PathBuf::from("src/owner/idle_wait.rs"),
+        error: format!("plant replacement `{from}` matched {count} times, expected 1"),
+    })
+}
+
+fn line_of(source: &str, needle: &str) -> Option<usize> {
+    let mut matches = source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, text)| text.contains(needle).then_some(index + 1));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+enum PauseEdit {
+    Replace(&'static str, &'static str),
+    WithHelper(&'static str, &'static str, &'static str),
+    AppendAfterDef(&'static str),
+    WrapCall(&'static str, &'static str),
+    RemoveDef,
+}
+
+impl PauseEdit {
+    fn apply(&self, source: &str) -> Result<String, Violation> {
+        match self {
+            Self::Replace(from, to) => replace_once(source, from, to),
+            Self::WithHelper(helper, from, to) => {
+                replace_once(&format!("{helper}\n{source}"), from, to)
+            }
+            Self::AppendAfterDef(extra) => {
+                replace_once(source, SHORT_PAUSE, &format!("{SHORT_PAUSE}\n{extra}"))
+            }
+            Self::WrapCall(prefix, suffix) => {
+                replace_once(source, CALL, &format!("{prefix}{CALL}{suffix}"))
+            }
+            Self::RemoveDef => {
+                replace_once(source, &format!("{ALLOWANCE_ATTR}\n{SHORT_PAUSE}"), "")
+            }
+        }
+    }
+}
+
+enum PauseExpect {
+    Reason(mount_pause::Reason),
+    MissingDef,
+    DuplicateDef,
+}
+
+type PausePlant = (&'static str, PauseEdit, PauseExpect, Option<&'static str>);
+
+const BOTH_CTORS_LEFT: &str = "Deadline::boot_after(&now, &now, left)\n    } else {\n        Deadline::awake_after(&now, &now, left)";
+const BOTH_CTORS_PAUSE: &str = "Deadline::boot_after(&now, &now, PAUSE)\n    } else {\n        Deadline::awake_after(&now, &now, PAUSE)";
+const RETAINED_SAMPLE_HELPER: &str = "impl Idle { fn recover_sample(&self, sample: Result<Stamp, ClockError>) -> (Result<Stamp, ClockError>, bool) { match sample { Ok(now) => (Ok(now), false), Err(_) => (Ok(self.retained), true) } } }";
+
+const fn pause_fn(
+    name: &'static str,
+    from: &'static str,
+    to: &'static str,
+    needle: &'static str,
+) -> PausePlant {
+    (
+        name,
+        PauseEdit::Replace(from, to),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_FUNCTION)),
+        Some(needle),
+    )
+}
+
+const fn pause_extra(name: &'static str, code: &'static str, needle: &'static str) -> PausePlant {
+    (
+        name,
+        PauseEdit::AppendAfterDef(code),
+        PauseExpect::Reason(mount_pause::Reason::ExtraUse),
+        Some(needle),
+    )
+}
+
+const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
+    pause_fn(
+        "returning the constructed deadline",
+        "Waited::DeadlinePassed | Waited::Signalled => PauseOutcome::Turn,",
+        "Waited::DeadlinePassed | Waited::Signalled => return deadline,",
+        "=> return deadline,",
+    ),
+    pause_extra(
+        "calling the pause from another function",
+        "fn other(c: &dyn Clock, i: &Idle, d: Due) -> PauseOutcome { short_pause(c, i, None, d) }",
+        "fn other(",
+    ),
+    pause_fn(
+        "accepting a supplied `Stamp`",
+        "    due: Due,",
+        "    due: Due,\n    supplied: &Stamp,",
+        "supplied: &Stamp,",
+    ),
+    pause_fn(
+        "accepting a supplied `Deadline`",
+        "    due: Due,",
+        "    due: Due,\n    supplied: &Deadline,",
+        "supplied: &Deadline,",
+    ),
+    pause_fn(
+        "taking an `&mut` parameter",
+        "    idle: &Idle,",
+        "    idle: &mut Idle,",
+        "idle: &mut Idle,",
+    ),
+    pause_fn(
+        "calling a constructor indirectly",
+        "Deadline::boot_after(&now, &now, left)",
+        "let build = Deadline::boot_after; build(&now, &now, left)",
+        "let build = Deadline::boot_after",
+    ),
+    pause_fn(
+        "passing the deadline to a helper",
+        "    match clock.wait(",
+        "    helper(&deadline);\n    match clock.wait(",
+        "helper(&deadline);",
+    ),
+    pause_fn(
+        "escaping a constructed deadline under another binding",
+        "Deadline::boot_after(&now, &now, left)",
+        "let built = Deadline::boot_after(&now, &now, left); idle.record(built); built",
+        "let built = Deadline::boot_after",
+    ),
+    (
+        "replacing a failed sample with a retained sample",
+        PauseEdit::WithHelper(
+            RETAINED_SAMPLE_HELPER,
+            "    let Ok(now) = sample else {",
+            "    let (sample, _recovered) = idle.recover_sample(sample);\n    let Ok(now) = sample else {",
+        ),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_FUNCTION)),
+        Some("idle.recover_sample(sample)"),
+    ),
+    pause_fn(
+        "wrapping a `Stamp` in a parameter type",
+        "    due: Due,",
+        "    due: Due,\n    inputs: PauseInputs,",
+        "inputs: PauseInputs,",
+    ),
+    (
+        "adding a wrapped `Stamp` variant to `PauseOutcome`",
+        PauseEdit::Replace(
+            "    Cutoff(SendCutoff),",
+            "    Cutoff(SendCutoff),\n    Sample(Sampled),",
+        ),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_OUTCOME)),
+        Some("Sample(Sampled),"),
+    ),
+    pause_fn(
+        "returning a wrapped `Stamp` variant from `short_pause`",
+        "        return PauseOutcome::Turn;",
+        "        return PauseOutcome::Sample(Sampled(now));",
+        "PauseOutcome::Sample(Sampled(now))",
+    ),
+    (
+        "moving the call into `self.idle.as_ref().map(...)`",
+        PauseEdit::Replace(
+            CALL,
+            "let _ = self.idle.as_ref().map(|idle| short_pause(self.clock, idle, self.send_limit.as_ref(), self.due()));",
+        ),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_CALL)),
+        Some("self.idle.as_ref().map(|idle|"),
+    ),
+    pause_fn(
+        "ignoring the due bound with `PAUSE` in both constructors",
+        BOTH_CTORS_LEFT,
+        BOTH_CTORS_PAUSE,
+        "Deadline::boot_after(&now, &now, PAUSE)",
+    ),
+    pause_fn(
+        "changing a lifetime spelling in `short_pause`",
+        "Option<&SendLimit<'_>>",
+        "Option<&SendLimit<'static>>",
+        "SendLimit<'static>",
+    ),
+    pause_fn(
+        "ignoring the stop watch in `clock.wait`",
+        "clock.wait(&Unraised, &deadline, idle.watch.as_ref())",
+        "clock.wait(&Unraised, &deadline, &Unraised)",
+        "clock.wait(&Unraised, &deadline, &Unraised)",
+    ),
+    pause_fn(
+        "making the mount pause public",
+        "fn short_pause(",
+        "pub fn short_pause(",
+        "pub fn short_pause(",
+    ),
+    (
+        "adding a second definition of `short_pause`",
+        PauseEdit::AppendAfterDef("fn short_pause() {}"),
+        PauseExpect::DuplicateDef,
+        None,
+    ),
+    (
+        "removing the definition of `short_pause`",
+        PauseEdit::RemoveDef,
+        PauseExpect::MissingDef,
+        None,
+    ),
+    (
+        "removing the call statement from `Owner::idle_step`",
+        PauseEdit::Replace(CALL, ""),
+        PauseExpect::Reason(mount_pause::Reason::MissingCall),
+        Some("pub fn idle_step("),
+    ),
+    (
+        "wrapping the call statement in a closure",
+        PauseEdit::WrapCall("let wrapped = || {\n", "\n};"),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_CALL)),
+        Some("let outcome = short_pause("),
+    ),
+    pause_extra(
+        "using `short_pause` as a bare value",
+        "fn bare_value() { let _ = short_pause; }",
+        "fn bare_value()",
+    ),
+    pause_extra(
+        "calling `short_pause` as a method",
+        "fn method_call(owner: &Owner) { owner.short_pause(); }",
+        "fn method_call(",
+    ),
+    pause_extra(
+        "calling `short_pause` through a qualified path",
+        "fn qualified_call(c: &dyn Clock, i: &Idle, d: Due) { self::short_pause(c, i, None, d); }",
+        "fn qualified_call(",
+    ),
+];
+
+fn matches_pause_plant(
+    expected: &PauseExpect,
+    needle: Option<&str>,
+    source: &str,
+    found: &[Violation],
+) -> bool {
+    let [single] = found else {
+        return false;
+    };
+    let line_ok = match needle {
+        Some(needle) => line_of(source, needle).is_some_and(|want| {
+            location(single) == Some((Path::new("src/owner/idle_wait.rs"), want))
+        }),
+        None => true,
+    };
+    if !line_ok {
+        return false;
+    }
+    match expected {
+        PauseExpect::Reason(want) => {
+            let matches_reason =
+                matches!(single, Violation::MountPause { reason, .. } if reason == want);
+            match want {
+                mount_pause::Reason::Differs(piece) => {
+                    let rendered = single.to_string();
+                    matches_reason
+                        && rendered.contains(piece)
+                        && rendered.contains(
+                            "a change of this text needs a reading against seams 5.3, point 2 \
+                             before the recorded text is changed",
+                        )
+                }
+                _ => matches_reason,
+            }
+        }
+        PauseExpect::MissingDef => {
+            matches!(single, Violation::Missing { path } if *path == mount_pause::FUNCTION.path)
+        }
+        PauseExpect::DuplicateDef => {
+            matches!(single, Violation::Duplicate { path } if *path == mount_pause::FUNCTION.path)
+        }
+    }
+}
+
+/// Runs the passing controls and planted mount-pause violations (5.3, point 2,
+/// and 5.7a, points 3 and 8).
+///
+/// # Errors
+///
+/// Returns the first control or plant that did not end as expected.
+pub(super) fn mount_pause_keeps_its_deadline(output: &mut impl Write) -> Result<(), Error> {
+    let mut report = reporter(output, "report mount pause self-test");
+    let control = mount_pause::control_source();
+    let mut unrelated = Vec::from(fixtures::client_pause(CONTROL, Ok(control.clone())));
+    unrelated.push(fixtures::core_at(
+        "other-crate",
+        "src/lib.rs",
+        "fn short_pause() {}\nfn caller() { short_pause(); }\n",
+    ));
+    check_controls(
+        [
+            (
+                "mount pause control",
+                Vec::from(fixtures::client_pause(CONTROL, Ok(control.clone()))),
+            ),
+            ("unrelated `short_pause` in another crate", unrelated),
+        ],
+        super::SAMPLING,
+        "passed",
+        &mut report,
+    )?;
+    for (name, edit, expected, needle) in MOUNT_PAUSE_PLANTS {
+        let mutated = edit.apply(&control);
+        let source = mutated.as_deref().unwrap_or_default().to_owned();
+        let files = read(name, Vec::from(fixtures::client_pause(CONTROL, mutated)))?;
+        let found = check(&files, super::SAMPLING);
+        if !files.is_empty() && matches_pause_plant(expected, *needle, &source, &found) {
+            if let Some(single) = found.first() {
+                report(format!("caught: {name}: {single}"))?;
+            }
+        } else {
+            return Err(Error::self_test_findings(CHECK, name, &found));
+        }
+    }
+    report(format!(
+        "check-seams --self-test: mount_pause_keeps_its_deadline: controls passed and {} planted \
+         cases failed as planted",
+        MOUNT_PAUSE_PLANTS.len()
     ))
 }

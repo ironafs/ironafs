@@ -852,7 +852,7 @@ fn a_cancel_during_a_failed_read_ends_the_turn() {
 fn a_cancel_during_a_send_outranks_all_but_a_late_hand_off() {
     for (case, cause) in [
         ("on time", NoReplyCause::Cancelled),
-        ("clock went back", NoReplyCause::Cancelled),
+        ("clock went back", NoReplyCause::Deadline),
         ("late", NoReplyCause::Deadline),
         ("no sample", NoReplyCause::Deadline),
     ] {

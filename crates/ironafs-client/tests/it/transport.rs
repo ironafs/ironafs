@@ -14,12 +14,18 @@ use ironafs_rx::{
 use ironafs_time::{AwakeInstant, BootInstant, Clock, ClockKind};
 
 use super::script::{
-    Draw, LOCAL, Sample, Script, Time, answer, call, callback, cell, feedback, open, owner, packet,
-    peer, reply, request,
+    Draw, LOCAL, Sample, Script, Time, answer, call, callback, cell, feedback, idle_owner, open,
+    owner, packet, peer, reply, request,
 };
 
 #[test]
 fn receive_counts_identity_question_near_misses() {
+    for idle in [false, true] {
+        counts_identity_question_near_misses(idle);
+    }
+}
+
+fn counts_identity_question_near_misses(idle: bool) {
     for (name, cut, expected) in [
         ("exact", false, 0),
         ("optional request ack", false, 0),
@@ -51,7 +57,11 @@ fn receive_counts_identity_question_near_misses() {
         ("oversized", false, 1),
     ] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-        let mut site = owner(&time, &draw, &cell, script.clone());
+        let mut site = if idle {
+            idle_owner(&time, &draw, &cell, script.clone())
+        } else {
+            owner(&time, &draw, &cell, script.clone())
+        };
         open(&mut site, Server::File);
         let mut bytes = callback(1);
         let mut source = peer();
@@ -59,6 +69,9 @@ fn receive_counts_identity_question_near_misses() {
             "optional request ack" => bytes[21] = 7,
             "last call number" => bytes[8..12].copy_from_slice(&NUMBER_MAX.to_be_bytes()),
             "invalid source still exempt" => source.0.set_port(0),
+            "failed exact sample" if idle => {
+                time.samples([Some(Duration::ZERO), Some(Duration::ZERO), None]);
+            }
             "failed exact sample" => time.samples([Some(Duration::ZERO), None]),
             "truncated before type" | "uncut before type" => bytes.truncate(20),
             "empty truncated prefix" => bytes.clear(),
@@ -91,15 +104,29 @@ fn receive_counts_identity_question_near_misses() {
         }
         script.read_at(source, LOCAL, cut, bytes);
         site.turn();
-        assert_eq!(site.suspect_count(), expected, "{name}");
+        assert_eq!(
+            site.suspect_count(),
+            expected + u64::from(idle && name == "failed exact sample"),
+            "{name}"
+        );
         assert_eq!(script.writes(), [] as [Vec<u8>; 0], "{name}");
     }
 }
 
 #[test]
 fn receive_exempts_only_the_listed_packet_types() {
+    for idle in [false, true] {
+        exempts_only_the_listed_packet_types(idle);
+    }
+}
+
+fn exempts_only_the_listed_packet_types(idle: bool) {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut site = owner(&time, &draw, &cell, script.clone());
+    let mut site = if idle {
+        idle_owner(&time, &draw, &cell, script.clone())
+    } else {
+        owner(&time, &draw, &cell, script.clone())
+    };
     open(&mut site, Server::File);
     for kind in 0..=u8::MAX {
         for cut in [false, true] {
@@ -128,8 +155,18 @@ fn receive_exempts_only_the_listed_packet_types() {
 
 #[test]
 fn receive_counts_data_with_initiator_or_high_flags() {
+    for idle in [false, true] {
+        counts_data_with_initiator_or_high_flags(idle);
+    }
+}
+
+fn counts_data_with_initiator_or_high_flags(idle: bool) {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut site = owner(&time, &draw, &cell, script.clone());
+    let mut site = if idle {
+        idle_owner(&time, &draw, &cell, script.clone())
+    } else {
+        owner(&time, &draw, &cell, script.clone())
+    };
     open(&mut site, Server::File);
     for (flags, delta) in [
         (0, 0),
@@ -383,9 +420,9 @@ fn regressed_or_missing_send_clock_faults_both_roles() {
                 },
             ]);
             site.turn();
-            let error = match (action, clock) {
-                ("request", None) => RpcError::NoReply(NoReplyCause::Deadline),
-                ("blocked", _) => RpcError::NotSent(NotSentCause::ClockFailed),
+            let error = match action {
+                "request" => RpcError::NoReply(NoReplyCause::Deadline),
+                "blocked" => RpcError::NotSent(NotSentCause::ClockFailed),
                 _ => RpcError::NoReply(NoReplyCause::ClockFailed),
             };
             assert_eq!(
@@ -771,4 +808,70 @@ fn script_wait_mount_reports_unsupported_by_default_and_scripts_checked_outcomes
     assert_eq!(scripted.wait_mount(125), Err(ErrorKind::UnexpectedEof));
     assert_eq!(scripted.wait_mount(50), Ok(WaitMount::TimedOut));
     assert_eq!(scripted.mount_wait_timeouts(), [1, 250, 125, 50]);
+}
+
+#[test]
+fn sponsored_reply_quota_uses_its_post_attempt_sample() {
+    use std::sync::Arc;
+
+    let (time, draw, cell, script) = (
+        Arc::new(Time::new()),
+        Draw::new(),
+        cell(),
+        Script::default(),
+    );
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    site.turn();
+    script.read(callback(1));
+    site.turn();
+    let clock = time.clone();
+    script.after_next_send(move || clock.advance(Duration::from_millis(900)));
+    site.turn();
+    assert_eq!(script.writes(), [request(1, 1), answer(1)]);
+
+    let mut question = callback(1);
+    question[11] = 2;
+    let mut next = answer(1);
+    next[11] = 2;
+    next[19] = 2;
+    time.advance(Duration::from_millis(999));
+    script.read(question.clone());
+    site.turn();
+    site.turn();
+    assert!(!script.writes().contains(&next));
+    time.advance(Duration::from_millis(1));
+    script.read(question);
+    site.turn();
+    site.turn();
+    assert_eq!(script.writes().last(), Some(&next));
+}
+
+#[test]
+fn pre_open_deadline_claim_starts_the_acceptors_clock_era() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    time.advance(Duration::from_secs(10));
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    assert_eq!(site.claim_deadline(time.deadline()), Ok(()));
+
+    time.regress(Duration::from_secs(1));
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    site.turn();
+    time.advance(Duration::from_nanos(999_999_999));
+    script.read(callback(1));
+    site.turn();
+    site.turn();
+    assert_eq!(
+        site.incoming_counts().dropped(DropReason::OverloadDropped),
+        1
+    );
+    assert!(!script.writes().contains(&answer(1)));
+
+    time.advance(Duration::from_nanos(1));
+    script.read(callback(1));
+    site.turn();
+    site.turn();
+    assert_eq!(script.writes().last(), Some(&answer(1)));
 }

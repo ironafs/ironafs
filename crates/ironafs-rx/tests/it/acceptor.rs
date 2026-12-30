@@ -157,7 +157,7 @@ fn attempt_error_spends_and_commits_and_pending_result_blocks_mutation() {
         ),
         Err(DrainRequired)
     );
-    assert!(!rx.sent(first.id, true));
+    assert!(!rx.sent(first.id, true, now.boot));
     assert_eq!(rx.refuse(second.id), Err(DrainRequired));
     assert_eq!(rx.tick(None), Err(DrainRequired));
     assert_eq!(rx.purge(None), Err(DrainRequired));
@@ -175,8 +175,8 @@ fn attempt_error_spends_and_commits_and_pending_result_blocks_mutation() {
         ),
         Err(DrainRequired)
     );
-    assert!(rx.sent(second.id, false));
-    assert!(!rx.sent(second.id, true));
+    assert!(rx.sent(second.id, false, now.boot));
+    assert!(!rx.sent(second.id, true, now.boot));
     read(&mut rx, site, now, &question(0, 2, true));
     assert_eq!(rx.ready(), None);
     assert_eq!(rx.counts().dropped(DropReason::OverloadDropped), 1);
@@ -922,4 +922,28 @@ fn refused_preparation_leaves_identity_watermark_serial_and_quota_uncommitted() 
     assert_eq!(rx.acceptor_reply_refused(), 5);
     read(&mut rx, site, now, &request);
     assert_eq!(send(&mut rx, now, true), wire(0, 1, 1, 4, 1, 1, &IDENTITY));
+}
+
+#[test]
+fn global_reply_quota_starts_at_the_attempt() {
+    let mut rx = machine();
+    let prepared = clock(0);
+    let attempted = clock(900);
+    let mut out = [0; 468];
+    for address in 1..=32 {
+        let site = Site::new(address, 1);
+        read(&mut rx, site, prepared, &question(0, 1, false));
+        let ready = rx.ready().unwrap();
+        assert_eq!(
+            rx.prepare(ready.id, prepared, Some(site.sponsor(prepared)), &mut out),
+            Ok(Some(28))
+        );
+        assert!(rx.sent(ready.id, false, attempted.boot));
+    }
+    let site = Site::new(33, 1);
+    let q = question(0, 1, false);
+    read(&mut rx, site, clock(1899), &q);
+    assert_eq!(rx.ready(), None);
+    read(&mut rx, site, clock(1900), &q);
+    assert_eq!(send(&mut rx, clock(1900), true).len(), 28);
 }

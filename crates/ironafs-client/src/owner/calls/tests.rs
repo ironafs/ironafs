@@ -281,7 +281,7 @@ fn socket_gap_stays_unsent_on_a_startup_repeat() {
             .unwrap();
         let call = owner.active.as_mut().unwrap();
         call.retried = startup_repeat;
-        call.refusal = Some(super::rpc(NotSentCause::SocketGap, startup_repeat));
+        call.record_refusal(super::rpc(NotSentCause::SocketGap, startup_repeat), false);
         let id = call.id;
         owner.step(Input::Cancel(id), Some(site.clock.sample().unwrap()));
 
@@ -292,4 +292,177 @@ fn socket_gap_stays_unsent_on_a_startup_repeat() {
         assert!(owner.machine.is_open(connection));
         assert!(owner.active.is_none());
     }
+}
+
+#[test]
+fn f97_signal_during_deadline_construction_is_an_ordinary_stop() {
+    let site = Site::new();
+    let stop = std::sync::Arc::new(Flag::default());
+    let mut owner = site.owner().with_idle_service(stop.clone()).unwrap();
+    let arrival = site.clock.sample().unwrap();
+    stop.fire();
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, (None, None)),
+        Err(NotSentCause::Closed)
+    );
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::Signal));
+    assert_eq!(owner.count, 1);
+    assert!(!owner.veto);
+}
+
+#[test]
+fn in_flight_every_earlier_ticket_checked_at_draw_and_return() {
+    use crate::{CallError, owner::listing::prepared::script};
+    use ironafs_rx::{NoReplyCause, RpcError};
+    for stage in ["draw", "return", "link", "count"] {
+        let (time, draw, cell, socket) = (
+            std::sync::Arc::new(script::Time::new()),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        owner.turn();
+        let deadline = time.deadline();
+        let ticket = script::ticket(&mut owner, &socket, fs, 1, deadline, None);
+        let mut prior = [ticket.clone(), ticket.clone(), ticket];
+        prior[1].deadline = time.deadline_in(Duration::from_millis(500));
+        let clock = time.clone();
+        match stage {
+            "draw" => time.advance(Duration::from_millis(500)),
+            "return" => socket.after_next_send(move || clock.advance(Duration::from_millis(500))),
+            "link" => prior[1].wire.handle = ironafs_rx::ConnId(55),
+            _ => owner.network_changed(),
+        }
+        socket.read(script::reply(2, b"done"));
+        let result = owner.fetch_with_link(
+            script::call(fs, deadline, None),
+            super::ListingFence::Checked(&prior),
+            |_| true,
+        );
+        let expected = match stage {
+            "draw" => CallError::Rpc(RpcError::NotSent(NotSentCause::Deadline)),
+            "return" => CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline)),
+            "link" => CallError::Rpc(RpcError::NotSent(NotSentCause::Closed)),
+            _ => CallError::Stale,
+        };
+        assert_eq!(result.err(), Some(expected), "{stage}");
+        assert_eq!(socket.writes().len(), if stage == "return" { 4 } else { 2 });
+    }
+}
+
+#[test]
+fn live_poll_rechecks_work_on_episode_before_waiting() {
+    use crate::owner::listing::prepared::script;
+    for entry in [true, false] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let mut owner = script::owner(&time, &draw, &cell, socket)
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        owner
+            .begin(script::call(fs, time.deadline(), None))
+            .unwrap();
+        owner.turn();
+        let mut now = time.sample().unwrap();
+        now.episodes += 1;
+        if !entry {
+            time.samples([Some(Duration::ZERO)]);
+        }
+        time.scripted([script::Sample::Exact(now)]);
+        time.fail_next_wait();
+        assert_eq!(owner.poll(&Flag::default()), Ok(()), "{entry}");
+        assert_eq!(owner.stopped(), None);
+        assert_eq!(owner.suspect_count(), 1);
+    }
+}
+
+#[test]
+fn live_clock_wait_faults_on_awake_regression_during_construction() {
+    let site = Site::new();
+    site.advance(Duration::from_secs(10));
+    let mut owner = site
+        .owner()
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+        .unwrap();
+    owner.turn();
+    let arrival = site.clock.sample().unwrap();
+    site.clock
+        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
+        .unwrap();
+
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        Err(NotSentCause::ClockFailed)
+    );
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
+}
+
+#[test]
+fn rejected_wait_construction_outranks_the_signal() {
+    let site = Site::new();
+    site.advance(Duration::from_secs(10));
+    let stop = std::sync::Arc::new(Flag::default());
+    let mut owner = site.owner().with_idle_service(stop.clone()).unwrap();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+        .unwrap();
+    owner.turn();
+    let arrival = site.clock.sample().unwrap();
+    site.clock
+        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
+        .unwrap();
+    stop.fire();
+
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        Err(NotSentCause::ClockFailed)
+    );
+    let cause = owner.stopped().unwrap();
+    assert_eq!(cause, crate::OwnerStop::ClockFailed);
+    assert!(
+        cause.terminal(),
+        "terminal stop discards even an owed device reply"
+    );
+    assert!(owner.mount_refused());
+}
+
+#[test]
+fn rejected_wait_construction_starts_callback_recovery_at_its_stamp() {
+    let site = Site::new();
+    site.advance(Duration::from_secs(10));
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+        .unwrap();
+    owner.turn();
+    let arrival = site.clock.sample().unwrap();
+    site.clock
+        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
+        .unwrap();
+
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        Err(NotSentCause::ClockFailed)
+    );
+    site.advance(Duration::from_millis(1_100));
+    owner.observe().unwrap();
+    // Boot was 10 s when the constructor diagnosed the awake regression.
+    // Recovery ending at 12.1 s would have used the later owner sample.
+    assert_eq!(owner.acceptor.due().0, None);
+    assert!(owner.stopped().is_none());
 }

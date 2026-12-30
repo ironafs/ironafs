@@ -190,6 +190,17 @@ fn self_test_catches_every_planted_case() {
 }
 
 #[test]
+fn mount_pause_keeps_its_deadline() {
+    let mut output = Vec::new();
+    self_test::mount_pause_keeps_its_deadline(&mut output).unwrap();
+    let report = String::from_utf8(output).unwrap();
+    assert!(
+        report.contains("mount_pause_keeps_its_deadline:"),
+        "{report}"
+    );
+}
+
+#[test]
 fn pure_check_refuses_a_seam_through_an_uppercase_crate_alias() {
     let files = [pure_file(
         "ironafs-rx",
@@ -223,6 +234,41 @@ fn pure_check_passes_a_declared_variant_and_self() {
          }\n",
     )];
     assert_eq!(check(&files, SAMPLING), []);
+}
+
+#[test]
+fn pure_check_passes_a_declared_variant_after_const_default_braces() {
+    let files = [pure_file(
+        "ironafs-time",
+        "src/wait.rs",
+        "pub enum E<const N: usize = { 1 }> { Clock([u8; N]) }\n\
+         impl<const N: usize> E<N> {\n\
+             fn failed() -> Self { Self::Clock([0; N]) }\n\
+             fn len(&self) -> usize { match self { Self::Clock(bytes) => bytes.len() } }\n\
+         }\n",
+    )];
+    assert_eq!(check(&files, SAMPLING), []);
+}
+
+#[test]
+fn pure_check_refuses_a_seam_name_in_enum_const_default_braces() {
+    let files = [pure_file(
+        "ironafs-time",
+        "src/wait.rs",
+        "pub enum E<const N: usize = { Clock::SIZE }> { Other([u8; N]) }\n",
+    )];
+    let found = check(&files, SAMPLING);
+    assert!(
+        matches!(
+            found.as_slice(),
+            [Violation::SeamInPure {
+                name: "Clock",
+                line: 1,
+                ..
+            }]
+        ),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -2006,4 +2052,100 @@ fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
         super::without_test_items(unterminated.clone()),
         unterminated
     );
+}
+
+#[test]
+fn mount_pause_ignores_comments_and_layout() {
+    let source = super::mount_pause::control_source()
+        .replace(
+            "let sample = clock.sample();",
+            "// note\n    let  sample\n = clock.sample();",
+        )
+        .replace("Turn,", "/* variant */ Turn,")
+        .replace("self.stop_work();", "// done\n    self.stop_work();");
+    let files = fixtures::client_pause(CONTROL, Ok(source)).map(Result::unwrap);
+    assert_eq!(check(&files, super::SAMPLING), []);
+}
+
+#[test]
+fn mount_pause_refuses_edge_cases() {
+    use super::mount_pause::{
+        CALL, PAUSE_OUTCOME, PIECE_CALL, PIECE_FUNCTION, PIECE_OUTCOME, Reason,
+    };
+
+    let base = super::mount_pause::control_source();
+    let check_wait = |idle_wait: String, extra: Option<(&str, &str)>| {
+        let mut files =
+            Vec::from(fixtures::client_pause(CONTROL, Ok(idle_wait)).map(Result::unwrap));
+        if let Some((path, text)) = extra {
+            files.push(fixtures::core_at("ironafs-client", path, text).unwrap());
+        }
+        check(&files, super::SAMPLING)
+    };
+    for (mutated, want) in [
+        (
+            base.replacen("fn short_pause(", "pub(crate) fn short_pause(", 1),
+            Reason::Differs(PIECE_FUNCTION),
+        ),
+        (
+            base.replacen("enum PauseOutcome", "pub enum PauseOutcome", 1),
+            Reason::Differs(PIECE_OUTCOME),
+        ),
+        (base.replacen(PAUSE_OUTCOME, "", 1), Reason::MissingOutcome),
+        (
+            base.replacen(
+                PAUSE_OUTCOME,
+                &format!("{PAUSE_OUTCOME}\n{PAUSE_OUTCOME}"),
+                1,
+            ),
+            Reason::DuplicateOutcome,
+        ),
+        (
+            base.replacen(CALL, &format!("run! {{\n{CALL}\n}}"), 1),
+            Reason::Differs(PIECE_CALL),
+        ),
+        (
+            base.replacen(CALL, &format!("fn nested(&self) {{\n{CALL}\n}}"), 1),
+            Reason::Differs(PIECE_CALL),
+        ),
+        (
+            base.replacen(CALL, &format!("{CALL} else {{ self.fault(); }}"), 1),
+            Reason::Differs(PIECE_CALL),
+        ),
+    ] {
+        let found = check_wait(mutated, None);
+        assert!(
+            matches!(found.as_slice(), [Violation::MountPause { reason, .. }] if *reason == want),
+            "{want:?}: {found:?}"
+        );
+    }
+    let other = check_wait(
+        base.clone(),
+        Some(("src/other.rs", "fn sneak() { let _ = short_pause; }\n")),
+    );
+    assert!(
+        matches!(other.as_slice(), [Violation::MountPause { file, line: 1, reason: Reason::ExtraUse }] if file == Path::new("src/other.rs")),
+        "{other:?}"
+    );
+    let duplicate_call = check_wait(base.replacen(CALL, &format!("{CALL}\n{CALL}"), 1), None);
+    assert!(
+        matches!(
+            duplicate_call.as_slice(),
+            [Violation::MountPause {
+                reason: Reason::ExtraUse,
+                ..
+            }]
+        ),
+        "{duplicate_call:?}"
+    );
+    for header in [
+        "impl<D: Datagram> Owner::<'_, D> {",
+        "impl<D: Datagram> Owner<'_, D> where for<'a> &'a D: Sized {",
+    ] {
+        let legal = check_wait(
+            base.replacen("impl<D: Datagram> Owner<'_, D> {", header, 1),
+            None,
+        );
+        assert_eq!(legal, [], "{header}");
+    }
 }

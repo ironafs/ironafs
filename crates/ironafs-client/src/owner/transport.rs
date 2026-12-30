@@ -6,18 +6,19 @@
 use core::time::Duration;
 use ironafs_rx::{
     NotSentCause, Peer, ServiceId,
-    acceptor::{Sponsor, SponsorKey},
+    acceptor::{IdleConnection, IdleConnectionKey, Sponsor, SponsorKey},
     machine::{
         AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, Send, SendKind,
-        SendResult, deadline_failure,
+        SendResult,
     },
     packet::{DropReason, PACKET_MAX, Packet},
 };
 use ironafs_time::{AwakeInstant, BootInstant, Stamp};
 
 use super::{
-    Admission, IDENTITY_QUESTION, Owner,
-    calls::{CallError, Ticket, check_time, check_times, rpc},
+    Admission, Callbacks, IDENTITY_QUESTION, Owner,
+    calls::{CallError, DRAIN_LIMIT, Ticket, check_time, check_times, rpc},
+    idle_wait::{IDLE_SLICE, RECEIVE_RECHECKS},
 };
 use crate::{CheckedSend, Datagram, Io, Received, SendRefusal, Server};
 
@@ -26,14 +27,18 @@ impl<D: Datagram> Owner<'_, D> {
     /// Returns true when idle polling can make progress.
     pub fn turn(&mut self) -> bool {
         self.pending_read = None;
-        self.call_turn()
+        self.call_turn(&[])
     }
 
-    pub(super) fn call_turn(&mut self) -> bool {
+    pub(super) fn call_turn(&mut self, earlier: &[Ticket]) -> bool {
         self.finish_close();
-        let Ok(now) = self.sample() else { return false };
-        self.tick(now);
-        self.drain_sends();
+        if self.idle.is_some() {
+            let poll = self.mount_turn(earlier);
+            return !self.stop_work() && poll;
+        }
+        if self.start_batch(earlier).is_none() {
+            return false;
+        }
         if self
             .active
             .as_ref()
@@ -70,6 +75,85 @@ impl<D: Datagram> Owner<'_, D> {
         !read
     }
 
+    /// Steps 1 through 5 of seams 5.4. Every batch returns through expiry
+    /// and the send drain, including an immediate empty receive.
+    fn mount_turn(&mut self, earlier: &[Ticket]) -> bool {
+        let mut remaining = DRAIN_LIMIT;
+        let mut restarts = 0;
+        let mut empty = false;
+        let mut interrupted_only = true;
+        let mut started_ready = false;
+        loop {
+            let Some((now, ready)) = self.start_batch(earlier) else {
+                return false;
+            };
+            if ready && self.acceptor.ready().is_some() {
+                self.answer();
+                return false;
+            }
+            if self
+                .active
+                .as_ref()
+                .is_some_and(|call| call.outcome.is_some())
+            {
+                return false;
+            }
+            if empty || remaining == 0 || started_ready || restarts == RECEIVE_RECHECKS {
+                return empty || remaining < DRAIN_LIMIT && interrupted_only;
+            }
+            started_ready = ready;
+            let before = remaining;
+            for _ in 0..READ_BATCH.min(remaining) {
+                match self.receive_after(now) {
+                    Ok(None) => break,
+                    Ok(Some(Io::WouldBlock)) => {
+                        empty = true;
+                        break;
+                    }
+                    Ok(Some(Io::Error(std::io::ErrorKind::Interrupted))) => remaining -= 1,
+                    Ok(Some(_)) => {
+                        interrupted_only = false;
+                        remaining -= 1;
+                    }
+                    Err(NotSentCause::Deadline) => {
+                        interrupted_only = false;
+                        remaining -= 1;
+                        break;
+                    }
+                    Err(_) => return false,
+                }
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|call| call.outcome.is_some())
+                    || ready && self.acceptor.ready().is_some()
+                {
+                    break;
+                }
+            }
+            restarts = if remaining == before { restarts + 1 } else { 0 };
+        }
+    }
+
+    /// Applies expiry and drains sends before the next receive batch.
+    pub(super) fn start_batch(&mut self, earlier: &[Ticket]) -> Option<(Stamp, bool)> {
+        let now = self.sample_for_tick().ok()?;
+        self.tick(now);
+        let ready = self.ready_at(now);
+        // An unhanded call has no ACKs and cannot match replies. Its Rx
+        // read count stays zero while first DATA is waiting for evidence.
+        if ready || !self.unsent() {
+            self.drain_sends(earlier);
+        }
+        self.stopped().is_none().then_some((now, ready))
+    }
+
+    fn unsent(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|call| !call.handed && call.outcome.is_none())
+    }
+
     fn tick(&mut self, now: Stamp) {
         self.apply_cancel(now);
         self.step(Input::Tick, Some(now));
@@ -98,9 +182,9 @@ impl<D: Datagram> Owner<'_, D> {
         )
     }
 
-    pub(super) fn drain_sends(&mut self) {
+    pub(super) fn drain_sends(&mut self, earlier: &[Ticket]) {
         let mut bytes = [0; PACKET_MAX];
-        loop {
+        while self.stopped().is_none() {
             let mut outcome = None;
             let action = self.machine.next_send(&mut bytes, &mut |notice| {
                 if let Notice::Call(id, result) = notice {
@@ -109,25 +193,33 @@ impl<D: Datagram> Owner<'_, D> {
             });
             self.stage(outcome, None);
             let Some(action) = action else { break };
-            self.send(action, bytes.get(..action.len).unwrap_or_default());
+            self.send(action, bytes.get(..action.len).unwrap_or_default(), earlier);
         }
     }
 
-    fn send(&mut self, action: Send, bytes: &[u8]) {
-        let fault;
-        let mut refusal = None;
+    fn send(&mut self, action: Send, bytes: &[u8], earlier: &[Ticket]) {
+        let (fault, refusal);
         let mut pre = None;
         let mut post = None;
+        let mut ticket = None;
         let attempted = self
-            .pre_send(action, &mut pre)
+            .pre_send(action, &mut pre, earlier)
             .map_err(|(error, missing)| (Some(error), missing))
             .and_then(|()| {
+                if action.kind == SendKind::Ack
+                    && pre.is_some_and(|now| self.machine.prepared_call_expired(now))
+                {
+                    return Err((None, false));
+                }
+                if action.kind == SendKind::Request && self.unsent() {
+                    ticket = self.active.as_ref().map(|call| self.make_ticket(call));
+                }
                 self.attempt(action, bytes)
-                    .map_err(|()| (Some(self.destination_refusal()), false))
+                    .map_err(|()| (Some(self.send_refusal(NotSentCause::Admission)), false))
             });
         let result = match attempted {
-            Ok(sent) => {
-                post = self.sample_clock().ok();
+            Ok((sent, refused)) => {
+                post = self.sample_clock_for_bracket().ok();
                 let bracket = Bracket { pre, post };
                 fault = post.is_none()
                     || self
@@ -135,6 +227,7 @@ impl<D: Datagram> Owner<'_, D> {
                         .as_ref()
                         .is_some_and(|call| bracket.regressed(call.deadline));
                 if action.kind == SendKind::Ack {
+                    refusal = refused;
                     SendResult::Ack(if matches!(sent, Io::Accepted(())) {
                         AckResult::Accepted
                     } else {
@@ -142,23 +235,10 @@ impl<D: Datagram> Owner<'_, D> {
                     })
                 } else {
                     let request = if sent == Io::WouldBlock {
+                        refusal = refused;
                         RequestResult::Blocked(post.map(|stamp| stamp.awake))
                     } else {
-                        if let Some(call) = &self.active {
-                            let ticket = self.make_ticket(call);
-                            if let Some(call) = &mut self.active {
-                                call.ticket = Some(ticket);
-                                call.handed = true;
-                                if deadline_failure(call.deadline, post).is_some() {
-                                    // Handed late: no other cause can win.
-                                    refusal = Some(rpc(NotSentCause::Deadline, true));
-                                } else if sent == Io::Accepted(())
-                                    && bracket.failure(call.deadline).is_none()
-                                {
-                                    call.accepted = post.map(|stamp| stamp.awake);
-                                }
-                            }
-                        }
+                        refusal = self.handed(action, ticket, bracket, sent).or(refused);
                         if sent == Io::Accepted(()) {
                             RequestResult::Accepted(bracket)
                         } else {
@@ -177,37 +257,129 @@ impl<D: Datagram> Owner<'_, D> {
                 }
             }
         };
+        self.resolve_send(action, result, refusal, Bracket { pre, post }, fault);
+    }
+
+    fn resolve_send(
+        &mut self,
+        action: Send,
+        result: SendResult,
+        refusal: Option<CallError>,
+        Bracket { pre, post }: Bracket,
+        fault: bool,
+    ) {
         let mut outcome = None;
-        if self.machine.sent(action.id, result, &mut |notice| {
-            if let Notice::Call(id, result) = notice {
+        let resolved = self.machine.sent(action.id, result, &mut |notice| {
+            if let Notice::Call(id, result) = notice
+                && id == action.call
+            {
                 outcome = Some((id, result));
             }
-        }) {
-            self.stage(outcome, post.or(pre));
+        });
+        let deliver_fault = fault && self.record_clock_fault();
+        if resolved {
+            if let Some(pre) = pre {
+                outcome = outcome.or(self.expire_send_guard(pre));
+                if !fault {
+                    let _ = self.acceptor.tick_doubt(pre);
+                }
+            }
+            let clock_ends_live_call = match result {
+                SendResult::Request(RequestResult::Blocked(_)) => true,
+                SendResult::Ack(AckResult::Accepted | AckResult::Lost) => !action.completion,
+                _ => false,
+            };
+            let refusal = refusal
+                .or_else(|| (fault && clock_ends_live_call).then(|| self.send_clock_refusal()));
+            let refused = refusal.is_some();
             if let Some(error) = refusal
                 && let Some(call) = &mut self.active
                 && call.id == action.call
             {
-                call.refusal.get_or_insert(error);
-                if call.outcome.is_none() && !fault {
-                    if let Some(now) = post.or(pre) {
-                        self.step_machine(Input::Cancel(action.call), Some(now));
-                    } else if let Ok(now) = self.sample() {
-                        self.step(Input::Cancel(action.call), Some(now));
-                    }
+                call.record_refusal(error, false);
+            }
+            self.stage(outcome, if fault { None } else { post.or(pre) });
+            if refused
+                && !fault
+                && self
+                    .active
+                    .as_ref()
+                    .is_some_and(|call| call.id == action.call && call.outcome.is_none())
+            {
+                if let Some(now) = post.or(pre) {
+                    self.step_machine(Input::Cancel(action.call), Some(now));
+                } else if let Ok(now) = self.sample() {
+                    self.step(Input::Cancel(action.call), Some(now));
                 }
             }
         }
         // Resolve the outgoing action and its sponsor before expiring replies.
-        for now in pre.into_iter().chain(post) {
+        if deliver_fault {
+            self.deliver_clock_fault(post);
+        } else if !fault
+            && !self.stop_work()
+            && let Some(now) = post.or(pre)
+        {
             self.tick(now);
-        }
-        if fault {
-            self.fault();
         }
     }
 
-    fn pre_send(&mut self, action: Send, pre: &mut Option<Stamp>) -> Result<(), (CallError, bool)> {
+    /// Preserves call expiry at the guard without waking a retry dated
+    /// by the post sample.
+    fn expire_send_guard(&mut self, now: Stamp) -> Option<(CallId, ironafs_rx::machine::Outcome)> {
+        let active = self.active.as_ref().map(|call| call.id);
+        let mut outcome = None;
+        let _ = self.machine.expire_calls(now, &mut |notice| {
+            if let Notice::Call(id, result) = notice
+                && Some(id) == active
+            {
+                outcome = Some((id, result));
+            }
+        });
+        outcome
+    }
+
+    /// Keep the guard ticket even if the post sample crossed it. Only actual
+    /// socket acceptance can establish incoming eligibility.
+    fn handed(
+        &mut self,
+        action: Send,
+        ticket: Option<Ticket>,
+        bracket: Bracket,
+        sent: Io<()>,
+    ) -> Option<CallError> {
+        let call = self.active.as_mut()?;
+        if let Some(ticket) = ticket {
+            call.ticket = Some(ticket);
+        }
+        call.handed = true;
+        if bracket.failure(call.deadline).is_some() {
+            return Some(rpc(NotSentCause::Deadline, true));
+        }
+        if sent == Io::Accepted(()) {
+            call.accepted = bracket.post.map(|stamp| stamp.awake);
+            if call.link.kind == Server::File
+                && let Some(idle) = &mut self.idle
+            {
+                idle.link = Some(IdleConnection {
+                    key: IdleConnectionKey {
+                        connection: action.connection,
+                        local: action.local,
+                        peer: action.peer,
+                    },
+                    accepted: call.accepted,
+                });
+            }
+        }
+        None
+    }
+
+    fn pre_send(
+        &mut self,
+        action: Send,
+        pre: &mut Option<Stamp>,
+        earlier: &[Ticket],
+    ) -> Result<(), (CallError, bool)> {
         if self.deferred_file_retirement == Some(action.connection) {
             return Err((rpc(NotSentCause::Closed, true), false));
         }
@@ -220,36 +392,45 @@ impl<D: Datagram> Owner<'_, D> {
                     && call.link.wire.peer == action.peer
             })
             .ok_or((rpc(NotSentCause::Closed, true), false))?;
-        let error = |cause| (rpc(cause, call.handed || call.retried), false);
+        let handed = call.handed || call.retried;
+        let error = |cause| (rpc(cause, handed), false);
         let mut wire = call.link.wire;
         wire.local = action.local;
         wire.permit = action.permit;
         self.check(call.link.kind, Some(wire), false)
             .map_err(error)?;
         self.check_endpoint(wire.peer).map_err(error)?;
+        if action.completion && self.idle.is_none() {
+            return Ok(());
+        }
+        if !action.completion {
+            if action.kind == SendKind::Request
+                && let Some(plan) = &call.planning
+            {
+                self.check_ticket_link(plan, false).map_err(error)?;
+            }
+            if call.cancel.is_set() {
+                return Err(error(NotSentCause::Cancelled));
+            }
+        }
+        let now = self
+            .sample_clock_for_bracket()
+            .map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
+        *pre = Some(now);
+        if self.stopped().is_some() {
+            return Err(error(NotSentCause::Closed));
+        }
         if action.completion {
             return Ok(());
         }
+        let call = self
+            .active
+            .as_ref()
+            .ok_or_else(|| error(NotSentCause::Closed))?;
         let plan = call
             .planning
             .as_ref()
             .filter(|_| action.kind == SendKind::Request);
-        if let Some(plan) = plan {
-            self.check_ticket_link(plan, false).map_err(error)?;
-        }
-        if call.cancel.is_set() {
-            return Err(error(NotSentCause::Cancelled));
-        }
-        let sampled = self.clock.sample();
-        if let Some(limit) = &mut self.send_limit
-            && let Err(reason) = limit.check_time(sampled)
-        {
-            let refusal = error(NotSentCause::Deadline);
-            self.stop(reason);
-            return Err(refusal);
-        }
-        let now = sampled.map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
-        *pre = Some(now);
         let margin = if action.kind == SendKind::Request {
             self.margin
         } else {
@@ -257,6 +438,13 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let own = (call.deadline, margin);
         check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
+        if self.idle.is_some() && action.kind == SendKind::Request && !call.handed {
+            if !self.ready_at(now) {
+                return Err(error(NotSentCause::SocketGap));
+            }
+            self.check_earlier(earlier, now, handed)
+                .map_err(|error| (error, false))?;
+        }
         if action.kind == SendKind::Request
             && !call.handed
             && let Some(kind) = call.kind_hand_off
@@ -278,23 +466,39 @@ impl<D: Datagram> Owner<'_, D> {
         Ok(())
     }
 
-    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
+    /// Keeps the first possible hand-off if a repeat is refused.
+    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Result<(Io<()>, Option<CallError>), ()> {
         let mut result = self.outgoing_attempt(action, bytes)?;
         if let Io::Error(kind) = result {
             self.hint(kind);
-            result = self.outgoing_attempt(action, bytes)?;
-            match result {
-                Io::Accepted(()) => {}
-                Io::Error(kind) => self.hint(kind),
-                Io::WouldBlock => result = Io::Error(kind),
+            if self.stopped().is_some() {
+                return Ok((result, None));
+            }
+            match self.outgoing_attempt(action, bytes) {
+                Ok(Io::Accepted(())) => result = Io::Accepted(()),
+                Ok(Io::Error(kind)) => {
+                    self.hint(kind);
+                    result = Io::Error(kind);
+                }
+                Ok(Io::WouldBlock) => (),
+                Err(()) => {
+                    let refusal = self
+                        .stopped()
+                        .is_none()
+                        .then(|| self.send_refusal(NotSentCause::Admission));
+                    return Ok((result, refusal));
+                }
             }
         }
-        Ok(result)
+        Ok((result, None))
     }
 
     fn outgoing_attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
         let kind = self.active.as_ref().ok_or(())?.link.kind;
-        match self.send_once(kind, action.local, action.peer, bytes) {
+        match self
+            .send_once(kind, action.local, action.peer, bytes, None)
+            .ok_or(())?
+        {
             CheckedSend::Refused(refusal) => {
                 if let SendRefusal::Cutoff(reason) = refusal {
                     self.stop(reason);
@@ -302,7 +506,7 @@ impl<D: Datagram> Owner<'_, D> {
                 Err(())
             }
             CheckedSend::Attempted { result, cutoff } => {
-                if self.send_limit.is_some()
+                if (self.send_limit.is_some() || self.idle.is_some())
                     && action.kind == SendKind::Request
                     && result != Io::WouldBlock
                     && let Some(call) = &mut self.active
@@ -325,33 +529,87 @@ impl<D: Datagram> Owner<'_, D> {
         local: ironafs_rx::machine::Local,
         peer: Peer,
         bytes: &[u8],
-    ) -> CheckedSend<Io<()>> {
-        if kind == Server::File && self.deferred_file_retirement.is_some() {
-            return CheckedSend::Refused(SendRefusal::Destination);
+        mut idle_reply_due: Option<BootInstant>,
+    ) -> Option<CheckedSend<Io<()>>> {
+        if self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
+        {
+            return Some(CheckedSend::Refused(SendRefusal::Destination));
         }
-        if let Err(refusal) = self.check_lab_send(kind, peer) {
-            return CheckedSend::Refused(refusal);
+        if idle_reply_due.is_none()
+            && let Err(refusal) = self.check_lab_send(kind, peer)
+        {
+            return Some(CheckedSend::Refused(refusal));
         }
-        if let Some(limit) = &mut self.send_limit {
-            let clock = self.clock;
-            self.io
-                .send_checked(local, peer, bytes, limit.endpoints(), &mut || {
-                    limit.check_time(clock.sample())
-                })
-        } else {
-            CheckedSend::Attempted {
+        if self.stopped().is_some() {
+            return None;
+        }
+        let Some(limit) = &mut self.send_limit else {
+            return Some(CheckedSend::Attempted {
                 result: self.io.send(local, peer, bytes),
                 cutoff: None,
-            }
+            });
+        };
+        // This synchronous hook accepts only a clock veto. Remember a
+        // local stop separately so it never starts a process cutoff.
+        let mut stop = None;
+        let mut reply_refused = false;
+        let sent = self
+            .io
+            .send_checked(local, peer, bytes, limit.endpoints(), &mut || {
+                let now = self.clock.sample();
+                limit.check_time(now)?;
+                if let Ok(now) = now
+                    && let Some(idle) = &mut self.idle
+                {
+                    stop = if idle
+                        .observe(&mut self.count, now.boot, now.doubt, now.episodes)
+                        .is_some()
+                    {
+                        idle.stopped()
+                    } else {
+                        Some(super::OwnerStop::CountExhausted)
+                    };
+                    // The socket may observe a later boundary than the
+                    // preparation sample. A local refusal spends no quota.
+                    reply_refused = idle_reply_due
+                        .take()
+                        .is_some_and(|due| now.boot >= due || !idle.fresh(now));
+                    if stop.is_some() || reply_refused {
+                        return Err(crate::SendCutoff::Clock);
+                    }
+                }
+                Ok(())
+            });
+        if let Some(cause) = stop {
+            self.latch(cause);
+            return match sent {
+                CheckedSend::Refused(_) => None,
+                CheckedSend::Attempted { result, .. } => Some(CheckedSend::Attempted {
+                    result,
+                    cutoff: None,
+                }),
+            };
         }
+        if reply_refused {
+            return None;
+        }
+        Some(sent)
     }
 
-    fn destination_refusal(&self) -> CallError {
+    fn send_refusal(&self, cause: NotSentCause) -> CallError {
         let handed = self
             .active
             .as_ref()
             .is_some_and(|call| call.handed || call.retried);
-        rpc(NotSentCause::Admission, handed)
+        rpc(cause, handed)
+    }
+
+    fn send_clock_refusal(&self) -> CallError {
+        self.send_refusal(if self.cancelled().is_some() {
+            NotSentCause::Cancelled
+        } else {
+            NotSentCause::ClockFailed
+        })
     }
 
     pub(super) fn hint(&mut self, _kind: std::io::ErrorKind) {
@@ -379,69 +637,183 @@ impl<D: Datagram> Owner<'_, D> {
         })
     }
 
-    fn answer(&mut self) {
-        let Ok(now) = self.sample() else { return };
+    fn idle_connection(&self) -> Option<IdleConnection> {
+        let link = self.idle.as_ref()?.link?;
+        let current = self.links.get(&link.key.connection)?;
+        self.check(Server::File, Some(current.wire), true).ok()?;
+        self.check_endpoint(link.key.peer).ok()?;
+        (self.deferred_file_retirement.is_none()
+            && current.kind == Server::File
+            && current.wire.peer == link.key.peer
+            && current.wire.local == link.key.local)
+            .then_some(link)
+    }
+
+    pub(super) fn answer(&mut self) {
+        let Ok(now) = self.sample_for_tick() else {
+            return;
+        };
         self.tick(now);
-        let Some(ready) = self.acceptor.ready() else {
+        let Some(id) = self.acceptor.ready() else {
             return;
         };
-        let Some(sponsor) = self
-            .sponsor(now)
-            .filter(|sponsor| sponsor.key == ready.sponsor)
-        else {
-            let _ = self.acceptor.refuse(ready.id);
-            return;
+        let mut bytes = [0; PACKET_MAX];
+        let sponsor = self.sponsor(now);
+        let link = self.idle_connection();
+        let (local, peer) = match &mut self.acceptor {
+            Callbacks::Sponsored(rx, _) => {
+                let Some(key) = rx.ready().map(|ready| ready.sponsor) else {
+                    return;
+                };
+                if !sponsor.is_some_and(|s| s.key == key) {
+                    let _ = rx.refuse(id);
+                    return;
+                }
+                (key.local, key.peer)
+            }
+            Callbacks::Idle(rx) => {
+                let Some(key) = rx.ready().map(|ready| ready.connection) else {
+                    return;
+                };
+                (key.local, key.peer)
+            }
         };
-        if let Err(refusal) = self.check_lab_send(Server::File, sponsor.key.peer) {
-            let _ = self.acceptor.refuse(ready.id);
+        let venue = if self.idle.is_some() {
+            self.check_lab_destination(Server::File, peer)
+        } else {
+            self.check_lab_send(Server::File, peer)
+        };
+        if let Err(refusal) = venue {
+            let _ = self.acceptor.refuse(id);
             self.refuse_answer(refusal, now);
             return;
         }
-        let mut bytes = [0; PACKET_MAX];
-        if let Ok(Some(len)) = self
-            .acceptor
-            .prepare(ready.id, now, Some(sponsor), &mut bytes)
-        {
-            let result = self.send_once(
-                Server::File,
-                sponsor.key.local,
-                sponsor.key.peer,
-                bytes.get(..len).unwrap_or_default(),
-            );
-            match result {
-                CheckedSend::Refused(refusal) => {
-                    self.veto |= !self.acceptor.refuse_prepared(ready.id);
-                    self.refuse_answer(refusal, now);
-                }
-                CheckedSend::Attempted { result, cutoff } => {
-                    if let Io::Error(kind) = result {
-                        self.hint(kind);
-                    }
-                    self.veto |= !self.acceptor.sent(ready.id, result == Io::Accepted(()));
-                    if let Some(reason) = cutoff {
-                        self.stop(reason);
-                    }
-                }
+        if self.stopped().is_some() {
+            return;
+        }
+        // The mount has one eligible endpoint. Its queued reply is the
+        // acceptor's boot due time after tick has applied expiry.
+        let idle_reply_due = match &self.acceptor {
+            Callbacks::Sponsored(..) => None,
+            Callbacks::Idle(rx) => {
+                let Some(due) = rx.due().0 else { return };
+                Some(due)
             }
+        };
+        let prepared = match &mut self.acceptor {
+            Callbacks::Sponsored(rx, _) => rx.prepare(id, now, sponsor, &mut bytes),
+            Callbacks::Idle(rx) => {
+                let evidence = self
+                    .idle
+                    .as_ref()
+                    .and_then(|idle| idle.empty_evidence(self.local));
+                rx.prepare(id, now, link, evidence, &mut bytes)
+            }
+        };
+        let Ok(Some(len)) = prepared else { return };
+        let Some(attempt) = self.send_once(
+            Server::File,
+            local,
+            peer,
+            bytes.get(..len).unwrap_or_default(),
+            idle_reply_due,
+        ) else {
+            self.veto |= !self.acceptor.refuse_prepared(id);
+            return;
+        };
+        match attempt {
+            CheckedSend::Refused(refusal) => {
+                self.veto |= !self.acceptor.refuse_prepared(id);
+                self.refuse_answer(refusal, now);
+            }
+            CheckedSend::Attempted { result, cutoff } => {
+                self.finish_answer_attempt(id, now.boot, result, cutoff);
+            }
+        }
+    }
+
+    /// Resolves the socket attempt before another action or a clock fault.
+    fn finish_answer_attempt(
+        &mut self,
+        id: ironafs_rx::acceptor::ReplyId,
+        prepared: BootInstant,
+        result: Io<()>,
+        cutoff: Option<crate::SendCutoff>,
+    ) {
+        let post = cutoff.is_none().then(|| self.clock.sample());
+        if let Some(idle) = &mut self.idle {
+            idle.progress |= result == Io::Accepted(());
+        }
+        if let Io::Error(kind) = result {
+            self.hint(kind);
+        }
+        let at = post
+            .and_then(Result::ok)
+            .map_or(prepared, |stamp| stamp.boot);
+        self.veto |= !self.acceptor.sent(id, result == Io::Accepted(()), at);
+        if let Some(reason) = cutoff {
+            self.stop(reason);
+            return;
+        }
+        let Some(post) = post else { return };
+        self.check_clock_sample(post);
+        match post {
+            Ok(stamp) if self.idle.is_none() => {
+                let _ = self.acceptor.tick_doubt(stamp);
+            }
+            Ok(stamp) if !self.stop_work() => self.tick(stamp),
+            Err(_) => self.fault_at(None),
+            Ok(_) => (),
         }
     }
 
     fn refuse_answer(&mut self, refusal: SendRefusal, now: Stamp) {
         if let SendRefusal::Cutoff(reason) = refusal {
             self.stop(reason);
+            return;
         }
-        let error = self.destination_refusal();
+        let error = self.send_refusal(NotSentCause::Admission);
         if let Some(call) = &mut self.active {
-            call.refusal = Some(error);
+            call.record_refusal(error, false);
             let id = call.id;
             self.step_machine(Input::Cancel(id), Some(now));
         }
     }
 
-    pub(super) fn receive(
+    pub(super) fn timer_due(&self, now: Stamp) -> bool {
+        let (boot, awake) = self.due();
+        boot.is_some_and(|at| at <= now.boot) || awake.is_some_and(|at| at <= now.awake)
+    }
+
+    /// Checks the receive boundary against the batch that just ran due work.
+    pub(super) fn receive_after(&mut self, batch: Stamp) -> Result<Option<Io<()>>, NotSentCause> {
+        let pre = self.sample()?;
+        if self.cancelled().is_some() || self.timer_due(pre) || pre.doubt != batch.doubt {
+            return Ok(None);
+        }
+        self.receive_at(None, Some(pre)).map(Some)
+    }
+
+    pub(super) fn receive(&mut self, drained: Option<&mut usize>) -> Result<Io<()>, NotSentCause> {
+        let pre = self.idle.is_some().then(|| self.sample()).transpose()?;
+        self.receive_at(drained, pre)
+    }
+
+    fn receive_at(
         &mut self,
         mut drained: Option<&mut usize>,
+        pre: Option<Stamp>,
     ) -> Result<Io<()>, NotSentCause> {
+        if let Some(pre) = pre
+            && let Some(idle) = &mut self.idle
+            && idle.receive_due(pre.boot)
+        {
+            let Some(next) = pre.boot.checked_add(IDLE_SLICE) else {
+                self.fault_at(Some(pre));
+                return Err(NotSentCause::ClockFailed);
+            };
+            idle.next_receive = next;
+        }
         let mut bytes = [0; PACKET_MAX + 1];
         let received = self.io.receive(&mut bytes);
         if !matches!(received, Io::WouldBlock)
@@ -449,28 +821,78 @@ impl<D: Datagram> Owner<'_, D> {
         {
             **count += 1;
         }
+        let post = if let Some(pre) = pre {
+            let sampled = self.sample_clock_for_bracket();
+            // The transport has already reported this loss, even if the
+            // return stamp fails and no packet can be classified.
+            if let Io::Error(kind) = received
+                && !matches!(
+                    kind,
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                )
+            {
+                self.idle_change();
+                if let Some(idle) = &mut self.idle {
+                    idle.progress = true;
+                }
+            }
+            let now = sampled.map_err(|_| {
+                self.fault_at(None);
+                NotSentCause::ClockFailed
+            })?;
+            if matches!(received, Io::WouldBlock)
+                && let Some(idle) = &mut self.idle
+            {
+                idle.record_empty_receive(pre, now);
+            }
+            if !matches!(received, Io::Accepted(_)) {
+                if self.stop_work() {
+                    return Err(NotSentCause::Closed);
+                }
+                let _ = self.acceptor.tick_doubt(now);
+            }
+            Some(now)
+        } else {
+            None
+        };
+        // A read can itself tick away a due timer. Preserve that boundary
+        // so its ACK or retry runs before another receive.
+        let due = drained.is_none() && post.is_some_and(|now| self.timer_due(now));
         let read = match received {
             Io::WouldBlock => return Ok(Io::WouldBlock),
             Io::Error(kind) => {
                 self.hint(kind);
-                return Ok(Io::Error(kind));
+                return if due {
+                    Err(NotSentCause::Deadline)
+                } else {
+                    Ok(Io::Error(kind))
+                };
             }
             Io::Accepted(read) => read,
         };
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
-        let sampled = self.clock.sample();
+        let sampled = post.map_or_else(|| self.clock.sample(), Ok);
         let packet = sampled.ok().map(|now| (now, Packet::new(bytes, read.cut)));
         let exhausted = self.before_drop(packet.as_ref().map(|(_, packet)| packet));
-        self.check_sample(sampled);
+        if post.is_none() {
+            self.check_sample(sampled);
+        }
+        if self.stop_work() {
+            return Err(NotSentCause::Closed);
+        }
         if drained.is_none() && self.is_live_handed_call() {
             self.read_wait.pace_next = false;
         }
         // Account for this read's sample before closing can take another. A
         // call that it ends is `Closed` by the veto of an exhausted count.
-        let result = self.route_read(read, packet, drained.is_some() || exhausted);
+        let discard = exhausted || drained.is_some() && self.idle.is_none();
+        let result = self.route_read(read, packet, discard);
         if exhausted {
             self.enter_closing();
             self.retire_closing();
+        }
+        if drained.is_none() && (due || post.is_some_and(|now| self.timer_due(now))) {
+            return Err(NotSentCause::Deadline);
         }
         result
     }
@@ -482,7 +904,7 @@ impl<D: Datagram> Owner<'_, D> {
         discard: bool,
     ) -> Result<Io<()>, NotSentCause> {
         let Some((now, packet)) = sampled else {
-            self.fault();
+            self.fault_at(None);
             return Err(NotSentCause::ClockFailed);
         };
         // A cancel can fire while a turn reads. It ends the call, and what
@@ -509,10 +931,17 @@ impl<D: Datagram> Owner<'_, D> {
                 } else {
                     self.step_machine(Input::Tick, Some(now));
                     let sponsor = self.sponsor(now);
-                    let _ = self
-                        .acceptor
-                        .read(read.local, frame, now, sponsor.as_slice());
+                    let link = self.idle_connection();
+                    let _ = match &mut self.acceptor {
+                        Callbacks::Sponsored(rx, _) => {
+                            rx.read(read.local, frame, now, sponsor.as_slice())
+                        }
+                        Callbacks::Idle(rx) => rx.read(read.local, frame, now, link),
+                    };
                 }
+            }
+            Ok(_) if self.idle.is_some() && !self.is_live_handed_call() => {
+                self.drop_packet(false, read.peer, now, DropReason::Unmatched);
             }
             Ok(frame) => self.step(
                 Input::ReadFrame {
@@ -522,11 +951,7 @@ impl<D: Datagram> Owner<'_, D> {
                 Some(now),
             ),
         }
-        if discard {
-            return Ok(Io::Accepted(()));
-        }
-        let (boot, awake) = self.due();
-        if boot.is_some_and(|at| at <= now.boot) || awake.is_some_and(|at| at <= now.awake) {
+        if !discard && self.idle.is_none() && self.timer_due(now) {
             return Err(NotSentCause::Deadline);
         }
         Ok(Io::Accepted(()))
@@ -543,15 +968,9 @@ impl<D: Datagram> Owner<'_, D> {
 
     /// A missing packet represents a failed sample and always crosses a ticket.
     fn before_drop(&mut self, packet: Option<&Packet<'_>>) -> bool {
-        if self.admission != Admission::Closed && packet.is_none_or(raises_first_read_count) {
-            if let Some(count) = self.count.checked_add(1) {
-                self.count = count;
-            } else {
-                self.veto = true;
-                return true;
-            }
-        }
-        false
+        self.admission != Admission::Closed
+            && packet.is_none_or(raises_first_read_count)
+            && !self.advance_count()
     }
 }
 

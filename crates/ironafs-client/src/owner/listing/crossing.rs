@@ -125,6 +125,14 @@ impl<D: Datagram> Owner<'_, D> {
             .as_ref()
             .map_or(EntryContext::startup(binding), |(_, ctx)| *ctx);
         let (route, finished) = context.route(entry);
+        if finished
+            || context
+                .expected
+                .zip(evidence.read_write_id)
+                .is_some_and(|(root, id)| root.volume != id)
+        {
+            self.idle_change();
+        }
         if let Some((ledger, _)) = &mut live {
             ledger.finished |= finished;
             ledger.push(
@@ -182,9 +190,11 @@ impl<D: Datagram> Owner<'_, D> {
         tickets: &[Ticket],
     ) -> Result<(), ListingError> {
         let drained = self.drain(tickets, request.cancel.as_ref(), Some(request.deadline));
-        self.claim_deadline(request.deadline)
+        let now = self
+            .claim_sample(request.deadline)
             .map_err(ListingError::Publish)?;
         drained.map_err(ListingError::Publish)?;
+        self.claim_evidence(tickets, now)?;
         self.crossing_fence(tickets, request.cancel.as_ref())?;
         self.check(Server::File, None, false)
             .map_err(|cause| ListingError::Publish(PublishError::Refused(cause)))
@@ -612,8 +622,9 @@ impl<D: Datagram> Owner<'_, D> {
     ) -> Result<(), PublishError> {
         let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
         let current = self.pending_read == Some(check.sequence);
-        self.claim_deadline(deadline)?;
+        let now = self.claim_sample(deadline)?;
         drained?;
+        self.claim_evidence(&check.tickets, now)?;
         if !current || !Arc::ptr_eq(&check.owner, &self.identity) || check.deadline != deadline {
             return Err(PublishError::Stale);
         }

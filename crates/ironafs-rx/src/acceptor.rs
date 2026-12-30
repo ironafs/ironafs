@@ -318,28 +318,59 @@ impl<'a, B: Copy> Acceptor<'a, B> {
             .min_by_key(|live| live.id)
     }
 
+    fn new_doubt(&self, now: Stamp) -> bool {
+        match self.clock {
+            ClockState::Good(last) | ClockState::Waiting(last, _) => {
+                now.doubt.boot != last.doubt.boot || now.boot < last.boot || now.awake < last.awake
+            }
+            ClockState::Failed => true,
+            ClockState::Initial => false,
+        }
+    }
+
+    /// Establishes the clock baseline or updates clock recovery without running expiry.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn tick_doubt(&mut self, now: Stamp) -> Result<(), DrainRequired> {
+        self.unprepared()?;
+        if matches!(self.clock, ClockState::Initial) {
+            self.clock = ClockState::Good(now);
+        } else if self.new_doubt(now) {
+            self.clock_fault(Some(now))?;
+        }
+        Ok(())
+    }
+
+    /// Ends live calls. A valid stamp starts recovery at its boot instant.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn clock_fault(&mut self, observed: Option<Stamp>) -> Result<(), DrainRequired> {
+        self.unprepared()?;
+        self.purge_live();
+        self.clock = observed.map_or(ClockState::Failed, |now| ClockState::Waiting(now, now.boot));
+        Ok(())
+    }
+
     /// Applies a time step. A missing sample ends live calls and starts the wait.
     ///
     /// # Errors
     ///
     /// A prepared send must be resolved first.
     pub fn tick(&mut self, now: Option<Stamp>) -> Result<(), DrainRequired> {
-        self.unprepared()?;
         let Some(now) = now else {
-            self.purge_live();
-            self.clock = ClockState::Failed;
-            return Ok(());
+            return self.clock_fault(None);
         };
+        self.unprepared()?;
         self.clock = match self.clock {
-            ClockState::Good(last) | ClockState::Waiting(last, _)
-                if now.doubt.boot != last.doubt.boot
-                    || now.boot < last.boot
-                    || now.awake < last.awake =>
-            {
+            ClockState::Failed => ClockState::Waiting(now, now.boot),
+            _ if self.new_doubt(now) => {
                 self.purge_live();
                 ClockState::Waiting(now, now.boot)
             }
-            ClockState::Failed => ClockState::Waiting(now, now.boot),
             ClockState::Waiting(_, since)
                 if now
                     .boot
@@ -628,17 +659,21 @@ impl<'a, B: Copy> Acceptor<'a, B> {
         true
     }
 
-    /// Commits the attempt. Socket failure still consumes its allowance and
-    /// advances identity state, and ends the live call.
+    /// Commits the attempt at the later of the preparation and charge times.
+    /// Socket failure still consumes its allowance and advances identity
+    /// state, and ends the live call.
     #[must_use = "a wrong id leaves the attempt outstanding"]
-    pub fn sent(&mut self, id: ReplyId, accepted: bool) -> bool {
+    pub fn sent(&mut self, id: ReplyId, accepted: bool, at: BootInstant) -> bool {
         let Some(prepared) = self.action.as_ref().filter(|action| action.id == id) else {
             return false;
         };
         let Some(stamp) = self.rates.vacancy(prepared.attempt) else {
             return false;
         };
-        *stamp = Some(prepared.attempt);
+        *stamp = Some(Attempt {
+            at: at.max(prepared.attempt.at),
+            ..prepared.attempt
+        });
         let header = prepared.header;
         self.action = None;
         if let Some(slot) = self.pending(id) {

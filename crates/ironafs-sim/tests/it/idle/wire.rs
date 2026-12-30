@@ -348,6 +348,10 @@ impl Wire {
                 self.inject(Inject::Stop(end));
                 self.set_failing(kind, true);
             }
+            Inject::PauseSignalThenFault(kind) => {
+                self.inject(Inject::Stop(End::Signal));
+                self.action = Some((Site::AfterWait, Inject::ClockFault(kind)));
+            }
             Inject::PermitLoss => {
                 self.journal.push(Observation::Stop);
                 self.permitted = false;

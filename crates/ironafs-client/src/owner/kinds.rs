@@ -11,19 +11,20 @@ use ironafs_rx::{
     NoReplyCause, NotSentCause, Peer, RpcError,
     machine::{CallId, Failure, Outcome},
 };
-use ironafs_time::{BootInstant, ClockKind, Deadline, DeadlineError, Stamp, WatchRef};
+use ironafs_time::{BootInstant, ClockKind, Deadline, Stamp, WatchRef};
 use ironafs_vfs::NodeKind;
 
 use super::{
-    Connection, Owner,
+    Connection, Owner, SECOND,
     calls::{Active, Call, CallError, PublishError, Ticket, check_time, rpc},
 };
 use crate::{Context, Datagram, Server};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::link_failure;
 
-const SECOND: Duration = Duration::from_secs(1);
 const MIN_INTERVAL: Duration = Duration::from_millis(500);
 const RECORD_TTL: Duration = Duration::from_secs(3_600);
 const RECORD_LIMIT: usize = 64;
@@ -189,7 +190,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 completed = false;
                 break;
             }
-            let batch = self.kind_batch(link, ids, window, cancel);
+            let batch = self.kind_batch(link, ids, window, cancel, tickets);
             match batch {
                 Batch::Accepted(kinds) => {
                     accepted = true;
@@ -231,12 +232,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let Ok(ticks) = u64::try_from(interval.as_nanos()) else {
             return Ok(None);
         };
-        let deadline = match self.deadline_from_arrival(ClockKind::Boot, now, interval) {
-            Ok(deadline) => deadline,
-            Err(DeadlineError::Overflow) => return Ok(None),
-            Err(_) => return Err(NotSentCause::ClockFailed),
-        };
-        Ok(Some(KindWindow {
+        let (deadline, _) = self.deadline_from_arrival(ClockKind::Boot, now, interval)?;
+        Ok(deadline.map(|deadline| KindWindow {
             deadline,
             half: Duration::from_nanos(ticks.div_ceil(2)),
         }))
@@ -248,6 +245,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         ids: &[FileId],
         window: KindWindow,
         cancel: &WatchRef,
+        tickets: &[Ticket],
     ) -> Batch {
         let now = match self.observe() {
             Ok(now) => now,
@@ -288,13 +286,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 _ => Batch::Stop,
             };
         }
-        self.drive_call(|owner| owner.take_kind_batch(&request))
+        self.drive_call(tickets, |owner| owner.take_kind_batch(&request))
     }
 
     fn take_kind_batch(&mut self, request: &InlineBulkStatus<'_>) -> Option<Batch> {
         self.finish_close();
         self.active.as_ref()?.outcome.as_ref()?;
-        self.drain_sends();
+        self.drain_sends(&[]);
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
         let now = self.kind_settlement(&call, &outcome);
@@ -361,7 +359,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             return Err(NotSentCause::ClockFailed);
         }
-        match call.refusal {
+        match call.refusal() {
             Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))) => {
                 Err(NotSentCause::ClockFailed)
             }
@@ -372,7 +370,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Err(NotSentCause::Closed)
             }
             Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Security(reason)))) => {
-                Err(NotSentCause::Security(reason))
+                Err(NotSentCause::Security(*reason))
             }
             Some(CallError::Rpc(RpcError::NotSent(cause)))
                 if matches!(
@@ -384,7 +382,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                         | NotSentCause::SocketGap
                 ) =>
             {
-                Err(cause)
+                Err(*cause)
             }
             _ => Ok((now, time.is_err())),
         }
@@ -438,7 +436,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         now: Option<Stamp>,
     ) {
         self.deferred_file_retirement = Some(link.wire.handle);
-        if let Some(now) = now.or_else(|| self.sample_clock().ok()) {
+        if let Some(now) = now.or_else(|| self.sample().ok()) {
             self.kind_records.record(link.into(), failure, now.boot);
         }
     }

@@ -8,7 +8,10 @@ use super::*;
 const BLOCK: usize = 262_144;
 const BINDING_TEXT: &[u8] = b"%vol.only1.";
 
-use crate::vl_fs::crossing::{DEPTH, component, full_holder};
+use crate::{
+    script::PanicCutoff,
+    vl_fs::crossing::{DEPTH, component, full_holder},
+};
 
 pub(super) struct Route {
     holder: Vec<u8>,
@@ -213,7 +216,7 @@ fn process_cutoff_wins_while_a_deep_prefix_is_live() {
         BootInstant::from_nanos(90_000_000_000),
         BootInstant::from_nanos(120_000_000_000),
         rig.time.sample().unwrap(),
-        &Stop,
+        &PanicCutoff,
     )
     .unwrap();
     let mut owner = rig.owner().with_send_limit(limit);

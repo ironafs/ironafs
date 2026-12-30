@@ -26,7 +26,13 @@
 //!   but check-bans' canary (`PLANTED_ONLY`)
 //!   builds a `Deadline` only inside its one named sampling function; in
 //!   `ironafs-time` the constructors' names appear only where they are
-//!   defined. The sampling function is found by its full path, at the top
+//!   defined. The one exception (`mount_pause::FUNCTION`, checked in
+//!   `seams::mount_pause`) matches three recorded pieces token for token
+//!   (`short_pause`, `PauseOutcome`, and the pause statement in
+//!   `Owner::idle_step`), each private and unique at its site, with
+//!   `short_pause` named nowhere else in non-test `ironafs-client` source;
+//!   review holds what the names used in those pieces mean elsewhere and
+//!   any macros defined elsewhere. The sampling function is found by its full path, at the top
 //!   level of the module file the path names. Inside it: one fresh sample,
 //!   bound by `let now = clock.sample().map_err(DeadlineError::Clock)?;`
 //!   from a parameter whose type names `Clock`, a name that appears nowhere
@@ -60,6 +66,7 @@
 mod census;
 mod clock;
 mod fixtures;
+mod mount_pause;
 mod self_test;
 
 use std::cell::Cell;
@@ -73,7 +80,7 @@ use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
 use crate::rust_source::{
-    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, punct,
+    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, keyword, line, punct,
 };
 
 #[cfg(test)]
@@ -195,6 +202,7 @@ pub(crate) struct SourceFile {
     /// The file's path under its crate's library directory, if it is there.
     in_lib: Option<PathBuf>,
     tokens: Vec<Token>,
+    chars: Rc<[char]>,
 }
 
 /// One broken seam rule.
@@ -268,6 +276,12 @@ pub(crate) enum Violation {
     /// A constructor whose `from` is not the sampling function's `from`
     /// parameter.
     NotFromParameter { file: PathBuf, line: usize },
+    /// A rule of the direct mount's local pause function (5.3, point 2).
+    MountPause {
+        file: PathBuf,
+        line: usize,
+        reason: mount_pause::Reason,
+    },
     /// A module filename attribute, which can bring in a file the walk does not
     /// read as what it is.
     PathAttribute { file: PathBuf, line: usize },
@@ -410,6 +424,33 @@ impl fmt::Display for Violation {
                      parameter",
                 )
             }
+            Self::MountPause { file, line, reason } => {
+                at(formatter, file, line)?;
+                match reason {
+                    mount_pause::Reason::Differs(piece) => write!(
+                        formatter,
+                        "mount pause: `{piece}` differs from its recorded text; a change of this \
+                         text needs a reading against seams 5.3, point 2 before the recorded text \
+                         is changed"
+                    ),
+                    mount_pause::Reason::MissingOutcome => formatter.write_str(
+                        "mount pause: `PauseOutcome` is not defined at the top level of the \
+                         listed module (seams spec 5.3, point 2)",
+                    ),
+                    mount_pause::Reason::DuplicateOutcome => formatter.write_str(
+                        "mount pause: `PauseOutcome` is defined more than once at the top level \
+                         of the listed module (seams spec 5.3, point 2)",
+                    ),
+                    mount_pause::Reason::MissingCall => formatter.write_str(
+                        "mount pause: the pause call statement is missing from `Owner::idle_step` \
+                         (seams spec 5.3, point 2)",
+                    ),
+                    mount_pause::Reason::ExtraUse => formatter.write_str(
+                        "mount pause: `short_pause` may appear only at its definition and in the \
+                         pause call in `Owner::idle_step` (seams spec 5.3, point 2)",
+                    ),
+                }
+            }
             Self::PathAttribute { file, line } => {
                 at(formatter, file, line)?;
                 formatter.write_str(
@@ -458,7 +499,9 @@ pub(crate) fn source_file(
     lib_root: bool,
     source: &str,
 ) -> Result<SourceFile, Violation> {
-    let read = rust_source::tokens(source).map_err(|error| error.to_string());
+    let read = rust_source::tokens(source)
+        .map(|tokens| (tokens, source.chars().collect()))
+        .map_err(|error| error.to_string());
     let in_lib = Path::new(path)
         .strip_prefix("src")
         .ok()
@@ -475,16 +518,17 @@ fn file_from(
     pure: bool,
     lib_root: bool,
     in_lib: Option<PathBuf>,
-    read: Result<Vec<Token>, String>,
+    read: Result<(Vec<Token>, Rc<[char]>), String>,
 ) -> Result<SourceFile, Violation> {
     match read {
-        Ok(tokens) => Ok(SourceFile {
+        Ok((tokens, chars)) => Ok(SourceFile {
             krate: krate.to_owned(),
             path,
             pure,
             lib_root,
             in_lib,
             tokens: without_test_items(tokens),
+            chars,
         }),
         Err(error) => Err(Violation::Unreadable { file: path, error }),
     }
@@ -602,14 +646,6 @@ fn attribute_end(tokens: &[Token], start: usize) -> Option<usize> {
         return None;
     }
     closing(tokens, open).map(|close| close + 1)
-}
-
-/// A keyword at `index`: an identifier not written raw.
-fn keyword(tokens: &[Token], index: usize) -> Option<&str> {
-    tokens
-        .get(index)
-        .filter(|token| !token.raw)
-        .and_then(|token| ident(Some(token)))
 }
 
 /// Advances past item qualifiers (`const`, `async`, `unsafe`, `extern`,
@@ -888,19 +924,23 @@ fn implements(tokens: &[Token], index: usize) -> bool {
         && keyword(tokens, index + 1) == Some("for")
 }
 
+/// The name and body `{` of the `enum` item whose keyword starts at `at`, if any.
+fn enum_header(tokens: &[Token], at: usize) -> Option<(&str, usize)> {
+    if keyword(tokens, at) != Some("enum") {
+        return None;
+    }
+    let name = ident(tokens.get(at + 1))?;
+    let open = rust_source::type_stop(tokens, at + 2, tokens.len(), &['{'])?;
+    Some((name, open))
+}
+
 /// The variants declared directly in each `enum` body, as `(enum,
 /// variant, index of the variant's name)`: the first identifier of the
 /// body and each after a comma at the body's own depth.
 fn declared_variants(tokens: &[Token]) -> Vec<(String, String, usize)> {
     let mut declared = Vec::new();
     for index in 0..tokens.len() {
-        if !is_ident(tokens, index, "enum") {
-            continue;
-        }
-        let Some(enumeration) = ident(tokens.get(index + 1)) else {
-            continue;
-        };
-        let Some(open) = (index..tokens.len()).find(|at| is_punct(tokens, *at, '{')) else {
+        let Some((enumeration, open)) = enum_header(tokens, index) else {
             continue;
         };
         let close = closing(tokens, open).unwrap_or(tokens.len());
@@ -960,6 +1000,7 @@ fn check_trait_body(
 }
 
 /// A sampling function found in a file.
+#[derive(Clone, Copy)]
 struct Found {
     /// Its `fn`.
     at: usize,
@@ -995,6 +1036,46 @@ fn definitions(tokens: &[Token], name: &str) -> Vec<Found> {
         });
     }
     found
+}
+
+/// Braced body spans of top-level inherent `impl ... Target ... { ... }` blocks.
+fn inherent_impl_spans(tokens: &[Token], target: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    for at in 0..tokens.len() {
+        if keyword(tokens, at) != Some("impl") || depth(tokens, at) != 0 {
+            continue;
+        }
+        let mut cursor = at + 1;
+        if is_punct(tokens, cursor, '<') {
+            let Some(close) = rust_source::angle_closing(tokens, cursor) else {
+                continue;
+            };
+            cursor = close + 1;
+        }
+        if ident(tokens.get(cursor)) != Some(target) {
+            continue;
+        }
+        cursor += 1;
+        if is_path_sep(tokens, cursor) && is_punct(tokens, cursor + 1, '<') {
+            cursor += 1;
+        }
+        if is_punct(tokens, cursor, '<') {
+            let Some(close) = rust_source::angle_closing(tokens, cursor) else {
+                continue;
+            };
+            cursor = close + 1;
+        }
+        if !(is_punct(tokens, cursor, '{') || keyword(tokens, cursor) == Some("where")) {
+            continue;
+        }
+        let Some(open) = rust_source::type_stop(tokens, cursor, tokens.len(), &['{']) else {
+            continue;
+        };
+        if let Some(close) = closing(tokens, open) {
+            spans.push((open, close));
+        }
+    }
+    spans
 }
 
 /// The depth of braces at `index`: zero at a file's top level.
@@ -1574,6 +1655,7 @@ fn deadline_built_from_a_fresh_sample(
     // whether its parameters could not be read (then its calls are not
     // read either: the check has already failed).
     let mut from_index: Vec<(&Sampling, Option<usize>, bool)> = Vec::new();
+    let mut allowed_defs: Vec<(&SourceFile, Found)> = Vec::new();
     for listed in sampling {
         let in_crate: Vec<&&SourceFile> = files
             .iter()
@@ -1584,6 +1666,7 @@ fn deadline_built_from_a_fresh_sample(
         let mut unreadable = false;
         for file in &in_crate {
             for found in listed.definitions(file) {
+                allowed_defs.push((*file, found));
                 count += 1;
                 let split = split_list(
                     &file.tokens,
@@ -1662,14 +1745,17 @@ fn deadline_built_from_a_fresh_sample(
         from_index.push((listed, from, unreadable));
     }
 
+    allowed_defs.extend(mount_pause::check(&files, violations));
+
     for file in &files {
         if PLANTED_ONLY.iter().any(|name| file.krate == *name) {
             continue;
         }
         let tokens = &file.tokens;
-        let found: Vec<Found> = sampling
+        let found: Vec<Found> = allowed_defs
             .iter()
-            .flat_map(|listed| listed.definitions(file))
+            .filter(|(def_file, _)| std::ptr::eq(*def_file, *file))
+            .map(|(_, found)| *found)
             .collect();
         let bodies: Vec<(usize, usize)> = found.iter().map(|found| found.body).collect();
         let builds = tokens
@@ -2112,7 +2198,7 @@ impl WorkspaceFiles {
             let Some(read) = source(&file) else { continue };
             let tokens = read
                 .as_ref()
-                .map(|source| workspace_tokens(source))
+                .map(|source| (workspace_tokens(source), Rc::clone(&source.chars)))
                 .map_err(Clone::clone);
             let shown = file
                 .strip_prefix(workspace_root)
@@ -2175,6 +2261,7 @@ fn run_fixture_by(
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     if self_test {
         self_test::run(output)?;
+        self_test::mount_pause_keeps_its_deadline(output)?;
         let workspace = metadata::load(None, &[])?;
         census::self_test::run(&workspace.target_dir, output)?;
         return clock::self_test::run(&workspace.target_dir, output);

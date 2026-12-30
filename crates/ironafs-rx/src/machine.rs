@@ -518,6 +518,18 @@ impl Machine {
         Some(action)
     }
 
+    /// Whether a prepared send still has a call whose expiry is due.
+    #[must_use]
+    pub fn prepared_call_expired(&self, now: Stamp) -> bool {
+        self.action.is_some_and(|action| {
+            self.handles
+                .get(&action.connection)
+                .and_then(|id| self.live.get(id))
+                .and_then(|conn| conn.call.as_ref())
+                .is_some_and(|call| call.id == action.call && call.expired(Some(now)).is_some())
+        })
+    }
+
     /// Resolves a prepared send. A wrong id or result kind consumes nothing.
     ///
     /// ```compile_fail
@@ -581,6 +593,20 @@ impl Machine {
         if missing {
             self.expire(None, sink);
         }
+    }
+
+    /// Applies call expiry observed at a send guard after resolving its
+    /// action. This cannot wake a retry or run any other timer.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn expire_calls(&mut self, now: Stamp, sink: &mut Sink<'_>) -> Result<(), DrainRequired> {
+        if self.action.is_some() {
+            return Err(DrainRequired);
+        }
+        self.expire(Some(now), sink);
+        Ok(())
     }
 
     fn expire(&mut self, stamp: Option<Stamp>, sink: &mut Sink<'_>) {

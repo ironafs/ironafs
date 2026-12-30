@@ -16,11 +16,21 @@ use crate::seams::{CHECK, run_in_fresh_dir};
 struct Plant {
     id: &'static str,
     name: &'static str,
-    apply: fn(&mut Fixture),
+    apply: fn(&mut Fixture) -> Result<(), String>,
     expect: &'static str,
 }
 
-const DRIVER_BASE: &str = "use ironafs_time::Clock;\n\
+fn edit_driver(fixture: &mut Fixture, edits: &[(&str, &str)]) -> Result<(), String> {
+    let mut source = DRIVER_BASE.to_owned();
+    for (from, to) in edits {
+        source = crate::fixture::replace_one(&source, from, to)
+            .map_err(|count| format!("`{from}` occurred {count} times in DRIVER_BASE, not once"))?;
+    }
+    fixture.file("ironafs-clock", "src/driver.rs", Some(&source));
+    Ok(())
+}
+
+pub(super) const DRIVER_BASE: &str = "use ironafs_time::Clock;\n\
     trait Source { fn wall(&self) -> u64; }\n\
     struct OsTime;\n\
     impl Source for OsTime {\n\
@@ -34,7 +44,7 @@ const DRIVER_BASE: &str = "use ironafs_time::Clock;\n\
     impl Clock for SystemClock {}\n";
 
 /// A valid workspace containing all allowed `Clock` roles, the `ironafs-os`
-/// binding tests, all six starting-list `clippy::disallowed_methods` entries,
+/// binding tests, all seven starting-list `clippy::disallowed_methods` entries,
 /// a test target and `cfg(test)` module allowance control, and existing
 /// module/value collision and complementary `cfg` module patterns.
 pub(super) fn clean_clock_workspace() -> Fixture {
@@ -164,7 +174,16 @@ fn add_clock_roles(fixture: &mut Fixture) {
              }\n",
         ),
     );
-    fixture.file("ironafs-client", "src/owner.rs", Some("mod send_limit;\n"));
+    fixture.file(
+        "ironafs-client",
+        "src/owner.rs",
+        Some("mod idle_wait;\nmod send_limit;\n"),
+    );
+    fixture.file(
+        "ironafs-client",
+        "src/owner/idle_wait.rs",
+        Some(&crate::seams::mount_pause::control_source()),
+    );
     fixture.file(
         "ironafs-client",
         "src/owner/send_limit.rs",
@@ -292,6 +311,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("use ironafs_time::Clock;\nstruct Bad;\nimpl Clock for Bad {}\n"),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:3: outside-role implements Clock outside the allowed roles",
     },
@@ -305,6 +325,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("use ironafs_time as timing;\nstruct Bad;\nimpl timing::Clock for Bad {}\n"),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:3: outside-role implements Clock outside the allowed roles",
     },
@@ -318,6 +339,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("use ironafs_time::Clock as Timing;\nstruct Bad;\nimpl Timing for Bad {}\n"),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:3: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -331,6 +353,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("use ironafs_time::*;\nstruct Bad;\nimpl Clock for Bad {}\n"),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:3: outside-role implements Clock outside the allowed roles",
     },
@@ -349,6 +372,7 @@ const PLANTS: &[Plant] = &[
                      impl Hidden for Bad {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:4: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -364,6 +388,7 @@ const PLANTS: &[Plant] = &[
                     "#[cfg(all())]\nuse ironafs_time::Clock;\nstruct Bad;\nimpl Clock for Bad {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:4: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -378,6 +403,7 @@ const PLANTS: &[Plant] = &[
                     "use ironafs_time::Clock;\npub struct LabClock;\nimpl Clock for LabClock {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:3: ironafs-rx-lab implements Clock outside the allowed roles",
     },
@@ -390,6 +416,7 @@ const PLANTS: &[Plant] = &[
                 "src/bin/tool.rs",
                 Some("use ironafs_time::Clock;\nstruct BinClock;\nimpl Clock for BinClock {}\nfn main() {}\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/bin/tool.rs:3: ironafs-rx-lab implements Clock outside the allowed roles",
     },
@@ -408,6 +435,7 @@ const PLANTS: &[Plant] = &[
                      impl Clock for Second {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-client/src/owner/send_limit.rs:5: ironafs-client implements Clock outside the allowed roles",
     },
@@ -425,6 +453,7 @@ const PLANTS: &[Plant] = &[
                 "src/other.rs",
                 Some("use ironafs_time::Clock;\nstruct DeadlineClock;\nimpl Clock for DeadlineClock {}\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-client/src/other.rs:3: ironafs-client implements Clock outside the allowed roles",
     },
@@ -438,6 +467,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("use std::fmt::Debug as Mystery;\nstruct Bad;\nimpl Mystery for Bad {}\n"),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:3: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -458,6 +488,7 @@ const PLANTS: &[Plant] = &[
                      impl choose::Clock for Bad {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:6: outside-role implements Clock outside the allowed roles",
     },
@@ -476,6 +507,7 @@ const PLANTS: &[Plant] = &[
                      impl api::Clock for LabClock {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:5: ironafs-rx-lab implements Clock outside the allowed roles",
     },
@@ -497,6 +529,7 @@ const PLANTS: &[Plant] = &[
                      impl api::Clock for LabClock {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:8: ironafs-rx-lab implements Clock outside the allowed roles",
     },
@@ -517,6 +550,7 @@ const PLANTS: &[Plant] = &[
                      impl ironafs_time::Clock for LabClock {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:7: ironafs-rx-lab implements Clock outside the allowed roles",
     },
@@ -535,6 +569,7 @@ const PLANTS: &[Plant] = &[
                      };\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:4: ironafs-rx-lab implements Clock outside the allowed roles",
     },
@@ -553,6 +588,7 @@ const PLANTS: &[Plant] = &[
                      impl ironafs_time::Clock for Bad {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:4: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -574,6 +610,7 @@ const PLANTS: &[Plant] = &[
                      }\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:6: outside-role implements Clock outside the allowed roles",
     },
@@ -594,6 +631,7 @@ const PLANTS: &[Plant] = &[
                      }\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:5: outside-role implements Clock outside the allowed roles",
     },
@@ -615,6 +653,7 @@ const PLANTS: &[Plant] = &[
                      impl Clock for Bad {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:7: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -639,6 +678,7 @@ const PLANTS: &[Plant] = &[
                      impl ironafs_time::Clock for LocalClock {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:10: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -659,6 +699,7 @@ const PLANTS: &[Plant] = &[
                      impl Clock for LocalClock {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/outside-role/src/lib.rs:6: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
@@ -673,6 +714,7 @@ const PLANTS: &[Plant] = &[
                 "tests/raw.rs",
                 Some("#[test]\nfn raw() { let _ = ironafs_os::read_clock(0); }\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/tests/raw.rs:2: ironafs-rx-lab names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
@@ -692,6 +734,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("pub fn read() -> u64 { helper::raw_boot(0) }\n"),
             );
+            Ok(())
         },
         expect: "crates/helper/src/lib.rs:1: helper names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
@@ -709,6 +752,7 @@ const PLANTS: &[Plant] = &[
                      pub fn pause(_duration: std::time::Duration) {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-clock/src/lib.rs:3: ironafs-clock re-exports from ironafs-os",
     },
@@ -728,6 +772,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("pub fn read() -> u64 { helper::raw_boot() }\n"),
             );
+            Ok(())
         },
         expect: "crates/helper/src/lib.rs:1: helper names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
@@ -745,6 +790,7 @@ const PLANTS: &[Plant] = &[
                      pub fn pause(_duration: std::time::Duration) {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-clock/src/lib.rs:3: ironafs-clock re-exports from ironafs-os",
     },
@@ -762,6 +808,7 @@ const PLANTS: &[Plant] = &[
                      pub fn extra_helper() {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-clock/src/lib.rs:4: ironafs-clock exposes `pub fn extra_helper` beyond the C37.8 public surface",
     },
@@ -785,6 +832,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("pub fn read() -> u64 { ironafs_clock::raw_boot() }\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-clock/src/lib.rs:4: ironafs-clock exposes `pub fn raw_boot` beyond the C37.8 public surface",
     },
@@ -801,6 +849,7 @@ const PLANTS: &[Plant] = &[
                 "examples/clock_diagnostics.rs",
                 "fn main() { let _ = ironafs_os::read_clock(0); }\n",
             );
+            Ok(())
         },
         expect: "examples/clock_diagnostics.rs:1: ironafs-rx-lab names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
@@ -825,6 +874,7 @@ const PLANTS: &[Plant] = &[
                 "integration-tests/clock_linux.rs",
                 "pub fn check() { let _ = ironafs_os::read_clock(0); }\n",
             );
+            Ok(())
         },
         expect: "integration-tests/clock.rs:2: conditional or unsupported redirection of module `platform`",
     },
@@ -837,6 +887,7 @@ const PLANTS: &[Plant] = &[
                  impl Default for SystemClock {{ fn default() -> Self {{ Self::polling() }} }}\n"
             );
             f.file("ironafs-clock", "src/driver.rs", Some(&source));
+            Ok(())
         },
         expect: "crates/ironafs-clock/src/driver.rs:14: ironafs-clock exposes `trait impl `impl Default for SystemClock`",
     },
@@ -844,11 +895,13 @@ const PLANTS: &[Plant] = &[
         id: "rule-b-system-clock-derive",
         name: "Rule B: derive attribute on SystemClock",
         apply: |f| {
-            let source = DRIVER_BASE.replace(
-                "pub struct SystemClock;\n",
-                "#[derive(Default)]\npub struct SystemClock;\n",
-            );
-            f.file("ironafs-clock", "src/driver.rs", Some(&source));
+            edit_driver(
+                f,
+                &[(
+                    "pub struct SystemClock;\n",
+                    "#[derive(Default)]\npub struct SystemClock;\n",
+                )],
+            )
         },
         expect: "crates/ironafs-clock/src/driver.rs:9: ironafs-clock exposes `derive attribute `#[derive(Default)]` on SystemClock`",
     },
@@ -865,6 +918,7 @@ const PLANTS: &[Plant] = &[
                      pub fn read_wall() {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn read_wall` (item) is not on the exact list",
     },
@@ -872,25 +926,19 @@ const PLANTS: &[Plant] = &[
         id: "rule-c-moved",
         name: "Rule C: moved disallowed_methods allowance",
         apply: |f| {
-            f.file(
-                "ironafs-clock",
-                "src/driver.rs",
-                Some(
-                    "use ironafs_time::Clock;\n\
-                     trait Source { fn monotonic(&self) -> u64; fn wall(&self) -> u64; }\n\
-                     struct OsTime;\n\
-                     impl Source for OsTime {\n\
-                         #[expect(clippy::disallowed_methods, reason = \"moved\")]\n\
-                         fn monotonic(&self) -> u64 { 0 }\n\
-                         fn wall(&self) -> u64 { 0 }\n\
-                     }\n\
-                     pub struct SystemClock;\n\
-                     impl SystemClock {\n\
-                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-                     }\n\
-                     impl Clock for SystemClock {}\n",
-                ),
-            );
+            edit_driver(
+                f,
+                &[
+                    (
+                        "fn wall(&self) -> u64; }",
+                        "fn monotonic(&self) -> u64; fn wall(&self) -> u64; }",
+                    ),
+                    (
+                        "reason = \"wall read\")]\nfn wall",
+                        "reason = \"moved\")]\nfn monotonic(&self) -> u64 { 0 }\nfn wall",
+                    ),
+                ],
+            )
         },
         expect: "crates/ironafs-clock/src/driver.rs:5: unlisted or forbidden clippy::disallowed_methods allowance: `impl Source for OsTime::fn monotonic` (item) is not on the exact list",
     },
@@ -898,16 +946,13 @@ const PLANTS: &[Plant] = &[
         id: "rule-c-widened-impl",
         name: "Rule C: allowance widened from method to impl",
         apply: |f| {
-            let source = DRIVER_BASE
-                .replace(
-                    "    #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n",
-                    "",
-                )
-                .replace(
-                    "impl Source for OsTime {\n",
+            edit_driver(
+                f,
+                &[(
+                    "impl Source for OsTime {\n#[expect(clippy::disallowed_methods, reason = \"wall read\")]\n",
                     "#[expect(clippy::disallowed_methods, reason = \"widened\")]\nimpl Source for OsTime {\n",
-                );
-            f.file("ironafs-clock", "src/driver.rs", Some(&source));
+                )],
+            )
         },
         expect: "crates/ironafs-clock/src/driver.rs:4: unlisted or forbidden clippy::disallowed_methods allowance: widened scope (on an impl block)",
     },
@@ -915,14 +960,19 @@ const PLANTS: &[Plant] = &[
         id: "rule-c-widened-module",
         name: "Rule C: allowance widened to module inner attribute",
         apply: |f| {
-            let source = format!(
-                "#![expect(clippy::disallowed_methods, reason = \"module\")]\n{}",
-                DRIVER_BASE.replace(
-                    "    #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n",
-                    "",
-                )
-            );
-            f.file("ironafs-clock", "src/driver.rs", Some(&source));
+            edit_driver(
+                f,
+                &[
+                    (
+                        "#[expect(clippy::disallowed_methods, reason = \"wall read\")]\n",
+                        "",
+                    ),
+                    (
+                        "use ironafs_time::Clock;\n",
+                        "#![expect(clippy::disallowed_methods, reason = \"module\")]\nuse ironafs_time::Clock;\n",
+                    ),
+                ],
+            )
         },
         expect: "crates/ironafs-clock/src/driver.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: widened scope (inner attribute covers the whole module or block)",
     },
@@ -942,6 +992,7 @@ const PLANTS: &[Plant] = &[
                      }\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-xdr/src/encode.rs:3: unlisted or forbidden clippy::disallowed_methods allowance: `fn write` (item) is not on the exact list",
     },
@@ -954,6 +1005,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("#[allow(clippy::style)]\npub fn helper() {}\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `clippy::style` can lift disallowed_methods",
     },
@@ -966,6 +1018,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("#[expect(clippy::all)]\npub fn helper() {}\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `clippy::all` can lift disallowed_methods",
     },
@@ -978,6 +1031,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("#[allow(warnings)]\npub fn helper() {}\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `warnings` can lift disallowed_methods",
     },
@@ -989,6 +1043,7 @@ const PLANTS: &[Plant] = &[
                 "ironafs-rx-lab",
                 "\n[lints.clippy]\ndisallowed_methods = \"allow\"\n",
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: lint table `[lints.clippy]` sets `disallowed_methods`",
     },
@@ -997,6 +1052,7 @@ const PLANTS: &[Plant] = &[
         name: "Rule C: manifest lint table warnings = allow",
         apply: |f| {
             f.lints("ironafs-rx-lab", "\n[lints.rust]\nwarnings = \"allow\"\n");
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: lint table `[lints.rust]` sets `warnings`",
     },
@@ -1005,6 +1061,7 @@ const PLANTS: &[Plant] = &[
         name: "Rule C: workspace manifest dotted key disallowed_methods.level = allow",
         apply: |f| {
             f.workspace_tail("\n[workspace.lints.clippy]\ndisallowed_methods.level = \"allow\"\n");
+            Ok(())
         },
         expect: "Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: unsupported dotted or subtable lint key `disallowed_methods.level` under `[workspace.lints.clippy]`",
     },
@@ -1021,6 +1078,7 @@ const PLANTS: &[Plant] = &[
                 "#[expect(clippy::disallowed_methods, reason = \"outside member dir\")]\n\
                  fn main() { let _ = std::time::SystemTime::now(); }\n",
             );
+            Ok(())
         },
         expect: "examples/clock_diagnostics.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn main` (item) is not on the exact list",
     },
@@ -1044,6 +1102,7 @@ const PLANTS: &[Plant] = &[
                 "#[expect(clippy::disallowed_methods, reason = \"hidden\")]\n\
                  pub fn wall() { let _ = std::time::SystemTime::now(); }\n",
             );
+            Ok(())
         },
         expect: "examples/clock_diagnostics.rs:2: conditional or unsupported redirection of module `platform`",
     },
@@ -1063,6 +1122,7 @@ const PLANTS: &[Plant] = &[
             );
             f.root_file("examples/platform.rs", "pub fn wall() {}\n");
             f.root_file("examples/clock_linux.rs", "pub fn wall() {}\n");
+            Ok(())
         },
         expect: "examples/clock_diagnostics.rs:2: conditional or unsupported redirection of module `platform`",
     },
@@ -1078,6 +1138,7 @@ const PLANTS: &[Plant] = &[
                      pub fn helper() {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: allowance inside `cfg_attr` is not on the exact list",
     },
@@ -1093,6 +1154,7 @@ const PLANTS: &[Plant] = &[
                      wrap!(#[expect(clippy::disallowed_methods)] pub fn helper() {});\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:2: unlisted or forbidden clippy::disallowed_methods allowance: unknown place (inside a macro invocation)",
     },
@@ -1105,6 +1167,7 @@ const PLANTS: &[Plant] = &[
                 "src/lib.rs",
                 Some("#[expect(clippy::disallowed_methods)]\nconst X: u8 = 0;\n"),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: unknown place (not on a function or statement in a known place)",
     },
@@ -1120,6 +1183,7 @@ const PLANTS: &[Plant] = &[
                      fn main() {}\n",
                 ),
             );
+            Ok(())
         },
         expect: "crates/ironafs-rx-lab/benches/timing.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn main` (item) is not on the exact list",
     },
@@ -1171,7 +1235,8 @@ pub(super) fn run_in(
             continue;
         }
         let mut fixture = clean.clone();
-        (plant.apply)(&mut fixture);
+        (plant.apply)(&mut fixture)
+            .map_err(|why| Error::self_test(CHECK, plant.name, vec![why]))?;
         let workspace = fixture.load(&dir.join(plant.id), CHECK, plant.name)?;
         match census_output(&workspace) {
             Err(error) if error.to_string().contains(plant.expect) => {

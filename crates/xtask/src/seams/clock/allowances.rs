@@ -15,10 +15,12 @@ use std::path::Path;
 use super::{Violation, manifest, push_allowance};
 use crate::metadata::Workspace;
 use crate::os::{grammar, scan};
-use crate::rust_source::{Token, TokenKind, angle_closing, closing, ident, is_punct, line};
+use crate::rust_source::{
+    Token, TokenKind, angle_closing, closing, ident, is_punct, keyword, line,
+};
 use crate::seams::census::{Inventory, display_path};
 use crate::seams::{
-    WorkspaceSources, attribute_end, attribute_target, inside_macro, keyword, starts_item,
+    WorkspaceSources, attribute_end, attribute_target, inside_macro, starts_item,
     without_cfg_test_items, workspace_tokens,
 };
 
@@ -56,6 +58,12 @@ const ALLOWED: &[Entry] = &[
     Entry {
         file: "crates/ironafs-client/src/time.rs",
         place: "fn deadline_after",
+        scope: ScopeKind::Item,
+    },
+    // Seams spec 5.3, point 2: the direct mount's local pause.
+    Entry {
+        file: "crates/ironafs-client/src/owner/idle_wait.rs",
+        place: "fn short_pause",
         scope: ScopeKind::Item,
     },
     // Seams spec 5.3, point 2: `ironafs-sim`'s one deadline sampling function.

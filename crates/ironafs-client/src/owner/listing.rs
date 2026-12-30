@@ -14,7 +14,7 @@ use ironafs_proto::{
     vl::{self, GetAddrs, Lookup, LookupDiagnostics, Site},
 };
 use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Local};
-use ironafs_time::{Deadline, WatchRef};
+use ironafs_time::{Deadline, Stamp, WatchRef};
 use ironafs_vfs::{LinkTarget, MAX_LINK_TARGET_BYTES};
 
 use super::calls::{ListingFence, PublicationEnd, check_time};
@@ -719,6 +719,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// or one whose time, tickets, policy or authority no longer permit it.
     /// The caller uses the error to replace the held answer.
     pub fn check_read(&mut self, check: ReadCheck) -> Result<(), LocatedError> {
+        self.used = true;
         let failure = |error| LocatedError {
             error: ListingError::Publish(error),
             evidence: Some(check.evidence),
@@ -763,9 +764,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ///
     /// Refuses a failed or doubtful clock sample or a deadline that has passed.
     pub fn claim_deadline(&mut self, deadline: Deadline) -> Result<(), PublishError> {
+        self.claim_sample(deadline).map(|_| ())
+    }
+
+    fn claim_sample(&mut self, deadline: Deadline) -> Result<Stamp, PublishError> {
+        self.used = true;
         self.pending_read = None;
         let now = self.sample().map_err(PublishError::Refused)?;
-        check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)
+        check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)?;
+        Ok(now)
     }
 
     fn finish_read<T>(
@@ -817,7 +824,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.begin_listing(request)?;
         let connection =
             self.listing_connection(Procedure::GetEntryByName, request.location, None)?;
-        let entry = self.entry_reply(request, connection, lookup, ListingFence::Legacy)?;
+        let entry = self.entry_reply(request, connection, lookup, ListingFence::Legacy(&[]))?;
         let located = self.checked_reply(
             connection,
             decode_entry(lookup, &entry.reply.bytes).map_err(ListingError::from),
@@ -826,6 +833,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let result = (|| {
             // Apply a known difference even if retiring the old connection fails.
             let comparison = compare(evidence);
+            let changed = required_volume
+                .zip(evidence.read_write_id)
+                .is_some_and(|(required, actual)| required != actual);
+            if changed || comparison == Err(ListingError::VolumeMismatch) {
+                self.idle_change();
+            }
             let retirement = self
                 .file_connection
                 .filter(|(_, previous)| evidence.server.is_some_and(|server| server != *previous))
@@ -836,10 +849,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             if !mount {
                 retirement?;
             }
-            if required_volume
-                .zip(evidence.read_write_id)
-                .is_some_and(|(required, actual)| required != actual)
-            {
+            if changed {
                 return Err(ListingError::VolumeMismatch);
             }
             comparison?;
@@ -969,14 +979,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     fn check_listing_peer(&self, server: Server, peer: Peer) -> Result<(), NotSentCause> {
         self.check_endpoint(peer)?;
-        if self
-            .send_limit
-            .as_ref()
-            .is_some_and(|limit| peer != Peer(limit.endpoint(server).into()))
-        {
-            return Err(NotSentCause::Admission);
-        }
-        Ok(())
+        self.check_lab_destination(server, peer)
+            .map_err(|_| NotSentCause::Admission)
     }
 
     fn resolve_site(
@@ -991,7 +995,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             connection,
             site,
             entry_ticket,
-            ListingFence::Legacy,
+            ListingFence::Legacy(core::slice::from_ref(entry_ticket)),
         )?;
         let address = address.ok_or(ListingError::Address(Error {
             procedure: Procedure::GetAddrs,
@@ -1047,7 +1051,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     ListingFence::Checked(_) | ListingFence::FirstRoot(_) => {
                         ListingError::Protocol(error)
                     }
-                    ListingFence::Legacy => ListingError::Address(error),
+                    ListingFence::Legacy(_) => ListingError::Address(error),
                 }),
         )?;
         Ok((
@@ -1633,7 +1637,7 @@ impl VolumeRead<'_> {
         if matches!(self.mode, ReadMode::Startup(_)) || self.crossing.is_some() {
             ListingFence::Checked(&self.tickets)
         } else {
-            ListingFence::Legacy
+            ListingFence::Legacy(&self.tickets)
         }
     }
 

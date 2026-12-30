@@ -15,10 +15,10 @@ use super::Violation;
 use crate::deps::CLOCK_DRIVER;
 use crate::metadata::{self, Member, Workspace};
 use crate::os;
-use crate::rust_source::{self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line};
+use crate::rust_source::{self, Token, TokenKind, ident, is_path_sep, is_punct, keyword, line};
 use crate::seams::census::{Inventory, TraitResolution};
 use crate::seams::{
-    WorkspaceSources, attribute_end, depth, item_end, keyword, skip_item_qualifiers,
+    WorkspaceSources, attribute_end, depth, inherent_impl_spans, item_end, skip_item_qualifiers,
     without_test_items, workspace_tokens,
 };
 
@@ -198,35 +198,6 @@ fn os_crate_names(workspace: &Workspace, member: &Member, tokens: &[Token]) -> B
     names
 }
 
-fn system_clock_impl_spans(tokens: &[Token]) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    for at in 0..tokens.len() {
-        if keyword(tokens, at) != Some("impl") || depth(tokens, at) != 0 {
-            continue;
-        }
-        let mut cursor = at + 1;
-        if is_punct(tokens, cursor, '<') {
-            let Some(close) = rust_source::angle_closing(tokens, cursor) else {
-                continue;
-            };
-            cursor = close + 1;
-        }
-        if ident(tokens.get(cursor)) != Some("SystemClock") {
-            continue;
-        }
-        let Some(open) = rust_source::type_stop(tokens, cursor + 1, tokens.len(), &['{']) else {
-            continue;
-        };
-        if (cursor + 1..open).any(|idx| keyword(tokens, idx) == Some("for")) {
-            continue;
-        }
-        if let Some(close) = closing(tokens, open) {
-            spans.push((open, close));
-        }
-    }
-    spans
-}
-
 fn is_allowed_clock_reexport(tokens: &[Token], use_at: usize, end: usize) -> bool {
     let slice = tokens.get(use_at..end).unwrap_or_default();
     if slice.len() < 2
@@ -298,7 +269,7 @@ fn check_clock_surface(
             }
         }
     }
-    let impl_spans = system_clock_impl_spans(tokens);
+    let impl_spans = inherent_impl_spans(tokens, "SystemClock");
     for at in 0..tokens.len() {
         if keyword(tokens, at) != Some("pub") || is_punct(tokens, at + 1, '(') {
             continue;

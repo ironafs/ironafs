@@ -285,15 +285,7 @@ fn crate_private(tokens: &[Token], keyword: usize) -> bool {
             Some(TokenKind::Punct(';' | '{' | '}' | ']')) | None => return true,
             Some(TokenKind::Punct(')')) => {
                 // `pub(...)`: the `(` this `)` closes, then `pub`.
-                let Some(open) = rust_source::opening(tokens, at) else {
-                    return false;
-                };
-                return open
-                    .checked_sub(1)
-                    .and_then(|before| tokens.get(before))
-                    .is_some_and(
-                        |token| matches!(&token.kind, TokenKind::Ident(word) if word == "pub"),
-                    );
+                return rust_source::visibility_start(tokens, at + 1).is_some();
             }
             Some(_) => return false,
         }

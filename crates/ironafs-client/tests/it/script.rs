@@ -45,6 +45,15 @@ impl Cutoff for UnexpectedCutoff {
     }
 }
 
+/// Lets a test catch the cutoff and inspect its reason.
+pub(super) struct PanicCutoff;
+
+impl Cutoff for PanicCutoff {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        std::panic::panic_any(reason)
+    }
+}
+
 const PLAN: [Procedure<'_>; 2] = [
     Procedure {
         request: Request::Word {
@@ -84,6 +93,7 @@ struct Packets {
     after_send: Option<Box<dyn FnOnce()>>,
     mount_waits: Option<VecDeque<Result<WaitMount, ErrorKind>>>,
     mount_wait_timeouts: Vec<i64>,
+    mount_wait_effect: Option<Box<dyn FnOnce(i64)>>,
 }
 
 impl Script {
@@ -176,6 +186,14 @@ impl Script {
             .push_back(outcome);
     }
 
+    pub(crate) fn during_next_mount_wait(&self, effect: impl FnOnce(i64) + 'static) {
+        self.0.borrow_mut().mount_wait_effect = Some(Box::new(effect));
+    }
+
+    pub(crate) fn reads(&self) -> usize {
+        self.0.borrow().reads
+    }
+
     pub(crate) fn mount_wait_timeouts(&self) -> Vec<i64> {
         self.0.borrow().mount_wait_timeouts.clone()
     }
@@ -263,6 +281,11 @@ impl Datagram for Script {
         }
         let outcome = queue.pop_front().unwrap_or(Ok(WaitMount::TimedOut));
         state.mount_wait_timeouts.push(timeout_ms);
+        let effect = state.mount_wait_effect.take();
+        drop(state);
+        if let Some(effect) = effect {
+            effect(timeout_ms);
+        }
         outcome
     }
 }
@@ -271,6 +294,8 @@ pub(crate) struct Time {
     clock: SeededClock,
     samples: Mutex<VecDeque<Sample>>,
     failed_wait: Mutex<bool>,
+    wait_effect: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    wait_kind: Mutex<Option<ClockKind>>,
 }
 
 pub(crate) enum Sample {
@@ -289,6 +314,8 @@ impl Time {
             ),
             samples: Mutex::default(),
             failed_wait: Mutex::default(),
+            wait_effect: Mutex::default(),
+            wait_kind: Mutex::default(),
         }
     }
 
@@ -307,6 +334,18 @@ impl Time {
     /// Makes the next wait report a failed clock, with every sample good.
     pub(crate) fn fail_next_wait(&self) {
         *self.failed_wait.lock().unwrap() = true;
+    }
+
+    pub(crate) fn during_next_clock_wait(&self, effect: impl FnOnce() + Send + 'static) {
+        *self.wait_effect.lock().unwrap() = Some(Box::new(effect));
+    }
+
+    pub(crate) fn last_wait_kind(&self) -> Option<ClockKind> {
+        *self.wait_kind.lock().unwrap()
+    }
+
+    pub(crate) fn set_failing(&self, kind: ClockKind, failing: bool) {
+        self.clock.set_failing(kind, failing);
     }
 
     pub(crate) fn clear(&self) {
@@ -369,6 +408,11 @@ impl Clock for Time {
         }
     }
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        *self.wait_kind.lock().unwrap() = Some(deadline.clock());
+        let effect = self.wait_effect.lock().unwrap().take();
+        if let Some(effect) = effect {
+            effect();
+        }
         if std::mem::take(&mut *self.failed_wait.lock().unwrap()) {
             return Waited::ClockFailed;
         }
@@ -430,6 +474,27 @@ pub(crate) fn owner<'a>(
     script: Script,
 ) -> Owner<'a, Script> {
     owner_with_budget(clock, draw, cell, script, 65_536)
+}
+
+pub(crate) fn idle_owner<'a>(
+    clock: &'a Time,
+    draw: &'a Draw,
+    cell: &'a CellName,
+    script: Script,
+) -> Owner<'a, Script> {
+    idle_owner_with_stop(clock, draw, cell, script, Arc::new(Flag::default()))
+}
+
+pub(crate) fn idle_owner_with_stop<'a>(
+    clock: &'a Time,
+    draw: &'a Draw,
+    cell: &'a CellName,
+    script: Script,
+    stop: Arc<Flag>,
+) -> Owner<'a, Script> {
+    owner(clock, draw, cell, script)
+        .with_idle_service(stop)
+        .unwrap()
 }
 
 pub(crate) fn owner_with_budget<'a>(

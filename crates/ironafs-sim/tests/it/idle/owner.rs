@@ -60,6 +60,7 @@ pub(super) enum Inject {
     Stop(End),
     ClockFault(ClockKind),
     StopAndFault(End, ClockKind),
+    PauseSignalThenFault(ClockKind),
     Advance(Duration),
     Suspend(Duration),
     Regress(ClockKind),
@@ -814,6 +815,8 @@ impl Owner {
             return;
         }
         let wake = if left < MS || no_progress {
+            // With a request in hand this models the active call's short paced
+            // wait. An idle owner has no request or ticket at its pause.
             self.short_pause(boot, rx_awake);
             MountWake::Timeout
         } else {
@@ -859,9 +862,18 @@ impl Owner {
     )]
     fn short_pause(&mut self, boot: Option<BootInstant>, awake: Option<AwakeInstant>) {
         let previous = self.last;
-        let Some(now) = self.sample(Site::Pause) else {
+        self.scripted(Site::Pause);
+        if self.wire.stop == Some(End::Cutoff) {
+            self.shutdown(End::Cutoff);
+            return;
+        }
+        let Ok(now) = self.wire.sample() else {
+            self.fault();
             return;
         };
+        if self.wire.stop.is_some() {
+            return;
+        }
         let (kind, interval) = interval(now, boot, awake, MS);
         if now.doubt != previous.doubt
             || now.episodes != previous.episodes
@@ -1023,4 +1035,32 @@ fn interval(
     .chain([(ClockKind::Awake, cap)])
     .min_by_key(|&(_, left)| left)
     .unwrap()
+}
+
+#[test]
+fn pause_counts_changes_at_the_owner_return_sample() {
+    for count in [0, u64::MAX - 1] {
+        let mut owner = Owner::new(66);
+        owner.turn();
+        owner.count = count;
+        owner.wire.action = Some((Site::Pause, Inject::WallJump));
+        owner.short_pause(None, None);
+        owner.wire.action = Some((Site::AfterWait, Inject::WallJump));
+
+        assert!(owner.sample(Site::AfterWait).is_some());
+        assert_eq!(owner.count, count + 1);
+        assert_eq!(owner.stop, None);
+    }
+}
+
+#[test]
+fn pause_signal_yields_to_fault_at_the_owner_return_sample() {
+    let mut owner = Owner::new(66);
+    owner.turn();
+    owner.wire.action = Some((Site::Pause, Inject::PauseSignalThenFault(ClockKind::Awake)));
+    owner.wait(true, None);
+
+    assert!(owner.wire.action.is_none());
+    assert!(owner.events.contains(&Event::At(Site::AfterWait)));
+    assert_eq!(owner.stop, Some(End::Clock));
 }
