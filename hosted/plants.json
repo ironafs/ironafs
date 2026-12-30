@@ -288,5 +288,15 @@
       "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
     ],
     "expect": "lab-parent-limit-one: startup returned"
+  },
+  {
+    "name": "quiet-last-wake-traffic",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/idle.rs",
+    "old": "        let result = self.link.receive(bytes);",
+    "new": "        let result = if {\n            let state = lock(&self.meter.state);\n            state.end.is_some() && state.received == 0\n        } {\n            let packet = crate::model::packet(\n                super::super::callback_trace::UNANSWERED_QUESTION,\n                1, 1, 5, &205_u32.to_be_bytes(),\n            );\n            let endpoints = fs::read_to_string(self.meter.signals.join(\"peers\")).unwrap();\n            let (_, file) = endpoints.split_once('\\n').unwrap();\n            let file: std::net::SocketAddrV4 = file.parse().unwrap();\n            bytes[..packet.len()].copy_from_slice(&packet);\n            Io::Accepted(Received {\n                len: packet.len(), cut: false, local: crate::LINK_ENDPOINT,\n                peer: Peer(file.into()),\n            })\n        } else {\n            self.link.receive(bytes)\n        };",
+    "cases": [
+      "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
+    ],
+    "expect": "quiet transport traffic: 1 receives"
   }
 ]
