@@ -414,10 +414,10 @@ impl<D: Datagram> Owner<'_, D> {
             if self.stopped().is_some() {
                 return Ok(result);
             }
-            let Ok(repeated) = self.outgoing_attempt(action, bytes) else {
-                return Ok(result);
+            result = match self.outgoing_attempt(action, bytes) {
+                Err(()) if self.stopped().is_some() => return Ok(result),
+                repeated => repeated?,
             };
-            result = repeated;
             match result {
                 Io::Accepted(()) => {}
                 Io::Error(kind) => self.hint(kind),

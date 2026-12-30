@@ -1035,29 +1035,30 @@ fn lab_destination_refusal_is_terminal_without_counting_a_socket_error() {
 
 #[test]
 fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
-    let site = Site::new();
-    let mut owner = owner(&site, MARK);
-    begin(&mut owner, Server::File, FILE);
-    owner.io.refuse_at = Some(1);
-    owner.io.outcomes.push_back(Attempt {
-        result: Io::Error(ErrorKind::Interrupted),
-        after: Change::None,
-        after_sample: Change::None,
-    });
-    owner.turn();
-    assert_eq!(owner.io.attempted.len(), 1);
-    assert_eq!(owner.io.refused, 1);
-    assert_eq!(owner.hints, 1);
-    assert!(owner.take().is_none());
-    owner.io.refuse_at = None;
-    let (mut received, _) = queued_call(owner.local);
-    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
-    received.len = reply.len();
-    owner.io.input.push_back((received, reply));
-    owner.turn();
-    let result = owner.take().unwrap().unwrap();
-    assert_eq!(result.reply.bytes, b"done");
-    assert!(result.ticket.is_some());
+    for idle in [false, true] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        if idle {
+            owner = owner
+                .with_idle_service(std::sync::Arc::new(Flag::default()))
+                .unwrap();
+        }
+        begin(&mut owner, Server::File, FILE);
+        owner.io.refuse_at = Some(1);
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::Error(ErrorKind::Interrupted),
+            after: Change::None,
+            after_sample: Change::None,
+        });
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 1);
+        assert_eq!(owner.io.refused, 1);
+        assert_eq!(owner.hints, 1);
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            rpc(NotSentCause::Admission, true)
+        );
+    }
 }
 
 #[test]
