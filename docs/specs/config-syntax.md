@@ -14,6 +14,9 @@ Sections keep their numbers once the specification is reviewed.
 
 ## 1. What this implements
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) uses this syntax
+with one settings file and its own key and source rules.
+
 - **ADR 0004, O18, point 1** (Working): "The format is a strict subset of
   TOML, parsed by our own code (rule 21): `ironafs.toml` plus
   `ironafs.d/*.toml` drop-ins."

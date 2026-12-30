@@ -36,6 +36,9 @@ the caps, the time fields, and the tests.
 
 ## 1. What this implements
 
+The personal build of [ADR 0020](../adr/0020-personal-read-only-mount.md) sends no keepalives and
+earns no callback trust.
+
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR):
 
 > **Untrusted input everywhere:** fileserver replies, callbacks, XDR,
