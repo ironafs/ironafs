@@ -55,14 +55,14 @@ impl Meter {
         }
     }
 
-    fn returned(&self, full_slice: bool) {
+    fn returned(&self, mount_timed_out: bool) {
         let mut state = lock(&self.state);
         if state.done {
             return;
         }
         let now = self.clock.awake().unwrap();
         if state.start.is_none() {
-            if !full_slice {
+            if !mount_timed_out {
                 return;
             }
             let mut armed = lock(&self.armed);
@@ -105,10 +105,12 @@ impl Meter {
         let cpu = end.0 - before.0;
         let voluntary = end.1 - before.1;
         let preemptions = end.2 - before.2;
-        println!(
-            "quiet owner: awake {elapsed:?}, boot {boot_elapsed:?}, actual wait returns {}, CPU {cpu} ns, voluntary switches {voluntary}, involuntary switches {preemptions}",
+        let figures = format!(
+            "quiet owner: awake {elapsed:?}, boot {boot_elapsed:?}, actual wait returns {}, CPU {cpu} ns, voluntary switches {voluntary}, involuntary switches {preemptions}\n",
             state.returns
         );
+        print!("{figures}");
+        fs::write(self.signals.join("quiet-owner.log"), figures).unwrap();
         assert!(
             elapsed <= Duration::from_millis(60_500),
             "late sample: {elapsed:?}"
@@ -204,8 +206,7 @@ impl Datagram for MeasuredLink<'_> {
     }
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {
         let result = self.link.wait_mount(timeout_ms);
-        self.meter
-            .returned(result == Ok(WaitMount::TimedOut) && timeout_ms >= 249);
+        self.meter.returned(result == Ok(WaitMount::TimedOut));
         result
     }
 }
@@ -320,9 +321,11 @@ fn mount_lab_quiet_minute_stays_within_idle_budget() {
     let mut command = test_command("mount::tests::kernel::idle::measured_server");
     command.env(ACTION, "quiet-server").stdin(Stdio::null());
     let mut server = Some(fixture.spawn(&mut command, true, true));
+    let mut request = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         fixture.wait_until_mounted();
-        let output = request_output(fixture.stat());
+        request = Some(fixture.stat());
+        let output = retained_output(&mut request, REQUEST_WAIT);
         assert!(output.status.success(), "{output:?}");
         let packets = peers.packet_count();
         fixture.mark("quiet-armed");
@@ -330,37 +333,18 @@ fn mount_lab_quiet_minute_stays_within_idle_budget() {
             ("quiet-started", WITNESS_WAIT),
             ("quiet-measured", Duration::from_secs(90)),
         ] {
-            assert!(
-                poll_awake(bound, || {
-                    if server.as_mut().unwrap().child.try_wait().unwrap().is_some() {
-                        let output = output_for(server.take().unwrap(), WITNESS_WAIT);
-                        panic!(
-                            "quiet server ended before {name}: {}\nstdout:\n{}\nstderr:\n{}",
-                            output.status,
-                            String::from_utf8_lossy(&output.stdout),
-                            String::from_utf8_lossy(&output.stderr)
-                        );
-                    }
-                    fixture.signals.join(name).exists()
-                }),
-                "missing fixture signal {name}"
-            );
+            fixture.wait_for_server(&mut server, name, bound);
         }
         assert_eq!(packets, peers.packet_count(), "traffic during quiet window");
-        let output = request_output(fixture.stat());
+        request = Some(fixture.stat());
+        let output = retained_output(&mut request, REQUEST_WAIT);
         assert!(output.status.success(), "{output:?}");
         fixture.unmount(&[]);
-        let output = output_for(server.take().unwrap(), WITNESS_WAIT);
+        let output = retained_output(&mut server, WITNESS_WAIT);
         println!("{}", String::from_utf8_lossy(&output.stdout));
         assert!(output.status.success(), "{output:?}");
     }));
-    if let Some(mut server) = server {
-        let _ = server.child.kill();
-        let _ = server.child.wait();
-    }
-    if is_mounted(&fixture.mount).unwrap() {
-        fixture.outside_unmount();
-    }
+    fixture.cleanup([server, request]);
     if let Err(failure) = result {
         std::panic::resume_unwind(failure);
     }

@@ -211,7 +211,9 @@ impl Peers {
             .map(|socket| socket.local_addr().unwrap().to_string())
     }
 
+    #[track_caller]
     pub(super) fn packet_count(&self) -> usize {
+        self.fence();
         lock(&self.trace).packets.len()
     }
 
@@ -400,16 +402,7 @@ impl Peers {
             );
         }
         thread::sleep(Duration::from_millis(100));
-        for socket in &self.sockets {
-            assert_eq!(
-                socket
-                    .send_to(QUIET_FENCE, socket.local_addr().unwrap())
-                    .unwrap(),
-                QUIET_FENCE.len()
-            );
-        }
-        assert!(poll_awake(WITNESS_WAIT, || lock(&self.trace).quiet_fences
-            == self.sockets.len()));
+        self.fence();
         let trace = lock(&self.trace);
         for socket in &self.sockets {
             let port = socket.local_addr().unwrap().port();
@@ -445,6 +438,21 @@ impl Peers {
             .map(|packet| packet.awake_received_by)
             .max()
             .unwrap()
+    }
+
+    #[track_caller]
+    fn fence(&self) {
+        let before = lock(&self.trace).quiet_fences;
+        for socket in &self.sockets {
+            assert_eq!(
+                socket
+                    .send_to(QUIET_FENCE, socket.local_addr().unwrap())
+                    .unwrap(),
+                QUIET_FENCE.len()
+            );
+        }
+        assert!(poll_awake(WITNESS_WAIT, || lock(&self.trace).quiet_fences
+            == before + self.sockets.len()));
     }
 }
 
