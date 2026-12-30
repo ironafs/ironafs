@@ -8,7 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     os::unix::{fs::PermissionsExt as _, process::ExitStatusExt as _},
     path::{Path, PathBuf},
-    process::{Child, Output},
+    process::Output,
 };
 
 use ironafs_clock::SystemClock;
@@ -133,16 +133,14 @@ impl Fixture {
         }
     }
 
-    fn stat(&self) -> std::process::Child {
+    fn stat(&self) -> CapturedChild {
         let mut command = user_command(UID, GID);
         command
             .arg("/usr/bin/stat")
             .arg(&self.mount)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
+            .stdout(Stdio::null());
+        CapturedChild::spawn_stderr_in(self.root(), &mut command)
     }
 
     fn outside_unmount(&self) {
@@ -152,7 +150,8 @@ impl Fixture {
     #[track_caller]
     fn unmount(&self, flags: &[&str]) {
         let unmount = || {
-            let child = Command::new("/usr/bin/timeout")
+            let mut command = Command::new("/usr/bin/timeout");
+            command
                 .args([
                     "--signal=KILL",
                     "5s",
@@ -163,11 +162,8 @@ impl Fixture {
                 .args(flags)
                 .arg("--")
                 .arg(&self.mount)
-                .env("LC_ALL", "C")
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            bounded_output(child)
+                .env("LC_ALL", "C");
+            bounded_output(CapturedChild::spawn_stderr_in(self.root(), &mut command))
         };
         let mut output = unmount();
         if flags.is_empty() {
@@ -188,12 +184,20 @@ impl Fixture {
     }
 
     fn mount_tmpfs(&self) {
-        let command = Command::new("/usr/bin/mount")
+        let mut command = Command::new("/usr/bin/mount");
+        command
             .args(["--internal-only", "-t", "tmpfs", "tmpfs"])
-            .arg(&self.mount)
-            .spawn()
-            .unwrap();
-        assert!(bounded_output(command).status.success());
+            .arg(&self.mount);
+        assert!(
+            bounded_output(CapturedChild::spawn_in(
+                self.root(),
+                &mut command,
+                false,
+                false
+            ))
+            .status
+            .success()
+        );
         assert!(is_mounted(&self.mount).unwrap());
     }
 }
@@ -366,22 +370,18 @@ fn awake_until(clock: &SystemClock, bound: Duration) -> AwakeInstant {
 }
 
 #[track_caller]
-fn output_until(
-    child: impl Into<CapturedChild>,
-    clock: &SystemClock,
-    until: AwakeInstant,
-) -> Output {
+fn output_until(child: CapturedChild, clock: &SystemClock, until: AwakeInstant) -> Output {
     bounded_output_while(child, || clock.awake().unwrap() < until)
 }
 
 #[track_caller]
-fn output_for(child: impl Into<CapturedChild>, bound: Duration) -> Output {
+fn output_for(child: CapturedChild, bound: Duration) -> Output {
     let clock = SystemClock::polling();
     output_until(child, &clock, awake_until(&clock, bound))
 }
 
 #[track_caller]
-fn request_output(child: Child) -> Output {
+fn request_output(child: CapturedChild) -> Output {
     output_for(child, REQUEST_WAIT)
 }
 
@@ -427,15 +427,15 @@ fn assert_no_device_in_parent(parent: &mut CapturedChild, bound: Duration) {
 
 /// Observes the fixture's stat sleeping while startup still withholds INIT.
 #[track_caller]
-fn wait_for_blocked_stat(reader: &mut std::process::Child) {
-    let status_file = format!("/proc/{}/status", reader.id());
+fn wait_for_blocked_stat(reader: &mut CapturedChild) {
+    let status_file = format!("/proc/{}/status", reader.child.id());
     let executable = fs::canonicalize("/usr/bin/stat").unwrap();
     let basename = executable.file_name().unwrap().to_str().unwrap();
     let mut seen = 0;
     assert!(
         poll_awake(WITNESS_WAIT, || {
             assert!(
-                reader.try_wait().unwrap().is_none(),
+                reader.child.try_wait().unwrap().is_none(),
                 "stat left before mount startup"
             );
             // The task name can be that of the multicall binary.
@@ -461,11 +461,18 @@ fn kill_serving_process(fixture: &Fixture) {
         .unwrap()
         .parse::<u32>()
         .unwrap();
-    let child = Command::new("/usr/bin/kill")
-        .args(["-KILL", &pid.to_string()])
-        .spawn()
-        .unwrap();
-    assert!(bounded_output(child).status.success());
+    let mut command = Command::new("/usr/bin/kill");
+    command.args(["-KILL", &pid.to_string()]);
+    assert!(
+        bounded_output(CapturedChild::spawn_in(
+            fixture.root(),
+            &mut command,
+            false,
+            false
+        ))
+        .status
+        .success()
+    );
 }
 
 #[test]
@@ -551,17 +558,31 @@ fn isolation_is_checked() {
     let here = fs::read_link("/proc/self/ns/mnt").unwrap();
     let refused = run_parent(&fixture.mount, here.as_os_str(), IDS, &program, &[]);
     assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    let status = Command::new("/usr/bin/mount")
-        .args(["--make-shared", "/"])
-        .spawn()
-        .unwrap();
-    assert!(bounded_output(status).status.success());
+    let mut make_shared = Command::new("/usr/bin/mount");
+    make_shared.args(["--make-shared", "/"]);
+    assert!(
+        bounded_output(CapturedChild::spawn_in(
+            fixture.root(),
+            &mut make_shared,
+            false,
+            false
+        ))
+        .status
+        .success()
+    );
     let refused = run_parent(&fixture.mount, &fixture.outside, IDS, &program, &[]);
-    let status = Command::new("/usr/bin/mount")
-        .args(["--make-private", "/"])
-        .spawn()
-        .unwrap();
-    assert!(bounded_output(status).status.success());
+    let mut make_private = Command::new("/usr/bin/mount");
+    make_private.args(["--make-private", "/"]);
+    assert!(
+        bounded_output(CapturedChild::spawn_in(
+            fixture.root(),
+            &mut make_private,
+            false,
+            false
+        ))
+        .status
+        .success()
+    );
     assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_eq!(parent_status(fixture.parent("privileged")), 77);
@@ -599,15 +620,15 @@ fn mount_ends_before_accounts() {
         if action == "idle" {
             assert_client_failed(&request_output(fixture.stat()));
         }
-        let mut session = user_command(UID + 1, GID + 1)
+        let mut session_cmd = user_command(UID + 1, GID + 1);
+        session_cmd
             .arg(env::current_exe().unwrap())
             .args(["--exact", "mount::tests::kernel::session_case"])
-            .env(ACTION, "session")
-            .spawn()
-            .unwrap();
+            .env(ACTION, "session");
+        let mut session = CapturedChild::spawn_in(fixture.root(), &mut session_cmd, false, false);
         fixture.wait_for("session-live");
         assert!(is_mounted(&fixture.mount).unwrap());
-        assert!(session.try_wait().unwrap().is_none());
+        assert!(session.child.try_wait().unwrap().is_none());
         if action == "killed" {
             kill_serving_process(&fixture);
             assert_eq!(parent_status(parent), 137);

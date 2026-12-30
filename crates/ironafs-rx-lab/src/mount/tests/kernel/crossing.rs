@@ -25,7 +25,7 @@ fn start(action: &str) -> (Fixture, CapturedChild) {
     (fixture, parent)
 }
 
-fn python(fixture: &Fixture, script: &str, words: &[&str]) -> Child {
+fn python(fixture: &Fixture, script: &str, words: &[&str]) -> CapturedChild {
     let mut args = vec![
         OsStr::new("-c"),
         OsStr::new(script),

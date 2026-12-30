@@ -603,8 +603,8 @@ test: mount::parent::tests::f98b_hung_force_command_stops_at_each_bound_and_name
 
 guard: detach poll keeps its ordinary awake bound
 file: crates/ironafs-rx-lab/src/mount/parent.rs
-anchor: self.limit.saturating_sub(self.spent())
-change: self.limit.saturating_sub(self.spent()).max(STEP)
+anchor: self.limit.saturating_sub(self.elapsed)
+change: self.limit.saturating_sub(self.elapsed).max(STEP)
 package: ironafs-rx-lab
 test: mount::parent::tests::f98c_ordinary_umount_timeout_fails_and_names_unreaped_even_if_lazy_succeeds
 

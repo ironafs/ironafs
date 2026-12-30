@@ -69,7 +69,7 @@ fn timed_parent(fixture: &Fixture, action: &str) -> CapturedChild {
     CapturedChild::spawn_in(fixture.root(), &mut command, true, true)
 }
 
-fn timed_reader(fixture: &Fixture, action: &str) -> Child {
+fn timed_reader(fixture: &Fixture, action: &str) -> CapturedChild {
     match action {
         "release" | "silent" | "drain" => launch(
             UID,
@@ -88,7 +88,7 @@ fn timed_reader(fixture: &Fixture, action: &str) -> Child {
 }
 
 #[track_caller]
-fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut Child>) {
+fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut CapturedChild>) {
     let pid = witnessed_pid(fixture, "child-pid");
     let clock = SystemClock::polling();
     let mark = BootDeadline::at(fixture.sending_mark().unwrap());
@@ -98,7 +98,7 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
         mark.remaining(clock.boot().unwrap()) <= Duration::from_secs(1)
     }));
     let child_ended = process_ended(pid);
-    let reader_status = reader.map(Child::try_wait);
+    let reader_status = reader.map(|child| child.child.try_wait());
     assert!(
         !mark.remaining(clock.boot().unwrap()).is_zero(),
         "{action}: test woke too late to check liveness before the mark"
@@ -169,8 +169,9 @@ fn timed_child(
     times: [String; 3],
     device: Stdio,
     parent_pipe: Stdio,
-) -> Child {
-    user_command(UID, GID)
+) -> CapturedChild {
+    let mut command = user_command(UID, GID);
+    command
         .arg(fixture.mount.parent().unwrap().join(PROGRAM))
         .arg("serve-cutoff-models")
         .args([UID.to_string(), GID.to_string()])
@@ -178,10 +179,8 @@ fn timed_child(
         .arg(action)
         .args(times)
         .stdin(device)
-        .stdout(parent_pipe)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stdout(parent_pipe);
+    CapturedChild::spawn_stderr_in(fixture.root(), &mut command)
 }
 
 #[test]
@@ -287,7 +286,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
             }
             if action == "killed" {
                 assert!(
-                    reader.try_wait().unwrap().is_none(),
+                    reader.child.try_wait().unwrap().is_none(),
                     "{action}: reader already ended"
                 );
                 kill_serving_process(&fixture);
@@ -367,11 +366,11 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
     let read = request_output(fixture.stat());
     assert!(read.status.success(), "{read:?}");
     fixture.wait_for("mounted");
-    let unmount = Command::new("/usr/bin/umount")
+    let mut unmount_cmd = Command::new("/usr/bin/umount");
+    unmount_cmd
         .args(["--internal-only", "--no-canonicalize", "--"])
-        .arg(&fixture.mount)
-        .spawn()
-        .unwrap();
+        .arg(&fixture.mount);
+    let unmount = CapturedChild::spawn_in(fixture.root(), &mut unmount_cmd, false, false);
     let output = output_for(parent, TIMED_WAIT);
     let unmount = output_for(unmount, TIMED_WAIT);
     let last = fs::read_to_string(fixture.signals.join("last-opcode")).unwrap();
@@ -442,7 +441,7 @@ fn parent_loss_inside_namespace() {
     let helper = (action == "helper").then(|| witnessed_pid(&fixture, "helper-pid"));
     if let Some(reader) = &mut pending {
         assert!(
-            reader.try_wait().unwrap().is_none(),
+            reader.child.try_wait().unwrap().is_none(),
             "{action}: reader already ended"
         );
     }
@@ -452,11 +451,18 @@ fn parent_loss_inside_namespace() {
     let (timely, ..) = assert_parent_loss(&fixture, &mut parent, pid, &action);
     if let Some(pid) = helper {
         assert!(!process_ended(pid));
-        let kill = Command::new("/usr/bin/kill")
-            .args(["-KILL", &pid.to_string()])
-            .spawn()
-            .unwrap();
-        assert!(bounded_output(kill).status.success());
+        let mut kill = Command::new("/usr/bin/kill");
+        kill.args(["-KILL", &pid.to_string()]);
+        assert!(
+            bounded_output(CapturedChild::spawn_in(
+                fixture.root(),
+                &mut kill,
+                false,
+                false
+            ))
+            .status
+            .success()
+        );
         assert!(poll_awake(WITNESS_WAIT, || process_ended(pid)));
     }
     if let Some(reader) = pending {
@@ -551,7 +557,8 @@ fn parent_death_ends_idle_busy_and_blocked_child_with_helper_alive() {
             let directory = root.join(format!("{action}-{attempt}"));
             fs::create_dir(&directory).unwrap();
             fs::copy(root.join(PROGRAM), directory.join(PROGRAM)).unwrap();
-            let child = Command::new("/usr/bin/unshare")
+            let mut command = Command::new("/usr/bin/unshare");
+            command
                 .args([
                     "--mount",
                     "--propagation",
@@ -570,12 +577,11 @@ fn parent_death_ends_idle_busy_and_blocked_child_with_helper_alive() {
                 ])
                 .env(DIR, &directory)
                 .env(OUTSIDE, &here)
-                .env(ACTION, action)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            output_for(child, TIMED_WAIT)
+                .env(ACTION, action);
+            output_for(
+                CapturedChild::spawn_in(root, &mut command, true, true),
+                TIMED_WAIT,
+            )
         });
     }
 }

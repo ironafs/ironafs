@@ -146,6 +146,8 @@ struct StubProcess<'a> {
     exit_after: Option<(Duration, ChildEnd)>,
     elapsed: Rc<RefCell<Duration>>,
     fail_try_wait_at_call: Option<usize>,
+    fail_try_wait_second_call: Option<usize>,
+    fail_kill: bool,
     advance_on_try_wait: Option<(usize, Duration)>,
     try_wait_calls: usize,
     reaped: bool,
@@ -163,6 +165,8 @@ impl StubProcess<'static> {
             exit_after: None,
             elapsed,
             fail_try_wait_at_call: None,
+            fail_try_wait_second_call: None,
+            fail_kill: false,
             advance_on_try_wait: None,
             try_wait_calls: 0,
             reaped: false,
@@ -209,7 +213,9 @@ impl SupervisedProcess for StubProcess<'_> {
             }
             *self.elapsed.borrow_mut() += delta;
         }
-        if self.fail_try_wait_at_call == Some(self.try_wait_calls) {
+        if self.fail_try_wait_at_call == Some(self.try_wait_calls)
+            || self.fail_try_wait_second_call == Some(self.try_wait_calls)
+        {
             self.log.borrow_mut().push(Event::FaultInjected);
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "wait error"));
         }
@@ -243,6 +249,12 @@ impl SupervisedProcess for StubProcess<'_> {
                 self.log.borrow_mut().push(Event::CommandKill(*kind));
             }
         }
+        if self.fail_kill {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "kill error",
+            ));
+        }
         Ok(())
     }
 }
@@ -252,6 +264,8 @@ struct CommandSpec {
     kind: DetachKind,
     name: String,
     exit_after: Option<(Duration, ChildEnd, bool)>,
+    fail_spawn: bool,
+    fail_kill: bool,
     fail_try_wait_at_call: Option<usize>,
     advance_on_try_wait: Option<(usize, Duration)>,
     spawn_cost: Duration,
@@ -267,6 +281,8 @@ impl CommandSpec {
             kind,
             name: format!("{} (pid 2001)", kind.label()),
             exit_after: Some((after, end, removes_mount)),
+            fail_spawn: false,
+            fail_kill: false,
             fail_try_wait_at_call: None,
             advance_on_try_wait: None,
             spawn_cost: Duration::ZERO,
@@ -278,6 +294,8 @@ impl CommandSpec {
             kind,
             name: format!("{} (pid {pid})", kind.label()),
             exit_after: None,
+            fail_spawn: false,
+            fail_kill: false,
             fail_try_wait_at_call: None,
             advance_on_try_wait: None,
             spawn_cost: Duration::ZERO,
@@ -368,6 +386,9 @@ impl<'a> ParentOps for StubOps<'a> {
             self.clock.advance(spec.spawn_cost).unwrap();
             *self.elapsed.borrow_mut() += spec.spawn_cost;
         }
+        if spec.fail_spawn {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "spawn failed"));
+        }
         let (exit_after, removes_mount) = match spec.exit_after {
             Some((after, end, removes)) => (Some((after, end)), removes),
             None => (None, false),
@@ -386,6 +407,8 @@ impl<'a> ParentOps for StubOps<'a> {
             exit_after,
             elapsed: Rc::clone(&self.elapsed),
             fail_try_wait_at_call: spec.fail_try_wait_at_call,
+            fail_try_wait_second_call: None,
+            fail_kill: spec.fail_kill,
             advance_on_try_wait: spec.advance_on_try_wait,
             try_wait_calls: 0,
             reaped: false,
@@ -2155,8 +2178,8 @@ fn f98b_failed_sample_after_forced_completion_runs_final_look_without_resampling
     let base = new_clock();
     let times = custom_times(&base, Duration::from_millis(10), Duration::from_secs(30));
     // Sample 1: child loop at t=0; Sample 2: child loop at mark (t=10 ms);
-    // Sample 3: pre-poll sample in wait_cutoff_detach; Sample 4: post-completion sample.
-    let clock = FailSampleClock::new(&base, 4);
+    // Sample 3: post-completion sample in wait_cutoff_detach.
+    let clock = FailSampleClock::new(&base, 3);
     let log = Rc::new(RefCell::new(Vec::new()));
     let elapsed = Rc::new(RefCell::new(Duration::ZERO));
     let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
@@ -2190,7 +2213,7 @@ fn f98b_failed_sample_after_forced_completion_runs_final_look_without_resampling
     );
     assert_eq!(
         clock.sample_calls(),
-        4,
+        3,
         "must not take another clock sample after the post-completion sample fails"
     );
     let events = log.borrow();
@@ -2202,6 +2225,16 @@ fn f98b_failed_sample_after_forced_completion_runs_final_look_without_resampling
         &events[reap_pos + 1..],
         &[Event::ChildTryWait, Event::MountTableRead],
         "after post-completion sample failure, only final_look child check and table confirmation may run: {events:?}"
+    );
+    let diag = diagnostics(&report.detach);
+    assert!(
+        diag.contains("detach was not proved before the run end"),
+        "missing timely proof must be written even when child is unreaped: {diag}"
+    );
+    assert!(
+        crate::mount::tests::validate_cut_off_diagnostic(&format!("{diag}mount failed: cut off\n"))
+            .is_err(),
+        "fixture reader must refuse missing timely-detach proof: {diag}"
     );
 }
 
@@ -2243,4 +2276,528 @@ fn f98c_ordinary_failed_initial_full_sample_uses_awake_clock_for_slow_launch() {
     );
     assert!(!report.detach.timely);
     assert!(diagnostics(&report.detach).contains("detach timed out"));
+}
+
+fn sleeps_since_spawn(log: &Log, kind: DetachKind, stop_at_kill: bool) -> Vec<Duration> {
+    let events = log.borrow();
+    let start = events
+        .iter()
+        .position(|e| matches!(e, Event::SpawnDetach(k, _) if *k == kind))
+        .unwrap();
+    let end = if stop_at_kill {
+        events
+            .iter()
+            .position(|e| matches!(e, Event::CommandKill(k) if *k == kind))
+            .unwrap()
+    } else {
+        events.len()
+    };
+    events[start..end]
+        .iter()
+        .filter_map(|e| match e {
+            Event::Sleep(step) => Some(*step),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn f98c_slow_launch_then_persistent_boot_failure_stays_within_awake_budget() {
+    // Subcase 1: slow launch (9.99 s), then boot reads fail for good while awake works.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::child_exits_after(
+        Rc::clone(&log),
+        Rc::clone(&elapsed),
+        Duration::ZERO,
+        ChildEnd::Success,
+    );
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3201);
+    ordinary.spawn_cost = Duration::from_millis(9_980);
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(
+        DetachKind::Lazy,
+        Duration::from_millis(10),
+        true,
+    ));
+    ops.on_sleep(|count, step, clock, _, _| {
+        clock.advance(step).unwrap();
+        if count == 1 {
+            // After 9.99 s total, boot reads fail for good while awake stays available.
+            clock.set_failing(ClockKind::Boot, true);
+        }
+    });
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::Failed);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(report.detach.timed_out);
+    assert!(!report.detach.timely);
+    assert_eq!(
+        sleeps_since_spawn(&log, DetachKind::Ordinary, true),
+        [Duration::from_millis(10), Duration::from_millis(10)],
+        "ordinary cleanup must stop at 10 s total, not restart from 0 after boot failure"
+    );
+
+    // Subcase 2: slow launch (9.99 s), then both boot and awake fail for good.
+    for (fail_before_spawn, fail_awake, spawn_ms, want_sleeps) in [
+        (false, true, 9_980, vec![10, 10]),
+        (true, false, 9_990, vec![10]),
+    ] {
+        let clock = new_clock();
+        let end = BootDeadline::after(clock.boot().unwrap(), Duration::from_secs(30)).unwrap();
+        if fail_before_spawn {
+            clock.set_failing(ClockKind::Boot, true);
+        }
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+        let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3202);
+        ordinary.spawn_cost = Duration::from_millis(spawn_ms);
+        ops.push_command(ordinary);
+        ops.push_command(CommandSpec::exits(
+            DetachKind::Lazy,
+            Duration::from_millis(10),
+            true,
+        ));
+        if fail_awake {
+            ops.on_sleep(|count, step, clock, _, _| {
+                clock.advance(step).unwrap();
+                if count == 1 {
+                    clock.set_failing(ClockKind::Boot, true);
+                    clock.set_failing(ClockKind::Awake, true);
+                }
+            });
+        }
+
+        let detach = run_ordinary_detach(
+            Path::new(TARGET),
+            MOUNT_ID,
+            end,
+            RunMode::Lab.detach_wait(),
+            &clock,
+            &mut ops,
+        );
+
+        assert_eq!(detach.status, DetachStatus::Confirmed);
+        assert!(detach.timed_out);
+        assert!(!detach.timely);
+        let want: Vec<Duration> = want_sleeps.into_iter().map(Duration::from_millis).collect();
+        assert_eq!(
+            sleeps_since_spawn(&log, DetachKind::Ordinary, true),
+            want,
+            "fail_before_spawn={fail_before_spawn}, fail_awake={fail_awake}"
+        );
+    }
+}
+
+#[test]
+fn f98c_failed_launch_past_budget_latches_timeout_even_when_lazy_succeeds() {
+    // Subcase 1: launch spends the full budget and errors; lazy succeeds -> Failed, timed_out.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::child_exits_after(
+        Rc::clone(&log),
+        Rc::clone(&elapsed),
+        Duration::ZERO,
+        ChildEnd::Success,
+    );
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3301);
+    ordinary.spawn_cost = RunMode::Lab.detach_wait();
+    ordinary.fail_spawn = true;
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(
+        DetachKind::Lazy,
+        Duration::from_millis(10),
+        true,
+    ));
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::Failed);
+    assert_eq!(exit_status(&report), 1);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(report.detach.timed_out);
+    assert!(!report.detach.timely);
+    let diag = diagnostics(&report.detach);
+    assert!(diag.contains("detach timed out"), "{diag}");
+    assert!(diag.contains("umount failed to start"), "{diag}");
+
+    // Subcase 2: fast launch error in time followed by timely lazy -> still Good.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::child_exits_after(
+        Rc::clone(&log),
+        Rc::clone(&elapsed),
+        Duration::ZERO,
+        ChildEnd::Success,
+    );
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3302);
+    ordinary.fail_spawn = true;
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(
+        DetachKind::Lazy,
+        Duration::from_millis(10),
+        true,
+    ));
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::Good);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(!report.detach.timed_out);
+    assert!(report.detach.timely);
+}
+
+#[test]
+fn f98b_f98c_pending_poll_crossing_bound_does_not_sleep_again() {
+    // Cutoff loop: pending poll crossing awake bound or lab end cap sleeps nothing after spawn.
+    for (end_after, detach_wait, spawn_ms, poll_ms, want_sleeps) in [
+        (
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+            95,
+            5,
+            vec![],
+        ),
+        (
+            Duration::from_millis(20),
+            RunMode::Lab.detach_wait(),
+            5,
+            5,
+            vec![],
+        ),
+        (
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+            95,
+            3,
+            vec![2],
+        ),
+    ] {
+        let clock = new_clock();
+        let times = custom_times(&clock, Duration::from_millis(10), end_after);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+        let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+        let mut forced = CommandSpec::hung(DetachKind::ForcedLazy, 3401);
+        forced.spawn_cost = Duration::from_millis(spawn_ms);
+        forced.advance_on_try_wait = Some((1, Duration::from_millis(poll_ms)));
+        ops.push_command(forced);
+
+        let report = supervise_timed_parent(
+            Path::new(TARGET),
+            MOUNT_ID,
+            times,
+            detach_wait,
+            &clock,
+            &mut child,
+            &mut ops,
+        );
+
+        assert_eq!(report.verdict, RunVerdict::CutOff);
+        assert!(report.detach.timed_out);
+        assert!(!report.detach.timely);
+        let want: Vec<Duration> = want_sleeps.into_iter().map(Duration::from_millis).collect();
+        assert_eq!(
+            sleeps_since_spawn(&log, DetachKind::ForcedLazy, false),
+            want,
+            "cutoff loop must compute step from post-poll reading"
+        );
+    }
+
+    // Ordinary loop: pending poll crossing awake bound sleeps nothing; partial advance shrinks step.
+    for (poll_ms, want_sleeps) in [(5, vec![]), (3, vec![2])] {
+        let clock = new_clock();
+        let times = lab_times(&clock);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+        let mut child = StubProcess::child_exits_after(
+            Rc::clone(&log),
+            Rc::clone(&elapsed),
+            Duration::ZERO,
+            ChildEnd::Success,
+        );
+        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+        let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3403);
+        ordinary.spawn_cost = Duration::from_millis(95);
+        ordinary.advance_on_try_wait = Some((1, Duration::from_millis(poll_ms)));
+        ops.push_command(ordinary);
+        ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+
+        let report = supervise_timed_parent(
+            Path::new(TARGET),
+            MOUNT_ID,
+            times,
+            Duration::from_millis(100),
+            &clock,
+            &mut child,
+            &mut ops,
+        );
+
+        assert_eq!(report.verdict, RunVerdict::Failed);
+        assert!(report.detach.timed_out);
+        let want: Vec<Duration> = want_sleeps.into_iter().map(Duration::from_millis).collect();
+        assert_eq!(
+            sleeps_since_spawn(&log, DetachKind::Ordinary, true),
+            want,
+            "ordinary loop must compute step from post-poll reading"
+        );
+    }
+}
+
+#[test]
+fn f98b_dropped_lab_cap_keeps_cleanup_running_but_never_proves_timely_detach() {
+    // Subcase 1: suspend crosses lab end before cutoff; forced detach finishes in 40 ms.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::exits(
+        DetachKind::ForcedLazy,
+        Duration::from_millis(40),
+        true,
+    ));
+    ops.on_sleep(|count, step, clock, _, _| {
+        if count == 1 {
+            clock.suspend(Duration::from_secs(125)).unwrap();
+        } else {
+            clock.advance(step).unwrap();
+        }
+    });
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(!report.detach.timed_out);
+    assert!(
+        !report.detach.timely,
+        "detach past lab end must never be marked timely"
+    );
+    let diag = diagnostics(&report.detach);
+    assert!(
+        diag.contains("detach was not proved before the run end"),
+        "missing timely proof must be written even when child is unreaped: {diag}"
+    );
+    assert!(
+        crate::mount::tests::validate_cut_off_diagnostic(&format!("{diag}mount failed: cut off\n"))
+            .is_err(),
+        "fixture reader must refuse detach confirmed past lab end: {diag}"
+    );
+
+    // Subcase 2: boot doubt drops lab cap; forced detach finishes in 40 ms.
+    let clock = new_clock();
+    let times = custom_times(&clock, Duration::from_millis(10), Duration::from_millis(20));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::exits(
+        DetachKind::ForcedLazy,
+        Duration::from_millis(40),
+        true,
+    ));
+    let _ = clock.sample().unwrap();
+    clock
+        .regress(ClockKind::Boot, Duration::from_nanos(1))
+        .unwrap();
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(!report.detach.timed_out);
+    assert!(
+        !report.detach.timely,
+        "detach under boot doubt must never be marked timely"
+    );
+    let diag = diagnostics(&report.detach);
+    assert!(
+        diag.contains("detach was not proved before the run end"),
+        "missing timely proof must be written under boot doubt: {diag}"
+    );
+    assert!(
+        crate::mount::tests::validate_cut_off_diagnostic(&format!("{diag}mount failed: cut off\n"))
+            .is_err(),
+        "fixture reader must refuse detach confirmed under boot doubt: {diag}"
+    );
+}
+
+#[test]
+fn f98b_f98c_report_retains_trigger_cause_kill_error_and_final_wait_error() {
+    // Subcase 1: child wait fails at trigger, child kill fails, and both final waits fail.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    child.fail_try_wait_at_call = Some(1);
+    child.fail_try_wait_second_call = Some(2);
+    child.fail_kill = true;
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut forced = CommandSpec::hung(DetachKind::ForcedLazy, 3501);
+    forced.fail_try_wait_at_call = Some(1);
+    ops.push_command(forced);
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(report.detach.status, DetachStatus::Unconfirmed);
+    let diag = diagnostics(&report.detach);
+    assert!(
+        diag.contains("child wait failed before detach: wait error"),
+        "missing trigger child-wait cause: {diag}"
+    );
+    assert!(
+        diag.contains("child kill failed: kill error"),
+        "missing child kill error: {diag}"
+    );
+    assert!(
+        diag.contains("final umount --force --lazy wait failed: wait error"),
+        "missing final command wait error: {diag}"
+    );
+    assert!(
+        diag.contains("final child wait failed: wait error"),
+        "missing final child wait error: {diag}"
+    );
+
+    // Subcase 2: clock fails at trigger -> retains clock failure cause.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    clock.set_failing(ClockKind::Boot, true);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::hung(DetachKind::ForcedLazy, 3502));
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    let diag = diagnostics(&report.detach);
+    assert!(
+        diag.contains("clock sample failed before detach:"),
+        "missing trigger clock-failure cause: {diag}"
+    );
+
+    // Subcase 3: ordinary detach command kill fails on timeout -> retains kill error.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::child_exits_after(
+        Rc::clone(&log),
+        Rc::clone(&elapsed),
+        Duration::ZERO,
+        ChildEnd::Success,
+    );
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3503);
+    ordinary.fail_kill = true;
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        Duration::from_millis(20),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::Failed);
+    assert!(report.detach.timed_out);
+    let diag = diagnostics(&report.detach);
+    assert!(
+        diag.contains("umount kill failed: kill error"),
+        "missing ordinary kill error: {diag}"
+    );
+}
+
+#[test]
+fn write_diagnostics_ignores_failing_sink() {
+    let outcome = DetachOutcome {
+        status: DetachStatus::Confirmed,
+        timely: false,
+        timed_out: true,
+        unreaped: vec![Unreaped {
+            kind: UnreapedKind::Child,
+            name: "serving child (pid 1001)".into(),
+        }],
+        notes: vec!["clock sample failed during detach".into()],
+    };
+    let mut sink = crate::mount::limit::tests::FailingSink(io::ErrorKind::BrokenPipe);
+    outcome.write_diagnostics(Path::new(TARGET), &mut sink);
 }

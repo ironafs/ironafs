@@ -46,6 +46,8 @@ pub(super) const UID: u32 = 12_345;
 const GID: u32 = 23_456;
 const CASE: &str = "IRONAFS_MOUNT_PROCESS_CASE";
 const HOLD_DIR: &str = "IRONAFS_MOUNT_HOLD_DIR";
+const HOLD_CHILD: &str = "IRONAFS_MOUNT_HOLD_CHILD";
+const HOLD_POLLS: &str = "IRONAFS_MOUNT_HOLD_POLLS";
 const INTERVAL: Duration = Duration::from_millis(200);
 
 struct Core {
@@ -452,19 +454,13 @@ impl Drop for CapturedChild {
     }
 }
 
-impl From<Child> for CapturedChild {
-    fn from(child: Child) -> Self {
-        Self {
-            child,
-            stdout: None,
-            stderr: None,
-        }
-    }
-}
-
 impl CapturedChild {
     pub(super) fn spawn(command: &mut Command) -> Self {
         Self::spawn_in(&env::temp_dir(), command, true, true)
+    }
+
+    pub(super) fn spawn_stderr_in(dir: &Path, command: &mut Command) -> Self {
+        Self::spawn_in(dir, command, false, true)
     }
 
     pub(super) fn spawn_in(
@@ -492,21 +488,14 @@ impl CapturedChild {
     }
 
     fn finish(mut self, status: ExitStatus) -> Output {
-        let read_pipe = |pipe: Option<Box<dyn io::Read>>| {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                pipe.read_to_end(&mut bytes).unwrap();
-            }
-            bytes
-        };
-        let stdout = self.stdout.as_mut().map_or_else(
-            || read_pipe(self.child.stdout.take().map(|p| Box::new(p) as _)),
-            CaptureFile::read_all,
-        );
-        let stderr = self.stderr.as_mut().map_or_else(
-            || read_pipe(self.child.stderr.take().map(|p| Box::new(p) as _)),
-            CaptureFile::read_all,
-        );
+        let stdout = self
+            .stdout
+            .as_mut()
+            .map_or_else(Vec::new, CaptureFile::read_all);
+        let stderr = self
+            .stderr
+            .as_mut()
+            .map_or_else(Vec::new, CaptureFile::read_all);
         Output {
             status,
             stdout,
@@ -515,50 +504,44 @@ impl CapturedChild {
     }
 }
 
-/// Validates stderr from a cut-off timed parent: accepts the serving child
-/// named as unreaped at parent exit, but refuses any other unreaped process or
-/// unconfirmed/timed-out detach.
+/// Validates stderr from a cut-off timed parent: accepts only startup warnings,
+/// an optional unreaped serving child, and the required cut-off line, refusing
+/// missing timely-detach proof, clock/wait/kill failures, or any other unreaped
+/// process.
 pub(super) fn validate_cut_off_diagnostic(diagnostic: &str) -> Result<(), String> {
-    if !diagnostic.contains("mount failed: cut off\n") {
-        return Err(format!("missing cut off line: {diagnostic}"));
-    }
-    for forbidden in [
-        "detach failed",
-        "detach is unconfirmed",
-        "detach refused",
-        "detach timed out",
-        "detach was not proved",
-    ] {
-        if diagnostic.contains(forbidden) {
-            return Err(format!(
-                "unexpected {forbidden:?} in diagnostic: {diagnostic}"
-            ));
-        }
-    }
+    let mut saw_cut_off = false;
     for line in diagnostic.lines() {
-        if let Some(rest) = line.strip_prefix("unreaped process left for fixture: ")
-            && !rest.starts_with("serving child (pid ")
+        if line == "mount failed: cut off" {
+            saw_cut_off = true;
+        } else if line == "warning: the contents shown by this lab mount are not authenticated"
+            || line.starts_with("using real servers: ")
         {
+        } else if let Some(rest) = line.strip_prefix("unreaped process left for fixture: ") {
+            if !rest.starts_with("serving child (pid ") {
+                return Err(format!(
+                    "unexpected unreaped process in cutoff diagnostic: {diagnostic}"
+                ));
+            }
+        } else {
             return Err(format!(
-                "unexpected unreaped process in cutoff diagnostic: {diagnostic}"
+                "unexpected line {line:?} in cutoff diagnostic: {diagnostic}"
             ));
         }
+    }
+    if !saw_cut_off || !diagnostic.ends_with('\n') {
+        return Err(format!("missing cut off line: {diagnostic}"));
     }
     Ok(())
 }
 
 #[track_caller]
-fn bounded_output(child: impl Into<CapturedChild>) -> Output {
+fn bounded_output(child: CapturedChild) -> Output {
     let mut polls = 0..2_000;
     bounded_output_while(child, || polls.next().is_some())
 }
 
 #[track_caller]
-fn bounded_output_while(
-    child: impl Into<CapturedChild>,
-    mut may_wait: impl FnMut() -> bool,
-) -> Output {
-    let mut child = child.into();
+fn bounded_output_while(mut child: CapturedChild, mut may_wait: impl FnMut() -> bool) -> Output {
     while may_wait() {
         if let Some(status) = child.child.try_wait().unwrap() {
             return child.finish(status);
@@ -567,6 +550,64 @@ fn bounded_output_while(
     }
     let _ = child.child.kill();
     panic!("child did not end");
+}
+
+fn wait_for_witness(path: &Path, polls: usize, step: Duration) -> io::Result<()> {
+    for _ in 0..polls {
+        if path.exists() {
+            return Ok(());
+        }
+        thread::sleep(step);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("missing witness: {}", path.display()),
+    ))
+}
+
+fn run_held_grandchild_check(
+    dir: &Path,
+    grandchild_case: &str,
+    capture_stdout: bool,
+    capture_stderr: bool,
+    witness_polls: usize,
+) -> Result<Output, String> {
+    let mut command = test_command("mount::tests::hold_case");
+    command
+        .env(CASE, "held-grandchild")
+        .env(HOLD_DIR, dir)
+        .env(HOLD_CHILD, grandchild_case)
+        .env(HOLD_POLLS, witness_polls.to_string());
+    let child = if !capture_stdout && capture_stderr {
+        command.stdout(Stdio::null());
+        CapturedChild::spawn_stderr_in(dir, &mut command)
+    } else {
+        CapturedChild::spawn_in(dir, &mut command, capture_stdout, capture_stderr)
+    };
+    let output = bounded_output(child);
+    let grandchild_alive = dir.join("alive").exists();
+    let grandchild_exited = dir.join("exited").exists();
+    let _ = fs::write(dir.join("stop"), b"");
+    if !output.status.success() {
+        return Err(format!("middle process failed: {output:?}"));
+    }
+    if !grandchild_alive {
+        return Err("held grandchild never wrote alive witness".into());
+    }
+    if grandchild_exited {
+        return Err(
+            "fixture waited for held grandchild stdio to close before returning parent output"
+                .into(),
+        );
+    }
+    wait_for_witness(
+        &dir.join("exited"),
+        witness_polls,
+        Duration::from_millis(10),
+    )
+    .map_err(|error| format!("held grandchild did not write release witness: {error}"))?;
+    fs::remove_dir_all(dir).map_err(|error| format!("remove scratch dir failed: {error}"))?;
+    Ok(output)
 }
 
 fn run(case: &str) -> Output {
@@ -579,7 +620,7 @@ fn run(case: &str) -> Output {
 fn hold_case() {
     let Ok(case) = env::var(CASE) else { return };
     match case.as_str() {
-        "sleep-hold" => {
+        "sleep-hold" | "missing-release" => {
             let dir = PathBuf::from(env::var_os(HOLD_DIR).unwrap());
             fs::write(dir.join("alive"), b"").unwrap();
             let stop = dir.join("stop");
@@ -589,26 +630,31 @@ fn hold_case() {
                 }
                 thread::sleep(Duration::from_millis(25));
             }
-            fs::write(dir.join("exited"), b"").unwrap();
+            if case == "sleep-hold" {
+                fs::write(dir.join("exited"), b"").unwrap();
+            }
+            std::process::exit(0);
+        }
+        "missing-alive" => {
             std::process::exit(0);
         }
         "held-grandchild" => {
             let dir = PathBuf::from(env::var_os(HOLD_DIR).unwrap());
+            let grandchild_case = env::var(HOLD_CHILD).unwrap_or_else(|_| "sleep-hold".to_owned());
+            let polls = env::var(HOLD_POLLS)
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(200);
             let _grandchild = test_command("mount::tests::hold_case")
-                .env(CASE, "sleep-hold")
+                .env(CASE, grandchild_case)
                 .env(HOLD_DIR, &dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap();
-            let alive = dir.join("alive");
-            for _ in 0..200 {
-                if alive.exists() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
+            wait_for_witness(&dir.join("alive"), polls, Duration::from_millis(10))
+                .expect("held grandchild did not write alive witness before middle process exit");
             writeln!(io::stdout().lock(), "parent stdout").unwrap();
             writeln!(io::stderr().lock(), "parent stderr").unwrap();
             std::process::exit(0);
@@ -620,23 +666,8 @@ fn hold_case() {
 #[test]
 fn captured_parent_does_not_block_on_held_grandchild_stdio() {
     let dir = create_scratch_dir(&env::temp_dir(), "hold");
-    let mut command = test_command("mount::tests::hold_case");
-    command.env(CASE, "held-grandchild").env(HOLD_DIR, &dir);
-    let output = bounded_output(CapturedChild::spawn_in(&dir, &mut command, true, true));
-    let grandchild_exited = dir.join("exited").exists();
-    let _ = fs::write(dir.join("stop"), b"");
-    for _ in 0..40 {
-        if dir.join("exited").exists() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let _ = fs::remove_dir_all(&dir);
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        !grandchild_exited,
-        "fixture waited for held grandchild stdio to close before returning parent output"
-    );
+    let output = run_held_grandchild_check(&dir, "sleep-hold", true, true, 200).unwrap();
+    assert!(!dir.exists());
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("parent stdout\n"),
         "{output:?}"
@@ -645,6 +676,41 @@ fn captured_parent_does_not_block_on_held_grandchild_stdio() {
         String::from_utf8_lossy(&output.stderr).contains("parent stderr\n"),
         "{output:?}"
     );
+}
+
+#[test]
+fn captured_stderr_only_does_not_block_on_held_grandchild_stdio() {
+    let dir = create_scratch_dir(&env::temp_dir(), "hold-stderr");
+    let output = run_held_grandchild_check(&dir, "sleep-hold", false, true, 200).unwrap();
+    assert!(!dir.exists());
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("parent stderr\n"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn held_grandchild_test_fails_without_alive_or_release_witness() {
+    let dir = create_scratch_dir(&env::temp_dir(), "missing-alive");
+    let missing_alive = run_held_grandchild_check(&dir, "missing-alive", true, true, 20);
+    let kept = dir.exists();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        missing_alive.is_err(),
+        "test must fail when grandchild never writes alive witness: {missing_alive:?}"
+    );
+    assert!(kept, "directory must not be removed without witnesses");
+
+    let dir = create_scratch_dir(&env::temp_dir(), "missing-release");
+    let missing_release = run_held_grandchild_check(&dir, "missing-release", true, true, 20);
+    let kept = dir.exists();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        missing_release.is_err(),
+        "test must fail when grandchild never writes release witness: {missing_release:?}"
+    );
+    assert!(kept, "directory must not be removed before release witness");
 }
 
 #[test]
@@ -676,6 +742,10 @@ fn capture_file_lives_in_target_dir_and_skips_preexisting_names() {
 fn cut_off_diagnostic_accepts_unreaped_serving_child_and_rejects_unreaped_command() {
     validate_cut_off_diagnostic("mount failed: cut off\n").unwrap();
     validate_cut_off_diagnostic(
+        "warning: the contents shown by this lab mount are not authenticated\nunreaped process left for fixture: serving child (pid 1001)\nmount failed: cut off\n",
+    )
+    .unwrap();
+    validate_cut_off_diagnostic(
         "unreaped process left for fixture: serving child (pid 1001)\nmount failed: cut off\n",
     )
     .unwrap();
@@ -685,6 +755,9 @@ fn cut_off_diagnostic_accepts_unreaped_serving_child_and_rejects_unreaped_comman
         "detach refused and is unconfirmed: /tmp/mount\nmount failed: cut off\n",
         "detach timed out\nmount failed: cut off\n",
         "detach was not proved before the run end\nmount failed: cut off\n",
+        "detach was not proved before the run end\nunreaped process left for fixture: serving child (pid 1001)\nmount failed: cut off\n",
+        "clock sample failed during detach\nunreaped process left for fixture: serving child (pid 1001)\nmount failed: cut off\n",
+        "clock sample failed during detach\ndetach was not proved before the run end\nunreaped process left for fixture: serving child (pid 1001)\nmount failed: cut off\n",
         "detach failed\nmount failed: cut off\n",
         "unreaped process left for fixture: serving child (pid 1001)\n",
     ] {

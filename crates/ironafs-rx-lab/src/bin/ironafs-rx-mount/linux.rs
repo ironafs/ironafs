@@ -18,6 +18,7 @@ use ironafs_rx_lab::{
             ChildIds, run_parent, run_timed_parent, serve_lab, serve_models, serve_timed_models,
             serving_device, start_timed_child,
         },
+        report_timed_verdict,
     },
 };
 
@@ -115,10 +116,7 @@ fn timed_parent(
         mode,
         lab,
     )?;
-    if verdict == RunVerdict::Failed {
-        eprintln!("mount failed: child exit or detach did not satisfy the run limit");
-    }
-    Ok(verdict)
+    Ok(report_timed_verdict(verdict, &mut io::stderr().lock()))
 }
 
 fn invalid_argument(error: ironafs_rx_lab::BadArgument) -> io::Error {

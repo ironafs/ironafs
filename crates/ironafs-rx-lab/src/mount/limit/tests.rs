@@ -343,3 +343,75 @@ fn parent_verdict_requires_both_timely_observations_and_success() {
         );
     }
 }
+
+pub(in crate::mount) struct FailingSink(pub(in crate::mount) io::ErrorKind);
+
+impl Write for FailingSink {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(self.0, "sink write failed"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::new(self.0, "sink flush failed"))
+    }
+}
+
+#[test]
+fn final_diagnostics_ignore_sink_failure_and_preserve_exit_status() {
+    for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::StorageFull] {
+        let mut sink = FailingSink(kind);
+        write_final_diagnostic(&mut sink, format_args!("final line"));
+        assert_eq!(
+            report_timed_verdict(RunVerdict::Failed, &mut sink),
+            RunVerdict::Failed
+        );
+        assert_eq!(
+            report_timed_verdict(RunVerdict::CutOff, &mut sink),
+            RunVerdict::CutOff
+        );
+        assert_eq!(
+            report_timed_verdict(RunVerdict::Good, &mut sink),
+            RunVerdict::Good
+        );
+        assert_eq!(
+            finish_mount_result(Ok(RunVerdict::Good), &mut sink),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            finish_mount_result(Ok(RunVerdict::CutOff), &mut sink),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            finish_mount_result(Ok(RunVerdict::Failed), &mut sink),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            finish_mount_result(Err(io::Error::other("startup failed")), &mut sink),
+            ExitCode::FAILURE
+        );
+    }
+
+    let mut out = Vec::new();
+    assert_eq!(
+        report_timed_verdict(RunVerdict::Failed, &mut out),
+        RunVerdict::Failed
+    );
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "mount failed: child exit or detach did not satisfy the run limit\n"
+    );
+
+    let mut out = Vec::new();
+    assert_eq!(
+        finish_mount_result(Ok(RunVerdict::CutOff), &mut out),
+        ExitCode::FAILURE
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), "mount failed: cut off\n");
+
+    let mut out = Vec::new();
+    assert_eq!(
+        finish_mount_result(Err(io::Error::other("boom")), &mut out),
+        ExitCode::FAILURE
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), "mount failed: boom\n");
+}

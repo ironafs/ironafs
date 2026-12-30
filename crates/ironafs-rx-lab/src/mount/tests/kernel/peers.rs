@@ -278,8 +278,8 @@ impl Peers {
         fixture: &Fixture,
         after: usize,
         pid: u32,
-        request: Child,
-    ) -> Child {
+        request: CapturedChild,
+    ) -> CapturedChild {
         let port = self.sockets[1].local_addr().unwrap().port();
         self.wait_for_call(fixture, after, pid, request, |p| {
             p.port == port && p.header.starts_incoming()
@@ -292,8 +292,8 @@ impl Peers {
         fixture: &Fixture,
         after: usize,
         pid: u32,
-        request: Child,
-    ) -> Child {
+        request: CapturedChild,
+    ) -> CapturedChild {
         self.wait_for_call(fixture, after, pid, request, |p| p.second_entry)
     }
 
@@ -303,16 +303,16 @@ impl Peers {
         fixture: &Fixture,
         after: usize,
         pid: u32,
-        mut request: Child,
+        mut request: CapturedChild,
         matches: impl Fn(&Packet) -> bool,
-    ) -> Child {
+    ) -> CapturedChild {
         if poll_awake(WITNESS_WAIT, || {
             lock(&self.trace).packets.iter().skip(after).any(&matches)
         }) {
             return request;
         }
         let serving = !process_ended(pid);
-        let status = request.try_wait();
+        let status = request.child.try_wait();
         eprintln!(
             "expected request did not reach the silent peer, serving child {pid} running: {serving}, client status: {status:?}, {:?} left to mark",
             fixture.mark_left(),
@@ -331,7 +331,7 @@ impl Peers {
             }
         }
         if matches!(status, Ok(None)) {
-            let _ = request.kill();
+            let _ = request.child.kill();
         }
         let output = request_output(request);
         panic!("expected request did not reach the silent peer, client output: {output:?}");

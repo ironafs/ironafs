@@ -9,7 +9,7 @@ use std::{
         fd::{AsFd as _, OwnedFd},
         unix::net::UnixStream,
     },
-    process::{Child, Output},
+    process::Output,
     sync::{Arc, Mutex},
 };
 
@@ -358,16 +358,14 @@ pub(super) fn launch(
     gid: u32,
     program: impl AsRef<OsStr>,
     arguments: &[&OsStr],
-) -> Child {
-    user_command(uid, gid)
+) -> CapturedChild {
+    let mut command = user_command(uid, gid);
+    command
         .arg(program)
         .args(arguments)
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stdin(Stdio::null());
+    CapturedChild::spawn(&mut command)
 }
 
 pub(super) fn client(program: &str, arguments: &[&OsStr]) -> Output {
@@ -413,16 +411,13 @@ fn refused_client(trace: &Path, program: &str, arguments: &[&OsStr], expected: &
 pub(super) fn names(fixture: &Fixture, path: &Path) -> Vec<String> {
     // A full listing can exceed the capacity of a subprocess stdout pipe.
     let listed = fixture.signals.join("listed");
-    let out = request_output(
-        user_command(UID, GID)
-            .args(["/usr/bin/ls", "-1U", "--"])
-            .arg(path)
-            .env("LC_ALL", "C")
-            .stdout(Stdio::from(File::create(&listed).unwrap()))
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = user_command(UID, GID);
+    command
+        .args(["/usr/bin/ls", "-1U", "--"])
+        .arg(path)
+        .env("LC_ALL", "C")
+        .stdout(Stdio::from(File::create(&listed).unwrap()));
+    let out = request_output(CapturedChild::spawn_stderr_in(fixture.root(), &mut command));
     assert_success(&out);
     fs::read_to_string(listed)
         .unwrap()
@@ -503,14 +498,14 @@ fn probes_log(fixture: &Fixture) -> File {
         .unwrap();
     if log.metadata().unwrap().len() == 0 {
         let release = fixture.signals.join("kernel-release");
-        assert_success(&request_output(
-            user_command(UID, GID)
-                .args(["/usr/bin/uname", "-r"])
-                .stdout(Stdio::from(File::create(&release).unwrap()))
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        ));
+        let mut command = user_command(UID, GID);
+        command
+            .args(["/usr/bin/uname", "-r"])
+            .stdout(Stdio::from(File::create(&release).unwrap()));
+        assert_success(&request_output(CapturedChild::spawn_stderr_in(
+            fixture.root(),
+            &mut command,
+        )));
         let release = fs::read_to_string(release).unwrap();
         eprintln!("kernel {}", release.trim());
         log.write_all(format!("kernel {}\n", release.trim()).as_bytes())
@@ -601,17 +596,17 @@ pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
         let rpc_before = complete_lines(&trace(fixture, action, "rpc")).len();
         let mut args: Vec<_> = flags.iter().map(OsStr::new).collect();
         args.push(path.as_os_str());
-        assert_success(&request_output(
-            user_command(UID, GID)
-                .arg(program)
-                .args(&args)
-                .env("LC_ALL", "C")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        ));
+        let mut command = user_command(UID, GID);
+        command
+            .arg(program)
+            .args(&args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        assert_success(&request_output(CapturedChild::spawn_stderr_in(
+            fixture.root(),
+            &mut command,
+        )));
         wait_for_releases(fixture, action);
         let fuse = trace(fixture, action, "fuse");
         let events = complete_lines(&fuse).get(before..).unwrap();
@@ -816,24 +811,22 @@ fn file_sizes_match_digests() {
     let parent = boot(&fixture, "model-sizes");
     let copied = fixture.signals.join("copied");
     for (name, length, digest) in DIGESTS {
-        let out = request_output(
-            user_command(UID, GID)
-                .arg("/usr/bin/cat")
-                .arg(fixture.mount.join(name))
-                .stdout(Stdio::from(File::create(&copied).unwrap()))
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
+        let mut cat_cmd = user_command(UID, GID);
+        cat_cmd
+            .arg("/usr/bin/cat")
+            .arg(fixture.mount.join(name))
+            .stdout(Stdio::from(File::create(&copied).unwrap()));
+        let out = request_output(CapturedChild::spawn_stderr_in(fixture.root(), &mut cat_cmd));
         assert_success(&out);
         assert_eq!(fs::metadata(&copied).unwrap().len(), length, "{name}");
-        let out = bounded_output(
-            Command::new("/usr/bin/sha256sum")
-                .arg(&copied)
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
+        let mut sha_cmd = Command::new("/usr/bin/sha256sum");
+        sha_cmd.arg(&copied);
+        let out = bounded_output(CapturedChild::spawn_in(
+            fixture.root(),
+            &mut sha_cmd,
+            true,
+            false,
+        ));
         assert_success(&out);
         assert_eq!(
             String::from_utf8_lossy(&out.stdout)
@@ -1222,18 +1215,16 @@ fn assert_dump_ids(stdout: &[u8]) {
     }
 }
 
-fn io_process(mode: &str, uid: u32, gid: u32, stream: Option<UnixStream>) -> Child {
+fn io_process(mode: &str, uid: u32, gid: u32, stream: Option<UnixStream>) -> CapturedChild {
     let mut command = user_command(uid, gid);
     command
         .arg(env::current_exe().unwrap())
         .args(["--exact", IO_CHILD, "--nocapture"])
-        .env(IO_MODE, mode)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env(IO_MODE, mode);
     if let Some(stream) = stream {
         command.stdin(Stdio::from(OwnedFd::from(stream)));
     }
-    command.spawn().unwrap()
+    CapturedChild::spawn(&mut command)
 }
 
 #[test]
@@ -1313,7 +1304,8 @@ fn busy_mount_detaches_lazily() {
     let held = ironafs_os::receive_fd(&receive).unwrap();
     assert_success(&request_output(opener));
 
-    let ordinary = Command::new("/usr/bin/timeout")
+    let mut ordinary = Command::new("/usr/bin/timeout");
+    ordinary
         .args([
             "--signal=KILL",
             "5s",
@@ -1322,10 +1314,18 @@ fn busy_mount_detaches_lazily() {
             "--no-canonicalize",
             "--",
         ])
-        .arg(&fixture.mount)
-        .spawn()
-        .unwrap();
-    assert_eq!(bounded_output(ordinary).status.code(), Some(32));
+        .arg(&fixture.mount);
+    assert_eq!(
+        bounded_output(CapturedChild::spawn_in(
+            fixture.root(),
+            &mut ordinary,
+            false,
+            false
+        ))
+        .status
+        .code(),
+        Some(32)
+    );
     assert!(is_mounted(&fixture.mount).unwrap());
     kill_serving_process(&fixture);
     assert_eq!(parent_status(parent), 137);
@@ -1351,7 +1351,7 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
     fixture.wait_for("second-reading");
     let task = fs::read_to_string(fixture.signals.join("second-task")).unwrap();
     let waited = poll_awake(WITNESS_WAIT, || {
-        assert!(second.try_wait().unwrap().is_none());
+        assert!(second.child.try_wait().unwrap().is_none());
         fs::read_to_string(format!("/proc/{task}/status"))
             .unwrap()
             .lines()
@@ -1359,15 +1359,17 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
     });
     assert!(waited, "second reader did not queue");
     assert!(
-        first.try_wait().unwrap().is_none(),
+        first.child.try_wait().unwrap().is_none(),
         "first read ended before the interrupt"
     );
-    assert_success(&bounded_output(
-        Command::new("/usr/bin/kill")
-            .args(["-INT", &second.id().to_string()])
-            .spawn()
-            .unwrap(),
-    ));
+    let mut interrupt = Command::new("/usr/bin/kill");
+    interrupt.args(["-INT", &second.child.id().to_string()]);
+    assert_success(&bounded_output(CapturedChild::spawn_in(
+        fixture.root(),
+        &mut interrupt,
+        false,
+        false,
+    )));
     let first = within_queue_bound(first, &clock, started, Duration::from_secs(30));
     assert_eq!(first.status.code(), Some(110), "{first:?}");
     let second = within_queue_bound(second, &clock, started, Duration::from_secs(60));
@@ -1380,7 +1382,7 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
 /// Reap a late reader too, while still asserting the request's awake-time bound.
 #[track_caller]
 fn within_queue_bound(
-    child: Child,
+    child: CapturedChild,
     clock: &SystemClock,
     started: ironafs_time::AwakeInstant,
     bound: Duration,
@@ -1478,7 +1480,8 @@ fn f80_nested_kernel_commands_get_kinds_within_call_bounds() {
     for (index, program, args, bound) in commands {
         let ready = format!("kinds-ready-{index}");
         let go = format!("kinds-go-{index}");
-        let child = user_command(UID, GID)
+        let mut kind_cmd = user_command(UID, GID);
+        kind_cmd
             .arg("/bin/sh")
             .args([
                 "-c",
@@ -1490,11 +1493,8 @@ fn f80_nested_kernel_commands_get_kinds_within_call_bounds() {
             .arg(fixture.signals.join(&go))
             .arg(program)
             .args(args)
-            .env("LC_ALL", "C")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .env("LC_ALL", "C");
+        let child = CapturedChild::spawn_in(fixture.root(), &mut kind_cmd, true, true);
         fixture.wait_for(&ready);
         let rpc_start = complete_lines(&trace(&fixture, action, "rpc")).len();
         let fuse_start = complete_lines(&trace(&fixture, action, "fuse")).len();

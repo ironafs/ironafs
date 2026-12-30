@@ -290,18 +290,18 @@ fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
         let directory = root.join(attempt.to_string());
         fs::create_dir(&directory).unwrap();
         fs::copy(root.join(SOCKET_CHILD), directory.join(SOCKET_CHILD)).unwrap();
-        let child = Command::new("/usr/bin/unshare")
+        let mut command = Command::new("/usr/bin/unshare");
+        command
             .args(["--mount", "--propagation", "private", "--"])
             .arg(env::current_exe().unwrap())
             .args(["--exact", PARENT_LOSS, "--nocapture"])
             .env(OUTSIDE, &here)
             .env(DIR, &directory)
-            .env(ACTION, "socket-parent-loss")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = output_for(child, TIMED_WAIT);
+            .env(ACTION, "socket-parent-loss");
+        let output = output_for(
+            CapturedChild::spawn_in(root, &mut command, true, true),
+            TIMED_WAIT,
+        );
         assert!(!is_mounted(&directory.join("mount")).unwrap());
         output
     });
