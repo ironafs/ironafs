@@ -44,7 +44,7 @@ INITRD_NAME="ubuntu-24.04-server-cloudimg-amd64-initrd-generic"
 # isa-debug-exit at iobase 0xf4 with value 21 (0x15) makes QEMU exit with 2*21+1 = 43.
 EXPECTED_QEMU_EXIT=43
 GUEST_TIMEOUT_SECS=300
-KERNEL_APPEND="root=LABEL=cloudimg-rootfs ro console=ttyS0 systemd.mask=systemd-networkd-wait-online.service systemd.mask=snapd.service systemd.mask=snapd.seeded.service systemd.mask=snapd.socket"
+KERNEL_APPEND="root=LABEL=cloudimg-rootfs ro console=ttyS0 systemd.mask=systemd-networkd-wait-online.service systemd.mask=snapd.service systemd.mask=snapd.seeded.service systemd.mask=snapd.socket systemd.mask=serial-getty@ttyS0.service"
 
 plants_json="hosted/suspend/plants.json"
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/ironafs-suspend-work.XXXXXXXXXX")
