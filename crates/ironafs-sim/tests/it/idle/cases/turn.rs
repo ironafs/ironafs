@@ -478,7 +478,7 @@ fn a33_boot_doubt_purges_queue_and_resets_quota_at_boundary() {
     owner.turn();
     owner.wire.push(question(4, 2, 213));
     owner.receive();
-    assert!(owner.queued_packets().1);
+    assert!(owner.rx_state().2);
     owner.wire.inject(Inject::Regress(ClockKind::Boot));
     let from = owner.events.len();
     owner.turn();

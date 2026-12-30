@@ -91,10 +91,7 @@ impl End {
     }
 
     fn terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Cutoff | Self::Clock | Self::Exhausted | Self::Rebind
-        )
+        self.rank() > 0
     }
 }
 

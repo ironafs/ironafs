@@ -643,10 +643,6 @@ impl Owner {
         }
     }
 
-    pub(super) fn queued_packets(&self) -> (usize, bool) {
-        (self.acks, self.incoming.ready())
-    }
-
     pub(super) fn staged(&self) -> Option<ResultCode> {
         self.pending.as_ref()?.staged
     }

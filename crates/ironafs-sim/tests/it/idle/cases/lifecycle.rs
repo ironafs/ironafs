@@ -647,13 +647,13 @@ fn stop_purges_both_staged_packet_kinds() {
     owner.wire.reply();
     owner.receive();
     owner.receive();
-    assert_eq!(owner.queued_packets(), (1, true));
+    assert_eq!(owner.rx_state(), (false, 1, true));
     let from = owner.events.len();
     owner.wire.inject(Inject::Stop(End::Signal));
     owner.turn();
     assert_eq!(replies(&owner.events[from..]), []);
     assert!(!owner.events[from..].contains(&Event::Ack));
-    assert_eq!(owner.queued_packets(), (0, false));
+    assert_eq!(owner.rx_state(), (false, 0, false));
     assert!(position(&owner.events, Event::Revoked) < position(&owner.events, Event::Purged));
     assert!(position(&owner.events, Event::Purged) < position(&owner.events, Event::SocketClosed));
 }
@@ -749,7 +749,7 @@ fn policy_loss_at_first_send_ack_or_incoming_closes_before_error() {
     owner.wire.inject(Inject::PermitLoss);
     owner.wire.push(question(4, 1, 65538));
     owner.receive();
-    assert!(!owner.queued_packets().1);
+    assert!(!owner.rx_state().2);
     owner.retire();
     owner.begin(Work::Read, true);
     assert!(!owner.connection_live);
@@ -767,7 +767,7 @@ fn deferred_retirement_discards_queued_ack() {
         let from = owner.events.len();
         owner.turn();
         assert!(!owner.events[from..].contains(&Event::Ack));
-        assert_eq!(owner.queued_packets().0, 0);
+        assert_eq!(owner.rx_state().1, 0);
         assert_eq!(owner.staged(), Some(expected));
     }
 }
