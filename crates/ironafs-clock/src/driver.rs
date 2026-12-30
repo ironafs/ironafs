@@ -4,6 +4,8 @@
 //! The clock seam over the operating system's clocks, for one thread that
 //! polls (seams-and-scheduling.md, 5.3, points 2 and 4).
 
+#[cfg(target_os = "linux")]
+use std::fmt;
 use std::{
     ops::ControlFlow,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -14,6 +16,9 @@ use ironafs_time::{
     AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Doubt, Stamp, Waited,
     WallTime, Watch,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// The longest sleep between two looks at the watches.
 const SLICE: Duration = Duration::from_millis(1);
@@ -26,7 +31,7 @@ const MAX_SKEW: i128 = 10_000_000;
 const TRIES: u32 = 3;
 
 /// Raw reads and the sleep under them. A failed read says nothing more.
-pub trait Source: Send + Sync {
+trait Source: Send + Sync {
     /// Nanoseconds of one monotonic clock; wall time is refused.
     fn monotonic(&self, clock: ClockKind) -> Option<u64>;
     /// Wall time.
@@ -37,8 +42,7 @@ pub trait Source: Send + Sync {
 
 /// The clocks of the running Linux system.
 #[cfg(target_os = "linux")]
-#[derive(Debug)]
-pub struct OsTime;
+struct OsTime;
 
 #[cfg(target_os = "linux")]
 impl Source for OsTime {
@@ -63,7 +67,7 @@ impl Source for OsTime {
     }
 
     fn sleep(&self, time: Duration) {
-        std::thread::sleep(time);
+        crate::pause(time);
     }
 }
 
@@ -76,11 +80,14 @@ struct Sample {
     skew: i128,
 }
 
+#[derive(Clone, Copy)]
 struct State {
     doubt: Doubt,
     episodes: u64,
     /// Reads fail, and no valid sample has come since.
     failing: bool,
+    /// A doubt or episode counter overflowed; every later read fails.
+    overflowed: bool,
     /// What a read may not fall below. A counted regression lowers it, so
     /// that it is counted once.
     boot: Option<BootInstant>,
@@ -90,22 +97,22 @@ struct State {
     broken: bool,
 }
 
-/// The clock seam with its doubt and episode counts.
-pub struct SystemClock<S> {
+/// The clock seam with its doubt and episode counts over a private source.
+struct Driver<S> {
     source: S,
     state: Mutex<State>,
 }
 
-impl<S: Source> SystemClock<S> {
+impl<S: Source> Driver<S> {
     /// Starts with no doubt and no earlier sample.
-    #[must_use]
-    pub fn new(source: S) -> Self {
+    fn new(source: S) -> Self {
         Self {
             source,
             state: Mutex::new(State {
                 doubt: Doubt { boot: 0, awake: 0 },
                 episodes: 0,
                 failing: false,
+                overflowed: false,
                 boot: None,
                 awake: None,
                 last: None,
@@ -121,33 +128,85 @@ impl<S: Source> SystemClock<S> {
     }
 
     fn read_boot(&self, state: &mut State) -> Result<BootInstant, ClockError> {
+        if state.overflowed {
+            return Err(ClockError::new(ClockKind::Boot));
+        }
         let Some(nanos) = self.source.monotonic(ClockKind::Boot) else {
             return Err(state.fail(ClockKind::Boot));
         };
         let now = BootInstant::from_nanos(nanos);
         if state.boot.is_some_and(|floor| now < floor) {
-            state.regressed();
+            if !state.regressed() {
+                return Err(ClockError::new(ClockKind::Boot));
+            }
             state.boot = Some(now);
         }
         Ok(now)
     }
 
     fn read_awake(&self, state: &mut State) -> Result<AwakeInstant, ClockError> {
+        if state.overflowed {
+            return Err(ClockError::new(ClockKind::Awake));
+        }
         let Some(nanos) = self.source.monotonic(ClockKind::Awake) else {
             return Err(state.fail(ClockKind::Awake));
         };
         let now = AwakeInstant::from_nanos(nanos);
         if state.awake.is_some_and(|floor| now < floor) {
-            state.regressed();
+            if !state.regressed() {
+                return Err(ClockError::new(ClockKind::Awake));
+            }
             state.awake = Some(now);
         }
         Ok(now)
     }
 
     fn read_wall(&self, state: &mut State) -> Result<WallTime, ClockError> {
+        if state.overflowed {
+            return Err(ClockError::new(ClockKind::Wall));
+        }
         self.source
             .wall()
             .ok_or_else(|| state.fail(ClockKind::Wall))
+    }
+
+    fn sample_into(&self, state: &mut State) -> Result<Stamp, ClockError> {
+        let mut tries = 0;
+        let (boot, awake, wall, skew) = loop {
+            let first = self.read_boot(state)?;
+            // The second boot read may not fall below the first one either.
+            state.boot = Some(first);
+            let awake = self.read_awake(state)?;
+            state.awake = Some(awake);
+            let wall = self.read_wall(state)?;
+            let boot = self.read_boot(state)?;
+            state.boot = Some(boot);
+            let skew = (signed(boot.as_nanos()) - signed(first.as_nanos())).max(0);
+            tries += 1;
+            if skew <= MAX_SKEW {
+                break (boot, awake, wall, skew);
+            }
+            if tries == TRIES {
+                // Nothing shows that no suspend fell into it.
+                if !state.episode() {
+                    return Err(ClockError::new(ClockKind::Boot));
+                }
+                break (boot, awake, wall, MAX_SKEW);
+            }
+        };
+        state.accept(Sample {
+            boot,
+            awake,
+            wall,
+            skew,
+        })?;
+        Ok(Stamp {
+            boot,
+            awake,
+            wall,
+            doubt: state.doubt,
+            episodes: state.episodes,
+        })
     }
 
     /// The time left, or the outcome that ends the wait.
@@ -171,26 +230,53 @@ impl<S: Source> SystemClock<S> {
 
 impl State {
     fn fail(&mut self, clock: ClockKind) -> ClockError {
-        self.doubt.boot = self.doubt.boot.saturating_add(1);
-        self.doubt.awake = self.doubt.awake.saturating_add(1);
-        if !self.failing {
-            self.failing = true;
-            self.episode();
-        }
+        let Some(boot) = self.doubt.boot.checked_add(1) else {
+            self.overflowed = true;
+            return ClockError::new(clock);
+        };
+        let Some(awake) = self.doubt.awake.checked_add(1) else {
+            self.overflowed = true;
+            return ClockError::new(clock);
+        };
+        let episodes = if self.failing {
+            self.episodes
+        } else {
+            let Some(next) = self.episodes.checked_add(1) else {
+                self.overflowed = true;
+                return ClockError::new(clock);
+            };
+            next
+        };
+        self.doubt.boot = boot;
+        self.doubt.awake = awake;
+        self.episodes = episodes;
+        self.failing = true;
         ClockError::new(clock)
     }
 
-    fn regressed(&mut self) {
-        self.doubt.boot = self.doubt.boot.saturating_add(1);
+    fn regressed(&mut self) -> bool {
+        let (Some(boot), Some(episodes)) =
+            (self.doubt.boot.checked_add(1), self.episodes.checked_add(1))
+        else {
+            self.overflowed = true;
+            return false;
+        };
+        self.doubt.boot = boot;
+        self.episodes = episodes;
         self.broken = true;
-        self.episode();
+        true
     }
 
-    fn episode(&mut self) {
-        self.episodes = self.episodes.saturating_add(1);
+    fn episode(&mut self) -> bool {
+        let Some(episodes) = self.episodes.checked_add(1) else {
+            self.overflowed = true;
+            return false;
+        };
+        self.episodes = episodes;
+        true
     }
 
-    fn accept(&mut self, now: Sample) {
+    fn accept(&mut self, now: Sample) -> Result<(), ClockError> {
         if let Some(last) = self.last
             && !self.broken
         {
@@ -200,11 +286,11 @@ impl State {
             // The three clocks are read one after the other, so they can
             // differ by the time that the two samples took.
             let limit = THRESHOLD + now.skew + last.skew;
-            if boot - awake > limit {
-                self.episode();
+            if boot - awake > limit && !self.episode() {
+                return Err(ClockError::new(ClockKind::Boot));
             }
-            if (wall - boot).abs() > limit {
-                self.episode();
+            if (wall - boot).abs() > limit && !self.episode() {
+                return Err(ClockError::new(ClockKind::Wall));
             }
         }
         self.last = Some(now);
@@ -212,6 +298,7 @@ impl State {
         self.awake = Some(now.awake);
         self.broken = false;
         self.failing = false;
+        Ok(())
     }
 }
 
@@ -223,7 +310,7 @@ fn wall_nanos(wall: WallTime) -> i128 {
     i128::from(wall.seconds()) * 1_000_000_000 + i128::from(wall.subsec_nanos())
 }
 
-impl<S: Source> Clock for SystemClock<S> {
+impl<S: Source> Clock for Driver<S> {
     fn boot(&self) -> Result<BootInstant, ClockError> {
         self.read_boot(&mut self.state())
     }
@@ -238,40 +325,24 @@ impl<S: Source> Clock for SystemClock<S> {
 
     fn sample(&self) -> Result<Stamp, ClockError> {
         let mut state = self.state();
-        let mut tries = 0;
-        let (boot, awake, wall, skew) = loop {
-            let first = self.read_boot(&mut state)?;
-            // The second boot read may not fall below the first one either.
-            state.boot = Some(first);
-            let awake = self.read_awake(&mut state)?;
-            state.awake = Some(awake);
-            let wall = self.read_wall(&mut state)?;
-            let boot = self.read_boot(&mut state)?;
-            state.boot = Some(boot);
-            let skew = (signed(boot.as_nanos()) - signed(first.as_nanos())).max(0);
-            tries += 1;
-            if skew <= MAX_SKEW {
-                break (boot, awake, wall, skew);
+        if state.overflowed {
+            return Err(ClockError::new(ClockKind::Boot));
+        }
+        let mut next = *state;
+        match self.sample_into(&mut next) {
+            Ok(stamp) => {
+                *state = next;
+                Ok(stamp)
             }
-            if tries == TRIES {
-                // Nothing shows that no suspend fell into it.
-                state.episode();
-                break (boot, awake, wall, MAX_SKEW);
+            Err(error) => {
+                if next.overflowed {
+                    state.overflowed = true;
+                } else {
+                    *state = next;
+                }
+                Err(error)
             }
-        };
-        state.accept(Sample {
-            boot,
-            awake,
-            wall,
-            skew,
-        });
-        Ok(Stamp {
-            boot,
-            awake,
-            wall,
-            doubt: state.doubt,
-            episodes: state.episodes,
-        })
+        }
     }
 
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
@@ -284,8 +355,57 @@ impl<S: Source> Clock for SystemClock<S> {
     }
 }
 
-impl<S> std::fmt::Debug for SystemClock<S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+/// The production [`Clock`] over the host's monotonic clocks and wall time
+/// (ADR 0004, C37, point 8).
+///
+/// Each instance owns its sample history, failure episode state and doubt
+/// counts. A [`Stamp`] or [`Deadline`] is judged only on the instance that
+/// produced it.
+#[cfg(target_os = "linux")]
+pub struct SystemClock {
+    inner: Driver<OsTime>,
+}
+
+#[cfg(target_os = "linux")]
+impl SystemClock {
+    /// Starts a polling clock with no doubt and no earlier sample.
+    ///
+    /// Takes no sample and cannot fail; the composing program must obtain a
+    /// valid sample to start (ADR 0004, C37, points 5 and 8).
+    #[must_use]
+    pub fn polling() -> Self {
+        Self {
+            inner: Driver::new(OsTime),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Clock for SystemClock {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.inner.boot()
+    }
+
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.inner.awake()
+    }
+
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.inner.wall()
+    }
+
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        self.inner.sample()
+    }
+
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.inner.wait(signal, deadline, cancel)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl fmt::Debug for SystemClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SystemClock").finish_non_exhaustive()
     }
 }

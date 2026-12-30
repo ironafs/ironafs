@@ -11,10 +11,9 @@ use std::{
     process::{Child, Output},
 };
 
+use ironafs_clock::SystemClock;
 use ironafs_fuse::driver::serve_direct;
 use ironafs_time::{AwakeInstant, BootDeadline, BootInstant, Clock as _};
-
-use crate::{OsTime, SystemClock};
 
 use crate::mount::linux::{
     ChildIds, is_mounted, mount_and_wait, run_parent, serving_device, user_command,
@@ -88,7 +87,7 @@ impl Fixture {
     }
 
     fn mark_left(&self) -> Option<Duration> {
-        let now = SystemClock::new(OsTime).boot().unwrap();
+        let now = SystemClock::polling().boot().unwrap();
         self.sending_mark()
             .map(|mark| BootDeadline::at(mark).remaining(now))
     }
@@ -335,7 +334,7 @@ fn serving_case() {
 }
 
 fn poll_awake(bound: Duration, ready: impl FnMut() -> bool) -> bool {
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     poll_until(
         &clock,
         awake_until(&clock, bound),
@@ -345,7 +344,7 @@ fn poll_awake(bound: Duration, ready: impl FnMut() -> bool) -> bool {
 }
 
 fn poll_until(
-    clock: &SystemClock<OsTime>,
+    clock: &SystemClock,
     until: AwakeInstant,
     step: Duration,
     mut ready: impl FnMut() -> bool,
@@ -360,18 +359,18 @@ fn poll_until(
 }
 
 #[track_caller]
-fn awake_until(clock: &SystemClock<OsTime>, bound: Duration) -> AwakeInstant {
+fn awake_until(clock: &SystemClock, bound: Duration) -> AwakeInstant {
     clock.awake().unwrap().checked_add(bound).unwrap()
 }
 
 #[track_caller]
-fn output_until(child: Child, clock: &SystemClock<OsTime>, until: AwakeInstant) -> Output {
+fn output_until(child: Child, clock: &SystemClock, until: AwakeInstant) -> Output {
     bounded_output_while(child, || clock.awake().unwrap() < until)
 }
 
 #[track_caller]
 fn output_for(child: Child, bound: Duration) -> Output {
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     output_until(child, &clock, awake_until(&clock, bound))
 }
 

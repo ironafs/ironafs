@@ -24,6 +24,7 @@ ironafs-time.workspace = true
 ironafs-vfs.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ironafs-clock.workspace = true
 ironafs-os.workspace = true
 
 [dev-dependencies]

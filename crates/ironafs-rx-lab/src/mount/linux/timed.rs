@@ -20,6 +20,7 @@ use std::{
 };
 
 use ironafs_client::{Cutoff, SendLimit};
+use ironafs_clock::{SystemClock, pause};
 use ironafs_fuse::driver::Device;
 use ironafs_time::{AwakeDeadline, BootDeadline, Clock};
 
@@ -30,9 +31,7 @@ use crate::mount::{
         watch_parent, with_dumps_disabled,
     },
 };
-use crate::{
-    CALLBACK_PORT, Link, OsTime, Source as _, SystemClock, SystemRandom, model::ModelLink,
-};
+use crate::{CALLBACK_PORT, Link, SystemRandom, model::ModelLink};
 
 use super::{
     ChildIds, Command, detach, detach_command, detach_with, run_models, run_mount, serving_device,
@@ -68,11 +67,11 @@ fn start_watchers(
     times: RunTimes,
 ) -> io::Result<(File, ProcessLimit)> {
     let device = serving_device(ids)?;
-    let watcher_clock = SystemClock::new(OsTime);
+    let watcher_clock = SystemClock::polling();
     times
         .validate(&watcher_clock, mode)
         .map_err(SampleFault::into_io)?;
-    let serve_clock = SystemClock::new(OsTime);
+    let serve_clock = SystemClock::polling();
     let handoff = times
         .validate(&serve_clock, mode)
         .map_err(SampleFault::into_io)?;
@@ -92,7 +91,7 @@ fn start_watchers(
     thread::Builder::new()
         .name("mount-mark".into())
         .spawn(move || {
-            watch_mark(&watcher_clock, times.mark(), |step| OsTime.sleep(step));
+            watch_mark(&watcher_clock, times.mark(), pause);
             ProcessLimit::cutoff();
         })?;
     let limit = ProcessLimit {
@@ -106,7 +105,7 @@ fn start_watchers(
 }
 
 /// The serving thread's process limit with its own system clock history.
-pub type ProcessLimit = limit::ProcessLimit<SystemClock<OsTime>>;
+pub type ProcessLimit = limit::ProcessLimit<SystemClock>;
 
 impl ProcessLimit {
     /// Ends all serving threads and closes all process descriptors.
@@ -200,7 +199,7 @@ pub fn run_timed_parent(
     mode: RunMode,
     lab: Option<&LabMount<'_>>,
 ) -> io::Result<RunVerdict> {
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     let times = RunTimes::new(&clock, mode)?;
     let (reader, writer) = io::pipe()?;
     let mut command = user_command(ids.uid, ids.gid);
@@ -273,7 +272,7 @@ pub(in crate::mount) fn timed_detach(
                 &mut Command::new("/usr/bin/umount"),
                 target,
                 flags,
-                |step| OsTime.sleep(step),
+                pause,
             )
         });
         if timely() && !matches!(result, Ok(false)) {

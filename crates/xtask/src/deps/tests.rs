@@ -118,6 +118,7 @@ fn crate_table_names_every_crate_of_the_architecture_once() {
         "ironafs-cloudfiles",
         "ironafs-gss",
         "ironafs-os",
+        "ironafs-clock",
         "ironafs-disk",
         "ironafsd",
         "ironafs-cli",
@@ -134,6 +135,7 @@ fn crate_table_names_every_crate_of_the_architecture_once() {
     assert_eq!(kind_of("ironafs-client"), Some(Kind::Composition));
     assert_eq!(kind_of("ironafs-smb"), Some(Kind::Layer));
     assert_eq!(kind_of("ironafs-os"), Some(Kind::Driver));
+    assert_eq!(kind_of("ironafs-clock"), Some(Kind::Driver));
     assert_eq!(kind_of("ironafs-disk"), Some(Kind::Driver));
     assert_eq!(kind_of("ironafs-sim"), Some(Kind::TestOnly));
     assert_eq!(kind_of("ironafs-rx-lab"), Some(Kind::TestOnly));
@@ -823,6 +825,7 @@ fn dependency_tables_are_cargo_s_declared_dependencies_not_manifest_text() {
             name: "ironafs-time".into(),
             optional: false,
             features: Vec::new(),
+            target: None,
             path: None,
         }];
     }
@@ -893,6 +896,7 @@ fn name_violations_refuse_a_namesake_whatever_its_source_and_a_declaration_with_
             name: "sim".into(),
             optional: true,
             features: Vec::new(),
+            target: None,
             path: None,
         }];
     }
@@ -924,6 +928,7 @@ fn graph_violations_end_on_a_cycle_of_declared_edges_and_report_a_diamond_once()
         name: package.into(),
         optional: true,
         features: Vec::new(),
+        target: None,
         path: None,
     };
     for found in &mut graph.packages {

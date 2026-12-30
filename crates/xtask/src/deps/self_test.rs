@@ -19,6 +19,7 @@ use crate::Error;
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
 
+mod clock;
 mod purpose_grants;
 
 #[cfg(test)]
@@ -1577,7 +1578,7 @@ macro_rules! on_disk {
 
 /// `ironafs-os`'s own lint table in the fixture: the fixture workspace's
 /// one lint, with unsafe code denied instead of forbidden.
-const OS_LINTS: &str = "\n[lints.rust]\nunsafe_code = \"deny\"\n";
+pub(super) const OS_LINTS: &str = "\n[lints.rust]\nunsafe_code = \"deny\"\n";
 
 /// The file a planted source case writes, in `ironafs-client`.
 const PLANTED_CRATE: &str = "ironafs-client";
@@ -1587,7 +1588,7 @@ fn plant_source(fixture: &mut Fixture, source: &str) {
     fixture.file(PLANTED_CRATE, "src/planted.rs", Some(source));
 }
 
-fn is_edge(violation: &Violation, from: &str, to: &str, rule: Rule) -> bool {
+pub(super) fn is_edge(violation: &Violation, from: &str, to: &str, rule: Rule) -> bool {
     matches!(violation, Violation::Edge { from: found_from, to: found_to, rule: found_rule, .. }
         if found_from == from && found_to == to && *found_rule == rule)
 }
@@ -1663,7 +1664,7 @@ fn fixture_third_party() -> Vec<(&'static str, &'static [&'static str])> {
         .collect()
 }
 
-fn is_third_party(violation: &Violation, from: &str, to: &str) -> bool {
+pub(super) fn is_third_party(violation: &Violation, from: &str, to: &str) -> bool {
     matches!(violation, Violation::ThirdParty { from: found_from, to: found_to }
         if found_from == from && found_to == to)
 }
@@ -3518,7 +3519,7 @@ pub(super) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Erro
 }
 
 /// Writes one line of the self-test's report.
-fn report(output: &mut dyn Write, line: impl std::fmt::Display) -> Result<(), Error> {
+pub(super) fn report(output: &mut dyn Write, line: impl std::fmt::Display) -> Result<(), Error> {
     writeln!(output, "{line}").map_err(Error::io("report check-deps self-test"))
 }
 
@@ -3560,7 +3561,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         report(output, format!("passed: {}", control.name))?;
     }
 
-    run_own_fixtures(dir, output)?;
+    let (clock_controls, clock_plants) = run_own_fixtures(dir, output)?;
     let xdr_cases = run_xdr_fixtures(dir, output)?;
     run_purpose_fixtures(dir, output)?;
 
@@ -3628,8 +3629,8 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         format!(
             "check-deps --self-test: the clean fixture and {} controls passed and {} planted \
              cases failed as planted",
-            CONTROLS.len() + 2,
-            CASES.len() + NAMED.len() + INACTIVE.len() + xdr_cases + 5
+            CONTROLS.len() + clock_controls + 2,
+            CASES.len() + NAMED.len() + INACTIVE.len() + xdr_cases + clock_plants + 5
         ),
     )
 }
@@ -3744,9 +3745,10 @@ fn run_inactive(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
 /// # Errors
 ///
 /// Returns the first case that did not end as planted.
-fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(usize, usize), Error> {
     run_named(dir, output)?;
     run_inactive(dir, output)?;
+    let clock_counts = clock::run(dir, output)?;
 
     // The production-policy fixtures run through `check_production`, the
     // entry point `run` uses, on a workspace clean under the production
@@ -3856,7 +3858,7 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         "caught: ironafs-disk outside the workspace".to_owned(),
     )?;
 
-    Ok(())
+    Ok(clock_counts)
 }
 
 /// Checks the XDR rule and returns the number of rejected plants.
