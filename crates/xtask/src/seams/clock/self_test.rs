@@ -172,21 +172,7 @@ fn add_clock_roles(fixture: &mut Fixture) {
     fixture.file(
         "ironafs-client",
         "src/owner/idle_wait.rs",
-        Some(
-            "pub struct Owner;\n\
-             impl Owner {\n\
-                 pub fn idle_step(&mut self, clock: &dyn Clock, idle: &Idle, left: Duration) -> PauseOutcome {\n\
-                     short_pause(clock, idle, left)\n\
-                 }\n\
-             }\n\
-             enum PauseOutcome { Turn, ClockFailed }\n\
-             #[expect(clippy::disallowed_methods, reason = \"mount pause\")]\n\
-             fn short_pause(clock: &dyn Clock, idle: &Idle, left: Duration) -> PauseOutcome {\n\
-                 let Ok(now) = clock.sample() else { return PauseOutcome::ClockFailed; };\n\
-                 let Ok(deadline) = Deadline::awake_after(&now, &now, left) else { return PauseOutcome::ClockFailed; };\n\
-                 match clock.wait(&Unraised, &deadline, idle.watch.as_ref()) { _ => PauseOutcome::Turn }\n\
-             }\n",
-        ),
+        Some(&crate::seams::mount_pause::control_source()),
     );
     fixture.file(
         "ironafs-client",

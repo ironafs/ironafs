@@ -26,10 +26,13 @@
 //!   but check-bans' canary (`PLANTED_ONLY`)
 //!   builds a `Deadline` only inside its one named sampling function; in
 //!   `ironafs-time` the constructors' names appear only where they are
-//!   defined. The one exception (`MOUNT_PAUSE`) is private, called only from
-//!   `Owner::idle_step`, takes no `&mut`/`Stamp`/`Deadline`/generic parameter,
-//!   returns a clean local enum, and keeps its fixed `clock`/`now`/`deadline`
-//!   shape; review holds `now` via shared references. The sampling function is found by its full path, at the top
+//!   defined. The one exception (`mount_pause::FUNCTION`, checked in
+//!   `seams::mount_pause`) matches three recorded pieces token for token
+//!   (`short_pause`, `PauseOutcome`, and the pause statement in
+//!   `Owner::idle_step`), each private and unique at its site, with
+//!   `short_pause` named nowhere else in non-test `ironafs-client` source;
+//!   review holds what the names used in those pieces mean elsewhere and
+//!   any macros defined elsewhere. The sampling function is found by its full path, at the top
 //!   level of the module file the path names. Inside it: one fresh sample,
 //!   bound by `let now = clock.sample().map_err(DeadlineError::Clock)?;`
 //!   from a parameter whose type names `Clock`, a name that appears nowhere
@@ -63,6 +66,7 @@
 mod census;
 mod clock;
 mod fixtures;
+mod mount_pause;
 mod self_test;
 
 use std::cell::Cell;
@@ -176,13 +180,6 @@ impl Sampling {
     }
 }
 
-/// The direct mount's separate, local pause constructor site.
-const MOUNT_PAUSE: Sampling = Sampling {
-    krate: "ironafs-client",
-    path: "ironafs_client::owner::idle_wait::short_pause",
-};
-const MOUNT_PAUSE_CALLER: (&str, &str) = ("Owner", "idle_step");
-
 /// The workspace's sampling functions: at most one per crate.
 const SAMPLING: &[Sampling] = &[
     Sampling {
@@ -282,7 +279,7 @@ pub(crate) enum Violation {
     MountPause {
         file: PathBuf,
         line: usize,
-        reason: &'static str,
+        reason: mount_pause::Reason,
     },
     /// A module filename attribute, which can bring in a file the walk does not
     /// read as what it is.
@@ -428,7 +425,30 @@ impl fmt::Display for Violation {
             }
             Self::MountPause { file, line, reason } => {
                 at(formatter, file, line)?;
-                write!(formatter, "mount pause: {reason} (seams spec 5.3, point 2)")
+                match reason {
+                    mount_pause::Reason::Differs(piece) => write!(
+                        formatter,
+                        "mount pause: `{piece}` differs from its recorded text; a change of this \
+                         text needs a reading against seams 5.3, point 2 before the recorded text \
+                         is changed"
+                    ),
+                    mount_pause::Reason::MissingOutcome => formatter.write_str(
+                        "mount pause: `PauseOutcome` is not defined at the top level of the \
+                         listed module (seams spec 5.3, point 2)",
+                    ),
+                    mount_pause::Reason::DuplicateOutcome => formatter.write_str(
+                        "mount pause: `PauseOutcome` is defined more than once at the top level \
+                         of the listed module (seams spec 5.3, point 2)",
+                    ),
+                    mount_pause::Reason::MissingCall => formatter.write_str(
+                        "mount pause: the pause call statement is missing from `Owner::idle_step` \
+                         (seams spec 5.3, point 2)",
+                    ),
+                    mount_pause::Reason::ExtraUse => formatter.write_str(
+                        "mount pause: `short_pause` may appear only at its definition and in the \
+                         pause call in `Owner::idle_step` (seams spec 5.3, point 2)",
+                    ),
+                }
             }
             Self::PathAttribute { file, line } => {
                 at(formatter, file, line)?;
@@ -1015,6 +1035,43 @@ fn definitions(tokens: &[Token], name: &str) -> Vec<Found> {
         });
     }
     found
+}
+
+/// Braced body spans of top-level inherent `impl ... Target ... { ... }` blocks.
+fn inherent_impl_spans(tokens: &[Token], target: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    for at in 0..tokens.len() {
+        if keyword(tokens, at) != Some("impl") || depth(tokens, at) != 0 {
+            continue;
+        }
+        let mut cursor = at + 1;
+        if is_punct(tokens, cursor, '<') {
+            let Some(close) = rust_source::angle_closing(tokens, cursor) else {
+                continue;
+            };
+            cursor = close + 1;
+        }
+        if ident(tokens.get(cursor)) != Some(target) {
+            continue;
+        }
+        cursor += 1;
+        if is_punct(tokens, cursor, '<') {
+            let Some(close) = rust_source::angle_closing(tokens, cursor) else {
+                continue;
+            };
+            cursor = close + 1;
+        }
+        if !(is_punct(tokens, cursor, '{') || keyword(tokens, cursor) == Some("where")) {
+            continue;
+        }
+        let Some(open) = rust_source::type_stop(tokens, cursor, tokens.len(), &['{']) else {
+            continue;
+        };
+        if let Some(close) = closing(tokens, open) {
+            spans.push((open, close));
+        }
+    }
+    spans
 }
 
 /// The depth of braces at `index`: zero at a file's top level.
@@ -1682,7 +1739,7 @@ fn deadline_built_from_a_fresh_sample(
         from_index.push((listed, from, unreadable));
     }
 
-    check_mount_pause(&files, violations);
+    mount_pause::check(&files, violations);
 
     for file in &files {
         if PLANTED_ONLY.iter().any(|name| file.krate == *name) {
@@ -1691,7 +1748,7 @@ fn deadline_built_from_a_fresh_sample(
         let tokens = &file.tokens;
         let found: Vec<Found> = sampling
             .iter()
-            .chain(core::iter::once(&MOUNT_PAUSE))
+            .chain(core::iter::once(&mount_pause::FUNCTION))
             .flat_map(|listed| listed.definitions(file))
             .collect();
         let bodies: Vec<(usize, usize)> = found.iter().map(|found| found.body).collect();
@@ -1995,371 +2052,6 @@ fn names_only_in_constructor_arguments(
                 file: file.path.clone(),
                 line: line(tokens, index),
             });
-        }
-    }
-}
-
-const MP_PRIVATE: &str = "must be private";
-const MP_CALLER: &str = "may be called directly only from Owner::idle_step";
-const MP_MUT_PARAM: &str = "may not take an `&mut` parameter";
-const MP_STAMP_PARAM: &str = "may not take a `Stamp` parameter";
-const MP_DEADLINE_PARAM: &str = "may not take a `Deadline` parameter";
-const MP_RETURN: &str = "must return a clean same-file enum";
-const MP_SAMPLE: &str = "must bind one fresh `clock.sample()` via `let Ok(now) = ... else {`";
-const MP_CTOR: &str = "constructor must be `Deadline::*_after(&now, &now,` in deadline `let`";
-const MP_DEADLINE: &str = "deadline may be used only in its binding and one `clock.wait(`";
-const MP_MACRO: &str = "macro may not name `clock`, `now`, `deadline`, or a constructor";
-const MP_TIME: &[&str] = &[
-    "Deadline",
-    "Stamp",
-    "BootInstant",
-    "AwakeInstant",
-    "WallTime",
-    "BootDeadline",
-    "AwakeDeadline",
-];
-
-fn seq(t: &[Token], at: usize, want: &[&str]) -> bool {
-    want.iter()
-        .enumerate()
-        .all(|(k, &w)| match kind(t, at + k) {
-            Some(TokenKind::PathSep) => w == "::",
-            Some(TokenKind::Ident(s)) => s == w,
-            Some(TokenKind::Punct(c)) => w.len() == 1 && w.starts_with(*c),
-            _ => false,
-        })
-}
-
-fn check_mount_pause(files: &[&SourceFile], violations: &mut Vec<Violation>) {
-    let mut in_crate = false;
-    let mut defs = Vec::new();
-    for file in files {
-        if PLANTED_ONLY.contains(&file.krate.as_str()) {
-            continue;
-        }
-        in_crate |= file.krate == MOUNT_PAUSE.krate;
-        let t = &file.tokens;
-        let file_defs = MOUNT_PAUSE.definitions(file);
-        let mut callers = Vec::new();
-        if file.krate == MOUNT_PAUSE.krate && MOUNT_PAUSE.in_module_file(file) {
-            let skip = |i| {
-                if is_punct(t, i, '<') {
-                    rust_source::angle_closing(t, i).map(|c| c + 1)
-                } else {
-                    Some(i)
-                }
-            };
-            let impls: Vec<_> = (0..t.len())
-                .filter_map(|i| {
-                    let a = (keyword(t, i) == Some("impl") && depth(t, i) == 0)
-                        .then(|| skip(i + 1))
-                        .flatten()
-                        .filter(|&ty| ident(t.get(ty)) == Some(MOUNT_PAUSE_CALLER.0))
-                        .and_then(|ty| skip(ty + 1))?;
-                    let o = (is_punct(t, a, '{') || keyword(t, a) == Some("where"))
-                        .then(|| rust_source::type_stop(t, a, t.len(), &['{']))
-                        .flatten()?;
-                    closing(t, o).map(|c| (o, c))
-                })
-                .collect();
-            callers.extend(
-                definitions(t, MOUNT_PAUSE_CALLER.1)
-                    .into_iter()
-                    .filter(|f| {
-                        depth(t, f.at) == 1 && impls.iter().any(|&(o, c)| o < f.at && f.at < c)
-                    })
-                    .map(|f| f.body),
-            );
-        }
-        for i in 0..t.len() {
-            if !is_ident(t, i, MOUNT_PAUSE.name())
-                || file_defs.iter().any(|d| i == d.at + 1)
-                || (i > 0 && is_punct(t, i - 1, '.'))
-            {
-                continue;
-            }
-            let direct = is_punct(t, i + 1, '(')
-                && callers.iter().any(|&(o, c)| {
-                    o < i
-                        && i < c
-                        && !inside_macro(t, o + 1, i, ident)
-                        && !(o + 1..i).any(|j| {
-                            keyword(t, j) == Some("fn")
-                                && (j + 1..i)
-                                    .find(|&p| is_punct(t, p, '{'))
-                                    .and_then(|b| closing(t, b))
-                                    .is_some_and(|e| i < e)
-                        })
-                });
-            if !direct {
-                violations.push(Violation::MountPause {
-                    file: file.path.clone(),
-                    line: line(t, i),
-                    reason: MP_CALLER,
-                });
-            }
-        }
-        defs.extend(file_defs.into_iter().map(|d| (*file, d)));
-    }
-    if defs.len() > 1 {
-        violations.push(Violation::Duplicate {
-            path: MOUNT_PAUSE.path,
-        });
-    }
-    if defs.is_empty() && in_crate {
-        violations.push(Violation::Missing {
-            path: MOUNT_PAUSE.path,
-        });
-    }
-    for (file, found) in defs {
-        check_mount_pause_def(file, &found, violations);
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "checks the fixed mount-pause signature and body in one pass"
-)]
-fn check_mount_pause_def(file: &SourceFile, found: &Found, violations: &mut Vec<Violation>) {
-    let (t, (open, close)) = (&file.tokens, found.body);
-    let mut fail = |i, reason| {
-        violations.push(Violation::MountPause {
-            file: file.path.clone(),
-            line: line(t, i),
-            reason,
-        });
-    };
-    let mut v = found.at;
-    while v > 0
-        && matches!(
-            keyword(t, v - 1),
-            Some("const" | "async" | "unsafe" | "extern")
-        )
-    {
-        v -= 1;
-    }
-    let pub_at = v.checked_sub(1).and_then(|p| {
-        if is_punct(t, p, ')') {
-            rust_source::opening(t, p)?.checked_sub(1)
-        } else {
-            Some(p)
-        }
-    });
-    if pub_at.is_some_and(|p| keyword(t, p) == Some("pub")) {
-        fail(found.at, MP_PRIVATE);
-    }
-    if is_punct(t, found.at + 2, '<')
-        && (found.at + 3..found.params.0).any(|i| ident(t.get(i)).is_some())
-    {
-        fail(found.at + 2, "generic parameter");
-    }
-    let ret = found.params.1 + 3;
-    let ok_ret = is_punct(t, ret - 2, '-')
-        && rust_source::ends_arrow(t, ret - 1)
-        && ret + 1 == open
-        && ident(t.get(ret)).is_some_and(|n| {
-            (0..t.len()).any(|i| {
-                keyword(t, i) == Some("enum")
-                    && depth(t, i) == 0
-                    && seq(t, i + 1, &[n, "{"])
-                    && closing(t, i + 2).is_some_and(|c| {
-                        !(i + 3..c).any(|j| {
-                            keyword(t, j) == Some("mut")
-                                || ident(t.get(j)).is_some_and(|w| MP_TIME.contains(&w))
-                        })
-                    })
-            })
-        });
-    if !ok_ret {
-        fail(ret.min(open), MP_RETURN);
-    }
-    let Some(items) = split_list(t, found.params.0, found.params.1, List::Parameters)
-        .ok()
-        .filter(|xs| xs.iter().all(|i| !i.attributed))
-    else {
-        return fail(found.params.0, "unreadable parameters");
-    };
-    let Ok(binds) = items
-        .iter()
-        .map(|i| parameter_binding(t, i.range))
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        return fail(found.params.0, "unsupported parameter");
-    };
-    let mut has_clock = false;
-    for (it, b) in items.iter().zip(&binds) {
-        let (s, e) = it.range;
-        let colon = (s..e).find(|&i| is_punct(t, i, ':'));
-        for i in colon.map_or(s, |c| c + 1)..e {
-            if (colon.is_some() || is_punct(t, s, '&')) && keyword(t, i) == Some("mut") {
-                fail(i, MP_MUT_PARAM);
-            } else if is_ident(t, i, "Stamp") {
-                fail(i, MP_STAMP_PARAM);
-            } else if is_ident(t, i, "Deadline") {
-                fail(i, MP_DEADLINE_PARAM);
-            } else if *b == Some("clock") && colon.is_some() && is_ident(t, i, "Clock") {
-                has_clock = true;
-            }
-        }
-    }
-    let names: Vec<_> = binds.into_iter().flatten().collect();
-    if names.contains(&"now") || names.contains(&"deadline") {
-        fail(open, MP_SAMPLE);
-    }
-    let else_end = |i| {
-        if seq(t, i, &["else", "{"])
-            && let Some(e) = closing(t, i + 1)
-            && is_punct(t, e + 1, ';')
-        {
-            Some(e + 2)
-        } else {
-            None
-        }
-    };
-    let (mut samples, mut waits) = (Vec::new(), Vec::new());
-    for i in open + 1..close {
-        if is_ident(t, i, "fn") {
-            fail(i, "nested `fn` not allowed");
-        }
-        if ident(t.get(i))
-            .is_some_and(|w| ["clock", "now", "deadline"].contains(&w) || CONSTRUCTORS.contains(&w))
-            && inside_macro(t, open + 1, i, ident)
-        {
-            fail(i, MP_MACRO);
-        } else if seq(t, i, &["clock", ".", "sample", "(", ")"]) {
-            samples.push(i);
-        } else if seq(t, i, &["clock", ".", "wait", "("]) {
-            waits.push(i);
-        }
-    }
-    let sample_at = match samples.as_slice() {
-        [at] if has_clock => Some(*at),
-        _ => {
-            fail(samples.get(1).copied().unwrap_or(open), MP_SAMPLE);
-            None
-        }
-    };
-    let wait_at = (waits.len() == 1 && has_clock)
-        .then(|| waits.first().copied())
-        .flatten();
-    let wait_dl = wait_at.and_then(|i| {
-        split_list(
-            t,
-            i + 3,
-            closing(t, i + 3).filter(|&c| c < close)?,
-            List::Arguments,
-        )
-        .ok()?
-        .get(1)
-        .filter(|x| x.range.0 + 2 == x.range.1 && seq(t, x.range.0, &["&", "deadline"]))
-        .map(|x| x.range.0 + 1)
-    });
-    if wait_dl.is_none() {
-        fail(
-            waits.get(1).copied().or(wait_at).unwrap_or(open),
-            MP_DEADLINE,
-        );
-    }
-    let local = sample_at.and_then(|s| {
-        if s >= 3
-            && depth(t, s - 3) == 1
-            && is_ident(t, s - 3, "let")
-            && is_punct(t, s - 1, '=')
-            && is_punct(t, s + 5, ';')
-        {
-            ident(t.get(s - 2)).map(|v| (v, s - 2))
-        } else {
-            None
-        }
-    });
-    let (mut now_bind, mut now_n, mut dl_let, mut dl_unwrap, mut dl_span) =
-        (None, 0_usize, None, None, None);
-    for i in open + 1..close {
-        if depth(t, i) != 1 {
-            continue;
-        }
-        if seq(t, i, &["let", "Ok", "(", "now", ")", "="]) {
-            let after = if sample_at == Some(i + 6) {
-                else_end(i + 11)
-            } else if let Some((v, b)) = local
-                && b < i + 6
-                && is_ident(t, i + 6, v)
-                && !names.contains(&v)
-                && !(b + 1..i + 6).any(|j| is_ident(t, j, v) && is_ident(t, j - 1, "let"))
-            {
-                else_end(i + 7)
-            } else {
-                None
-            };
-            if let Some(a) = after {
-                (now_bind, now_n) = (Some((i + 3, a)), now_n + 1);
-            }
-        } else if dl_let.is_none() && dl_unwrap.is_none() && seq(t, i, &["let", "deadline", "="]) {
-            dl_let = Some(i + 1);
-        } else if dl_unwrap.is_none() && seq(t, i, &["let", "Ok", "(", "deadline", ")", "="]) {
-            if let Some(b) = dl_let
-                && b < i
-                && is_ident(t, i + 6, "deadline")
-                && let Some(a) = else_end(i + 7)
-            {
-                (dl_unwrap, dl_span) = (Some((i + 3, Some(i + 6), a)), Some((b + 2, i)));
-            } else if dl_let.is_none()
-                && seq(t, i + 6, &["Deadline", "::"])
-                && ident(t.get(i + 8)).is_some_and(|w| CONSTRUCTORS.contains(&w))
-                && is_punct(t, i + 9, '(')
-                && let Some(c) = closing(t, i + 9)
-                && let Some(a) = else_end(c + 1)
-            {
-                (dl_unwrap, dl_span) = (Some((i + 3, None, a)), Some((i + 6, c + 1)));
-            }
-        }
-    }
-    let now_bind = now_bind.filter(|_| now_n == 1);
-    if sample_at.is_some() && now_bind.is_none() {
-        fail(open, MP_SAMPLE);
-    }
-    if let Some(w) = wait_at
-        && dl_unwrap.is_none_or(|(_, _, r)| r > w)
-    {
-        fail(w, MP_DEADLINE);
-    }
-    let ok_dl = [
-        dl_let,
-        dl_unwrap.map(|(b, _, _)| b),
-        dl_unwrap.and_then(|(_, r, _)| r),
-        wait_dl,
-    ];
-    for i in open + 1..close {
-        if inside_macro(t, open + 1, i, ident) {
-            continue;
-        }
-        let bad_clock = is_ident(t, i, "clock") && Some(i) != sample_at && Some(i) != wait_at;
-        let bad_now = is_ident(t, i, "now")
-            && Some(i) != now_bind.map(|(b, _)| b)
-            && (is_ident(t, i - 1, "let")
-                || is_ident(t, i - 1, "mut")
-                || (is_punct(t, i + 1, '=') && !matches!(punct(t.get(i + 2)), Some('=' | '>')))
-                || (i >= 2
-                    && is_punct(t, i - 1, '(')
-                    && matches!(ident(t.get(i - 2)), Some("Some" | "Ok" | "Err"))));
-        if bad_clock || bad_now {
-            fail(i, MP_SAMPLE);
-        } else if is_ident(t, i, "deadline") && !ok_dl.contains(&Some(i)) {
-            fail(i, MP_DEADLINE);
-        } else if ident(t.get(i)).is_some_and(|w| CONSTRUCTORS.contains(&w)) {
-            let direct = i >= 3
-                && seq(t, i - 2, &["Deadline", "::"])
-                && seq(t, i + 1, &["(", "&", "now", ",", "&", "now", ","])
-                && now_bind.is_some_and(|(_, r)| r <= i)
-                && dl_span.is_some_and(|(s, e)| {
-                    s <= i - 2
-                        && i < e
-                        && !(s..i - 2).any(|j| depth(t, j) == 1 && is_punct(t, j, ';'))
-                })
-                && matches!(punct(t.get(i - 3)), Some('=' | '{'));
-            if !direct {
-                fail(i, MP_CTOR);
-            }
         }
     }
 }

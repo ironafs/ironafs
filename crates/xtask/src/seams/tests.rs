@@ -2018,3 +2018,83 @@ fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
         unterminated
     );
 }
+
+#[test]
+fn mount_pause_ignores_comments_and_layout() {
+    let source = super::mount_pause::control_source()
+        .replace(
+            "let sample = clock.sample();",
+            "// note\n    let  sample\n = clock.sample();",
+        )
+        .replace("Turn,", "/* variant */ Turn,")
+        .replace("self.stop_work();", "// done\n    self.stop_work();");
+    let files = [
+        fixtures::core_at("ironafs-client", "src/time.rs", CONTROL).unwrap(),
+        fixtures::core_at("ironafs-client", "src/owner/idle_wait.rs", &source).unwrap(),
+    ];
+    assert_eq!(check(&files, super::SAMPLING), []);
+}
+
+#[test]
+fn mount_pause_refuses_edge_cases() {
+    use super::mount_pause::{
+        CALL, PAUSE_OUTCOME, PIECE_CALL, PIECE_FUNCTION, PIECE_OUTCOME, Reason,
+    };
+
+    let base = super::mount_pause::control_source();
+    let check_wait = |idle_wait: String, extra: Option<(&str, &str)>| {
+        let mut files = vec![
+            fixtures::core_at("ironafs-client", "src/time.rs", CONTROL).unwrap(),
+            fixtures::core_at("ironafs-client", "src/owner/idle_wait.rs", &idle_wait).unwrap(),
+        ];
+        if let Some((path, text)) = extra {
+            files.push(fixtures::core_at("ironafs-client", path, text).unwrap());
+        }
+        check(&files, super::SAMPLING)
+    };
+    for (mutated, want) in [
+        (
+            base.replacen("fn short_pause(", "pub(crate) fn short_pause(", 1),
+            Reason::Differs(PIECE_FUNCTION),
+        ),
+        (
+            base.replacen("enum PauseOutcome", "pub enum PauseOutcome", 1),
+            Reason::Differs(PIECE_OUTCOME),
+        ),
+        (base.replacen(PAUSE_OUTCOME, "", 1), Reason::MissingOutcome),
+        (
+            base.replacen(
+                PAUSE_OUTCOME,
+                &format!("{PAUSE_OUTCOME}\n{PAUSE_OUTCOME}"),
+                1,
+            ),
+            Reason::DuplicateOutcome,
+        ),
+        (
+            base.replacen(CALL, &format!("run! {{\n{CALL}\n}}"), 1),
+            Reason::Differs(PIECE_CALL),
+        ),
+        (
+            base.replacen(CALL, &format!("fn nested(&self) {{\n{CALL}\n}}"), 1),
+            Reason::Differs(PIECE_CALL),
+        ),
+        (
+            base.replacen(CALL, &format!("{CALL} else {{ self.fault(); }}"), 1),
+            Reason::Differs(PIECE_CALL),
+        ),
+    ] {
+        let found = check_wait(mutated, None);
+        assert!(
+            matches!(found.as_slice(), [Violation::MountPause { reason, .. }] if *reason == want),
+            "{want:?}: {found:?}"
+        );
+    }
+    let other = check_wait(
+        base,
+        Some(("src/other.rs", "fn sneak() { let _ = short_pause; }\n")),
+    );
+    assert!(
+        matches!(other.as_slice(), [Violation::MountPause { file, line: 1, reason: Reason::ExtraUse }] if file == Path::new("src/other.rs")),
+        "{other:?}"
+    );
+}
