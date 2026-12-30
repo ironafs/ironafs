@@ -385,6 +385,13 @@ impl Wire {
         self.journal.push(event);
     }
 
+    /// The last state a reply is judged by, whether or not the owner looked.
+    pub(super) fn claim(&mut self) {
+        self.require_sites(&[Site::Settle, Site::Received, Site::Claim]);
+        let _ = self.sample();
+        self.journal.push(Observation::Claimed);
+    }
+
     pub(super) fn write(&mut self, id: u64, code: ResultCode, short: bool) -> bool {
         self.require_sites(&[Site::Settle, Site::Received, Site::Claim, Site::Write]);
         let _ = self.sample();

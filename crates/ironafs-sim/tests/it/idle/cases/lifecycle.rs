@@ -8,7 +8,9 @@ use ironafs_time::{ClockKind, Waited};
 use std::time::Duration;
 
 use super::*;
-use crate::idle::{End, MountWake, Site, WaitFailure, owner::Inject, wire::question};
+use crate::idle::{
+    End, MountWake, Site, WaitFailure, check::Violation, owner::Inject, wire::question,
+};
 
 #[test]
 fn f94_idle_empty_device_does_not_arm_helper() {
@@ -817,6 +819,35 @@ fn final_drain_checks_wall_jump_and_boot_deadline() {
     let before = owner.count;
     owner.receive();
     assert_eq!(owner.count, before + 1);
+}
+
+#[test]
+fn world_judges_a_claim_taken_without_a_last_sample() {
+    case();
+    for (action, stale) in [
+        (Inject::Stop(End::Signal), true),
+        (Inject::WallJump, true),
+        (Inject::Advance(MS * 1000), true),
+        (Inject::Regress(ClockKind::Boot), true),
+        (Inject::ClockFault(ClockKind::Awake), true),
+        (Inject::Advance(MS), false),
+    ] {
+        let mut owner = staged();
+        let id = owner.request_id();
+        let label = format!("{action:?}");
+        assert_eq!(owner.receive(), Some(true));
+        owner.wire.inject(action);
+        owner.wire.claim();
+        owner.wire.write(id, ResultCode::Value(0), false);
+        let expected = if stale {
+            Err(Violation::StaleClaim(id))
+        } else {
+            Ok(vec![])
+        };
+        assert_eq!(owner.wire.verdict(), expected, "{label}");
+        // The world would refuse this deliberately faulty trace once more on drop.
+        std::mem::forget(owner);
+    }
 }
 
 fn writes(events: &[Event]) -> impl Iterator<Item = ResultCode> + '_ {

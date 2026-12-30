@@ -13,7 +13,7 @@ use ironafs_time::{
 use super::{
     End, Event, MS, MountWake, REQUEST_TIME, ResultCode, SECOND, Site,
     rx::{self, Incoming, Outgoing},
-    wire::{self, Datagram, Observation, Receive, Send, Wire},
+    wire::{self, Datagram, Receive, Send, Wire},
 };
 
 const IDLE_SLICE: Duration = Duration::from_millis(250);
@@ -674,7 +674,7 @@ impl Owner {
             } else {
                 result
             };
-            self.wire.record(Observation::Claimed);
+            self.wire.claim();
             self.scripted(Site::Write);
             let accepted = self.write(read.id, result);
             if let Some(end) = self.wire.stop.take() {
