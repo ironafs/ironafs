@@ -587,6 +587,31 @@ fn queued_ack_and_callback<'a>(
     owner
 }
 
+#[track_caller]
+fn assert_shutdown_purged(
+    owner: &mut Owner<'_, script::Script>,
+    socket: &script::Script,
+    expected_count: u64,
+    expected_writes: &[Vec<u8>],
+) {
+    owner.close(Close::Shutdown);
+    owner.finish_close();
+    assert!(
+        owner.acceptor.ready().is_none(),
+        "callback survived shutdown purge"
+    );
+    assert!(
+        owner
+            .machine
+            .next_send(&mut [0; ironafs_rx::packet::PACKET_MAX], &mut |_| ())
+            .is_none()
+    );
+    assert!(owner.closing_clean());
+    assert!(owner.links.is_empty());
+    assert_eq!(owner.count, expected_count);
+    assert_eq!(socket.writes(), expected_writes);
+}
+
 #[test]
 fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
     for signal in [false, true] {
@@ -622,22 +647,7 @@ fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
             assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
             owner.turn();
         }
-        owner.close(Close::Shutdown);
-        owner.finish_close();
-        assert!(
-            owner.acceptor.ready().is_none(),
-            "callback survived shutdown purge"
-        );
-        assert!(
-            owner
-                .machine
-                .next_send(&mut [0; ironafs_rx::packet::PACKET_MAX], &mut |_| ())
-                .is_none()
-        );
-        assert!(owner.closing_clean());
-        assert!(owner.links.is_empty());
-        assert_eq!(owner.count, 2);
-        assert_eq!(socket.writes(), expected);
+        assert_shutdown_purged(&mut owner, &socket, 2, &expected);
     }
 }
 
@@ -657,22 +667,7 @@ fn f97h_stale_evidence_direct_shutdown_purges_queued_ack_and_callback() {
             owner.close(Close::ServiceLost);
             assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
         }
-        owner.close(Close::Shutdown);
-        owner.finish_close();
-        assert!(
-            owner.acceptor.ready().is_none(),
-            "callback survived shutdown purge"
-        );
-        assert!(
-            owner
-                .machine
-                .next_send(&mut [0; ironafs_rx::packet::PACKET_MAX], &mut |_| ())
-                .is_none()
-        );
-        assert!(owner.closing_clean());
-        assert!(owner.links.is_empty());
-        assert_eq!(owner.count, 3);
-        assert_eq!(socket.writes(), [script::request(1, 1)]);
+        assert_shutdown_purged(&mut owner, &socket, 3, &[script::request(1, 1)]);
     }
 }
 

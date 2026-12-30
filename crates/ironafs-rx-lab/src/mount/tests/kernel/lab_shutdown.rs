@@ -51,6 +51,11 @@ fn mount_lab_watcher_failure_serves_nothing() {
         ("lab-parent-limit-two", 1),
         ("lab-parent-limit-three", 2),
     ] {
+        for name in ["watcher-tasks", "watcher-status"] {
+            if let Err(error) = fs::remove_file(fixture.signals.join(name)) {
+                assert_eq!(error.kind(), io::ErrorKind::NotFound, "{action}");
+            }
+        }
         // No request is launched, and serve_lab (which starts the helper) is
         // never entered. The two successful watchers remain on their waits.
         let mut parent = Some(launch_socket(&fixture, &peers, action));
@@ -102,6 +107,7 @@ fn mount_lab_watcher_failure_serves_nothing() {
             assert_no_detach_complaints(
                 &diagnostic,
                 &[
+                    "watcher observation failed",
                     "clock sample failed during detach",
                     "failed to start:",
                     "wait failed:",
@@ -122,10 +128,8 @@ fn mount_lab_watcher_failure_serves_nothing() {
                     "{action}: {diagnostic}"
                 );
             }
-            assert!(
-                !fixture.signals.join("child-pid").exists(),
-                "{action}: startup returned"
-            );
+            let child_pid_path = fixture.signals.join("child-pid");
+            assert!(!child_pid_path.exists(), "{action}: startup returned");
             assert_eq!(
                 peers.packet_count(),
                 0,
