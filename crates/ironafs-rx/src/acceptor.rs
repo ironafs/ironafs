@@ -51,17 +51,6 @@ pub struct Sponsor {
     pub accepted: Option<AwakeInstant>,
 }
 
-impl Sponsor {
-    fn eligible(self, local: Local, peer: Peer, now: Stamp) -> bool {
-        accepted_request_for(
-            (self.key.local, self.key.peer),
-            (local, peer),
-            self.accepted,
-            now,
-        )
-    }
-}
-
 /// The outgoing connection and endpoint an idle reply depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IdleConnectionKey {
@@ -91,7 +80,11 @@ fn accepted_request_for(
     accepted: Option<AwakeInstant>,
     now: Stamp,
 ) -> bool {
-    expected == received && accepted.is_some_and(|at| at <= now.awake)
+    expected == received && request_accepted(accepted, now)
+}
+
+fn request_accepted(accepted: Option<AwakeInstant>, now: Stamp) -> bool {
+    accepted.is_some_and(|at| at <= now.awake)
 }
 
 /// Evidence of an empty receive on one local endpoint generation.
@@ -697,8 +690,12 @@ impl Acceptor<'_> {
                     .iter()
                     .copied()
                     .filter(|candidate| {
-                        candidate.eligible(local, frame.peer(), now)
-                            && connection.is_none_or(|id| id == candidate.key.connection)
+                        accepted_request_for(
+                            (candidate.key.local, candidate.key.peer),
+                            (local, frame.peer()),
+                            candidate.accepted,
+                            now,
+                        ) && connection.is_none_or(|id| id == candidate.key.connection)
                     })
                     .min_by_key(|candidate| candidate.accepted)
                     .ok_or(DropReason::Unmatched)?;
@@ -752,10 +749,7 @@ impl Acceptor<'_> {
         Ok(self.encode(
             id,
             now,
-            |binding| {
-                sponsor == Some(binding)
-                    && binding.eligible(binding.key.local, binding.key.peer, now)
-            },
+            |binding| sponsor == Some(binding) && request_accepted(binding.accepted, now),
             out,
         ))
     }
@@ -813,7 +807,14 @@ impl<'a> Acceptor<'a, IdleConnectionKey> {
             now,
             |existing| {
                 let link = connection
-                    .filter(|link| link.eligible(local, frame.peer(), now))
+                    .filter(|link| {
+                        accepted_request_for(
+                            (link.key.local, link.key.peer),
+                            (local, frame.peer()),
+                            link.accepted,
+                            now,
+                        )
+                    })
                     .filter(|link| existing.is_none_or(|id| id == link.key.connection))
                     .ok_or(DropReason::Unmatched)?;
                 Ok((link.key, link.key.connection))
@@ -872,30 +873,19 @@ impl<'a> Acceptor<'a, IdleConnectionKey> {
             id,
             now,
             |binding| {
-                connection.is_some_and(|link| {
-                    link.key == binding && link.eligible(binding.local, binding.peer, now)
-                }) && empty_receive.is_some_and(|evidence| {
-                    evidence.local == binding.local
-                        && evidence.before_receive.doubt.boot == now.doubt.boot
-                        && now
-                            .boot
-                            .checked_duration_since(evidence.before_receive.boot)
-                            .is_some_and(|age| age < SECOND)
-                })
+                connection
+                    .is_some_and(|link| link.key == binding && request_accepted(link.accepted, now))
+                    && empty_receive.is_some_and(|evidence| {
+                        evidence.local == binding.local
+                            && evidence.before_receive.doubt.boot == now.doubt.boot
+                            && now
+                                .boot
+                                .checked_duration_since(evidence.before_receive.boot)
+                                .is_some_and(|age| age < SECOND)
+                    })
             },
             out,
         ))
-    }
-}
-
-impl IdleConnection {
-    fn eligible(self, local: Local, peer: Peer, now: Stamp) -> bool {
-        accepted_request_for(
-            (self.key.local, self.key.peer),
-            (local, peer),
-            self.accepted,
-            now,
-        )
     }
 }
 

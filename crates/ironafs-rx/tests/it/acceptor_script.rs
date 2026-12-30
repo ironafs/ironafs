@@ -15,7 +15,12 @@ use ironafs_time::Stamp;
 pub(super) use super::support::stamp as clock;
 use super::support::stamp_at;
 
-pub(super) const IDENTITY: [u8; 440] = [0xa6; 440];
+pub(super) const IDENTITY: [u8; 440] = {
+    let mut bytes = [0; 440];
+    bytes[7] = 1; // Synthetic UUID, with zero addresses and capability bits.
+    bytes[435] = 1; // One capability word.
+    bytes
+};
 pub(super) const QUESTION: [u8; 4] = [0, 0, 0, 17];
 const LARGE: [u8; 4] = [0, 0, 0, 19];
 const PROCEDURES: [Procedure<'static>; 2] = [
@@ -107,15 +112,11 @@ pub(super) fn wire(
 }
 
 pub(super) fn question(connection: u32, call: u32, identity: bool) -> Vec<u8> {
-    wire(
-        connection,
-        call,
-        1,
-        5,
-        1,
-        9,
-        if identity { &LARGE } else { &QUESTION },
-    )
+    data_start(connection, call, if identity { &LARGE } else { &QUESTION })
+}
+
+pub(super) fn data_start(connection: u32, call: u32, body: &[u8]) -> Vec<u8> {
+    wire(connection, call, 1, 5, 1, 9, body)
 }
 
 pub(super) fn ack(connection: u32, call: u32, reason: u8, count: u8) -> Vec<u8> {

@@ -11,7 +11,7 @@ use ironafs_rx::packet::{DropReason, Frame};
 use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, ServiceId};
 use ironafs_time::Stamp;
 
-use super::acceptor_script::{Site, ack, clock, wire};
+use super::acceptor_script::{IDENTITY, Site, ack, clock, data_start, wire};
 use super::support::stamp_at;
 
 const RESET: [u8; 48] = {
@@ -20,12 +20,6 @@ const RESET: [u8; 48] = {
     bytes
 };
 const QUESTION: [u8; 4] = [0, 1, 0, 2];
-const IDENTITY: [u8; 440] = {
-    let mut bytes = [0; 440];
-    bytes[7] = 1; // Synthetic UUID, with zero addresses and capability bits.
-    bytes[435] = 1; // One capability word.
-    bytes
-};
 const PROCEDURES: [Procedure<'static>; 2] = [
     Procedure {
         request: Request::Word {
@@ -66,15 +60,7 @@ fn read(rx: &mut Idle, site: Site, now: Stamp, link: Option<IdleConnection>, byt
 }
 
 fn request(number: u32, identity: bool) -> Vec<u8> {
-    wire(
-        0,
-        number,
-        1,
-        5,
-        1,
-        9,
-        if identity { &QUESTION[..] } else { &RESET },
-    )
+    data_start(0, number, if identity { &QUESTION } else { &RESET })
 }
 
 #[track_caller]
