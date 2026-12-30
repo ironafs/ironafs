@@ -45,7 +45,11 @@ fn mount_lab_clean_unmount_reaps_child_and_detaches() {
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
 fn mount_lab_watcher_failure_serves_nothing() {
     let fixture = Fixture::new();
-    let peers = Peers::start();
+    assert_watcher_failures(&fixture, &Peers::start());
+    mount_lab_start_failures_serve_nothing(&fixture);
+}
+
+fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
     for (action, watchers) in [
         ("lab-parent-limit-one", 0),
         ("lab-parent-limit-two", 1),
@@ -58,7 +62,7 @@ fn mount_lab_watcher_failure_serves_nothing() {
         }
         // No request is launched, and serve_lab (which starts the helper) is
         // never entered. The two successful watchers remain on their waits.
-        let mut parent = Some(launch_socket(&fixture, &peers, action));
+        let mut parent = Some(launch_socket(fixture, peers, action));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let output = retained_output(&mut parent, PARENT_WAIT);
             assert_eq!(output.status.code(), Some(2), "{action}: {output:?}");
@@ -148,6 +152,194 @@ fn mount_lab_watcher_failure_serves_nothing() {
     }
 }
 
+fn mount_lab_start_failures_serve_nothing(fixture: &Fixture) {
+    use std::net::{Ipv4Addr, UdpSocket};
+
+    fs::write(fixture.root().join("file-target"), b"regular file").unwrap();
+    let clock = SystemClock::polling();
+    let deadline = awake_until(&clock, PARENT_WAIT);
+    for (action, target, status, diagnostic, child, notice) in [
+        (
+            "lab-missing-target",
+            "missing-target",
+            1,
+            "(os error 2)",
+            false,
+            false,
+        ),
+        (
+            "lab-file-target",
+            "file-target",
+            1,
+            "(os error 20)",
+            false,
+            true,
+        ),
+        (
+            "lab-missing-child",
+            "mount",
+            2,
+            "failed to execute",
+            false,
+            true,
+        ),
+        ("lab-port-taken", "mount", 2, "(os error 98)", true, false),
+        (
+            "lab-helper-limit",
+            "mount",
+            2,
+            "mount service failed:",
+            true,
+            false,
+        ),
+        (
+            "lab-peer-refused",
+            "mount",
+            2,
+            "mount service failed: the server's reply cannot be carried",
+            true,
+            false,
+        ),
+        ("lab-spawn-error", "mount", 1, "(os error 2)", false, true),
+    ] {
+        let peers = Peers::start();
+        let occupied = (action == "lab-port-taken")
+            .then(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, crate::CALLBACK_PORT)).unwrap());
+        let peer_refuses = action == "lab-peer-refused";
+        if peer_refuses {
+            peers.refuse_start();
+        }
+
+        let target = fixture.root().join(target);
+        let case_end = deadline.min(awake_until(&clock, EXIT_WAIT));
+        let (output, request) = observe_failed_start(fixture, &target, &peers, action, case_end);
+        assert_failed_start(&target, &peers, &output, &request, status, peer_refuses);
+        drop(occupied);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(diagnostic), "{action}: {stderr}");
+        if action == "lab-helper-limit" {
+            assert!(stderr.contains("(os error 11)"), "{action}: {stderr}");
+            let tasks = fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap();
+            assert_eq!(tasks.lines().count(), 3, "{tasks}");
+            assert!(tasks.lines().any(|name| name == "mount-parent"), "{tasks}");
+            assert!(tasks.lines().any(|name| name == "mount-mark"), "{tasks}");
+        }
+        assert_eq!(
+            stderr.contains("using real servers"),
+            notice,
+            "{action}: {stderr}"
+        );
+        assert_eq!(
+            stderr.contains("not authenticated"),
+            action != "lab-missing-target",
+            "{action}: {stderr}"
+        );
+        let witnessed = fixture.signals.join("child-pid");
+        assert_eq!(witnessed.exists(), child, "{action}: {stderr}");
+        if child {
+            let pid = witnessed_pid(fixture, "child-pid");
+            assert!(
+                read_proc_status(pid).is_none(),
+                "{action}: child {pid} is still present"
+            );
+            observe_detached_before_end(fixture).unwrap();
+            for name in ["child-pid", "mark", "end"] {
+                fs::remove_file(fixture.signals.join(name)).unwrap();
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn observe_failed_start(
+    fixture: &Fixture,
+    target: &Path,
+    peers: &Peers,
+    action: &str,
+    deadline: AwakeInstant,
+) -> (Output, Output) {
+    let clock = SystemClock::polling();
+    let missing_launcher = action == "lab-spawn-error";
+    if missing_launcher {
+        // A missing payload fails inside setpriv. A missing interpreter on
+        // setpriv itself makes the timed parent's Command::spawn fail.
+        let launcher = fixture.root().join("missing-interpreter-script");
+        let missing = fixture.root().join("missing-interpreter");
+        fs::write(&launcher, format!("#!{}\n", missing.display())).unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut bind = Command::new("/usr/bin/mount");
+        bind.args(["--internal-only", "--bind"])
+            .arg(&launcher)
+            .arg("/usr/bin/setpriv");
+        let output = output_until(fixture.spawn(&mut bind, true, true), &clock, deadline);
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let mut parent = launch_socket(
+        fixture,
+        peers,
+        match action {
+            "lab-port-taken" | "lab-peer-refused" => "lab-parent",
+            _ => action,
+        },
+    );
+    // Watch both outcomes so a refusal before mount needs no mount timeout.
+    assert!(
+        poll_until(
+            &clock,
+            deadline.min(awake_until(&clock, WITNESS_WAIT)),
+            Duration::from_millis(5),
+            || { is_mounted(target).unwrap() || parent.child.try_wait().unwrap().is_some() }
+        ),
+        "{action}: neither mounted nor exited"
+    );
+    let probe = || {
+        let one = target.join("one");
+        super::acceptance::launch(fixture, UID, GID, "/usr/bin/cat", &[one.as_os_str()])
+    };
+    let request = (!missing_launcher).then(probe);
+    let output = output_until(parent, &clock, deadline);
+    if missing_launcher {
+        let mut unbind = Command::new("/usr/bin/umount");
+        unbind.args(["--internal-only", "/usr/bin/setpriv"]);
+        let unbound = output_until(fixture.spawn(&mut unbind, true, true), &clock, deadline);
+        assert!(unbound.status.success(), "{unbound:?}");
+    }
+    let request = output_until(request.unwrap_or_else(probe), &clock, deadline);
+    (output, request)
+}
+
+#[track_caller]
+fn assert_failed_start(
+    target: &Path,
+    peers: &Peers,
+    output: &Output,
+    request: &Output,
+    status: i32,
+    peer_refuses: bool,
+) {
+    assert_client_failed(request);
+    assert_eq!(output.status.code(), Some(status), "{target:?}: {output:?}");
+    assert!(!is_mounted(target).unwrap(), "{target:?}: {output:?}");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_no_detach_complaints(
+        &diagnostic,
+        &[
+            "clock sample failed during detach",
+            "failed to start:",
+            "wait failed:",
+            "kill failed:",
+        ],
+        format_args!("{target:?}: {output:?}"),
+    );
+    if peer_refuses {
+        peers.assert_startup_refusal_exchange();
+    } else {
+        assert_eq!(peers.packet_count(), 0, "{target:?}: {output:?}");
+    }
+}
+
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
 fn mount_lab_sigterm_is_a_failed_run_and_detaches() {
@@ -223,7 +415,7 @@ fn check_mark(after_answer: bool) {
     assert_cut_off_with(detach_proof, &output, pid);
     let last_packet = peers.assert_quiet(Some(mark));
     if let Some(idle) = idle {
-        peers.assert_callback_exchange(idle);
+        peers.assert_callback_exchange(idle, false);
     }
     println!(
         "mark boot ns {}, last live observation awake ns {}, detach proved awake ns {}, last peer packet awake ns {}",
@@ -267,7 +459,7 @@ fn parent_loss_inside_namespace() {
         None,
         |kill_started, parent_exit, child_exit, last_packet| {
             if let Some(idle) = idle {
-                peers.assert_callback_exchange(idle);
+                peers.assert_callback_exchange(idle, false);
             }
             println!(
                 "awake ns: SIGKILL {}, parent exit {}, child exit {}, last peer packet {}; both peers quiet after exit",

@@ -33,6 +33,21 @@ const CLIENT: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, CALLBACK_PORT);
 const MARK_FENCE: &[u8] = b"before mark";
 const EXIT_FENCE: &[u8] = b"after exit";
 const QUIET_FENCE: &[u8] = b"after quiet window";
+const IDLE_RESET: SendHeader = SendHeader {
+    call: 2,
+    serial: 3,
+    ..IDLE_QUESTION
+};
+const EMPTY_RESET_REPLY: [u8; 28] = [
+    0x80, 0, 2, 0xbc, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 1, 4, 0, 0, 0, 0, 0, 1,
+];
+
+fn reset_question(key: SendHeader) -> Vec<u8> {
+    let mut reset = [0; 48];
+    reset[..4].copy_from_slice(&213_u32.to_be_bytes());
+    packet(key, 1, 1, 5, &reset)
+}
+
 fn opening_ping(request: &[u8]) -> Vec<u8> {
     let sr3 = include_str!("../../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
     let hex = sr3
@@ -107,9 +122,7 @@ impl FirstContact {
                 bytes[..4].copy_from_slice(&FIRST_CONTACT.epoch.to_be_bytes());
                 let mut replies = vec![bytes[..len].to_vec()];
                 if *call == 1 {
-                    let mut reset = [0; 48];
-                    reset[..4].copy_from_slice(&213_u32.to_be_bytes());
-                    replies.push(packet(RESET_QUESTION, 1, 1, 5, &reset));
+                    replies.push(reset_question(RESET_QUESTION));
                     *call = 2;
                 } else {
                     replies.append(root_reply);
@@ -133,9 +146,17 @@ struct Packet {
     second_entry: bool,
 }
 
+impl Packet {
+    fn idle_reset(&self) -> bool {
+        (self.header.epoch, self.header.connection, self.header.call)
+            == (IDLE_RESET.epoch, IDLE_RESET.connection, IDLE_RESET.call)
+    }
+}
+
 #[derive(Default)]
 struct Trace {
     packets: Vec<Packet>,
+    refuse_start: bool,
     file_silent_since: Option<usize>,
     held_file_call: Option<Vec<u8>>,
     mark_fences: Vec<(u16, usize)>,
@@ -362,12 +383,65 @@ impl Peers {
         start..lock(&self.trace).packets.len()
     }
 
-    pub(super) fn assert_callback_exchange(&self, idle: Range<usize>) {
+    #[track_caller]
+    pub(super) fn witness_idle_reset_answer(&self) {
+        let file = &self.sockets[1];
+        let file_port = file.local_addr().unwrap().port();
+        let start = lock(&self.trace).packets.len();
+        let request = reset_question(IDLE_RESET);
+        assert_eq!(file.send_to(&request, CLIENT).unwrap(), request.len());
+        assert!(
+            poll_awake(WITNESS_WAIT, || lock(&self.trace).packets[start..]
+                .iter()
+                .any(Packet::idle_reset)),
+            "missing fileserver reset answer while the mount was idle: {:?}",
+            lock(&self.trace).packets,
+        );
+        let trace = lock(&self.trace);
+        let replies: Vec<_> = trace.packets[start..]
+            .iter()
+            .filter(|p| p.idle_reset())
+            .map(|p| (p.port, p.len, p.header))
+            .collect();
+        assert_eq!(
+            replies,
+            [(file_port, 28, Header::decode(&EMPTY_RESET_REPLY).unwrap())]
+        );
+    }
+
+    pub(super) fn refuse_start(&self) {
+        lock(&self.trace).refuse_start = true;
+    }
+
+    #[track_caller]
+    pub(super) fn assert_startup_refusal_exchange(&self) {
+        self.assert_quiet_after_exit(None);
+        let trace = lock(&self.trace);
+        let location_port = self.sockets[0].local_addr().unwrap().port();
+        let packets = &trace.packets;
+        assert!(!packets.is_empty(), "missing location call");
+        let first = packets[0].header;
+        assert!(first.starts_incoming(), "{packets:?}");
+        assert!(
+            packets.iter().all(|p| p.port == location_port
+                && (p.header.epoch, p.header.connection, p.header.call)
+                    == (first.epoch, first.connection, first.call)),
+            "{packets:?}"
+        );
+        let _rebound = UdpSocket::bind(CLIENT).unwrap();
+    }
+
+    pub(super) fn assert_callback_exchange(&self, idle: Range<usize>, reset_probed: bool) {
         let file_port = self.sockets[1].local_addr().unwrap().port();
         let trace = lock(&self.trace);
+        assert_eq!(
+            trace.packets.iter().filter(|p| p.idle_reset()).count(),
+            usize::from(reset_probed),
+            "wrong number of idle reset replies"
+        );
         assert!(
             matches_callbacks(
-                trace.packets.iter().map(|p| (
+                trace.packets.iter().filter(|p| !p.idle_reset()).map(|p| (
                     p.port,
                     p.header,
                     p.len,
@@ -396,6 +470,18 @@ impl Peers {
     }
 
     pub(super) fn assert_quiet(&self, mark: Option<BootInstant>) -> AwakeInstant {
+        let last = self.assert_quiet_after_exit(mark);
+        let trace = lock(&self.trace);
+        for socket in &self.sockets {
+            let port = socket.local_addr().unwrap().port();
+            assert!(trace.packets.iter().any(|packet| packet.port == port));
+        }
+        let _rebound = UdpSocket::bind(CLIENT).unwrap();
+        last.expect("the mount did not send")
+    }
+
+    #[track_caller]
+    fn assert_quiet_after_exit(&self, mark: Option<BootInstant>) -> Option<AwakeInstant> {
         // Each loopback socket consumes queued traffic before its own fence.
         // This makes the quiet window independent of when the readers ran.
         for socket in &self.sockets {
@@ -412,7 +498,6 @@ impl Peers {
         for socket in &self.sockets {
             let port = socket.local_addr().unwrap().port();
             let (_, exit) = trace.exit_fences.iter().find(|&&(p, _)| p == port).unwrap();
-            assert!(trace.packets.iter().any(|packet| packet.port == port));
             assert!(
                 trace.packets[*exit..]
                     .iter()
@@ -436,13 +521,11 @@ impl Peers {
                 }
             }
         }
-        let _rebound = UdpSocket::bind(CLIENT).unwrap();
         trace
             .packets
             .iter()
             .map(|packet| packet.awake_received_by)
             .max()
-            .unwrap()
     }
 
     #[track_caller]
@@ -551,10 +634,22 @@ fn record(
             port,
             second_entry,
         });
+        let refuse_start = trace.refuse_start;
         drop(trace);
         // Every fresh lookup needs the location peer before it can call the file peer.
         let replies = if endpoint != file {
-            lock(models).exchange(endpoint, &bytes[..len])
+            if refuse_start && header.starts_incoming() {
+                let key = SendHeader {
+                    epoch: header.epoch,
+                    connection: header.connection,
+                    call: header.call,
+                    serial: 20,
+                    service: header.service,
+                };
+                Some(vec![packet(key, 0, 4, 0, &1_u32.to_be_bytes())])
+            } else {
+                lock(models).exchange(endpoint, &bytes[..len])
+            }
         } else if silent_since.is_some() {
             None
         } else {
