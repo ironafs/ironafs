@@ -659,9 +659,35 @@ pub(super) const LAB_SHUTDOWN_CASES: &str = "
             lab_shutdown::mount_lab_parent_death_ends_idle_child_and_releases_namespace
             lab_shutdown::mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace";
 
-/// Removes the Lab shutdown cases to recover their parent workflow.
+/// Recovers the workflow before the namespace scan needed extra permission.
+pub(super) fn without_namespace_scan(source: &str) -> Result<String, Error> {
+    let source = replace(
+        "namespace scan capability selection",
+        source,
+        r#" namespace_cap=
+            case "$1" in
+              cutoff::parent_death_*|lab::killed_socket_parent_*|lab_shutdown::mount_lab_parent_death_*)
+                # Reading an unprivileged child's mount namespace link requires this capability.
+                namespace_cap=,+sys_ptrace ;;
+            esac"#,
+        "",
+    )?;
+    replace(
+        "namespace scan capability argument",
+        &source,
+        r#""$namespace_cap""#,
+        "",
+    )
+}
+
+/// Recovers the workflow before the Lab shutdown cases and namespace scan.
 pub(super) fn without_lab_shutdown(source: &str) -> Result<String, Error> {
-    replace("lab mount shutdown cases", source, LAB_SHUTDOWN_CASES, "")
+    replace(
+        "lab mount shutdown cases",
+        &without_namespace_scan(source)?,
+        LAB_SHUTDOWN_CASES,
+        "",
+    )
 }
 
 pub(super) const IDLE_CALLBACK_CASE: &str =

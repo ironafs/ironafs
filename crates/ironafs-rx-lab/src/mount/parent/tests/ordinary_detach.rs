@@ -153,6 +153,38 @@ fn f98c_ordinary_umount_timeout_fails_and_names_unreaped_even_if_lazy_succeeds()
 }
 
 #[test]
+fn models_without_times_fail_after_ordinary_detach_times_out_and_lazy_succeeds() {
+    let clock = new_clock();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut ops = StubOps::new(&clock, log, elapsed);
+    ops.push_command(CommandSpec::hung(DetachKind::Ordinary, 3001));
+    ops.push_command(CommandSpec::exits(
+        DetachKind::Lazy,
+        Duration::from_millis(10),
+        true,
+    ));
+
+    let detach = run_ordinary_detach(
+        Path::new(TARGET),
+        MOUNT_ID,
+        None,
+        Duration::from_millis(21),
+        &clock,
+        &mut ops,
+    );
+
+    assert_eq!(detach.status, DetachStatus::Confirmed);
+    let diag = diagnostics(&detach);
+    assert!(diag.contains("detach timed out"), "{diag}");
+    assert!(diag.contains("umount (pid 3001)"), "{diag}");
+    assert_eq!(
+        detach.into_untimed_result().unwrap_err().to_string(),
+        "detach timed out"
+    );
+}
+
+#[test]
 fn f98c_late_ordinary_completion_after_budget_still_latches_timeout() {
     let clock = new_clock();
     let times = lab_times(&clock);

@@ -16,8 +16,8 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "1e18d62fcdc221d80371c32b802dc0ee5d1f02a1",
-    "189fb4562d47201bf478159a920171427d06f5d0",
+    "86b8a7770979fde8fe8ea92ed1b12080cb62bd5c",
+    "0ea1ffbe9c254a66576f84dbc7942866e4085487",
 ];
 // These snapshots are approved only in base, default and prior inventories.
 const PR_BASE_BLOBS: &[&str] = &[
@@ -27,9 +27,9 @@ const PR_BASE_BLOBS: &[&str] = &[
     "dac2fdbaa8cfa9b997206076675a25eda7f082bb",
     "30b9f8c9565d895ac759b5449a3c4fee49572c7c",
     "1daf7bb121f0cc5b610f3f2505bedcde4f442752",
-    "e756bf3da7f8a87c69bae198037d0fcf77ab7632",
+    "1e18d62fcdc221d80371c32b802dc0ee5d1f02a1",
 ];
-const MAIN_BLOB: &str = "b11f8b0c5a25477d8cb42bf3ac6ba0c45007c644";
+const MAIN_BLOB: &str = "fd4bff617125f5487a59fcdd9b32fee77d5d65b0";
 const MAIN_BASE_BLOBS: &[&str] = &[
     "a30bf6fc4c0a3b8c89fb4304be9c8b09e39b0d0e",
     "f17aa75d018b5ac1186470f8aa3e6215f44a7a22",
@@ -37,7 +37,7 @@ const MAIN_BASE_BLOBS: &[&str] = &[
     "de6d79764d90326f81d3991176d1eba0c466394e",
     "d6d5e6a909dd4e75c5ae43bc8da24e0b90fa7ce1",
     "5cd554e6ee9ec51deb0643bd73c3e82cc9b808a6",
-    "461b644aa3ce9050d469c74e65b57e97a694615c",
+    "b11f8b0c5a25477d8cb42bf3ac6ba0c45007c644",
 ];
 const PR_PRIOR_BLOB: &str = "98b9b82fec42eeb181a74c6ab2ad644c57b8a375";
 const MAIN_PRIOR_BLOB: &str = "d59c9fcd8b514bbac3cba6318884ffa496edc15b";

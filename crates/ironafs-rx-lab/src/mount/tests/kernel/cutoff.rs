@@ -12,7 +12,10 @@ use ironafs_fuse::Opcode;
 
 use super::acceptance::launch;
 use super::*;
-use crate::mount::tests::{frame_for, init};
+use crate::mount::{
+    RunMode,
+    tests::{frame_for, init},
+};
 
 pub(super) const PROGRAM: &str = "ironafs-rx-mount";
 pub(super) const TIMED_WAIT: Duration = Duration::from_secs(26);
@@ -94,8 +97,7 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
     let pid = witnessed_pid(fixture, "child-pid");
     let clock = SystemClock::polling();
     let mark = BootDeadline::at(fixture.sending_mark().unwrap());
-    // The 13–14 s window starts after a 10.24 s drain at 10 ms per receive
-    // and ends before the paced drain's 15.36 s minimum.
+    // The paced drain's 15.36 s minimum keeps the read pending at its 12 s mark.
     assert!(poll_awake(TIMED_WAIT, || {
         mark.remaining(clock.boot().unwrap()) <= Duration::from_secs(1)
     }));
@@ -141,6 +143,25 @@ pub(super) fn assert_detached_before_end(fixture: &Fixture) {
 #[track_caller]
 pub(super) fn assert_cut_off(fixture: &Fixture, output: &Output, pid: u32) {
     assert_cut_off_with(observe_detached_before_end(fixture), output, pid);
+}
+
+#[track_caller]
+pub(super) fn assert_child_cut_off(fixture: &Fixture, output: &Output, pid: u32, mode: RunMode) {
+    let child_mark = fixture.sending_mark().unwrap();
+    let end = fixture.run_end().unwrap();
+    let now = SystemClock::polling().sample().unwrap();
+    // Before the parent's mark a clean cutoff can only come from child abort and ordinary detach.
+    assert!(
+        child_mark <= now.boot
+            && end
+                .checked_duration_since(now.boot)
+                .is_some_and(|left| left > mode.bounds().1)
+            && now.doubt.boot == 0,
+        "did not collect the parent between the child's and parent's marks: {output:?}"
+    );
+    assert_cut_off(fixture, output, pid);
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_no_detach_complaints(&diagnostic, &[], format_args!("{diagnostic}"));
 }
 
 #[track_caller]
@@ -283,7 +304,13 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
         "killed",
     ] {
         remove_witnesses(&fixture);
-        let mut parent = timed_parent(&fixture, action);
+        let early = matches!(action, "silent" | "drain");
+        let fixture_action = if early {
+            format!("early-{action}")
+        } else {
+            action.to_owned()
+        };
+        let mut parent = timed_parent(&fixture, &fixture_action);
         fixture.wait_until_mounted();
         let pid = witnessed_pid(&fixture, "child-pid");
         assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
@@ -328,7 +355,12 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                     action,
                     (action != "release").then_some(&mut reader),
                 );
-                assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
+                let output = output_for(parent, TIMED_WAIT);
+                if early {
+                    assert_child_cut_off(&fixture, &output, pid, RunMode::Models);
+                } else {
+                    assert_cut_off(&fixture, &output, pid);
+                }
             }
             assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
             let output = request_output(reader);
@@ -438,8 +470,8 @@ fn parent_loss_inside_namespace() {
     ) {
         return;
     }
-    // The outer case provides the directory; this case is its only mount-namespace owner.
     let fixture = Fixture::new();
+    record_mount_namespace(&fixture);
     let mut parent = timed_parent(&fixture, &action);
     fixture.wait_until_mounted();
     let pid = witnessed_pid(&fixture, "child-pid");
@@ -590,10 +622,50 @@ pub(super) fn run_parent_loss_attempt(
         .env(DIR, directory)
         .env(OUTSIDE, &here)
         .env(ACTION, action);
-    output_for(
+    let output = output_for(
         CapturedChild::spawn_in(root, &mut command, true, true),
         TIMED_WAIT,
+    );
+    if output.status.success() || output.status.code() == Some(INCONCLUSIVE_PARENT_LOSS) {
+        assert_mount_namespace_released(directory);
+    }
+    output
+}
+
+pub(super) fn record_mount_namespace(fixture: &Fixture) {
+    let namespace = fs::read_link("/proc/self/ns/mnt").unwrap();
+    fs::write(
+        fixture.root().join("mount-namespace"),
+        namespace.as_os_str().as_encoded_bytes(),
     )
+    .unwrap();
+}
+
+fn assert_mount_namespace_released(directory: &Path) {
+    let namespace = fs::read(directory.join("mount-namespace")).unwrap();
+    for entry in fs::read_dir("/proc").unwrap() {
+        let entry = entry.unwrap();
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let link = entry.path().join("ns/mnt");
+        match fs::read_link(&link) {
+            Ok(other) => assert_ne!(
+                other.as_os_str().as_encoded_bytes(),
+                namespace,
+                "{} still holds mount namespace {}",
+                link.display(),
+                String::from_utf8_lossy(&namespace)
+            ),
+            Err(error) if proc_entry_gone(&error) => (),
+            Err(error) => panic!("{}: {error}", link.display()),
+        }
+    }
 }
 
 #[test]

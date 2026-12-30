@@ -77,12 +77,17 @@ pub(super) fn run() -> io::Result<RunVerdict> {
         }
         [mode, uid, gid, options @ .., start, mark, end] if mode == "serve-cutoff-models" => {
             let ids = ChildIds::parse(uid, gid)?;
-            let (device, limit) =
-                start_timed_child(ids, RunMode::Models, RunTimes::parse(start, mark, end)?)?;
             match options {
-                [] => serve_timed_models(device, ids, ModelLink::new(Models::new()?), &limit),
+                [] => {
+                    let (device, limit) = start_timed_child(
+                        ids,
+                        RunMode::Models,
+                        RunTimes::parse(start, mark, end)?,
+                    )?;
+                    serve_timed_models(device, ids, ModelLink::new(Models::new()?), &limit)
+                }
                 [signals, action] => {
-                    fixture::serve(device, ids, &limit, Path::new(signals), action)
+                    fixture::serve(ids, [start, mark, end], Path::new(signals), action)
                 }
                 _ => Err(io::ErrorKind::InvalidInput.into()),
             }

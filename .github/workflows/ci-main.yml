@@ -652,7 +652,12 @@ jobs:
           trap cleanup_lab_mount_fixture EXIT
           failed=()
           run_lab_mount_test() {
-            local test_name="mount::tests::kernel::$1" status=0 output
+            local test_name="mount::tests::kernel::$1" status=0 output namespace_cap=
+            case "$1" in
+              cutoff::parent_death_*|lab::killed_socket_parent_*|lab_shutdown::mount_lab_parent_death_*)
+                # Reading an unprivileged child's mount namespace link requires this capability.
+                namespace_cap=,+sys_ptrace ;;
+            esac
             printf '\n%s\n' "$test_name"
             fixture=$(mktemp -d /tmp/ironafs-mount.XXXXXXXXXX)
             chmod 0755 "$fixture"
@@ -660,7 +665,7 @@ jobs:
             install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
             install -m 0755 "$socket_child" "$fixture/mount-socket-child"
             output=$(sudo -n timeout --signal=KILL 600s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
-              setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill \
+              setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill"$namespace_cap" \
               --no-new-privs --inh-caps=-all --ambient-caps=-all -- \
               env -u IRONAFS_MOUNT_TEST_ACTION -u IRONAFS_MOUNT_TEST_IO -u IRONAFS_MOUNT_PROCESS_CASE \
               "IRONAFS_MOUNT_TEST_OUTSIDE=$outside" "IRONAFS_MOUNT_TEST_DIR=$fixture" \

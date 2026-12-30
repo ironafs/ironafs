@@ -114,12 +114,14 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
+        let namespace_scan_parent = self_test::without_namespace_scan(source).unwrap();
         let lab_shutdown_parent = self_test::without_lab_shutdown(source).unwrap();
         let idle_callback_parent =
             self_test::without_idle_callback_rename(&lab_shutdown_parent).unwrap();
         let o_nonblock_parent = self_test::without_o_nonblock_abi(&idle_callback_parent).unwrap();
         let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
         for (label, parent) in [
+            ("namespace scan", &namespace_scan_parent),
             ("lab shutdown", &lab_shutdown_parent),
             ("idle_callback", &idle_callback_parent),
             ("o_nonblock_abi", &o_nonblock_parent),

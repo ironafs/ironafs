@@ -421,17 +421,17 @@ fn parent_status(parent: CapturedChild) -> i32 {
 /// Reads a process or thread's status. It can be reaped after the open.
 #[track_caller]
 fn read_proc_status(task: impl std::fmt::Display) -> Option<String> {
-    const ESRCH: i32 = 3;
     let path = format!("/proc/{task}/status");
     match fs::read_to_string(&path) {
         Ok(status) => Some(status),
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ESRCH) =>
-        {
-            None
-        }
+        Err(error) if proc_entry_gone(&error) => None,
         Err(error) => panic!("{path}: {error}"),
     }
+}
+
+fn proc_entry_gone(error: &io::Error) -> bool {
+    const ESRCH: i32 = 3;
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ESRCH)
 }
 
 #[track_caller]

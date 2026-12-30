@@ -6,9 +6,9 @@
 use super::{
     acceptance::{assert_success, client, launch, names},
     cutoff::{
-        INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_cut_off, assert_detached_before_end,
-        assert_no_detach_complaints, assert_parent_loss, process_ended, prove_parent_loss,
-        run_parent_loss_attempt, witnessed_pid,
+        INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_child_cut_off, assert_cut_off,
+        assert_detached_before_end, assert_no_detach_complaints, assert_parent_loss, process_ended,
+        prove_parent_loss, record_mount_namespace, run_parent_loss_attempt, witnessed_pid,
     },
     peers::{Peers, SOCKET_BYTES},
     *,
@@ -68,15 +68,6 @@ fn lab_notice_follows_validation() {
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
-fn start_short(fixture: &Fixture, peers: &Peers, second: Option<&str>) -> CapturedChild {
-    let action = if second.is_some() {
-        "socket-parent-crossing"
-    } else {
-        "socket-parent"
-    };
-    start_socket(fixture, peers, action)
-}
-
 pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> CapturedChild {
     fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
     let mut command = test_command(SHORT_PARENT);
@@ -97,9 +88,13 @@ pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> Ca
 fn short_parent() {
     let (mode, child_option, second) = match env::var(ACTION).as_deref() {
         Ok("socket-parent") => (RunMode::Models, None, None),
-        Ok("socket-parent-crossing") => (RunMode::Models, None, Some(OsStr::new(SECOND_VOLUME))),
         Ok("lab-parent") => (RunMode::Lab, Some(OsStr::new("--lab")), None),
         Ok("lab-parent-short") => (RunMode::Lab, Some(OsStr::new("--lab-early-mark")), None),
+        Ok("lab-parent-crossing-short") => (
+            RunMode::Lab,
+            Some(OsStr::new("--lab-early-mark")),
+            Some(OsStr::new(SECOND_VOLUME)),
+        ),
         _ => return,
     };
     let fixture = Fixture::paths();
@@ -198,7 +193,12 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
     let fixture = Fixture::new();
     for action in ["idle", "busy", "killed"] {
         let mut peers = Peers::start();
-        let parent = start_short(&fixture, &peers, None);
+        let mode = if action == "busy" {
+            "lab-parent-short"
+        } else {
+            "socket-parent"
+        };
+        let parent = start_socket(&fixture, &peers, mode);
         let pid = witnessed_pid(&fixture, "child-pid");
         let mark = fixture.sending_mark().unwrap();
         let pending = (action != "idle").then(|| peers.hold_file_read(&fixture, pid));
@@ -207,7 +207,12 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
             assert_failed_socket_run(&fixture, &output_for(parent, WITNESS_WAIT), pid);
         } else {
             peers.fence_before_mark(mark, Duration::from_millis(20));
-            assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
+            let output = output_for(parent, TIMED_WAIT);
+            if action == "busy" {
+                assert_child_cut_off(&fixture, &output, pid, RunMode::Lab);
+            } else {
+                assert_cut_off(&fixture, &output, pid);
+            }
         }
         assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
         if let Some(request) = pending {
@@ -245,7 +250,7 @@ fn socket_parent_loss_inside_namespace() {
     }
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let parent = start_short(&fixture, &peers, None);
+    let parent = start_socket(&fixture, &peers, "socket-parent");
     let pid = witnessed_pid(&fixture, "child-pid");
     let request = peers.hold_file_read(&fixture, pid);
     observe_socket_parent_loss(
@@ -282,6 +287,7 @@ pub(super) fn observe_socket_parent_loss(
     pending: Option<CapturedChild>,
     report: impl FnOnce(AwakeInstant, AwakeInstant, AwakeInstant, AwakeInstant),
 ) {
+    record_mount_namespace(fixture);
     let (timely, kill_started, parent_exit, child_exit) =
         assert_parent_loss(fixture, &mut parent, pid, label);
     if let Some(request) = pending {
@@ -289,7 +295,6 @@ pub(super) fn observe_socket_parent_loss(
     }
     let last_packet = peers.assert_quiet(None);
     report(kill_started, parent_exit, child_exit, last_packet);
-    // The supervisor is the last live process holding the inner mount namespace.
     assert!(is_mounted(&fixture.mount).unwrap());
     if !timely {
         std::process::exit(INCONCLUSIVE_PARENT_LOSS);
@@ -307,9 +312,7 @@ pub(super) fn prove_socket_parent_loss(label: &str, test: &str, action: &str) {
     let root = fixture.root();
     prove_parent_loss(label, |attempt| {
         let directory = root.join(attempt.to_string());
-        let output = run_parent_loss_attempt(root, &directory, SOCKET_CHILD, test, action, &[]);
-        assert!(!is_mounted(&directory.join("mount")).unwrap());
-        output
+        run_parent_loss_attempt(root, &directory, SOCKET_CHILD, test, action, &[])
     });
 }
 
@@ -348,7 +351,7 @@ fn mount_lab_crosses_to_the_second_model_over_loopback() {
 fn sending_mark_ends_a_pending_crossing_and_detaches() {
     let fixture = Fixture::new();
     let mut peers = Peers::start_crossing();
-    let parent = start_short(&fixture, &peers, Some(SECOND_VOLUME));
+    let parent = start_socket(&fixture, &peers, "lab-parent-crossing-short");
     let crossed = fixture.mount.join("left/enter/one");
     let output = client(&fixture, "/usr/bin/cat", &[crossed.as_os_str()]);
     assert_success(&output);
@@ -363,7 +366,7 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     let request = launch(&fixture, UID, GID, "/usr/bin/cat", &[crossed.as_os_str()]);
     let request = peers.wait_for_second_entry(&fixture, before, pid, request);
     peers.fence_before_mark(mark, Duration::from_millis(20));
-    assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
+    assert_child_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid, RunMode::Lab);
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_client_failed(&request_output(request));
     peers.assert_quiet(Some(mark));

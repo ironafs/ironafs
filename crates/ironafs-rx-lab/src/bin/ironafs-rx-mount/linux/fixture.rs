@@ -20,7 +20,10 @@ use std::{
 use ironafs_fuse::{Opcode, driver::Device, init::Negotiated};
 use ironafs_rx_lab::{
     model::{ENDPOINTS, ModelLink, ModelPressure, Models},
-    mount::linux::{ChildIds, ProcessLimit, serve_timed_models},
+    mount::{
+        RunMode, RunTimes,
+        linux::{ChildIds, ProcessLimit, serve_timed_models, start_timed_child},
+    },
 };
 
 #[expect(
@@ -30,13 +33,28 @@ use ironafs_rx_lab::{
 type Command = std::process::Command;
 
 pub(super) fn serve(
-    device: File,
     ids: ChildIds,
-    limit: &ProcessLimit,
+    [start, mark, end]: [&OsStr; 3],
     signals: &Path,
     action: &OsStr,
 ) -> io::Result<Infallible> {
-    let action = action.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut action = action.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let early;
+    let mark = if let Some(case @ ("silent" | "drain")) = action.strip_prefix("early-") {
+        // Keep time to reach the held read and leave two seconds for ordinary detach.
+        action = case;
+        early = mark
+            .to_str()
+            .and_then(|word| word.parse::<u64>().ok())
+            .and_then(|mark| mark.checked_sub(2_000_000_000))
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .to_string();
+        OsStr::new(&early)
+    } else {
+        mark
+    };
+    let (device, limit) =
+        start_timed_child(ids, RunMode::Models, RunTimes::parse(start, mark, end)?)?;
     fs::write(
         signals.join("mark"),
         limit.mark().instant().as_nanos().to_string(),
@@ -81,11 +99,11 @@ pub(super) fn serve(
             action,
             opcode: AtomicU32::new(0),
             reading,
-            limit,
+            limit: &limit,
         },
         ids,
         link,
-        limit,
+        &limit,
     )
 }
 

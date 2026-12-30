@@ -22,17 +22,17 @@ use ironafs_fuse::driver::Device;
 
 use crate::{SystemRandom, model::ModelLink};
 
-#[cfg(test)]
-use super::parent::MountEntry;
 #[cfg(all(test, target_env = "gnu"))]
 pub(super) use super::parent::mount_entries_at;
+#[cfg(test)]
+use super::parent::{MountCheck, MountEntry, inspect_mount_table};
 use super::{
     DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner,
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
     number,
     parent::{
-        DetachOutcome, DetachStatus, MountAt, MountCheck, check_sigchld_not_ignored,
-        identify_new_mount, inspect_mount_table, mount_at_in, mount_entries,
+        MountAt, check_sigchld_not_ignored, identify_new_mount, mount_at_in, mount_entries,
+        run_ordinary_detach,
     },
     serve,
 };
@@ -275,8 +275,8 @@ fn check_child_status(status: &str, ids: ChildIds) -> io::Result<()> {
 /// # Errors
 ///
 /// Refuses failed isolation checks or I/O, failed child launch or wait, or a
-/// mount that remains after the two bounded detach attempts, or a mountpoint
-/// occupied by a different mount.
+/// detach timeout, mount that remains after the two bounded detach attempts,
+/// or a mountpoint occupied by a different mount.
 /// If the new mount cannot be identified after mounting, its device is closed
 /// and the owner of the mount namespace must remove the remaining mount.
 pub fn run_parent(
@@ -327,14 +327,16 @@ pub(super) fn mount_and_wait(
             // Command owns the parent's device copy even after spawn returns.
             drop(command);
             let result = child.and_then(|mut child| child.wait());
-            if let Err(error) = detach(target, mount_id) {
-                let mut outcome = DetachOutcome::unconfirmed(error.to_string());
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    outcome.status = DetachStatus::Refused;
-                }
-                outcome.write_diagnostics(target, &mut io::stderr().lock());
-                return Err(error);
-            }
+            let detach = run_ordinary_detach(
+                target,
+                mount_id,
+                None,
+                DETACH_WAIT,
+                &SystemClock::polling(),
+                &mut timed::OsParentOps,
+            );
+            detach.write_diagnostics(target, &mut io::stderr().lock());
+            detach.into_untimed_result()?;
             result
         },
     )
@@ -385,48 +387,6 @@ pub fn is_mounted(target: &Path) -> io::Result<bool> {
 
 fn mount_at(target: &Path) -> io::Result<MountAt> {
     mount_at_in(&fs::read("/proc/self/mountinfo")?, target)
-}
-
-fn detach(target: &Path, mount_id: u64) -> io::Result<()> {
-    let seconds = format!("{}s", DETACH_WAIT.as_secs());
-    detach_with(target, mount_id, |flags| {
-        let mut command = Command::new("/usr/bin/timeout");
-        command.args(["--signal=KILL", &seconds, "/usr/bin/umount"]);
-        let _ = detach_command(&mut command, target, flags).status();
-        true
-    })
-    .map(|_| ())
-}
-
-fn may_detach_mount(target: &Path, mount_id: u64) -> io::Result<bool> {
-    let table = fs::read("/proc/self/mountinfo")?;
-    match inspect_mount_table(&table, target, mount_id) {
-        MountCheck::Absent => Ok(false),
-        MountCheck::Matches => Ok(true),
-        MountCheck::Refused(message) => Err(io::Error::new(io::ErrorKind::AlreadyExists, message)),
-        MountCheck::Unreadable(message) => Err(io::Error::new(io::ErrorKind::InvalidData, message)),
-    }
-}
-
-/// Returns false if the attempt was interrupted before detach could be proved.
-fn detach_with(
-    target: &Path,
-    mount_id: u64,
-    mut attempt: impl FnMut(&[&str]) -> bool,
-) -> io::Result<bool> {
-    for flags in [&[][..], &["-l"][..]] {
-        if !may_detach_mount(target, mount_id)? {
-            return Ok(true);
-        }
-        if !attempt(flags) {
-            return Ok(false);
-        }
-    }
-    if may_detach_mount(target, mount_id)? {
-        Err(io::Error::other("mount remains after detach"))
-    } else {
-        Ok(true)
-    }
 }
 
 fn detach_command<'a>(command: &'a mut Command, target: &Path, flags: &[&str]) -> &'a mut Command {

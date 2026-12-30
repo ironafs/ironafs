@@ -332,7 +332,7 @@ pub(in crate::mount) fn timed_detach(
     }
 }
 
-struct OsProcess {
+pub(super) struct OsProcess {
     label: &'static str,
     child: Child,
 }
@@ -361,7 +361,7 @@ impl SupervisedProcess for OsProcess {
     }
 }
 
-struct OsParentOps;
+pub(super) struct OsParentOps;
 
 impl ParentOps for OsParentOps {
     type Command = OsProcess;

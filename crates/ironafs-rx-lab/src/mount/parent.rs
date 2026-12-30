@@ -326,6 +326,27 @@ pub(super) struct DetachOutcome {
 }
 
 impl DetachOutcome {
+    /// Returns the cleanup result for a run without an absolute end.
+    pub(super) fn into_untimed_result(self) -> io::Result<()> {
+        match self.status {
+            DetachStatus::Confirmed if self.timed_out => Err(io::Error::other("detach timed out")),
+            DetachStatus::Confirmed => Ok(()),
+            status => {
+                let kind = if status == DetachStatus::Refused {
+                    io::ErrorKind::AlreadyExists
+                } else {
+                    io::ErrorKind::Other
+                };
+                let note = self
+                    .notes
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| "mount remains after detach".into());
+                Err(io::Error::new(kind, note))
+            }
+        }
+    }
+
     /// Builds an unconfirmed detach outcome with one explanatory note.
     pub(super) fn unconfirmed(note: impl Into<String>) -> Self {
         Self {
@@ -517,7 +538,7 @@ impl WaitBudget {
 struct DetachContext<'a, O> {
     target: &'a Path,
     mount_id: u64,
-    end: BootDeadline,
+    end: Option<BootDeadline>,
     wait: Duration,
     clock: &'a dyn Clock,
     ops: &'a mut O,
@@ -584,12 +605,16 @@ impl<O: ParentOps> DetachContext<'_, O> {
         if now.doubt.boot != 0 {
             *cap_by_end = false;
         }
-        let boot_left = (*cap_by_end).then(|| self.end.remaining(now.boot));
+        let boot_left = self
+            .end
+            .filter(|_| *cap_by_end)
+            .map(|end| end.remaining(now.boot));
         let step = budget.step(boot_left);
         if step.is_zero() {
             outcome.timed_out = true;
         }
-        let before_end = now.doubt.boot == 0 && !self.end.has_passed(now.boot);
+        let before_end =
+            now.doubt.boot == 0 && self.end.is_some_and(|end| !end.has_passed(now.boot));
         Some(CutoffSample { step, before_end })
     }
 
@@ -623,14 +648,14 @@ impl<O: ParentOps> DetachContext<'_, O> {
         outcome: &mut DetachOutcome,
         clock_error_noted: &mut bool,
     ) {
-        let before_end = match clean_sample(self.clock) {
-            Ok(now) => !self.end.has_passed(now.boot),
+        let before_end = self.end.is_none_or(|end| match clean_sample(self.clock) {
+            Ok(now) => !end.has_passed(now.boot),
             Err(SampleFault::Read(error)) => {
                 note_ordinary_clock_error(outcome, clock_error_noted, error);
                 false
             }
             Err(SampleFault::Doubt | SampleFault::Handoff) => false,
-        };
+        });
         outcome.proved_before_end = matches!(outcome.status, DetachStatus::Confirmed) && before_end;
         outcome.timely = all_in_time
             && !outcome.timed_out
@@ -689,7 +714,7 @@ pub(super) fn supervise_timed_parent(
     let mut ctx = DetachContext {
         target,
         mount_id,
-        end: times.end(),
+        end: Some(times.end()),
         wait: detach_wait,
         clock,
         ops,
@@ -746,7 +771,8 @@ fn cutoff_detach<O: ParentOps>(
         if matches!(outcome.status, DetachStatus::Confirmed)
             && let (Some(stamp), Some(budget)) = (trigger_stamp, budget.as_mut())
         {
-            let mut cap_by_end = stamp.doubt.boot == 0 && !ctx.end.has_passed(stamp.boot);
+            let mut cap_by_end =
+                stamp.doubt.boot == 0 && ctx.end.is_some_and(|end| !end.has_passed(stamp.boot));
             outcome.proved_before_end = ctx
                 .sample_cutoff(budget, &mut cap_by_end, &mut outcome)
                 .is_some_and(|sample| sample.before_end);
@@ -777,7 +803,8 @@ fn wait_cutoff_detach<O: ParentOps>(
     budget: &mut WaitBudget,
     outcome: &mut DetachOutcome,
 ) {
-    let mut cap_by_end = trigger.doubt.boot == 0 && !ctx.end.has_passed(trigger.boot);
+    let mut cap_by_end =
+        trigger.doubt.boot == 0 && ctx.end.is_some_and(|end| !end.has_passed(trigger.boot));
     let mut child_reaped = false;
     loop {
         // (a) Poll every process still outstanding.
@@ -874,7 +901,7 @@ fn note_ordinary_clock_error(outcome: &mut DetachOutcome, noted: &mut bool, erro
 pub(super) fn run_ordinary_detach(
     target: &Path,
     mount_id: u64,
-    end: BootDeadline,
+    end: impl Into<Option<BootDeadline>>,
     detach_wait: Duration,
     clock: &dyn Clock,
     ops: &mut impl ParentOps,
@@ -882,7 +909,7 @@ pub(super) fn run_ordinary_detach(
     let mut ctx = DetachContext {
         target,
         mount_id,
-        end,
+        end: end.into(),
         wait: detach_wait,
         clock,
         ops,

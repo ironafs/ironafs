@@ -82,6 +82,39 @@ fn f98b_cutoff_completion_or_proof_crossing_bound_inside_poll_or_table_latches_t
 }
 
 #[test]
+fn f98b_cutoff_mount_table_proof_finishing_after_end_is_late() {
+    let clock = new_clock();
+    let times = custom_times(&clock, Duration::from_millis(10), Duration::from_millis(30));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(&clock, log, elapsed);
+    ops.push_command(CommandSpec::exits(
+        DetachKind::ForcedLazy,
+        Duration::ZERO,
+        true,
+    ));
+    // The first read authorizes detach. The second straddles the run end.
+    ops.advance_on_table_read = Some((2, Duration::from_millis(50)));
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(!report.detach.proved_before_end);
+    assert!(!report.detach.timely);
+    assert!(diagnostics(&report.detach).contains("detach was not proved before the run end"));
+}
+
+#[test]
 fn f98b_cutoff_poll_error_and_pre_spawn_table_read_latch_timeout() {
     // Subcase 1: bound already passed before command.try_wait() returns Err.
     let clock = new_clock();
