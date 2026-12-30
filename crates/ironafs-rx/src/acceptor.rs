@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
-use ironafs_time::{AwakeInstant, BootInstant, Stamp};
+use ironafs_time::{AwakeDeadline, AwakeInstant, BootDeadline, BootInstant, Stamp};
 
 use crate::machine::{CallId, Counts, DrainRequired, IDENTITIES, Local};
 use crate::packet::{
@@ -167,15 +167,15 @@ struct Slot<'a, B> {
 
 #[derive(Clone, Copy)]
 enum ReplyExpiry {
-    Awake(AwakeInstant),
-    Boot(BootInstant),
+    Awake(AwakeDeadline),
+    Boot(BootDeadline),
 }
 
 impl ReplyExpiry {
     fn elapsed(self, now: Stamp) -> bool {
         match self {
-            Self::Awake(at) => now.awake >= at,
-            Self::Boot(at) => now.boot >= at,
+            Self::Awake(deadline) => deadline.has_passed(now.awake),
+            Self::Boot(deadline) => deadline.has_passed(now.boot),
         }
     }
 }
@@ -295,12 +295,12 @@ impl<'a, B: Copy> Acceptor<'a, B> {
             _ => None,
         };
         let reply_boot = self.lives().filter_map(|live| match live.expires {
-            ReplyExpiry::Boot(at) => Some(at),
+            ReplyExpiry::Boot(deadline) => Some(deadline.instant()),
             ReplyExpiry::Awake(_) => None,
         });
         let reply_awake = self.lives().filter_map(|live| match live.expires {
             ReplyExpiry::Boot(_) => None,
-            ReplyExpiry::Awake(at) => Some(at),
+            ReplyExpiry::Awake(deadline) => Some(deadline.instant()),
         });
         (boot.into_iter().chain(reply_boot).min(), reply_awake.min())
     }
@@ -701,7 +701,7 @@ impl Acceptor<'_> {
                     .ok_or(DropReason::Unmatched)?;
                 Ok((sponsor, sponsor.key.connection))
             },
-            || now.awake.checked_add(REPLY_TIME).map(ReplyExpiry::Awake),
+            || AwakeDeadline::after(now.awake, REPLY_TIME).map(ReplyExpiry::Awake),
         )
     }
 
@@ -819,7 +819,7 @@ impl<'a> Acceptor<'a, IdleConnectionKey> {
                     .ok_or(DropReason::Unmatched)?;
                 Ok((link.key, link.key.connection))
             },
-            || now.boot.checked_add(REPLY_TIME).map(ReplyExpiry::Boot),
+            || BootDeadline::after(now.boot, REPLY_TIME).map(ReplyExpiry::Boot),
         )
     }
 

@@ -9,7 +9,7 @@ use ironafs_rx::acceptor::{
 use ironafs_rx::machine::DrainRequired;
 use ironafs_rx::packet::{DropReason, Frame};
 use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, ServiceId};
-use ironafs_time::Stamp;
+use ironafs_time::{BootInstant, Stamp};
 
 use super::acceptor_script::{IDENTITY, Site, ack, clock, data_start, wire};
 use super::support::stamp_at;
@@ -431,8 +431,9 @@ fn idle_guard_expires_at_boot_deadline_across_suspend() {
     read(&mut rx, site, clock(0), Some(link), &q);
     let ready = rx.ready().unwrap();
     let before = Stamp {
+        boot: BootInstant::from_nanos(59_999_999_999),
         episodes: 1,
-        ..stamp_at(59_999, 1)
+        ..stamp_at(60_000, 1)
     };
     let guard = Stamp {
         episodes: before.episodes,
