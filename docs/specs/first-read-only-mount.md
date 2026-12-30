@@ -521,16 +521,17 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    starts no process or program and writes only control octets to stdout.
    It receives only the device, control peer and stderr, drops supplementary
    groups, takes the invoking IDs, clears capabilities and verifies
-   no-new-privileges before ready. Set and read back the invoking `user_id`
+   no-new-privileges before reading settings, control or request data, and
+   before ready. Set and read back the invoking `user_id`
    and `group_id`, `nosuid,nodev` and absence of `allow_other`. Prove path
    denial in 10.5. The parent closes the worker's peer after spawn and its
-   device copy before serve. It reads no settings, device or peer traffic.
+   device copy before serve. It reads no settings, device data or network traffic.
    Output cannot delay the cut. Only SIGINT, SIGTERM or SIGHUP sent to the
-   launcher request stop (proposed ADR 0020 decision 4). Its launcher specification
+   launcher request stop (ADR 0020 decision 4). Its launcher specification
    qualifies the handler-free wait and sudo relay under kernel signal permissions.
 
 3. **Detach authority** [OWN]. Use the host's mount namespace so policy
-   directories stay visible (proposed ADR 0020 decision 2). Require private
+   directories stay visible (ADR 0020 decision 2). Require private
    mounts from root through target, with no propagation either way. The
    disposable fixture alone controls that system's namespace, makes propagation
    private before launch and permits no other changes through detach. Keep the checked
@@ -609,7 +610,10 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    fixture-controlled disposable system. Detach even after a clean exit if
    the mount remains. Do not wait for reap, a reply write, a notice or an
    open holder before detaching.
-   Report detach and reap separately. A late or unconfirmed end is failure.
+   The timed lab parent already requests kill before starting detach and
+   starts detach without waiting for reap (5.4, point 6).
+   Report caller failure, detach and reap separately. A late or unconfirmed
+   end is failure.
    Never remount or resume this run. A control-file abort needs a separate
    decision and proved connection identity (Q9) [E72, Control filesystem:
    CONFIRMED for caller failure]. An abort alone proves no purge.
@@ -648,13 +652,13 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    |---|---|
    | `clock_gettime` for awake and boot, wall sample | 1 for the monotonic pair. Safe standard library for wall |
    | `syscall(SYS_getrandom)`, dump controls | 8, 11 |
-   | FUSE `mount` | 15. Its sheet requires `allow_other`. The personal options need approval |
-   | Role IDs, `syscall(SYS_capset)`, `syscall(SYS_capget)` | 25, 26 |
+   | FUSE `mount` | 15, personal profile. Use the invoking IDs and `nosuid,nodev`, without `allow_other`. Qualify options and read-back |
+   | Role IDs, `syscall(SYS_capset)`, `syscall(SYS_capget)` | 25 and 26 for the private A6 supervisor and launcher. For the personal worker, ADR 0020 decision 4 requires an accepted amendment to ADRs 0004 and 0005 and implementation of both rows, or another approved route |
    | `poll` for live handed UDP, and device/UDP/control/optional network-change readiness | 30 for live UDP only. 31 with its admitted roles and bounds. Qualify the control peer in the stop slot |
-   | Model device/control wait without UDP | missing: needs a two-descriptor row. Keep the in-process model free of network sockets |
+   | Model device/control wait without UDP | missing: needs an approved two-descriptor route. Keep the in-process model free of network sockets |
    | Metadata and mountinfo, file I/O and close, std file lock, socket pair, stream mode and read timeout, spawn, process group, child wait and kill, timed pause | Safe standard library, no new row. Qualify timeout, close-on-exec and closed-peer errors |
    | Checked opens including `openat` and no-follow, directory and nonblocking flags, no-new-privileges `prctl`, signal mask and handler-free wait | missing: needs a row for each direct call outside safe routes |
-   | `umount2` with all three flags, propagation changes, any new identity operation, explicit SIGPIPE control or `MSG_NOSIGNAL` if safe writes fail qualification | missing: needs a row for each selected direct call. Verify private propagation in this interface |
+   | `umount2` with all three flags | missing: needs an approved site. Verify private propagation in this interface. Q9 owns any later identity route. Refuse unqualified paths or writes (ADR 0020 decision 4) |
 
 ### 5.5 What the driver must offer
 
@@ -2075,7 +2079,7 @@ Section 1 names the section that keeps each; these are the tests.
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Outside cutoff and detach, 5.4, point 6 | F98 |
 | ADR 0019, points 1 and 2 | [CA3 and CA4](cache.md#105-acceptance-cases) check trial retirement and the local kept page's last check. |
-| Personal stop, 5.4a (C13.4, L7.3, L37.1) | 10.5 tests passed handles, failure on the old connection and detach timing on recorded builds. Q2–Q3 carry the cache and mapping gates (C15.5), and Q7 carries C18.7. The launcher specification required by proposed ADR 0020 decision 4 owns privilege, flag and target checks. ADR 0005 points 2 and 7 gate direct calls in 5.4a point 8 and Q9. |
+| Personal stop, 5.4a (C13.4, L7.3, L37.1) | 10.5 tests passed handles, failure on the old connection and detach timing on recorded builds. Q2–Q3 carry the cache and mapping gates (C15.5), and Q7 carries C18.7. The launcher specification required by ADR 0020 decision 4 owns privilege, flag and target checks. ADR 0005 points 2 and 7 gate direct calls in 5.4a point 8 and Q9. |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
 ## 10. Tests
@@ -2249,7 +2253,7 @@ exact kernel and confinement. Use an independent observer for bytes,
 errors, both clocks, detach and reap. Check a sibling mount and finish
 without reboot. At each worker cut try kill, freeze and a blocked step,
 as applicable. Plant each fault alone. These tests are owed under Q9–Q10.
-Accept the launcher specification required by proposed ADR 0020 decision 4 before writing launcher code. It owns privilege, flag and target checks.
+Accept the launcher specification required by ADR 0020 decision 4 before writing launcher code. It owns privilege, flag and target checks.
 
 | Start and event | Assertion | Venue | Plant |
 |---|---|---|---|
@@ -2268,7 +2272,7 @@ Accept the launcher specification required by proposed ADR 0020 decision 4 befor
 | Externally detach without force while the worker holds the device | End the worker. Report unexpected disappearance and any unconfirmed connection end. No success on absence alone | M/E/H | Treat mountinfo absence as a clean end |
 | Kill or freeze the parent during each live phase. Repeat with a held worker | On parent death and runnable worker, confirm EOF fence. With a held worker, confirm outside fixture teardown and record its timing (Q10) | M/E/H | Retain a control peer. Count EOF alone as teardown |
 | In the worker fail a sample, return ClockFailed, or raise doubt on a valid sample. Repeat parent sample failure and doubt. Suspend, jump wall time or freeze the guest separately | Worker sample failure or ClockFailed latches the veto, gives both Rx roles ClockFault and writes no reply. Valid doubt expires affected deadlines and the worker turns again. Parent sample failure or doubt cuts without grace. Episode alone keeps service and overdue boot work takes precedence on resume | M/E | Stop the worker on valid doubt or ignore its affected deadlines. Ignore parent doubt. Stop on an episode or use a stale boot sample |
-| Quiet idle with checks enabled | Check sends are at least 1 awake s apart. At most 301 wait returns and 50 ms owner CPU per quiet awake minute. Keep the UDP due times | M/E/H | Send checks four times a second. Renew the UDP due time on control wake |
+| Quiet idle with checks enabled | Check sends are at least 1 awake s apart. At most 301 wait returns and 50 ms owner CPU per quiet awake minute | M/E/H | Send checks four times a second |
 | Stop while a reply write can return late, then release it and offer work again | No retry, no use of released state, no second mount or service run. Reply buffers do not depend on a FUSE page | M/E/H | Retry an uncertain write. Free its live state. Resume the ended run. Back a test reply with a held FUSE page |
 | Have a second account hold a passed descriptor and try path access. Try path access as uid 0 too. At the cut use old handles and test a primed mapping | The passed file or directory works within its grant. Both accounts fail by path. Old direct I/O fails at the cut. Record mapping bytes or fault apart from path absence (Q2–Q3, Q7) | E/H | Let delegation authorize path access. Treat absence at the path as purge |
 
