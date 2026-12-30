@@ -659,8 +659,8 @@ test: mount::limit::tests::serving_thread_cuts_off_before_writing_at_mark_or_on_
 
 guard: location calls cannot use the configured file endpoint
 file: crates/ironafs-client/src/owner/send_limit.rs
-anchor: if peer != Peer(limit.endpoint(kind).into()) {
-change: if peer != Peer(limit.endpoint(kind).into()) && !(kind == Server::Location && peer == Peer(limit.endpoint(Server::File).into())) {
+anchor: .is_some_and(|limit| peer != Peer(limit.endpoint(kind).into()))
+change: .is_some_and(|limit| peer != Peer(limit.endpoint(kind).into()) && !(kind == Server::Location && peer == Peer(limit.endpoint(Server::File).into())))
 package: ironafs-client
 test: owner::transport::tests::send_limit::lab_owner_refuses_wrong_role_address_and_port_before_the_transport
 
