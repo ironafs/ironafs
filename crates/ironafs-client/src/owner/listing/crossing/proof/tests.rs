@@ -1474,3 +1474,82 @@ fn crossing_checks_reused_root_identity_and_new_root_time_before_returning() {
         });
     }
 }
+
+#[test]
+fn idle_crossing_check_and_claim_reject_stale_empty_or_receive_loss() {
+    use ironafs_time::{BootInstant, Clock};
+    use std::{io::ErrorKind, time::Duration};
+    for startup in [false, true] {
+        for loss in [false, true] {
+            let (time, draw, cell, socket) = (Time::new(), Draw::new(), cell(), Script::default());
+            let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+                .with_idle_service(Arc::new(Flag::default()))
+                .unwrap();
+            let fs = script::open(&mut owner, Server::File);
+            time.advance(Duration::from_millis(20));
+            owner.turn();
+            let deadline = time.deadline();
+            let ticket = script::ticket(&mut owner, &socket, fs, 1, deadline, None);
+            let count = owner.suspect_count();
+            let request = crate::ListingRequest {
+                volume: b"vol.only1",
+                location: fixture::FILE,
+                location_loopback_only: false,
+                file_addresses: &[fixture::FILE],
+                deadline,
+                cancel: Arc::new(Flag::default()),
+            };
+            if loss {
+                socket.receive_error(ErrorKind::Other);
+            } else {
+                // Isolate the freshness predicate from the gap count. The
+                // exact stamp bypasses the clock's regression detector.
+                let mut stale = time.sample().unwrap();
+                stale.boot = BootInstant::from_nanos(19_999_999);
+                time.samples([Some(Duration::ZERO); 4]);
+                time.scripted([script::Sample::Exact(stale)]);
+            }
+            let binding_root = range_file();
+            let before = socket.writes();
+            if startup {
+                assert!(matches!(
+                    owner.claim_crossing(&request, &[ticket]),
+                    Err(ListingError::Publish(PublishError::Stale))
+                ));
+            } else {
+                owner.pending_read = Some(1);
+                assert_eq!(
+                    owner.check_crossing(
+                        CrossingCheck {
+                            owner: owner.identity.clone(),
+                            sequence: 1,
+                            deadline,
+                            cancel: request.cancel,
+                            ledger: Ledger::new(request.volume, SECOND),
+                            tickets: vec![ticket],
+                            replay: vec![],
+                            binding_root,
+                        },
+                        deadline,
+                        (request.volume, SECOND),
+                        fixture::FILE,
+                        &CrossingClaim {
+                            decision: CrossingDecision {
+                                file: binding_root,
+                                operation: CrossingOperation::ReadDirectory(None),
+                                outcome: Ok(()),
+                                component: None
+                            },
+                            opening: false,
+                            handle: None,
+                        },
+                        || Err(PublishError::Rights),
+                    ),
+                    Err(PublishError::Stale)
+                );
+            }
+            assert_eq!(socket.writes(), before);
+            assert_eq!(owner.suspect_count(), count + u64::from(loss));
+        }
+    }
+}

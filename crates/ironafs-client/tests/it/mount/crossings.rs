@@ -782,8 +782,16 @@ fn target_location_refusal_needs_the_holder_at_claim() {
 
 #[test]
 fn reached_entry_difference_finishes_only_that_open_and_its_cookies() {
+    for idle in [false, true] {
+        reached_entry_difference(idle);
+    }
+}
+fn reached_entry_difference(idle: bool) {
     let rig = Rig::new();
     let mut owner = rig.owner();
+    if idle {
+        owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+    }
     qualified_start(&rig);
     let mut mount = start(&rig, &mut owner).unwrap();
     let second = second_entry(&rig, VOLUME + 2);
@@ -830,7 +838,14 @@ fn reached_entry_difference_finishes_only_that_open_and_its_cookies() {
     rig.queue_location(&changed, None);
     let before = rig.calls().len();
     refused(rig.page(&mut mount, &first, node, cookie), VfsError::Stale);
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    if idle {
+        // The new incarnation also crosses the selecting edge's proof.
+        assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+        mount.settle(SettledReply::NotAccepted);
+        assert!(!mount.end());
+    } else {
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    }
     assert_eq!(
         &rig.calls()[before..],
         [527, 533, 132, 65537, 132, 65537, 527]
@@ -855,6 +870,8 @@ fn reached_entry_difference_finishes_only_that_open_and_its_cookies() {
         },
     );
     assert_eq!(mount.release(HandleKind::Directory, node, &sibling), Ok(()));
+    drop(mount);
+    assert_eq!(owner.suspect_count(), u64::from(idle));
 }
 
 #[test]

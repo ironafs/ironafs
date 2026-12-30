@@ -20,6 +20,12 @@ use super::script::{
 
 #[test]
 fn receive_counts_identity_question_near_misses() {
+    for idle in [false, true] {
+        counts_identity_question_near_misses(idle);
+    }
+}
+
+fn counts_identity_question_near_misses(idle: bool) {
     for (name, cut, expected) in [
         ("exact", false, 0),
         ("optional request ack", false, 0),
@@ -52,6 +58,11 @@ fn receive_counts_identity_question_near_misses() {
     ] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
+        if idle {
+            site = site
+                .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
+                .unwrap();
+        }
         open(&mut site, Server::File);
         let mut bytes = callback(1);
         let mut source = peer();
@@ -59,6 +70,9 @@ fn receive_counts_identity_question_near_misses() {
             "optional request ack" => bytes[21] = 7,
             "last call number" => bytes[8..12].copy_from_slice(&NUMBER_MAX.to_be_bytes()),
             "invalid source still exempt" => source.0.set_port(0),
+            "failed exact sample" if idle => {
+                time.samples([Some(Duration::ZERO), Some(Duration::ZERO), None]);
+            }
             "failed exact sample" => time.samples([Some(Duration::ZERO), None]),
             "truncated before type" | "uncut before type" => bytes.truncate(20),
             "empty truncated prefix" => bytes.clear(),
@@ -91,15 +105,30 @@ fn receive_counts_identity_question_near_misses() {
         }
         script.read_at(source, LOCAL, cut, bytes);
         site.turn();
-        assert_eq!(site.suspect_count(), expected, "{name}");
+        assert_eq!(
+            site.suspect_count(),
+            expected + u64::from(idle && name == "failed exact sample"),
+            "{name}"
+        );
         assert_eq!(script.writes(), [] as [Vec<u8>; 0], "{name}");
     }
 }
 
 #[test]
 fn receive_exempts_only_the_listed_packet_types() {
+    for idle in [false, true] {
+        exempts_only_the_listed_packet_types(idle);
+    }
+}
+
+fn exempts_only_the_listed_packet_types(idle: bool) {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let mut site = owner(&time, &draw, &cell, script.clone());
+    if idle {
+        site = site
+            .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
+            .unwrap();
+    }
     open(&mut site, Server::File);
     for kind in 0..=u8::MAX {
         for cut in [false, true] {
@@ -128,8 +157,19 @@ fn receive_exempts_only_the_listed_packet_types() {
 
 #[test]
 fn receive_counts_data_with_initiator_or_high_flags() {
+    for idle in [false, true] {
+        counts_data_with_initiator_or_high_flags(idle);
+    }
+}
+
+fn counts_data_with_initiator_or_high_flags(idle: bool) {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     let mut site = owner(&time, &draw, &cell, script.clone());
+    if idle {
+        site = site
+            .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
+            .unwrap();
+    }
     open(&mut site, Server::File);
     for (flags, delta) in [
         (0, 0),

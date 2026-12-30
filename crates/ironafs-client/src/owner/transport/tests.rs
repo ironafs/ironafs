@@ -213,7 +213,7 @@ fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
             owner.active.as_mut().unwrap().id = CallId(99);
         }
         site.advance(short);
-        owner.send(ack, &bytes[..ack.len]);
+        owner.send(ack, &bytes[..ack.len], &[]);
         let next = owner
             .machine
             .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
@@ -302,7 +302,7 @@ fn handoff_checks_generation_and_closing_on_prepared_action() {
                 } else {
                     owner.enter_closing();
                 }
-                owner.send(action, &bytes[..action.len]);
+                owner.send(action, &bytes[..action.len], &[]);
                 if generation_changed || kind == Server::File {
                     assert_eq!(owner.io.0.len(), before, "{form} {kind:?}");
                     let closed = if form == "DATA" {
@@ -394,15 +394,16 @@ fn closing_counts_cut_prefixes_until_admission_is_closed() {
     };
     queue_candidate(&mut owner, now, sponsor);
     let ready = owner.acceptor.ready().unwrap();
+    let Callbacks::Sponsored(rx, _) = &mut owner.acceptor else {
+        panic!()
+    };
     let mut bytes = [0; PACKET_MAX];
     assert!(
-        owner
-            .acceptor
-            .prepare(ready.id, now, Some(sponsor), &mut bytes)
+        rx.prepare(ready, now, Some(sponsor), &mut bytes)
             .unwrap()
             .is_some()
     );
-    assert!(owner.acceptor.sent(ready.id, true));
+    assert!(owner.acceptor.sent(ready, true));
     owner.enter_closing();
     owner.before_drop(Some(&Packet::new(&[0; 20], true)));
     assert_eq!(owner.suspect_count(), 1);
@@ -424,7 +425,7 @@ fn queue_candidate(owner: &mut Owner<'_, impl Datagram>, now: Stamp, sponsor: Sp
         reply: &[],
         identity: false,
     }];
-    owner.acceptor = Acceptor::new(ServiceId(1), PROCEDURES).unwrap();
+    let mut rx = Acceptor::new(ServiceId(1), PROCEDURES).unwrap();
     let mut bytes = [0; 32];
     bytes[3] = 7;
     bytes[7] = 8;
@@ -436,10 +437,8 @@ fn queue_candidate(owner: &mut Owner<'_, impl Datagram>, now: Stamp, sponsor: Sp
     bytes[27] = 1;
     bytes[28..].copy_from_slice(b"read");
     let frame = Frame::decode_routed(&bytes, sponsor.key.peer).unwrap();
-    owner
-        .acceptor
-        .read(sponsor.key.local, frame, now, &[sponsor])
-        .unwrap();
+    rx.read(sponsor.key.local, frame, now, &[sponsor]).unwrap();
+    owner.acceptor = Callbacks::Sponsored(rx, PROCEDURES);
     assert!(owner.acceptor.ready().is_some());
 }
 
@@ -741,4 +740,306 @@ fn f74_f78_deferred_retirement_refuses_a_ready_callback_reply() {
         owner.settle_crossing();
         assert_eq!(owner.machine.is_open(fs), !deferred);
     }
+}
+
+#[test]
+fn clock_gap_skips_a_handed_request_but_checks_an_unsent_one() {
+    let site = Site::new();
+    let mut owner = site
+        .owner()
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    let connection = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(10)))
+        .unwrap();
+    let mut bytes = [0; PACKET_MAX];
+    let action = owner
+        .machine
+        .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert_eq!(
+        owner.pre_send(action, &mut None, &[]),
+        Err((
+            CallError::Rpc(RpcError::NotSent(NotSentCause::SocketGap)),
+            false
+        ))
+    );
+    owner.active.as_mut().unwrap().handed = true;
+    assert_eq!(owner.pre_send(action, &mut None, &[]), Ok(()));
+}
+
+#[test]
+fn f92_claim_requires_fresh_empty_even_with_uncrossed_count() {
+    let site = Site::new();
+    let mut owner = site
+        .owner()
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    let connection = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(10)))
+        .unwrap();
+    owner.turn();
+    let now = site.clock.sample().unwrap();
+    let tickets = [owner.make_ticket(owner.active.as_ref().unwrap())];
+    assert_eq!(owner.claim_evidence(&tickets, now), Ok(()));
+    site.advance(Duration::from_secs(1));
+    let later = site.clock.sample().unwrap();
+    assert_eq!(
+        owner.claim_evidence(&tickets, later),
+        Err(crate::PublishError::Stale)
+    );
+    assert_eq!(owner.claim_evidence(&[], later), Ok(()));
+}
+
+#[test]
+fn read_gate_drains_partial_and_full_carried_batches_before_reading() {
+    use crate::owner::listing::prepared::script;
+    for carried in [17, READ_BATCH] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        owner
+            .begin(script::call(fs, time.deadline(), None))
+            .unwrap();
+        owner.turn();
+        socket.read(script::feedback(1).0);
+        for _ in 1..carried {
+            socket.read(script::reply(7, b"unmatched"));
+        }
+        for _ in 0..carried {
+            assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+        }
+        time.advance(Duration::from_secs(1));
+        let observed = socket.clone();
+        socket.during_next_read(move || {
+            assert_eq!(
+                observed.writes(),
+                [script::request(1, 1), script::feedback(1).1]
+            );
+        });
+        for _ in 0..READ_BATCH * 2 {
+            socket.read(script::reply(7, b"unmatched"));
+        }
+        let mut last = script::reply(1, b"done");
+        last[15] = 2;
+        socket.read(last);
+        socket.would_block();
+        owner.turn();
+        assert_eq!(socket.unread(), 1);
+        assert_eq!(socket.writes().len(), 3);
+    }
+}
+
+#[test]
+fn read_gate_completion_ack_skips_cancel_deadline_doubt_and_gap() {
+    use crate::owner::listing::prepared::script;
+    use std::sync::Arc;
+    for cause in ["cancel", "late", "doubt"] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        let cancel = Arc::new(Flag::default());
+        let mut read = script::call(fs, time.deadline_in(Duration::from_secs(1)), None);
+        read.cancel = cancel.clone();
+        owner.begin(read).unwrap();
+        owner.turn();
+        time.advance(Duration::from_millis(50));
+        socket.read(script::reply(1, b"done"));
+        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+        assert!(owner.active.as_ref().unwrap().outcome.is_some());
+        match cause {
+            "late" => time.advance(Duration::from_secs(1)),
+            "doubt" => time.regress(Duration::from_millis(1)),
+            _ => cancel.fire(),
+        }
+        owner.turn();
+        assert_eq!(
+            socket.writes(),
+            [script::request(1, 1), script::completion(1, 2)],
+            "{cause}"
+        );
+        assert!(matches!(owner.take(), Some(Err(_))), "{cause}");
+    }
+}
+
+#[test]
+fn a33_queued_reply_rechecks_the_connection_time_and_stop() {
+    use crate::owner::{kinds::KindFailure, listing::prepared::script};
+    use std::sync::Arc;
+    for case in [
+        "end", "retire", "defer", "close", "suspend", "doubt", "fault", "signal",
+    ] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let stop = Arc::new(Flag::default());
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+            .with_idle_service(stop.clone())
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        owner
+            .begin(script::call(fs, time.deadline(), None))
+            .unwrap();
+        owner.turn();
+        socket.read(script::callback(1));
+        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+        assert!(owner.acceptor.ready().is_some());
+        match case {
+            "end" => {
+                socket.read(script::reply(1, b"done"));
+                assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+                assert!(owner.take().unwrap().is_ok());
+            }
+            "retire" => owner.close(Close::Connection(fs)),
+            "defer" => {
+                let now = time.sample().unwrap();
+                owner.defer_kind_failure(owner.links[&fs], KindFailure::Silence, Some(now));
+                assert!(owner.idle_connection().is_none());
+            }
+            "close" => owner.close(Close::Shutdown),
+            "suspend" => time.suspend(Duration::from_secs(3)),
+            "doubt" => {
+                time.advance(Duration::from_millis(10));
+                time.regress(Duration::from_millis(5));
+            }
+            "fault" => time.samples([None]),
+            _ => stop.fire(),
+        }
+        owner.answer();
+        if case == "end" {
+            assert_eq!(
+                socket.writes(),
+                [
+                    script::request(1, 1),
+                    script::completion(1, 2),
+                    script::answer(1)
+                ]
+            );
+        } else {
+            assert_eq!(socket.writes(), [script::request(1, 1)], "{case}");
+        }
+        if case == "fault" {
+            assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
+        }
+        owner.close(Close::Shutdown);
+        owner.finish_close();
+        assert!(owner.acceptor.ready().is_none());
+    }
+}
+
+/// The caller first checks stop before trying the repeat. The socket then
+/// checks it again, after the stop arrives.
+#[derive(Default)]
+struct StopOnRepeat(std::sync::atomic::AtomicUsize, Flag);
+
+impl Watch for StopOnRepeat {
+    fn is_set(&self) -> bool {
+        match self.0.load(Ordering::Relaxed) {
+            0 => false,
+            1 => {
+                self.0.store(2, Ordering::Relaxed);
+                false
+            }
+            _ => self.1.is_set(),
+        }
+    }
+
+    fn register(
+        &self,
+        waker: std::sync::Arc<dyn ironafs_time::Waker>,
+    ) -> Result<ironafs_time::Registration, ironafs_time::WatchFull> {
+        self.1.register(waker)
+    }
+
+    fn deregister(&self, registration: ironafs_time::Registration) {
+        self.1.deregister(registration);
+    }
+}
+
+#[test]
+fn stopped_repeat_keeps_the_first_error_without_a_send_limit() {
+    use crate::owner::listing::prepared::script;
+    use std::sync::Arc;
+    let (time, draw, cell, socket) = (
+        Arc::new(script::Time::new()),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let stop = Arc::new(StopOnRepeat::default());
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+        .with_idle_service(stop.clone())
+        .unwrap();
+    let fs = script::open(&mut owner, Server::File);
+    owner
+        .begin(script::call(fs, time.deadline(), None))
+        .unwrap();
+    let clock = time.clone();
+    socket.after_next_send(move || {
+        clock.advance(Duration::from_secs(1));
+        stop.1.fire();
+        stop.0.store(1, Ordering::Relaxed);
+    });
+    socket.send_result(Io::Error(std::io::ErrorKind::Interrupted));
+    owner.turn();
+    assert_eq!(socket.writes(), [script::request(1, 1)]);
+    let active = owner.active.as_ref().unwrap();
+    assert!(active.handed);
+    assert!(active.ticket.is_some());
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::Signal));
+    assert_eq!(owner.suspect_count(), 2);
+    assert_eq!(owner.socket_hints(), 1);
+    assert!(matches!(
+        owner.take(),
+        Some(Err(CallError::Rpc(RpcError::NoReply(_))))
+    ));
+}
+
+#[test]
+fn a33_boot_expiry_survives_a_fresh_empty_receive_after_suspend() {
+    use crate::owner::listing::prepared::script;
+    let (time, draw, cell, socket) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    let fs = script::open(&mut owner, Server::File);
+    owner
+        .begin(script::call(fs, time.deadline(), None))
+        .unwrap();
+    owner.turn();
+    socket.read(script::callback(1));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    assert!(owner.acceptor.ready().is_some());
+
+    time.suspend(Duration::from_secs(60));
+    assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+    assert!(owner.ready_at(time.sample().unwrap()));
+    assert!(owner.acceptor.ready().is_some());
+    owner.answer();
+    assert_eq!(socket.writes(), [script::request(1, 1)]);
+    assert!(owner.acceptor.ready().is_none());
 }

@@ -173,6 +173,12 @@ impl Sampling {
     }
 }
 
+/// The direct mount's separate, local pause constructor site.
+const MOUNT_PAUSE: Sampling = Sampling {
+    krate: "ironafs-client",
+    path: "ironafs_client::owner::idle_wait::short_pause",
+};
+
 /// The workspace's sampling functions: at most one per crate.
 const SAMPLING: &[Sampling] = &[
     Sampling {
@@ -1669,6 +1675,7 @@ fn deadline_built_from_a_fresh_sample(
         let tokens = &file.tokens;
         let found: Vec<Found> = sampling
             .iter()
+            .chain(core::iter::once(&MOUNT_PAUSE))
             .flat_map(|listed| listed.definitions(file))
             .collect();
         let bodies: Vec<(usize, usize)> = found.iter().map(|found| found.body).collect();

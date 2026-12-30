@@ -1221,29 +1221,34 @@ fn final_read_drain_fences_breaks_and_resets_and_allows_harmless_packets() {
         ("unmatched ABORT", abort(), other, Ok(())),
         ("late DATA", reply(1, b"late"), peer(), Ok(())),
     ] {
-        let rig = Rig::new();
-        let mut owner = rig.owner();
-        let mut mount = rig.mount(&mut owner);
-        let node = rig.add_file(&mut mount);
-        let file = rig.open_file(&mut mount, node);
-        let status = rig.file_status(4);
-        rig.queue(&[&status, &data_body(b"data", &status)]);
-        let Reply::Data(bytes_held) = rig.read(&mut mount, &file, node, 0, 4).outcome.unwrap()
-        else {
-            panic!("expected a prepared read");
-        };
-        assert_eq!(bytes_held.as_bytes(), b"data");
-        let writes = rig.script.writes();
-        rig.script.read_at(source, LOCAL, false, bytes);
-        assert_eq!(mount.check(HeldReply::Answer), expected, "{label}");
-        assert_eq!(rig.script.unread(), 0, "{label}");
-        assert_eq!(rig.script.writes(), writes, "{label}");
-        mount.settle(if expected.is_ok() {
-            ACCEPTED
-        } else {
-            SettledReply::NotAccepted
-        });
-        assert!(!mount.end());
+        for idle in [false, true] {
+            let rig = Rig::new();
+            let mut owner = rig.owner();
+            if idle {
+                owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+            }
+            let mut mount = rig.mount(&mut owner);
+            let node = rig.add_file(&mut mount);
+            let file = rig.open_file(&mut mount, node);
+            let status = rig.file_status(4);
+            rig.queue(&[&status, &data_body(b"data", &status)]);
+            let Reply::Data(bytes_held) = rig.read(&mut mount, &file, node, 0, 4).outcome.unwrap()
+            else {
+                panic!("expected a prepared read");
+            };
+            assert_eq!(bytes_held.as_bytes(), b"data");
+            let writes = rig.script.writes();
+            rig.script.read_at(source, LOCAL, false, bytes.clone());
+            assert_eq!(mount.check(HeldReply::Answer), expected, "{label}");
+            assert_eq!(rig.script.unread(), 0, "{label}");
+            assert_eq!(rig.script.writes(), writes, "{label}");
+            mount.settle(if expected.is_ok() {
+                ACCEPTED
+            } else {
+                SettledReply::NotAccepted
+            });
+            assert!(!mount.end());
+        }
     }
 }
 

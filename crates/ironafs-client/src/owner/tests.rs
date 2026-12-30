@@ -418,3 +418,260 @@ fn lasting_refusals_stop_an_empty_ticket_drain_before_cancel_or_clock() {
         assert_eq!(owner.io.3, 0, "{case}");
     }
 }
+
+#[test]
+fn f96a_exhaustion_during_stop_beats_ordinary_shutdown_without_wrapping() {
+    for (count, period, cause) in [
+        (u64::MAX, 0, OwnerStop::CountExhausted),
+        (u64::MAX - 1, 0, OwnerStop::CountExhausted),
+        (0, u64::MAX, OwnerStop::PeriodExhausted),
+        (u64::MAX - 1, u64::MAX, OwnerStop::CountExhausted),
+    ] {
+        let site = Site::new();
+        let mut owner = site
+            .owner()
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        open(&mut owner, Server::File);
+        owner.count = count;
+        owner.period = period;
+        owner.close(Close::Shutdown);
+        owner.finish_close();
+        assert_eq!(owner.stopped(), Some(cause));
+        assert!(owner.veto);
+        assert!(!owner.closing_clean());
+        assert!(owner.links.is_empty());
+        assert!(owner.admission == Admission::Closed);
+        assert_eq!(owner.count, count.saturating_add(2));
+        assert_eq!(owner.period, period.saturating_add(1));
+    }
+}
+
+#[test]
+fn change_helper_sample_applies_episodes_even_before_another_owner_sample() {
+    use super::listing::prepared::script;
+    let (time, draw, cell) = (script::Time::new(), script::Draw::new(), script::cell());
+    let mut owner = script::owner(&time, &draw, &cell, script::Script::default())
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let mut now = time.sample().unwrap();
+    now.episodes = 8;
+    time.scripted([
+        script::Sample::Advance(Duration::ZERO),
+        script::Sample::Exact(now),
+    ]);
+    owner
+        .mount_ingress(
+            ironafs_vfs::RequestId(1),
+            Arc::new(Flag::default()),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+    assert_eq!(owner.count, 1);
+    time.samples([Some(Duration::ZERO), None]);
+    assert!(matches!(
+        owner.mount_ingress(
+            ironafs_vfs::RequestId(2),
+            Arc::new(Flag::default()),
+            Duration::from_secs(20)
+        ),
+        Err(NotSentCause::ClockFailed)
+    ));
+    assert_eq!(owner.stopped(), Some(OwnerStop::ClockFailed));
+}
+
+#[test]
+fn f96a_missing_boot_awake_or_wall_faults_both_roles_in_place() {
+    for kind in [ClockKind::Boot, ClockKind::Awake, ClockKind::Wall] {
+        let site = Site::new();
+        let mut owner = site
+            .owner()
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let fs = open(&mut owner, Server::File);
+        owner
+            .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+            .unwrap();
+        owner.turn();
+        // Probe failure with the original stamp, so a newly observed
+        // doubt cannot independently put the acceptor into its wait.
+        let before = site.clock.sample().unwrap();
+        site.clock.set_failing(kind, true);
+        assert!(matches!(owner.sample(), Err(NotSentCause::ClockFailed)));
+        assert!(owner.active.as_ref().unwrap().outcome.is_some());
+        assert_eq!(owner.machine.due(), (None, None));
+        assert_eq!(owner.stopped(), Some(OwnerStop::ClockFailed));
+        assert!(owner.veto);
+        site.clock.set_failing(kind, false);
+        owner.acceptor.tick(Some(before)).unwrap();
+        assert_eq!(
+            owner.acceptor.due().0,
+            before.boot.checked_add(Duration::from_secs(1))
+        );
+        owner.turn();
+        assert_eq!(owner.io.0.len(), 1);
+    }
+}
+
+#[test]
+fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
+    use super::listing::prepared::script;
+    let (time, draw, cell, socket) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let stop = Arc::new(Flag::default());
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+        .with_idle_service(stop.clone())
+        .unwrap();
+    let fs = script::open(&mut owner, Server::File);
+    owner
+        .begin(script::call(fs, time.deadline(), None))
+        .unwrap();
+    owner.turn();
+    for bytes in [script::feedback(1).0, script::callback(1)] {
+        socket.read(bytes);
+        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    }
+    assert!(owner.acceptor.ready().is_some());
+    stop.fire();
+    owner.close(Close::ServiceLost);
+    assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
+    owner.turn();
+    owner.close(Close::Shutdown);
+    owner.finish_close();
+    assert!(owner.acceptor.ready().is_none());
+    assert!(owner.closing_clean());
+    assert!(owner.links.is_empty());
+    assert_eq!(owner.count, 2);
+    assert_eq!(socket.writes(), [script::request(1, 1)]);
+}
+
+#[test]
+fn f96a_failed_deferred_record_sample_is_terminal() {
+    let site = Site::new();
+    let mut owner = site
+        .owner()
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let fs = open(&mut owner, Server::File);
+    site.clock.set_failing(ClockKind::Boot, true);
+    owner.defer_kind_failure(owner.links[&fs], kinds::KindFailure::Silence, None);
+    assert_eq!(owner.stopped(), Some(OwnerStop::ClockFailed));
+}
+
+#[test]
+fn idle_retirement_reports_failed_sample_or_prior_terminal_stop() {
+    for already_stopped in [false, true] {
+        let site = Site::new();
+        let mut owner = site
+            .owner()
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let fs = open(&mut owner, Server::File);
+        if already_stopped {
+            owner.request_stop(OwnerStop::Rebind);
+        }
+        site.clock.set_failing(ClockKind::Boot, true);
+        assert_eq!(
+            owner.retire(fs),
+            Err(if already_stopped {
+                NotSentCause::Closed
+            } else {
+                NotSentCause::ClockFailed
+            })
+        );
+        assert!(!owner.machine.is_open(fs));
+        assert_eq!(
+            owner.stopped(),
+            Some(if already_stopped {
+                OwnerStop::Rebind
+            } else {
+                OwnerStop::ClockFailed
+            })
+        );
+    }
+}
+
+#[test]
+fn terminal_stop_replaces_shutdown_even_after_purge() {
+    for cause in [OwnerStop::Rebind, OwnerStop::ClockFailed] {
+        let site = Site::new();
+        let mut owner = site
+            .owner()
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        open(&mut owner, Server::File);
+        owner.close(Close::Shutdown);
+        owner.finish_close();
+        assert!(owner.closing_clean());
+        owner.request_stop(OwnerStop::WaitFailure);
+        assert_eq!(owner.stopped(), Some(OwnerStop::Shutdown));
+        assert_eq!(owner.count, 2);
+        owner.request_stop(cause);
+        assert_eq!(owner.stopped(), Some(cause));
+        assert!(!owner.closing_clean());
+        assert_eq!(owner.count, 2 + u64::from(cause == OwnerStop::ClockFailed));
+    }
+}
+
+#[test]
+fn idle_setup_refuses_failed_clock_reselection_and_used_owner() {
+    for (case, expected) in [
+        ("failed", NotSentCause::ClockFailed),
+        ("twice", NotSentCause::Admission),
+        ("open", NotSentCause::Closed),
+        ("retired", NotSentCause::Closed),
+        ("invalid", NotSentCause::Admission),
+        ("shutdown", NotSentCause::Closed),
+    ] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let watch = Arc::new(Flag::default());
+        match case {
+            "failed" => site.clock.set_failing(ClockKind::Boot, true),
+            "twice" => owner = owner.with_idle_service(watch.clone()).unwrap(),
+            "open" => {
+                open(&mut owner, Server::File);
+            }
+            "retired" => {
+                let fs = open(&mut owner, Server::File);
+                owner.close(Close::Connection(fs));
+            }
+            "invalid" => {
+                use ironafs_rx::acceptor::Request;
+                const INVALID: &[Procedure<'_>] = &[Procedure {
+                    request: Request::Exact(b""),
+                    reply: b"",
+                    identity: false,
+                }];
+                owner.acceptor =
+                    Callbacks::Sponsored(Acceptor::new(ServiceId(1), &[]).unwrap(), INVALID);
+            }
+            _ => owner.close(Close::Shutdown),
+        }
+        assert_eq!(
+            owner.with_idle_service(watch).unwrap_err(),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_clock_failure_during_closing_prevents_clean_shutdown() {
+    let site = Site::new();
+    let mut owner = site
+        .owner()
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    open(&mut owner, Server::File);
+    owner.close(Close::Shutdown);
+    site.clock.set_failing(ClockKind::Boot, true);
+    owner.finish_close();
+    assert_eq!(owner.stopped(), Some(OwnerStop::ClockFailed));
+    assert!(!owner.closing_clean());
+    assert_eq!(owner.count, 3);
+}

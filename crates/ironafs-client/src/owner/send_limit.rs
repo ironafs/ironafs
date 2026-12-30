@@ -12,7 +12,7 @@ use core::{
 
 use ironafs_rx::{NotSentCause, Peer};
 use ironafs_time::{
-    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, DeadlineError, Stamp,
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, DeadlineError, Doubt, Stamp,
     Waited, WallTime, Watch,
 };
 
@@ -94,11 +94,19 @@ impl<'a> SendLimit<'a> {
 
     /// Applies the run limit to the boot fields of a single observation.
     fn check_boot(&mut self, boot: Option<(BootInstant, u64)>) -> Result<(), SendCutoff> {
+        self.check_boot_at(boot)?;
+        if let Some((now, _)) = boot {
+            self.last = now;
+        }
+        Ok(())
+    }
+
+    /// Checks a prospective sample without consuming the cutoff history.
+    pub(super) fn check_boot_at(&self, boot: Option<(BootInstant, u64)>) -> Result<(), SendCutoff> {
         let (now, doubt) = boot.ok_or(SendCutoff::Clock)?;
         if now < self.last || doubt != self.doubt {
             return Err(SendCutoff::Clock);
         }
-        self.last = now;
         if now >= self.end {
             Err(SendCutoff::End)
         } else if now >= self.mark {
@@ -118,7 +126,9 @@ impl<D> Owner<'_, D> {
             self.stop(reason);
         }
     }
+}
 
+impl<D: crate::Datagram> Owner<'_, D> {
     /// Builds a deadline and checks the constructor's own sample under the limit.
     pub(super) fn deadline_from_arrival(
         &mut self,
@@ -130,13 +140,15 @@ impl<D> Owner<'_, D> {
             arrival: Stamp,
         }
         let start = Start { arrival };
-        let Some(limit) = &mut self.send_limit else {
+        if self.send_limit.is_none() && self.idle.is_none() {
             return deadline_after(self.clock, kind, &start.arrival, duration);
-        };
+        }
         let clock = DeadlineClock {
             clock: self.clock,
             boot: AtomicU64::new(0),
             doubt: AtomicU64::new(0),
+            awake_doubt: AtomicU64::new(0),
+            episodes: AtomicU64::new(0),
             sampled: AtomicBool::new(false),
         };
         let deadline = deadline_after(&clock, kind, &start.arrival, duration);
@@ -146,22 +158,57 @@ impl<D> Owner<'_, D> {
                 clock.doubt.into_inner(),
             )
         });
-        if let Err(reason) = limit.check_boot(boot) {
+        if let Some(limit) = &mut self.send_limit
+            && let Err(reason) = limit.check_boot(boot)
+        {
             self.stop(reason);
+        }
+        if let Some((boot, doubt)) = boot {
+            self.account_time(
+                boot,
+                Doubt {
+                    boot: doubt,
+                    awake: clock.awake_doubt.into_inner(),
+                },
+                clock.episodes.into_inner(),
+            );
+        } else if self.idle.is_some() {
+            self.fault();
+        }
+        if self.stop_work() {
+            return Err(DeadlineError::Clock(ClockError::new(kind)));
         }
         deadline
     }
+}
 
-    /// Checks the role's fixed endpoint, including its port, just before a
-    /// lab send or before preparing a server answer.
+impl<D> Owner<'_, D> {
+    /// Checks the role's fixed endpoint, including its port.
+    pub(super) fn check_lab_destination(
+        &self,
+        kind: Server,
+        peer: Peer,
+    ) -> Result<(), SendRefusal> {
+        if self
+            .send_limit
+            .as_ref()
+            .is_some_and(|limit| peer != Peer(limit.endpoint(kind).into()))
+        {
+            return Err(SendRefusal::Destination);
+        }
+        Ok(())
+    }
+
+    /// Rechecks the lab cutoff immediately before an outgoing attempt or a
+    /// sponsored reply. The idle reply uses its own stamped guard.
     pub(super) fn check_lab_send(&mut self, kind: Server, peer: Peer) -> Result<(), SendRefusal> {
+        self.check_lab_destination(kind, peer)?;
         if let Some(limit) = &mut self.send_limit {
-            if peer != Peer(limit.endpoint(kind).into()) {
-                return Err(SendRefusal::Destination);
+            let sample = self.clock.sample();
+            limit.check_time(sample).map_err(SendRefusal::Cutoff)?;
+            if let Ok(stamp) = sample {
+                self.account_time(stamp.boot, stamp.doubt, stamp.episodes);
             }
-            limit
-                .check_time(self.clock.sample())
-                .map_err(SendRefusal::Cutoff)?;
         }
         Ok(())
     }
@@ -189,13 +236,15 @@ impl<D> Owner<'_, D> {
     }
 }
 
-/// Captures the boot fields of the constructor's one fresh sample.
+/// Captures the boot fields and episode count of the constructor's one fresh sample.
 /// The atomics satisfy the clock seam's Sync bound without locking. This
 /// adapter is local to one call on the serving thread.
 struct DeadlineClock<'a> {
     clock: &'a dyn Clock,
     boot: AtomicU64,
     doubt: AtomicU64,
+    awake_doubt: AtomicU64,
+    episodes: AtomicU64,
     sampled: AtomicBool,
 }
 
@@ -217,6 +266,8 @@ impl Clock for DeadlineClock<'_> {
         if let Ok(now) = sample {
             self.boot.store(now.boot.as_nanos(), Ordering::Relaxed);
             self.doubt.store(now.doubt.boot, Ordering::Relaxed);
+            self.awake_doubt.store(now.doubt.awake, Ordering::Relaxed);
+            self.episodes.store(now.episodes, Ordering::Relaxed);
             self.sampled.store(true, Ordering::Relaxed);
         }
         sample

@@ -15,8 +15,8 @@ pub use datagram::{
 };
 pub use mount::{HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
 pub use owner::{
-    Call, CallError, Close, Cutoff, IDENTITY_QUESTION, ListingError, ListingRequest, Located,
-    LocatedError, LocationEvidence, Owner, PublishError, ReadCheck, ResultReply, SendLimit, Ticket,
-    UncheckedRead,
+    Call, CallError, Close, Cutoff, IDENTITY_QUESTION, IdleStep, IdleWaitFailure, ListingError,
+    ListingRequest, Located, LocatedError, LocationEvidence, Owner, OwnerStop, PublishError,
+    ReadCheck, ResultReply, SendLimit, Ticket, UncheckedRead,
 };
 pub use policy::{Context, Policy, Server};

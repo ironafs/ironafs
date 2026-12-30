@@ -293,3 +293,94 @@ fn socket_gap_stays_unsent_on_a_startup_repeat() {
         assert!(owner.active.is_none());
     }
 }
+
+#[test]
+fn f97_signal_during_deadline_construction_is_an_ordinary_stop() {
+    let site = Site::new();
+    let stop = std::sync::Arc::new(Flag::default());
+    let mut owner = site.owner().with_idle_service(stop.clone()).unwrap();
+    let arrival = site.clock.sample().unwrap();
+    stop.fire();
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, (None, None)),
+        Err(NotSentCause::Closed)
+    );
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::Signal));
+    assert_eq!(owner.count, 1);
+    assert!(!owner.veto);
+}
+
+#[test]
+fn in_flight_every_earlier_ticket_checked_at_draw_and_return() {
+    use crate::{CallError, owner::listing::prepared::script};
+    use ironafs_rx::{NoReplyCause, RpcError};
+    for stage in ["draw", "return", "link", "count"] {
+        let (time, draw, cell, socket) = (
+            std::sync::Arc::new(script::Time::new()),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        owner.turn();
+        let deadline = time.deadline();
+        let ticket = script::ticket(&mut owner, &socket, fs, 1, deadline, None);
+        let mut prior = [ticket.clone(), ticket.clone(), ticket];
+        prior[1].deadline = time.deadline_in(Duration::from_millis(500));
+        let clock = time.clone();
+        match stage {
+            "draw" => time.advance(Duration::from_millis(500)),
+            "return" => socket.after_next_send(move || clock.advance(Duration::from_millis(500))),
+            "link" => prior[1].wire.handle = ironafs_rx::ConnId(55),
+            _ => owner.network_changed(),
+        }
+        socket.read(script::reply(2, b"done"));
+        let result = owner.fetch_with_link(
+            script::call(fs, deadline, None),
+            super::ListingFence::Checked(&prior),
+            |_| true,
+        );
+        let expected = match stage {
+            "draw" => CallError::Rpc(RpcError::NotSent(NotSentCause::Deadline)),
+            "return" => CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline)),
+            "link" => CallError::Rpc(RpcError::NotSent(NotSentCause::Closed)),
+            _ => CallError::Stale,
+        };
+        assert_eq!(result.err(), Some(expected), "{stage}");
+        assert_eq!(socket.writes().len(), if stage == "return" { 4 } else { 2 });
+    }
+}
+
+#[test]
+fn live_poll_rechecks_work_on_episode_before_waiting() {
+    use crate::owner::listing::prepared::script;
+    for entry in [true, false] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let mut owner = script::owner(&time, &draw, &cell, socket)
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        owner
+            .begin(script::call(fs, time.deadline(), None))
+            .unwrap();
+        owner.turn();
+        let mut now = time.sample().unwrap();
+        now.episodes += 1;
+        if !entry {
+            time.samples([Some(Duration::ZERO)]);
+        }
+        time.scripted([script::Sample::Exact(now)]);
+        time.fail_next_wait();
+        assert_eq!(owner.poll(&Flag::default()), Ok(()), "{entry}");
+        assert_eq!(owner.stopped(), None);
+        assert_eq!(owner.suspect_count(), 1);
+    }
+}

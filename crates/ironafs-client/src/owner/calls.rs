@@ -21,7 +21,7 @@ use ironafs_time::{
 use super::{Connection, Owner, kinds::KindHandOff};
 use crate::{Context, Datagram, Io, Server, WaitRead};
 
-const DRAIN_LIMIT: usize = 1_024;
+pub(super) const DRAIN_LIMIT: usize = 1_024;
 const SOCKET_WAIT_MARGIN: Duration = Duration::from_millis(10);
 
 #[cfg(test)]
@@ -129,10 +129,18 @@ pub(super) enum PublicationEnd {
 
 #[derive(Clone, Copy)]
 pub(super) enum ListingFence<'a> {
-    Legacy,
+    Legacy(&'a [Ticket]),
     Checked(&'a [Ticket]),
     /// The startup binding root can repeat after a first-contact reset.
     FirstRoot(&'a [Ticket]),
+}
+
+impl<'a> ListingFence<'a> {
+    fn earlier(self) -> &'a [Ticket] {
+        match self {
+            Self::Legacy(tickets) | Self::Checked(tickets) | Self::FirstRoot(tickets) => tickets,
+        }
+    }
 }
 
 pub(super) struct Active<'a> {
@@ -202,6 +210,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         let refused = RpcError::NotSent(NotSentCause::Admission);
         if self.active.is_some()
+            || self.idle.is_some() && self.deferred_file_retirement.is_some()
             || call.bytes.is_empty()
             || call.request_cap > PAYLOAD_MAX
             || call.bytes.len() > call.request_cap
@@ -249,6 +258,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         // The machine takes its own bounded copy at Start.
         let now = self.sample_clock().ok();
+        if now.is_some() && self.stop_work() {
+            active.outcome = Some(Outcome::Failed(Failure::Fenced, false));
+            self.active = Some(active);
+            return;
+        }
         let mut notice = None;
         let start = Start {
             handle: active.link.wire.handle,
@@ -275,6 +289,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         if !self.machine.is_open(handle) {
             self.links.remove(&handle);
+            self.refuse_ready(handle, now);
         }
     }
 
@@ -282,7 +297,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     #[must_use]
     pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
         self.pending_read = None;
-        self.take_with(ListingFence::Legacy, |_| true)
+        self.take_with(ListingFence::Legacy(&[]), |_| true)
     }
 
     /// A discarded whole reply can keep its connection only if it fits the call.
@@ -293,13 +308,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     ) -> Option<Result<ResultReply, CallError>> {
         self.finish_close();
         self.active.as_ref()?.outcome.as_ref()?;
-        self.drain_sends();
+        self.drain_sends(&[]);
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
-        let verdict = self.verdict(&call, &outcome);
+        let verdict = self.verdict(&call, &outcome, fence.earlier());
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
-        if matches!(fence, ListingFence::Legacy | ListingFence::FirstRoot(_))
+        if matches!(fence, ListingFence::Legacy(_) | ListingFence::FirstRoot(_))
             && !bad_discard
             && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
@@ -355,7 +370,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
     }
 
-    fn verdict(&mut self, call: &Active<'_>, outcome: &Outcome) -> Result<(), CallError> {
+    fn verdict(
+        &mut self,
+        call: &Active<'_>,
+        outcome: &Outcome,
+        earlier: &[Ticket],
+    ) -> Result<(), CallError> {
         let handed = call.handed || call.retried;
         let stale = matches!(call.refusal, Some(CallError::Stale));
         if let Outcome::Failed(failure, sent) = outcome
@@ -383,6 +403,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let times = tickets.filter(|_| checks_tickets).map(Ticket::time);
         check_times(times.chain([(call.deadline, Duration::ZERO)]), now)
             .map_err(|cause| rpc(cause, handed))?;
+        if self.idle.is_some() && checks_tickets {
+            self.check_earlier(earlier, now, handed)?;
+        }
         if stale {
             return Err(CallError::Stale);
         }
@@ -417,7 +440,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     _ => CallError::Stale,
                 })?;
         }
-        self.fetch_with_link(call, ListingFence::Legacy, |_| true)
+        self.fetch_with_link(call, ListingFence::Legacy(&[]), |_| true)
             .map(|(reply, _)| reply)
     }
 
@@ -429,13 +452,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
         mut fits: impl FnMut(&[u8]) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), CallError> {
         let link = self.begin_call(call, None).map_err(CallError::Rpc)?;
-        self.drive_call(|owner| owner.take_with(fence, &mut fits))
+        self.drive_call(fence.earlier(), |owner| owner.take_with(fence, &mut fits))
             .map(|reply| (reply, link))
     }
 
-    pub(super) fn drive_call<T>(&mut self, mut settle: impl FnMut(&mut Self) -> Option<T>) -> T {
+    pub(super) fn drive_call<T>(
+        &mut self,
+        earlier: &[Ticket],
+        mut settle: impl FnMut(&mut Self) -> Option<T>,
+    ) -> T {
         loop {
-            let idle = self.call_turn();
+            let idle = self.call_turn(earlier);
             if let Some(result) = settle(self) {
                 return result;
             }
@@ -453,8 +480,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Ok(());
         }
         let (saved_boot, saved_awake) = self.due();
+        let before = self.count;
         let arrival = self.observe()?;
-        if cancel.is_set()
+        if self.count != before
+            || cancel.is_set()
             || self
                 .active
                 .as_ref()
@@ -482,7 +511,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         // Fresh admission sample with lab cutoff and two-clock guard before
         // asking the socket for a single 1 ms readability wait.
         let fresh = self.sample()?;
-        let clock_changed = fresh.doubt != arrival.doubt
+        let clock_changed = self.count != before
+            || fresh.doubt != arrival.doubt
             || fresh.boot < arrival.boot
             || fresh.awake < arrival.awake;
         if cancel.is_set()
@@ -503,7 +533,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
         // Apply the lab cutoff before mutating pacing or hints. A TimedOut wait
         // already spent its millisecond, so only other results arm pacing.
-        if self.send_limit.is_some() {
+        if self.send_limit.is_some() || self.idle.is_some() {
             self.sample()?;
         }
         self.read_wait.pace_next = !matches!(result, Ok(WaitRead::TimedOut));
@@ -533,11 +563,20 @@ impl<'a, D: Datagram> Owner<'a, D> {
         } else {
             ClockKind::Awake
         };
+        let before = self.count;
         let deadline = self.deadline_from_arrival(kind, arrival, delay);
+        if let Some(cause) = self.deadline_stop() {
+            return Err(cause);
+        }
+        // A good sample inside the deadline helper can itself reveal a
+        // suspend or regression. Re-enter the turn before any wait.
+        if self.count != before {
+            return Ok(());
+        }
         if deadline
             .is_ok_and(|deadline| self.clock.wait(cancel, &deadline, cancel) != Waited::ClockFailed)
         {
-            if self.send_limit.is_some() {
+            if self.send_limit.is_some() || self.idle.is_some() {
                 self.sample()?;
             }
             self.read_wait.pace_next = false;
@@ -546,6 +585,22 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.fault();
             Err(NotSentCause::ClockFailed)
         }
+    }
+
+    /// Validate all dependencies of the call at the same guard or return stamp.
+    pub(super) fn check_earlier(
+        &self,
+        earlier: &[Ticket],
+        now: Stamp,
+        handed: bool,
+    ) -> Result<(), CallError> {
+        check_times(earlier.iter().map(Ticket::time), now).map_err(|cause| rpc(cause, handed))?;
+        for ticket in earlier {
+            self.check_ticket_link(ticket, false)
+                .map_err(|cause| rpc(cause, handed))?;
+            self.fence_ticket(ticket).map_err(|_| CallError::Stale)?;
+        }
+        Ok(())
     }
 
     pub(super) fn make_ticket(&self, call: &Active<'_>) -> Ticket {
@@ -733,6 +788,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(link)
     }
 
+    pub(super) fn claim_evidence(
+        &self,
+        tickets: &[Ticket],
+        now: Stamp,
+    ) -> Result<(), PublishError> {
+        if !self.ready_at(now) && tickets.iter().any(|ticket| ticket.server == Server::File) {
+            return Err(PublishError::Stale);
+        }
+        Ok(())
+    }
+
     fn publication(
         &mut self,
         tickets: &[Ticket],
@@ -750,6 +816,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(PublishError::Stale);
         }
 
+        self.claim_evidence(tickets, now)?;
         // Status tickets start groups. Data tickets must use that group's
         // status and connection. Only an answer decided by status ends
         // with a status that has no data tickets.

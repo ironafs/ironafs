@@ -58,6 +58,12 @@ const ALLOWED: &[Entry] = &[
         place: "fn deadline_after",
         scope: ScopeKind::Item,
     },
+    // Seams spec 5.3, point 2: the direct mount's local pause.
+    Entry {
+        file: "crates/ironafs-client/src/owner/idle_wait.rs",
+        place: "fn short_pause",
+        scope: ScopeKind::Item,
+    },
     // Seams spec 5.3, point 2: `ironafs-sim`'s one deadline sampling function.
     Entry {
         file: "crates/ironafs-sim/src/scenario.rs",

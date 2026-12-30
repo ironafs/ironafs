@@ -12,6 +12,7 @@ use std::{
 
 use ironafs_rx::{
     ConnId, NullClass,
+    acceptor::{Acceptor, Procedure, Request},
     machine::Local,
     packet::{SendHeader, encode_request},
 };
@@ -23,6 +24,11 @@ pub(in crate::owner) const FILE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCA
 pub(in crate::owner) const LOCATION: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7011);
 const MARK: BootInstant = BootInstant::from_nanos(5_000_000_000);
 const END: BootInstant = BootInstant::from_nanos(10_000_000_000);
+const PLAN: &[Procedure<'_>] = &[Procedure {
+    request: Request::Exact(b"read"),
+    reply: b"done",
+    identity: false,
+}];
 
 #[track_caller]
 pub(in crate::owner) fn stopped(run: impl FnOnce(), reason: SendCutoff) {
@@ -61,6 +67,7 @@ enum Change {
     #[default]
     None,
     Advance(u64),
+    Signal(std::sync::Arc<Flag>),
     Regress,
     Fail,
 }
@@ -69,6 +76,7 @@ impl Change {
     fn apply(self, site: &Site) {
         match self {
             Self::None => (),
+            Self::Signal(watch) => watch.fire(),
             Self::Advance(nanos) => site.advance(Duration::from_nanos(nanos)),
             Self::Regress => site
                 .clock
@@ -536,7 +544,7 @@ fn lab_pace_ack_checks_the_owner_and_socket_clock() {
         assert!(!action.completion);
         assert_eq!(&bytes[32..46], &[0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 8, 0]);
         assert_ack_stops_at_mark(&mut owner, socket_late, |owner| {
-            owner.send(action, &bytes[..action.len]);
+            owner.send(action, &bytes[..action.len], &[]);
         });
     }
 }
@@ -650,19 +658,9 @@ fn queued_call(local: Local) -> (Received, Vec<u8>) {
 
 #[test]
 fn lab_idle_queue_is_counted_and_drained_before_a_call_can_sponsor_it() {
-    use ironafs_rx::acceptor::{Acceptor, Procedure, Request};
-
     let site = Site::new();
     let mut owner = owner(&site, MARK);
-    owner.acceptor = Acceptor::new(
-        ServiceId(1),
-        &[Procedure {
-            request: Request::Exact(b"read"),
-            reply: b"done",
-            identity: false,
-        }],
-    )
-    .unwrap();
+    owner.acceptor = Callbacks::Sponsored(Acceptor::new(ServiceId(1), PLAN).unwrap(), PLAN);
     let id = owner
         .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
         .unwrap();
@@ -851,6 +849,7 @@ fn lab_poll_wait_ends_at_the_boot_mark_across_suspend() {
 struct OnSample<'a> {
     site: &'a Site,
     trips_at: usize,
+    advance_at_trip: Option<Duration>,
     samples: std::sync::atomic::AtomicUsize,
     sample_override: Option<Result<Stamp, ClockError>>,
     suspend_in_wait: Option<Duration>,
@@ -862,6 +861,7 @@ impl<'a> OnSample<'a> {
         Self {
             site,
             trips_at,
+            advance_at_trip: None,
             samples: 0.into(),
             sample_override: None,
             suspend_in_wait: None,
@@ -888,7 +888,10 @@ impl Clock for OnSample<'_> {
             if let Some(sample) = self.sample_override {
                 return sample;
             }
-            self.site.advance(Duration::from_nanos(MARK.as_nanos()));
+            self.site.advance(
+                self.advance_at_trip
+                    .unwrap_or(Duration::from_nanos(MARK.as_nanos())),
+            );
         }
         self.site.clock.sample()
     }
@@ -1045,10 +1048,16 @@ fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
     assert_eq!(owner.io.attempted.len(), 1);
     assert_eq!(owner.io.refused, 1);
     assert_eq!(owner.hints, 1);
-    assert_eq!(
-        owner.take().unwrap().unwrap_err(),
-        rpc(NotSentCause::Admission, true)
-    );
+    assert!(owner.take().is_none());
+    owner.io.refuse_at = None;
+    let (mut received, _) = queued_call(owner.local);
+    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
+    received.len = reply.len();
+    owner.io.input.push_back((received, reply));
+    owner.turn();
+    let result = owner.take().unwrap().unwrap();
+    assert_eq!(result.reply.bytes, b"done");
+    assert!(result.ticket.is_some());
 }
 
 #[test]
@@ -1086,5 +1095,216 @@ fn lab_boot_regression_and_doubt_each_require_cutoff() {
     doubtful.doubt.boot += 1;
     for sample in [earlier, doubtful] {
         assert_eq!(limit.check_time(Ok(sample)), Err(SendCutoff::Clock));
+    }
+}
+
+#[test]
+fn clock_gap_at_checked_socket_counts_before_post_and_stops_on_exhaustion() {
+    for exhausted in [true, false] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK)
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        begin(&mut owner, Server::File, FILE);
+        if exhausted {
+            owner.count = u64::MAX;
+        }
+        owner.io.before_socket = Change::Advance(1_000_000_000);
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::Accepted(()),
+            after: Change::Advance(1_000_000_000),
+            after_sample: Change::Advance(1_000_000_000),
+        });
+        owner.turn();
+        if exhausted {
+            assert_eq!(owner.stopped(), Some(crate::OwnerStop::CountExhausted));
+            assert_eq!(owner.io.attempted.len(), 0);
+        } else {
+            assert_eq!(owner.io.attempted.len(), 1);
+            assert_eq!(owner.suspect_count(), 3);
+        }
+    }
+}
+
+#[test]
+fn f97a_stop_at_checked_socket_prevents_the_attempt() {
+    let site = Site::new();
+    let watch = std::sync::Arc::new(Flag::default());
+    let mut owner = owner(&site, MARK).with_idle_service(watch.clone()).unwrap();
+    begin(&mut owner, Server::File, FILE);
+    owner.io.before_socket = Change::Signal(watch);
+    owner.turn();
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::Signal));
+    assert_eq!(owner.count, 1);
+    assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
+}
+
+#[test]
+fn f96a_process_cutoff_precedes_signal_and_count_exhaustion() {
+    let site = Site::new();
+    let watch = std::sync::Arc::new(Flag::default());
+    let mut owner = owner(&site, MARK).with_idle_service(watch.clone()).unwrap();
+    begin(&mut owner, Server::File, FILE);
+    owner.count = u64::MAX;
+    watch.fire();
+    site.advance(Duration::from_nanos(MARK.as_nanos()));
+    stopped(
+        || {
+            owner.turn();
+        },
+        SendCutoff::Mark,
+    );
+    assert!(!owner.veto);
+    assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
+}
+
+#[test]
+fn refused_repeat_preserves_possible_data_handoff_and_ticket() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK)
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    let fs = owner
+        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+        .unwrap();
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_millis(950)))
+        .unwrap();
+    owner.count = u64::MAX;
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::Error(ErrorKind::Interrupted),
+        after: Change::None,
+        after_sample: Change::Advance(1_000_000_000),
+    });
+    owner.turn();
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::CountExhausted));
+    assert_eq!(owner.io.attempted.len(), 1);
+    let call = owner.active.as_ref().unwrap();
+    assert!(call.ticket.is_some());
+    assert_eq!(owner.outgoing_counts().late, 1);
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+    );
+}
+
+#[test]
+fn idle_answer_refuses_at_the_checked_sockets_newer_sample() {
+    check_idle_answer_boundary(900, 1000, false);
+}
+
+#[test]
+fn idle_answer_expires_at_the_checked_sockets_newer_sample() {
+    check_idle_answer_boundary(59_900, 60_000, false);
+}
+
+#[test]
+fn idle_answer_uses_one_owner_guard_sample_before_socket_checks() {
+    check_idle_answer_boundary(900, 999, true);
+}
+
+fn check_idle_answer_boundary(guard: u64, socket: u64, sends: bool) {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    owner.send_limit = Some(
+        SendLimit::new(
+            LOCATION,
+            FILE,
+            BootInstant::from_nanos(90_000_000_000),
+            BootInstant::from_nanos(120_000_000_000),
+            site.clock.sample().unwrap(),
+            &Stop,
+        )
+        .unwrap(),
+    );
+    owner.acceptor = Callbacks::Sponsored(Acceptor::new(ServiceId(1), PLAN).unwrap(), PLAN);
+    let mut owner = owner
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    begin(&mut owner, Server::File, FILE);
+    owner.turn();
+    let (mut received, _) = queued_call(owner.local);
+    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
+    received.len = reply.len();
+    owner.io.input.push_back((received, reply));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    assert!(owner.take().unwrap().is_ok());
+    let previous_attempts = owner.io.attempted.len();
+    owner.io.input.push_back(queued_call(owner.local));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    assert!(owner.acceptor.ready().is_some());
+
+    if guard > 1000 {
+        site.advance(Duration::from_millis(guard - 100));
+        assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+        site.advance(Duration::from_millis(100));
+    } else {
+        site.advance(Duration::from_millis(guard));
+    }
+    let clock = OnSample {
+        advance_at_trip: Some(Duration::from_millis(socket - guard)),
+        ..OnSample::at(&site, 2)
+    };
+    owner.clock = &clock;
+    owner.answer();
+    assert_eq!(
+        owner.io.attempted.len(),
+        previous_attempts + usize::from(sends),
+        "{guard} to {socket}"
+    );
+    assert_eq!(
+        clock.samples.load(Ordering::Relaxed),
+        if sends { 4 } else { 2 }
+    );
+    assert!(owner.acceptor.ready().is_none());
+}
+
+#[test]
+fn idle_setup_checks_the_limit_in_either_builder_order() {
+    for limit_first in [true, false] {
+        for failing in [true, false] {
+            let site = Site::new();
+            let watch = std::sync::Arc::new(Flag::default());
+            let limit = SendLimit::new(
+                LOCATION,
+                FILE,
+                MARK,
+                END,
+                site.clock.sample().unwrap(),
+                &Stop,
+            )
+            .unwrap();
+            let fail_clock = || {
+                if failing {
+                    site.clock.set_failing(ClockKind::Boot, true);
+                } else {
+                    site.advance(Duration::from_nanos(MARK.as_nanos()));
+                }
+            };
+            let reason = if failing {
+                SendCutoff::Clock
+            } else {
+                SendCutoff::Mark
+            };
+            if limit_first {
+                let owner = site.owner().with_send_limit(limit);
+                fail_clock();
+                stopped(
+                    || {
+                        let _ = owner.with_idle_service(watch);
+                    },
+                    reason,
+                );
+            } else {
+                let owner = site.owner().with_idle_service(watch).unwrap();
+                fail_clock();
+                stopped(
+                    || {
+                        let _ = owner.with_send_limit(limit);
+                    },
+                    reason,
+                );
+            }
+        }
     }
 }

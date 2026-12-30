@@ -337,3 +337,28 @@ fn exhausted_connection_identities_refuse_with_busy() {
     drop(mount);
     assert_eq!(owner.outgoing_counts().bound, 1);
 }
+
+#[test]
+fn change_counts_known_handle_differences_once_before_site_refusal() {
+    for (word, value, error, expected) in [
+        (992, VOLUME + 5, VfsError::Stale, 1),
+        (996, VOLUME + 7, VfsError::Stale, 1),
+        (996, 0, VfsError::Offline, 0),
+        (996, VOLUME + 1, VfsError::Offline, 0),
+    ] {
+        let rig = Rig::new();
+        let mut owner = rig
+            .owner()
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let mut mount = rig.mount(&mut owner);
+        let dir = rig.open_directory(&mut mount);
+        let mut moved = rig.frames.replies[0].clone();
+        patch(&mut moved, word, value);
+        patch(&mut moved, 1008, 0x5000);
+        rig.location(&moved, None);
+        refused(rig.page(&mut mount, &dir, ROOT, Cookie::START), error);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(owner.suspect_count(), expected);
+    }
+}
