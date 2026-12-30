@@ -19,7 +19,7 @@ use ironafs_time::BootInstant;
 
 use super::super::callback_trace::{
     FIRST_CONTACT, IDENTITY_BYTES, IDLE_QUESTION, RESET_QUESTION, UNANSWERED_QUESTION,
-    identity_allowance_ready, is_answer, matches_callbacks,
+    identity_allowance_ready, is_answer, matches_callbacks, reset_question, same_call,
 };
 use super::{acceptance::launch, cutoff::process_ended, *};
 use crate::{
@@ -41,12 +41,6 @@ const IDLE_RESET: SendHeader = SendHeader {
 const EMPTY_RESET_REPLY: [u8; 28] = [
     0x80, 0, 2, 0xbc, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 1, 4, 0, 0, 0, 0, 0, 1,
 ];
-
-fn reset_question(key: SendHeader) -> Vec<u8> {
-    let mut reset = [0; 48];
-    reset[..4].copy_from_slice(&213_u32.to_be_bytes());
-    packet(key, 1, 1, 5, &reset)
-}
 
 fn opening_ping(request: &[u8]) -> Vec<u8> {
     let sr3 = include_str!("../../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
@@ -148,8 +142,7 @@ struct Packet {
 
 impl Packet {
     fn idle_reset(&self) -> bool {
-        (self.header.epoch, self.header.connection, self.header.call)
-            == (IDLE_RESET.epoch, IDLE_RESET.connection, IDLE_RESET.call)
+        same_call(self.header, IDLE_RESET)
     }
 }
 

@@ -24,7 +24,7 @@ use ironafs_time::{BootInstant, ClockKind, RngError};
 use super::*;
 use crate::{
     model::Models,
-    mount::tests::{UID, frame_for, init},
+    mount::tests::{UID, callback_trace::reset_question, frame_for, init},
 };
 
 mod journal;
@@ -1118,9 +1118,7 @@ fn claim_packet(kind: u8, flags: u8, body: &[u8]) -> Vec<u8> {
 }
 
 fn claim_break_packet() -> Vec<u8> {
-    let mut reset = [0; 48];
-    reset[..4].copy_from_slice(&213_u32.to_be_bytes());
-    claim_packet(1, 5, &reset)
+    reset_question(CALLBACK)
 }
 
 fn claim_inputs() -> Vec<ClaimCase> {

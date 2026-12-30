@@ -255,11 +255,11 @@ pub(super) fn assert_cut_off_with(detached: Result<(), String>, output: &Output,
     );
 }
 
-fn remove_witnesses(fixture: &Fixture) {
-    for name in ["child-pid", "mounted", "held", "mark", "end"] {
-        match fs::remove_file(fixture.signals.join(name)) {
-            Ok(()) => {}
-            Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+#[track_caller]
+pub(super) fn remove_witnesses(fixture: &Fixture, names: &[&str]) {
+    for name in names {
+        if let Err(error) = fs::remove_file(fixture.signals.join(name)) {
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{name}: {error}");
         }
     }
 }
@@ -363,7 +363,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
         "direct",
         "killed",
     ] {
-        remove_witnesses(&fixture);
+        remove_witnesses(&fixture, &["child-pid", "mounted", "held", "mark", "end"]);
         // The held reply keeps a common mark for the parent's cutoff path.
         let early = !matches!(action, "reply" | "clean" | "killed");
         let fixture_action = if early {
