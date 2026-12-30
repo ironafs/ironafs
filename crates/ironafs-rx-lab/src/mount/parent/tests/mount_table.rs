@@ -5,6 +5,58 @@
 
 use super::*;
 
+fn assert_detach_refused(
+    cutoff: bool,
+    configure: impl FnOnce(&mut StubOps<'_>),
+    spawn_failure: &str,
+    inspect: impl FnOnce(&ParentReport, &[TableRow], &str),
+) {
+    let clock = new_clock();
+    let times = custom_times(&clock, Duration::from_millis(20), Duration::from_secs(30));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = if cutoff {
+        StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed))
+    } else {
+        StubProcess::child_exits_after(
+            Rc::clone(&log),
+            Rc::clone(&elapsed),
+            Duration::from_millis(10),
+            ChildEnd::Success,
+        )
+    };
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed)).with_sibling();
+    configure(&mut ops);
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(
+        report.verdict,
+        if cutoff {
+            RunVerdict::CutOff
+        } else {
+            RunVerdict::Failed
+        }
+    );
+    assert_eq!(report.detach.status, DetachStatus::Refused);
+    assert!(
+        !log.borrow()
+            .iter()
+            .any(|e| matches!(e, Event::SpawnDetach(_, _))),
+        "{spawn_failure}"
+    );
+    let diag = diagnostics(&report.detach);
+    assert!(diag.contains("detach refused and is unconfirmed"), "{diag}");
+    inspect(&report, &ops.rows.borrow(), &diag);
+}
+
 #[test]
 fn f98d_replaced_mount_id_refuses_detach() {
     for (replacement, cutoff) in [
@@ -18,176 +70,65 @@ fn f98d_replaced_mount_id_refuses_detach() {
         ),
         (vec![TableRow::ironafs(MOUNT_ID + 1, TARGET)], false),
     ] {
-        let clock = new_clock();
-        let times = custom_times(&clock, Duration::from_millis(20), Duration::from_secs(30));
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-        let mut child = if cutoff {
-            StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed))
-        } else {
-            StubProcess::child_exits_after(
-                Rc::clone(&log),
-                Rc::clone(&elapsed),
-                Duration::from_millis(10),
-                ChildEnd::Success,
-            )
-        };
-        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed)).with_sibling();
-        ops.on_sleep(move |count, step, clock, rows, _| {
-            clock.advance(step).unwrap();
-            if count == 1 {
-                rows.retain(|row| row.path != TARGET);
-                rows.extend(replacement.clone());
-            }
-        });
-
-        let report = supervise_timed_parent(
-            Path::new(TARGET),
-            MOUNT_ID,
-            times,
-            RunMode::Lab.detach_wait(),
-            &clock,
-            &mut child,
-            &mut ops,
+        assert_detach_refused(
+            cutoff,
+            |ops| {
+                ops.on_sleep(move |count, step, clock, rows, _| {
+                    clock.advance(step).unwrap();
+                    if count == 1 {
+                        rows.retain(|row| row.path != TARGET);
+                        rows.extend(replacement.clone());
+                    }
+                });
+            },
+            "must not start umount when mount ID changed",
+            |report, rows, _| {
+                assert_eq!(exit_status(report), ExitCode::FAILURE);
+                assert!(
+                    rows.iter()
+                        .any(|row| row.id == SIBLING_ID && row.path == SIBLING)
+                );
+            },
         );
-
-        assert_eq!(
-            report.verdict,
-            if cutoff {
-                RunVerdict::CutOff
-            } else {
-                RunVerdict::Failed
-            }
-        );
-        assert_eq!(exit_status(&report), 1);
-        assert_eq!(report.detach.status, DetachStatus::Refused);
-        assert!(
-            !log.borrow()
-                .iter()
-                .any(|e| matches!(e, Event::SpawnDetach(_, _))),
-            "must not start umount when mount ID changed"
-        );
-        assert!(
-            ops.rows
-                .borrow()
-                .iter()
-                .any(|row| row.id == SIBLING_ID && row.path == SIBLING)
-        );
-        let diag = diagnostics(&report.detach);
-        assert!(diag.contains("detach refused and is unconfirmed"), "{diag}");
     }
 }
 
 #[test]
 fn f98d_moved_mount_id_refuses_detach_and_names_path() {
     for cutoff in [true, false] {
-        let clock = new_clock();
-        let times = custom_times(&clock, Duration::from_millis(20), Duration::from_secs(30));
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-        let mut child = if cutoff {
-            StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed))
-        } else {
-            StubProcess::child_exits_after(
-                Rc::clone(&log),
-                Rc::clone(&elapsed),
-                Duration::from_millis(10),
-                ChildEnd::Success,
-            )
-        };
-        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed)).with_sibling();
-        ops.on_sleep(|count, step, clock, rows, _| {
-            clock.advance(step).unwrap();
-            if count == 1 {
-                for row in rows.iter_mut() {
-                    if row.id == MOUNT_ID {
-                        row.path = MOVED.into();
+        assert_detach_refused(
+            cutoff,
+            |ops| {
+                ops.on_sleep(|count, step, clock, rows, _| {
+                    clock.advance(step).unwrap();
+                    if count == 1 {
+                        for row in rows.iter_mut() {
+                            if row.id == MOUNT_ID {
+                                row.path = MOVED.into();
+                            }
+                        }
                     }
-                }
-            }
-        });
-
-        let report = supervise_timed_parent(
-            Path::new(TARGET),
-            MOUNT_ID,
-            times,
-            RunMode::Lab.detach_wait(),
-            &clock,
-            &mut child,
-            &mut ops,
+                });
+            },
+            "must not spawn umount when recorded ID moved",
+            |_, _, diag| assert!(diag.contains(MOVED), "must name moved path: {diag}"),
         );
-
-        assert_eq!(
-            report.verdict,
-            if cutoff {
-                RunVerdict::CutOff
-            } else {
-                RunVerdict::Failed
-            }
-        );
-        assert_eq!(report.detach.status, DetachStatus::Refused);
-        assert!(
-            !log.borrow()
-                .iter()
-                .any(|e| matches!(e, Event::SpawnDetach(_, _))),
-            "must not spawn umount when recorded ID moved"
-        );
-        let diag = diagnostics(&report.detach);
-        assert!(diag.contains(MOVED), "must name moved path: {diag}");
-        assert!(diag.contains("detach refused and is unconfirmed"), "{diag}");
     }
 }
 
 #[test]
 fn f98d_child_mount_below_recorded_id_refuses_detach() {
     for cutoff in [true, false] {
-        let clock = new_clock();
-        let times = custom_times(&clock, Duration::from_millis(20), Duration::from_secs(30));
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-        let mut child = if cutoff {
-            StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed))
-        } else {
-            StubProcess::child_exits_after(
-                Rc::clone(&log),
-                Rc::clone(&elapsed),
-                Duration::from_millis(10),
-                ChildEnd::Success,
-            )
-        };
-        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed)).with_sibling();
-        ops.rows
-            .borrow_mut()
-            .push(TableRow::tmpfs(200, MOUNT_ID, CHILD_SUB));
-
-        let report = supervise_timed_parent(
-            Path::new(TARGET),
-            MOUNT_ID,
-            times,
-            RunMode::Lab.detach_wait(),
-            &clock,
-            &mut child,
-            &mut ops,
+        assert_detach_refused(
+            cutoff,
+            |ops| {
+                ops.rows
+                    .borrow_mut()
+                    .push(TableRow::tmpfs(200, MOUNT_ID, CHILD_SUB));
+            },
+            "must refuse before any detach command when child mount exists",
+            |_, _, diag| assert!(diag.contains(CHILD_SUB), "must name child mount: {diag}"),
         );
-
-        assert_eq!(
-            report.verdict,
-            if cutoff {
-                RunVerdict::CutOff
-            } else {
-                RunVerdict::Failed
-            }
-        );
-        assert_eq!(report.detach.status, DetachStatus::Refused);
-        assert!(
-            !log.borrow()
-                .iter()
-                .any(|e| matches!(e, Event::SpawnDetach(_, _))),
-            "must refuse before any detach command when child mount exists"
-        );
-        let diag = diagnostics(&report.detach);
-        assert!(diag.contains(CHILD_SUB), "must name child mount: {diag}");
-        assert!(diag.contains("detach refused and is unconfirmed"), "{diag}");
     }
 }
 

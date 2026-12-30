@@ -36,7 +36,7 @@ fn f98c_clean_exit_before_mark_succeeds_with_ordinary_or_timely_lazy_detach() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Good);
-    assert_eq!(exit_status(&report), 0);
+    assert_eq!(exit_status(&report), ExitCode::SUCCESS);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timely);
     assert!(!report.detach.timed_out);
@@ -78,7 +78,7 @@ fn f98c_clean_exit_before_mark_succeeds_with_ordinary_or_timely_lazy_detach() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Good);
-    assert_eq!(exit_status(&report), 0);
+    assert_eq!(exit_status(&report), ExitCode::SUCCESS);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timely);
     assert!(!report.detach.timed_out);
@@ -127,7 +127,7 @@ fn f98c_ordinary_umount_timeout_fails_and_names_unreaped_even_if_lazy_succeeds()
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timed_out);
     assert_eq!(
@@ -137,22 +137,7 @@ fn f98c_ordinary_umount_timeout_fails_and_names_unreaped_even_if_lazy_succeeds()
             name: "umount (pid 3001)".into(),
         }]
     );
-    let events = log.borrow();
-    let spawn_pos = events
-        .iter()
-        .position(|event| matches!(event, Event::SpawnDetach(DetachKind::Ordinary, _)))
-        .expect("ordinary detach spawn");
-    let kill_pos = events
-        .iter()
-        .position(|event| matches!(event, Event::CommandKill(DetachKind::Ordinary)))
-        .expect("ordinary detach kill");
-    let ordinary_sleeps: Vec<Duration> = events[spawn_pos..kill_pos]
-        .iter()
-        .filter_map(|event| match event {
-            Event::Sleep(step) => Some(*step),
-            _ => None,
-        })
-        .collect();
+    let ordinary_sleeps = sleeps_since_spawn(&log, DetachKind::Ordinary, true);
     assert_eq!(
         ordinary_sleeps,
         [
@@ -196,7 +181,7 @@ fn f98c_late_ordinary_completion_after_budget_still_latches_timeout() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timed_out);
     assert!(!report.detach.timely);
@@ -249,7 +234,7 @@ fn f98c_ordinary_detach_finishes_under_awake_budget_when_clock_fails_or_regresse
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(!report.detach.timely);
     assert!(!report.detach.timed_out);
@@ -344,7 +329,7 @@ fn f98c_ordinary_try_wait_failure_names_command_and_falls_back_to_lazy() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert_eq!(
         report.detach.unreaped,
@@ -391,7 +376,7 @@ fn f98c_ordinary_completion_crossing_budget_inside_poll_latches_timeout() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timed_out);
     assert!(!report.detach.timely);
@@ -683,7 +668,7 @@ fn f98c_failed_launch_past_budget_latches_timeout_even_when_lazy_succeeds() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timed_out);
     assert!(!report.detach.timely);
@@ -808,7 +793,7 @@ fn f98c_slow_launch_without_initial_awake_clock_recovers_within_limit() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timed_out);
     assert!(!report.detach.timely);
@@ -889,7 +874,7 @@ fn f98c_awake_fails_after_slow_launch_uses_boot_within_limit() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timed_out);
     assert!(!report.detach.timely);
@@ -1058,7 +1043,7 @@ fn f98c_regressed_awake_falls_back_to_boot_on_slow_poll() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timed_out);
     assert!(!report.detach.timely);

@@ -7,7 +7,8 @@ use super::{
     acceptance::{assert_success, client, launch, names},
     cutoff::{
         INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_cut_off, assert_detached_before_end,
-        assert_parent_loss, process_ended, prove_parent_loss, witnessed_pid,
+        assert_no_detach_complaints, assert_parent_loss, process_ended, prove_parent_loss,
+        run_parent_loss_attempt, witnessed_pid,
     },
     peers::{Peers, SOCKET_BYTES},
     *,
@@ -224,18 +225,16 @@ pub(super) fn assert_failed_socket_run(fixture: &Fixture, output: &Output, pid: 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_detached_before_end(fixture);
     let diagnostic = String::from_utf8_lossy(&output.stderr);
-    for complaint in [
-        "detach was not proved",
-        "unconfirmed",
-        "detach timed out",
-        "unreaped process",
-        "clock sample failed during detach",
-        "failed to start:",
-        "wait failed:",
-        "kill failed:",
-    ] {
-        assert!(!diagnostic.contains(complaint), "{output:?}");
-    }
+    assert_no_detach_complaints(
+        &diagnostic,
+        &[
+            "clock sample failed during detach",
+            "failed to start:",
+            "wait failed:",
+            "kill failed:",
+        ],
+        format_args!("{output:?}"),
+    );
     assert!(process_ended(pid), "serving child {pid} is still running");
 }
 
@@ -246,16 +245,20 @@ fn socket_parent_loss_inside_namespace() {
     }
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let mut parent = start_short(&fixture, &peers, None);
+    let parent = start_short(&fixture, &peers, None);
     let pid = witnessed_pid(&fixture, "child-pid");
     let request = peers.hold_file_read(&fixture, pid);
-    let (timely, kill_started, parent_exit, child_exit) =
-        assert_parent_loss(&fixture, &mut parent, pid, "busy socket mount");
-    assert_client_failed(&request_output(request));
-    let last_packet = peers.assert_quiet(None);
-    fs::write(
-        fixture.signals.join("parent-loss.log"),
-        format!(
+    observe_socket_parent_loss(
+        &fixture,
+        &peers,
+        parent,
+        pid,
+        "busy socket mount",
+        Some(request),
+        |kill_started, parent_exit, child_exit, last_packet| {
+            fs::write(
+                fixture.signals.join("parent-loss.log"),
+                format!(
             "F60 awake ns: SIGKILL {}, parent exit {} ({} since SIGKILL), child exit {} ({} since SIGKILL), last peer packet {}; both peers quiet after exit fences\n",
             kill_started.as_nanos(),
             parent_exit.as_nanos(),
@@ -263,9 +266,30 @@ fn socket_parent_loss_inside_namespace() {
             child_exit.as_nanos(),
             child_exit.checked_duration_since(kill_started).unwrap().as_nanos(),
             last_packet.as_nanos(),
-        ),
-    )
-    .unwrap();
+                ),
+            )
+            .unwrap();
+        },
+    );
+}
+
+pub(super) fn observe_socket_parent_loss(
+    fixture: &Fixture,
+    peers: &Peers,
+    mut parent: CapturedChild,
+    pid: u32,
+    label: &str,
+    pending: Option<CapturedChild>,
+    report: impl FnOnce(AwakeInstant, AwakeInstant, AwakeInstant, AwakeInstant),
+) {
+    let (timely, kill_started, parent_exit, child_exit) =
+        assert_parent_loss(fixture, &mut parent, pid, label);
+    if let Some(request) = pending {
+        assert_client_failed(&request_output(request));
+    }
+    let last_packet = peers.assert_quiet(None);
+    report(kill_started, parent_exit, child_exit, last_packet);
+    // The supervisor is the last live process holding the inner mount namespace.
     assert!(is_mounted(&fixture.mount).unwrap());
     if !timely {
         std::process::exit(INCONCLUSIVE_PARENT_LOSS);
@@ -281,23 +305,9 @@ fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
 pub(super) fn prove_socket_parent_loss(label: &str, test: &str, action: &str) {
     let fixture = Fixture::paths();
     let root = fixture.root();
-    let here = fs::read_link("/proc/self/ns/mnt").unwrap();
     prove_parent_loss(label, |attempt| {
         let directory = root.join(attempt.to_string());
-        fs::create_dir(&directory).unwrap();
-        fs::copy(root.join(SOCKET_CHILD), directory.join(SOCKET_CHILD)).unwrap();
-        let mut command = Command::new("/usr/bin/unshare");
-        command
-            .args(["--mount", "--propagation", "private", "--"])
-            .arg(env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture"])
-            .env(OUTSIDE, &here)
-            .env(DIR, &directory)
-            .env(ACTION, action);
-        let output = output_for(
-            CapturedChild::spawn_in(root, &mut command, true, true),
-            TIMED_WAIT,
-        );
+        let output = run_parent_loss_attempt(root, &directory, SOCKET_CHILD, test, action, &[]);
         assert!(!is_mounted(&directory.join("mount")).unwrap());
         output
     });

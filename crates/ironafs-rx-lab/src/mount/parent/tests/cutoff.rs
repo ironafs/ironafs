@@ -30,7 +30,7 @@ fn f98b_unreapable_child_at_mark_requests_kill_before_forced_detach_without_wait
     );
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(!report.detach.timed_out);
     assert_eq!(
@@ -66,39 +66,63 @@ fn f98b_unreapable_child_at_mark_requests_kill_before_forced_detach_without_wait
     );
 }
 
-#[test]
-fn f98b_past_lab_end_drops_lab_cap_and_keeps_awake_bound() {
+pub(super) fn forced_detach_after_suspend() -> ParentReport {
     let clock = new_clock();
-    let times = lab_times(&clock);
+    completed_forced_detach(&clock, lab_times(&clock), |ops| {
+        ops.on_sleep(|count, step, clock, _, _| {
+            if count == 1 {
+                clock.suspend(Duration::from_secs(125)).unwrap();
+            } else {
+                clock.advance(step).unwrap();
+            }
+        });
+    })
+}
+
+pub(super) fn forced_detach_at_boot_doubt() -> ParentReport {
+    let clock = new_clock();
+    let times = custom_times(&clock, Duration::from_millis(10), Duration::from_millis(20));
+    completed_forced_detach(&clock, times, |_| {
+        let _ = clock.sample().unwrap();
+        clock
+            .regress(ClockKind::Boot, Duration::from_nanos(1))
+            .unwrap();
+    })
+}
+
+fn completed_forced_detach(
+    clock: &SeededClock,
+    times: RunTimes,
+    configure: impl FnOnce(&mut StubOps<'_>),
+) -> ParentReport {
     let log = Rc::new(RefCell::new(Vec::new()));
     let elapsed = Rc::new(RefCell::new(Duration::ZERO));
     let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
-    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(clock, Rc::clone(&log), Rc::clone(&elapsed));
     ops.push_command(CommandSpec::exits(
         DetachKind::ForcedLazy,
         Duration::from_millis(40),
         true,
     ));
-    ops.on_sleep(|count, step, clock, _, _| {
-        if count == 1 {
-            clock.suspend(Duration::from_secs(125)).unwrap();
-        } else {
-            clock.advance(step).unwrap();
-        }
-    });
+    configure(&mut ops);
 
-    let report = supervise_timed_parent(
+    supervise_timed_parent(
         Path::new(TARGET),
         MOUNT_ID,
         times,
         RunMode::Lab.detach_wait(),
-        &clock,
+        clock,
         &mut child,
         &mut ops,
-    );
+    )
+}
+
+#[test]
+fn f98b_past_lab_end_drops_lab_cap_and_keeps_awake_bound() {
+    let report = forced_detach_after_suspend();
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(!report.detach.timed_out);
     assert_eq!(report.detach.unreaped.len(), 1);
@@ -144,31 +168,7 @@ fn f98b_past_lab_end_drops_lab_cap_and_keeps_awake_bound() {
 #[test]
 fn f98b_boot_doubt_drops_lab_cap_and_keeps_awake_bound() {
     // Subcase 1: boot doubt triggers cutoff with lab end 20 ms away; force finishes at 40 ms.
-    let clock = new_clock();
-    let times = custom_times(&clock, Duration::from_millis(10), Duration::from_millis(20));
-    let log = Rc::new(RefCell::new(Vec::new()));
-    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
-    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
-    ops.push_command(CommandSpec::exits(
-        DetachKind::ForcedLazy,
-        Duration::from_millis(40),
-        true,
-    ));
-    let _ = clock.sample().unwrap();
-    clock
-        .regress(ClockKind::Boot, Duration::from_nanos(1))
-        .unwrap();
-
-    let report = supervise_timed_parent(
-        Path::new(TARGET),
-        MOUNT_ID,
-        times,
-        RunMode::Lab.detach_wait(),
-        &clock,
-        &mut child,
-        &mut ops,
-    );
+    let report = forced_detach_at_boot_doubt();
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
@@ -323,36 +323,44 @@ fn f98b_late_forced_completion_reports_confirmed_and_bound_passed() {
     assert!(!report.detach.timely);
 }
 
+pub(super) fn forced_detach_at_trigger_failure(
+    trigger_wait_fail: bool,
+    command_pid: u32,
+) -> (ParentReport, Log, usize) {
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    if trigger_wait_fail {
+        child.fail_try_wait_at_call = Some(1);
+    } else {
+        clock.set_failing(ClockKind::Boot, true);
+    }
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::hung(DetachKind::ForcedLazy, command_pid));
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+    (report, log, ops.sleeps)
+}
+
 #[test]
 fn f98b_failed_sample_or_wait_at_trigger_kills_starts_force_checks_once_and_reports() {
     for trigger_wait_fail in [false, true] {
-        let clock = new_clock();
-        let times = lab_times(&clock);
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-        let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
-        if trigger_wait_fail {
-            child.fail_try_wait_at_call = Some(1);
-        } else {
-            clock.set_failing(ClockKind::Boot, true);
-        }
-        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
-        ops.push_command(CommandSpec::hung(DetachKind::ForcedLazy, 2004));
-
-        let report = supervise_timed_parent(
-            Path::new(TARGET),
-            MOUNT_ID,
-            times,
-            RunMode::Lab.detach_wait(),
-            &clock,
-            &mut child,
-            &mut ops,
-        );
+        let (report, log, sleeps) = forced_detach_at_trigger_failure(trigger_wait_fail, 2004);
 
         assert_eq!(report.verdict, RunVerdict::CutOff);
-        assert_eq!(exit_status(&report), 1);
+        assert_eq!(exit_status(&report), ExitCode::FAILURE);
         assert_eq!(report.detach.status, DetachStatus::Unconfirmed);
-        assert_eq!(ops.sleeps, 0, "must not sleep after trigger failure");
+        assert_eq!(sleeps, 0, "must not sleep after trigger failure");
         assert_eq!(
             report.detach.unreaped,
             [
@@ -438,7 +446,7 @@ fn f98b_failed_sample_or_wait_during_detach_checks_once_and_reports_at_once() {
         );
 
         assert_eq!(report.verdict, RunVerdict::CutOff, "{mode:?}");
-        assert_eq!(exit_status(&report), 1, "{mode:?}");
+        assert_eq!(exit_status(&report), ExitCode::FAILURE, "{mode:?}");
         assert_eq!(report.detach.status, DetachStatus::Unconfirmed, "{mode:?}");
         assert_eq!(ops.sleeps, 2, "{mode:?}: waited on after failure");
         assert_eq!(report.detach.notes.len(), 1, "{mode:?}: unexpected notes");
@@ -500,7 +508,7 @@ fn f98b_hung_force_command_stops_at_each_bound_and_names_unreaped() {
         Duration::from_millis(35)
     );
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Unconfirmed);
     assert!(report.detach.timed_out);
     assert_eq!(
@@ -663,7 +671,7 @@ fn f98b_failed_sample_after_pending_poll_reaps_exited_command_and_confirms_mount
     );
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(!report.detach.timely);
     assert_eq!(

@@ -4,11 +4,11 @@
 //! Exit and detach of the idle-service Lab mount on a real device.
 
 use super::{
-    cutoff::{
-        INCONCLUSIVE_PARENT_LOSS, assert_cut_off_with, assert_parent_loss,
-        observe_detached_before_end, process_ended, witnessed_pid,
+    cutoff::{assert_cut_off_with, observe_detached_before_end, process_ended, witnessed_pid},
+    lab::{
+        assert_failed_socket_run, observe_socket_parent_loss, prove_socket_parent_loss,
+        start_socket,
     },
-    lab::{assert_failed_socket_run, prove_socket_parent_loss, start_socket},
     peers::Peers,
     *,
 };
@@ -26,14 +26,11 @@ fn mount_lab_sigterm_is_a_failed_run_and_detaches() {
     let peers = Peers::start();
     let parent = start_socket(&fixture, &peers, "lab-parent");
     let pid = witnessed_pid(&fixture, "child-pid");
-    let mut command = Command::new("/usr/bin/kill");
-    command.args(["-TERM", &pid.to_string()]);
     assert!(
         !process_ended(pid),
         "serving child {pid} exited before SIGTERM"
     );
-    let signal = fixture.spawn(&mut command, false, true);
-    assert!(bounded_output(signal).status.success());
+    assert!(send_signal(&fixture, pid, "-TERM", true).status.success());
     assert_failed_socket_run(&fixture, &output_for(parent, EXIT_WAIT), pid);
     peers.assert_quiet(None);
 }
@@ -160,28 +157,29 @@ fn parent_loss_inside_namespace() {
     };
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let mut parent = start_socket(&fixture, &peers, "lab-parent");
+    let parent = start_socket(&fixture, &peers, "lab-parent");
     let pid = witnessed_pid(&fixture, "child-pid");
     let idle = after_answer.then(|| peers.witness_idle_callback_answer(None));
-    let (timely, kill_started, parent_exit, child_exit) =
-        assert_parent_loss(&fixture, &mut parent, pid, "Lab mount");
-    let last_packet = peers.assert_quiet(None);
-    if let Some(idle) = idle {
-        peers.assert_callback_exchange(idle);
-    }
-    println!(
-        "awake ns: SIGKILL {}, parent exit {}, child exit {}, last peer packet {}; both peers quiet after exit",
-        kill_started.as_nanos(),
-        parent_exit.as_nanos(),
-        child_exit.as_nanos(),
-        last_packet.as_nanos()
+    observe_socket_parent_loss(
+        &fixture,
+        &peers,
+        parent,
+        pid,
+        "Lab mount",
+        None,
+        |kill_started, parent_exit, child_exit, last_packet| {
+            if let Some(idle) = idle {
+                peers.assert_callback_exchange(idle);
+            }
+            println!(
+                "awake ns: SIGKILL {}, parent exit {}, child exit {}, last peer packet {}; both peers quiet after exit",
+                kill_started.as_nanos(),
+                parent_exit.as_nanos(),
+                child_exit.as_nanos(),
+                last_packet.as_nanos()
+            );
+        },
     );
-    // The supervisor is now the only remaining process in the inner mount
-    // namespace. The mount is still present there until the supervisor exits.
-    assert!(is_mounted(&fixture.mount).unwrap());
-    if !timely {
-        std::process::exit(INCONCLUSIVE_PARENT_LOSS);
-    }
 }
 
 #[test]

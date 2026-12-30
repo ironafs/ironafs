@@ -384,7 +384,7 @@ fn test_command(name: &str) -> Command {
     command
 }
 
-static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn next_scratch_path(dir: &Path, label: &str, seq: &AtomicU64) -> PathBuf {
     let id = seq.fetch_add(1, Ordering::Relaxed);
@@ -394,14 +394,40 @@ fn next_scratch_path(dir: &Path, label: &str, seq: &AtomicU64) -> PathBuf {
     ))
 }
 
-fn create_scratch_dir(dir: &Path, label: &str) -> PathBuf {
-    loop {
-        let path = next_scratch_path(dir, label, &CAPTURE_SEQ);
-        match fs::create_dir(&path) {
-            Ok(()) => return path,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => panic!("create scratch dir {}: {error}", path.display()),
+pub(super) struct TempDir(pub(super) PathBuf);
+
+impl TempDir {
+    pub(super) fn new(label: &str) -> Self {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
         }
+        let base = env::temp_dir();
+        loop {
+            let path = next_scratch_path(&base, label, &SCRATCH_SEQ);
+            match builder.create(&path) {
+                Ok(()) => {
+                    let dir = Self(path);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt as _;
+                        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+                    }
+                    return dir;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("create scratch dir {}: {error}", path.display()),
+            }
+        }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -468,12 +494,12 @@ impl CapturedChild {
         capture_stderr: bool,
     ) -> Self {
         let stdout = capture_stdout.then(|| {
-            let file = CaptureFile::create_in(dir, "stdout", &CAPTURE_SEQ);
+            let file = CaptureFile::create_in(dir, "stdout", &SCRATCH_SEQ);
             command.stdout(Stdio::from(file.file.try_clone().unwrap()));
             file
         });
         let stderr = capture_stderr.then(|| {
-            let file = CaptureFile::create_in(dir, "stderr", &CAPTURE_SEQ);
+            let file = CaptureFile::create_in(dir, "stderr", &SCRATCH_SEQ);
             command.stderr(Stdio::from(file.file.try_clone().unwrap()));
             file
         });
@@ -705,8 +731,9 @@ fn hold_case() {
 
 #[test]
 fn captured_parent_does_not_block_on_held_grandchild_stdio() {
-    let dir = create_scratch_dir(&env::temp_dir(), "hold");
-    let output = run_held_grandchild_check(&dir, "sleep-hold", true, true, 200).unwrap();
+    let dir = TempDir::new("hold");
+    let dir = &dir.0;
+    let output = run_held_grandchild_check(dir, "sleep-hold", true, true, 200).unwrap();
     assert!(!dir.exists());
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("parent stdout\n"),
@@ -720,8 +747,9 @@ fn captured_parent_does_not_block_on_held_grandchild_stdio() {
 
 #[test]
 fn captured_stderr_only_does_not_block_on_held_grandchild_stdio() {
-    let dir = create_scratch_dir(&env::temp_dir(), "hold-stderr");
-    let output = run_held_grandchild_check(&dir, "sleep-hold", false, true, 200).unwrap();
+    let dir = TempDir::new("hold-stderr");
+    let dir = &dir.0;
+    let output = run_held_grandchild_check(dir, "sleep-hold", false, true, 200).unwrap();
     assert!(!dir.exists());
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
@@ -732,11 +760,12 @@ fn captured_stderr_only_does_not_block_on_held_grandchild_stdio() {
 
 #[test]
 fn held_grandchild_test_fails_without_alive_or_release_witness() {
-    let dir = create_scratch_dir(&env::temp_dir(), "missing-alive");
-    let missing_alive = run_held_grandchild_check(&dir, "missing-alive", true, true, 20);
+    let dir = TempDir::new("missing-alive");
+    let dir = &dir.0;
+    let missing_alive = run_held_grandchild_check(dir, "missing-alive", true, true, 20);
     let alive_written = dir.join("alive").exists();
     let kept = dir.exists();
-    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir);
     assert!(
         matches!(
             &missing_alive,
@@ -751,12 +780,13 @@ fn held_grandchild_test_fails_without_alive_or_release_witness() {
     );
     assert!(kept, "directory must not be removed without witnesses");
 
-    let dir = create_scratch_dir(&env::temp_dir(), "missing-release");
-    let missing_release = run_held_grandchild_check(&dir, "missing-release", true, true, 20);
+    let dir = TempDir::new("missing-release");
+    let dir = &dir.0;
+    let missing_release = run_held_grandchild_check(dir, "missing-release", true, true, 20);
     let startup_worked = dir.join("alive").exists();
     let release_written = dir.join("exited").exists();
     let kept = dir.exists();
-    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir);
     assert!(
         startup_worked,
         "missing-release must reach startup before failing on release witness"
@@ -836,7 +866,8 @@ fn verify_detached_before_end_reads_boot_clock_after_mount_observation() {
 
 #[test]
 fn capture_file_lives_in_target_dir_and_skips_preexisting_names() {
-    let dir = create_scratch_dir(&env::temp_dir(), "collision");
+    let dir = TempDir::new("collision");
+    let dir = &dir.0;
     let seq = AtomicU64::new(0);
     let pid = std::process::id();
     let mut stale = Vec::new();
@@ -846,7 +877,7 @@ fn capture_file_lives_in_target_dir_and_skips_preexisting_names() {
         stale.push(path);
     }
 
-    let file = CaptureFile::create_in(&dir, "stdout", &seq);
+    let file = CaptureFile::create_in(dir, "stdout", &seq);
     assert_eq!(
         file.path,
         dir.join(format!("ironafs-rx-lab-stdout-{pid}-4"))
@@ -856,7 +887,7 @@ fn capture_file_lives_in_target_dir_and_skips_preexisting_names() {
         assert_eq!(fs::read(path).unwrap(), b"stale");
     }
     let _ = fs::remove_file(&file.path);
-    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

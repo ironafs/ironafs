@@ -36,7 +36,7 @@ fn f98c_child_abort_reports_cut_off_and_unproved_detach_fails() {
     );
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
 
     // Subcase 2: mount still present after both ordinary and lazy detach -> Failed, unconfirmed.
@@ -73,7 +73,7 @@ fn f98c_child_abort_reports_cut_off_and_unproved_detach_fails() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Unconfirmed);
     let diag = diagnostics(&report.detach);
     assert!(diag.contains("detach is unconfirmed"), "{diag}");
@@ -107,7 +107,7 @@ fn f98c_child_abort_reports_cut_off_and_unproved_detach_fails() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(!report.detach.timely);
     let diag = diagnostics(&report.detach);
@@ -164,24 +164,7 @@ fn f98b_f98c_report_retains_trigger_cause_kill_error_and_final_wait_error() {
     );
 
     // Subcase 2: clock fails at trigger -> retains clock failure cause.
-    let clock = new_clock();
-    let times = lab_times(&clock);
-    clock.set_failing(ClockKind::Boot, true);
-    let log = Rc::new(RefCell::new(Vec::new()));
-    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
-    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
-    ops.push_command(CommandSpec::hung(DetachKind::ForcedLazy, 3502));
-
-    let report = supervise_timed_parent(
-        Path::new(TARGET),
-        MOUNT_ID,
-        times,
-        RunMode::Lab.detach_wait(),
-        &clock,
-        &mut child,
-        &mut ops,
-    );
+    let (report, _, _) = super::cutoff::forced_detach_at_trigger_failure(false, 3502);
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
     let diag = diagnostics(&report.detach);

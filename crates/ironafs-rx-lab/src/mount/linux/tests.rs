@@ -3,6 +3,7 @@
 
 //! Linux process and mount-table guards.
 
+use super::super::tests::TempDir;
 use super::*;
 
 #[test]
@@ -122,36 +123,6 @@ fn detach_requires_the_recorded_id_type_and_source() {
             inspect_mount_table(table, target, 12),
             MountCheck::Unreadable(_)
         ));
-    }
-}
-
-struct TempDir(std::path::PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        use std::{
-            os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
-            sync::atomic::{AtomicU64, Ordering},
-        };
-
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "ironafs-rx-lab-{label}-{}-{id}",
-            std::process::id()
-        ));
-        // Non-recursive create refuses a pre-existing path; mode 0700 keeps
-        // the scratch directory private to its owner.
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        let dir = Self(path);
-        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
-        dir
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

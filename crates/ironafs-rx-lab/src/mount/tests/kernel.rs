@@ -458,7 +458,6 @@ fn assert_no_device_in_parent(parent: &mut CapturedChild, bound: Duration) {
 /// Observes the fixture's stat sleeping while startup still withholds INIT.
 #[track_caller]
 fn wait_for_blocked_stat(reader: &mut CapturedChild) {
-    let status_file = format!("/proc/{}/status", reader.child.id());
     let executable = fs::canonicalize("/usr/bin/stat").unwrap();
     let basename = executable.file_name().unwrap().to_str().unwrap();
     let mut seen = 0;
@@ -469,7 +468,7 @@ fn wait_for_blocked_stat(reader: &mut CapturedChild) {
                 "stat left before mount startup"
             );
             // The task name can be that of the multicall binary.
-            let asleep = fs::read_to_string(&status_file).is_ok_and(|status| {
+            let asleep = read_proc_status(reader.child.id()).is_some_and(|status| {
                 status.lines().any(|line| {
                     line.strip_prefix("Name:\t")
                         .is_some_and(|name| name == "stat" || name == basename)
@@ -485,19 +484,19 @@ fn wait_for_blocked_stat(reader: &mut CapturedChild) {
     );
 }
 
+fn send_signal(fixture: &Fixture, pid: u32, signal: &str, capture_stderr: bool) -> Output {
+    let mut command = Command::new("/usr/bin/kill");
+    command.args([signal, &pid.to_string()]);
+    bounded_output(fixture.spawn(&mut command, false, capture_stderr))
+}
+
 #[track_caller]
 fn kill_serving_process(fixture: &Fixture) {
     let pid = fs::read_to_string(fixture.signals.join("child-pid"))
         .unwrap()
         .parse::<u32>()
         .unwrap();
-    let mut command = Command::new("/usr/bin/kill");
-    command.args(["-KILL", &pid.to_string()]);
-    assert!(
-        bounded_output(fixture.spawn(&mut command, false, false))
-            .status
-            .success()
-    );
+    assert!(send_signal(fixture, pid, "-KILL", false).status.success());
 }
 
 #[test]

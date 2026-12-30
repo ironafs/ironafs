@@ -43,7 +43,7 @@ fn f98c_late_exit_and_early_helper_failure_fail_despite_timely_detach() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timely);
 
@@ -76,7 +76,7 @@ fn f98c_late_exit_and_early_helper_failure_fail_despite_timely_detach() {
     );
 
     assert_eq!(report.verdict, RunVerdict::Failed);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
     assert!(report.detach.timely);
 }

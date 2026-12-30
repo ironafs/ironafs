@@ -1395,9 +1395,7 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
         first.child.try_wait().unwrap().is_none(),
         "first read ended before the interrupt"
     );
-    let mut interrupt = Command::new("/usr/bin/kill");
-    interrupt.args(["-INT", &second.child.id().to_string()]);
-    assert_success(&bounded_output(fixture.spawn(&mut interrupt, false, false)));
+    assert_success(&send_signal(&fixture, second.child.id(), "-INT", false));
     let first = within_queue_bound(first, &clock, started, Duration::from_secs(30));
     assert_eq!(first.status.code(), Some(110), "{first:?}");
     let second = within_queue_bound(second, &clock, started, Duration::from_secs(60));

@@ -317,12 +317,10 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 assert!(
                     diagnostic.ends_with(
                         "mount failed: child exit or detach did not satisfy the run limit\n"
-                    ) && !diagnostic.contains("detach was not proved")
-                        && !diagnostic.contains("unconfirmed")
-                        && !diagnostic.contains("detach timed out")
-                        && !diagnostic.contains("unreaped process"),
+                    ),
                     "{diagnostic}"
                 );
+                assert_no_detach_complaints(&diagnostic, &[], format_args!("{diagnostic}"));
             } else {
                 // RELEASE can remain owed even after close has returned.
                 assert_active_near_mark(
@@ -468,13 +466,7 @@ fn parent_loss_inside_namespace() {
     let (timely, ..) = assert_parent_loss(&fixture, &mut parent, pid, &action);
     if let Some(pid) = helper {
         assert!(!process_ended(pid));
-        let mut kill = Command::new("/usr/bin/kill");
-        kill.args(["-KILL", &pid.to_string()]);
-        assert!(
-            bounded_output(fixture.spawn(&mut kill, false, false))
-                .status
-                .success()
-        );
+        assert!(send_signal(&fixture, pid, "-KILL", false).status.success());
         assert!(poll_awake(WITNESS_WAIT, || process_ended(pid)));
     }
     if let Some(reader) = pending {
@@ -558,41 +550,67 @@ pub(super) fn prove_parent_loss(action: &str, mut run: impl FnMut(u32) -> Output
     panic!("{action}: parent loss inconclusive after three observations");
 }
 
+#[track_caller]
+pub(super) fn assert_no_detach_complaints(
+    diagnostic: &str,
+    extra: &[&str],
+    details: std::fmt::Arguments<'_>,
+) {
+    for complaint in [
+        "detach was not proved",
+        "unconfirmed",
+        "detach timed out",
+        "unreaped process",
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    {
+        assert!(!diagnostic.contains(complaint), "{details}");
+    }
+}
+
+pub(super) fn run_parent_loss_attempt(
+    root: &Path,
+    directory: &Path,
+    program: &str,
+    test: &str,
+    action: &str,
+    namespace_args: &[&str],
+) -> Output {
+    let here = fs::read_link("/proc/self/ns/mnt").unwrap();
+    fs::create_dir(directory).unwrap();
+    fs::copy(root.join(program), directory.join(program)).unwrap();
+    let mut command = Command::new("/usr/bin/unshare");
+    command
+        .args(["--mount", "--propagation", "private"])
+        .args(namespace_args)
+        .arg("--")
+        .arg(env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(DIR, directory)
+        .env(OUTSIDE, &here)
+        .env(ACTION, action);
+    output_for(
+        CapturedChild::spawn_in(root, &mut command, true, true),
+        TIMED_WAIT,
+    )
+}
+
 #[test]
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn parent_death_ends_idle_busy_and_blocked_child_with_helper_alive() {
     let fixture = Fixture::paths();
-    let root = fixture.mount.parent().unwrap();
-    let here = fs::read_link("/proc/self/ns/mnt").unwrap();
+    let root = fixture.root();
     for action in ["idle", "reply", "startup", "drain", "helper"] {
         prove_parent_loss(action, |attempt| {
             let directory = root.join(format!("{action}-{attempt}"));
-            fs::create_dir(&directory).unwrap();
-            fs::copy(root.join(PROGRAM), directory.join(PROGRAM)).unwrap();
-            let mut command = Command::new("/usr/bin/unshare");
-            command
-                .args([
-                    "--mount",
-                    "--propagation",
-                    "private",
-                    "--pid",
-                    "--fork",
-                    "--kill-child",
-                    "--mount-proc",
-                    "--",
-                ])
-                .arg(env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "mount::tests::kernel::cutoff::parent_loss_inside_namespace",
-                    "--nocapture",
-                ])
-                .env(DIR, &directory)
-                .env(OUTSIDE, &here)
-                .env(ACTION, action);
-            output_for(
-                CapturedChild::spawn_in(root, &mut command, true, true),
-                TIMED_WAIT,
+            run_parent_loss_attempt(
+                root,
+                &directory,
+                PROGRAM,
+                "mount::tests::kernel::cutoff::parent_loss_inside_namespace",
+                action,
+                &["--pid", "--fork", "--kill-child", "--mount-proc"],
             )
         });
     }

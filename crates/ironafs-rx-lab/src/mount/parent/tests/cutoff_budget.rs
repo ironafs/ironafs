@@ -240,34 +240,7 @@ fn f98b_f98c_pending_poll_crossing_bound_does_not_sleep_again() {
 #[test]
 fn f98b_dropped_lab_cap_keeps_cleanup_running_but_never_proves_timely_detach() {
     // Subcase 1: suspend crosses lab end before cutoff; forced detach finishes in 40 ms.
-    let clock = new_clock();
-    let times = lab_times(&clock);
-    let log = Rc::new(RefCell::new(Vec::new()));
-    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
-    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
-    ops.push_command(CommandSpec::exits(
-        DetachKind::ForcedLazy,
-        Duration::from_millis(40),
-        true,
-    ));
-    ops.on_sleep(|count, step, clock, _, _| {
-        if count == 1 {
-            clock.suspend(Duration::from_secs(125)).unwrap();
-        } else {
-            clock.advance(step).unwrap();
-        }
-    });
-
-    let report = supervise_timed_parent(
-        Path::new(TARGET),
-        MOUNT_ID,
-        times,
-        RunMode::Lab.detach_wait(),
-        &clock,
-        &mut child,
-        &mut ops,
-    );
+    let report = super::cutoff::forced_detach_after_suspend();
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
@@ -288,31 +261,7 @@ fn f98b_dropped_lab_cap_keeps_cleanup_running_but_never_proves_timely_detach() {
     );
 
     // Subcase 2: boot doubt drops lab cap; forced detach finishes in 40 ms.
-    let clock = new_clock();
-    let times = custom_times(&clock, Duration::from_millis(10), Duration::from_millis(20));
-    let log = Rc::new(RefCell::new(Vec::new()));
-    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
-    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
-    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
-    ops.push_command(CommandSpec::exits(
-        DetachKind::ForcedLazy,
-        Duration::from_millis(40),
-        true,
-    ));
-    let _ = clock.sample().unwrap();
-    clock
-        .regress(ClockKind::Boot, Duration::from_nanos(1))
-        .unwrap();
-
-    let report = supervise_timed_parent(
-        Path::new(TARGET),
-        MOUNT_ID,
-        times,
-        RunMode::Lab.detach_wait(),
-        &clock,
-        &mut child,
-        &mut ops,
-    );
+    let report = super::cutoff::forced_detach_at_boot_doubt();
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
@@ -428,7 +377,7 @@ fn f98b_failed_sample_after_last_permitted_sleep_latches_timeout() {
     );
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(ops.sleeps, 3);
     assert!(
         report.detach.timed_out,
@@ -468,7 +417,7 @@ fn f98b_failed_sample_after_slow_launch_observes_boot_and_latches_timeout() {
     );
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert_eq!(ops.sleeps, 1, "must not sleep after failed cutoff sample");
     assert!(
         report.detach.timed_out,
@@ -514,7 +463,7 @@ fn f98b_regressed_awake_falls_back_to_boot_on_slow_poll() {
     );
 
     assert_eq!(report.verdict, RunVerdict::CutOff);
-    assert_eq!(exit_status(&report), 1);
+    assert_eq!(exit_status(&report), ExitCode::FAILURE);
     assert!(report.detach.timed_out);
     assert!(!report.detach.timely);
     assert_eq!(

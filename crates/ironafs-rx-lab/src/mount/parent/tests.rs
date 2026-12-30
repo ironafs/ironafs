@@ -23,7 +23,7 @@ use ironafs_time::{
 };
 
 use super::*;
-use crate::mount::limit::RunMode;
+use crate::mount::limit::{RunMode, finish_mount_result};
 
 mod cutoff;
 mod cutoff_budget;
@@ -133,11 +133,8 @@ fn custom_times(clock: &SeededClock, mark_after: Duration, end_after: Duration) 
     RunTimes::from_nanos(start, mark, end)
 }
 
-fn exit_status(report: &ParentReport) -> i32 {
-    match report.verdict {
-        RunVerdict::Good => 0,
-        RunVerdict::CutOff | RunVerdict::Failed => 1,
-    }
+fn exit_status(report: &ParentReport) -> ExitCode {
+    finish_mount_result(Ok(report.verdict), &mut io::sink())
 }
 
 fn diagnostics(detach: &DetachOutcome) -> String {
