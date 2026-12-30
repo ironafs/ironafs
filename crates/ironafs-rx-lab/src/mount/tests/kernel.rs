@@ -53,6 +53,65 @@ struct Fixture {
     outside: OsString,
 }
 
+/// A temporary bind held in the fixture's private mount namespace.
+struct FixtureBind<'a> {
+    fixture: &'a Fixture,
+    target: &'a Path,
+}
+
+impl<'a> FixtureBind<'a> {
+    #[track_caller]
+    fn attach(fixture: &'a Fixture, source: &Path, target: &'a Path) -> Self {
+        assert!(
+            !is_mounted(target).unwrap(),
+            "{target:?} is already mounted"
+        );
+        let bind = Self { fixture, target };
+        let mut command = Command::new("/usr/bin/timeout");
+        command
+            .args([
+                "--signal=KILL",
+                "5s",
+                "/usr/bin/mount",
+                "--internal-only",
+                "--bind",
+                "--",
+            ])
+            .arg(source)
+            .arg(target);
+        let mut child = Some(fixture.spawn(&mut command, true, true));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            retained_output(&mut child, WITNESS_WAIT)
+        }));
+        match result {
+            Ok(output) => assert!(output.status.success(), "bind over {target:?}: {output:?}"),
+            Err(failure) => {
+                fixture.cleanup([child]);
+                std::panic::resume_unwind(failure);
+            }
+        }
+        bind
+    }
+
+    #[track_caller]
+    fn unbind(&self) {
+        if is_mounted(self.target).unwrap() {
+            self.fixture.unmount_at(self.target, &["-l"]);
+        }
+    }
+}
+
+impl Drop for FixtureBind<'_> {
+    fn drop(&mut self) {
+        let result = std::panic::catch_unwind(|| self.unbind());
+        if let Err(failure) = result
+            && !thread::panicking()
+        {
+            std::panic::resume_unwind(failure);
+        }
+    }
+}
+
 fn trace(fixture: &Fixture, action: &str, kind: &str) -> String {
     fs::read_to_string(fixture.signals.join(format!("{action}-{kind}.log"))).unwrap()
 }
@@ -235,6 +294,11 @@ impl Fixture {
 
     #[track_caller]
     fn unmount(&self, flags: &[&str]) {
+        self.unmount_at(&self.mount, flags);
+    }
+
+    #[track_caller]
+    fn unmount_at(&self, target: &Path, flags: &[&str]) {
         let unmount = || {
             let mut command = Command::new("/usr/bin/timeout");
             command
@@ -247,7 +311,7 @@ impl Fixture {
                 ])
                 .args(flags)
                 .arg("--")
-                .arg(&self.mount)
+                .arg(target)
                 .env("LC_ALL", "C");
             bounded_output(self.spawn(&mut command, false, true))
         };
@@ -266,7 +330,7 @@ impl Fixture {
             });
         }
         assert!(output.status.success(), "{output:?}");
-        assert!(!is_mounted(&self.mount).unwrap());
+        assert!(!is_mounted(target).unwrap());
     }
 
     fn mount_tmpfs(&self) {
