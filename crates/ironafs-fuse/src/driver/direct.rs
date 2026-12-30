@@ -254,7 +254,9 @@ pub trait DirectCore {
         handle: &HandleCap,
     ) -> Result<(), VfsError>;
 
-    /// Clears the caller slot after every request, including no-reply requests.
+    /// Clears the caller slot for every request, including those with no reply.
+    /// In idle service, this also clears a claimed arrival refusal before
+    /// submission. Final cleanup may then call it with an empty slot.
     fn end(&mut self) -> LoopStep;
 
     /// Runs owner work until one receive is permitted or the loop must stop.
@@ -513,7 +515,7 @@ impl DirectState {
                     ));
                 }
                 if let Some(reply) = reply {
-                    self.local_reply(device, core, reply)?;
+                    self.local_reply(device, core, reply, false)?;
                 } else if let Some(cause) = self.local_stop(core) {
                     return Err(FrameEnd::Stop(cause, None));
                 }
@@ -530,7 +532,7 @@ impl DirectState {
                     return Err(FrameEnd::Stop(cause, None));
                 }
             }
-            Decision::ReplyNow(reply) => self.local_reply(device, core, reply)?,
+            Decision::ReplyNow(reply) => self.local_reply(device, core, reply, false)?,
             Decision::Init {
                 offered,
                 reply,
@@ -543,7 +545,7 @@ impl DirectState {
                         Some(Owed::Reply(reply)),
                     ));
                 }
-                self.local_reply(device, core, reply)?;
+                self.local_reply(device, core, reply, false)?;
                 match answer {
                     InitAnswer::Ready(negotiated) => {
                         self.negotiated = Some(negotiated);
@@ -610,7 +612,7 @@ impl DirectState {
             .position(call.fh)
             .and_then(|position| self.handles.entries.get(position));
         let Some((_, _, handle)) = entry else {
-            self.local_reply(device, core, pending.error(Errno::ESTALE))?;
+            self.local_reply(device, core, pending.error(Errno::ESTALE), false)?;
             return Ok(());
         };
         let request = match call.op {
@@ -633,7 +635,7 @@ impl DirectState {
                 self.submit_answer(device, core, pending, completion)?;
             }
             Err(error) => {
-                self.local_reply(device, core, pending.error(errno::for_error(error)))?;
+                self.local_reply(device, core, pending.error(errno::for_error(error)), true)?;
             }
         }
         Ok(())
@@ -653,6 +655,7 @@ impl DirectState {
         device: &(impl Device + ?Sized),
         core: &mut (impl DirectCore + ?Sized),
         reply: Reply,
+        refused_arrival: bool,
     ) -> Result<(), FrameEnd<'frame>> {
         if let Some(cause) = self.local_stop(core) {
             return Err(FrameEnd::Stop(
@@ -663,7 +666,16 @@ impl DirectState {
                 }),
             ));
         }
-        Ok(self.submit(device, reply)?)
+        let stop = if self.idle_service && refused_arrival {
+            core.end()
+        } else {
+            LoopStep::Continue
+        };
+        self.submit(device, reply)?;
+        match stop {
+            LoopStep::Continue => Ok(()),
+            LoopStep::Stop(cause) => Err(FrameEnd::Stop(cause, None)),
+        }
     }
 
     fn binding_op(&self, core: &mut (impl DirectCore + ?Sized), op: &BindingOp<'_>) {
@@ -767,7 +779,12 @@ impl DirectState {
         let ingress = match core.arrive(RequestId(header.unique)) {
             Ok(ingress) => ingress,
             Err(error) => {
-                return self.local_reply(device, core, pending.error(errno::for_error(error)));
+                return self.local_reply(
+                    device,
+                    core,
+                    pending.error(errno::for_error(error)),
+                    true,
+                );
             }
         };
         let caller = match core.attest(Attestation::FuseUid { uid: header.uid }) {

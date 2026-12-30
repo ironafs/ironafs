@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::idle::{
-    End, MountWake, Site, WaitFailure, check::Violation, owner::Inject, wire::question,
+    End, MountWake, REQUEST_TIME, Site, WaitFailure, check::Violation, owner::Inject,
+    wire::question,
 };
 
 #[test]
@@ -349,6 +350,27 @@ fn f59_f98a_cutoff_at_write_preempts_even_a_claimed_reply() {
         );
         assert_eq!(owner.wire.verdict(), Ok(vec![]));
     }
+}
+
+#[test]
+fn f59_f98a_cutoff_can_abandon_a_timeout_replacement() {
+    case();
+    let mut owner = staged();
+    assert_eq!(owner.staged(), Some(ResultCode::Value(0)));
+    owner.wire.advance(REQUEST_TIME);
+    owner.wire.action = Some((Site::Write, Inject::Stop(End::Cutoff)));
+    owner.claim();
+    assert_eq!(owner.stop, Some(End::Cutoff));
+    assert_eq!(owner.exit, Some(false));
+    assert_eq!(owner.wire.write_outcomes().count(), 0);
+    assert!(
+        owner
+            .wire
+            .observations()
+            .iter()
+            .any(|event| matches!(event, wire::Observation::TimeoutClaimed))
+    );
+    assert_eq!(owner.wire.verdict(), Ok(vec![]));
 }
 
 #[test]
@@ -994,7 +1016,7 @@ fn world_judges_a_claim_taken_without_a_last_sample() {
         owner.wire.record(wire::Observation::Checking);
         assert_eq!(owner.receive(), Some(true));
         owner.wire.inject(action);
-        owner.wire.claim();
+        owner.wire.claim(ResultCode::Value(0));
         owner.wire.write(id, ResultCode::Value(0), false);
         let expected = if stale {
             Err(Violation::StaleClaim(id))

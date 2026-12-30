@@ -153,6 +153,7 @@ enum Submission {
     Checking,
     Claim,
     ErrorClaim,
+    TimeoutClaim,
     Stopped(StopCause),
     RunnerDropped,
 }
@@ -294,10 +295,11 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
         };
         #[cfg(test)]
         if let Some(observe) = self.observe.0 {
-            observe(if held == HeldReply::Error || verdict.is_some() {
-                Submission::ErrorClaim
-            } else {
-                Submission::Claim
+            observe(match verdict {
+                Some(VfsError::TimedOut) => Submission::TimeoutClaim,
+                Some(_) => Submission::ErrorClaim,
+                None if held == HeldReply::Error => Submission::ErrorClaim,
+                None => Submission::Claim,
             });
         }
         Ok(verdict)

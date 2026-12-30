@@ -19,7 +19,7 @@ use ironafs_rx::{
     packet::{HEADER_SIZE, Header, SendHeader},
 };
 use ironafs_test_support::{Flag, SeededClock, SeededRng, lock};
-use ironafs_time::{ClockKind, RngError};
+use ironafs_time::{BootInstant, ClockKind, RngError};
 
 use super::*;
 use crate::{
@@ -1359,6 +1359,80 @@ fn f98a_finished_writes_do_not_sample_time_after_close() {
             assert_eq!(ended.writes_accepted, !phase.starts_with("failed"));
             assert_eq!(lock(&device.writes).len(), 2);
         });
+    }
+}
+
+#[test]
+fn f98a_finished_arrival_refusals_do_not_sample_time_after_close() {
+    for (frames, id, status) in [
+        (vec![frame(1, 2, 1, b"one\0")], 2, -110),
+        (
+            vec![
+                frame(1, 2, 1, b"one\0"),
+                frame(14, 3, 2, &[0; 8]),
+                frame(15, 4, 2, &read_body(1, 0, 1)),
+            ],
+            4,
+            -110,
+        ),
+        (vec![frame(15, 2, 2, &read_body(99, 0, 1))], 2, -116),
+    ] {
+        for short in [false, true] {
+            let clock = Arc::new(SeededClock::from_seed(4));
+            let closed = AtomicUsize::new(0);
+            let signal = Arc::new(Flag::default());
+            let link = IdleLink {
+                models: Some(ModelLink::new(Models::new().unwrap())),
+                clock: &clock,
+                waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 4]),
+                closed: &closed,
+                advance_on_close: Duration::ZERO,
+                late_read: None,
+                claim_input: None,
+            };
+            let mut device = Script::new(frames.clone());
+            let arrival_clock = clock.clone();
+            device.on_receive = Some((
+                id,
+                Box::new(move || {
+                    let near_end = BootInstant::from_nanos(u64::MAX - 10_000_000_000);
+                    let now = arrival_clock.boot().unwrap();
+                    arrival_clock
+                        .suspend(near_end.checked_duration_since(now).unwrap())
+                        .unwrap();
+                }),
+            ));
+            if short {
+                device.short = Some(id);
+            } else {
+                let signal = signal.clone();
+                device.on_write = Some((id, Box::new(move || signal.fire())));
+            }
+            with_idle_owner(link, signal, |owner, random| {
+                let runner = start(owner, model_config(UID), None, random).unwrap();
+                let ended = run_idle(&device, runner, |link| {
+                    link.close();
+                    link.clock.set_failing(ClockKind::Boot, true);
+                })
+                .unwrap();
+                assert_eq!(
+                    ended.stopped.cause,
+                    if short {
+                        StopCause::UnacceptedWrite
+                    } else {
+                        StopCause::Signal
+                    },
+                    "id {id}, status {status}, short {short}: {ended:?}"
+                );
+                assert!(ended.stopped.closing_clean);
+                assert_eq!(ended.stopped.error, None);
+                assert_eq!(ended.writes_accepted, !short);
+            });
+            assert_eq!(closed.load(Ordering::Relaxed), 1);
+            let writes = lock(&device.writes);
+            assert_eq!(writes.len(), usize::try_from(id).unwrap());
+            assert_reply(&writes, id, status, &[]);
+        }
     }
 }
 

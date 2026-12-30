@@ -676,7 +676,7 @@ impl Owner {
             } else {
                 result
             };
-            self.wire.claim();
+            self.wire.claim(result);
             self.scripted(Site::Write);
             if self.wire.stop == Some(End::Cutoff) {
                 self.shutdown(End::Cutoff);

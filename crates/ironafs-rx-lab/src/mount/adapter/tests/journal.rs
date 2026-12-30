@@ -108,6 +108,7 @@ impl Journal {
             }
             Submission::Claim => self.trace.push(Observation::Claimed),
             Submission::ErrorClaim => self.trace.push(Observation::ErrorClaimed),
+            Submission::TimeoutClaim => self.trace.push(Observation::TimeoutClaimed),
             Submission::RunnerDropped => {
                 assert!(self.stopped.is_some());
                 let counts = (self.trace.len(), self.handles, self.nodes);
@@ -459,7 +460,10 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
     let random = SeededRng::new(9);
     let observe = |event| {
         let mut journal = lock(&journal);
-        if matches!(event, Submission::Claim | Submission::ErrorClaim) {
+        if matches!(
+            event,
+            Submission::Claim | Submission::ErrorClaim | Submission::TimeoutClaim
+        ) {
             clock.world(&mut journal);
         }
         if matches!(event, Submission::Checking)
@@ -731,7 +735,7 @@ fn f95_claim_samples_after_the_request_deadline() {
         journal
             .trace
             .iter()
-            .any(|event| matches!(event, Observation::ErrorClaimed))
+            .any(|event| matches!(event, Observation::TimeoutClaimed))
     );
     assert_eq!(journal.read_results(), [ResultCode::DeviceError(-110)]);
 }
@@ -810,11 +814,10 @@ fn f97c_real_loop_records_a_signal_before_shutdown() {
             .any(|event| matches!(event, Observation::Checking))
     );
     assert_eq!(journal.checks[&READ], 1);
-    assert!(
-        !journal.trace[stop..]
-            .iter()
-            .any(|event| matches!(event, Observation::Claimed | Observation::ErrorClaimed))
-    );
+    assert!(!journal.trace[stop..].iter().any(|event| matches!(
+        event,
+        Observation::Claimed | Observation::ErrorClaimed | Observation::TimeoutClaimed
+    )));
 }
 
 #[test]
@@ -926,6 +929,7 @@ fn f92_held_attestation_error_claims_only_an_error_without_replacement() {
                 Observation::Checking
                     | Observation::Claimed
                     | Observation::ErrorClaimed
+                    | Observation::TimeoutClaimed
                     | Observation::Write(..)
             )
         })

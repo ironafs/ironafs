@@ -170,8 +170,8 @@ fn record_loss(lost: &mut Vec<Lost>, unreported: &BTreeSet<u8>, id: u64, version
 fn claimed_write(tail: &[Observation], id: u64) -> Result<Option<ResultCode>, Violation> {
     use Observation::{
         Checking, Claimed, CoreEntered, Cutoff, Drop, ErrorClaimed, NoReply, OwnerSampleFailed,
-        Queued, Request, Sample, Stop, TerminalStop, WorldSample, WorldSampleFailed, WorldStop,
-        Write,
+        Queued, Request, Sample, Stop, TerminalStop, TimeoutClaimed, WorldSample,
+        WorldSampleFailed, WorldStop, Write,
     };
 
     let mut serial = true;
@@ -184,7 +184,7 @@ fn claimed_write(tail: &[Observation], id: u64) -> Result<Option<ResultCode>, Vi
             }
             Cutoff if serial => return Ok(None),
             Cutoff | Request(_) | NoReply(_) | CoreEntered | Checking | Claimed | ErrorClaimed
-            | Write(..) => break,
+            | TimeoutClaimed | Write(..) => break,
             Sample(_) | WorldSample(_) | OwnerSampleFailed | WorldSampleFailed | Stop
             | TerminalStop | WorldStop | Queued(_) | Drop(_) => {}
             _ => serial = false,
@@ -344,7 +344,7 @@ impl Submission {
 
     fn grant(
         &mut self,
-        error_only: bool,
+        claim: &Observation,
         tail: &[Observation],
         evidence: &Evidence,
         now: Option<Stamp>,
@@ -357,12 +357,15 @@ impl Submission {
         let code = claimed_write(tail, id)?;
         let abandoned = code.is_none();
         let device_error = matches!(code, Some(ResultCode::DeviceError(_)));
-        if error_only && !abandoned && !device_error
+        let timeout = matches!(claim, Observation::TimeoutClaimed);
+        let error_only = timeout || matches!(claim, Observation::ErrorClaimed);
+        if error_only
+            && !(abandoned || device_error || timeout && code == Some(ResultCode::TimedOut))
             || matches!(
                 code,
                 Some(ResultCode::DeviceError(0) | ResultCode::DriverSuccess)
             )
-            || (self.requests.entered || device_error || abandoned)
+            || (self.requests.entered || device_error || abandoned || timeout)
                 && self.requests.checked.is_none()
             || (device_error || abandoned) && self.stop.is_some()
         {
@@ -371,7 +374,7 @@ impl Submission {
         let live = self.requests.finish(id, now)? && self.stop.is_none();
         let version = match code {
             Some(code) => evidence.claim(id, code, live, now, required, self.requests.checked)?,
-            None if live => None,
+            None if live || timeout => None,
             None => return Err(Violation::StaleClaim(id)),
         };
         self.authorised = true;
@@ -488,11 +491,10 @@ pub fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
             Observation::DiscardFileAttempt => submission.discard_opening(&mut evidence)?,
             Observation::CoreEntered => submission.requests.enter()?,
             Observation::Checking => submission.requests.ask(at)?,
-            Observation::Claimed | Observation::ErrorClaimed => {
-                let error_only = matches!(observation, Observation::ErrorClaimed);
+            Observation::Claimed | Observation::ErrorClaimed | Observation::TimeoutClaimed => {
                 let tail = trace.get(at + 1..).unwrap_or_default();
                 if let Some((id, version)) =
-                    submission.grant(error_only, tail, &evidence, now, required)?
+                    submission.grant(observation, tail, &evidence, now, required)?
                 {
                     record_loss(&mut lost, &unreported, id, version);
                 }

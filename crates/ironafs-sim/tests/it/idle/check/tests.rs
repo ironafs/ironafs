@@ -478,7 +478,7 @@ fn oracle_cutoff_ends_an_outstanding_claim_without_a_write() {
 #[test]
 fn oracle_cutoff_can_abandon_only_an_ordered_live_claim() {
     case();
-    for claim in [Claimed, ErrorClaimed] {
+    for claim in [Claimed, ErrorClaimed, TimeoutClaimed] {
         let mut trace = drained_request();
         trace.extend([claim.clone(), Cutoff]);
         assert_eq!(check(&trace), Ok(vec![]));
@@ -487,7 +487,7 @@ fn oracle_cutoff_can_abandon_only_an_ordered_live_claim() {
         unchecked.retain(|event| !matches!(event, Checking));
         assert_eq!(check(&unchecked), Err(Violation::RequestJournal(1)));
 
-        for stop in [Stop, WorldStop] {
+        for stop in [Stop, TerminalStop, WorldStop] {
             let mut stopped = drained_request();
             stopped.extend([stop, claim.clone(), Cutoff]);
             assert_eq!(check(&stopped), Err(Violation::RequestJournal(1)));
@@ -495,7 +495,12 @@ fn oracle_cutoff_can_abandon_only_an_ordered_live_claim() {
 
         let mut late = drained_request();
         late.extend([time(20_000_000_000), claim.clone(), Cutoff]);
-        assert_eq!(check(&late), Err(Violation::StaleClaim(1)));
+        let expected = if matches!(claim, TimeoutClaimed) {
+            Ok(vec![])
+        } else {
+            Err(Violation::StaleClaim(1))
+        };
+        assert_eq!(check(&late), expected, "{claim:?}");
 
         let mut sent = drained_request();
         sent.extend([claim, Sent, Cutoff]);
@@ -875,6 +880,7 @@ fn oracle_error_claim_does_not_authorise_server_success() {
         for (claim, expected) in [
             (Claimed, Ok(vec![])),
             (ErrorClaimed, Err(Violation::RequestJournal(1))),
+            (TimeoutClaimed, Err(Violation::RequestJournal(1))),
         ] {
             let mut claimed = trace.clone();
             claimed.extend([claim, Write(1, code, true)]);

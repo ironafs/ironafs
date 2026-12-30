@@ -138,6 +138,8 @@ pub enum Observation {
     Claimed,
     /// The last check claimed only an error, either held or supplied at check.
     ErrorClaimed,
+    /// The last check claimed a timeout replacement.
+    TimeoutClaimed,
     /// One device write with its id, result and acceptance.
     Write(u64, ResultCode, bool),
 }

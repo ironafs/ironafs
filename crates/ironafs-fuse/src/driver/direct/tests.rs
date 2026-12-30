@@ -362,15 +362,7 @@ fn serve_pair(device: &TestDevice, core: &mut TestCore) -> Result<Ended, DriverE
 }
 
 fn direct_state(core: &TestCore) -> DirectState {
-    DirectState {
-        idle_service: false,
-        binding: core.binding,
-        root: core.root(),
-        session: Session::new(),
-        handles: Handles::new(),
-        offered: None,
-        negotiated: None,
-    }
+    DirectState::new(core.root(), core.binding, false).unwrap()
 }
 
 fn headers(device: &TestDevice) -> Vec<(u32, i32, u64)> {
