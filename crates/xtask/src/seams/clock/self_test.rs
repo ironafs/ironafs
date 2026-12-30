@@ -1131,17 +1131,45 @@ const PLANTS: &[Plant] = &[
 ///
 /// Returns the first control or plant that did not end as expected.
 pub(in crate::seams) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    run_in_fresh_dir(target_dir, "check-seams-clock", |dir| run_in(dir, output))
+    run_in_fresh_dir(target_dir, "check-seams-clock", |dir| {
+        let ran = run_in(dir, true, None, output)?;
+        writeln!(
+            output,
+            "check-seams --self-test: clock rules controls passed and {ran} planted cases failed as planted"
+        )
+        .map_err(Error::io("report clock seam self-test"))
+    })
 }
 
-fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let clean = clean_clock_workspace();
-    let control_case = "clock source rules controls (allowed roles, binding tests, starting list, test target, cfg(test) module)";
-    let workspace = clean.load(&dir.join("control"), CHECK, control_case)?;
-    census_output(&workspace)?;
-    writeln!(output, "passed: {control_case}").map_err(Error::io("report clock seam self-test"))?;
+/// Returns every planted case id in order so tests can check rule coverage.
+#[cfg(test)]
+pub(super) fn plant_ids() -> impl Iterator<Item = &'static str> {
+    PLANTS.iter().map(|plant| plant.id)
+}
 
+/// Runs the passing controls when `run_controls` is set and the planted cases
+/// whose id starts with `id_prefix` (or all planted cases when `None`),
+/// returning how many planted cases ran.
+pub(super) fn run_in(
+    dir: &Path,
+    run_controls: bool,
+    id_prefix: Option<&str>,
+    output: &mut impl Write,
+) -> Result<usize, Error> {
+    let clean = clean_clock_workspace();
+    if run_controls {
+        let control_case = "clock source rules controls (allowed roles, binding tests, starting list, test target, cfg(test) module)";
+        let workspace = clean.load(&dir.join("control"), CHECK, control_case)?;
+        census_output(&workspace)?;
+        writeln!(output, "passed: {control_case}")
+            .map_err(Error::io("report clock seam self-test"))?;
+    }
+
+    let mut ran = 0;
     for plant in PLANTS {
+        if id_prefix.is_some_and(|prefix| !plant.id.starts_with(prefix)) {
+            continue;
+        }
         let mut fixture = clean.clone();
         (plant.apply)(&mut fixture);
         let workspace = fixture.load(&dir.join(plant.id), CHECK, plant.name)?;
@@ -1175,12 +1203,8 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
                 ));
             }
         }
+        ran += 1;
     }
 
-    writeln!(
-        output,
-        "check-seams --self-test: clock rules controls passed and {} planted cases failed as planted",
-        PLANTS.len()
-    )
-    .map_err(Error::io("report clock seam self-test"))
+    Ok(ran)
 }

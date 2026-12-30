@@ -14,18 +14,51 @@ fn run_fixture(
     crate::seams::run_fixture_by(case, fixture, census_output)
 }
 
-#[test]
-fn clock_self_test_catches_every_planted_case() {
-    let dir = crate::fixture::test_dir("seams-clock-self-test").unwrap();
-    let mut output = Vec::new();
-    let result = super::self_test::run(&dir, &mut output);
-    crate::fixture::remove_dir(&dir).unwrap();
-    result.unwrap();
-    let report = String::from_utf8(output).unwrap();
+const RULE_PLANTS: [(&str, usize); 3] = [("rule-a-", 22), ("rule-b-", 11), ("rule-c-", 18)];
+
+fn run_rule_self_test(case: &'static str, prefix: &str, run_controls: bool) {
+    const TOTAL: usize = RULE_PLANTS[0].1 + RULE_PLANTS[1].1 + RULE_PLANTS[2].1;
+    assert_eq!(TOTAL, 51);
+    let expected = RULE_PLANTS
+        .iter()
+        .find_map(|&(rule, count)| (rule == prefix).then_some(count))
+        .unwrap();
+    let unknown: Vec<&str> = super::self_test::plant_ids()
+        .filter(|id| !RULE_PLANTS.iter().any(|(rule, _)| id.starts_with(rule)))
+        .collect();
     assert!(
-        report.contains("clock rules controls passed and 51 planted cases failed as planted"),
+        unknown.is_empty(),
+        "clock plants with unknown rule id: {unknown:?}"
+    );
+    assert_eq!(super::self_test::plant_ids().count(), TOTAL);
+
+    let dir = crate::fixture::test_dir(case).unwrap();
+    let mut output = Vec::new();
+    let result = super::self_test::run_in(&dir, run_controls, Some(prefix), &mut output);
+    crate::fixture::remove_dir(&dir).unwrap();
+    let ran = result.unwrap();
+    let report = String::from_utf8(output).unwrap();
+    assert_eq!(ran, expected, "{report}");
+    assert_eq!(
+        report.contains("passed: clock source rules controls"),
+        run_controls,
         "{report}"
     );
+}
+
+#[test]
+fn clock_self_test_rule_a_catches_every_planted_case() {
+    run_rule_self_test("seams-clock-self-test-rule-a", "rule-a-", false);
+}
+
+#[test]
+fn clock_self_test_rule_b_catches_every_planted_case() {
+    run_rule_self_test("seams-clock-self-test-rule-b", "rule-b-", true);
+}
+
+#[test]
+fn clock_self_test_rule_c_catches_every_planted_case() {
+    run_rule_self_test("seams-clock-self-test-rule-c", "rule-c-", false);
 }
 
 #[test]
