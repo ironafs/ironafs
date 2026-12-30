@@ -79,9 +79,14 @@ impl Requests {
     }
 
     fn finish(&mut self, id: u64, now: Option<Stamp>) -> Result<bool, Violation> {
+        let on_time = self.on_time(id, now)?;
+        self.open = None;
+        Ok(on_time)
+    }
+
+    fn on_time(&self, id: u64, now: Option<Stamp>) -> Result<bool, Violation> {
         let (_, deadline) = self
             .open
-            .take()
             .filter(|(open, _)| *open == id)
             .ok_or(Violation::RequestJournal(id))?;
         Ok(deadline
@@ -198,7 +203,8 @@ pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
                 unreported.insert(*version);
             }
             Observation::Handed(id, version) => {
-                if stopped || fresh(empty, previous_sample).is_none() {
+                let on_time = requests.on_time(*id, previous_sample)?;
+                if !on_time || stopped || fresh(empty, previous_sample).is_none() {
                     return Err(Violation::StaleClaim(*id));
                 }
                 handed = Some((*id, *version, at));

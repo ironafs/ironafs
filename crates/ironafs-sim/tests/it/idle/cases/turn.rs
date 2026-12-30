@@ -580,6 +580,18 @@ fn suspends_accumulate_until_sampled() {
 }
 
 #[test]
+fn two_episodes_in_one_sample_count_once_plus_gap() {
+    case();
+    let mut owner = start(SEED);
+    let before = owner.wire.sample().unwrap().episodes;
+    owner.wire.inject(Inject::Suspend(MS * 1500));
+    owner.wire.inject(Inject::WallJump);
+    owner.turn();
+    assert_eq!(owner.wire.sample().unwrap().episodes, before + 2);
+    assert_eq!(owner.count, 2);
+}
+
+#[test]
 fn incoming_expiry_ends_a_ready_batch() {
     case();
     let mut owner = eligible();

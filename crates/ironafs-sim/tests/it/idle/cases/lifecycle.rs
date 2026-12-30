@@ -87,6 +87,20 @@ fn f95_late_reply_after_blocked_retry_uses_arrival_deadline() {
 }
 
 #[test]
+fn f95_first_guard_expires_with_fresh_empty_evidence() {
+    case();
+    let mut owner = start(SEED);
+    owner.begin(Work::Read, false);
+    owner.wire.advance(MS * 19_999);
+    owner.wire.action = Some((Site::First, Inject::Advance(MS * 2)));
+    owner.turn();
+    let empty = position(&owner.events, Event::Empty);
+    assert!(owner.events[empty..].contains(&Event::At(Site::First)));
+    assert!(!owner.events.contains(&Event::Handed(1)));
+    expect_claim(&mut owner, ResultCode::TimedOut);
+}
+
+#[test]
 fn f96a_clock_fault_beats_stop_and_reaches_both_roles() {
     case();
     for kind in [ClockKind::Boot, ClockKind::Awake, ClockKind::Wall] {
@@ -171,7 +185,12 @@ fn f96a_exhaustion_and_rebind_are_terminal() {
             }
         }
         assert_eq!(owner.stop, Some(end));
-        assert!(owner.events[n..].contains(&Event::SocketClosed));
+        if end == End::Cutoff {
+            assert_cutoff(&owner, n);
+            assert_eq!((owner.count, owner.period), (count, period));
+        } else {
+            assert!(owner.events[n..].contains(&Event::SocketClosed));
+        }
         assert!(writes(&owner.events[n..]).next().is_none());
         assert_eq!(owner.exit, Some(false));
     }
@@ -252,6 +271,7 @@ fn f97c_stop_before_claim_writes_the_ordered_error_after_close() {
             End::Clock => Inject::ClockFault(ClockKind::Wall),
             _ => Inject::Stop(end),
         };
+        let from = owner.events.len();
         owner.wire.action = Some((site, action));
         match site {
             Site::Device => owner.begin(Work::Read, false),
@@ -260,8 +280,12 @@ fn f97c_stop_before_claim_writes_the_ordered_error_after_close() {
         assert_eq!(owner.wire.verdict(), Ok(vec![]), "independent checker");
         assert_eq!(owner.stop, Some(end));
         let events = &owner.events;
-        let closed = position(events, Event::SocketClosed);
-        assert_eq!(writes(&events[..closed]).next(), None);
+        if end == End::Cutoff {
+            assert_cutoff(&owner, from);
+        } else {
+            let closed = position(events, Event::SocketClosed);
+            assert_eq!(writes(&events[..closed]).next(), None);
+        }
         assert!(writes(events).eq(reply), "{site:?} {end:?}");
         assert_eq!(owner.exit, Some(false));
     }
@@ -366,7 +390,8 @@ fn f97e_uncertain_final_write_is_attempted_once() {
             assert_eq!(owner.stop, Some(End::DeviceError));
         } else {
             owner.begin(work, false);
-            owner.shutdown(End::Zero);
+            owner.shutdown(End::Signal);
+            assert_eq!(owner.stop, Some(End::Signal));
         }
         assert_eq!(owner.exit, Some(false));
         assert!(owner.events.contains(&Event::SocketClosed));
@@ -641,6 +666,7 @@ fn cutoff_precedes_clock_fault_and_ordinary_stop() {
     owner.wire.inject(Inject::Stop(End::Signal));
     owner.turn();
     assert_eq!(owner.stop, Some(End::Cutoff));
+    assert_cutoff(&owner, 0);
 
     let mut owner = eligible();
     handed(&mut owner);
@@ -655,6 +681,17 @@ fn cutoff_precedes_clock_fault_and_ordinary_stop() {
     assert_eq!(owner.stop, Some(End::Cutoff));
     assert_eq!(owner.exit, Some(false));
     assert!(writes(&owner.events[from..]).next().is_none());
+    assert_cutoff(&owner, from);
+}
+
+fn assert_cutoff(owner: &Owner, from: usize) {
+    let events = &owner.events[from..];
+    let stop = position(events, Event::Stop(End::Cutoff));
+    assert_eq!(
+        &events[stop..],
+        [Event::Stop(End::Cutoff), Event::Exit(false)]
+    );
+    assert_eq!(owner.holds, (1, 1));
 }
 
 #[test]
@@ -684,6 +721,7 @@ fn cutoff_during_short_pause_precedes_clock_fault() {
     owner.wait(true, None);
     assert_eq!(owner.stop, Some(End::Cutoff));
     assert_eq!(owner.exit, Some(false));
+    assert_cutoff(&owner, 0);
     assert!(
         !owner
             .events
@@ -751,8 +789,14 @@ fn assert_helper_exits_after(owner: &mut Owner, remaining: Duration) {
     owner.closing_timeout();
     assert_eq!(owner.exit, None);
     owner.wire.advance(MS);
+    let from = owner.events.len();
+    let holds = owner.holds;
     owner.closing_timeout();
     assert_eq!(owner.exit, Some(false));
+    assert_eq!(owner.events[from..], [Event::Exit(false)]);
+    assert_eq!(owner.holds, holds);
+    owner.closing_timeout();
+    assert_eq!(owner.events[from..], [Event::Exit(false)]);
 }
 
 #[test]

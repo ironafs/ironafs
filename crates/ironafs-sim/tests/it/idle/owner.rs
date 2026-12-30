@@ -244,7 +244,7 @@ impl Owner {
     }
 
     fn sample(&mut self, site: Site) -> Option<Stamp> {
-        if self.stop.is_some() {
+        if self.stop.is_some() || self.exit.is_some() {
             return None;
         }
         let now = self.sample_input(site)?;
@@ -327,7 +327,7 @@ impl Owner {
         reason = "rule 7: the model samples once at device arrival"
     )]
     pub(super) fn begin(&mut self, work: Work, planned: bool) {
-        if self.stop.is_some() {
+        if self.stop.is_some() || self.exit.is_some() {
             return;
         }
         assert!(self.pending.is_none());
@@ -899,8 +899,17 @@ impl Owner {
     }
 
     pub(super) fn shutdown(&mut self, end: End) {
+        if self.exit.is_some() {
+            return;
+        }
+        if end == End::Cutoff {
+            self.stop = Some(end);
+            self.events.push(Event::Stop(end));
+            self.abort();
+            return;
+        }
         if let Some(prior) = self.stop {
-            if self.exit.is_none() && end.rank() > prior.rank() {
+            if end.rank() > prior.rank() {
                 self.stop = Some(end);
             }
             return;
@@ -958,12 +967,18 @@ impl Owner {
     }
 
     pub(super) fn closing_timeout(&mut self) {
-        if self
-            .helper_due
-            .is_some_and(|due| self.wire.helper_awake >= due)
+        if self.exit.is_none()
+            && self
+                .helper_due
+                .is_some_and(|due| self.wire.helper_awake >= due)
         {
-            self.finish(false);
+            self.abort();
         }
+    }
+
+    fn abort(&mut self) {
+        self.exit = Some(false);
+        self.events.push(Event::Exit(false));
     }
 
     fn write(&mut self, id: u64, result: ResultCode) -> bool {

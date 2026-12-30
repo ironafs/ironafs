@@ -210,6 +210,41 @@ fn oracle_refuses_handoff_after_stop() {
 }
 
 #[test]
+fn oracle_handoff_needs_the_open_request_and_live_deadline() {
+    case();
+    let due = REQUEST_TIME.as_nanos().try_into().unwrap();
+    let request = [time(0), Request(1), Empty];
+    for (prefix, id, expected) in [
+        (vec![time(0), Empty], 1, Err(Violation::RequestJournal(1))),
+        (
+            [&request[..], &[Write(1, ResultCode::TimedOut, true)]].concat(),
+            1,
+            Err(Violation::RequestJournal(1)),
+        ),
+        (request.to_vec(), 2, Err(Violation::RequestJournal(2))),
+        (
+            [&request[..], &[time(due), Empty]].concat(),
+            1,
+            Err(Violation::StaleClaim(1)),
+        ),
+        (
+            [&request[..], &[stamp(0, 1, 1), Empty]].concat(),
+            1,
+            Err(Violation::StaleClaim(1)),
+        ),
+        (
+            [&request[..], &[time(due - 1), Empty]].concat(),
+            1,
+            Ok(vec![]),
+        ),
+    ] {
+        let mut trace = prefix;
+        trace.push(Handed(id, 0));
+        assert_eq!(check(&trace), expected, "{trace:?}");
+    }
+}
+
+#[test]
 fn oracle_uses_the_claim_boundary_for_stop_and_deadline() {
     case();
     let due = REQUEST_TIME.as_nanos().try_into().unwrap();
