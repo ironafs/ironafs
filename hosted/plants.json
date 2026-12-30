@@ -7,7 +7,7 @@
     "cases": [
       "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
     ],
-    "expect": "missing fixture signal quiet-measured"
+    "expect": "quiet budget:"
   },
   {
     "name": "H1-mark-watcher-no-cutoff",
@@ -48,7 +48,7 @@
     "old": "                probe = IdleProbe::Empty;\n                continue;",
     "new": "                break (StopCause::ReceiveError, None, false, true);",
     "cases": [
-      "mount::tests::kernel::withdrawal::withdrawn_ready_request_returns_to_owner_before_next_request"
+      "mount::tests::kernel::withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request"
     ],
     "expect": "missing fixture signal returned-to-idle"
   },
@@ -198,5 +198,35 @@
       "mount::tests::kernel::lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches"
     ],
     "expect": "last live observation was "
+  },
+  {
+    "name": "clean-unreaped-zombie",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "    fn try_wait(&mut self) -> io::Result<Option<ChildEnd>> {\n        self.child.try_wait().map(|status| {",
+    "new": "    fn try_wait(&mut self) -> io::Result<Option<ChildEnd>> {\n        if self.label == \"serving child\" {\n            let zombie = fs::read_to_string(format!(\"/proc/{}/status\", self.child.id()))\n                .is_ok_and(|status| status.lines().any(|line| line.starts_with(\"State:\\tZ\")));\n            return Ok(zombie.then_some(ChildEnd::Success));\n        }\n        self.child.try_wait().map(|status| {",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_clean_unmount_reaps_child_and_detaches"
+    ],
+    "expect": "clean parent returned with child"
+  },
+  {
+    "name": "idle-socket-gap",
+    "file": "crates/ironafs-client/src/owner/idle_wait.rs",
+    "old": "pub(super) const IDLE_SLICE: Duration = Duration::from_millis(250);",
+    "new": "pub(super) const IDLE_SLICE: Duration = Duration::from_secs(2);",
+    "cases": [
+      "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
+    ],
+    "expect": "UDP empty receive gap"
+  },
+  {
+    "name": "quiet-armed-traffic",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/idle.rs",
+    "old": "fixture.mark(\"quiet-armed\");",
+    "new": "fixture.mark(\"quiet-armed\");\n        peers.witness_idle_callback_answer(None);",
+    "cases": [
+      "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
+    ],
+    "expect": "traffic during quiet window"
   }
 ]
