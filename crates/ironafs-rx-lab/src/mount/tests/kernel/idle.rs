@@ -25,6 +25,7 @@ use super::{peers::Peers, *};
 
 struct Sample {
     start: Option<(Stamp, (u64, u64, u64))>,
+    end: Option<(Stamp, (u64, u64, u64))>,
     last_empty: Option<BootInstant>,
     received: usize,
     receive_errors: usize,
@@ -54,6 +55,7 @@ impl Meter {
                 gap < Duration::from_secs(1),
                 "UDP empty receive gap: {gap:?}"
             );
+            self.complete(&mut state, now);
             state.last_empty = Some(before);
         }
     }
@@ -83,7 +85,7 @@ impl Meter {
 
     fn returned(&self, mount_timed_out: bool) {
         let mut state = lock(&self.state);
-        if state.done {
+        if state.done || state.end.is_some() {
             return;
         }
         let now = self.clock.awake().unwrap();
@@ -107,12 +109,24 @@ impl Meter {
             return;
         }
         state.returns += 1;
-        let (start, before) = state.start.unwrap();
+        let (start, _) = state.start.unwrap();
         let now = self.paired_sample();
         let elapsed = now.awake.checked_duration_since(start.awake).unwrap();
         if elapsed < Duration::from_secs(60) {
             return;
         }
+        state.end = Some((now, usage()));
+    }
+
+    fn complete(&self, state: &mut Sample, received_at: BootInstant) {
+        let Some((now, end)) = state.end else { return };
+        let (start, before) = state.start.unwrap();
+        let elapsed = now.awake.checked_duration_since(start.awake).unwrap();
+        let drain_gap = received_at.checked_duration_since(now.boot).unwrap();
+        assert!(
+            drain_gap < Duration::from_secs(1),
+            "terminating wake to empty receive: {drain_gap:?}"
+        );
         let gap = now
             .boot
             .checked_duration_since(state.last_empty.unwrap_or(start.boot))
@@ -121,7 +135,6 @@ impl Meter {
             gap < Duration::from_secs(1),
             "UDP empty receive to window end: {gap:?}"
         );
-        let end = usage();
         let boot_elapsed = now.boot.checked_duration_since(start.boot).unwrap();
         let cpu = end.0 - before.0;
         let voluntary = end.1 - before.1;
@@ -130,8 +143,6 @@ impl Meter {
             "quiet owner: awake {elapsed:?}, boot {boot_elapsed:?}, actual wait returns {}, CPU {cpu} ns, voluntary switches {voluntary}, involuntary switches {preemptions}\n",
             state.returns
         );
-        print!("{figures}");
-        fs::write(self.signals.join("quiet-owner.log"), figures).unwrap();
         assert!(
             boot_elapsed.abs_diff(elapsed) <= Duration::from_millis(250),
             "suspend: {boot_elapsed:?}, {elapsed:?}"
@@ -148,6 +159,8 @@ impl Meter {
             "quiet budget: {} returns, {cpu} ns CPU",
             state.returns
         );
+        print!("{figures}");
+        fs::write(self.signals.join("quiet-owner.log"), figures).unwrap();
         state.done = true;
         fs::write(self.signals.join("quiet-measured"), b"").unwrap();
     }
@@ -282,6 +295,7 @@ fn measured_server() {
                 clock: SystemClock::polling(),
                 state: Mutex::new(Sample {
                     start: None,
+                    end: None,
                     last_empty: None,
                     received: 0,
                     receive_errors: 0,
