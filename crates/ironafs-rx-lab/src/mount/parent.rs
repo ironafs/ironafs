@@ -15,7 +15,10 @@ use std::{
     time::Duration,
 };
 
-use ironafs_time::{AwakeInstant, BootDeadline, BootInstant, Clock, ClockError, Stamp};
+use ironafs_time::{
+    Awake, AwakeInstant, Boot, BootDeadline, BootInstant, Clock, ClockError, MonotonicClock,
+    MonotonicInstant, Stamp,
+};
 
 use super::limit::{
     ChildEnd, RunTimes, RunVerdict, STEP, SampleFault, clean_sample, write_final_diagnostic,
@@ -408,44 +411,74 @@ impl ClockReadings {
     }
 }
 
+/// Last good reading of one monotonic clock and the elapsed time at that reading.
+#[derive(Clone, Copy, Debug)]
+struct ClockMark<C: MonotonicClock> {
+    reading: MonotonicInstant<C>,
+    elapsed: Duration,
+}
+
+impl<C: MonotonicClock> ClockMark<C> {
+    fn at_start(reading: Option<MonotonicInstant<C>>) -> Option<Self> {
+        reading.map(|reading| Self {
+            reading,
+            elapsed: Duration::ZERO,
+        })
+    }
+
+    fn candidate(mark: Option<Self>, now: Option<MonotonicInstant<C>>) -> Option<Duration> {
+        let (mark, now) = (mark?, now?);
+        let delta = now.checked_duration_since(mark.reading)?;
+        Some(mark.elapsed.saturating_add(delta))
+    }
+
+    fn advance(slot: &mut Option<Self>, now: Option<MonotonicInstant<C>>, elapsed: Duration) {
+        if let Some(reading) = now {
+            *slot = Some(Self { reading, elapsed });
+        }
+    }
+}
+
 /// Awake wait budget shared by both detach paths.
 ///
-/// An attempt takes its start readings before the launch. Each observation
-/// raises elapsed to at least the awake difference when both awake readings
-/// exist, else the boot difference when both boot readings exist. A clock that
-/// goes back gives no difference, a sleep adds its step, and elapsed never
-/// decreases. Boot time counts a suspend, so falling back to it can only
-/// charge more time, never less.
+/// Each clock keeps a mark holding its last good reading and the elapsed time
+/// at that reading, starting at zero for each clock read before the launch.
+/// Each observation forms a candidate `mark.elapsed + (now - mark.reading)`
+/// when a marked clock moved forward, uses the awake candidate if present else
+/// the boot candidate, raises `elapsed` to at least that candidate, and sets
+/// each read clock's mark to `(now, elapsed)` while leaving an unread clock's
+/// mark alone. A sleep adds its step and `elapsed` never falls. Boot counts a
+/// suspend, so falling back to it can only end an attempt earlier.
 ///
-/// When neither clock could be read before the launch, only sleeps are counted.
-/// An oversleep behind an awake clock that goes back is not measured.
+/// Two limits remain. Time between two readings that no single clock spans is
+/// not measured, so only sleeps count. An awake clock that goes back and has
+/// already passed its old reading again hides the time it lost.
 #[derive(Clone, Copy, Debug)]
 struct WaitBudget {
     limit: Duration,
-    start: ClockReadings,
     elapsed: Duration,
+    awake: Option<ClockMark<Awake>>,
+    boot: Option<ClockMark<Boot>>,
 }
 
 impl WaitBudget {
     fn new(limit: Duration, start: ClockReadings) -> Self {
         Self {
             limit,
-            start,
             elapsed: Duration::ZERO,
+            awake: ClockMark::at_start(start.awake),
+            boot: ClockMark::at_start(start.boot),
         }
     }
 
     fn observe(&mut self, now: ClockReadings) {
-        let seen = if let (Some(start), Some(now)) = (self.start.awake, now.awake) {
-            now.checked_duration_since(start)
-        } else if let (Some(start), Some(now)) = (self.start.boot, now.boot) {
-            now.checked_duration_since(start)
-        } else {
-            None
-        };
-        if let Some(seen) = seen {
-            self.elapsed = self.elapsed.max(seen);
+        if let Some(candidate) = ClockMark::candidate(self.awake, now.awake)
+            .or_else(|| ClockMark::candidate(self.boot, now.boot))
+        {
+            self.elapsed = self.elapsed.max(candidate);
         }
+        ClockMark::advance(&mut self.awake, now.awake, self.elapsed);
+        ClockMark::advance(&mut self.boot, now.boot, self.elapsed);
     }
 
     fn left(self) -> Duration {
