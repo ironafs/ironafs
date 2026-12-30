@@ -15,10 +15,12 @@ use std::path::Path;
 use super::{Violation, manifest, push_allowance};
 use crate::metadata::Workspace;
 use crate::os::{grammar, scan};
-use crate::rust_source::{Token, TokenKind, angle_closing, closing, ident, is_punct, line};
+use crate::rust_source::{
+    Token, TokenKind, angle_closing, closing, ident, is_punct, keyword, line,
+};
 use crate::seams::census::{Inventory, display_path};
 use crate::seams::{
-    WorkspaceSources, attribute_end, attribute_target, inside_macro, keyword, starts_item,
+    WorkspaceSources, attribute_end, attribute_target, inside_macro, starts_item,
     without_cfg_test_items, workspace_tokens,
 };
 

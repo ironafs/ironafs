@@ -482,8 +482,18 @@ pub(crate) fn idle_owner<'a>(
     cell: &'a CellName,
     script: Script,
 ) -> Owner<'a, Script> {
+    idle_owner_with_stop(clock, draw, cell, script, Arc::new(Flag::default()))
+}
+
+pub(crate) fn idle_owner_with_stop<'a>(
+    clock: &'a Time,
+    draw: &'a Draw,
+    cell: &'a CellName,
+    script: Script,
+    stop: Arc<Flag>,
+) -> Owner<'a, Script> {
     owner(clock, draw, cell, script)
-        .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
+        .with_idle_service(stop)
         .unwrap()
 }
 

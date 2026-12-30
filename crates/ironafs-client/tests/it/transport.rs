@@ -14,8 +14,8 @@ use ironafs_rx::{
 use ironafs_time::{AwakeInstant, BootInstant, Clock, ClockKind};
 
 use super::script::{
-    Draw, LOCAL, Sample, Script, Time, answer, call, callback, cell, feedback, open, owner, packet,
-    peer, reply, request,
+    Draw, LOCAL, Sample, Script, Time, answer, call, callback, cell, feedback, idle_owner, open,
+    owner, packet, peer, reply, request,
 };
 
 #[test]
@@ -57,12 +57,11 @@ fn counts_identity_question_near_misses(idle: bool) {
         ("oversized", false, 1),
     ] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-        let mut site = owner(&time, &draw, &cell, script.clone());
-        if idle {
-            site = site
-                .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
-                .unwrap();
-        }
+        let mut site = if idle {
+            idle_owner(&time, &draw, &cell, script.clone())
+        } else {
+            owner(&time, &draw, &cell, script.clone())
+        };
         open(&mut site, Server::File);
         let mut bytes = callback(1);
         let mut source = peer();
@@ -123,12 +122,11 @@ fn receive_exempts_only_the_listed_packet_types() {
 
 fn exempts_only_the_listed_packet_types(idle: bool) {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut site = owner(&time, &draw, &cell, script.clone());
-    if idle {
-        site = site
-            .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
-            .unwrap();
-    }
+    let mut site = if idle {
+        idle_owner(&time, &draw, &cell, script.clone())
+    } else {
+        owner(&time, &draw, &cell, script.clone())
+    };
     open(&mut site, Server::File);
     for kind in 0..=u8::MAX {
         for cut in [false, true] {
@@ -164,12 +162,11 @@ fn receive_counts_data_with_initiator_or_high_flags() {
 
 fn counts_data_with_initiator_or_high_flags(idle: bool) {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut site = owner(&time, &draw, &cell, script.clone());
-    if idle {
-        site = site
-            .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
-            .unwrap();
-    }
+    let mut site = if idle {
+        idle_owner(&time, &draw, &cell, script.clone())
+    } else {
+        owner(&time, &draw, &cell, script.clone())
+    };
     open(&mut site, Server::File);
     for (flags, delta) in [
         (0, 0),

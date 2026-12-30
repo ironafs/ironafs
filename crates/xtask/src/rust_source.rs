@@ -913,6 +913,14 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
     }
 }
 
+/// A keyword at `index`: an identifier not written raw.
+pub(crate) fn keyword(tokens: &[Token], index: usize) -> Option<&str> {
+    tokens
+        .get(index)
+        .filter(|token| !token.raw)
+        .and_then(|token| ident(Some(token)))
+}
+
 /// The recorded source line at `at`, or zero if the token is absent.
 pub(crate) fn line(tokens: &[Token], at: usize) -> usize {
     tokens.get(at).map_or(0, |token| token.line)
@@ -932,10 +940,7 @@ pub(crate) fn visibility_start(tokens: &[Token], at: usize) -> Option<usize> {
     } else {
         before
     };
-    tokens
-        .get(head)
-        .is_some_and(|token| !token.raw && ident(Some(token)) == Some("pub"))
-        .then_some(head)
+    (keyword(tokens, head) == Some("pub")).then_some(head)
 }
 
 /// Reads a whole unsigned integer spelling as its magnitude, radix and

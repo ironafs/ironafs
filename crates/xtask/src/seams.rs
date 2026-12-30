@@ -80,7 +80,7 @@ use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
 use crate::rust_source::{
-    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, punct,
+    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, keyword, line, punct,
 };
 
 #[cfg(test)]
@@ -646,14 +646,6 @@ fn attribute_end(tokens: &[Token], start: usize) -> Option<usize> {
         return None;
     }
     closing(tokens, open).map(|close| close + 1)
-}
-
-/// A keyword at `index`: an identifier not written raw.
-fn keyword(tokens: &[Token], index: usize) -> Option<&str> {
-    tokens
-        .get(index)
-        .filter(|token| !token.raw)
-        .and_then(|token| ident(Some(token)))
 }
 
 /// Advances past item qualifiers (`const`, `async`, `unsafe`, `extern`,

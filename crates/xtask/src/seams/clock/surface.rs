@@ -15,11 +15,11 @@ use super::Violation;
 use crate::deps::CLOCK_DRIVER;
 use crate::metadata::{self, Member, Workspace};
 use crate::os;
-use crate::rust_source::{self, Token, TokenKind, ident, is_path_sep, is_punct, line};
+use crate::rust_source::{self, Token, TokenKind, ident, is_path_sep, is_punct, keyword, line};
 use crate::seams::census::{Inventory, TraitResolution};
 use crate::seams::{
-    WorkspaceSources, attribute_end, depth, inherent_impl_spans, item_end, keyword,
-    skip_item_qualifiers, without_test_items, workspace_tokens,
+    WorkspaceSources, attribute_end, depth, inherent_impl_spans, item_end, skip_item_qualifiers,
+    without_test_items, workspace_tokens,
 };
 
 pub(super) fn violations(
