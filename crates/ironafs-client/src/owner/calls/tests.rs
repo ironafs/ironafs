@@ -267,3 +267,29 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
         Err(PublishError::Refused(NotSentCause::Closed)),
     );
 }
+
+#[test]
+fn socket_gap_stays_unsent_on_a_startup_repeat() {
+    use ironafs_rx::{RpcError, machine::Input};
+
+    for startup_repeat in [false, true] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let connection = open(&mut owner, Server::File);
+        owner
+            .begin(site.read(connection, Server::File, Duration::from_secs(120)))
+            .unwrap();
+        let call = owner.active.as_mut().unwrap();
+        call.retried = startup_repeat;
+        call.refusal = Some(super::rpc(NotSentCause::SocketGap, startup_repeat));
+        let id = call.id;
+        owner.step(Input::Cancel(id), Some(site.clock.sample().unwrap()));
+
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            super::CallError::Rpc(RpcError::NotSent(NotSentCause::SocketGap))
+        );
+        assert!(owner.machine.is_open(connection));
+        assert!(owner.active.is_none());
+    }
+}

@@ -282,7 +282,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         if let Err(error) = self.begin_call(call, Some(hand_off)) {
             return match error {
-                RpcError::NotSent(NotSentCause::Closed) => Batch::Local(NotSentCause::Closed),
+                RpcError::NotSent(cause @ (NotSentCause::Closed | NotSentCause::SocketGap)) => {
+                    Batch::Local(cause)
+                }
                 _ => Batch::Stop,
             };
         }
@@ -379,6 +381,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                         | NotSentCause::ClockFailed
                         | NotSentCause::Cancelled
                         | NotSentCause::Security(_)
+                        | NotSentCause::SocketGap
                 ) =>
             {
                 Err(cause)
