@@ -170,6 +170,10 @@ fn idle_reply_outlives_outgoing_call_and_matches_current_connection() {
             ..link
         }),
         Some(IdleConnection {
+            accepted: Some(clock(101).awake),
+            ..link
+        }),
+        Some(IdleConnection {
             key: IdleConnectionKey {
                 connection: ConnId(90),
                 ..link.key
@@ -193,16 +197,45 @@ fn idle_reply_outlives_outgoing_call_and_matches_current_connection() {
                 Some(EmptyReceive::from_would_block(link.key.local, now)),
                 &mut out
             ),
-            Ok(None)
+            Ok(None),
+            "current connection facts {current:?}"
         );
         assert_eq!(out, [0x55; 468]);
         assert_eq!(rx.ready(), None);
     }
-    assert_eq!(rx.acceptor_reply_refused(), 5);
+    assert_eq!(rx.acceptor_reply_refused(), 6);
     read(&mut rx, site, now, Some(link), &q);
     assert_eq!(
         attempt(&mut rx, now, link, true),
         wire(0, 2, 1, 4, 1, 2, &IDENTITY)
+    );
+}
+
+#[test]
+fn idle_start_refuses_a_replacement_connection_until_retirement() {
+    let site = Site::new(1, 1);
+    let first = connection(site);
+    let replacement = connection(Site {
+        connection: ConnId(90),
+        ..site
+    });
+    let now = clock(0);
+    let mut rx = idle();
+    read(&mut rx, site, now, Some(first), &request(1, false));
+    assert_eq!(
+        attempt(&mut rx, now, first, true),
+        wire(0, 1, 1, 4, 1, 1, &[])
+    );
+
+    let next = request(2, false);
+    read(&mut rx, site, now, Some(replacement), &next);
+    assert_eq!(rx.ready(), None);
+
+    assert_eq!(rx.connection_retired(first.key.connection), Ok(()));
+    read(&mut rx, site, now, Some(replacement), &next);
+    assert_eq!(
+        attempt(&mut rx, now, replacement, true),
+        wire(0, 2, 1, 4, 1, 1, &[])
     );
 }
 
