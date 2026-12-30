@@ -124,7 +124,7 @@ struct TestCore {
     breaks: Vec<u64>,
     arrive_error: Option<u64>,
     refuse_release: bool,
-    stop_after: Option<(usize, StopCause, bool)>,
+    stop_after: Option<(usize, StopCause)>,
     ends: usize,
     current: u64,
     stopped: Arc<Mutex<Option<StopCause>>>,
@@ -272,12 +272,9 @@ impl DirectCore for TestCore {
     fn end(&mut self) -> LoopStep {
         lock(&self.events).push(Event::End);
         self.ends += 1;
-        if let Some((ends, cause, record)) = self.stop_after
+        if let Some((ends, cause)) = self.stop_after
             && self.ends == ends
         {
-            if record {
-                *lock(&self.stopped) = Some(cause);
-            }
             LoopStep::Stop(cause)
         } else {
             LoopStep::Continue
@@ -522,13 +519,10 @@ fn unclear_write_ends_mount() {
         .unwrap();
     assert!(matches!(
         state.serve_frame(&device, &mut core, &open_frame(3, FILE, UID, 0)),
-        Err(FrameEnd::Driver {
-            error: DriverError::ShortSend {
-                expected: 32,
-                written: 31
-            },
-            end: None
-        })
+        Err(FrameEnd::Driver(DriverError::ShortSend {
+            expected: 32,
+            written: 31
+        }))
     ));
     assert_eq!(state.handles.entries.len(), 1);
     assert_eq!(state.handles.position(1), Some(0));
@@ -844,7 +838,7 @@ fn f48_end_causes_arm_and_close_once() {
             .collect::<Vec<_>>();
         assert_eq!(suffix.len(), 2);
         let tail = if cause == StopCause::DriverFailure {
-            vec![Event::Close(cause), Event::End]
+            vec![Event::End, Event::Close(cause)]
         } else {
             vec![Event::Close(cause), Event::Write(2), Event::End]
         };
@@ -911,15 +905,24 @@ fn f97c_unclaimed_reply_is_replaced_after_closing() {
 
 #[test]
 fn f98a_arrival_refusal_ends_after_the_write_attempt() {
-    use StopCause::{CountExhausted, Signal, UnacceptedWrite};
+    use StopCause::{CountExhausted, OwnerRefusal, Signal, UnacceptedWrite};
 
-    for (end_cause, failed, record, expected_cause) in [
-        (Signal, false, false, Signal),
-        (CountExhausted, false, false, CountExhausted),
-        (Signal, true, false, UnacceptedWrite),
-        (Signal, true, true, UnacceptedWrite),
-        (CountExhausted, true, false, CountExhausted),
-        (CountExhausted, true, true, CountExhausted),
+    for (fault, signal, end_cause, expected_cause) in [
+        (None, true, Some(OwnerRefusal), Signal),
+        (None, true, Some(CountExhausted), CountExhausted),
+        (
+            Some(WriteFault::Error(5)),
+            false,
+            Some(Signal),
+            UnacceptedWrite,
+        ),
+        (Some(WriteFault::Short), true, None, Signal),
+        (
+            Some(WriteFault::Short),
+            true,
+            Some(CountExhausted),
+            CountExhausted,
+        ),
     ] {
         for handle in [false, true] {
             let mut requests = vec![default_init_frame()];
@@ -935,17 +938,17 @@ fn f98a_arrival_refusal_ends_after_the_write_attempt() {
             };
             requests.push(statfs_frame(id + 1, 1));
             let (mut device, mut core) = pair(requests);
-            if failed {
-                device.fault = Some((id, WriteFault::Error(5)));
-            }
+            device.fault = fault.map(|fault| (id, fault));
+            device.stop_on_write = signal.then_some((id, Signal));
             core.arrive_error = Some(id);
-            core.stop_after = Some((if handle { 3 } else { 2 }, end_cause, record));
+            core.stop_after = end_cause.map(|cause| (usize::try_from(id).unwrap(), cause));
             let binding = core.binding;
             let ended = serve_direct(&device, &mut core, binding).unwrap();
-            let context = (end_cause, failed, record, handle);
+            let context = (fault, signal, end_cause, handle);
             assert_eq!(ended.stopped.cause, expected_cause, "{context:?}");
-            assert_eq!(ended.writes_accepted, !failed, "{context:?}");
+            assert_eq!(ended.writes_accepted, fault.is_none(), "{context:?}");
             assert_eq!(lock(&device.pending).len(), 1);
+            assert_eq!(core.ends, usize::try_from(id).unwrap(), "{context:?}");
 
             expected.push((16, -110, id));
             assert_eq!(headers(&device), expected, "{context:?}");
@@ -953,17 +956,36 @@ fn f98a_arrival_refusal_ends_after_the_write_attempt() {
                 Event::Arrive(id),
                 Event::Turn,
                 Event::Write(id),
-                Event::End,
                 Event::Arm,
+                Event::End,
                 Event::Close(expected_cause),
             ];
             let events = lock(&device.events);
-            assert!(
-                events.windows(ordered.len()).any(|part| part == ordered),
-                "{context:?}: {events:?}"
-            );
+            assert!(events.ends_with(&ordered), "{context:?}: {events:?}");
         }
     }
+}
+
+#[test]
+fn f98a_continuing_arrival_refusal_ends_once() {
+    let (device, mut core) = pair([
+        default_init_frame(),
+        lookup_frame(2, 1, UID, b"file"),
+        statfs_frame(3, 1),
+    ]);
+    core.arrive_error = Some(2);
+    let binding = core.binding;
+    let ended = serve_direct(&device, &mut core, binding).unwrap();
+    assert_eq!(ended.stopped.cause, StopCause::DeviceEnd);
+    assert_eq!(headers(&device), [(80, 0, 1), (16, -110, 2), (16, -95, 3)]);
+    assert_eq!(core.ends, 3);
+    assert!(lock(&device.events).windows(4).any(|part| part
+        == [
+            Event::Write(2),
+            Event::End,
+            Event::Idle(IdleProbe::First),
+            Event::Receive,
+        ]));
 }
 
 #[test]
@@ -1021,16 +1043,12 @@ fn f97c_stop_during_release_or_forget_does_not_repeat_it() {
         let ended = serve_direct(&device, &mut core, binding).unwrap();
         assert_eq!(ended.stopped.cause, StopCause::Signal);
         assert_eq!(lock(&device.pending).len(), 1);
-        let mut tail = vec![
-            Event::Turn,
-            event,
-            Event::Arm,
-            Event::Close(StopCause::Signal),
-        ];
+        let mut tail = vec![Event::Turn, event, Event::Arm];
         if replied {
-            tail.push(Event::Write(3));
+            tail.extend([Event::Close(StopCause::Signal), Event::Write(3), Event::End]);
+        } else {
+            tail.extend([Event::End, Event::Close(StopCause::Signal)]);
         }
-        tail.push(Event::End);
         assert!(lock(&device.events).ends_with(&tail));
     }
 }
@@ -1171,8 +1189,8 @@ fn f98a_claimed_reply_is_written_and_settled_before_stop() {
             Event::Write(2),
             Event::Settle(Settled::Accepted { entries: 0 }),
             Event::Arm,
-            Event::Close(StopCause::Signal),
             Event::End,
+            Event::Close(StopCause::Signal),
         ]));
     }
 }
@@ -1253,7 +1271,7 @@ fn loop_ends() {
         (forget_frame(2, FILE, 3), false),
     ] {
         let (device, mut core) = pair([default_init_frame(), request, statfs_frame(3, 1)]);
-        core.stop_after = Some((2, StopCause::OwnerRefusal, false));
+        core.stop_after = Some((2, StopCause::OwnerRefusal));
         assert_eq!(
             serve_pair(&device, &mut core).unwrap().reason,
             EndReason::CoreStopped

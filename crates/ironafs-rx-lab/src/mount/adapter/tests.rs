@@ -1437,6 +1437,65 @@ fn f98a_finished_arrival_refusals_do_not_sample_time_after_close() {
 }
 
 #[test]
+fn f98a_signal_during_a_short_arrival_refusal_write_keeps_precedence() {
+    for handle in [false, true] {
+        let clock = Arc::new(SeededClock::from_seed(4));
+        let closed = AtomicUsize::new(0);
+        let signal = Arc::new(Flag::default());
+        let link = IdleLink {
+            models: Some(ModelLink::new(Models::new().unwrap())),
+            clock: &clock,
+            waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 4]),
+            closed: &closed,
+            advance_on_close: Duration::ZERO,
+            late_read: None,
+            claim_input: None,
+        };
+        let mut frames = vec![frame(1, 2, 1, b"one\0")];
+        let id = if handle {
+            frames.extend([
+                frame(14, 3, 2, &[0; 8]),
+                frame(15, 4, 2, &read_body(1, 0, 1)),
+            ]);
+            4
+        } else {
+            2
+        };
+        frames.push(frame(17, id + 1, 1, &[]));
+        let mut device = Script::new(frames);
+        let arrival_clock = clock.clone();
+        device.on_receive = Some((
+            id,
+            Box::new(move || {
+                let near_end = BootInstant::from_nanos(u64::MAX - 10_000_000_000);
+                let now = arrival_clock.boot().unwrap();
+                arrival_clock
+                    .suspend(near_end.checked_duration_since(now).unwrap())
+                    .unwrap();
+            }),
+        ));
+        let during_write = signal.clone();
+        device.on_write = Some((id, Box::new(move || during_write.fire())));
+        device.short = Some(id);
+        with_idle_owner(link, signal, |owner, random| {
+            let runner = start(owner, model_config(UID), None, random).unwrap();
+            let ended = run_idle(&device, runner, |link| {
+                link.close();
+                link.clock.set_failing(ClockKind::Boot, true);
+            })
+            .unwrap();
+            assert_eq!(ended.stopped.cause, StopCause::Signal, "handle {handle}");
+            assert!(ended.stopped.closing_clean);
+            assert_eq!(ended.stopped.error, None);
+            assert!(!ended.writes_accepted);
+        });
+        assert_eq!(closed.load(Ordering::Relaxed), 1);
+        assert_eq!(lock(&device.frames).len(), 1);
+        assert_reply(&lock(&device.writes), id, -110, &[]);
+    }
+}
+
+#[test]
 fn f97e_failed_original_write_is_not_an_owner_refusal() {
     let clock = SeededClock::from_seed(4);
     let closed = AtomicUsize::new(0);

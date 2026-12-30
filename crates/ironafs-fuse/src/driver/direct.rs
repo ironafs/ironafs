@@ -321,25 +321,15 @@ pub fn serve_direct(
         };
         match state.serve_frame(device, core, frame) {
             Err(FrameEnd::Stop(cause, owed)) => break (cause, owed, true, true),
-            Err(FrameEnd::Driver { error, end }) => {
+            Err(FrameEnd::Driver(error)) => {
                 let cause = match error {
                     DriverError::Send(_) | DriverError::ShortSend { .. } => {
                         StopCause::UnacceptedWrite
                     }
                     _ => StopCause::DriverFailure,
                 };
-                let observed = core.stopped();
-                let ended = match end {
-                    // The submit error preceded the stop observed by end.
-                    Some(step) => cause.prefer(step.cause()).prefer(observed),
-                    None => StopCause::first(observed, cause),
-                };
-                break (
-                    ended,
-                    None,
-                    end.is_none(),
-                    cause != StopCause::UnacceptedWrite,
-                );
+                let ended = StopCause::first(core.stopped(), cause);
+                break (ended, None, true, cause != StopCause::UnacceptedWrite);
             }
             Ok(_) => {
                 if let Some(cause) = core.stopped() {
@@ -388,7 +378,7 @@ pub fn serve_direct_blocking(
         let stop = core.end();
         match result {
             Ok(Some(reason)) => break reason,
-            Err(FrameEnd::Driver { error, .. }) => return Err(error),
+            Err(FrameEnd::Driver(error)) => return Err(error),
             Ok(None) if stop == LoopStep::Continue => (),
             Ok(None) | Err(FrameEnd::Stop(..)) => break EndReason::CoreStopped,
         }
@@ -402,16 +392,13 @@ pub fn serve_direct_blocking(
 
 #[derive(Debug)]
 enum FrameEnd<'a> {
-    Driver {
-        error: DriverError,
-        end: Option<LoopStep>,
-    },
+    Driver(DriverError),
     Stop(StopCause, Option<Owed<'a>>),
 }
 
 impl From<DriverError> for FrameEnd<'_> {
     fn from(error: DriverError) -> Self {
-        Self::Driver { error, end: None }
+        Self::Driver(error)
     }
 }
 
@@ -527,7 +514,7 @@ impl DirectState {
                     ));
                 }
                 if let Some(reply) = reply {
-                    self.local_reply(device, core, reply, false)?;
+                    self.local_reply(device, core, reply)?;
                 } else if let Some(cause) = self.local_stop(core) {
                     return Err(FrameEnd::Stop(cause, None));
                 }
@@ -544,7 +531,7 @@ impl DirectState {
                     return Err(FrameEnd::Stop(cause, None));
                 }
             }
-            Decision::ReplyNow(reply) => self.local_reply(device, core, reply, false)?,
+            Decision::ReplyNow(reply) => self.local_reply(device, core, reply)?,
             Decision::Init {
                 offered,
                 reply,
@@ -557,7 +544,7 @@ impl DirectState {
                         Some(Owed::Reply(reply)),
                     ));
                 }
-                self.local_reply(device, core, reply, false)?;
+                self.local_reply(device, core, reply)?;
                 match answer {
                     InitAnswer::Ready(negotiated) => {
                         self.negotiated = Some(negotiated);
@@ -624,7 +611,7 @@ impl DirectState {
             .position(call.fh)
             .and_then(|position| self.handles.entries.get(position));
         let Some((_, _, handle)) = entry else {
-            self.local_reply(device, core, pending.error(Errno::ESTALE), false)?;
+            self.local_reply(device, core, pending.error(Errno::ESTALE))?;
             return Ok(());
         };
         let request = match call.op {
@@ -647,7 +634,7 @@ impl DirectState {
                 self.submit_answer(device, core, pending, completion)?;
             }
             Err(error) => {
-                self.local_reply(device, core, pending.error(errno::for_error(error)), true)?;
+                self.local_reply(device, core, pending.error(errno::for_error(error)))?;
             }
         }
         Ok(())
@@ -667,7 +654,6 @@ impl DirectState {
         device: &(impl Device + ?Sized),
         core: &mut (impl DirectCore + ?Sized),
         reply: Reply,
-        refused_arrival: bool,
     ) -> Result<(), FrameEnd<'frame>> {
         if let Some(cause) = self.local_stop(core) {
             return Err(FrameEnd::Stop(
@@ -678,13 +664,7 @@ impl DirectState {
                 }),
             ));
         }
-        let result = self.submit(device, reply);
-        let end = (self.idle_service && refused_arrival).then(|| core.end());
-        result.map_err(|error| FrameEnd::Driver { error, end })?;
-        match end {
-            Some(LoopStep::Stop(cause)) => Err(FrameEnd::Stop(cause, None)),
-            _ => Ok(()),
-        }
+        Ok(self.submit(device, reply)?)
     }
 
     fn binding_op(&self, core: &mut (impl DirectCore + ?Sized), op: &BindingOp<'_>) {
@@ -723,6 +703,12 @@ impl DirectState {
     ) -> DirectEnded {
         let cause = cause.prefer(core.stopped());
         device.stopping();
+        let finished = in_hand && owed.is_none();
+        let cause = if finished {
+            cause.prefer(core.end().cause())
+        } else {
+            cause
+        };
         let stopped = core.stop(cause);
         if matches!(&owed, Some(Owed::Error { answered: true, .. })) {
             core.settle(Settled::NotAccepted);
@@ -758,7 +744,7 @@ impl DirectState {
                 let _ = core.stopped();
             }
         }
-        if in_hand {
+        if in_hand && !finished {
             core.end();
         }
         DirectEnded {
@@ -788,12 +774,7 @@ impl DirectState {
         let ingress = match core.arrive(RequestId(header.unique)) {
             Ok(ingress) => ingress,
             Err(error) => {
-                return self.local_reply(
-                    device,
-                    core,
-                    pending.error(errno::for_error(error)),
-                    true,
-                );
+                return self.local_reply(device, core, pending.error(errno::for_error(error)));
             }
         };
         let caller = match core.attest(Attestation::FuseUid { uid: header.uid }) {
