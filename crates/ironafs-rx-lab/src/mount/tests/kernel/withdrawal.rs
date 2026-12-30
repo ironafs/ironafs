@@ -131,58 +131,25 @@ fn withdrawn_ready_request_returns_driver_to_idle_before_next_request() {
     let mut first = None;
     let mut next = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        fixture.wait_for("init-accepted");
+        fixture.wait_for_server(&mut server, "init-accepted", WITNESS_WAIT);
         first = Some(fixture.stat());
-        fixture.wait_for("ready-before-read");
+        fixture.wait_for_server(&mut server, "ready-before-read", WITNESS_WAIT);
         let signal = send_signal(&fixture, first.as_ref().unwrap().child.id(), "-KILL", true);
         assert!(signal.status.success(), "{signal:?}");
-        assert!(poll_awake(WITNESS_WAIT, || first
-            .as_mut()
-            .unwrap()
-            .child
-            .try_wait()
-            .unwrap()
-            .is_some()));
-        let output = output_for(first.take().unwrap(), WITNESS_WAIT);
+        let output = retained_output(&mut first, WITNESS_WAIT);
         assert_eq!(output.status.signal(), Some(9), "{output:?}");
         fixture.mark("request-reaped");
-        fixture.wait_for("would-block");
-        fixture.wait_for("returned-to-idle");
+        fixture.wait_for_server(&mut server, "would-block", WITNESS_WAIT);
+        fixture.wait_for_server(&mut server, "returned-to-idle", WITNESS_WAIT);
         assert!(!fixture.signals.join("answered-next").exists());
         next = Some(fixture.stat());
-        assert!(poll_awake(WITNESS_WAIT, || next
-            .as_mut()
-            .unwrap()
-            .child
-            .try_wait()
-            .unwrap()
-            .is_some()));
-        assert_client_failed(&output_for(next.take().unwrap(), WITNESS_WAIT));
-        fixture.wait_for("answered-next");
+        assert_client_failed(&retained_output(&mut next, WITNESS_WAIT));
+        fixture.wait_for_server(&mut server, "answered-next", WITNESS_WAIT);
         fixture.outside_unmount();
-        assert!(poll_awake(WITNESS_WAIT, || server
-            .as_mut()
-            .unwrap()
-            .child
-            .try_wait()
-            .unwrap()
-            .is_some()));
-        let output = output_for(server.take().unwrap(), WITNESS_WAIT);
+        let output = retained_output(&mut server, WITNESS_WAIT);
         assert!(output.status.success(), "{output:?}");
     }));
-    for child in server
-        .iter_mut()
-        .chain(first.iter_mut())
-        .chain(next.iter_mut())
-    {
-        let _ = child.child.kill();
-    }
-    for mut child in server.into_iter().chain(first).chain(next) {
-        let _ = child.child.wait();
-    }
-    if is_mounted(&fixture.mount).unwrap() {
-        fixture.outside_unmount();
-    }
+    fixture.cleanup([server, first, next]);
     if let Err(failure) = result {
         std::panic::resume_unwind(failure);
     }
