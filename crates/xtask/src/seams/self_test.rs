@@ -15,7 +15,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::{
-    CHECK, Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, source_file,
+    CHECK, MP_CALLER, MP_CTOR, MP_DEADLINE, MP_DEADLINE_PARAM, MP_MACRO, MP_MUT_PARAM, MP_PRIVATE,
+    MP_RETURN, MP_SAMPLE, MP_STAMP_PARAM, Sampling, SourceFile, Violation, check, fixtures,
+    renamed_dependencies, source_file,
 };
 use crate::Error;
 use crate::metadata::Member;
@@ -1115,6 +1117,7 @@ fn location(found: &Violation) -> Option<(&Path, usize)> {
         | Violation::UnsplitList { file, line, .. }
         | Violation::BadFrom { file, line }
         | Violation::NotFromParameter { file, line }
+        | Violation::MountPause { file, line, .. }
         | Violation::PathAttribute { file, line }
         | Violation::Allowance { file, line, .. } => Some((file.as_path(), *line)),
         Violation::Duplicate { .. }
@@ -1281,5 +1284,184 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         CASES.len() + 3,
         LIST_FORMS.len(),
         LIMITS.len()
+    ))
+}
+
+/// Passing control matching `crates/ironafs-client/src/owner/idle_wait.rs`.
+const MOUNT_PAUSE_CONTROL: &str = "\
+impl<D: Datagram> Owner<'_, D> {
+    pub fn idle_step(&mut self) -> IdleStep {
+        let outcome = short_pause(self.clock, idle, self.send_limit.as_ref(), self.due());
+        self.finish(outcome)
+    }
+}
+enum PauseOutcome { Turn, Stopped, ClockFailed, Cutoff(SendCutoff) }
+#[expect(clippy::disallowed_methods, reason = \"the mount pause\")]
+fn short_pause(clock: &dyn Clock, idle: &Idle, limit: Option<&SendLimit<'_>>, due: Due) -> PauseOutcome {
+    let sample = clock.sample();
+    if let Some(limit) = limit && let Err(r) = limit.check_boot_at(sample.ok().map(|now| (now.boot, now.doubt.boot))) { return PauseOutcome::Cutoff(r); }
+    let Ok(now) = sample else { return PauseOutcome::ClockFailed; };
+    let (kind, left) = interval(now, due, idle.next_receive, PAUSE);
+    let deadline = if kind == ClockKind::Boot { Deadline::boot_after(&now, &now, left) } else { Deadline::awake_after(&now, &now, left) };
+    let Ok(deadline) = deadline else { return PauseOutcome::ClockFailed; };
+    match clock.wait(&Unraised, &deadline, idle.watch.as_ref()) {
+        Waited::Cancelled => PauseOutcome::Stopped,
+        Waited::ClockFailed => PauseOutcome::ClockFailed,
+        Waited::DeadlinePassed | Waited::Signalled => PauseOutcome::Turn,
+    }
+}
+";
+
+fn client_pause(idle_wait: &str) -> Fixture {
+    vec![
+        fixtures::core_at("ironafs-client", "src/time.rs", CONTROL),
+        fixtures::core_at("ironafs-client", "src/owner/idle_wait.rs", idle_wait),
+    ]
+}
+
+fn mp(found: &Violation, reason: &str) -> bool {
+    matches!(found, Violation::MountPause { reason: why, .. } if *why == reason)
+}
+
+fn pause_replace(from: &str, to: &str) -> Fixture {
+    client_pause(&MOUNT_PAUSE_CONTROL.replace(from, to))
+}
+
+const MOUNT_PAUSE_CASES: &[Case] = &[
+    Case {
+        name: "returning the constructed deadline",
+        files: || {
+            client_pause(
+                &MOUNT_PAUSE_CONTROL
+                    .replace("-> PauseOutcome", "-> Deadline")
+                    .replace(
+                        "Signalled => PauseOutcome::Turn",
+                        "Signalled => return deadline",
+                    ),
+            )
+        },
+        kind: |f| mp(f, MP_DEADLINE),
+        at: Some("Signalled"),
+    },
+    Case {
+        name: "calling the pause from another function",
+        files: || {
+            client_pause(&format!(
+                "{MOUNT_PAUSE_CONTROL}\nfn other(c: &dyn Clock, i: &Idle, d: Due) -> PauseOutcome {{ short_pause(c, i, None, d) }}\n"
+            ))
+        },
+        kind: |f| mp(f, MP_CALLER),
+        at: Some("other"),
+    },
+    Case {
+        name: "accepting a supplied `Stamp`",
+        files: || pause_replace("due: Due)", "due: Due, supplied: &Stamp)"),
+        kind: |f| mp(f, MP_STAMP_PARAM),
+        at: Some("supplied"),
+    },
+    Case {
+        name: "accepting a supplied `Deadline`",
+        files: || pause_replace("due: Due)", "due: Due, supplied: &Deadline)"),
+        kind: |f| mp(f, MP_DEADLINE_PARAM),
+        at: Some("supplied"),
+    },
+    Case {
+        name: "taking an `&mut` parameter",
+        files: || pause_replace("idle: &Idle,", "idle: &mut Idle,"),
+        kind: |f| mp(f, MP_MUT_PARAM),
+        at: Some("idle"),
+    },
+    Case {
+        name: "calling a constructor indirectly",
+        files: || {
+            pause_replace(
+                "Deadline::boot_after(&now, &now, left)",
+                "let build = Deadline::boot_after; build(&now, &now, left)",
+            )
+        },
+        kind: |f| mp(f, MP_CTOR),
+        at: Some("build"),
+    },
+    Case {
+        name: "passing the deadline to a helper",
+        files: || {
+            pause_replace(
+                "match clock.wait(",
+                "helper(&deadline);\n    match clock.wait(",
+            )
+        },
+        kind: |f| mp(f, MP_DEADLINE),
+        at: Some("helper"),
+    },
+    Case {
+        name: "taking a stale second sample",
+        files: || {
+            pause_replace(
+                "let (kind, left)",
+                "let stale = clock.sample();\n    let (kind, left)",
+            )
+        },
+        kind: |f| mp(f, MP_SAMPLE),
+        at: Some("stale"),
+    },
+    Case {
+        name: "making the mount pause public",
+        files: || pause_replace("fn short_pause(", "pub fn short_pause("),
+        kind: |f| mp(f, MP_PRIVATE),
+        at: Some("short_pause"),
+    },
+    Case {
+        name: "changing the return type",
+        files: || pause_replace("-> PauseOutcome", "-> Option<PauseOutcome>"),
+        kind: |f| mp(f, MP_RETURN),
+        at: Some("Option"),
+    },
+    Case {
+        name: "calling a constructor in a macro",
+        files: || {
+            pause_replace(
+                "Deadline::boot_after(&now, &now, left)",
+                "identity!(Deadline::boot_after(&now, &now, left))",
+            )
+        },
+        kind: |f| mp(f, MP_MACRO),
+        at: Some("identity"),
+    },
+];
+
+/// Runs the passing control and planted mount-pause violations (5.3, point 2,
+/// and 5.7a, points 3 and 8).
+///
+/// # Errors
+///
+/// Returns the first control or plant that did not end as expected.
+pub(super) fn mount_pause_keeps_its_deadline(output: &mut impl Write) -> Result<(), Error> {
+    let mut report = |line: String| {
+        writeln!(output, "{line}").map_err(Error::io("report mount pause self-test"))
+    };
+    let files = read("mount pause control", client_pause(MOUNT_PAUSE_CONTROL))?;
+    let found = check(&files, super::SAMPLING);
+    if files.is_empty() || !found.is_empty() {
+        return Err(Error::self_test_findings(
+            CHECK,
+            "mount pause control",
+            &found,
+        ));
+    }
+    report("passed: mount pause control".to_owned())?;
+    for case in MOUNT_PAUSE_CASES {
+        let files = read(case.name, (case.files)())?;
+        let found = check(&files, super::SAMPLING);
+        match planted(case, &files, &found) {
+            Some(caught) if !files.is_empty() => {
+                report(format!("caught: {}: {caught}", case.name))?;
+            }
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &found)),
+        }
+    }
+    report(format!(
+        "check-seams --self-test: mount_pause_keeps_its_deadline: control passed and {} planted \
+         cases failed as planted",
+        MOUNT_PAUSE_CASES.len()
     ))
 }

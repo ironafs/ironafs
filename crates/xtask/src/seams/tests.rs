@@ -190,6 +190,17 @@ fn self_test_catches_every_planted_case() {
 }
 
 #[test]
+fn mount_pause_keeps_its_deadline() {
+    let mut output = Vec::new();
+    self_test::mount_pause_keeps_its_deadline(&mut output).unwrap();
+    let report = String::from_utf8(output).unwrap();
+    assert!(
+        report.contains("mount_pause_keeps_its_deadline:"),
+        "{report}"
+    );
+}
+
+#[test]
 fn pure_check_refuses_a_seam_through_an_uppercase_crate_alias() {
     let files = [pure_file(
         "ironafs-rx",
