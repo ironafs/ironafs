@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Hosted kernel measurements for issue 66
+
+on:
+  push:
+    branches: [measure-66-hosted]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plants:
+    name: plants (shard ${{ matrix.shard }}/4)
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Prepare log directory
+        timeout-minutes: 1
+        run: mkdir -p "$RUNNER_TEMP/measure-66-plants-shard-${{ matrix.shard }}"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Install Rust
+        timeout-minutes: 5
+        run: |
+          rustup toolchain install --profile minimal --no-self-update --no-update
+          rustup target add x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+
+      - name: Fetch locked dependencies
+        timeout-minutes: 5
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
+
+      - name: Validate and list shard plants
+        timeout-minutes: 1
+        run: |
+          python3 -I hosted/run_plants.py --check
+          python3 -I hosted/run_plants.py --shard "${{ matrix.shard }}/4" --list
+
+      - name: Run kernel fault plants
+        timeout-minutes: 35
+        run: |
+          python3 -I hosted/run_plants.py \
+            --shard "${{ matrix.shard }}/4" \
+            --target x86_64-unknown-linux-gnu \
+            --logs "$RUNNER_TEMP/measure-66-plants-shard-${{ matrix.shard }}"
+
+      - name: Upload plant logs
+        if: ${{ always() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: measure-66-plants-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/measure-66-plants-shard-${{ matrix.shard }}/
+          if-no-files-found: warn
+          retention-days: 7
+
+  f98:
+    name: f98 (${{ matrix.runner }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Prepare log directory
+        timeout-minutes: 1
+        run: mkdir -p "$RUNNER_TEMP/measure-66-f98-${{ matrix.runner }}"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Run F98e and F98f outside measurements
+        timeout-minutes: 10
+        run: bash hosted/f98/run.sh "$RUNNER_TEMP/measure-66-f98-${{ matrix.runner }}"
+
+      - name: Upload F98 logs
+        if: ${{ always() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: measure-66-f98-${{ matrix.runner }}
+          path: ${{ runner.temp }}/measure-66-f98-${{ matrix.runner }}/
+          if-no-files-found: warn
+          retention-days: 7

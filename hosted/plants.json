@@ -1,0 +1,202 @@
+[
+  {
+    "name": "idle-cost",
+    "file": "crates/ironafs-client/src/owner/idle_wait.rs",
+    "old": "pub(super) const IDLE_SLICE: Duration = Duration::from_millis(250);",
+    "new": "pub(super) const IDLE_SLICE: Duration = Duration::from_millis(100);",
+    "cases": [
+      "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
+    ],
+    "expect": "missing fixture signal quiet-measured"
+  },
+  {
+    "name": "H1-mark-watcher-no-cutoff",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "            watch_mark(&watcher_clock, times.mark(), pause);\n            ProcessLimit::cutoff();",
+    "new": "            watch_mark(&watcher_clock, times.mark(), pause);",
+    "cases": [
+      "mount::tests::kernel::cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies"
+    ],
+    "expect": "did not collect the parent between the child's and parent's marks"
+  },
+  {
+    "name": "H3-early-child-abort-1s",
+    "file": "crates/ironafs-rx-lab/src/mount/limit.rs",
+    "old": "        let left = mark.remaining(now.boot);",
+    "new": "        let left = mark.remaining(now.boot).saturating_sub(Duration::from_secs(1));",
+    "cases": [
+      "mount::tests::kernel::cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies",
+      "mount::tests::kernel::lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches",
+      "mount::tests::kernel::lab::sending_mark_ends_a_pending_crossing_and_detaches"
+    ],
+    "expect": "exited "
+  },
+  {
+    "name": "G-early-child-abort-250ms",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "            watch_mark(&watcher_clock, times.mark(), pause);",
+    "new": "            let early = times.mark().instant().as_nanos().saturating_sub(250_000_000);\n            let early = ironafs_time::BootDeadline::at(ironafs_time::BootInstant::from_nanos(early));\n            watch_mark(&watcher_clock, early, pause);",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches",
+      "mount::tests::kernel::lab_shutdown::mount_lab_mark_ends_child_after_idle_answer_and_detaches"
+    ],
+    "expect": "exited before the mark"
+  },
+  {
+    "name": "withdrawal",
+    "file": "crates/ironafs-fuse/src/driver/direct.rs",
+    "old": "                probe = IdleProbe::Empty;\n                continue;",
+    "new": "                break (StopCause::ReceiveError, None, false, true);",
+    "cases": [
+      "mount::tests::kernel::withdrawal::withdrawn_ready_request_returns_to_owner_before_next_request"
+    ],
+    "expect": "missing fixture signal returned-to-idle"
+  },
+  {
+    "name": "H7-skip-parent-sigkill",
+    "file": "crates/ironafs-rx-lab/src/mount/parent.rs",
+    "old": "    if let Err(error) = child.kill() {\n        outcome.notes.push(format!(\"child kill failed: {error}\"));\n    }",
+    "new": "",
+    "cases": [
+      "mount::tests::kernel::cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies"
+    ],
+    "expect": "did not settle after cutoff"
+  },
+  {
+    "name": "H4a-busy-request-exits",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/peers.rs",
+    "old": "        let request = launch(\n            fixture,\n            UID,\n            GID,\n            \"/usr/bin/cat\",\n            &[fixture.mount.join(\"one\").as_os_str()],\n        );\n        let port = self.sockets[1].local_addr().unwrap().port();\n        self.wait_for_call(fixture, after, pid, request, |p| {\n            p.port == port && p.header.starts_incoming()\n        })",
+    "new": "        let request = launch(\n            fixture,\n            UID,\n            GID,\n            \"/bin/sh\",\n            &[\n                OsStr::new(\"-c\"),\n                OsStr::new(r#\"trap 'kill \"$reader\"; exit 1' TERM; /usr/bin/cat \"$1\" & reader=$!; wait \"$reader\"\"#),\n                OsStr::new(\"sh\"),\n                fixture.mount.join(\"one\").as_os_str(),\n            ],\n        );\n        let port = self.sockets[1].local_addr().unwrap().port();\n        let request = self.wait_for_call(fixture, after, pid, request, |p| {\n            p.port == port && p.header.starts_incoming()\n        });\n        assert!(send_signal(fixture, request.child.id(), \"-TERM\", false).status.success());\n        request",
+    "cases": [
+      "mount::tests::kernel::lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches"
+    ],
+    "expect": "request exited "
+  },
+  {
+    "name": "H4b-crossing-request-exits",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/lab.rs",
+    "old": "    let request = launch(&fixture, UID, GID, \"/usr/bin/cat\", &[crossed.as_os_str()]);\n    let mut request = peers.wait_for_second_entry(&fixture, before, pid, request);",
+    "new": "    let request = launch(\n        &fixture,\n        UID,\n        GID,\n        \"/bin/sh\",\n        &[\n            OsStr::new(\"-c\"),\n            OsStr::new(r#\"trap 'kill \"$reader\"; exit 1' TERM; /usr/bin/cat \"$1\" & reader=$!; wait \"$reader\"\"#),\n            OsStr::new(\"sh\"),\n            crossed.as_os_str(),\n        ],\n    );\n    let mut request = peers.wait_for_second_entry(&fixture, before, pid, request);\n    assert!(send_signal(&fixture, request.child.id(), \"-TERM\", false).status.success());",
+    "cases": [
+      "mount::tests::kernel::lab::sending_mark_ends_a_pending_crossing_and_detaches"
+    ],
+    "expect": "request exited "
+  },
+  {
+    "name": "omit-parent-watcher",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "    thread::Builder::new()\n        .name(\"mount-parent\".into())\n        .spawn(move || {\n            watch_parent(&mut parent_pipe);\n            ProcessLimit::cutoff();\n        })?;",
+    "new": "    let _watcher = move || {\n        watch_parent(&mut parent_pipe);\n        ProcessLimit::cutoff();\n    };",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "left: false"
+  },
+  {
+    "name": "omit-mark-watcher",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "    thread::Builder::new()\n        .name(\"mount-mark\".into())\n        .spawn(move || {\n            watch_mark(&watcher_clock, times.mark(), pause);\n            ProcessLimit::cutoff();\n        })?;",
+    "new": "    let _watcher = move || {\n        watch_mark(&watcher_clock, times.mark(), pause);\n        ProcessLimit::cutoff();\n    };",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "watcher control: both started"
+  },
+  {
+    "name": "A-sigterm-as-success",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "                } else if status.success() {",
+    "new": "                } else if status.success() || status.signal() == Some(15) {",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_sigterm_is_a_failed_run_and_detaches"
+    ],
+    "expect": "left: Some(0)"
+  },
+  {
+    "name": "B-rejected-write-as-device-end",
+    "file": "crates/ironafs-fuse/src/driver/direct.rs",
+    "old": "                        StopCause::UnacceptedWrite\n                    }",
+    "new": "                        StopCause::DeviceEnd\n                    }",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_rejected_device_write_fails_after_outside_unmount"
+    ],
+    "expect": "left: Some(0)"
+  },
+  {
+    "name": "C-cutoff-exit-1",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "        std::process::abort()",
+    "new": "        std::process::exit(1)",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches",
+      "mount::tests::kernel::lab_shutdown::mount_lab_mark_ends_child_after_idle_answer_and_detaches"
+    ],
+    "expect": "left: Some(2)"
+  },
+  {
+    "name": "D-delay-parent-eof",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "            watch_parent(&mut parent_pipe);\n            ProcessLimit::cutoff();",
+    "new": "            watch_parent(&mut parent_pipe);\n            pause(Duration::from_secs(1));\n            ProcessLimit::cutoff();",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_parent_death_ends_idle_child_and_releases_namespace",
+      "mount::tests::kernel::lab_shutdown::mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace"
+    ],
+    "expect": "child exceeded the parent-loss bound"
+  },
+  {
+    "name": "E-clean-exit",
+    "file": "crates/ironafs-rx-lab/src/mount.rs",
+    "old": "        StopCause::DeviceEnd | StopCause::Destroy",
+    "new": "        StopCause::Signal",
+    "cases": [
+      "mount::tests::kernel::lab::mount_lab_answers_a_fileserver_call_while_idle",
+      "mount::tests::kernel::lab_shutdown::mount_lab_clean_unmount_reaps_child_and_detaches"
+    ],
+    "expect": "closing clean: true, writes accepted: true"
+  },
+  {
+    "name": "F-accept-proc-205",
+    "file": "crates/ironafs-rx/src/acceptor/service.rs",
+    "old": "        let index = self\n            .procedures\n            .binary_search_by_key(&Some(word), |item| item.request.word())\n            .map_err(|_| DropReason::NoService)?;\n        let procedure = self\n            .procedures\n            .get(index)\n            .filter(|item| item.request.matches(payload))\n            .ok_or(DropReason::NoService)?;",
+    "new": "        let lookup = if word == 205 { 65_538 } else { word };\n        let index = self\n            .procedures\n            .binary_search_by_key(&Some(lookup), |item| item.request.word())\n            .map_err(|_| DropReason::NoService)?;\n        let procedure = self\n            .procedures\n            .get(index)\n            .filter(|item| word == 205 || item.request.matches(payload))\n            .ok_or(DropReason::NoService)?;",
+    "cases": [
+      "mount::tests::kernel::lab::mount_lab_answers_a_fileserver_call_while_idle"
+    ],
+    "expect": "missing fileserver identity answer"
+  },
+  {
+    "name": "H2-process-holds-namespace",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/lab.rs",
+    "old": "    assert!(is_mounted(&fixture.mount).unwrap());\n    if !timely {",
+    "new": "    assert!(is_mounted(&fixture.mount).unwrap());\n    let mut keeper = Command::new(\"/usr/bin/sleep\");\n    keeper\n        .arg(\"25\")\n        .stdin(Stdio::null())\n        .stdout(Stdio::null())\n        .stderr(Stdio::null());\n    let _keeper = fixture.spawn(&mut keeper, false, false);\n    if !timely {",
+    "cases": [
+      "mount::tests::kernel::lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount"
+    ],
+    "expect": "still holds mount namespace"
+  },
+  {
+    "name": "H5-zombie-thread-holds-namespace",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/lab.rs",
+    "old": "    assert!(is_mounted(&fixture.mount).unwrap());\n    if !timely {",
+    "new": "    assert!(is_mounted(&fixture.mount).unwrap());\n    let keeper = Command::new(fixture.root().parent().unwrap().join(\"namespace-keeper\"))\n        .stdin(Stdio::null())\n        .stdout(Stdio::null())\n        .stderr(Stdio::null())\n        .spawn()\n        .unwrap();\n    assert!(poll_awake(WITNESS_WAIT, || {\n        read_proc_status(keeper.id()).is_some_and(|status| {\n            status.lines().any(|line| line.starts_with(\"State:\\tZ\"))\n                && status.lines().any(|line| line == \"Threads:\\t2\")\n        })\n    }));\n    if !timely {",
+    "cases": [
+      "mount::tests::kernel::lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount"
+    ],
+    "expect": "still holds mount namespace",
+    "c_helper": {
+      "name": "namespace-keeper",
+      "source": "hosted/namespace-keeper.c"
+    }
+  },
+  {
+    "name": "H6-lose-final-250ms",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/cutoff.rs",
+    "old": "    let output = bounded_output_while(parent, || {\n        // An early child or request exit can be hidden by the parent's detach wait.",
+    "new": "    assert!(deadline.remaining(before.boot) > MAX_PRE_MARK_GAP);\n    thread::sleep(Duration::from_secs(2));\n    let output = bounded_output_while(parent, || {\n        // An early child or request exit can be hidden by the parent's detach wait.",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches"
+    ],
+    "expect": "last live observation was "
+  }
+]
