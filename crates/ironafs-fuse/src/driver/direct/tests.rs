@@ -124,7 +124,7 @@ struct TestCore {
     breaks: Vec<u64>,
     arrive_error: Option<u64>,
     refuse_release: bool,
-    stop_after: Option<usize>,
+    stop_after: Option<(usize, StopCause, bool)>,
     ends: usize,
     current: u64,
     stopped: Arc<Mutex<Option<StopCause>>>,
@@ -272,8 +272,13 @@ impl DirectCore for TestCore {
     fn end(&mut self) -> LoopStep {
         lock(&self.events).push(Event::End);
         self.ends += 1;
-        if self.stop_after == Some(self.ends) {
-            LoopStep::Stop(StopCause::OwnerRefusal)
+        if let Some((ends, cause, record)) = self.stop_after
+            && self.ends == ends
+        {
+            if record {
+                *lock(&self.stopped) = Some(cause);
+            }
+            LoopStep::Stop(cause)
         } else {
             LoopStep::Continue
         }
@@ -517,10 +522,13 @@ fn unclear_write_ends_mount() {
         .unwrap();
     assert!(matches!(
         state.serve_frame(&device, &mut core, &open_frame(3, FILE, UID, 0)),
-        Err(FrameEnd::Driver(DriverError::ShortSend {
-            expected: 32,
-            written: 31
-        }))
+        Err(FrameEnd::Driver {
+            error: DriverError::ShortSend {
+                expected: 32,
+                written: 31
+            },
+            end: None
+        })
     ));
     assert_eq!(state.handles.entries.len(), 1);
     assert_eq!(state.handles.position(1), Some(0));
@@ -902,6 +910,63 @@ fn f97c_unclaimed_reply_is_replaced_after_closing() {
 }
 
 #[test]
+fn f98a_arrival_refusal_ends_after_the_write_attempt() {
+    use StopCause::{CountExhausted, Signal, UnacceptedWrite};
+
+    for (end_cause, failed, record, expected_cause) in [
+        (Signal, false, false, Signal),
+        (CountExhausted, false, false, CountExhausted),
+        (Signal, true, false, UnacceptedWrite),
+        (Signal, true, true, UnacceptedWrite),
+        (CountExhausted, true, false, CountExhausted),
+        (CountExhausted, true, true, CountExhausted),
+    ] {
+        for handle in [false, true] {
+            let mut requests = vec![default_init_frame()];
+            let mut expected = vec![(80, 0, 1)];
+            let id = if handle {
+                requests.push(open_frame(2, FILE, UID, 0));
+                requests.push(read_frame(3, FILE, 0, 1, 0, 1));
+                expected.push((32, 0, 2));
+                3
+            } else {
+                requests.push(lookup_frame(2, 1, UID, b"file"));
+                2
+            };
+            requests.push(statfs_frame(id + 1, 1));
+            let (mut device, mut core) = pair(requests);
+            if failed {
+                device.fault = Some((id, WriteFault::Error(5)));
+            }
+            core.arrive_error = Some(id);
+            core.stop_after = Some((if handle { 3 } else { 2 }, end_cause, record));
+            let binding = core.binding;
+            let ended = serve_direct(&device, &mut core, binding).unwrap();
+            let context = (end_cause, failed, record, handle);
+            assert_eq!(ended.stopped.cause, expected_cause, "{context:?}");
+            assert_eq!(ended.writes_accepted, !failed, "{context:?}");
+            assert_eq!(lock(&device.pending).len(), 1);
+
+            expected.push((16, -110, id));
+            assert_eq!(headers(&device), expected, "{context:?}");
+            let ordered = [
+                Event::Arrive(id),
+                Event::Turn,
+                Event::Write(id),
+                Event::End,
+                Event::Arm,
+                Event::Close(expected_cause),
+            ];
+            let events = lock(&device.events);
+            assert!(
+                events.windows(ordered.len()).any(|part| part == ordered),
+                "{context:?}: {events:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn f97c_received_release_and_forget_finish_on_ordinary_stop() {
     for forget in [false, true] {
         let cleanup = if forget {
@@ -1188,7 +1253,7 @@ fn loop_ends() {
         (forget_frame(2, FILE, 3), false),
     ] {
         let (device, mut core) = pair([default_init_frame(), request, statfs_frame(3, 1)]);
-        core.stop_after = Some(2);
+        core.stop_after = Some((2, StopCause::OwnerRefusal, false));
         assert_eq!(
             serve_pair(&device, &mut core).unwrap().reason,
             EndReason::CoreStopped

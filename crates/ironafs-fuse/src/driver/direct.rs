@@ -254,9 +254,8 @@ pub trait DirectCore {
         handle: &HandleCap,
     ) -> Result<(), VfsError>;
 
-    /// Clears the caller slot for every request, including those with no reply.
-    /// In idle service, this also clears a claimed arrival refusal before
-    /// submission. Final cleanup may then call it with an empty slot.
+    /// Last for every request, also a failed one or one without a reply.
+    /// Empties the caller's slot. Gives the cause if the loop must stop.
     fn end(&mut self) -> LoopStep;
 
     /// Runs owner work until one receive is permitted or the loop must stop.
@@ -322,15 +321,25 @@ pub fn serve_direct(
         };
         match state.serve_frame(device, core, frame) {
             Err(FrameEnd::Stop(cause, owed)) => break (cause, owed, true, true),
-            Err(FrameEnd::Driver(error)) => {
+            Err(FrameEnd::Driver { error, end }) => {
                 let cause = match error {
                     DriverError::Send(_) | DriverError::ShortSend { .. } => {
                         StopCause::UnacceptedWrite
                     }
                     _ => StopCause::DriverFailure,
                 };
-                let ended = StopCause::first(core.stopped(), cause);
-                break (ended, None, true, cause != StopCause::UnacceptedWrite);
+                let observed = core.stopped();
+                let ended = match end {
+                    // The submit error preceded the stop observed by end.
+                    Some(step) => cause.prefer(step.cause()).prefer(observed),
+                    None => StopCause::first(observed, cause),
+                };
+                break (
+                    ended,
+                    None,
+                    end.is_none(),
+                    cause != StopCause::UnacceptedWrite,
+                );
             }
             Ok(_) => {
                 if let Some(cause) = core.stopped() {
@@ -379,7 +388,7 @@ pub fn serve_direct_blocking(
         let stop = core.end();
         match result {
             Ok(Some(reason)) => break reason,
-            Err(FrameEnd::Driver(error)) => return Err(error),
+            Err(FrameEnd::Driver { error, .. }) => return Err(error),
             Ok(None) if stop == LoopStep::Continue => (),
             Ok(None) | Err(FrameEnd::Stop(..)) => break EndReason::CoreStopped,
         }
@@ -393,13 +402,16 @@ pub fn serve_direct_blocking(
 
 #[derive(Debug)]
 enum FrameEnd<'a> {
-    Driver(DriverError),
+    Driver {
+        error: DriverError,
+        end: Option<LoopStep>,
+    },
     Stop(StopCause, Option<Owed<'a>>),
 }
 
 impl From<DriverError> for FrameEnd<'_> {
     fn from(error: DriverError) -> Self {
-        Self::Driver(error)
+        Self::Driver { error, end: None }
     }
 }
 
@@ -666,15 +678,12 @@ impl DirectState {
                 }),
             ));
         }
-        let stop = if self.idle_service && refused_arrival {
-            core.end()
-        } else {
-            LoopStep::Continue
-        };
-        self.submit(device, reply)?;
-        match stop {
-            LoopStep::Continue => Ok(()),
-            LoopStep::Stop(cause) => Err(FrameEnd::Stop(cause, None)),
+        let result = self.submit(device, reply);
+        let end = (self.idle_service && refused_arrival).then(|| core.end());
+        result.map_err(|error| FrameEnd::Driver { error, end })?;
+        match end {
+            Some(LoopStep::Stop(cause)) => Err(FrameEnd::Stop(cause, None)),
+            _ => Ok(()),
         }
     }
 

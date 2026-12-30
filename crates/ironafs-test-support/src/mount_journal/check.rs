@@ -367,7 +367,7 @@ impl Submission {
             )
             || (self.requests.entered || device_error || abandoned || timeout)
                 && self.requests.checked.is_none()
-            || (device_error || abandoned) && self.stop.is_some()
+            || (device_error || abandoned || timeout) && self.stop.is_some()
         {
             return Err(Violation::RequestJournal(id));
         }

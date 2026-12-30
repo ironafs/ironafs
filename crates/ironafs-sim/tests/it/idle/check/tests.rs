@@ -509,6 +509,36 @@ fn oracle_cutoff_can_abandon_only_an_ordered_live_claim() {
 }
 
 #[test]
+fn oracle_timeout_claim_must_precede_world_stop_for_every_ending() {
+    case();
+    let prefix = [
+        time(0),
+        Request(1),
+        CoreEntered,
+        time(20_000_000_000),
+        Checking,
+    ];
+    for ending in [
+        Write(1, ResultCode::TimedOut, true),
+        Write(1, ResultCode::DeviceError(-110), true),
+        Cutoff,
+    ] {
+        for (order, expected) in [
+            ([TimeoutClaimed, WorldStop], Ok(vec![])),
+            (
+                [WorldStop, TimeoutClaimed],
+                Err(Violation::RequestJournal(1)),
+            ),
+        ] {
+            let mut trace = prefix.to_vec();
+            trace.extend(order);
+            trace.push(ending.clone());
+            assert_eq!(check(&trace), expected, "{trace:?}");
+        }
+    }
+}
+
+#[test]
 fn oracle_requires_a_claim_and_its_write() {
     case();
     assert!(check(&[Claimed]).is_err());
