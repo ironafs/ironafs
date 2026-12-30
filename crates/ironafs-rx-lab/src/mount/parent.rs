@@ -457,7 +457,7 @@ impl<C: MonotonicClock> ClockMark<C> {
 /// candidate, and updates each read clock's mark to
 /// `(now, max(elapsed, its own candidate))`, or `(now, elapsed)` if it had no
 /// candidate. An unread clock keeps its mark. A sleep adds its step and
-/// `elapsed` never falls. Boot's own figure may include a suspend, so falling
+/// `elapsed` never falls. Boot's own figure may contain a suspend, so falling
 /// back to it can only end an attempt earlier.
 ///
 /// Three limits remain. Time between two readings that no single clock spans
