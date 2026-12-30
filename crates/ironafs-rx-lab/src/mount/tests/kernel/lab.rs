@@ -138,7 +138,7 @@ fn short_parent() {
 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
-fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
+fn mount_lab_answers_a_fileserver_call_while_idle() {
     let fixture = Fixture::new();
     let peers = Peers::start();
     let parent = lab_command(&fixture, &peers, IDS, None).spawn().unwrap();
@@ -171,7 +171,7 @@ fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
         format!("{} 644\n", SOCKET_BYTES.len()).as_bytes()
     );
 
-    peers.queue_idle();
+    let idle = peers.witness_idle_callback_answer();
     let data = client("/usr/bin/cat", &[one.as_os_str()]);
     assert_success(&data);
     assert_eq!(data.stdout, SOCKET_BYTES);
@@ -187,7 +187,7 @@ fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
     assert!(diagnostic.contains("not authenticated"));
     assert!(!is_mounted(&fixture.mount).unwrap());
     peers.assert_quiet(None);
-    peers.assert_no_callback_answers();
+    peers.assert_callback_exchange(idle);
 }
 
 #[test]
