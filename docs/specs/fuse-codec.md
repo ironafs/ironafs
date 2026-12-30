@@ -635,10 +635,12 @@ In this order; the first failure is the result.
    such a time cannot be opened through a path (nor reached by path-based
    `stat`, `lstat` or `statx`) until Q13's relaxation gate is met; the
    signed `Timestamp` constructor accepts the value, and the ordinary
-   encoder refuses it. When the refused node is a directory, a path through
-   it fails with the same error, so everything below it is out of reach by
-   path, healthy files too; its name still appears in its parent's listing
-   and its siblings are not affected. `STATX` succeeds with the exact
+   encoder refuses it. When the refused node is a directory, paths that
+   need a successful LOOKUP of it fail with the same error, putting healthy
+   descendants out of reach along them, while a caller that already holds
+   the directory open can still look up a child in it; its name still
+   appears in its parent's listing and its siblings are not affected.
+   `STATX` succeeds with the exact
    signed seconds and nanoseconds only if the core supplies the signed time
    (today's lab core refuses a high-bit server word earlier, `wire-time.md`
    5.3), the final check accepts the answer, and the kernel reaches
@@ -1374,8 +1376,9 @@ another build.
   (Q11).
 - **Q13. Pre-1970 times in ordinary FUSE attributes
   (`negative_attribute_round_trip`).** This measurement matters because
-  5.5, point 8's refusal on a directory makes every path through it fail,
-  putting healthy descendants out of reach by path. On #485's Linux VM
+  5.5, point 8's refusal on a directory fails paths that need a successful
+  LOOKUP of it, blocking healthy descendants; a caller that already holds
+  the directory open can still look up a child in it. On #485's Linux VM
   (and before any relaxation is claimed for another Linux row of ADR 0004,
   L37 or L39, on that row's kernel per Q11), mount a synthetic read-only FUSE filesystem
   over `/dev/fuse` with zero timeouts and direct I/O (5.5, point 7),
