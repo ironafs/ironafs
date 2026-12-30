@@ -13,6 +13,7 @@ use std::{
     thread::JoinHandle,
 };
 
+use ironafs_client::Server;
 use ironafs_rx::packet::{HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack};
 use ironafs_test_support::{lock, wire::fixture};
 use ironafs_time::BootInstant;
@@ -149,7 +150,8 @@ impl Packet {
 #[derive(Default)]
 struct Trace {
     packets: Vec<Packet>,
-    refuse_start: bool,
+    refuse_start: Option<u16>,
+    startup_abort: Option<Header>,
     file_silent_since: Option<usize>,
     held_file_call: Option<Vec<u8>>,
     mark_fences: Vec<(u16, usize)>,
@@ -402,13 +404,68 @@ impl Peers {
         );
     }
 
-    pub(super) fn refuse_start(&self) {
-        lock(&self.trace).refuse_start = true;
+    pub(super) fn refuse_start(&self, server: Server) {
+        let socket = match server {
+            Server::Location => &self.sockets[0],
+            Server::File => &self.sockets[1],
+        };
+        lock(&self.trace).refuse_start = Some(socket.local_addr().unwrap().port());
     }
 
     #[track_caller]
-    pub(super) fn assert_startup_refusal_exchange(&self) {
+    pub(super) fn assert_root_refusal_exchange(&self) {
+        let trace = lock(&self.trace);
+        let [location, file] = self
+            .sockets
+            .each_ref()
+            .map(|socket| socket.local_addr().unwrap().port());
+        let root = trace
+            .packets
+            .iter()
+            .position(|p| p.port == file && p.header.starts_incoming())
+            .expect("missing fileserver root call");
+        assert!(
+            trace.packets[..root]
+                .iter()
+                .any(|p| p.port == location && p.header.starts_incoming())
+                && trace
+                    .packets
+                    .iter()
+                    .any(|p| p.port == location && p.header.packet_type == 2),
+            "root call preceded the location exchange: {:?}",
+            trace.packets
+        );
+        let first = trace.packets[root].header;
+        assert_eq!(trace.startup_abort, Some(first));
+        assert!(
+            trace.packets[root..]
+                .iter()
+                .filter(|p| p.port == file && p.header.starts_incoming())
+                .all(|p| {
+                    same_call(
+                        p.header,
+                        SendHeader {
+                            epoch: first.epoch,
+                            connection: first.connection,
+                            call: first.call,
+                            serial: first.serial,
+                            service: first.service,
+                        },
+                    )
+                }),
+            "fileserver requests after the refused root: {:?}",
+            trace.packets
+        );
+    }
+
+    #[track_caller]
+    pub(super) fn assert_startup_refusal_exchange(&self, server: Server) {
         self.assert_quiet_after_exit(None);
+        let _rebound = UdpSocket::bind(CLIENT).unwrap();
+        if server == Server::File {
+            self.assert_root_refusal_exchange();
+            return;
+        }
         let trace = lock(&self.trace);
         let location_port = self.sockets[0].local_addr().unwrap().port();
         let packets = &trace.packets;
@@ -421,7 +478,6 @@ impl Peers {
                     == (first.epoch, first.connection, first.call)),
             "{packets:?}"
         );
-        let _rebound = UdpSocket::bind(CLIENT).unwrap();
     }
 
     pub(super) fn assert_callback_exchange(&self, idle: Range<usize>, reset_probed: bool) {
@@ -603,22 +659,22 @@ fn record(
         } else {
             Box::default()
         };
-        let mut trace = lock(trace);
-        let silent_since = trace.file_silent_since.filter(|_| endpoint == file);
+        let mut observed = lock(trace);
+        let silent_since = observed.file_silent_since.filter(|_| endpoint == file);
         // First observation of a distinct call wins over any retransmission,
         // including one for an older call that arrives after the newest call.
         if let Some(start) = silent_since
             && header.starts_incoming()
-            && !trace.packets[start..].iter().any(|p| {
+            && !observed.packets[start..].iter().any(|p| {
                 p.port == port
                     && p.header.starts_incoming()
                     && (p.header.epoch, p.header.connection, p.header.call)
                         == (header.epoch, header.connection, header.call)
             })
         {
-            trace.held_file_call = Some(bytes[..len].to_vec());
+            observed.held_file_call = Some(bytes[..len].to_vec());
         }
-        trace.packets.push(Packet {
+        observed.packets.push(Packet {
             received_by,
             awake_received_by,
             header,
@@ -627,22 +683,23 @@ fn record(
             port,
             second_entry,
         });
-        let refuse_start = trace.refuse_start;
-        drop(trace);
+        let refuse_start = observed.refuse_start == Some(port) && header.starts_incoming();
+        drop(observed);
         // Every fresh lookup needs the location peer before it can call the file peer.
-        let replies = if endpoint != file {
-            if refuse_start && header.starts_incoming() {
-                let key = SendHeader {
-                    epoch: header.epoch,
-                    connection: header.connection,
-                    call: header.call,
-                    serial: 20,
-                    service: header.service,
-                };
-                Some(vec![packet(key, 0, 4, 0, &1_u32.to_be_bytes())])
-            } else {
-                lock(models).exchange(endpoint, &bytes[..len])
+        let replies = if refuse_start {
+            if endpoint == file {
+                assert_eq!(&bytes[HEADER_SIZE..HEADER_SIZE + 4], &132_u32.to_be_bytes());
             }
+            let key = SendHeader {
+                epoch: header.epoch,
+                connection: header.connection,
+                call: header.call,
+                serial: 20,
+                service: header.service,
+            };
+            Some(vec![packet(key, 0, 4, 0, &1_u32.to_be_bytes())])
+        } else if endpoint != file {
+            lock(models).exchange(endpoint, &bytes[..len])
         } else if silent_since.is_some() {
             None
         } else {
@@ -651,6 +708,9 @@ fn record(
         if let Some(replies) = replies {
             for reply in replies {
                 assert_eq!(socket.send_to(&reply, source).unwrap(), reply.len());
+            }
+            if refuse_start {
+                lock(trace).startup_abort.get_or_insert(header);
             }
         }
     }

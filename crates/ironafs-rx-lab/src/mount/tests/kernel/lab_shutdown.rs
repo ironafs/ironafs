@@ -3,6 +3,8 @@
 
 //! Exit and detach of the idle-service Lab mount on a real device.
 
+use ironafs_client::Server;
+
 use super::{
     cutoff::{
         MARK_FENCE_MARGIN, assert_cut_off_with, assert_no_detach_complaints,
@@ -203,7 +205,7 @@ fn mount_lab_start_failures_serve_nothing(fixture: &Fixture) {
             .then(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, crate::CALLBACK_PORT)).unwrap());
         let peer_refuses = action == "lab-peer-refused";
         if peer_refuses {
-            peers.refuse_start();
+            peers.refuse_start(Server::Location);
         }
 
         let row = Fixture {
@@ -254,6 +256,68 @@ fn assert_helper_failed(fixture: &Fixture, pid: u32, stderr: &str) {
     assert!(stderr.contains("(os error 11)"), "{stderr}");
     let (_, status, recorded_pid) = watcher_witnesses(fixture, 2, "lab-helper-limit", stderr);
     assert_eq!(recorded_pid, pid, "{status}");
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn mount_lab_descriptor_limits_refuse_start_before_service() {
+    let fixture = Fixture::new();
+    for (action, limit) in [("lab-device-dup-limit", 6), ("lab-stop-channel-limit", 7)] {
+        remove_witnesses(&fixture, &["child-pid", "mark", "end", "fd-limit"]);
+        let peers = Peers::start();
+        observe_failed_start(&fixture, &peers, action, |output| {
+            let layout = fs::read_to_string(fixture.signals.join("fd-limit")).unwrap();
+            let (limits, descriptors) = layout.split_once('\n').unwrap();
+            assert_eq!(
+                limits.split_whitespace().collect::<Vec<_>>(),
+                [limit.to_string(), limit.to_string(), "files".to_string()]
+            );
+            assert_eq!(descriptors, "0 1 2 3 4\n", "{action}");
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{action}: startup failure must fail the run"
+            );
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                diagnostic.contains("socket fixture child failed:")
+                    && diagnostic.contains("(os error 24)"),
+                "{action}: {diagnostic}"
+            );
+            assert_failed_start(&fixture.mount, &peers, output, 2, false);
+            let pid = witnessed_pid(&fixture, "child-pid");
+            assert!(
+                read_proc_status(pid).is_none(),
+                "{action}: child {pid} still present"
+            );
+            observe_detached_before_end(&fixture).unwrap();
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn mount_lab_root_refusal_after_location_fails_and_detaches() {
+    let fixture = Fixture::new();
+    let peers = Peers::start();
+    peers.refuse_start(Server::File);
+    observe_failed_start(&fixture, &peers, "lab-parent", |output| {
+        peers.assert_startup_refusal_exchange(Server::File);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "root refusal must fail the run"
+        );
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostic.contains("mount service failed: the server's reply cannot be carried"),
+            "{diagnostic}"
+        );
+        assert_no_detach_complaints(&diagnostic, &[], format_args!("{output:?}"));
+        let pid = witnessed_pid(&fixture, "child-pid");
+        assert!(read_proc_status(pid).is_none(), "child {pid} still present");
+        observe_detached_before_end(&fixture).unwrap();
+    });
 }
 
 #[track_caller]
@@ -373,7 +437,7 @@ fn assert_failed_start(
         format_args!("{target:?}: {output:?}"),
     );
     if peer_refuses {
-        peers.assert_startup_refusal_exchange();
+        peers.assert_startup_refusal_exchange(Server::Location);
     } else {
         assert_eq!(peers.packet_count(), 0, "{target:?}: {output:?}");
     }

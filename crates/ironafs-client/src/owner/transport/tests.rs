@@ -384,6 +384,12 @@ fn publication_fences_the_ticket_period_even_with_the_same_count_and_link() {
 
 #[test]
 fn closing_counts_cut_prefixes_until_admission_is_closed() {
+    for committed in [false, true] {
+        check_closing_counts_and_purges(committed);
+    }
+}
+
+fn check_closing_counts_and_purges(committed: bool) {
     let site = Site::new();
     let mut owner = site.owner();
     let fs = open(&mut owner, Server::File);
@@ -392,7 +398,7 @@ fn closing_counts_cut_prefixes_until_admission_is_closed() {
     // Isolate the closing purge from the notice path that ends a sponsor.
     let sponsor = Sponsor {
         key: SponsorKey {
-            connection: fs,
+            connection: ConnId(90),
             call: CallId(1),
             local: wire.local,
             peer: wire.peer,
@@ -400,27 +406,42 @@ fn closing_counts_cut_prefixes_until_admission_is_closed() {
         accepted: Some(now.awake),
     };
     queue_candidate(&mut owner, now, sponsor);
-    let ready = owner.acceptor.ready().unwrap();
-    let Callbacks::Sponsored(rx, _) = &mut owner.acceptor else {
-        panic!()
-    };
-    let mut bytes = [0; PACKET_MAX];
-    assert!(
-        rx.prepare(ready, now, Some(sponsor), &mut bytes)
-            .unwrap()
-            .is_some()
-    );
-    assert!(owner.acceptor.sent(ready, true, now.boot));
+    if committed {
+        let ready = owner.acceptor.ready().unwrap();
+        let Callbacks::Sponsored(rx, _) = &mut owner.acceptor else {
+            panic!()
+        };
+        let mut bytes = [0; PACKET_MAX];
+        assert!(
+            rx.prepare(ready, now, Some(sponsor), &mut bytes)
+                .unwrap()
+                .is_some()
+        );
+        assert!(owner.acceptor.sent(ready, true, now.boot));
+    }
     owner.enter_closing();
+    assert!(matches!(owner.admission, Admission::Closing(_)));
     owner.before_drop(Some(&Packet::new(&[0; 20], true)));
-    assert_eq!(owner.suspect_count(), 1);
+    assert_eq!(
+        owner.suspect_count(),
+        1,
+        "cut prefix counted during Closing"
+    );
     owner.before_drop(Some(&Packet::new(&[0; 20], false)));
     assert_eq!(owner.suspect_count(), 2);
+    assert_eq!(owner.acceptor.ready().is_some(), !committed);
     assert!(owner.acceptor.due().1.is_some());
     owner.finish_close();
-    assert!(owner.acceptor.due().1.is_none());
     owner.before_drop(Some(&Packet::new(&[0; 20], true)));
     assert_eq!(owner.suspect_count(), 2);
+    let reopened = open(&mut owner, Server::File);
+    assert_ne!(fs, reopened);
+    assert!(matches!(owner.admission, Admission::Open));
+    assert_eq!(
+        (owner.acceptor.ready(), owner.acceptor.due()),
+        (None, (None, None)),
+        "closed period's incoming state survived reopening"
+    );
 }
 
 #[track_caller]

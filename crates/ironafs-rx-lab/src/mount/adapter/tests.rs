@@ -180,6 +180,35 @@ fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ende
 }
 
 #[test]
+fn failed_uuid_draw_refuses_owner_before_start() {
+    let clock = SeededClock::from_seed(4);
+    let calls = AtomicUsize::new(0);
+    let link = ModelLink::new(Models::new().unwrap());
+    let cell = CellName::new(b"model.invalid").unwrap();
+    let error = with_owner(
+        link,
+        &cell,
+        &clock,
+        &FailUuid(&calls),
+        |_| -> io::Result<()> { panic!("UUID failure let startup enter the owner") },
+    )
+    .unwrap_err();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert!(error.get_ref().unwrap().is::<RngError>());
+}
+
+struct FailUuid<'a>(&'a AtomicUsize);
+
+impl Rng for FailUuid<'_> {
+    fn fill(&self, out: &mut [u8]) -> Result<(), RngError> {
+        assert_eq!(out.len(), 16, "draw the run UUID before any connection id");
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(RngError::new())
+    }
+}
+
+#[test]
 fn closed_owner_cannot_start_another_binding() {
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
