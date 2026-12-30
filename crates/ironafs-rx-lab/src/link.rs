@@ -3,17 +3,15 @@
 
 //! The IPv4 socket as the connection owner's transport.
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 use std::io;
-#[cfg(target_os = "linux")]
-use std::os::fd::AsFd as _;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
 use std::{io::ErrorKind, net::Ipv4Addr};
 
 #[cfg(any(target_os = "linux", test))]
 use ironafs_client::MountEvents;
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use ironafs_client::WaitMount;
 use ironafs_client::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusal, WaitRead};
 use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error, UdpWaitRead};
@@ -146,9 +144,26 @@ pub struct MountLink<'a> {
 #[cfg(unix)]
 impl<'a> MountLink<'a> {
     /// Pairs a bound [`Link`] with borrowed mount device and stop descriptors.
-    #[must_use]
-    pub const fn new(link: Link, device: BorrowedFd<'a>, stop: &'a StopReader) -> Self {
-        Self { link, device, stop }
+    ///
+    /// On Linux, verifies that `O_NONBLOCK` is set on `device`'s open file
+    /// description via [`crate::mount::linux::fd_has_nonblocking`], because
+    /// the mount driver reads the same open file description. On non-Linux
+    /// Unix targets, performs no descriptor check and returns `Ok(Self)`
+    /// because [`Datagram::wait_mount`] always returns
+    /// [`WaitMount::Unsupported`] there.
+    ///
+    /// # Errors
+    ///
+    /// On Linux, returns [`ErrorKind::InvalidInput`] if `O_NONBLOCK` is clear
+    /// on `device`, or the operating system's error if
+    /// `/proc/self/fdinfo/<fd>` cannot be read or parsed. Never returns an
+    /// error on non-Linux Unix targets.
+    pub fn new(link: Link, device: BorrowedFd<'a>, stop: &'a StopReader) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            require_nonblocking_device(crate::mount::linux::fd_has_nonblocking(device))?;
+        }
+        Ok(Self { link, device, stop })
     }
 
     /// The bound UDP port.
@@ -222,6 +237,18 @@ impl Datagram for MountLink<'_> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn require_nonblocking_device(checked: io::Result<bool>) -> io::Result<()> {
+    if checked? {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "mount device must have O_NONBLOCK set",
+        ))
+    }
+}
+
 #[cfg(all(unix, not(target_os = "linux")))]
 fn unsupported_mount_wait(timeout_ms: i64) -> WaitMount {
     let _ = timeout_ms;
@@ -268,6 +295,49 @@ fn resolve_stop(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MountPoll {
+    TimedOut {
+        has_network: bool,
+    },
+    Interrupted,
+    Ready {
+        device: MountEvents,
+        udp: MountEvents,
+        stop: MountEvents,
+        has_network: bool,
+    },
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn map_mount_poll(
+    poll: MountPoll,
+    read_stop: impl FnOnce() -> io::Result<StopRead>,
+) -> Result<WaitMount, ErrorKind> {
+    match poll {
+        MountPoll::TimedOut { has_network: false } => Ok(WaitMount::TimedOut),
+        MountPoll::TimedOut { has_network: true } => Err(ErrorKind::InvalidData),
+        MountPoll::Interrupted => Ok(WaitMount::Interrupted),
+        MountPoll::Ready {
+            device,
+            udp,
+            stop,
+            has_network,
+        } => {
+            if has_network {
+                return Err(ErrorKind::InvalidData);
+            }
+            let stop_byte = resolve_stop(stop, read_stop)?;
+            Ok(WaitMount::Ready {
+                device,
+                udp,
+                stop_byte,
+            })
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn map_mount_wait(
     waited: Result<ironafs_os::PollMount, ironafs_os::PollMountError>,
@@ -283,24 +353,22 @@ fn map_mount_wait(
     };
 
     match waited {
-        Ok(PollMount::TimedOut {
-            network_change: None,
-        }) => Ok(WaitMount::TimedOut),
-        Ok(PollMount::TimedOut {
-            network_change: Some(_),
-        }) => Err(ErrorKind::InvalidData),
-        Ok(PollMount::Interrupted) => Ok(WaitMount::Interrupted),
-        Ok(PollMount::Ready(roles)) => {
-            if roles.network_change.is_some() {
-                return Err(ErrorKind::InvalidData);
-            }
-            let stop_byte = resolve_stop(map_events(roles.stop), read_stop)?;
-            Ok(WaitMount::Ready {
+        Ok(PollMount::TimedOut { network_change }) => map_mount_poll(
+            MountPoll::TimedOut {
+                has_network: network_change.is_some(),
+            },
+            read_stop,
+        ),
+        Ok(PollMount::Interrupted) => map_mount_poll(MountPoll::Interrupted, read_stop),
+        Ok(PollMount::Ready(roles)) => map_mount_poll(
+            MountPoll::Ready {
                 device: map_events(roles.device),
                 udp: map_events(roles.udp),
-                stop_byte,
-            })
-        }
+                stop: map_events(roles.stop),
+                has_network: roles.network_change.is_some(),
+            },
+            read_stop,
+        ),
         Err(PollMountError::InvalidTimeout { .. }) => Err(ErrorKind::InvalidInput),
         Err(PollMountError::Failed(error)) => {
             let kind = error.kind();

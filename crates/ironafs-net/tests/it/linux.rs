@@ -121,15 +121,22 @@ fn wait_mount_quiet_times_out_with_no_network_change_and_rejects_bad_timeouts() 
         );
     }
 
-    let waited = socket.wait_mount(device.as_fd(), stop.as_fd(), 1).unwrap();
-    assert!(
-        matches!(
-            waited,
+    let mut saw_timeout = false;
+    for _ in 0..16 {
+        match socket.wait_mount(device.as_fd(), stop.as_fd(), 1).unwrap() {
             PollMount::TimedOut {
-                network_change: None
-            } | PollMount::Interrupted
-        ),
-        "unexpected quiet mount wait outcome: {waited:?}"
+                network_change: None,
+            } => {
+                saw_timeout = true;
+                break;
+            }
+            PollMount::Interrupted => {}
+            other => panic!("unexpected quiet mount wait outcome: {other:?}"),
+        }
+    }
+    assert!(
+        saw_timeout,
+        "quiet wait_mount did not observe TimedOut within 16 tries"
     );
 }
 

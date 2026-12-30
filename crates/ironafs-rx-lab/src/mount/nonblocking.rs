@@ -33,13 +33,59 @@ pub(crate) fn fdinfo_has_nonblocking(info: &str, flag: i32) -> io::Result<bool> 
     Ok((flags & bit) == bit)
 }
 
-/// Builds the C11 compile-time assertion proving `<fcntl.h>` defines
-/// `O_NONBLOCK` as `int` with value `expected`.
+/// Target architecture asserted by [`c11_o_nonblock_source`].
 #[cfg(test)]
-pub(crate) fn c11_o_nonblock_source(expected: i32) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetArch {
+    X86_64,
+    Aarch64,
+}
+
+/// Target C library asserted by [`c11_o_nonblock_source`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetLibc {
+    Gnu,
+    Musl,
+    Other,
+}
+
+/// Builds the C11 compile-time assertion proving the compiler targets `arch`
+/// and `libc` and `<fcntl.h>` defines `O_NONBLOCK` as `int` with value
+/// `expected`.
+#[cfg(test)]
+pub(crate) fn c11_o_nonblock_source(expected: i32, arch: TargetArch, libc: TargetLibc) -> String {
+    let arch_check = match arch {
+        TargetArch::X86_64 => {
+            "#if !defined(__x86_64__)\n\
+             #error \"the C compiler is not x86_64's: wrong architecture\"\n\
+             #endif\n"
+        }
+        TargetArch::Aarch64 => {
+            "#if !defined(__aarch64__)\n\
+             #error \"the C compiler is not aarch64's: wrong architecture\"\n\
+             #endif\n"
+        }
+    };
+    let libc_check = match libc {
+        TargetLibc::Gnu => {
+            "#if !defined(__GLIBC__)\n\
+             #error \"the C compiler is not glibc's: wrong C library\"\n\
+             #endif\n"
+        }
+        TargetLibc::Musl => {
+            "#if defined(__GLIBC__) || !defined(__DEFINED_ssize_t)\n\
+             #error \"the C compiler is not musl's: wrong C library\"\n\
+             #endif\n"
+        }
+        TargetLibc::Other => "",
+    };
     format!(
         "#define _DEFAULT_SOURCE 1\n\
+         #include <sys/types.h>\n\
          #include <fcntl.h>\n\
+         {arch_check}\
+         {libc_check}\
          _Static_assert(O_NONBLOCK == {expected}, \"O_NONBLOCK value mismatch\");\n\
          _Static_assert(_Generic((O_NONBLOCK), int: 1), \"O_NONBLOCK type mismatch\");\n"
     )

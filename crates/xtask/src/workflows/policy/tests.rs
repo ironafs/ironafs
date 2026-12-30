@@ -114,7 +114,17 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
-        let mount_parent = self_test::without_poll_mount(source).unwrap();
+        let o_nonblock_parent = self_test::without_o_nonblock_abi(source).unwrap();
+        let o_nonblock_parent_oid = Workflow::new(name.into(), o_nonblock_parent.clone())
+            .unwrap()
+            .oid;
+        assert!(reviewed_blob(class, Role::Base, &o_nonblock_parent_oid));
+        assert!(!reviewed_blob(
+            class,
+            Role::Candidate,
+            &o_nonblock_parent_oid
+        ));
+        let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
         let parent_oid = Workflow::new(name.into(), mount_parent.clone())
             .unwrap()
             .oid;
@@ -193,8 +203,8 @@ fn classify_refuses_changed_mount_test_steps() {
         Workflow,
         self_test::{
             LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST, MOUNT_POLL_MIRI_TESTS,
-            MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, POLL_MIRI_TESTS, POLL_NATIVE_TESTS,
-            POLL_SITE, SMALL_READ_CASE, inventory,
+            MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, O_NONBLOCK_ABI_STEP, POLL_MIRI_TESTS,
+            POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
         },
     };
 
@@ -229,6 +239,7 @@ fn classify_refuses_changed_mount_test_steps() {
             (MOUNT_POLL_NATIVE_TESTS, ""),
             (MOUNT_POLL_MIRI_TESTS, ""),
             (MOUNT_POLL_DEVICE_TEST, ""),
+            (O_NONBLOCK_ABI_STEP, ""),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

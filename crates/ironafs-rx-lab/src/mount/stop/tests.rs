@@ -71,13 +71,17 @@ fn stop_watch_latches_wakes_registered_wakers_once_and_enforces_bound() {
     watch.deregister(reg_removed);
 
     let mut extra = Vec::new();
+    let mut live = vec![Arc::clone(&first)];
     for _ in 1..MAX_WAKERS {
+        let waker = CountingWaker::new();
         extra.push(
             watch
-                .register(CountingWaker::new() as Arc<dyn Waker>)
+                .register(Arc::clone(&waker) as Arc<dyn Waker>)
                 .unwrap(),
         );
+        live.push(waker);
     }
+    assert_eq!(live.len(), MAX_WAKERS);
     assert_eq!(
         watch.register(CountingWaker::new() as Arc<dyn Waker>),
         Err(WatchFull)
@@ -86,12 +90,17 @@ fn stop_watch_latches_wakes_registered_wakers_once_and_enforces_bound() {
     watch.fire();
     assert!(watch.is_set());
     assert!(seen_latched.load(Ordering::SeqCst));
-    assert_eq!(first.wakes(), 1);
+    for (index, waker) in live.iter().enumerate() {
+        assert_eq!(waker.wakes(), 1, "live waker {index} after first fire");
+    }
     assert_eq!(removed.wakes(), 0);
 
-    // Firing again is idempotent.
+    // Firing again is idempotent for every registered waker.
     watch.fire();
-    assert_eq!(first.wakes(), 1);
+    for (index, waker) in live.iter().enumerate() {
+        assert_eq!(waker.wakes(), 1, "live waker {index} after second fire");
+    }
+    assert_eq!(removed.wakes(), 0);
 
     watch.deregister(reg_first);
     for reg in extra {
@@ -102,6 +111,103 @@ fn stop_watch_latches_wakes_registered_wakers_once_and_enforces_bound() {
             .register(CountingWaker::new() as Arc<dyn Waker>)
             .is_ok()
     );
+}
+
+struct DeregisterOnDropWaker {
+    watch: Arc<StopWatch>,
+    other: Registration,
+    mutex_was_unlocked: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl Waker for DeregisterOnDropWaker {
+    fn wake(&self) {}
+}
+
+impl Drop for DeregisterOnDropWaker {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+        let unlocked = self.watch.wakers.try_lock().is_ok();
+        self.mutex_was_unlocked.store(unlocked, Ordering::SeqCst);
+        if unlocked {
+            self.watch.deregister(self.other);
+        }
+    }
+}
+
+#[test]
+fn deregister_and_full_register_drop_wakers_after_releasing_mutex() {
+    // Deregistering the sole Arc of a waker whose Drop re-enters deregister.
+    let watch = Arc::new(StopWatch::new());
+    let second = CountingWaker::new();
+    let reg_second = watch
+        .register(Arc::clone(&second) as Arc<dyn Waker>)
+        .unwrap();
+    let mutex_was_unlocked = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let reg_first = watch
+        .register(Arc::new(DeregisterOnDropWaker {
+            watch: Arc::clone(&watch),
+            other: reg_second,
+            mutex_was_unlocked: Arc::clone(&mutex_was_unlocked),
+            dropped: Arc::clone(&dropped),
+        }) as Arc<dyn Waker>)
+        .unwrap();
+
+    watch.deregister(reg_first);
+    assert!(dropped.load(Ordering::SeqCst));
+    assert!(
+        mutex_was_unlocked.load(Ordering::SeqCst),
+        "deregister dropped waker while still holding the watch mutex"
+    );
+    watch.fire();
+    assert_eq!(
+        second.wakes(),
+        0,
+        "re-entrant deregister from Drop must remove the second waker"
+    );
+
+    // Rejecting a registration when full drops the rejected waker outside the mutex.
+    let full_watch = Arc::new(StopWatch::new());
+    let mut regs = Vec::new();
+    let target = CountingWaker::new();
+    let target_reg = full_watch
+        .register(Arc::clone(&target) as Arc<dyn Waker>)
+        .unwrap();
+    regs.push(target_reg);
+    for _ in 1..MAX_WAKERS {
+        regs.push(
+            full_watch
+                .register(CountingWaker::new() as Arc<dyn Waker>)
+                .unwrap(),
+        );
+    }
+
+    let rejected_unlocked = Arc::new(AtomicBool::new(false));
+    let rejected_dropped = Arc::new(AtomicBool::new(false));
+    assert_eq!(
+        full_watch.register(Arc::new(DeregisterOnDropWaker {
+            watch: Arc::clone(&full_watch),
+            other: target_reg,
+            mutex_was_unlocked: Arc::clone(&rejected_unlocked),
+            dropped: Arc::clone(&rejected_dropped),
+        }) as Arc<dyn Waker>),
+        Err(WatchFull)
+    );
+    assert!(rejected_dropped.load(Ordering::SeqCst));
+    assert!(
+        rejected_unlocked.load(Ordering::SeqCst),
+        "full register dropped rejected waker while still holding the watch mutex"
+    );
+    full_watch.fire();
+    assert_eq!(
+        target.wakes(),
+        0,
+        "re-entrant deregister from rejected waker Drop must remove target"
+    );
+    for reg in regs {
+        full_watch.deregister(reg);
+    }
 }
 
 struct ScriptRead(io::Result<usize>);
@@ -304,4 +410,40 @@ fn close_and_drop_latch_fire_watch_write_wake_byte_and_close_stream() {
         assert_eq!(reader.try_read_byte().unwrap(), StopRead::Eof);
         watch.deregister(registration);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_and_close_still_attempt_wake_byte_when_a_waker_unwinds() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct PanickingWaker;
+
+    impl Waker for PanickingWaker {
+        fn wake(&self) {
+            panic!("intentional waker unwind");
+        }
+    }
+
+    // StopWriter::stop must still write the wake byte during unwind.
+    let (reader, mut writer) = channel().unwrap();
+    let watch = reader.watch();
+    let reg = watch.register(Arc::new(PanickingWaker)).unwrap();
+    let unwound = catch_unwind(AssertUnwindSafe(|| writer.stop()));
+    assert!(unwound.is_err(), "waker panic must propagate");
+    assert!(reader.is_stopped());
+    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Byte);
+    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Empty);
+    watch.deregister(reg);
+
+    // StopWriter::close must write exactly one wake byte and close during unwind.
+    let (reader, writer) = channel().unwrap();
+    let watch = reader.watch();
+    let reg = watch.register(Arc::new(PanickingWaker)).unwrap();
+    let unwound = catch_unwind(AssertUnwindSafe(|| writer.close()));
+    assert!(unwound.is_err(), "waker panic must propagate");
+    assert!(reader.is_stopped());
+    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Byte);
+    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Eof);
+    watch.deregister(reg);
 }

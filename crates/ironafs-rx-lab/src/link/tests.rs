@@ -26,6 +26,28 @@ fn non_linux_mount_wait_reports_unsupported() {
 }
 
 #[test]
+fn require_nonblocking_device_accepts_set_and_rejects_clear_or_unreadable() {
+    assert!(require_nonblocking_device(Ok(true)).is_ok());
+    assert_eq!(
+        require_nonblocking_device(Ok(false)).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    for kind in [
+        ErrorKind::NotFound,
+        ErrorKind::PermissionDenied,
+        ErrorKind::InvalidData,
+    ] {
+        assert_eq!(
+            require_nonblocking_device(Err(io::Error::from(kind)))
+                .unwrap_err()
+                .kind(),
+            kind,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn resolve_stop_reads_byte_and_keeps_quiet_without_reading() {
     let quiet = MountEvents::default();
     assert_eq!(
@@ -144,6 +166,64 @@ fn resolve_stop_rejects_eof_hangup_error_invalid_and_read_errors() {
             "{flags:?}"
         );
     }
+}
+
+#[test]
+fn map_mount_poll_translates_quiet_timeout_ready_and_interrupted() {
+    assert_eq!(
+        map_mount_poll(MountPoll::TimedOut { has_network: false }, || {
+            panic!("quiet timeout must not read stop")
+        }),
+        Ok(WaitMount::TimedOut)
+    );
+    assert_eq!(
+        map_mount_poll(MountPoll::TimedOut { has_network: true }, || {
+            panic!("unexpected network timeout must not read stop")
+        }),
+        Err(ErrorKind::InvalidData)
+    );
+    assert_eq!(
+        map_mount_poll(MountPoll::Interrupted, || {
+            panic!("interrupted must not read stop")
+        }),
+        Ok(WaitMount::Interrupted)
+    );
+    let device = MountEvents {
+        readable: true,
+        ..MountEvents::default()
+    };
+    let stop = MountEvents {
+        readable: true,
+        ..MountEvents::default()
+    };
+    assert_eq!(
+        map_mount_poll(
+            MountPoll::Ready {
+                device,
+                udp: MountEvents::default(),
+                stop,
+                has_network: false,
+            },
+            || Ok(StopRead::Byte)
+        ),
+        Ok(WaitMount::Ready {
+            device,
+            udp: MountEvents::default(),
+            stop_byte: true,
+        })
+    );
+    assert_eq!(
+        map_mount_poll(
+            MountPoll::Ready {
+                device,
+                udp: MountEvents::default(),
+                stop,
+                has_network: true,
+            },
+            || panic!("unexpected network ready must not read stop")
+        ),
+        Err(ErrorKind::InvalidData)
+    );
 }
 
 #[cfg(target_os = "linux")]

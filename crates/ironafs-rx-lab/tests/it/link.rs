@@ -693,9 +693,32 @@ fn mount_link_wait_mount_reports_unsupported_off_linux() {
     let (device, _device_peer) = UnixStream::pair().unwrap();
     let (stop_reader, _stop_writer) = stop::channel().unwrap();
     let link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
-    let mut mount = MountLink::new(link, device.as_fd(), &stop_reader);
+    let mut mount = MountLink::new(link, device.as_fd(), &stop_reader).unwrap();
     assert!(!mount.network_change_available());
     assert_eq!(mount.wait_mount(1), Ok(WaitMount::Unsupported));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mount_link_new_rejects_blocking_device_and_accepts_nonblocking_alias() {
+    use std::os::{fd::AsFd as _, unix::net::UnixStream};
+
+    use ironafs_rx_lab::{MountLink, mount::stop};
+
+    let (blocking, _blocking_peer) = UnixStream::pair().unwrap();
+    let (stop_reader, _stop_writer) = stop::channel().unwrap();
+    let link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let err = MountLink::new(link, blocking.as_fd(), &stop_reader).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+
+    // Enabling O_NONBLOCK on the open file description satisfies MountLink::new
+    // through both the original descriptor and a duplicated alias.
+    blocking.set_nonblocking(true).unwrap();
+    let alias = blocking.as_fd().try_clone_to_owned().unwrap();
+    let link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mount = MountLink::new(link, alias.as_fd(), &stop_reader).unwrap();
+    let link = mount.into_link();
+    let _mount = MountLink::new(link, blocking.as_fd(), &stop_reader).unwrap();
 }
 
 #[cfg(target_os = "linux")]
@@ -716,7 +739,7 @@ fn mount_link_wait_mount_wakes_for_device_udp_and_stop_and_reports_stop_failures
     device.set_nonblocking(true).unwrap();
     let (stop_reader, mut stop_writer) = stop::channel().unwrap();
 
-    let mut mount = MountLink::new(receiver, device.as_fd(), &stop_reader);
+    let mut mount = MountLink::new(receiver, device.as_fd(), &stop_reader).unwrap();
     assert!(!mount.network_change_available());
 
     for bad in [0, -1, 251, i64::MAX] {
@@ -727,10 +750,21 @@ fn mount_link_wait_mount_wakes_for_device_udp_and_stop_and_reports_stop_failures
         );
     }
 
-    assert!(matches!(
-        mount.wait_mount(1).unwrap(),
-        WaitMount::TimedOut | WaitMount::Interrupted
-    ));
+    let mut saw_timeout = false;
+    for _ in 0..16 {
+        match mount.wait_mount(1).unwrap() {
+            WaitMount::TimedOut => {
+                saw_timeout = true;
+                break;
+            }
+            WaitMount::Interrupted => {}
+            other => panic!("unexpected quiet mount wait outcome: {other:?}"),
+        }
+    }
+    assert!(
+        saw_timeout,
+        "quiet MountLink::wait_mount did not observe TimedOut within 16 tries"
+    );
 
     // Device readability wakes without consuming the device byte.
     device_peer.write_all(b"d").unwrap();

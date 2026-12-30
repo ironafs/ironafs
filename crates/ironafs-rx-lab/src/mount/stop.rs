@@ -6,11 +6,10 @@
 
 #[cfg(any(unix, test))]
 use std::io::{self, ErrorKind, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd as _, BorrowedFd};
 #[cfg(unix)]
-use std::os::{
-    fd::{AsFd, BorrowedFd},
-    unix::net::UnixStream,
-};
+use std::os::unix::net::UnixStream;
 use std::{
     fmt,
     sync::{
@@ -116,27 +115,41 @@ impl Watch for StopWatch {
     }
 
     fn register(&self, waker: Arc<dyn Waker>) -> Result<Registration, WatchFull> {
-        let mut guard = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(next) = guard.next.checked_add(1) else {
-            return Err(WatchFull);
+        let outcome = {
+            let mut guard = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.next.checked_add(1) {
+                Some(next) => {
+                    let registration = Registration::new(guard.next);
+                    if let Some(slot) = guard.slots.iter_mut().find(|slot| slot.is_none()) {
+                        *slot = Some((registration, waker));
+                        guard.next = next;
+                        Ok(registration)
+                    } else {
+                        Err(waker)
+                    }
+                }
+                None => Err(waker),
+            }
         };
-        let registration = Registration::new(guard.next);
-        let Some(slot) = guard.slots.iter_mut().find(|slot| slot.is_none()) else {
-            return Err(WatchFull);
-        };
-        *slot = Some((registration, waker));
-        guard.next = next;
-        Ok(registration)
+        match outcome {
+            Ok(registration) => Ok(registration),
+            Err(rejected) => {
+                drop(rejected);
+                Err(WatchFull)
+            }
+        }
     }
 
     fn deregister(&self, registration: Registration) {
-        let mut guard = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
-        for slot in &mut guard.slots {
-            if matches!(slot, Some((id, _)) if *id == registration) {
-                *slot = None;
-                return;
-            }
-        }
+        let removed = {
+            let mut guard = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.slots.iter_mut().find_map(|slot| {
+                matches!(slot, Some((id, _)) if *id == registration)
+                    .then(|| slot.take())
+                    .flatten()
+            })
+        };
+        drop(removed);
     }
 }
 
@@ -217,6 +230,19 @@ pub fn channel() -> io::Result<(StopReader, StopWriter)> {
 }
 
 /// Reading half of the nonblocking mount stop channel.
+///
+/// The underlying descriptor is borrowed only inside this crate so callers
+/// cannot alias it and clear its nonblocking file status flag:
+///
+/// ```compile_fail,E0277
+/// use std::os::fd::AsFd;
+/// use ironafs_rx_lab::mount::stop::StopReader;
+///
+/// fn require_as_fd<T: AsFd>(_: &T) {}
+/// fn reject(reader: &StopReader) {
+///     require_as_fd(reader);
+/// }
+/// ```
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct StopReader {
@@ -247,11 +273,10 @@ impl StopReader {
     pub fn try_read_byte(&self) -> io::Result<StopRead> {
         read_one_byte(&self.stream)
     }
-}
 
-#[cfg(unix)]
-impl AsFd for StopReader {
-    fn as_fd(&self) -> BorrowedFd<'_> {
+    /// Borrows the read descriptor inside this crate for Linux mount polling.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn as_fd(&self) -> BorrowedFd<'_> {
         self.stream.as_fd()
     }
 }
@@ -267,6 +292,44 @@ impl AsFd for StopReader {
 pub struct StopWriter {
     stream: Option<UnixStream>,
     watch: Arc<StopWatch>,
+}
+
+#[cfg(unix)]
+struct WakeByteGuard<'a> {
+    stream: &'a mut Option<UnixStream>,
+    attempted: bool,
+    close_after: bool,
+}
+
+#[cfg(unix)]
+impl WakeByteGuard<'_> {
+    fn attempt(&mut self) -> StopWrite {
+        self.attempted = true;
+        let outcome = match self.stream.as_mut() {
+            Some(stream) => match write_one_byte(stream) {
+                StopWrite::Wrote => StopWrite::Wrote,
+                StopWrite::Coalesced => StopWrite::Coalesced,
+                StopWrite::Closed => {
+                    *self.stream = None;
+                    StopWrite::Closed
+                }
+            },
+            None => StopWrite::Closed,
+        };
+        if self.close_after {
+            *self.stream = None;
+        }
+        outcome
+    }
+}
+
+#[cfg(unix)]
+impl Drop for WakeByteGuard<'_> {
+    fn drop(&mut self) {
+        if !self.attempted {
+            let _ = self.attempt();
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -292,27 +355,24 @@ impl StopWriter {
 
     /// Latches stop, signals the watch, and attempts one nonblocking wake byte.
     pub fn stop(&mut self) -> StopWrite {
-        self.watch.fire();
-        let Some(stream) = self.stream.as_mut() else {
-            return StopWrite::Closed;
-        };
-        match write_one_byte(stream) {
-            StopWrite::Wrote => StopWrite::Wrote,
-            StopWrite::Coalesced => StopWrite::Coalesced,
-            StopWrite::Closed => {
-                self.stream = None;
-                StopWrite::Closed
-            }
-        }
+        self.stop_inner(false)
     }
 
     /// Latches stop, signals the watch, attempts one nonblocking wake byte,
     /// and closes the writer descriptor.
     #[must_use]
     pub fn close(mut self) -> StopWrite {
-        let outcome = self.stop();
-        self.stream = None;
-        outcome
+        self.stop_inner(true)
+    }
+
+    fn stop_inner(&mut self, close_after: bool) -> StopWrite {
+        let mut byte = WakeByteGuard {
+            stream: &mut self.stream,
+            attempted: false,
+            close_after,
+        };
+        self.watch.fire();
+        byte.attempt()
     }
 }
 
@@ -320,8 +380,7 @@ impl StopWriter {
 impl Drop for StopWriter {
     fn drop(&mut self) {
         if self.stream.is_some() || !self.watch.is_set() {
-            let _ = self.stop();
-            self.stream = None;
+            let _ = self.stop_inner(true);
         }
     }
 }

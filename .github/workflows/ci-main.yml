@@ -442,6 +442,16 @@ jobs:
         env:
           CC: ${{ matrix.cc || 'cc' }}
         run: cargo --locked xtask check-abi --self-test
+      - name: Prove the lab mount's O_NONBLOCK matches the target's fcntl header
+        env:
+          CC: ${{ matrix.cc || 'cc' }}
+        run: |
+          test=mount::linux::tests::o_nonblock_matches_target_fcntl_header
+          status=0
+          cargo nextest run -p ironafs-rx-lab --lib --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked -E "test(=$test)" > o-nonblock-abi.log 2>&1 || status=$?
+          cat o-nonblock-abi.log
+          test "$status" -eq 0
+          grep -Eq "PASS .* ironafs-rx-lab $test\$" o-nonblock-abi.log
       - name: Compare the musl build's own sites with the copy
         # The production library built for this musl target, its sites read
         # from the files that build compiled (ADR 0005, point 6.7), and a

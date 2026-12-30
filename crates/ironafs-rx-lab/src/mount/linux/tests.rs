@@ -145,8 +145,44 @@ impl Drop for TempDir {
     }
 }
 
-fn c11_check_o_nonblock(dir: &Path, name: &str, expected: i32) -> std::process::Output {
-    let source = super::super::nonblocking::c11_o_nonblock_source(expected);
+fn target_arch() -> super::super::nonblocking::TargetArch {
+    use super::super::nonblocking::TargetArch;
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        TargetArch::X86_64
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        TargetArch::Aarch64
+    }
+}
+
+fn target_libc() -> super::super::nonblocking::TargetLibc {
+    use super::super::nonblocking::TargetLibc;
+
+    #[cfg(target_env = "gnu")]
+    {
+        TargetLibc::Gnu
+    }
+    #[cfg(target_env = "musl")]
+    {
+        TargetLibc::Musl
+    }
+    #[cfg(not(any(target_env = "gnu", target_env = "musl")))]
+    {
+        TargetLibc::Other
+    }
+}
+
+fn c11_check_o_nonblock(
+    dir: &Path,
+    name: &str,
+    expected: i32,
+    arch: super::super::nonblocking::TargetArch,
+    libc: super::super::nonblocking::TargetLibc,
+) -> std::process::Output {
+    let source = super::super::nonblocking::c11_o_nonblock_source(expected, arch, libc);
     let file = dir.join(name);
     fs::write(&file, source).unwrap();
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
@@ -159,20 +195,50 @@ fn c11_check_o_nonblock(dir: &Path, name: &str, expected: i32) -> std::process::
 
 #[test]
 fn o_nonblock_matches_target_fcntl_header() {
+    use super::super::nonblocking::{TargetArch, TargetLibc};
+
     let dir = TempDir::new("o-nonblock-abi");
-    let positive = c11_check_o_nonblock(&dir.0, "positive.c", O_NONBLOCK);
+    let arch = target_arch();
+    let libc = target_libc();
+
+    let positive = c11_check_o_nonblock(&dir.0, "positive.c", O_NONBLOCK, arch, libc);
     assert!(
         positive.status.success(),
-        "O_NONBLOCK ({O_NONBLOCK}) disagreed with <fcntl.h>: {}",
+        "O_NONBLOCK ({O_NONBLOCK}) disagreed with target <fcntl.h> ({arch:?}, {libc:?}): {}",
         String::from_utf8_lossy(&positive.stderr)
     );
 
     // Off-by-one negative control proves the compiler evaluated the header macro.
-    let negative = c11_check_o_nonblock(&dir.0, "negative.c", O_NONBLOCK + 1);
+    let negative = c11_check_o_nonblock(&dir.0, "negative.c", O_NONBLOCK + 1, arch, libc);
     assert!(
         !negative.status.success(),
         "negative control unexpectedly passed for O_NONBLOCK + 1"
     );
+
+    // Wrong-architecture negative control proves the compiler identity check fires.
+    let wrong_arch = match arch {
+        TargetArch::X86_64 => TargetArch::Aarch64,
+        TargetArch::Aarch64 => TargetArch::X86_64,
+    };
+    let bad_arch = c11_check_o_nonblock(&dir.0, "wrong-arch.c", O_NONBLOCK, wrong_arch, libc);
+    assert!(
+        !bad_arch.status.success(),
+        "wrong-architecture control unexpectedly passed for {wrong_arch:?}"
+    );
+
+    // Wrong-libc negative control proves a glibc/musl compiler mismatch fails.
+    let wrong_libc = match libc {
+        TargetLibc::Gnu => Some(TargetLibc::Musl),
+        TargetLibc::Musl => Some(TargetLibc::Gnu),
+        TargetLibc::Other => None,
+    };
+    if let Some(wrong_libc) = wrong_libc {
+        let bad_libc = c11_check_o_nonblock(&dir.0, "wrong-libc.c", O_NONBLOCK, arch, wrong_libc);
+        assert!(
+            !bad_libc.status.success(),
+            "wrong-libc control unexpectedly passed for {wrong_libc:?}"
+        );
+    }
 }
 
 #[test]
