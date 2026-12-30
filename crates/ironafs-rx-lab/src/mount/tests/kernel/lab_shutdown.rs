@@ -27,7 +27,7 @@ fn mount_lab_sigterm_is_a_failed_run_and_detaches() {
     let pid = witnessed_pid(&fixture, "child-pid");
     let mut command = Command::new("/usr/bin/kill");
     command.args(["-TERM", &pid.to_string()]);
-    let signal = CapturedChild::spawn_stderr_in(fixture.root(), &mut command);
+    let signal = fixture.spawn(&mut command, false, true);
     assert!(bounded_output(signal).status.success());
     let output = output_for(parent, EXIT_WAIT);
     assert_eq!(output.status.code(), Some(2), "{output:?}");

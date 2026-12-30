@@ -599,14 +599,14 @@ file: crates/ironafs-rx-lab/src/mount/parent.rs
 anchor: Some(boot_left) => step.min(boot_left),
 change: Some(boot_left) => step.min(boot_left.max(STEP)),
 package: ironafs-rx-lab
-test: mount::parent::tests::f98b_hung_force_command_stops_at_each_bound_and_names_unreaped
+test: mount::parent::tests::cutoff::f98b_hung_force_command_stops_at_each_bound_and_names_unreaped
 
 guard: detach poll keeps its ordinary awake bound
 file: crates/ironafs-rx-lab/src/mount/parent.rs
 anchor: self.limit.saturating_sub(self.elapsed)
 change: self.limit.saturating_sub(self.elapsed).max(STEP)
 package: ironafs-rx-lab
-test: mount::parent::tests::f98c_ordinary_umount_timeout_fails_and_names_unreaped_even_if_lazy_succeeds
+test: mount::parent::tests::ordinary_detach::f98c_ordinary_umount_timeout_fails_and_names_unreaped_even_if_lazy_succeeds
 
 guard: abort is a failed run with a cutoff verdict
 file: crates/ironafs-rx-lab/src/mount/limit.rs
