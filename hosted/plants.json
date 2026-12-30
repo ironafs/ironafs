@@ -50,7 +50,7 @@
     "cases": [
       "mount::tests::kernel::withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request"
     ],
-    "expect": "missing fixture signal returned-to-idle"
+    "expect": "cause: ReceiveError"
   },
   {
     "name": "H7-skip-parent-sigkill",
@@ -212,8 +212,8 @@
   {
     "name": "idle-socket-gap",
     "file": "crates/ironafs-client/src/owner/idle_wait.rs",
-    "old": "pub(super) const IDLE_SLICE: Duration = Duration::from_millis(250);",
-    "new": "pub(super) const IDLE_SLICE: Duration = Duration::from_secs(2);",
+    "old": "            let wake = self.io.wait_mount(ms);",
+    "new": "            let mut wake = self.io.wait_mount(ms);\n            for _ in 0..7 {\n                if wake != Ok(WaitMount::TimedOut) {\n                    break;\n                }\n                wake = self.io.wait_mount(ms);\n            }",
     "cases": [
       "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
     ],
@@ -224,6 +224,16 @@
     "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/idle.rs",
     "old": "fixture.mark(\"quiet-armed\");",
     "new": "fixture.mark(\"quiet-armed\");\n        peers.witness_idle_callback_answer(None);",
+    "cases": [
+      "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
+    ],
+    "expect": "quiet budget:"
+  },
+  {
+    "name": "quiet-late-traffic",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/idle.rs",
+    "old": "        assert_eq!(packets, peers.packet_count(), \"traffic during quiet window\");",
+    "new": "        peers.witness_idle_callback_answer(None);\n        assert_eq!(packets, peers.packet_count(), \"traffic during quiet window\");",
     "cases": [
       "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
     ],
