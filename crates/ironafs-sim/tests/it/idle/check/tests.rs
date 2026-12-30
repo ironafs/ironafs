@@ -196,3 +196,25 @@ fn oracle_refuses_handoff_after_stop() {
     let trace = [time(0), Request(1), Empty, Stop, Handed(1, 0)];
     assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
 }
+
+#[test]
+fn oracle_uses_the_claim_boundary_for_stop_and_deadline() {
+    case();
+    let due = REQUEST_TIME.as_nanos().try_into().unwrap();
+    for after_claim in [Stop, time(due)] {
+        let mut trace = [
+            time(0),
+            Request(1),
+            time(due - 1),
+            Empty,
+            Handed(1, 0),
+            Empty,
+            Claimed,
+            after_claim,
+            Write(1, ResultCode::Value(0), true),
+        ];
+        assert_eq!(check(&trace), Ok(vec![]));
+        trace.swap(6, 7);
+        assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+    }
+}

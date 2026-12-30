@@ -89,6 +89,16 @@ impl Requests {
     }
 }
 
+fn record_loss(lost: &mut Vec<Lost>, unreported: &BTreeSet<u8>, id: u64, version: u8) {
+    let missed: BTreeSet<_> = unreported
+        .range((Excluded(&version), Unbounded))
+        .copied()
+        .collect();
+    if !missed.is_empty() {
+        lost.push(Lost(id, missed));
+    }
+}
+
 pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
     let mut lost = Vec::new();
     let mut unreported = BTreeSet::new();
@@ -101,6 +111,7 @@ pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
     let mut requests = Requests::default();
     let mut reference = None;
     let mut handed = None;
+    let mut claimed = None;
     for (at, observation) in trace.iter().enumerate() {
         match observation {
             Observation::Sample(now) => {
@@ -158,13 +169,19 @@ pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
                 let opening = fresh(empty, previous_sample).is_some();
                 handed = Some((*id, *version, at, opening));
             }
+            Observation::Claimed => {
+                claimed = Some((previous_sample, stopped, fence, last_input, empty));
+            }
             Observation::Write(id, code, _) => {
-                let on_time = requests.finish(*id, previous_sample)?;
+                let (at_claim, stopped_at_claim, fence, last_input, empty) = claimed
+                    .take()
+                    .unwrap_or((previous_sample, stopped, fence, last_input, empty));
+                let on_time = requests.finish(*id, at_claim)?;
                 let (ResultCode::Value(version) | ResultCode::Absent(version)) = code else {
                     continue;
                 };
                 // Unread arrivals after the final empty receive take effect on receipt.
-                if stopped
+                if stopped_at_claim
                     || *version < required
                     || !on_time
                     || !handed.is_some_and(|(sent, minimum, when, opening)| {
@@ -172,19 +189,13 @@ pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
                             && *version >= minimum
                             && when >= fence
                             && opening
-                            && fresh(empty, previous_sample)
+                            && fresh(empty, at_claim)
                                 .is_some_and(|read| when < read && last_input <= read)
                     })
                 {
                     return Err(Violation::StaleClaim(*id));
                 }
-                let missed: BTreeSet<_> = unreported
-                    .range((Excluded(version), Unbounded))
-                    .copied()
-                    .collect();
-                if !missed.is_empty() {
-                    lost.push(Lost(*id, missed));
-                }
+                record_loss(&mut lost, &unreported, *id, *version);
             }
             Observation::Wait(_) | Observation::Location(..) => {}
         }

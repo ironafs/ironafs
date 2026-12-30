@@ -14,7 +14,7 @@ use ironafs_time::{
     AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Stamp, Waited,
 };
 
-use super::{End, MS, ResultCode, Site, check, owner::Inject};
+use super::{End, MS, MountWake, ResultCode, Site, check, owner::Inject};
 
 pub(super) const SERVER: SocketAddr = peer(1, 7000);
 pub(super) const STRANGER: SocketAddr = peer(2, 7000);
@@ -171,6 +171,7 @@ pub(super) struct Wire {
     pub absent: bool,
     pub blocked: Option<Send>,
     pub device_end: Option<End>,
+    pub wake: MountWake,
     pub stop: Option<End>,
     permitted: bool,
     pub action: Option<(Site, Inject)>,
@@ -189,6 +190,7 @@ impl Wire {
             absent: false,
             blocked: None,
             device_end: None,
+            wake: MountWake::Timeout,
             stop: None,
             permitted: true,
             action: None,
@@ -371,6 +373,7 @@ impl Wire {
 
     pub(super) fn write(&mut self, id: u64, code: ResultCode, short: bool) -> bool {
         self.require_sites(&[Site::Settle, Site::Received, Site::Claim]);
+        self.at(Site::Write);
         let _ = self.sample();
         let accepted = !short && self.device_end.is_none();
         self.journal.push(Observation::Write(id, code, accepted));
@@ -407,6 +410,7 @@ pub(super) enum Observation {
     Location(Option<u64>, Option<u64>),
     Drop(u8),
     Handed(u64, u8),
+    Claimed,
     Write(u64, ResultCode, bool),
 }
 

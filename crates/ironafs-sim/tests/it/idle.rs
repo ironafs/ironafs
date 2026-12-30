@@ -32,6 +32,7 @@ enum Site {
     Settle,
     Claim,
     ClaimBatch(usize),
+    Write,
     BeforeWait,
     Pause,
     DuringWait,
@@ -50,8 +51,34 @@ enum End {
     Zero,
     NoDevice,
     DeviceError,
-    SocketClosed,
-    StopChannelClosed,
+    UnsupportedWait,
+    WaitFailed(WaitFailure),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitFailure {
+    DeviceInvalid,
+    UdpHangup,
+    UdpInvalid,
+    StopEof,
+    StopHangup,
+    StopError,
+    StopInvalid,
+    StopRead,
+    Poll,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MountWake {
+    Unsupported,
+    #[default]
+    Timeout,
+    Interrupted,
+    Udp,
+    Device,
+    DeviceError,
+    DeviceHangup,
+    Failed(WaitFailure),
 }
 
 impl End {

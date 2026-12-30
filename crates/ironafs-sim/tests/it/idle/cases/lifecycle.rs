@@ -8,7 +8,7 @@ use ironafs_time::{ClockKind, Waited};
 use std::time::Duration;
 
 use super::*;
-use crate::idle::{End, Site, owner::Inject, wire::question};
+use crate::idle::{End, MountWake, Site, WaitFailure, owner::Inject, wire::question};
 
 #[test]
 fn f94_idle_empty_device_does_not_arm_helper() {
@@ -25,6 +25,45 @@ fn f94_idle_empty_device_does_not_arm_helper() {
 }
 
 #[test]
+fn f94_unsupported_wait_refuses_startup() {
+    case();
+    let mut wire = wire::Wire::new(SEED);
+    wire.wake = MountWake::Unsupported;
+    assert_eq!(Owner::startup(wire).unwrap_err(), End::UnsupportedWait);
+}
+
+#[test]
+fn f94_only_device_readiness_permits_a_receive() {
+    case();
+    let mut owner = start(SEED);
+    for wake in [
+        MountWake::Timeout,
+        MountWake::Udp,
+        MountWake::Interrupted,
+        MountWake::Device,
+    ] {
+        let from = owner.events.len();
+        if wake == MountWake::Udp {
+            owner.wire.push(wire::control(2, 0));
+        }
+        owner.wire.wake = wake;
+        owner.wait(false, None);
+        let events = &owner.events[from..];
+        assert_eq!(
+            events.contains(&Event::At(Site::Device)),
+            wake == MountWake::Device,
+            "{wake:?}"
+        );
+        if wake == MountWake::Udp {
+            assert!(events.contains(&Event::Receive));
+        }
+    }
+    handed(&mut owner);
+    stage(&mut owner);
+    expect_claim(&mut owner, ResultCode::Value(0));
+}
+
+#[test]
 fn f95_late_reply_after_blocked_retry_uses_arrival_deadline() {
     case();
     let mut owner = start(SEED);
@@ -35,11 +74,11 @@ fn f95_late_reply_after_blocked_retry_uses_arrival_deadline() {
     owner.turn();
     assert!(owner.events.contains(&Event::FirstBlocked));
     assert!(owner.wire.answer.is_none());
-    owner.wire.advance(MS * 19_998);
+    owner.wire.advance(MS * 19_948); // The retry is 51 ms before the arrival deadline.
     owner.turn();
     assert!(owner.events.contains(&Event::Handed(1)));
     assert_eq!(owner.boot_deadline(), deadline);
-    owner.wire.advance(MS * 2);
+    owner.wire.advance(MS * 52);
     owner.wire.reply();
     owner.turn();
     expect_claim(&mut owner, ResultCode::TimedOut);
@@ -123,13 +162,16 @@ fn f96a_exhaustion_and_rebind_are_terminal() {
 #[test]
 fn f96b_short_pause_fault_or_doubt_exits_without_another_wait() {
     case();
-    for fault in [
-        Inject::ClockFault(ClockKind::Wall),
-        Inject::Regress(ClockKind::Boot),
+    for (fault, recovery) in [
+        (Inject::ClockFault(ClockKind::Boot), None),
+        (Inject::ClockFault(ClockKind::Awake), None),
+        (Inject::ClockFault(ClockKind::Wall), None),
+        (Inject::ClockFault(ClockKind::Wall), Some(ClockKind::Wall)),
+        (Inject::Regress(ClockKind::Boot), None),
     ] {
         let mut owner = start(SEED);
         owner.wire.action = Some((Site::DuringWait, fault));
-        owner.wire.recover_after_wait = Some(ClockKind::Wall);
+        owner.wire.recover_after_wait = recovery;
         let due = owner
             .wire
             .boot()
@@ -227,6 +269,31 @@ fn f97c_stop_finishes_received_release_or_forget() {
 }
 
 #[test]
+fn f97c_stop_after_claim_keeps_the_single_write() {
+    case();
+    let mut owner = staged();
+    owner.wire.action = Some((Site::Write, Inject::Stop(End::Signal)));
+    owner.claim();
+    assert_eq!(owner.stop, Some(End::Signal));
+    assert_eq!(owner.exit, Some(false));
+    assert!(writes(&owner.events).eq([ResultCode::Value(0)]));
+    assert!(
+        owner
+            .wire
+            .write_outcomes()
+            .eq([(ResultCode::Value(0), true)])
+    );
+    assert!(
+        position(&owner.events, Event::Write(1, ResultCode::Value(0)))
+            < position(&owner.events, Event::SocketClosed)
+    );
+    let before = owner.events.len();
+    owner.begin(Work::Read, false);
+    assert_eq!(owner.events.len(), before);
+    assert_eq!(owner.wire.verdict(), Ok(vec![]));
+}
+
+#[test]
 fn f97d_releases_handle_and_node_holds_before_exit() {
     case();
     let mut owner = start(SEED);
@@ -236,6 +303,10 @@ fn f97d_releases_handle_and_node_holds_before_exit() {
     assert!(
         position(&owner.events, Event::HoldsReleased) < position(&owner.events, Event::Exit(true))
     );
+    let before = owner.events.len();
+    owner.shutdown(End::Signal);
+    assert_eq!(owner.stop, Some(End::NoDevice));
+    assert_eq!(owner.events.len(), before);
 }
 
 #[test]
@@ -254,7 +325,7 @@ fn f97e_uncertain_final_write_is_attempted_once() {
             assert_eq!(owner.stop, Some(End::DeviceError));
         } else {
             owner.begin(work, false);
-            owner.device_end(End::Zero);
+            owner.shutdown(End::Zero);
         }
         assert_eq!(owner.exit, Some(false));
         assert!(owner.events.contains(&Event::SocketClosed));
@@ -269,32 +340,68 @@ fn f97f_device_read_decides_end_after_hint_and_preserves_earlier_stop() {
         (End::Zero, true),
         (End::NoDevice, true),
         (End::DeviceError, false),
-        (End::SocketClosed, false),
-        (End::StopChannelClosed, false),
     ] {
-        for hint in [false, true] {
+        for hint in [
+            None,
+            Some(MountWake::DeviceError),
+            Some(MountWake::DeviceHangup),
+        ] {
             for earlier in [false, true] {
                 let mut owner = start(SEED);
-                if hint {
+                if let Some(wake) = hint {
                     owner.wire.inject(Inject::DeviceEnd(end));
+                    owner.wire.wake = wake;
                 }
                 if earlier {
                     owner.wire.inject(Inject::Stop(End::Signal));
                 }
-                if hint {
-                    let from = owner.events.len();
+                let from = owner.events.len();
+                if hint.is_some() {
                     owner.wait(false, None);
-                    assert!(waits(&owner.events[from..]).next().is_none());
                 } else {
                     owner.device_end(end);
                 }
+                let receives = owner.events[from..]
+                    .iter()
+                    .filter(|event| **event == Event::At(Site::Device));
+                assert_eq!(receives.count(), usize::from(!earlier));
                 assert_eq!(
                     owner.exit,
                     Some(clean && !earlier),
-                    "{end:?}, hint {hint}, earlier {earlier}"
+                    "{end:?}, hint {hint:?}, earlier {earlier}"
                 );
                 assert_eq!(owner.stop, Some(if earlier { End::Signal } else { end }));
             }
+        }
+    }
+}
+
+#[test]
+fn f97f_wait_failures_stop_once_before_device_receive() {
+    case();
+    for failure in [
+        WaitFailure::DeviceInvalid,
+        WaitFailure::UdpHangup,
+        WaitFailure::UdpInvalid,
+        WaitFailure::StopEof,
+        WaitFailure::StopHangup,
+        WaitFailure::StopError,
+        WaitFailure::StopInvalid,
+        WaitFailure::StopRead,
+        WaitFailure::Poll,
+    ] {
+        for stop in [None, Some(End::Signal)] {
+            let mut owner = start(SEED);
+            if let Some(stop) = stop {
+                owner.wire.action = Some((Site::DuringWait, Inject::Stop(stop)));
+            }
+            owner.wire.wake = MountWake::Failed(failure);
+            owner.wait(false, None);
+            assert_eq!(owner.stop, stop.or(Some(End::WaitFailed(failure))));
+            assert_eq!(owner.exit, Some(false));
+            owner.wait(false, None);
+            assert_eq!(waits(&owner.events).count(), 1);
+            assert!(!owner.events.contains(&Event::At(Site::Device)));
         }
     }
 }

@@ -11,9 +11,9 @@ use ironafs_time::{
 };
 
 use super::{
-    End, Event, MS, REQUEST_TIME, ResultCode, SECOND, Site,
+    End, Event, MS, MountWake, REQUEST_TIME, ResultCode, SECOND, Site,
     rx::{self, Incoming, Outgoing},
-    wire::{self, Datagram, Receive, Send, Wire},
+    wire::{self, Datagram, Observation, Receive, Send, Wire},
 };
 
 const IDLE_SLICE: Duration = Duration::from_millis(250);
@@ -111,6 +111,9 @@ impl Owner {
 
     pub(super) fn startup(mut wire: Wire) -> Result<Self, End> {
         let last = wire.sample().map_err(|_| End::Clock)?;
+        if wire.wake == MountWake::Unsupported {
+            return Err(End::UnsupportedWait);
+        }
         let mut owner = Self {
             wire,
             events: Vec::new(),
@@ -673,7 +676,11 @@ impl Owner {
             } else {
                 result
             };
-            if self.write(read.id, result) {
+            self.wire.record(Observation::Claimed);
+            let accepted = self.write(read.id, result);
+            if let Some(end) = self.wire.stop.take() {
+                self.shutdown(end);
+            } else if accepted {
                 self.helper_due = None;
             } else {
                 self.shutdown(End::DeviceError);
@@ -772,13 +779,7 @@ impl Owner {
             self.shutdown(end);
             return;
         }
-        if self
-            .idle_due
-            .checked_duration_since(now.boot)
-            .is_none_or(|left| left <= MS)
-        {
-            self.idle_due = now.boot.checked_add(IDLE_SLICE).unwrap();
-        }
+        self.schedule_idle_receive(now.boot);
         if self.helper_due.is_some_and(|due| now.awake >= due) {
             self.finish(false);
         }
@@ -793,10 +794,7 @@ impl Owner {
             self.dispatch();
             return;
         }
-        if self.pending.is_none()
-            && (self.wire.device_end.is_some()
-                || self.idle_due <= now.boot.checked_add(MS).unwrap())
-        {
+        if self.pending.is_none() && self.idle_due <= now.boot.checked_add(MS).unwrap() {
             self.dispatch();
             return;
         }
@@ -822,26 +820,43 @@ impl Owner {
             self.dispatch();
             return;
         }
-        if left < MS || no_progress {
+        let wake = if left < MS || no_progress {
             self.short_pause(boot, rx_awake);
+            MountWake::Timeout
         } else {
             let interval = u64::try_from(left.as_millis()).unwrap();
             self.events.push(Event::Wait(kind, interval * 1_000_000));
             self.scripted(Site::DuringWait);
-            if self.wire.stop.is_none() {
+            let wake = std::mem::take(&mut self.wire.wake);
+            if wake == MountWake::Timeout && self.wire.stop.is_none() {
                 self.wire.advance(Duration::from_millis(interval));
             }
-        }
+            wake
+        };
         if self.sample(Site::AfterWait).is_some() {
-            self.dispatch();
+            match wake {
+                MountWake::Unsupported => self.shutdown(End::UnsupportedWait),
+                MountWake::Failed(failure) => self.shutdown(End::WaitFailed(failure)),
+                MountWake::Device | MountWake::DeviceError | MountWake::DeviceHangup
+                    if self.pending.is_none() =>
+                {
+                    self.idle_turn();
+                }
+                _ => self.dispatch(),
+            }
         }
     }
 
     fn dispatch(&mut self) {
-        if self.pending.is_none() {
-            self.idle_turn();
-        } else {
-            self.turn();
+        self.turn();
+        if self.pending.is_none() && self.stop.is_none() {
+            self.schedule_idle_receive(self.last.boot);
+        }
+    }
+
+    fn schedule_idle_receive(&mut self, boot: BootInstant) {
+        if self.idle_due <= boot.checked_add(MS).unwrap() {
+            self.idle_due = boot.checked_add(IDLE_SLICE).unwrap();
         }
     }
 
@@ -886,9 +901,9 @@ impl Owner {
         }
     }
 
-    fn shutdown(&mut self, end: End) {
+    pub(super) fn shutdown(&mut self, end: End) {
         if let Some(prior) = self.stop {
-            if end.rank() > prior.rank() {
+            if self.exit.is_none() && end.rank() > prior.rank() {
                 self.stop = Some(end);
             }
             return;
