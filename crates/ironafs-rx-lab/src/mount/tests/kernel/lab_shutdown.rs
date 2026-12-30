@@ -76,10 +76,31 @@ fn mount_lab_watcher_failure_serves_nothing() {
                 .is_some_and(|ids| ids.split_whitespace().all(|id| id == UID.to_string()))),
             "{status}"
         );
+        let pid: u32 = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Pid:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            read_proc_status(pid).is_none(),
+            "watcher parent returned with child {pid} present"
+        );
+        assert_no_detach_complaints(
+            &diagnostic,
+            &[
+                "clock sample failed during detach",
+                "failed to start:",
+                "wait failed:",
+                "kill failed:",
+            ],
+            format_args!("{action}: {output:?}"),
+        );
         println!("{action}: {tasks}{status}");
         if watchers < 2 {
             assert!(
-                diagnostic.contains("watcher startup refused:")
+                diagnostic.contains("socket fixture child failed:")
                     && diagnostic.contains("(os error 11)"),
                 "{action}: {diagnostic}"
             );

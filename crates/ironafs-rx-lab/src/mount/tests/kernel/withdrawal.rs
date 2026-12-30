@@ -6,7 +6,10 @@
 use std::{
     net::UdpSocket,
     os::fd::AsFd as _,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use ironafs_fuse::driver::{IdleProbe, LoopStep, StopCause, serve_direct};
@@ -23,6 +26,7 @@ struct ReceiveGate {
     fixture: Fixture,
     init_accepted: AtomicBool,
     withdrawn: AtomicBool,
+    readable: AtomicBool,
 }
 
 impl Device for ReceiveGate {
@@ -32,6 +36,10 @@ impl Device for ReceiveGate {
         {
             return self.file.receive(out);
         }
+        assert!(
+            self.readable.swap(false, Ordering::Relaxed),
+            "post-INIT receive without device readability from poll"
+        );
         self.fixture.mark("ready-before-read");
         self.fixture.wait_for("request-reaped");
         let result = self.file.receive(out);
@@ -71,10 +79,18 @@ fn withdrawal_server() {
             let poll_device = file.try_clone()?;
             let udp = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
             let (stop, _writer) = stop::channel()?;
+            let gate = Arc::new(ReceiveGate {
+                file,
+                fixture: Fixture::paths(),
+                init_accepted: AtomicBool::new(false),
+                withdrawn: AtomicBool::new(false),
+                readable: AtomicBool::new(false),
+            });
             let signals = Fixture::paths();
             let mut core = Core::new();
+            let poll_gate = gate.clone();
             core.idle_wait = Some(Box::new(move |probe| {
-                if probe == IdleProbe::Empty {
+                if probe == IdleProbe::Empty && signals.signals.join("would-block").exists() {
                     signals.mark("returned-to-idle");
                 }
                 assert!(
@@ -83,6 +99,11 @@ fn withdrawal_server() {
                             .unwrap()
                         {
                             PollMount::Ready(roles) => {
+                                if poll_gate.init_accepted.load(Ordering::Relaxed)
+                                    && roles.device.readable
+                                {
+                                    poll_gate.readable.store(true, Ordering::Relaxed);
+                                }
                                 roles.device.readable
                                     || signals.signals.join("would-block").exists()
                                         && (roles.device.errors.hup || roles.device.errors.err)
@@ -96,17 +117,7 @@ fn withdrawal_server() {
             }));
             let signals = Fixture::paths();
             core.before_answer = Box::new(move || signals.mark("answered-next"));
-            let ended = serve_direct(
-                &ReceiveGate {
-                    file,
-                    fixture: Fixture::paths(),
-                    init_accepted: AtomicBool::new(false),
-                    withdrawn: AtomicBool::new(false),
-                },
-                &mut core,
-                BINDING,
-            )
-            .unwrap();
+            let ended = serve_direct(gate.as_ref(), &mut core, BINDING).unwrap();
             assert!(
                 matches!(
                     ended.stopped.cause,
