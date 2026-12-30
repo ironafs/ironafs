@@ -15,7 +15,6 @@ defaults:
 
 jobs:
   plants:
-    if: false # run 52831712085 measured these on the same program
     name: plants (shard ${{ matrix.shard }}/6)
     permissions:
       contents: read
@@ -72,7 +71,6 @@ jobs:
           retention-days: 7
 
   f98:
-    if: false # run 52831712085 measured these on the same program
     name: f98 (${{ matrix.runner }})
     permissions:
       contents: read

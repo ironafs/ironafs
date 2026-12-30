@@ -340,14 +340,14 @@
     "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/cutoff"
   },
   {
-    "name": "idle-reset-reply-longer",
+    "name": "idle-reset-reply-wrong-status",
     "file": "crates/ironafs-client/src/owner/transport.rs",
     "old": "                rx.prepare(id, now, link, evidence, &mut bytes)",
-    "new": "                rx.prepare(id, now, link, evidence, &mut bytes).map(|length| length.map(|len| len + usize::from(len == 28)))",
+    "new": "                { let made = rx.prepare(id, now, link, evidence, &mut bytes); if matches!(made, Ok(Some(28))) { bytes[22] ^= 1; } made }",
     "cases": [
       "mount::tests::kernel::lab::mount_lab_answers_a_fileserver_call_while_idle"
     ],
-    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel"
+    "expect": "peers.rs"
   },
   {
     "name": "S02-notice-before-pipe",
@@ -370,14 +370,14 @@
     "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
   },
   {
-    "name": "S08-open-failure-ignored",
+    "name": "S08-notice-on-open-failure",
     "file": "crates/ironafs-rx-lab/src/mount/linux.rs",
     "old": "    let device = open_device()?;",
-    "new": "    let device = open_device().or_else(|_| File::open(\"/dev/null\"))?;",
+    "new": "    let device = open_device().inspect_err(|_| { let _ = writeln!(io::stderr().lock(), \"warning: the contents shown by this lab mount are not authenticated\"); })?;",
     "cases": [
       "mount::tests::kernel::lab::lab_notice_follows_validation"
     ],
-    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab.rs"
+    "expect": "not authenticated"
   },
   {
     "name": "S10-mount-failure-ignored",
@@ -387,7 +387,7 @@
     "cases": [
       "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
     ],
-    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+    "expect": "file-target"
   },
   {
     "name": "S12-spawn-failure-wrong-detach",
@@ -397,7 +397,7 @@
     "cases": [
       "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
     ],
-    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+    "expect": "(os error 2)"
   },
   {
     "name": "S19-port-taken-other-port",
@@ -417,7 +417,7 @@
     "cases": [
       "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
     ],
-    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+    "expect": "unix_wait_status(0)"
   },
   {
     "name": "S25-refused-start-hidden",
@@ -427,6 +427,6 @@
     "cases": [
       "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
     ],
-    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+    "expect": "unix_wait_status(0)"
   }
 ]
