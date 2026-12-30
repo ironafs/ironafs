@@ -368,9 +368,8 @@ fn statx_encodes_negative_timestamps() {
         ] {
             let reply = to::<shape::Statx>().statx(&attr, None);
             let mut want = base_bytes.to_vec();
-            want[slot.clone()].copy_from_slice(&expected);
+            want[slot].copy_from_slice(&expected);
             assert_eq!(reply.as_bytes(), want);
-            assert_eq!(reply.as_bytes()[slot], expected);
         }
     }
 }

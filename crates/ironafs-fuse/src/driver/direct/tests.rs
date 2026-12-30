@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use ironafs_test_support::{Flag, ScriptedCore, SeededClock, lock};
 use ironafs_time::{Clock, WallTime};
 use ironafs_vfs::{
-    DirectoryEntry, EntryName, IgnoredExtensions, Listing, Name, NodeKind, ReadData,
-    Reply as VfsReply,
+    Attributes, DirectoryEntry, EntryName, IgnoredExtensions, Listing, Mode, Name, NodeKind,
+    ReadData, Reply as VfsReply,
 };
 
 use super::*;
@@ -1264,21 +1264,28 @@ fn f73_f85_f91_direct_fits_then_applies_exact_kinds_before_encoding() {
 fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
     use Event::*;
 
-    let mut neg = make_attrs(NodeId(10), NodeKind::Directory, 0o755);
-    neg.accessed = None;
-    neg.modified = WallTime::from_unix(-1, 0).unwrap();
-    neg.changed = None;
+    let mut neg_dir = make_attrs(NodeId(10), NodeKind::Directory, 0o755);
+    neg_dir.accessed = None;
+    neg_dir.modified = WallTime::from_unix(-1, 0).unwrap();
+    neg_dir.changed = None;
+    let neg_file = Attributes {
+        node: NodeId(FILE),
+        kind: NodeKind::File,
+        links: 1,
+        mode: Mode::new(0o644).unwrap(),
+        ..neg_dir.clone()
+    };
 
     let (device, mut core) = pair([
         default_init_frame(),
         lookup_frame(2, 1, UID, b"old"),
-        getattr_frame(3, 10, UID, None),
+        getattr_frame(3, FILE, UID, None),
         lookup_frame(4, 1, UID, b"good"),
         opendir_frame(5, DIR, UID, 0),
         readdir_frame(6, DIR, 0, 1, 0, 280),
     ]);
-    core.outcomes.insert(2, Ok(VfsReply::Entry(neg.clone())));
-    core.outcomes.insert(3, Ok(VfsReply::Attributes(neg)));
+    core.outcomes.insert(2, Ok(VfsReply::Entry(neg_dir)));
+    core.outcomes.insert(3, Ok(VfsReply::Attributes(neg_file)));
 
     assert_eq!(
         serve_pair(&device, &mut core).unwrap().reason,
