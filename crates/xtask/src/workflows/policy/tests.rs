@@ -71,20 +71,19 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 
 #[test]
 fn unmerged_workflows_are_refused_in_every_role() {
-    use crate::workflows::{Workflow, self_test::without_namespace_scan};
+    use crate::workflows::{
+        Workflow,
+        self_test::{without_missing_mount_cases, without_namespace_scan},
+    };
 
     let pr_before_scan = Workflow::new(
         "ci.yml".into(),
-        without_namespace_scan(&super::super::self_test::without_missing_mount_cases(PR).unwrap())
-            .unwrap(),
+        without_namespace_scan(&without_missing_mount_cases(PR).unwrap()).unwrap(),
     )
     .unwrap();
     let main_before_scan = Workflow::new(
         "ci-main.yml".into(),
-        without_namespace_scan(
-            &super::super::self_test::without_missing_mount_cases(MAIN).unwrap(),
-        )
-        .unwrap(),
+        without_namespace_scan(&without_missing_mount_cases(MAIN).unwrap()).unwrap(),
     )
     .unwrap();
     for (class, oid) in [
@@ -98,6 +97,24 @@ fn unmerged_workflows_are_refused_in_every_role() {
         ),
         (Classification::Pr, pr_before_scan.oid.as_str()),
         (Classification::Main, main_before_scan.oid.as_str()),
+        // Intermediate PR and main-push workflows.
+        (
+            Classification::Pr,
+            "a95d534522c62fc235537fc3bec36551a3398be1",
+        ),
+        (
+            Classification::Main,
+            "9a63860e4ce75d5e0ae6446b6977555b1e458fdd",
+        ),
+        // Merged and intermediate PR workflows with ci-ok removed.
+        (
+            Classification::Pr,
+            "0ea1ffbe9c254a66576f84dbc7942866e4085487",
+        ),
+        (
+            Classification::Pr,
+            "82e6b0916367253e56811eea38a5b265490fdb01",
+        ),
     ] {
         for role in [
             Role::Base,

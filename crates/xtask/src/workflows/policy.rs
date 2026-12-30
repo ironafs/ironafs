@@ -23,14 +23,11 @@ const PR_BLOBS: &[&str] = &[
 const PR_BASE_BLOBS: &[&str] = &[
     "bbcd06ab6c0345a042d81219b8c1b2cb1e392093",
     "86b8a7770979fde8fe8ea92ed1b12080cb62bd5c",
-    "0ea1ffbe9c254a66576f84dbc7942866e4085487",
     "6d1234b917c7596f79a857f55144335ae1c0048c",
     "2652c561dbf4d9bf6a2c125ab38846bca87ba609",
     "dac2fdbaa8cfa9b997206076675a25eda7f082bb",
     "30b9f8c9565d895ac759b5449a3c4fee49572c7c",
     "1daf7bb121f0cc5b610f3f2505bedcde4f442752",
-    "a95d534522c62fc235537fc3bec36551a3398be1",
-    "82e6b0916367253e56811eea38a5b265490fdb01",
 ];
 const MAIN_BLOB: &str = "75a71d190be98d8eb85f233d7fa65fa9c67dd7e5";
 const MAIN_BASE_BLOBS: &[&str] = &[
@@ -41,7 +38,6 @@ const MAIN_BASE_BLOBS: &[&str] = &[
     "de6d79764d90326f81d3991176d1eba0c466394e",
     "d6d5e6a909dd4e75c5ae43bc8da24e0b90fa7ce1",
     "5cd554e6ee9ec51deb0643bd73c3e82cc9b808a6",
-    "9a63860e4ce75d5e0ae6446b6977555b1e458fdd",
 ];
 const PR_PRIOR_BLOB: &str = "98b9b82fec42eeb181a74c6ab2ad644c57b8a375";
 const MAIN_PRIOR_BLOB: &str = "d59c9fcd8b514bbac3cba6318884ffa496edc15b";
