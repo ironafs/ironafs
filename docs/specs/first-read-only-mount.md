@@ -449,10 +449,9 @@ a server snapshot.
    - Report at confirmation, refusal or the bound. If a sample or wait
      fails, check once without blocking for exit of the detach command
      and child. If failure triggered cutoff, request kill and start
-     detach before that check. Report at once after the check and name
-     any command left unreaped. Always return status 1, “cut off”.
-     Name any unconfirmed detach or unreaped child. Leave reaping to
-     the fixture.
+     detach before that check. Report at once after the check.
+     Always return status 1, “cut off”. Say if detach is unconfirmed.
+     Name any command or child left for the fixture to reap.
    - #554 used a direct forced detach with the server alive and unsignalled.
      While its writer was held, a direct reader got `ECONNABORTED`; a
      later read got `ENOTCONN`, both without bytes (FM23–FM25). Whether
@@ -1860,7 +1859,7 @@ hold a reply buffer of the client itself. Run the
 |---|---|---|
 | F98a model servers | Hold the claimed reply after `check`, as in F97c. Latch the test stop. Write and settle the reply once, then stop before another request | ask `stopped` again before the claimed write |
 | F98a finite model | A helper cutoff can leave the child present at the mark. No service occurs while the write is held. After effective kill, even a whole late return cannot record, serve or send | service while held; allow late service after kill |
-| F98b parent with stubbed child and umount | Keep the child unreapable at the mark. Repeat past the lab end, on a failed sample and on a successful sample with boot doubt. Request kill before force. Doubt drops the lab cap and keeps the awake bound. Fail a sample or wait during detach too. After failure check child and command exit once without blocking. Report status 1 “cut off” and name unconfirmed detach and unreaped processes | wait for child exit; reverse kill and detach; skip force on failed sample; wait on after failure; end the awake wait on boot doubt; apply the lab cap past the end or with boot doubt; wait for the hung command |
+| F98b parent with stubbed child and umount | Keep the child unreapable at the mark. Repeat past the lab end, on a failed sample and on a successful sample with boot doubt. Request kill before force. Doubt drops the lab cap and keeps the awake bound. Fail a sample or wait during detach too. After failure check child and command exit once without blocking. Report status 1 “cut off” and name unconfirmed detach and unreaped processes. Hold the force command past each bound and check that it is named | wait for child exit; reverse kill and detach; skip force on failed sample; wait on after failure; end the awake wait on boot doubt; apply the lab cap past the end or with boot doubt; wait for the hung command; omit its name at the bound |
 | F98c parent with stubs | A clean exit before the mark succeeds with timely detach, including if ordinary umount fails in time and lazy detach succeeds. If ordinary umount times out, report status 1 and name the unreaped command even after lazy detach succeeds. A late exit fails. A child abort reports “cut off”. Early helper failure and unproved detach fail | use detach success as the exit status; skip ordinary detach; lose the timeout failure or the unreaped command name |
 | F98d parent with stubs | Replace the mount ID before the mark and refuse detach. With the original ID, record only its path as the detach target | ignore mount ID; also detach the sibling |
 | F98e outside kernel probe | Withhold a reply page. Run the actual forced-lazy command and record the call and flags and compare them with #554; time the reader result, detach and reaping; test with a kill request while held and separately with the server already dead. Check a sibling read in each case | omit force; also detach the sibling |

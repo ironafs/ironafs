@@ -47,8 +47,9 @@ def report(state, fault):
         success = True
     reason = "cut off" if state.cutoff or state.exited == "aborted" else "failed"
     named_commands = state.unreaped_commands
-    if state.clock_failed and "force" in state.commands and not state.force_ended:
-        named_commands += ("umount --force --lazy",)
+    if "force" in state.commands and not state.force_ended:
+        if fault != "omit unreaped force at bound" or not state.expired:
+            named_commands += ("umount --force --lazy",)
     if fault == "label late exit cutoff" and state.cutoff_due and reason == "failed":
         reason = "cut off"
     return (
@@ -81,9 +82,9 @@ def mount_steps(state, fault):
         return
     if state.cutoff and not state.exited:
         yield "kill takes effect", replace(state, exited="killed")
+    if state.detach == "forced" and not state.force_ended:
+        yield "force command exits", replace(state, force_ended=True)
     if state.clock_failed and state.cutoff:
-        if state.detach == "forced" and not state.force_ended:
-            yield "force command exits", replace(state, force_ended=True)
         if fault == "wait on after failure":
             yield "wait after clock failure", state
         observed = replace(state, reaped=bool(state.exited))
@@ -153,7 +154,7 @@ def mount_steps(state, fault):
         yield "ordinary attempt fails in time", lazy
         yield "ordinary attempt times out", replace(lazy, unreaped_commands=("umount",))
     if state.detach in {"ordinary", "lazy", "forced"}:
-        result = replace(state, confirmed=True, detach="done")
+        result = replace(state, confirmed=True, detach="done", force_ended=state.cutoff)
         outcome = report(result, fault)
         if state.cutoff and not state.boot_cap:
             action = "force confirms without boot cap"
@@ -209,9 +210,9 @@ def mount_rule(before, action, after):
         if after.clock_failed:
             assert action == "check once after clock failure", "missing final nonblocking check"
             assert after.reaped == bool(before.exited), "wrong child exit observation"
-            expected = () if before.force_ended or not after.original else ("umount --force --lazy",)
-        else:
-            expected = after.unreaped_commands
+        expected = after.unreaped_commands
+        if "force" in after.commands and not after.force_ended:
+            expected += ("umount --force --lazy",)
         assert named_commands == expected, "unreaped command not named"
         clean = after.reaped and after.exited == "clean"
         proved = after.confirmed and not after.cutoff_due and clean and not after.unreaped_commands
@@ -414,6 +415,7 @@ if __name__ == "__main__":
             "end awake wait on boot doubt": "boot doubt ended the awake wait",
             "forget timeout failure": "timeout failure lost",
             "omit unreaped command": "unreaped command not named",
+            "omit unreaped force at bound": "unreaped command not named",
             "skip force without boot cap": "parent reported without attempting force",
             "use invalid boot cap": "lab end used without a valid boot cap",
             "unchecked path": "replacement detached",

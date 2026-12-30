@@ -25,8 +25,7 @@ Amended 2026-12-29 (#632): C5, point 5.
 Amended 2026-12-29 (#633): C4, C7, C11 and C27.
 Amended 2026-12-29 (#498): C4 and C37.
 Amended 2026-12-29 (#240): C37, point 1, and O45, point 3.
-Proposed amendment (#555): L7, point 3, and L37, point 1. Owner decision
-and reviews pending.
+Amended 2026-12-29 (#555): L7, point 3, and L37, point 1.
 
 ## Context
 
@@ -654,7 +653,7 @@ invariant.
   its merge. The [review record](../reviews/2026-12-29-498-clock-home.md)
   gives the seats, each round and its dispositions.
 
-- **Proposed (#555): L7.3 and L37.1, both Working.** L7.3 withdraws
+- **Amended 2026-12-29 (#555): L7.3 and L37.1, both Working.** L7.3 withdraws
   “fails every access”. FM26 showed cached reads after abort with a live
   server. The old mount still stays until replacement is ready. L37.1
   replaces the hosted kernel flavour with qualified booted builds:
@@ -662,8 +661,8 @@ invariant.
   [FM22–FM26](../specs/fuse-codec.md#121-observed-behaviour),
   [#554](../reviews/evidence/554/README.md#the-hosted-runners) and
   [#632](../reviews/evidence/632/README.md). The
-  [review record](../reviews/2026-12-29-555-binding-end.md) gives both rounds,
-  the departure and the evidence still owed. Owner approval is due.
+  [review record](../reviews/2026-12-29-555-binding-end.md) gives the rounds,
+  the departure and the evidence still owed. Owner approval: by merge.
   - **Sweep.** Search ADR 0004, L7 and L37, and the old phrases about
     every access, dead mounts and the hosted kernel flavour. Checked
     README.md, the layer Consequences, VFS Q11, the first mount and
