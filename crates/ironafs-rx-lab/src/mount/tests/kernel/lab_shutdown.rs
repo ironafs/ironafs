@@ -6,7 +6,8 @@
 use super::{
     cutoff::{
         MARK_FENCE_MARGIN, assert_cut_off_with, assert_no_detach_complaints,
-        observe_detached_before_end, observe_mark_exit, process_ended, witnessed_pid,
+        observe_detached_before_end, observe_mark_exit, process_ended, remove_witnesses,
+        witnessed_pid,
     },
     lab::{
         assert_failed_socket_run, launch_socket, observe_socket_parent_loss,
@@ -16,6 +17,7 @@ use super::{
     *,
 };
 
+const WATCHER_WITNESSES: &[&str] = &["watcher-tasks", "watcher-status"];
 const EXIT_WAIT: Duration = Duration::from_secs(30);
 // Allow 1.010 s for the identity allowance and 10 s for the witness before the fence.
 const IDLE_PROBE_WINDOW: Duration = Duration::from_secs(13);
@@ -55,7 +57,7 @@ fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
         ("lab-parent-limit-two", 1),
         ("lab-parent-limit-three", 2),
     ] {
-        clear_watcher_witnesses(fixture);
+        remove_witnesses(fixture, WATCHER_WITNESSES);
         // No request is launched, and serve_lab (which starts the helper) is
         // never entered. The two successful watchers remain on their waits.
         let mut parent = Some(launch_socket(fixture, peers, action));
@@ -63,28 +65,7 @@ fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
             let output = retained_output(&mut parent, PARENT_WAIT);
             assert_eq!(output.status.code(), Some(2), "{action}: {output:?}");
             let diagnostic = String::from_utf8_lossy(&output.stderr);
-            let tasks =
-                fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap_or_else(|error| {
-                    panic!("{action}: watcher-tasks: {error}; stderr:\n{diagnostic}")
-                });
-            assert_eq!(
-                tasks.lines().count(),
-                watchers + 1,
-                "{action}: watcher-tasks: {tasks}; stderr:\n{diagnostic}"
-            );
-            assert_eq!(
-                tasks.lines().any(|s| s == "mount-parent"),
-                watchers >= 1,
-                "{action}: watcher-tasks: {tasks}; stderr:\n{diagnostic}"
-            );
-            assert_eq!(
-                tasks.lines().any(|s| s == "mount-mark"),
-                watchers == 2,
-                "{action}: watcher-tasks: {tasks}; stderr:\n{diagnostic}"
-            );
-            let status = fs::read_to_string(fixture.signals.join("watcher-status")).unwrap_or_else(
-                |error| panic!("{action}: watcher-status: {error}; stderr:\n{diagnostic}"),
-            );
+            let (tasks, status, pid) = watcher_witnesses(fixture, watchers, action, &diagnostic);
             assert!(
                 status.lines().any(|line| line
                     .strip_prefix("Uid:")
@@ -92,9 +73,6 @@ fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
                         == vec![UID.to_string(); 4])),
                 "{action}: watcher-status: {status}; stderr:\n{diagnostic}"
             );
-            let pid = watcher_pid(&status).unwrap_or_else(|| {
-                panic!("{action}: malformed watcher PID: {status}; stderr:\n{diagnostic}")
-            });
             assert!(
                 read_proc_status(pid).is_none(),
                 "{action}: watcher parent returned with child {pid} present; stderr:\n{diagnostic}"
@@ -144,20 +122,32 @@ fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
 }
 
 #[track_caller]
-fn clear_watcher_witnesses(fixture: &Fixture) {
-    for name in ["watcher-tasks", "watcher-status"] {
-        if let Err(error) = fs::remove_file(fixture.signals.join(name)) {
-            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{name}: {error}");
-        }
-    }
-}
-
-fn watcher_pid(status: &str) -> Option<u32> {
-    status
+fn watcher_witnesses(
+    fixture: &Fixture,
+    watchers: usize,
+    action: &str,
+    diagnostic: &str,
+) -> (String, String, u32) {
+    let read = |name| {
+        fs::read_to_string(fixture.signals.join(name))
+            .unwrap_or_else(|error| panic!("{action}: {name}: {error}; stderr:\n{diagnostic}"))
+    };
+    let tasks = read("watcher-tasks");
+    let details = format!("{action}: watcher-tasks: {tasks}; stderr:\n{diagnostic}");
+    assert_eq!(tasks.lines().count(), watchers + 1, "{details}");
+    let has = |name| tasks.lines().any(|task| task == name);
+    assert_eq!(has("mount-parent"), watchers >= 1, "{details}");
+    assert_eq!(has("mount-mark"), watchers == 2, "{details}");
+    let status = read("watcher-status");
+    let pid = status
         .lines()
         .find_map(|line| line.strip_prefix("Pid:"))
         .and_then(|pid| pid.trim().parse().ok())
         .filter(|pid| *pid != 0)
+        .unwrap_or_else(|| {
+            panic!("{action}: malformed watcher PID: {status}; stderr:\n{diagnostic}")
+        });
+    (tasks, status, pid)
 }
 
 fn mount_lab_start_failures_serve_nothing(fixture: &Fixture) {
@@ -222,7 +212,7 @@ fn mount_lab_start_failures_serve_nothing(fixture: &Fixture) {
             outside: fixture.outside.clone(),
         };
         if action == "lab-helper-limit" {
-            clear_watcher_witnesses(&row);
+            remove_witnesses(&row, WATCHER_WITNESSES);
         }
         observe_failed_start(&row, &peers, action, |output| {
             assert_failed_start(&row.mount, &peers, output, status, peer_refuses);
@@ -262,12 +252,8 @@ fn mount_lab_start_failures_serve_nothing(fixture: &Fixture) {
 #[track_caller]
 fn assert_helper_failed(fixture: &Fixture, pid: u32, stderr: &str) {
     assert!(stderr.contains("(os error 11)"), "{stderr}");
-    let tasks = fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap();
-    let status = fs::read_to_string(fixture.signals.join("watcher-status")).unwrap();
-    assert_eq!(watcher_pid(&status), Some(pid), "{status}");
-    assert_eq!(tasks.lines().count(), 3, "{tasks}");
-    assert!(tasks.lines().any(|name| name == "mount-parent"), "{tasks}");
-    assert!(tasks.lines().any(|name| name == "mount-mark"), "{tasks}");
+    let (_, status, recorded_pid) = watcher_witnesses(fixture, 2, "lab-helper-limit", stderr);
+    assert_eq!(recorded_pid, pid, "{status}");
 }
 
 #[track_caller]
