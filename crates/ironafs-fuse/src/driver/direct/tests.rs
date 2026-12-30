@@ -1261,7 +1261,7 @@ fn f73_f85_f91_direct_fits_then_applies_exact_kinds_before_encoding() {
 }
 
 #[test]
-fn negative_lookup_refuses_with_eio_discards_reservation_and_keeps_serving() {
+fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
     use Event::*;
 
     let mut neg_entry = make_attrs(NodeId(10), NodeKind::Directory, 0o755);
@@ -1269,14 +1269,21 @@ fn negative_lookup_refuses_with_eio_discards_reservation_and_keeps_serving() {
     neg_entry.modified = WallTime::from_unix(-1, 0).unwrap();
     neg_entry.changed = None;
 
+    let mut neg_attr = make_attrs(NodeId(FILE), NodeKind::File, 0o644);
+    neg_attr.accessed = None;
+    neg_attr.modified = WallTime::from_unix(-1, 0).unwrap();
+    neg_attr.changed = None;
+
     let (device, mut core) = pair([
         default_init_frame(),
         lookup_frame(2, 1, UID, b"old"),
-        lookup_frame(3, 1, UID, b"good"),
-        opendir_frame(4, DIR, UID, 0),
-        readdir_frame(5, DIR, 0, 1, 0, 280),
+        getattr_frame(3, FILE, UID, None),
+        lookup_frame(4, 1, UID, b"good"),
+        opendir_frame(5, DIR, UID, 0),
+        readdir_frame(6, DIR, 0, 1, 0, 280),
     ]);
     core.outcomes.insert(2, Ok(VfsReply::Entry(neg_entry)));
+    core.outcomes.insert(3, Ok(VfsReply::Attributes(neg_attr)));
 
     assert_eq!(
         serve_pair(&device, &mut core).unwrap().reason,
@@ -1289,14 +1296,16 @@ fn negative_lookup_refuses_with_eio_discards_reservation_and_keeps_serving() {
         [
             (80, 0, 1),
             (16, -Errno::EIO.get(), 2),
-            (144, 0, 3),
-            (32, 0, 4),
-            (48, 0, 5),
+            (16, -Errno::EIO.get(), 3),
+            (144, 0, 4),
+            (32, 0, 5),
+            (48, 0, 6),
         ]
     );
     assert_eq!(all_headers.iter().filter(|(_, _, id)| *id == 2).count(), 1);
+    assert_eq!(all_headers.iter().filter(|(_, _, id)| *id == 3).count(), 1);
     let replies = lock(&device.replies);
-    assert_eq!(parse_dirents(&replies[4]), [(1, 1, 0, b"b".to_vec())]);
+    assert_eq!(parse_dirents(&replies[5]), [(1, 1, 0, b"b".to_vec())]);
 
     let events = lock(&device.events);
     assert_eq!(
@@ -1318,9 +1327,9 @@ fn negative_lookup_refuses_with_eio_discards_reservation_and_keeps_serving() {
             Arrive(3),
             Attest(UID),
             Answer(3),
-            Check(Held::Answer),
+            Check(Held::Error),
             Write(3),
-            Settle(Settled::Accepted { entries: 0 }),
+            Settle(Settled::NotAccepted),
             End,
             Receive,
             Arrive(4),
@@ -1332,11 +1341,19 @@ fn negative_lookup_refuses_with_eio_discards_reservation_and_keeps_serving() {
             End,
             Receive,
             Arrive(5),
+            Attest(UID),
             Answer(5),
+            Check(Held::Answer),
+            Write(5),
+            Settle(Settled::Accepted { entries: 0 }),
+            End,
+            Receive,
+            Arrive(6),
+            Answer(6),
             Handle(NodeId(DIR)),
             Budget(280),
             Check(Held::Answer),
-            Write(5),
+            Write(6),
             Settle(Settled::Accepted { entries: 1 }),
             End,
             Receive,
