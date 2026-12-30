@@ -39,6 +39,8 @@ Partly superseded by
 only point 6.5's validator list as extended by ADRs 0008, 0010 and 0017).
 Amended 2026-12-29 (#632): points 1.3, 2, 5.2 and 5.5 (row and sheet 31,
 `linux-poll-mount`, and its glibc link).
+Amended 2026-12-29 (#634): sheets 14–15,
+under [ADR 0020](0020-personal-read-only-mount.md).
 
 ## Context
 
@@ -1057,6 +1059,10 @@ header here. The cell does not replace any platform proof.
     available, the check fails and the withholding decision is
     revisited. `SO_TYPE` (3) and `SOCK_STREAM` (1), of row 13, are
     declared by both libraries.
+    The personal build of [ADR 0020](0020-personal-read-only-mount.md)
+    inherits the device outside this site's socket hand-off. Revisit that
+    choice if the personal launcher cannot qualify inheritance.
+
     *Revisit if* musl's headers or the glibc compatibility lane's
     headers name `SCM_PIDFD`, or a site sets `SO_PASSPIDFD`.
 15. **`linux-mount`.**
@@ -1075,6 +1081,16 @@ header here. The cell does not replace any platform proof.
     *Test:* in a disposable namespace or virtual machine: a mount that
     serves one request; each refusal; a failure without privilege.
     Fuzz classification is `none`. `mount` reads wrapper-owned inputs and the wrapper checks status and errno.
+
+    **Personal profile (#634).** Add a typed shared/lab or
+    personal choice to the wrapper. The shared and lab options above
+    still apply to those callers. The privileged parent of
+    [ADR 0020](0020-personal-read-only-mount.md), decision 4, uses the
+    invoking IDs and the same two mount flags. Its profile omits
+    `allow_other`. The parent owns target checks and mount read-back.
+    Test its options and actual flags, and run ADR 0020's path and
+    delegation cases. Revisit if the options or path proof fails on a
+    candidate kernel.
 
     Sheets 16 to 20 serve the control endpoint (C43, C45, point 1). They
     were approved by the owner for this ADR before any IPC code (owner,
@@ -3399,6 +3415,13 @@ no macOS or Windows component's status: that is the owner's (below).
     before implementation under ADR 0011. The OS bots check the approved
     header mirror and will check the implemented calls by site ID and count.
     The fuzz gate takes the new appendix at implementation (ADR 0018).
+
+- **Amended 2026-12-29 (#634).** At `0f8c46e1`, sheet 15
+  unconditionally adds `allow_other` and sheet 14 describes socket
+  hand-off. [ADR 0020](0020-personal-read-only-mount.md) calls for a typed
+  mount choice and an inherited device with a worker-side privilege drop. See its
+  Review for the sweep.
+  See the [review record](../reviews/2026-12-29-634-personal-mount.md).
 
 - **Amended 2026-12-28 (#626): point 2, sheet 30 (`linux-poll-read`),
   and point 5.2.** The change that implements the row changes one rule of
