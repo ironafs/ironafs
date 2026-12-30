@@ -839,3 +839,100 @@ fn mount_link_wait_mount_wakes_for_device_udp_and_stop_and_reports_stop_failures
         "unexpected closed stop error: {closed_error:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn mount_link_forwards_send_checked_can_wait_read_and_wait_read() {
+    use std::os::{fd::AsFd as _, unix::net::UnixStream};
+
+    use ironafs_client::{SendRefusal, WaitRead};
+    use ironafs_rx_lab::{MountLink, mount::stop};
+
+    let sender_link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let receiver_link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let sender_peer = at(&sender_link);
+    let receiver_peer = at(&receiver_link);
+    let expected_can_wait = receiver_link.can_wait_read();
+
+    let (device, _device_peer) = UnixStream::pair().unwrap();
+    device.set_nonblocking(true).unwrap();
+    let (stop_reader, _stop_writer) = stop::channel().unwrap();
+
+    let mut sender = MountLink::new(sender_link, device.as_fd(), &stop_reader).unwrap();
+    let mut receiver = MountLink::new(receiver_link, device.as_fd(), &stop_reader).unwrap();
+
+    assert_eq!(sender.can_wait_read(), expected_can_wait);
+    assert_eq!(receiver.can_wait_read(), expected_can_wait);
+    assert_eq!(receiver.can_wait_read(), cfg!(target_os = "linux"));
+
+    // Cutoff refusal runs before any UDP send, distinguishing forwarded
+    // send_checked from the trait default (SendRefusal::Destination).
+    let mut cutoff_samples = 0_usize;
+    let refused = sender.send_checked(
+        LOCAL,
+        receiver_peer,
+        b"mount",
+        [receiver_peer, receiver_peer],
+        &mut || {
+            cutoff_samples += 1;
+            Err(SendCutoff::Mark)
+        },
+    );
+    assert_eq!(
+        refused,
+        CheckedSend::Refused(SendRefusal::Cutoff(SendCutoff::Mark))
+    );
+    assert_eq!(cutoff_samples, 1);
+
+    if cfg!(target_os = "linux") {
+        assert!(matches!(
+            receiver.wait_read().unwrap(),
+            WaitRead::TimedOut | WaitRead::Interrupted
+        ));
+    } else {
+        assert_eq!(receiver.wait_read(), Ok(WaitRead::Unsupported));
+    }
+
+    let mut send_samples = 0_usize;
+    let sent = sender.send_checked(
+        LOCAL,
+        receiver_peer,
+        b"mount",
+        [receiver_peer, receiver_peer],
+        &mut || {
+            send_samples += 1;
+            Ok(())
+        },
+    );
+    assert_eq!(
+        sent,
+        CheckedSend::Attempted {
+            result: Io::Accepted(()),
+            cutoff: None,
+        }
+    );
+    assert_eq!(send_samples, 2);
+
+    if cfg!(target_os = "linux") {
+        let mut ready = false;
+        for _ in 0..2_000 {
+            match receiver.wait_read().unwrap() {
+                WaitRead::Ready => {
+                    ready = true;
+                    break;
+                }
+                WaitRead::TimedOut | WaitRead::Interrupted => {}
+                WaitRead::Unsupported => panic!("Linux MountLink::wait_read returned Unsupported"),
+            }
+        }
+        assert!(ready, "Linux MountLink::wait_read did not return Ready");
+    }
+
+    let mut receiver_link = receiver.into_link();
+    let mut bytes = [0; PACKET_MAX + 1];
+    let read = next(&mut receiver_link, &mut bytes);
+    assert_eq!(
+        (read.len, &bytes[..read.len], read.local, read.peer),
+        (5, &b"mount"[..], LOCAL, sender_peer)
+    );
+}

@@ -113,6 +113,51 @@ fn stop_watch_latches_wakes_registered_wakers_once_and_enforces_bound() {
     );
 }
 
+#[test]
+fn stop_watch_latches_before_collecting_wakers() {
+    use std::{sync::Barrier, thread, time::Duration};
+
+    let watch = Arc::new(StopWatch::new());
+    let waker = CountingWaker::new();
+    let reg = watch
+        .register(Arc::clone(&waker) as Arc<dyn Waker>)
+        .unwrap();
+
+    let guard = watch.wakers.lock().unwrap();
+    let started = Arc::new(Barrier::new(2));
+    let fire_watch = Arc::clone(&watch);
+    let fire_started = Arc::clone(&started);
+    let handle = thread::spawn(move || {
+        fire_started.wait();
+        fire_watch.fire();
+    });
+    started.wait();
+
+    for _ in 0..2_000 {
+        if watch.is_set() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let latched_while_locked = watch.is_set();
+    let wakes_while_locked = waker.wakes();
+
+    // Release and join before asserting so a failing plant cannot leave the thread blocked.
+    drop(guard);
+    handle.join().unwrap();
+
+    assert!(
+        latched_while_locked,
+        "StopWatch::fire must set the latch before acquiring the wakers mutex"
+    );
+    assert_eq!(
+        wakes_while_locked, 0,
+        "waker must not run while the wakers mutex is held"
+    );
+    assert_eq!(waker.wakes(), 1);
+    watch.deregister(reg);
+}
+
 struct DeregisterOnDropWaker {
     watch: Arc<StopWatch>,
     other: Registration,
