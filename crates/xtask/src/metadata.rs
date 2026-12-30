@@ -76,6 +76,8 @@ pub(crate) struct Declaration {
     pub(crate) optional: bool,
     /// The features the declaration asks of the dependency.
     pub(crate) features: Vec<String>,
+    /// The target predicate (`cfg(...)` or target triple), if target-specific.
+    pub(crate) target: Option<String>,
     /// The dependency's directory when declared by path.
     pub(crate) path: Option<PathBuf>,
 }
@@ -258,6 +260,11 @@ fn declared(package: &Value) -> Result<Vec<Declaration>, Error> {
         let Some(Value::Bool(optional)) = dependency.get("optional") else {
             return Err(Error::UnexpectedOutput(COMMAND));
         };
+        let target = match dependency.get("target") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(target)) => Some(target.clone()),
+            Some(_) => return Err(Error::UnexpectedOutput(COMMAND)),
+        };
         let path = match dependency.get("path") {
             None | Some(Value::Null) => None,
             Some(Value::String(path)) => Some(PathBuf::from(path)),
@@ -269,6 +276,7 @@ fn declared(package: &Value) -> Result<Vec<Declaration>, Error> {
             name: name.to_owned(),
             optional: *optional,
             features: strings(array(dependency, "features")?)?,
+            target,
             path,
         });
     }

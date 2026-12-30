@@ -5,7 +5,6 @@
 
 //! The lab's own parts through their public interface.
 
-mod clock;
 #[cfg(target_os = "linux")]
 mod lab;
 mod link;

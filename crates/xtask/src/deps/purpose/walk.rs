@@ -80,7 +80,7 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
             continue;
         };
         let mut values = Vec::new();
-        attribute_values(tokens, attr.open + 1, attr.close, &mut values);
+        grammar::attribute_values(tokens, attr.open + 1, attr.close, &mut values);
         for (index, body, conditional) in values {
             if word(body, 0) != Some("doc") {
                 continue;
@@ -914,34 +914,6 @@ fn literal(token: Option<&Token>) -> Option<&str> {
     }
 }
 
-pub(super) fn attribute_values<'a>(
-    tokens: &'a [Token],
-    start: usize,
-    end: usize,
-    values: &mut Vec<(usize, &'a [Token], bool)>,
-) {
-    let mut pending = vec![(start, end, false)];
-    while let Some((start, end, nested)) = pending.pop() {
-        let Some(body) = tokens.get(start..end) else {
-            continue;
-        };
-        if word(body, 0) == Some("cfg_attr")
-            && is_punct(body, 1, '(')
-            && closing(body, 1) == end.checked_sub(start + 1)
-        {
-            let args = grammar::split(tokens, start + 2, end - 1);
-            pending.extend(
-                args.into_iter()
-                    .skip(1)
-                    .rev()
-                    .map(|(from, to)| (from, to, true)),
-            );
-        } else {
-            values.push((start, body, nested));
-        }
-    }
-}
-
 fn attributing_module(tokens: &[Token], mut after: usize) -> Option<usize> {
     while let Some(attr) = grammar::attribute(tokens, after) {
         if attr.inner {
@@ -964,7 +936,7 @@ fn check_attribute<'a>(
     violations: &mut Vec<Site>,
 ) {
     let mut values = Vec::new();
-    attribute_values(tokens, attr.open + 1, attr.close, &mut values);
+    grammar::attribute_values(tokens, attr.open + 1, attr.close, &mut values);
     for (at, body, nested) in values {
         let line = crate::rust_source::line(tokens, at);
         match word(body, 0) {

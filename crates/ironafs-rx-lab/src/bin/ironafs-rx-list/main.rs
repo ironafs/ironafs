@@ -57,12 +57,13 @@ fn main() -> ExitCode {
 mod linux {
     use std::{error::Error, fs::File, io, os::fd::AsFd};
 
-    use ironafs_rx_lab::{Counts, Link, OsTime, Plan, SystemClock, SystemRandom, run};
+    use ironafs_clock::SystemClock;
+    use ironafs_rx_lab::{Counts, Link, Plan, SystemRandom, run};
 
     pub(super) fn list(counts: &mut Counts) -> Result<(), Box<dyn Error>> {
         let plan = Plan::parse(std::env::args_os().skip(1))?;
         let link = Link::bind(plan.local, super::PORT)?;
-        let clock = SystemClock::new(OsTime);
+        let clock = SystemClock::polling();
         // Use a file handle so errors on the descriptor reach the caller.
         let mut out = File::from(io::stdout().as_fd().try_clone_to_owned()?);
         let result;

@@ -19,7 +19,6 @@ use std::{
 
 use ironafs_fuse::{Opcode, driver::Device, init::Negotiated};
 use ironafs_rx_lab::{
-    OsTime, Source as _,
     model::{ENDPOINTS, ModelLink, ModelPressure, Models},
     mount::linux::{ChildIds, ProcessLimit, serve_timed_models},
 };
@@ -144,7 +143,7 @@ impl Device for FixtureDevice<'_> {
                 fs::write(self.signals.join("held"), b"")?;
                 loop {
                     self.limit.check();
-                    OsTime.sleep(Duration::from_millis(1));
+                    ironafs_clock::pause(Duration::from_millis(1));
                 }
             }
             hold(self.signals)?;

@@ -9,11 +9,22 @@ use std::{
     time::Duration,
 };
 
-use ironafs_rx_lab::{Source, SystemClock};
 use ironafs_test_support::Flag;
 use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Stamp, Waited, WallTime};
 
+use super::{Driver, Source, State};
+
 const SECOND: u64 = 1_000_000_000;
+const SAMPLE_LIMIT: u64 = 10_000_000;
+const SLOW: u64 = SAMPLE_LIMIT + 1;
+
+fn queue_slow_sample(script: &Script, mut at: u64, tries: &[u64]) {
+    for &took in tries {
+        script.boots.lock().unwrap().extend([at, at + took]);
+        at += took;
+        script.pass(took);
+    }
+}
 
 /// The three clocks in nanoseconds, moved by the test and by `sleep`.
 #[derive(Clone, Copy)]
@@ -34,7 +45,7 @@ struct Script {
 struct Handle(&'static Script);
 
 impl Script {
-    fn start() -> (&'static Self, SystemClock<Handle>) {
+    fn start() -> (&'static Self, Driver<Handle>) {
         let script: &'static Self = Box::leak(Box::new(Self {
             now: Mutex::new(Now {
                 boot: 500 * SECOND,
@@ -45,7 +56,7 @@ impl Script {
             boots: Mutex::default(),
             slept: Mutex::default(),
         }));
-        (script, SystemClock::new(Handle(script)))
+        (script, Driver::new(Handle(script)))
     }
 
     fn now(&self) -> MutexGuard<'_, Now> {
@@ -101,6 +112,64 @@ fn after(stamp: &Stamp, kind: ClockKind, time: Duration) -> Deadline {
         ClockKind::Boot => Deadline::boot_after(stamp, stamp, time).unwrap(),
         _ => Deadline::awake_after(stamp, stamp, time).unwrap(),
     }
+}
+
+/// Snapshot of counts and history fields that must stay unchanged on overflow.
+#[derive(Debug, PartialEq, Eq)]
+struct Snapshot {
+    doubt_boot: u64,
+    doubt_awake: u64,
+    episodes: u64,
+    failing: bool,
+    boot: Option<ironafs_time::BootInstant>,
+    awake: Option<ironafs_time::AwakeInstant>,
+    last: Option<(
+        ironafs_time::BootInstant,
+        ironafs_time::AwakeInstant,
+        WallTime,
+        i128,
+    )>,
+    broken: bool,
+}
+
+fn snapshot(state: &State) -> Snapshot {
+    Snapshot {
+        doubt_boot: state.doubt.boot,
+        doubt_awake: state.doubt.awake,
+        episodes: state.episodes,
+        failing: state.failing,
+        boot: state.boot,
+        awake: state.awake,
+        last: state
+            .last
+            .map(|sample| (sample.boot, sample.awake, sample.wall, sample.skew)),
+        broken: state.broken,
+    }
+}
+
+#[track_caller]
+fn assert_stayed_failed_after_overflow(
+    script: &Script,
+    clock: &Driver<Handle>,
+    deadline: &Deadline,
+    expected_snapshot: &Snapshot,
+) {
+    assert_eq!(&snapshot(&clock.state()), expected_snapshot);
+    script.now().failing = None;
+    script.pass(SECOND);
+    assert_eq!(clock.boot(), Err(ClockError::new(ClockKind::Boot)));
+    assert_eq!(clock.awake(), Err(ClockError::new(ClockKind::Awake)));
+    assert_eq!(clock.wall(), Err(ClockError::new(ClockKind::Wall)));
+    assert_eq!(clock.sample(), Err(ClockError::new(ClockKind::Boot)));
+    assert_eq!(
+        clock.wait(&Flag::set(), deadline, &Flag::default()),
+        Waited::ClockFailed
+    );
+    assert_eq!(
+        clock.wait(&Flag::set(), deadline, &Flag::set()),
+        Waited::Cancelled
+    );
+    assert_eq!(&snapshot(&clock.state()), expected_snapshot);
 }
 
 #[test]
@@ -223,21 +292,15 @@ fn a_suspend_inside_a_sample_is_counted_and_hides_no_later_one() {
 
 #[test]
 fn a_sample_that_stays_slow_is_an_episode() {
-    const LIMIT: u64 = 10_000_000;
-    const SLOW: u64 = LIMIT + 1;
     for (tries, episodes) in [
-        (&[LIMIT][..], 0),
-        (&[SLOW, SLOW, LIMIT], 0),
+        (&[SAMPLE_LIMIT][..], 0),
+        (&[SLOW, SLOW, SAMPLE_LIMIT], 0),
         (&[SLOW, SLOW, SLOW], 1),
         (&[5 * SECOND; 3], 1),
     ] {
         let (script, clock) = Script::start();
-        let mut at = clock.sample().unwrap().boot.as_nanos();
-        for took in tries {
-            script.boots.lock().unwrap().extend([at, at + took]);
-            at += took;
-            script.pass(*took);
-        }
+        let at = clock.sample().unwrap().boot.as_nanos();
+        queue_slow_sample(script, at, tries);
         let case = format!("{tries:?}");
         assert_eq!(counts(clock.sample().unwrap()), (0, 0, episodes), "{case}");
         assert!(script.boots.lock().unwrap().is_empty(), "{case}");
@@ -355,19 +418,6 @@ fn a_cancelled_wait_reads_no_clock() {
     assert_eq!(counts(clock.sample().unwrap()), (0, 0, 0));
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn the_real_clocks_can_be_sampled_and_waited_on() {
-    let clock = SystemClock::new(ironafs_rx_lab::OsTime);
-    let flag = Flag::default();
-    let first = clock.sample().unwrap();
-    let deadline = after(&first, ClockKind::Awake, Duration::from_millis(5));
-    assert_eq!(clock.wait(&flag, &deadline, &flag), Waited::DeadlinePassed);
-    let second = clock.sample().unwrap();
-    assert!(second.awake.checked_duration_since(first.awake).unwrap() >= Duration::from_millis(5));
-    assert_eq!(second.doubt, first.doubt);
-}
-
 #[test]
 fn single_reads_after_a_step_back_do_not_count_it_again() {
     for kind in [ClockKind::Boot, ClockKind::Awake] {
@@ -396,4 +446,136 @@ fn a_suspend_after_a_step_back_is_still_counted() {
     script.now().boot += 5 * SECOND;
     script.now().wall += 5 * SECOND;
     assert_eq!(counts(clock.sample().unwrap()), (1, 0, 2));
+}
+
+#[test]
+fn overflow_on_failed_read_fails_permanently_without_changing_counts_or_history() {
+    for (label, set_max) in [
+        ("doubt.boot", (u64::MAX, 0, 0)),
+        ("doubt.awake", (0, u64::MAX, 0)),
+        ("episodes", (0, 0, u64::MAX)),
+    ] {
+        for kind in [ClockKind::Boot, ClockKind::Awake, ClockKind::Wall] {
+            let (script, clock) = Script::start();
+            let start = clock.sample().unwrap();
+            let deadline = after(&start, ClockKind::Awake, Duration::from_secs(60));
+            let before = {
+                let mut state = clock.state();
+                state.doubt.boot = set_max.0;
+                state.doubt.awake = set_max.1;
+                state.episodes = set_max.2;
+                snapshot(&state)
+            };
+            script.pass(SECOND);
+            script.now().failing = Some(kind);
+            assert_eq!(
+                clock.sample(),
+                Err(ClockError::new(kind)),
+                "{label} {kind:?}"
+            );
+            assert_stayed_failed_after_overflow(script, &clock, &deadline, &before);
+        }
+    }
+}
+
+#[test]
+fn overflow_on_regression_fails_permanently_without_changing_counts_or_history() {
+    for (label, set_max) in [("doubt.boot", (u64::MAX, 0)), ("episodes", (0, u64::MAX))] {
+        for kind in [ClockKind::Boot, ClockKind::Awake] {
+            for via_sample in [false, true] {
+                let (script, clock) = Script::start();
+                let start = clock.sample().unwrap();
+                let deadline = after(&start, ClockKind::Awake, Duration::from_secs(60));
+                let before = {
+                    let mut state = clock.state();
+                    state.doubt.boot = set_max.0;
+                    state.episodes = set_max.1;
+                    snapshot(&state)
+                };
+                match kind {
+                    ClockKind::Boot => script.now().boot -= 1,
+                    _ => script.now().awake -= 1,
+                }
+                if via_sample {
+                    assert_eq!(
+                        clock.sample(),
+                        Err(ClockError::new(kind)),
+                        "{label} {kind:?} sample"
+                    );
+                } else {
+                    match kind {
+                        ClockKind::Boot => {
+                            assert_eq!(clock.boot(), Err(ClockError::new(ClockKind::Boot)));
+                        }
+                        _ => {
+                            assert_eq!(clock.awake(), Err(ClockError::new(ClockKind::Awake)));
+                        }
+                    }
+                }
+                assert_stayed_failed_after_overflow(script, &clock, &deadline, &before);
+            }
+        }
+    }
+}
+
+#[test]
+fn overflow_on_slow_sample_fails_permanently_without_changing_counts_or_history() {
+    let (script, clock) = Script::start();
+    let start = clock.sample().unwrap();
+    let deadline = after(&start, ClockKind::Boot, Duration::from_secs(60));
+    let before = {
+        let mut state = clock.state();
+        state.episodes = u64::MAX;
+        snapshot(&state)
+    };
+    queue_slow_sample(script, start.boot.as_nanos(), &[SLOW; 3]);
+    assert_eq!(clock.sample(), Err(ClockError::new(ClockKind::Boot)));
+    assert_stayed_failed_after_overflow(script, &clock, &deadline, &before);
+}
+
+#[test]
+fn overflow_on_suspend_or_wall_jump_fails_permanently_without_changing_counts_or_history() {
+    for (label, episodes, boot, wall, expected_kind) in [
+        ("suspend", u64::MAX, 2 * SECOND, 2 * SECOND, ClockKind::Boot),
+        ("wall jump", u64::MAX, 0, 2 * SECOND, ClockKind::Wall),
+        (
+            "suspend and wall jump",
+            u64::MAX - 1,
+            5 * SECOND,
+            0,
+            ClockKind::Wall,
+        ),
+    ] {
+        let (script, clock) = Script::start();
+        let start = clock.sample().unwrap();
+        let deadline = after(&start, ClockKind::Boot, Duration::from_secs(60));
+        let before = {
+            let mut state = clock.state();
+            state.episodes = episodes;
+            snapshot(&state)
+        };
+        script.now().boot += boot;
+        script.now().wall += wall;
+        assert_eq!(
+            clock.sample(),
+            Err(ClockError::new(expected_kind)),
+            "{label}"
+        );
+        assert_stayed_failed_after_overflow(script, &clock, &deadline, &before);
+    }
+}
+
+#[test]
+fn open_failure_episode_at_max_episodes_still_counts_doubt_without_overflowing() {
+    let (script, clock) = Script::start();
+    clock.sample().unwrap();
+    {
+        let mut state = clock.state();
+        state.episodes = u64::MAX;
+        state.failing = true;
+    }
+    script.now().failing = Some(ClockKind::Boot);
+    assert_eq!(clock.sample(), Err(ClockError::new(ClockKind::Boot)));
+    script.now().failing = None;
+    assert_eq!(counts(clock.sample().unwrap()), (1, 1, u64::MAX));
 }

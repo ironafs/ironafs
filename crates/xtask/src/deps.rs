@@ -8,6 +8,8 @@
 //! edition, and every target is in the edition the source checks' token
 //! reader follows.
 
+mod clock;
+pub(crate) use clock::CLOCK_DRIVER;
 mod fault;
 pub(crate) mod pure_source;
 mod purpose;
@@ -65,6 +67,7 @@ pub(crate) const CRATES: &[(&str, Kind)] = &[
     ("ironafs-net", Kind::Driver),
     ("ironafs-gss", Kind::Driver),
     ("ironafs-os", Kind::Driver),
+    ("ironafs-clock", Kind::Driver),
     ("ironafs-disk", Kind::Driver),
     ("ironafs-fuse", Kind::Layer),
     ("ironafs-smb", Kind::Layer),
@@ -146,6 +149,7 @@ const NO_DEPENDENCIES: &[&str] = &["ironafs-time", "ironafs-events"];
 const DRIVER_MAY_USE: &[(&str, &[&str])] = &[
     // ADR 0005, point 1.4: no dependencies, in any dependency table.
     ("ironafs-os", &[]),
+    ("ironafs-clock", &["ironafs-time", "ironafs-os"]),
     ("ironafs-net", &["ironafs-rx", "ironafs-time", "ironafs-os"]),
     ("ironafs-gss", &["ironafs-time", "ironafs-os"]),
     // ADR 0004, C4, point 3: none in the gate-only phase. The driver phase's
@@ -181,6 +185,7 @@ const THIRD_PARTY: ThirdPartyLists<'static> = &[
     ("ironafs-net", &[]),
     ("ironafs-gss", &[]),
     ("ironafs-os", &[]),
+    ("ironafs-clock", &[]),
     ("ironafs-disk", &[]),
     ("ironafs-fuse", &[]),
     ("ironafs-smb", &[]),
@@ -330,6 +335,7 @@ pub(crate) enum DependencyScope {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Violation {
     EmptyWorkspace,
+    Clock(clock::Violation),
     Purpose(purpose::Finding),
     Unclassified(String),
     NotAMember {
@@ -515,6 +521,7 @@ impl fmt::Display for Violation {
     )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Clock(found) => found.fmt(formatter),
             Self::Purpose(found) => found.fmt(formatter),
             Self::EmptyWorkspace => write!(
                 formatter,
@@ -716,7 +723,11 @@ impl fmt::Display for Violation {
 
 /// The kind the crate table gives a crate.
 pub(crate) fn kind_of(name: &str) -> Option<Kind> {
-    CRATES
+    kind_in(CRATES, name)
+}
+
+fn kind_in(crates: &[(&str, Kind)], name: &str) -> Option<Kind> {
+    crates
         .iter()
         .find_map(|(candidate, kind)| (*candidate == name).then_some(*kind))
 }
@@ -777,8 +788,17 @@ fn package<'a>(workspace: &'a Workspace, id: &str) -> Option<&'a Package> {
 /// Checks the crate table and every rule against each crate's transitive
 /// normal and build dependencies, followed through every package of the
 /// resolved graph, workspace member or not.
+#[cfg(test)]
 pub(crate) fn graph_violations(
     workspace: &Workspace,
+    third_party: ThirdPartyLists<'_>,
+) -> Vec<Violation> {
+    graph_violations_with(workspace, CRATES, third_party)
+}
+
+fn graph_violations_with(
+    workspace: &Workspace,
+    crates: &[(&str, Kind)],
     third_party: ThirdPartyLists<'_>,
 ) -> Vec<Violation> {
     if workspace.members.is_empty() {
@@ -803,19 +823,19 @@ pub(crate) fn graph_violations(
         }
     }
     for member in &workspace.members {
-        if kind_of(&member.name).is_none() {
+        if kind_in(crates, &member.name).is_none() {
             violations.push(Violation::Unclassified(member.name.clone()));
         }
     }
     violations.extend(name_violations(workspace));
     for member in &workspace.members {
-        let Some(from_kind) = kind_of(&member.name) else {
+        let Some(from_kind) = kind_in(crates, &member.name) else {
             continue;
         };
         violations.extend(direct_violations(workspace, member, from_kind, third_party));
         violations.extend(declared_edge_violations(workspace, member));
         for (to, via) in walk(workspace, &member.id, &|_| true, true) {
-            let Some(to_kind) = kind_of(&to.name).filter(|_| to.member) else {
+            let Some(to_kind) = kind_in(crates, &to.name).filter(|_| to.member) else {
                 continue;
             };
             if let Some(rule) = broken_rule(&member.name, from_kind, &to.name, to_kind) {
@@ -1415,12 +1435,33 @@ fn check(
     no_tables: &[&str],
     purposes: &purpose::Purposes<'_>,
 ) -> Result<(Vec<Violation>, Vec<PathBuf>), Error> {
-    let mut violations = graph_violations(workspace, third_party);
+    check_with(workspace, CRATES, third_party, no_tables, purposes)
+}
+
+/// As [`check`], with a caller-supplied crate classification table for
+/// self-test fixtures (such as the pre-driver policy or an unlanded crate).
+///
+/// # Errors
+///
+/// Returns an error if a manifest or a source file cannot be read.
+fn check_with(
+    workspace: &Workspace,
+    crates: &[(&str, Kind)],
+    third_party: ThirdPartyLists<'_>,
+    no_tables: &[&str],
+    purposes: &purpose::Purposes<'_>,
+) -> Result<(Vec<Violation>, Vec<PathBuf>), Error> {
+    let mut violations = graph_violations_with(workspace, crates, third_party);
     violations.extend(lint_violations(workspace, OWN_LINTS)?);
     let no_tables: Vec<&str> = no_tables.iter().chain(GATE_ONLY).copied().collect();
     violations.extend(dependency_table_violations(workspace, &no_tables));
     violations.extend(edition_violations(workspace)?);
     violations.extend(fault::violations(workspace));
+    violations.extend(
+        clock::violations(workspace)
+            .into_iter()
+            .map(Violation::Clock),
+    );
     let (found, scanned) = pure_source::scan(workspace)?;
     violations.extend(found);
     violations.extend(

@@ -170,6 +170,7 @@ fn declaration(
     name: &str,
     optional: bool,
     features: &[&str],
+    target: Option<&str>,
 ) -> Declaration {
     Declaration {
         kind: kind.into(),
@@ -177,17 +178,25 @@ fn declaration(
         name: name.into(),
         optional,
         features: features.iter().map(|feature| (*feature).into()).collect(),
+        target: target.map(str::to_owned),
         path: None,
     }
 }
 
 fn a_declarations() -> Vec<Declaration> {
     vec![
-        declaration("normal", "ironafs-b", "bee", false, &["std"]),
-        declaration("dev", "ironafs-c", "ironafs-c", false, &[]),
-        declaration("build", "outside", "outside", false, &[]),
-        declaration("dev", "ironafs-d", "ironafs-d", false, &[]),
-        declaration("normal", "ironafs-d", "ironafs-d", true, &[]),
+        declaration("normal", "ironafs-b", "bee", false, &["std"], None),
+        declaration("dev", "ironafs-c", "ironafs-c", false, &[], None),
+        declaration("build", "outside", "outside", false, &[], None),
+        declaration("dev", "ironafs-d", "ironafs-d", false, &[], None),
+        declaration(
+            "normal",
+            "ironafs-d",
+            "ironafs-d",
+            true,
+            &[],
+            Some("cfg(windows)"),
+        ),
     ]
 }
 
@@ -230,7 +239,14 @@ fn parse_workspace_follows_package_ids_and_keeps_development_edges_apart() {
                         ("std".into(), Vec::new()),
                         ("default".into(), vec!["std".into()]),
                     ],
-                    declarations: vec![declaration("normal", "outside", "outside", false, &[])],
+                    declarations: vec![declaration(
+                        "normal",
+                        "outside",
+                        "outside",
+                        false,
+                        &[],
+                        None
+                    )],
                     ..package("ironafs-b", true, true, &["outside"])
                 },
                 Package {
@@ -278,6 +294,7 @@ fn parse_workspace_rejects_output_without_a_resolved_graph() {
         &METADATA.replace("\"rename\": \"bee\"", "\"rename\": 1"),
         &METADATA.replace("\"optional\": true", "\"optional\": null"),
         &METADATA.replace("\"features\": [\"std\"]", "\"features\": [1]"),
+        &METADATA.replace("\"target\": \"cfg(windows)\"", "\"target\": 1"),
         &METADATA.replace("\"default\": [\"std\"]", "\"default\": \"std\""),
     ] {
         assert!(

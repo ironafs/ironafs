@@ -17,9 +17,10 @@ use std::{
 };
 
 use ironafs_client::{Datagram, MountConfig, Owner};
+use ironafs_clock::SystemClock;
 use ironafs_fuse::driver::Device;
 
-use crate::{OsTime, SystemClock, SystemRandom, model::ModelLink};
+use crate::{SystemRandom, model::ModelLink};
 
 use super::{
     DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner,
@@ -177,14 +178,14 @@ pub fn serving_device(ids: ChildIds) -> io::Result<File> {
 /// Returns an error if the model owner cannot be constructed. Once the process
 /// watchdog starts, the serving lifecycle exits the process after shutdown.
 pub fn serve_models(device: impl Device, ids: ChildIds, link: ModelLink) -> io::Result<Infallible> {
-    run_models(device, ids, link, &SystemClock::new(OsTime), || {})
+    run_models(device, ids, link, &SystemClock::polling(), || {})
 }
 
 fn run_models(
     device: impl Device,
     ids: ChildIds,
     link: ModelLink,
-    clock: &SystemClock<OsTime>,
+    clock: &SystemClock,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
     let second = link.second_volume()?;

@@ -2825,10 +2825,12 @@ The row affects only pure-source checks. Apply three separate rules:
 - Scan every target of every crate, including tests, benchmarks, examples
   and binaries. Only `ironafs-os` and `ironafs-clock` may name
   `ironafs_os::read_clock`. Reject driver re-exports of OS items and public
-  items beyond C37.8. Plant a raw read in an outside test target, reads
-  through a re-export and a wrapper, `pub use ironafs_os::*`, an extra
-  public helper, and a public raw read with a lab caller. The binding
-  tests pass. The Linux-only function stays out of the shared `clippy.toml`.
+  items beyond C37.8. Inside its crate the driver's type has one name, so
+  that the check of its impls need not follow aliases. Plant a raw read in
+  an outside test target, reads through a re-export and a wrapper,
+  `pub use ironafs_os::*`, an extra public helper, and a public raw read
+  with a lab caller. The binding tests pass. The Linux-only function stays
+  out of the shared `clippy.toml`.
 - Clippy and the list catch mistaken or unannounced wall reads or allowances,
   while only review guards against concealment. Check every non-test Cargo
   target by kind (libraries, binaries, examples, benches, build scripts),

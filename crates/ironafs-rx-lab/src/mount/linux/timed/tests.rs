@@ -44,7 +44,7 @@ fn detach_attempt_kills_and_reaps_at_attempt_or_run_deadline() {
                         clock.advance(step).unwrap();
                     }
                 } else {
-                    OsTime.sleep(step);
+                    pause(step);
                 }
             },
         );

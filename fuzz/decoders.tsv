@@ -11,6 +11,7 @@ crate	ironafs-budget	none	Counts reserved and returned bytes; it reads no input 
 crate	ironafs-cache	none	Holds no decoder of input from outside the process: StorePath validates names IronAFS writes in its own state directory.
 crate	ironafs-cli	none	Prints its version and reads no input.
 crate	ironafs-client	none	Routes datagrams through the Rx decoders and checks the Rx prefix for the fileserver fence.
+crate	ironafs-clock	none	Wraps the operating system's monotonic clocks and wall time behind the Clock interface; reads no external bytes.
 crate	ironafs-config	decoders
 crate	ironafs-crypto	none	No decoder. SHA-256 and HMAC-SHA-256 share a split property.
 crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only counts server bytes and keeps none of them.

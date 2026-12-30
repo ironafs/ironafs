@@ -37,6 +37,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironafs-clock"
+version = "0.0.0"
+dependencies = [
+ "ironafs-os",
+ "ironafs-test-support",
+ "ironafs-time",
+]
+
+[[package]]
 name = "ironafs-config"
 version = "0.0.0"
 dependencies = [
@@ -104,6 +113,7 @@ name = "ironafs-rx-lab"
 version = "0.0.0"
 dependencies = [
  "ironafs-client",
+ "ironafs-clock",
  "ironafs-config",
  "ironafs-fuse",
  "ironafs-net",

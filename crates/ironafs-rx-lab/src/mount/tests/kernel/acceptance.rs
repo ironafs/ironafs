@@ -19,7 +19,6 @@ use ironafs_test_support::lock;
 
 use super::*;
 use crate::{
-    OsTime, SystemClock,
     model::{KernelActions, ModelLink, Models},
     mount::linux::{mount_entries_at, serve_models},
 };
@@ -282,7 +281,7 @@ pub(super) fn boot(fixture: &Fixture, action: &str) -> Child {
     let mut parent = Fixture::parent(action);
     // A permitted operation on the mounted filesystem prompts deferred INIT.
     fixture.wait_until_mounted();
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     let until = awake_until(&clock, INIT_WAIT);
     assert_success(&output_until(fixture.stat(), &clock, until));
     let signal = fixture.signals.join("mounted");
@@ -1344,7 +1343,7 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
     fixture.wait_for_signal("first-open", REQUEST_WAIT);
     fixture.wait_for_signal("second-open", REQUEST_WAIT);
     fixture.mark("silence");
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     let started = clock.awake().unwrap();
     fixture.mark("first-go");
     fixture.wait_for("silent-read");
@@ -1382,7 +1381,7 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
 #[track_caller]
 fn within_queue_bound(
     child: Child,
-    clock: &SystemClock<OsTime>,
+    clock: &SystemClock,
     started: ironafs_time::AwakeInstant,
     bound: Duration,
 ) -> Output {

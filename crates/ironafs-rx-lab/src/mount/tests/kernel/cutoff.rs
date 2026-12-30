@@ -91,7 +91,7 @@ fn timed_reader(fixture: &Fixture, action: &str) -> Child {
 #[track_caller]
 fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut Child>) {
     let pid = witnessed_pid(fixture, "child-pid");
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     let mark = BootDeadline::at(fixture.sending_mark().unwrap());
     // The 13–14 s window starts after a 10.24 s drain at 10 ms per receive
     // and ends before the paced drain's 15.36 s minimum.
@@ -159,7 +159,7 @@ fn timed_child(
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn refuses_invalid_handoffs_before_start_and_aborts_without_a_core() {
     let fixture = Fixture::new();
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     let times = crate::mount::RunTimes::new(&clock, crate::mount::RunMode::Models).unwrap();
     let output = output_for(
         timed_child(
@@ -294,7 +294,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn destroy_reply_is_subject_to_the_mark() {
     let fixture = Fixture::new();
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     let now = clock.boot().unwrap().as_nanos();
     let (test, device) = UnixDatagram::pair().unwrap();
     test.set_read_timeout(Some(WITNESS_WAIT)).unwrap();
@@ -442,7 +442,7 @@ pub(super) fn assert_parent_loss(
     pid: u32,
     action: &str,
 ) -> (bool, AwakeInstant, AwakeInstant, AwakeInstant) {
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     assert!(!process_ended(pid));
     let kill_started = clock.awake().unwrap();
     parent.kill().unwrap();

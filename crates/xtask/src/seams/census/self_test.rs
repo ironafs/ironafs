@@ -6,16 +6,16 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::super::{CHECK, run_workspace};
+use super::super::{CHECK, run_in_fresh_dir, run_workspace};
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
 use crate::{Command, Error};
 
 const CASE: &str = "written implementations in a Cargo workspace";
 const IMPLEMENTATIONS: &[&str] = &[
+    "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate | impl Clock for Double | crates/ironafs-test-support/src/lib.rs:3",
+    "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate | impl Clock for Second | crates/ironafs-test-support/src/lib.rs:5",
     "check-seams: implementation ironafs-time::Clock | ironafs-time | test:double | crate | impl Clock for Double | crates/ironafs-time/tests/double.rs:3",
-    "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate | impl Clock for Double | crates/outside-role/src/lib.rs:3",
-    "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate | impl Clock for Second | crates/outside-role/src/lib.rs:5",
 ];
 const DECLARATIONS: &[&str] = &[
     "check-seams: declaration ironafs-time::Clock | crates/ironafs-time/src/seam.rs:1",
@@ -25,11 +25,7 @@ const DECLARATIONS: &[&str] = &[
 ];
 
 pub(in crate::seams) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, "check-seams-census")?;
-    let result = plants(&dir);
-    let cleanup = fixture::remove_dir(&dir);
-    result?;
-    cleanup?;
+    run_in_fresh_dir(target_dir, "check-seams-census", plants)?;
     writeln!(output, "check-seams --self-test: verified exact source identities, addition, same-count substitution, and a missing seam home")
         .map_err(Error::io("report seam census self-test"))
 }
@@ -72,7 +68,9 @@ fn plants(dir: &Path) -> Result<(), Error> {
         ));
     }
 
-    let file = workspace.root.join("crates/outside-role/src/lib.rs");
+    let file = workspace
+        .root
+        .join("crates/ironafs-test-support/src/lib.rs");
     let initial =
         std::fs::read_to_string(&file).map_err(Error::path_io("read fixture source", &file))?;
     fixture::write_file(
@@ -80,20 +78,27 @@ fn plants(dir: &Path) -> Result<(), Error> {
         &format!("{initial}struct Third;\nimpl Clock for Third {{}}\n"),
     )?;
     let output = census_output(&workspace)?;
-    let third = "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate | impl Clock for Third | crates/outside-role/src/lib.rs:7";
-    if implementation_rows(&output) != [IMPLEMENTATIONS, &[third]].concat() {
+    let third = "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate | impl Clock for Third | crates/ironafs-test-support/src/lib.rs:7";
+    if implementation_rows(&output)
+        != [
+            IMPLEMENTATIONS.first().copied().unwrap_or_default(),
+            IMPLEMENTATIONS.get(1).copied().unwrap_or_default(),
+            third,
+            IMPLEMENTATIONS.get(2).copied().unwrap_or_default(),
+        ]
+    {
         return Err(failure("adding an implementation", &output));
     }
 
     fixture::write_file(&file, &initial.replace("Second", "Updated"))?;
     let output = census_output(&workspace)?;
     let rows = implementation_rows(&output);
-    let changed = "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate | impl Clock for Updated | crates/outside-role/src/lib.rs:5";
+    let changed = "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate | impl Clock for Updated | crates/ironafs-test-support/src/lib.rs:5";
     if rows
         != [
             IMPLEMENTATIONS.first().copied().unwrap_or_default(),
-            IMPLEMENTATIONS.get(1).copied().unwrap_or_default(),
             changed,
+            IMPLEMENTATIONS.get(2).copied().unwrap_or_default(),
         ]
         || rows == IMPLEMENTATIONS
     {
@@ -129,6 +134,15 @@ pub(in crate::seams) fn census_output(workspace: &Workspace) -> Result<String, E
     String::from_utf8(output).map_err(|_| Error::UnexpectedOutput(CHECK))
 }
 
+#[cfg(test)]
+pub(in crate::seams) fn census_report_only(workspace: &Workspace) -> Result<String, Error> {
+    let mut files = super::super::workspace_files(workspace)?;
+    let inventory = super::collect(workspace, &files.canonical_root, &mut files.sources)?;
+    let mut output = Vec::new();
+    inventory.write(&mut output)?;
+    String::from_utf8(output).map_err(|_| Error::UnexpectedOutput(CHECK))
+}
+
 pub(in crate::seams) fn implementation_rows(output: &str) -> Vec<&str> {
     output
         .lines()
@@ -161,9 +175,9 @@ pub(in crate::seams) fn census_fixture() -> Fixture {
         "tests/double.rs",
         Some("use ironafs_time::Clock;\nstruct Double;\nimpl Clock for Double {}\n"),
     );
-    fixture.add_crate("outside-role", &["ironafs-time"]);
+    fixture.add_crate("ironafs-test-support", &["ironafs-time"]);
     fixture.file(
-        "outside-role",
+        "ironafs-test-support",
         "src/lib.rs",
         Some("use ironafs_time::Clock;\nstruct Double;\nimpl Clock for Double {}\nstruct Second;\nimpl Clock for Second {}\n"),
     );

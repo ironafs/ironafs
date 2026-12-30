@@ -340,7 +340,7 @@ impl Peers {
     pub(super) fn queue_idle(&self) {
         let file_port = self.sockets[1].local_addr().unwrap().port();
         let ready = lock(&self.trace).identity_allowance_ready(file_port);
-        let clock = SystemClock::new(OsTime);
+        let clock = SystemClock::polling();
         loop {
             let left = ready.remaining(clock.boot().unwrap());
             if left.is_zero() {
@@ -362,7 +362,7 @@ impl Peers {
     }
 
     pub(super) fn fence_before_mark(&mut self, mark: BootInstant) {
-        let clock = SystemClock::new(OsTime);
+        let clock = SystemClock::polling();
         let fence_at = BootDeadline::at(mark);
         let margin = Duration::from_millis(20);
         loop {
@@ -465,7 +465,7 @@ fn record(
     stop: &AtomicBool,
     file_silent: &AtomicBool,
 ) {
-    let clock = SystemClock::new(OsTime);
+    let clock = SystemClock::polling();
     let mut bytes = [0; PACKET_MAX + 1];
     let [_, file] = ENDPOINTS;
     let address = socket.local_addr().unwrap();
