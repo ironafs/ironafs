@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use ironafs_time::{AwakeInstant, BootDeadline, Clock, ClockError, Stamp};
+use ironafs_time::{AwakeInstant, BootDeadline, BootInstant, Clock, ClockError, Stamp};
 
 use super::limit::{
     ChildEnd, RunTimes, RunVerdict, STEP, SampleFault, clean_sample, write_final_diagnostic,
@@ -378,40 +378,73 @@ pub(super) struct ParentReport {
     pub(super) detach: DetachOutcome,
 }
 
+/// Awake and boot readings taken together, each present or absent.
+#[derive(Clone, Copy, Debug)]
+struct ClockReadings {
+    awake: Option<AwakeInstant>,
+    boot: Option<BootInstant>,
+}
+
+impl ClockReadings {
+    fn from_stamp(stamp: Stamp) -> Self {
+        Self {
+            awake: Some(stamp.awake),
+            boot: Some(stamp.boot),
+        }
+    }
+
+    /// Prefers a full sample; on failure, reads awake and boot one by one.
+    fn sample(clock: &dyn Clock) -> (Result<Stamp, ClockError>, Self) {
+        match clock.sample() {
+            Ok(stamp) => (Ok(stamp), Self::from_stamp(stamp)),
+            Err(error) => (
+                Err(error),
+                Self {
+                    awake: clock.awake().ok(),
+                    boot: clock.boot().ok(),
+                },
+            ),
+        }
+    }
+}
+
 /// Awake wait budget shared by both detach paths.
 ///
-/// Tracks one elapsed figure: a sleep adds its step to it, and once a good
-/// awake reading establishes an origin `(start, charged_at_start)`, later
-/// readings raise elapsed to `charged_at_start + (now - start)` without ever
-/// lowering it. So a step is never counted twice, time seen before a clock
-/// failure is never lost, and time charged before a late recovery is kept.
-/// An oversleep hidden behind an awake clock that goes back is a recorded limit.
-/// If both awake and boot clocks fail across launch, nothing can measure that
-/// launch interval (a recorded limit).
+/// An attempt takes its start readings before the launch. Each observation
+/// raises elapsed to at least the awake difference when both awake readings
+/// exist, else the boot difference when both boot readings exist. A clock that
+/// goes back gives no difference, a sleep adds its step, and elapsed never
+/// decreases. Boot time counts a suspend, so falling back to it can only
+/// charge more time, never less.
+///
+/// When neither clock could be read before the launch, only sleeps are counted.
+/// An oversleep behind an awake clock that goes back is not measured.
 #[derive(Clone, Copy, Debug)]
 struct WaitBudget {
     limit: Duration,
-    origin: Option<(AwakeInstant, Duration)>,
+    start: ClockReadings,
     elapsed: Duration,
 }
 
 impl WaitBudget {
-    fn new(limit: Duration, start: Option<AwakeInstant>) -> Self {
+    fn new(limit: Duration, start: ClockReadings) -> Self {
         Self {
             limit,
-            origin: start.map(|start| (start, Duration::ZERO)),
+            start,
             elapsed: Duration::ZERO,
         }
     }
 
-    fn observe(&mut self, awake: Option<AwakeInstant>) {
-        let Some(now) = awake else { return };
-        let Some((start, charged_at_start)) = self.origin else {
-            self.origin = Some((now, self.elapsed));
-            return;
+    fn observe(&mut self, now: ClockReadings) {
+        let seen = if let (Some(start), Some(now)) = (self.start.awake, now.awake) {
+            now.checked_duration_since(start)
+        } else if let (Some(start), Some(now)) = (self.start.boot, now.boot) {
+            now.checked_duration_since(start)
+        } else {
+            None
         };
-        if let Some(observed) = now.checked_duration_since(start) {
-            self.elapsed = self.elapsed.max(charged_at_start.saturating_add(observed));
+        if let Some(seen) = seen {
+            self.elapsed = self.elapsed.max(seen);
         }
     }
 
@@ -479,6 +512,85 @@ impl<O: ParentOps> DetachContext<'_, O> {
             outcome.notes.push("mount remains after detach".into());
             outcome.status = DetachStatus::Unconfirmed;
         }
+    }
+
+    /// Samples the clock on the cutoff path. Observes any readable fallback
+    /// clock before returning `None` on sample failure.
+    fn sample_cutoff(
+        &self,
+        budget: &mut WaitBudget,
+        cap_by_end: &mut bool,
+        outcome: &mut DetachOutcome,
+    ) -> Option<CutoffSample> {
+        let (sample, readings) = ClockReadings::sample(self.clock);
+        budget.observe(readings);
+        let now = match sample {
+            Ok(now) => now,
+            Err(error) => {
+                if budget.expired() {
+                    outcome.timed_out = true;
+                }
+                outcome
+                    .notes
+                    .push(format!("clock sample failed during detach: {error}"));
+                return None;
+            }
+        };
+        if now.doubt.boot != 0 {
+            *cap_by_end = false;
+        }
+        let boot_left = (*cap_by_end).then(|| self.end.remaining(now.boot));
+        let step = budget.step(boot_left);
+        if step.is_zero() {
+            outcome.timed_out = true;
+        }
+        let before_end = now.doubt.boot == 0 && !self.end.has_passed(now.boot);
+        Some(CutoffSample { step, before_end })
+    }
+
+    /// Samples the clock for ordinary detach, recording the first clock error
+    /// once. Returns `true` only on a clean full sample within budget.
+    fn observe_ordinary(
+        &self,
+        budget: &mut WaitBudget,
+        outcome: &mut DetachOutcome,
+        clock_error_noted: &mut bool,
+    ) -> bool {
+        let (sample, readings) = ClockReadings::sample(self.clock);
+        budget.observe(readings);
+        let clean = match sample {
+            Ok(now) => now.doubt.awake == 0,
+            Err(error) => {
+                note_ordinary_clock_error(outcome, clock_error_noted, error);
+                false
+            }
+        };
+        if budget.expired() {
+            outcome.timed_out = true;
+            return false;
+        }
+        clean
+    }
+
+    fn finish_ordinary(
+        &self,
+        all_in_time: bool,
+        outcome: &mut DetachOutcome,
+        clock_error_noted: &mut bool,
+    ) {
+        let before_end = match clean_sample(self.clock) {
+            Ok(now) => !self.end.has_passed(now.boot),
+            Err(SampleFault::Read(error)) => {
+                note_ordinary_clock_error(outcome, clock_error_noted, error);
+                false
+            }
+            Err(SampleFault::Doubt | SampleFault::Handoff) => false,
+        };
+        outcome.proved_before_end = matches!(outcome.status, DetachStatus::Confirmed) && before_end;
+        outcome.timely = all_in_time
+            && !outcome.timed_out
+            && outcome.unreaped.is_empty()
+            && outcome.proved_before_end;
     }
 }
 
@@ -561,7 +673,8 @@ fn cutoff_detach<O: ParentOps>(
             None
         }
     };
-    let mut budget = trigger_stamp.map(|stamp| WaitBudget::new(ctx.wait, Some(stamp.awake)));
+    let mut budget =
+        trigger_stamp.map(|stamp| WaitBudget::new(ctx.wait, ClockReadings::from_stamp(stamp)));
 
     // Request SIGKILL first and start forced detach without waiting for child exit.
     if let Err(error) = child.kill() {
@@ -589,9 +702,9 @@ fn cutoff_detach<O: ParentOps>(
             && let (Some(stamp), Some(budget)) = (trigger_stamp, budget.as_mut())
         {
             let mut cap_by_end = stamp.doubt.boot == 0 && !ctx.end.has_passed(stamp.boot);
-            outcome.proved_before_end =
-                sample_cutoff_bound(ctx.clock, ctx.end, budget, &mut cap_by_end, &mut outcome)
-                    .is_some_and(|sample| sample.before_end);
+            outcome.proved_before_end = ctx
+                .sample_cutoff(budget, &mut cap_by_end, &mut outcome)
+                .is_some_and(|sample| sample.before_end);
             outcome.timely = outcome.proved_before_end && !outcome.timed_out;
         }
         check_process_once(child, UnreapedKind::Child, &mut outcome);
@@ -609,39 +722,6 @@ fn cutoff_detach<O: ParentOps>(
 struct CutoffSample {
     step: Duration,
     before_end: bool,
-}
-
-/// Samples the clock on the cutoff path. Returns `None` if the sample itself failed.
-fn sample_cutoff_bound(
-    clock: &dyn Clock,
-    end: BootDeadline,
-    budget: &mut WaitBudget,
-    cap_by_end: &mut bool,
-    outcome: &mut DetachOutcome,
-) -> Option<CutoffSample> {
-    let now = match clock.sample() {
-        Ok(now) => now,
-        Err(error) => {
-            if budget.expired() {
-                outcome.timed_out = true;
-            }
-            outcome
-                .notes
-                .push(format!("clock sample failed during detach: {error}"));
-            return None;
-        }
-    };
-    if now.doubt.boot != 0 {
-        *cap_by_end = false;
-    }
-    budget.observe(Some(now.awake));
-    let boot_left = (*cap_by_end).then(|| end.remaining(now.boot));
-    let step = budget.step(boot_left);
-    if step.is_zero() {
-        outcome.timed_out = true;
-    }
-    let before_end = now.doubt.boot == 0 && !end.has_passed(now.boot);
-    Some(CutoffSample { step, before_end })
 }
 
 fn wait_cutoff_detach<O: ParentOps>(
@@ -663,7 +743,7 @@ fn wait_cutoff_detach<O: ParentOps>(
                 outcome
                     .notes
                     .push(format!("forced detach wait failed: {error}"));
-                let _ = sample_cutoff_bound(ctx.clock, ctx.end, budget, &mut cap_by_end, outcome);
+                let _ = ctx.sample_cutoff(budget, &mut cap_by_end, outcome);
                 final_look(
                     ctx,
                     Some(command),
@@ -681,8 +761,7 @@ fn wait_cutoff_detach<O: ParentOps>(
                     outcome
                         .notes
                         .push(format!("child wait failed during detach: {error}"));
-                    let _ =
-                        sample_cutoff_bound(ctx.clock, ctx.end, budget, &mut cap_by_end, outcome);
+                    let _ = ctx.sample_cutoff(budget, &mut cap_by_end, outcome);
                     final_look(
                         ctx,
                         (!command_exited).then_some(command),
@@ -695,9 +774,7 @@ fn wait_cutoff_detach<O: ParentOps>(
         }
 
         // (b) Take one clock sample and charge it.
-        let Some(sample) =
-            sample_cutoff_bound(ctx.clock, ctx.end, budget, &mut cap_by_end, outcome)
-        else {
+        let Some(sample) = ctx.sample_cutoff(budget, &mut cap_by_end, outcome) else {
             final_look(
                 ctx,
                 (!command_exited).then_some(command),
@@ -710,8 +787,7 @@ fn wait_cutoff_detach<O: ParentOps>(
         // (c) Decide: finished, bound reached, or sleep the step from that sample.
         if command_exited {
             ctx.confirm_mount(outcome);
-            let after_proof =
-                sample_cutoff_bound(ctx.clock, ctx.end, budget, &mut cap_by_end, outcome);
+            let after_proof = ctx.sample_cutoff(budget, &mut cap_by_end, outcome);
             outcome.proved_before_end = sample.before_end
                 && after_proof.is_some_and(|after| after.before_end)
                 && matches!(outcome.status, DetachStatus::Confirmed);
@@ -748,73 +824,6 @@ fn note_ordinary_clock_error(outcome: &mut DetachOutcome, noted: &mut bool, erro
     }
 }
 
-fn read_awake(
-    clock: &dyn Clock,
-    outcome: &mut DetachOutcome,
-    clock_error_noted: &mut bool,
-) -> Option<AwakeInstant> {
-    match clock.sample() {
-        Ok(sample) => Some(sample.awake),
-        Err(error) => {
-            note_ordinary_clock_error(outcome, clock_error_noted, error);
-            clock.awake().ok()
-        }
-    }
-}
-
-/// Samples the clock for ordinary detach, falling back to `clock.awake()` when
-/// a full sample fails. Records the first clock error once in `outcome.notes`.
-/// Returns `true` only when a full sample succeeded with clean awake doubt and
-/// the budget has not expired.
-fn observe_ordinary_clock(
-    clock: &dyn Clock,
-    budget: &mut WaitBudget,
-    outcome: &mut DetachOutcome,
-    clock_error_noted: &mut bool,
-) -> bool {
-    match clock.sample() {
-        Ok(now) => {
-            budget.observe(Some(now.awake));
-            if budget.expired() {
-                outcome.timed_out = true;
-                false
-            } else {
-                now.doubt.awake == 0
-            }
-        }
-        Err(error) => {
-            note_ordinary_clock_error(outcome, clock_error_noted, error);
-            budget.observe(clock.awake().ok());
-            if budget.expired() {
-                outcome.timed_out = true;
-            }
-            false
-        }
-    }
-}
-
-fn finish_ordinary_outcome(
-    clock: &dyn Clock,
-    end: BootDeadline,
-    all_in_time: bool,
-    outcome: &mut DetachOutcome,
-    clock_error_noted: &mut bool,
-) {
-    let before_end = match clean_sample(clock) {
-        Ok(now) => !end.has_passed(now.boot),
-        Err(SampleFault::Read(error)) => {
-            note_ordinary_clock_error(outcome, clock_error_noted, error);
-            false
-        }
-        Err(SampleFault::Doubt | SampleFault::Handoff) => false,
-    };
-    outcome.proved_before_end = matches!(outcome.status, DetachStatus::Confirmed) && before_end;
-    outcome.timely = all_in_time
-        && !outcome.timed_out
-        && outcome.unreaped.is_empty()
-        && outcome.proved_before_end;
-}
-
 /// Runs ordinary detach (`umount`, then `umount -l` on failure or timeout)
 /// under `detach_wait` awake seconds per attempt, continuing even on clock errors.
 pub(super) fn run_ordinary_detach(
@@ -839,38 +848,23 @@ pub(super) fn run_ordinary_detach(
 
     for kind in [DetachKind::Ordinary, DetachKind::Lazy] {
         if !ctx.authorize_detach(&mut outcome) {
-            finish_ordinary_outcome(
-                ctx.clock,
-                ctx.end,
-                all_in_time,
-                &mut outcome,
-                &mut clock_error_noted,
-            );
+            ctx.finish_ordinary(all_in_time, &mut outcome, &mut clock_error_noted);
             return outcome;
         }
 
-        let start = read_awake(ctx.clock, &mut outcome, &mut clock_error_noted);
-        let mut budget = WaitBudget::new(ctx.wait, start);
-        let boot_before_launch = start.is_none().then(|| ctx.clock.boot().ok()).flatten();
-        let spawned = ctx.ops.spawn_detach(kind, ctx.target);
-        if let Some(before) = boot_before_launch
-            && let Ok(after) = ctx.clock.boot()
-            && let Some(elapsed) = after.checked_duration_since(before)
-        {
-            budget.record_sleep(elapsed);
+        let (sample, start) = ClockReadings::sample(ctx.clock);
+        if let Err(error) = sample {
+            note_ordinary_clock_error(&mut outcome, &mut clock_error_noted, error);
         }
-        let mut command = match spawned {
+        let mut budget = WaitBudget::new(ctx.wait, start);
+        let mut command = match ctx.ops.spawn_detach(kind, ctx.target) {
             Ok(command) => command,
             Err(error) => {
                 outcome
                     .notes
                     .push(format!("{} failed to start: {error}", kind.label()));
-                all_in_time &= observe_ordinary_clock(
-                    ctx.clock,
-                    &mut budget,
-                    &mut outcome,
-                    &mut clock_error_noted,
-                );
+                all_in_time &=
+                    ctx.observe_ordinary(&mut budget, &mut outcome, &mut clock_error_noted);
                 continue;
             }
         };
@@ -885,13 +879,7 @@ pub(super) fn run_ordinary_detach(
     }
 
     ctx.confirm_mount(&mut outcome);
-    finish_ordinary_outcome(
-        ctx.clock,
-        ctx.end,
-        all_in_time,
-        &mut outcome,
-        &mut clock_error_noted,
-    );
+    ctx.finish_ordinary(all_in_time, &mut outcome, &mut clock_error_noted);
     outcome
 }
 
@@ -909,7 +897,7 @@ fn wait_ordinary_attempt<O: ParentOps>(
             Ok(Some(_)) => true,
             Ok(None) => false,
             Err(error) => {
-                let _ = observe_ordinary_clock(ctx.clock, budget, outcome, clock_error_noted);
+                let _ = ctx.observe_ordinary(budget, outcome, clock_error_noted);
                 outcome
                     .notes
                     .push(format!("{} wait failed: {error}", kind.label()));
@@ -922,7 +910,7 @@ fn wait_ordinary_attempt<O: ParentOps>(
         };
 
         // (b) Take one clock sample and charge it.
-        let sample_clean = observe_ordinary_clock(ctx.clock, budget, outcome, clock_error_noted);
+        let sample_clean = ctx.observe_ordinary(budget, outcome, clock_error_noted);
 
         // (c) Decide: finished, bound reached, or sleep the step from that sample.
         if command_exited {
