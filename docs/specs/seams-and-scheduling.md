@@ -2440,7 +2440,8 @@ the descriptor wait. Use it only on a turn that can serve every included
 role. The owner takes its samples through the clock driver of 5.2.
 
 1. **Transport and idle bound.** As for row 30, the owner asks its
-   transport to wait. `Datagram` adds:
+   transport to wait. `Datagram` adds this wait, shown with the lab stop
+   wake's `Ready` variant:
 
    ```rust
    fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, ErrorKind> {
@@ -2467,9 +2468,10 @@ role. The owner takes its samples through the clock driver of 5.2.
    timeout_ms: i64) -> Result<PollMount, PollMountError>`. It calls
    `ironafs_os::poll_mount` with its private socket and no fourth
    descriptor. The mount program's transport holds the two borrows,
-   calls that method and maps its result to `WaitMount`. On stop-channel
-   readability it tries one nonblocking read. It reports whether it read
-   a byte, or returns an error for the stop-channel failures in point 6.
+   calls that method and maps its result to `WaitMount`. For the lab stop
+   wake, on stop-channel readability it tries one nonblocking read and
+   reports whether it read a byte in `stop_byte`, or returns an error for
+   the lab stop-channel failures in point 6.
    Use this wait before the first device receive to check support.
    `Unsupported` refuses idle-service startup.
 
@@ -2549,20 +2551,28 @@ role. The owner takes its samples through the clock driver of 5.2.
 
 6. **Stop and dispatch.** For the personal mount, use the two-way stream in
    [first mount 5.4a](first-read-only-mount.md#54a-the-personal-mounts-stop-interface)
-   for control readiness and dispatch. Apply the device and bounded turn
+   for control readiness and dispatch. The wait never reads the personal
+   control peer. When row 31 holds that peer in the stop slot, the wait
+   reports its readable, error, hangup and invalid flags. The control
+   step in first mount 5.4a, point 7 handles the flags and drains and judges
+   the octets. The personal mount's code must decide whether `Ready` needs
+   a different form for those flags. Apply the device and bounded turn
    rules below. The personal model has no UDP role and needs its own
-   approved wait (ADR 0020, decision 4). For the lab stop wake, use a
-   standard-library nonblocking Unix stream pair with a sole writer.
+   approved wait (ADR 0020, decision 4).
+
+   For the lab stop wake, use a standard-library nonblocking Unix stream
+   pair with a sole writer.
    To stop or close the writer, latch
    stop and signal the stop watch first. Try one nonblocking byte for
    a wake. A full buffer coalesces it; another write failure closes the
    writer. After point 2's clock checks, stop on the latch or byte
    before handling wait failures or readiness. Device invalidity and
    socket hangup or invalidity are wait failures.
-   So are stop-channel EOF, hangup, error, invalidity or a read error
-   other than `WouldBlock` or `EINTR`. Any wait error other than
-   interruption fails at once. First mount 5.4 gives the stop and exit
-   rules. Otherwise, on device `POLLERR` or `POLLHUP`, receive once
+   For the lab stop wake, stop-channel EOF, hangup, error, invalidity or a
+   read error other than `WouldBlock` or `EINTR` is also a wait failure.
+   Any wait error other than interruption fails at once. First mount 5.4
+   gives the stop and exit rules. Otherwise, on device `POLLERR` or
+   `POLLHUP`, receive once
    without waiting. A length of 0 or `ENODEV` names the end of the
    device. `WouldBlock` or `EINTR` is no progress. Any other error on
    that read is a receive error. A request that arrives is served.

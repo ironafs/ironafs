@@ -594,8 +594,7 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    | Stop request during healthy service | Stop requested | 0.25 observe and send + 1 grace + 0.25 observe expiry + 10 cut | 11.5 | 13 |
 
    These are qualification targets (Q10). No row bounds a held parent. Worker
-   clock and wait rules are in 5.10, point 3 and seams 5.7a. A failed parent
-   sample or new monotonic doubt cuts without waiting and leaves time unconfirmed.
+   clock and wait rules are in 5.10, point 3 and seams 5.7a.
 
 6. **End** [OWN]. A due cut wins over stop, ready or an answer. Otherwise handle
    stop first. Cancel before mount, kill if live and check reap within the
@@ -612,7 +611,14 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    open holder before detaching.
    The timed lab parent already requests kill before starting detach and
    starts detach without waiting for reap (5.4, point 6).
-   Report caller failure, detach and reap separately. A late or unconfirmed
+   If a parent sample fails or raises new monotonic doubt before or during
+   the cut, request SIGKILL of the live unreaped worker and attempt any
+   authorized detach if those steps have not been taken, then check once
+   without blocking for worker exit and report at once, marking time and
+   any unproved detach or reap unconfirmed.
+   The parent reports detach and reap separately. The independent observer
+   records caller failure separately from detach and reap (10.5). Detach
+   alone proves neither caller failure nor purge. A late or unconfirmed
    end is failure.
    Never remount or resume this run. A control-file abort needs a separate
    decision and proved connection identity (Q9) [E72, Control filesystem:
@@ -2272,7 +2278,7 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
 | Externally detach without force while the worker holds the device | End the worker. Report unexpected disappearance and any unconfirmed connection end. No success on absence alone | M/E/H | Treat mountinfo absence as a clean end |
 | Kill or freeze the parent during each live phase. Repeat with a held worker | On parent death and runnable worker, confirm EOF fence. With a held worker, confirm outside fixture teardown and record its timing (Q10) | M/E/H | Retain a control peer. Count EOF alone as teardown |
 | In the worker fail a sample, return ClockFailed, or raise doubt on a valid sample. Repeat parent sample failure and doubt. Suspend, jump wall time or freeze the guest separately | Worker sample failure or ClockFailed latches the veto, gives both Rx roles ClockFault and writes no reply. Valid doubt expires affected deadlines and the worker turns again. Parent sample failure or doubt cuts without grace. Episode alone keeps service and overdue boot work takes precedence on resume | M/E | Stop the worker on valid doubt or ignore its affected deadlines. Ignore parent doubt. Stop on an episode or use a stale boot sample |
-| Quiet idle with checks enabled | Check sends are at least 1 awake s apart. At most 301 wait returns and 50 ms owner CPU per quiet awake minute | M/E/H | Send checks four times a second |
+| Quiet idle with checks enabled | Check sends are at least 1 awake s apart. At most 301 wait returns and 50 ms owner CPU per quiet awake minute | M/E/H | Send checks four times a second. Poll every 1 ms in the worker while quiet |
 | Stop while a reply write can return late, then release it and offer work again | No retry, no use of released state, no second mount or service run. Reply buffers do not depend on a FUSE page | M/E/H | Retry an uncertain write. Free its live state. Resume the ended run. Back a test reply with a held FUSE page |
 | Have a second account hold a passed descriptor and try path access. Try path access as uid 0 too. At the cut use old handles and test a primed mapping | The passed file or directory works within its grant. Both accounts fail by path. Old direct I/O fails at the cut. Record mapping bytes or fault apart from path absence (Q2–Q3, Q7) | E/H | Let delegation authorize path access. Treat absence at the path as purge |
 
