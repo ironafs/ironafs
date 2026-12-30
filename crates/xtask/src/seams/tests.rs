@@ -2090,11 +2090,32 @@ fn mount_pause_refuses_edge_cases() {
         );
     }
     let other = check_wait(
-        base,
+        base.clone(),
         Some(("src/other.rs", "fn sneak() { let _ = short_pause; }\n")),
     );
     assert!(
         matches!(other.as_slice(), [Violation::MountPause { file, line: 1, reason: Reason::ExtraUse }] if file == Path::new("src/other.rs")),
         "{other:?}"
     );
+    let duplicate_call = check_wait(base.replacen(CALL, &format!("{CALL}\n{CALL}"), 1), None);
+    assert!(
+        matches!(
+            duplicate_call.as_slice(),
+            [Violation::MountPause {
+                reason: Reason::ExtraUse,
+                ..
+            }]
+        ),
+        "{duplicate_call:?}"
+    );
+    for header in [
+        "impl<D: Datagram> Owner::<'_, D> {",
+        "impl<D: Datagram> Owner<'_, D> where for<'a> &'a D: Sized {",
+    ] {
+        let legal = check_wait(
+            base.replacen("impl<D: Datagram> Owner<'_, D> {", header, 1),
+            None,
+        );
+        assert_eq!(legal, [], "{header}");
+    }
 }

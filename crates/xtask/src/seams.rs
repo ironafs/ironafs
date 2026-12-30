@@ -202,6 +202,7 @@ pub(crate) struct SourceFile {
     /// The file's path under its crate's library directory, if it is there.
     in_lib: Option<PathBuf>,
     tokens: Vec<Token>,
+    chars: Rc<[char]>,
 }
 
 /// One broken seam rule.
@@ -498,7 +499,9 @@ pub(crate) fn source_file(
     lib_root: bool,
     source: &str,
 ) -> Result<SourceFile, Violation> {
-    let read = rust_source::tokens(source).map_err(|error| error.to_string());
+    let read = rust_source::tokens(source)
+        .map(|tokens| (tokens, source.chars().collect()))
+        .map_err(|error| error.to_string());
     let in_lib = Path::new(path)
         .strip_prefix("src")
         .ok()
@@ -515,16 +518,17 @@ fn file_from(
     pure: bool,
     lib_root: bool,
     in_lib: Option<PathBuf>,
-    read: Result<Vec<Token>, String>,
+    read: Result<(Vec<Token>, Rc<[char]>), String>,
 ) -> Result<SourceFile, Violation> {
     match read {
-        Ok(tokens) => Ok(SourceFile {
+        Ok((tokens, chars)) => Ok(SourceFile {
             krate: krate.to_owned(),
             path,
             pure,
             lib_root,
             in_lib,
             tokens: without_test_items(tokens),
+            chars,
         }),
         Err(error) => Err(Violation::Unreadable { file: path, error }),
     }
@@ -1055,6 +1059,9 @@ fn inherent_impl_spans(tokens: &[Token], target: &str) -> Vec<(usize, usize)> {
             continue;
         }
         cursor += 1;
+        if is_path_sep(tokens, cursor) && is_punct(tokens, cursor + 1, '<') {
+            cursor += 1;
+        }
         if is_punct(tokens, cursor, '<') {
             let Some(close) = rust_source::angle_closing(tokens, cursor) else {
                 continue;
@@ -2192,7 +2199,7 @@ impl WorkspaceFiles {
             let Some(read) = source(&file) else { continue };
             let tokens = read
                 .as_ref()
-                .map(|source| workspace_tokens(source))
+                .map(|source| (workspace_tokens(source), Rc::clone(&source.chars)))
                 .map_err(Clone::clone);
             let shown = file
                 .strip_prefix(workspace_root)

@@ -491,6 +491,28 @@ fn passing_controls_for_ordinary_code() {
 }
 
 #[test]
+fn system_clock_inherent_impl_headers_pass() {
+    for (case, header) in [
+        (
+            "seams-clock-control-turbofish-impl",
+            "impl SystemClock::<> {",
+        ),
+        (
+            "seams-clock-control-where-hrtb-impl",
+            "impl SystemClock where for<'a> &'a SystemClock: Sized {",
+        ),
+    ] {
+        let mut fixture = clean_clock_workspace();
+        fixture.file(
+            "ironafs-clock",
+            "src/driver.rs",
+            Some(&super::self_test::DRIVER_BASE.replacen("impl SystemClock {", header, 1)),
+        );
+        run_fixture(case, &fixture).unwrap();
+    }
+}
+
+#[test]
 fn cfg_attr_controls_without_path_payload_pass() {
     // `cfg_attr` whose payload is not `path = ...` does not redirect the module.
     for (case, attr) in [

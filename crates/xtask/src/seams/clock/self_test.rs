@@ -20,7 +20,7 @@ struct Plant {
     expect: &'static str,
 }
 
-const DRIVER_BASE: &str = "use ironafs_time::Clock;\n\
+pub(super) const DRIVER_BASE: &str = "use ironafs_time::Clock;\n\
     trait Source { fn wall(&self) -> u64; }\n\
     struct OsTime;\n\
     impl Source for OsTime {\n\
