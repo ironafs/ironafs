@@ -910,6 +910,8 @@ fn f97c_unclaimed_reply_is_replaced_after_closing() {
         (StopCause::Signal, None, -4),
         (StopCause::Signal, Some(VfsError::TimedOut), -110),
         (StopCause::OwnerRefusal, None, -116),
+        (StopCause::OwnerRefusal, Some(VfsError::Stale), -116),
+        (StopCause::OwnerRefusal, Some(VfsError::TimedOut), -110),
     ] {
         let (device, mut core) = pair([default_init_frame(), access_frame(2, 1, UID, 0)]);
         core.stop_on_check = Some((2, cause, false));
