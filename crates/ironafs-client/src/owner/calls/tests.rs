@@ -281,7 +281,7 @@ fn socket_gap_stays_unsent_on_a_startup_repeat() {
             .unwrap();
         let call = owner.active.as_mut().unwrap();
         call.retried = startup_repeat;
-        call.refusal = Some(super::rpc(NotSentCause::SocketGap, startup_repeat));
+        call.record_refusal(super::rpc(NotSentCause::SocketGap, startup_repeat), false);
         let id = call.id;
         owner.step(Input::Cancel(id), Some(site.clock.sample().unwrap()));
 
@@ -438,4 +438,31 @@ fn rejected_wait_construction_outranks_the_signal() {
         "terminal stop discards even an owed device reply"
     );
     assert!(owner.mount_refused());
+}
+
+#[test]
+fn rejected_wait_construction_starts_callback_recovery_at_its_stamp() {
+    let site = Site::new();
+    site.advance(Duration::from_secs(10));
+    let mut owner = site.owner();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+        .unwrap();
+    owner.turn();
+    let arrival = site.clock.sample().unwrap();
+    site.clock
+        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
+        .unwrap();
+
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        Err(NotSentCause::ClockFailed)
+    );
+    site.advance(Duration::from_millis(1_100));
+    owner.observe().unwrap();
+    // Boot was 10 s when the constructor diagnosed the awake regression.
+    // Recovery ending at 12.1 s would have used the later owner sample.
+    assert_eq!(owner.acceptor.due().0, None);
+    assert!(owner.stopped().is_none());
 }

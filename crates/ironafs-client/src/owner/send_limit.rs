@@ -137,7 +137,7 @@ impl<D: crate::Datagram> Owner<'_, D> {
         kind: ClockKind,
         arrival: Stamp,
         duration: Duration,
-    ) -> Result<Option<Deadline>, NotSentCause> {
+    ) -> Result<(Option<Deadline>, Stamp), NotSentCause> {
         struct Start {
             arrival: Stamp,
         }
@@ -151,21 +151,19 @@ impl<D: crate::Datagram> Owner<'_, D> {
         if let Some(stamp) = observed {
             self.check_clock_sample(Ok(stamp));
         }
-        let deadline = match deadline {
-            Ok(deadline) => Some(deadline),
-            Err(DeadlineError::Overflow) => None,
-            Err(DeadlineError::Clock(_) | DeadlineError::FromAfterNow) => {
-                self.fault();
+        let (deadline, stamp) = match (deadline, observed) {
+            (Ok(deadline), Some(stamp)) => (Some(deadline), stamp),
+            (Err(DeadlineError::Overflow), Some(stamp)) => (None, stamp),
+            _ => {
+                self.fault_at(observed);
                 return Err(NotSentCause::ClockFailed);
             }
         };
         if self.stop_work() {
             return Err(self.deadline_stop().unwrap_or(NotSentCause::Closed));
         }
-        if let Some(stamp) = observed {
-            let _ = self.acceptor.tick_doubt(stamp);
-        }
-        Ok(deadline)
+        let _ = self.acceptor.tick_doubt(stamp);
+        Ok((deadline, stamp))
     }
 }
 
@@ -204,7 +202,10 @@ impl<D> Owner<'_, D> {
     pub(super) fn stop(&mut self, reason: SendCutoff) {
         if let Some(limit) = &self.send_limit {
             if let Some(call) = &mut self.active {
-                call.refusal = Some(rpc(NotSentCause::Deadline, call.handed || call.retried));
+                call.record_refusal(
+                    rpc(NotSentCause::Deadline, call.handed || call.retried),
+                    true,
+                );
             }
             limit.cutoff.stop(reason);
         }

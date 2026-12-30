@@ -415,7 +415,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn retire_closing(&mut self) {
         self.retire_refused();
         if matches!(self.admission, Admission::Closing(None)) && !self.terminal() {
-            self.fault();
+            self.fault_at(None);
         }
     }
 
@@ -474,7 +474,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             }
             if now.is_none() {
                 if !self.terminal() {
-                    self.fault();
+                    self.fault_at(None);
                 }
                 return Err(NotSentCause::ClockFailed);
             }
@@ -516,7 +516,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         let now = self.sample_clock().ok();
         if now.is_none() && self.idle.is_some() {
-            self.fault();
+            self.fault_at(None);
         }
         now
     }
@@ -537,7 +537,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if clean {
             self.step_machine(Input::Tick, finish);
         } else if finish.is_none() && !self.terminal() {
-            self.fault();
+            self.fault_at(None);
         }
     }
 
@@ -585,7 +585,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     .unwrap_or_default(),
             )
         });
-        let Some(deadline) =
+        let (Some(deadline), _) =
             self.deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)?
         else {
             if self.send_limit.is_some() {
@@ -608,7 +608,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(NotSentCause::Closed);
         }
         let now = self.sample_clock_for_bracket().map_err(|_| {
-            self.fault();
+            self.fault_at(None);
             NotSentCause::ClockFailed
         })?;
         if self.stop_work() {
@@ -647,7 +647,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(now)
     }
 
-    fn fault(&mut self) {
+    /// Delivers a fault after any prepared action has been resolved.
+    /// Only the incoming role uses an observed stamp to start recovery.
+    fn fault_at(&mut self, observed: Option<Stamp>) {
         if self.send_limit.is_some() {
             self.stop(crate::SendCutoff::Clock);
         }
@@ -665,11 +667,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Some(Outcome::Completed(_) | Outcome::Aborted(..))
             )
         {
-            call.refusal
-                .get_or_insert_with(|| calls::rpc(NotSentCause::ClockFailed, true));
+            call.record_refusal(calls::rpc(NotSentCause::ClockFailed, true), false);
         }
-        self.step(Input::ClockFault, None);
-        let _ = self.acceptor.tick(None);
+        self.step_machine(Input::ClockFault, None);
+        let _ = self.acceptor.clock_fault(observed);
     }
 
     fn step(&mut self, input: Input<'_>, now: Option<Stamp>) {

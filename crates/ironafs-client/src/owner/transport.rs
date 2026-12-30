@@ -265,9 +265,9 @@ impl<D: Datagram> Owner<'_, D> {
                 && let Some(call) = &mut self.active
                 && call.id == action.call
             {
-                call.refusal.get_or_insert(error);
+                call.record_refusal(error, false);
             }
-            self.stage(outcome, post.or(pre));
+            self.stage(outcome, if fault { None } else { post.or(pre) });
             if refused
                 && !fault
                 && self
@@ -283,7 +283,7 @@ impl<D: Datagram> Owner<'_, D> {
             }
         }
         if fault {
-            self.fault();
+            self.fault_at(post);
             return;
         }
         if self.stop_work() {
@@ -707,7 +707,7 @@ impl<D: Datagram> Owner<'_, D> {
                 let _ = self.acceptor.tick_doubt(stamp);
             }
             Ok(stamp) if !self.stop_work() => self.tick(stamp),
-            Err(_) => self.fault(),
+            Err(_) => self.fault_at(None),
             Ok(_) => (),
         }
     }
@@ -715,10 +715,11 @@ impl<D: Datagram> Owner<'_, D> {
     fn refuse_answer(&mut self, refusal: SendRefusal, now: Stamp) {
         if let SendRefusal::Cutoff(reason) = refusal {
             self.stop(reason);
+            return;
         }
         let error = self.destination_refusal();
         if let Some(call) = &mut self.active {
-            call.refusal = Some(error);
+            call.record_refusal(error, false);
             let id = call.id;
             self.step_machine(Input::Cancel(id), Some(now));
         }
@@ -753,7 +754,7 @@ impl<D: Datagram> Owner<'_, D> {
             && idle.receive_due(pre.boot)
         {
             let Some(next) = pre.boot.checked_add(IDLE_SLICE) else {
-                self.fault();
+                self.fault_at(Some(pre));
                 return Err(NotSentCause::ClockFailed);
             };
             idle.next_receive = next;
@@ -781,7 +782,7 @@ impl<D: Datagram> Owner<'_, D> {
                 }
             }
             let now = sampled.map_err(|_| {
-                self.fault();
+                self.fault_at(None);
                 NotSentCause::ClockFailed
             })?;
             if matches!(received, Io::WouldBlock)
@@ -848,7 +849,7 @@ impl<D: Datagram> Owner<'_, D> {
         discard: bool,
     ) -> Result<Io<()>, NotSentCause> {
         let Some((now, packet)) = sampled else {
-            self.fault();
+            self.fault_at(None);
             return Err(NotSentCause::ClockFailed);
         };
         // A cancel can fire while a turn reads. It ends the call, and what

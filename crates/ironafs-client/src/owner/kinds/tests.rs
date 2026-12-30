@@ -406,7 +406,7 @@ fn f74_f77_internal_kind_cancel_records_the_refusal() {
         let call = owner.active.as_mut().unwrap();
         assert!(call.handed);
         // The transport stores the refusal before cancelling the Rx call.
-        call.refusal = Some(rpc(cause, true));
+        call.record_refusal(rpc(cause, true), false);
         let id = call.id;
         let now = site.clock.sample().unwrap();
         owner.step(Input::Cancel(id), Some(now));
@@ -968,7 +968,7 @@ fn socket_gap_ends_kind_work_without_a_record_or_retirement() {
     let (mut owner, connection) = setup(&site);
     queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
     let call = owner.active.as_mut().unwrap();
-    call.refusal = Some(rpc(NotSentCause::SocketGap, false));
+    call.record_refusal(rpc(NotSentCause::SocketGap, false), false);
     let id = call.id;
     owner.step(Input::Cancel(id), Some(site.clock.sample().unwrap()));
 

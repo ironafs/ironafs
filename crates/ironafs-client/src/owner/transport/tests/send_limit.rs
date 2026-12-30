@@ -230,7 +230,7 @@ fn lab_socket_clock_refusal_stops_without_a_possible_handoff_or_hint() {
     assert_eq!(owner.io.attempted, [] as [Vec<u8>; 0]);
     assert_eq!(owner.hints, 0);
     assert_eq!(
-        owner.active.as_ref().unwrap().refusal,
+        owner.active.as_ref().unwrap().refusal().cloned(),
         Some(rpc(NotSentCause::Deadline, false))
     );
 }
@@ -306,7 +306,7 @@ fn lab_post_sample_stops_before_repeating_or_reading() {
         assert_eq!(owner.io.attempted.len(), 1);
         assert_eq!(owner.hints, 0, "the cutoff precedes socket error handling");
         assert_eq!(
-            owner.active.as_ref().unwrap().refusal,
+            owner.active.as_ref().unwrap().refusal().cloned(),
             Some(rpc(NotSentCause::Deadline, result != Io::WouldBlock))
         );
     }
@@ -330,7 +330,7 @@ fn lab_owner_post_sample_catches_time_after_the_socket_sample() {
     );
     assert_eq!(owner.io.attempted.len(), 1);
     assert_eq!(
-        owner.active.as_ref().unwrap().refusal,
+        owner.active.as_ref().unwrap().refusal().cloned(),
         Some(rpc(NotSentCause::Deadline, true))
     );
 }
@@ -361,7 +361,7 @@ fn lab_same_hold_repeat_rechecks_owner_after_error_or_interruption() {
                 assert_eq!(owner.io.attempted.len(), 1);
                 assert_eq!(owner.io.refused, 0);
                 assert_eq!(
-                    owner.active.as_ref().unwrap().refusal,
+                    owner.active.as_ref().unwrap().refusal().cloned(),
                     Some(rpc(NotSentCause::Deadline, true))
                 );
             } else {
@@ -427,7 +427,7 @@ fn assert_ack_stops_at_mark(
     assert_eq!(owner.io.refused, usize::from(socket_late));
     assert_eq!(owner.io.attempted.len(), 1);
     assert_eq!(
-        owner.active.as_ref().unwrap().refusal,
+        owner.active.as_ref().unwrap().refusal().cloned(),
         Some(rpc(NotSentCause::Deadline, true))
     );
 }
@@ -592,6 +592,11 @@ fn lab_socket_refusal_of_an_answer_drops_the_preparation() {
     let now = owner.clock.sample().unwrap();
     let sponsor = owner.sponsor(now).unwrap();
     queue_candidate(&mut owner, now, sponsor);
+    owner
+        .active
+        .as_mut()
+        .unwrap()
+        .record_refusal(rpc(NotSentCause::Admission, true), false);
     owner.io.before_socket = Change::Advance(MARK.as_nanos());
     stopped(|| owner.answer(), SendCutoff::Mark);
     assert_eq!(owner.io.attempted.len(), 1);
@@ -599,7 +604,7 @@ fn lab_socket_refusal_of_an_answer_drops_the_preparation() {
     assert_eq!(owner.acceptor_reply_refused(), 1);
     assert_eq!(owner.acceptor.tick(Some(now)), Ok(()));
     assert_eq!(
-        owner.active.as_ref().unwrap().refusal,
+        owner.active.as_ref().unwrap().refusal().cloned(),
         Some(rpc(NotSentCause::Deadline, true))
     );
 }
@@ -643,7 +648,7 @@ fn lab_attempted_answer_is_accounted_before_cutoff() {
             assert_eq!(owner.acceptor.ready(), None);
             assert_eq!(owner.io.attempted.len(), 2);
             assert_eq!(
-                owner.active.as_ref().unwrap().refusal,
+                owner.active.as_ref().unwrap().refusal().cloned(),
                 Some(rpc(NotSentCause::Deadline, true))
             );
         }
@@ -1454,4 +1459,64 @@ fn destination_refusal_after_late_attempt_keeps_the_ticket_and_cause() {
             }
         }
     }
+}
+
+#[test]
+fn refused_idle_answer_keeps_the_late_location_verdict() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    let procedures = [Procedure {
+        request: Request::Exact(&crate::IDENTITY_QUESTION),
+        reply: &[0; 440],
+        identity: true,
+    }];
+    owner.acceptor = Callbacks::Sponsored(
+        Acceptor::new(ServiceId(1), &procedures).unwrap(),
+        &procedures,
+    );
+    let mut owner = owner
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    let fs = begin(&mut owner, Server::File, FILE);
+    owner.turn();
+    let (mut received, _) = queued_call(owner.local);
+    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
+    received.len = reply.len();
+    owner.io.input.push_back((received, reply));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    assert!(owner.take().unwrap().is_ok());
+
+    let location = owner
+        .open(
+            Server::Location,
+            Peer(LOCATION.into()),
+            ServiceId(1),
+            &NullClass,
+        )
+        .unwrap();
+    let (received, mut question) = queued_call(owner.local);
+    question[28..].copy_from_slice(&crate::IDENTITY_QUESTION);
+    owner.io.input.push_back((received, question));
+    owner
+        .begin(site.read(location, Server::Location, Duration::from_millis(950)))
+        .unwrap();
+    assert!(owner.acceptor.ready().is_some());
+
+    let attempted = owner.io.attempted.len();
+    owner.io.refuse_at = Some(attempted + 1);
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::Error(ErrorKind::Interrupted),
+        after: Change::Advance(950_000_000),
+        after_sample: Change::None,
+    });
+    owner.turn();
+    assert_eq!(owner.io.attempted.len(), attempted + 1);
+    assert_eq!(owner.io.refused, 2);
+    assert_eq!(owner.outgoing_counts().late, 1);
+    assert_eq!(owner.acceptor.ready(), None);
+    assert!(owner.machine.is_open(fs));
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        rpc(NotSentCause::Deadline, true)
+    );
 }

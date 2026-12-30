@@ -232,7 +232,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let Ok(ticks) = u64::try_from(interval.as_nanos()) else {
             return Ok(None);
         };
-        let deadline = self.deadline_from_arrival(ClockKind::Boot, now, interval)?;
+        let (deadline, _) = self.deadline_from_arrival(ClockKind::Boot, now, interval)?;
         Ok(deadline.map(|deadline| KindWindow {
             deadline,
             half: Duration::from_nanos(ticks.div_ceil(2)),
@@ -359,7 +359,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             return Err(NotSentCause::ClockFailed);
         }
-        match call.refusal {
+        match call.refusal() {
             Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))) => {
                 Err(NotSentCause::ClockFailed)
             }
@@ -370,7 +370,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Err(NotSentCause::Closed)
             }
             Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::Security(reason)))) => {
-                Err(NotSentCause::Security(reason))
+                Err(NotSentCause::Security(*reason))
             }
             Some(CallError::Rpc(RpcError::NotSent(cause)))
                 if matches!(
@@ -382,7 +382,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                         | NotSentCause::SocketGap
                 ) =>
             {
-                Err(cause)
+                Err(*cause)
             }
             _ => Ok((now, time.is_err())),
         }

@@ -165,6 +165,11 @@ impl<D: Datagram> Owner<'_, D> {
         self.idle_outcome()
     }
 
+    /// The recorded pause returns an outcome without a stamp.
+    fn fault(&mut self) {
+        self.fault_at(None);
+    }
+
     /// Services due work around at most one attempt to consume the socket error.
     /// A device hint can leave the step only after the attempt.
     fn receive_mount_error(&mut self) -> bool {

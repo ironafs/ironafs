@@ -850,3 +850,31 @@ fn sponsored_reply_quota_uses_its_post_attempt_sample() {
     site.turn();
     assert_eq!(script.writes().last(), Some(&next));
 }
+
+#[test]
+fn pre_open_deadline_claim_starts_the_acceptors_clock_era() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    time.advance(Duration::from_secs(10));
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    assert_eq!(site.claim_deadline(time.deadline()), Ok(()));
+
+    time.regress(Duration::from_secs(1));
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    site.turn();
+    time.advance(Duration::from_nanos(999_999_999));
+    script.read(callback(1));
+    site.turn();
+    site.turn();
+    assert_eq!(
+        site.incoming_counts().dropped(DropReason::OverloadDropped),
+        1
+    );
+    assert!(!script.writes().contains(&answer(1)));
+
+    time.advance(Duration::from_nanos(1));
+    script.read(callback(1));
+    site.turn();
+    site.turn();
+    assert_eq!(script.writes().last(), Some(&answer(1)));
+}

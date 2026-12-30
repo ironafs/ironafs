@@ -60,6 +60,7 @@ pub(super) enum Inject {
     Stop(End),
     ClockFault(ClockKind),
     StopAndFault(End, ClockKind),
+    PauseSignalThenFault(ClockKind),
     Advance(Duration),
     Suspend(Duration),
     Regress(ClockKind),
@@ -1056,11 +1057,10 @@ fn pause_counts_changes_at_the_owner_return_sample() {
 fn pause_signal_yields_to_fault_at_the_owner_return_sample() {
     let mut owner = Owner::new(66);
     owner.turn();
-    owner.wire.action = Some((Site::Pause, Inject::Stop(End::Signal)));
-    owner.short_pause(None, None);
-    owner.wire.action = Some((Site::AfterWait, Inject::ClockFault(ClockKind::Awake)));
+    owner.wire.action = Some((Site::Pause, Inject::PauseSignalThenFault(ClockKind::Awake)));
+    owner.wait(true, None);
 
-    assert!(owner.sample(Site::AfterWait).is_none());
+    assert!(owner.wire.action.is_none());
     assert!(owner.events.contains(&Event::At(Site::AfterWait)));
     assert_eq!(owner.stop, Some(End::Clock));
 }

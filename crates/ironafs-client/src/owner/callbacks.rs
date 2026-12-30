@@ -46,6 +46,13 @@ impl Callbacks<'_> {
         }
     }
 
+    pub(super) fn clock_fault(&mut self, observed: Option<Stamp>) -> Result<(), DrainRequired> {
+        match self {
+            Self::Sponsored(rx, _) => rx.clock_fault(observed),
+            Self::Idle(rx) => rx.clock_fault(observed),
+        }
+    }
+
     pub(super) fn purge(&mut self, local: Option<Local>) -> Result<(), DrainRequired> {
         match self {
             Self::Sponsored(rx, _) => rx.purge(local),

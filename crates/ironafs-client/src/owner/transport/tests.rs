@@ -221,7 +221,7 @@ fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
         assert_eq!((next.call, next.kind), (CallId(90), SendKind::Request));
         assert_eq!(owner.io.0.len(), 1);
         assert_eq!(
-            owner.active.as_ref().unwrap().refusal,
+            owner.active.as_ref().unwrap().refusal().cloned(),
             matched.then(|| rpc(NotSentCause::Deadline, true))
         );
         if matched {
@@ -1081,6 +1081,7 @@ fn constructor_and_sponsored_answer_start_doubt_recovery_at_the_observation() {
                 owner
                     .deadline_from_arrival(ClockKind::Awake, arrival, Duration::from_millis(1))
                     .unwrap()
+                    .0
                     .is_some()
             );
         }
@@ -1189,4 +1190,43 @@ fn failed_ack_post_sample_faults_before_the_brackets_due_work() {
     assert_eq!(owner.io.0.len(), 2);
     assert!(owner.acceptor.ready().is_none());
     assert_eq!(owner.incoming_counts().dropped(DropReason::ReplyExpired), 0);
+}
+
+#[test]
+fn blocked_send_regression_starts_callback_recovery_at_its_post_stamp() {
+    use crate::owner::listing::prepared::script;
+    use std::sync::Arc;
+
+    let (time, draw, cell, socket) = (
+        Arc::new(script::Time::new()),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    time.advance(Duration::from_secs(10));
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone());
+    let fs = script::open(&mut owner, Server::File);
+    owner
+        .begin(script::call(fs, time.deadline(), None))
+        .unwrap();
+    let clock = time.clone();
+    socket.send_result(Io::WouldBlock);
+    socket.after_next_send(move || clock.regress(Duration::from_secs(1)));
+    owner.turn();
+
+    // Delay the next sample until after recovery from the 9 s post stamp.
+    // Recovery starting at this sample would leave the callback refused.
+    time.advance(Duration::from_millis(1_100));
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        rpc(NotSentCause::ClockFailed, false)
+    );
+    owner
+        .begin(script::call(fs, time.deadline(), None))
+        .unwrap();
+    owner.turn();
+    socket.read(script::callback(1));
+    owner.turn();
+    owner.turn();
+    assert_eq!(socket.writes().last(), Some(&script::answer(1)));
 }

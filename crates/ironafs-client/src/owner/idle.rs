@@ -254,7 +254,7 @@ impl<D: Datagram> Owner<'_, D> {
             return;
         }
         if cause == OwnerStop::ClockFailed {
-            self.fault();
+            self.fault_at(None);
         } else {
             if !cause.terminal()
                 && let Some(prior) = self.stopped()

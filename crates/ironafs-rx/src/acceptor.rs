@@ -328,16 +328,30 @@ impl<'a, B: Copy> Acceptor<'a, B> {
         }
     }
 
-    /// Applies the time step immediately if it starts or restarts clock recovery.
+    /// Establishes the clock baseline or updates clock recovery without running expiry.
     ///
     /// # Errors
     ///
     /// A prepared send must be resolved first.
     pub fn tick_doubt(&mut self, now: Stamp) -> Result<(), DrainRequired> {
         self.unprepared()?;
-        if self.new_doubt(now) {
-            self.tick(Some(now))?;
+        if matches!(self.clock, ClockState::Initial) {
+            self.clock = ClockState::Good(now);
+        } else if self.new_doubt(now) {
+            self.clock_fault(Some(now))?;
         }
+        Ok(())
+    }
+
+    /// Ends live calls. A valid stamp starts recovery at its boot instant.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn clock_fault(&mut self, observed: Option<Stamp>) -> Result<(), DrainRequired> {
+        self.unprepared()?;
+        self.purge_live();
+        self.clock = observed.map_or(ClockState::Failed, |now| ClockState::Waiting(now, now.boot));
         Ok(())
     }
 
@@ -347,12 +361,10 @@ impl<'a, B: Copy> Acceptor<'a, B> {
     ///
     /// A prepared send must be resolved first.
     pub fn tick(&mut self, now: Option<Stamp>) -> Result<(), DrainRequired> {
-        self.unprepared()?;
         let Some(now) = now else {
-            self.purge_live();
-            self.clock = ClockState::Failed;
-            return Ok(());
+            return self.clock_fault(None);
         };
+        self.unprepared()?;
         self.clock = match self.clock {
             ClockState::Failed => ClockState::Waiting(now, now.boot),
             _ if self.new_doubt(now) => {

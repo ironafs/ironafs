@@ -157,11 +157,22 @@ pub(super) struct Active<'a> {
     pub(super) handed: bool,
     pub(super) retried: bool,
     pub(super) outcome: Option<Outcome>,
-    pub(super) refusal: Option<CallError>,
+    refusal: Option<CallError>,
     pub(super) kind_hand_off: Option<KindHandOff>,
 }
 
 impl Active<'_> {
+    pub(super) fn refusal(&self) -> Option<&CallError> {
+        self.refusal.as_ref()
+    }
+
+    /// Keeps the first refusal. A process cutoff can supersede it.
+    pub(super) fn record_refusal(&mut self, error: CallError, cutoff: bool) {
+        if cutoff || self.refusal.is_none() {
+            self.refusal = Some(error);
+        }
+    }
+
     pub(super) fn failure(&self, failure: Failure, sent: bool) -> CallError {
         self.refusal
             .clone()
@@ -285,7 +296,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if now.is_some() {
             let _ = self.acceptor.tick(now);
         } else {
-            self.fault();
+            self.fault_at(None);
         }
         if !self.machine.is_open(handle) {
             self.links.remove(&handle);
@@ -564,8 +575,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             ClockKind::Awake
         };
         let before = self.count;
-        let Some(deadline) = self.deadline_from_arrival(kind, arrival, delay)? else {
-            self.fault();
+        let (deadline, stamp) = self.deadline_from_arrival(kind, arrival, delay)?;
+        let Some(deadline) = deadline else {
+            self.fault_at(Some(stamp));
             return Err(NotSentCause::ClockFailed);
         };
         // A good sample inside the deadline helper can itself reveal a
@@ -574,7 +586,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Ok(());
         }
         if self.clock.wait(cancel, &deadline, cancel) == Waited::ClockFailed {
-            self.fault();
+            self.fault_at(None);
             return Err(NotSentCause::ClockFailed);
         }
         if self.send_limit.is_some() || self.idle.is_some() {
