@@ -506,6 +506,7 @@ impl<'a> ParentOps for StubOps<'a> {
 struct FailSampleClock<'a> {
     inner: &'a SeededClock,
     fail_at: usize,
+    stagger_boot_at: Option<(usize, Duration)>,
     samples: AtomicUsize,
     shared_log: Option<SharedLog>,
     trigger_exit: Option<Arc<AtomicBool>>,
@@ -516,10 +517,16 @@ impl<'a> FailSampleClock<'a> {
         Self {
             inner,
             fail_at,
+            stagger_boot_at: None,
             samples: AtomicUsize::new(0),
             shared_log: None,
             trigger_exit: None,
         }
+    }
+
+    fn with_boot_skew(mut self, at: usize, skew: Duration) -> Self {
+        self.stagger_boot_at = Some((at, skew));
+        self
     }
 
     fn with_log(mut self, log: SharedLog) -> Self {
@@ -552,6 +559,14 @@ impl Clock for FailSampleClock<'_> {
 
     fn sample(&self) -> Result<Stamp, ClockError> {
         let call = self.samples.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some((at, skew)) = self.stagger_boot_at
+            && call == at
+        {
+            let mut stamp = self.inner.sample()?;
+            self.inner.advance(skew).unwrap();
+            stamp.boot = self.inner.boot()?;
+            return Ok(stamp);
+        }
         if call == self.fail_at {
             if let Some(shared) = &self.shared_log {
                 lock(shared).push(Event::FaultInjected);

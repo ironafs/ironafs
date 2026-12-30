@@ -482,3 +482,44 @@ fn f98b_failed_sample_after_slow_launch_observes_boot_and_latches_timeout() {
         "{diag}"
     );
 }
+
+#[test]
+fn f98b_regressed_awake_falls_back_to_boot_on_slow_poll() {
+    let clock = new_clock();
+    let times = custom_times(&clock, Duration::from_millis(10), Duration::from_secs(30));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut forced = CommandSpec::hung(DetachKind::ForcedLazy, 2011);
+    forced.advance_on_try_wait = Some((2, Duration::from_millis(9_990)));
+    ops.push_command(forced);
+    ops.on_sleep(|count, step, clock, _, _| {
+        clock.advance(step).unwrap();
+        if count == 2 {
+            clock
+                .regress(ClockKind::Awake, Duration::from_millis(10_001))
+                .unwrap();
+        }
+    });
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(exit_status(&report), 1);
+    assert!(report.detach.timed_out);
+    assert!(!report.detach.timely);
+    assert_eq!(
+        sleeps_since_spawn(&log, DetachKind::ForcedLazy, false),
+        [Duration::from_millis(10)],
+        "cutoff path must fall back to boot when awake regresses before a slow poll"
+    );
+}
