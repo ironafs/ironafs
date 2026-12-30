@@ -13,7 +13,7 @@ use ironafs_time::{
 use super::{
     End, Event, MS, MountWake, REQUEST_TIME, ResultCode, SECOND, Site,
     rx::{self, Incoming, Outgoing},
-    wire::{self, Datagram, Receive, Send, Wire},
+    wire::{self, Datagram, DatagramFrame as _, Receive, Send, Wire},
 };
 
 const IDLE_SLICE: Duration = Duration::from_millis(250);
@@ -443,7 +443,7 @@ impl Owner {
     fn route(&mut self, now: Stamp, datagram: &Datagram) {
         self.expire_outgoing(now);
         self.events.push(Event::Routed);
-        let handled = datagram.is_from_server()
+        let handled = datagram.peer == wire::SERVER
             && datagram.frame().is_some_and(|frame| {
                 if frame.flags & 1 != 0 {
                     self.incoming.read(frame, now, self.eligible())

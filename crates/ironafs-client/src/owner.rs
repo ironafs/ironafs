@@ -557,6 +557,24 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.admission = Admission::Closed;
     }
 
+    /// Closes admission and purges queued work before the binding drops its
+    /// transport. The binding still owns the final device write.
+    pub(crate) fn close_mount_transport(&mut self, close_transport: impl FnOnce(&mut D)) {
+        self.close(Close::Shutdown);
+        self.finish_close();
+        close_transport(&mut self.io);
+    }
+
+    /// Checks only time for an owed stop error. The ordinary claim rejects
+    /// closed admission, so shutdown uses the closing sample.
+    pub(crate) fn check_stopping_deadline(
+        &mut self,
+        deadline: ironafs_time::Deadline,
+    ) -> Result<(), NotSentCause> {
+        let now = self.closing_sample().ok_or(NotSentCause::ClockFailed)?;
+        calls::check_time(deadline, now, Duration::ZERO)
+    }
+
     /// Whether shutdown finished without a lasting veto or terminal stop.
     /// The binding must also drop the owner to release the transport.
     #[must_use]
@@ -804,4 +822,4 @@ impl<D> fmt::Debug for Owner<'_, D> {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{Site, Socket, exhaust_suspect_count};
+pub(crate) use tests::{Site, Socket, StopOnRepeat, exhaust_suspect_count};

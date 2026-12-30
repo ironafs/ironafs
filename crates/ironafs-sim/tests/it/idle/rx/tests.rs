@@ -6,7 +6,7 @@
 use super::Incoming;
 use crate::idle::{
     cases::case,
-    wire::{Wire, question},
+    wire::{DatagramFrame as _, Wire, question},
 };
 
 #[test]

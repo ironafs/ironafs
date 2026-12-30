@@ -25,17 +25,18 @@ use ironafs_fuse::driver::Device;
 use ironafs_time::{AwakeDeadline, BootDeadline, Clock};
 
 use crate::mount::{
-    LabMount, RunMode, RunTimes, RunVerdict, adapter,
+    HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, adapter, close_owner,
     limit::{
         self, ChildEnd, STEP, SampleFault, TimedDevice, clean_sample, detach_step, watch_mark,
         watch_parent, with_dumps_disabled,
     },
+    serve_idle, stop,
 };
-use crate::{CALLBACK_PORT, Link, SystemRandom, model::ModelLink};
+use crate::{CALLBACK_PORT, Link, MountLink, SystemRandom, model::ModelLink};
 
 use super::{
-    ChildIds, Command, detach, detach_command, detach_with, run_models, run_mount, serving_device,
-    user_command, with_mount,
+    ChildIds, Command, detach, detach_command, detach_with, open_fuse_blocking,
+    open_fuse_nonblocking, run_models, run_mount, serving_device, user_command, with_mount,
 };
 
 /// SIGABRT is the Linux signal raised by the process cutoff.
@@ -98,6 +99,7 @@ fn start_watchers(
         times,
         clock: serve_clock,
         handoff,
+        mode,
         cutoff: ProcessLimit::cutoff,
     };
     limit.check();
@@ -120,7 +122,7 @@ impl ProcessLimit {
 ///
 /// Returns a bind or owner construction error before serving.
 pub fn serve_lab(
-    device: impl Device,
+    device: File,
     ids: ChildIds,
     lab: &LabMount<'_>,
     limit: &ProcessLimit,
@@ -153,14 +155,46 @@ pub fn serve_lab(
         &files,
         location.ip().is_loopback(),
     );
-    adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
-        run_mount(
-            TimedDevice { device, limit },
-            &mut owner.with_send_limit(send_limit),
-            config,
-            lab.second_volume(),
-            || limit.check(),
-        )
+    if matches!(limit.mode, RunMode::Models) {
+        return adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
+            run_mount(
+                TimedDevice { device, limit },
+                &mut owner.with_send_limit(send_limit),
+                config,
+                lab.second_volume(),
+                || limit.check(),
+            )
+        });
+    }
+
+    let poll_device = device.try_clone()?;
+    let (reader, writer) = stop::channel()?;
+    let guarded = TimedDevice { device, limit };
+    serve_idle(guarded, HELPER_INTERVAL, move |device| {
+        // Keep the wake writer alive through Closing. Only the owner receives
+        // the watch used by the serving loop.
+        let _writer = writer;
+        let link = MountLink::new(link, poll_device.as_fd(), &reader)?;
+        adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
+            let mut owner = owner
+                .with_send_limit(send_limit)
+                .with_idle_service(reader.watch())
+                .map_err(|reason| {
+                    io::Error::other(format!("idle service startup refused: {reason:?}"))
+                })?;
+            let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
+                .map(|runner| adapter::run_idle(device, runner, MountLink::close));
+            let result = match served {
+                Ok(ended) => ended.map_err(io::Error::other),
+                Err(error) => {
+                    device.stopping();
+                    close_owner(&mut owner);
+                    Err(io::Error::other(error))
+                }
+            };
+            limit.check();
+            result
+        })
     })
 }
 
@@ -218,7 +252,11 @@ pub fn run_timed_parent(
         }
         Ok(())
     };
-    with_mount(target, outside, ids, notice, |target, mount_id, device| {
+    let open_device = match mode {
+        RunMode::Lab => open_fuse_nonblocking,
+        RunMode::Models => open_fuse_blocking,
+    };
+    let supervise = |target: &Path, mount_id, device| {
         command.stdin(Stdio::from(device));
         let child = command.spawn();
         drop(command);
@@ -251,7 +289,8 @@ pub fn run_timed_parent(
             before_mark,
             before_end,
         ))
-    })
+    };
+    with_mount(target, outside, ids, open_device, notice, supervise)
 }
 
 /// After a late or doubtful observation, finish cleanup under ordinary bounds.

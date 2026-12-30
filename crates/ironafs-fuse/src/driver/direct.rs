@@ -15,8 +15,8 @@ use super::{
     Device, DriverError, EndReason, Ended, HandleKind, PendingReply, RECEIVE_BUFFER_SIZE, Received,
     allocate_handle_number, receive_frame, swap_node_id, write_reply,
 };
-use crate::init::Negotiated;
-use crate::reply::{InitAnswer, Reply};
+use crate::init::{InitRequest, Negotiated};
+use crate::reply::{InitAnswer, Reply, ReplyTo, shape};
 use crate::request::{DecodeError, Header, Malformed};
 use crate::session::Session;
 use crate::{Errno, Opcode, errno};
@@ -88,6 +88,115 @@ pub enum Settled {
     NotAccepted,
 }
 
+/// What happened at the preceding device receive, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleProbe {
+    /// The first attempt for the next request.
+    First,
+    /// A hinted request was absent at receive.
+    Empty,
+    /// The receive was interrupted.
+    Interrupted,
+}
+
+/// The next action the serving loop may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopStep {
+    /// Continue serving.
+    Continue,
+    /// Take the stop path.
+    Stop(StopCause),
+}
+
+impl LoopStep {
+    fn cause(self) -> Option<StopCause> {
+        match self {
+            Self::Continue => None,
+            Self::Stop(cause) => Some(cause),
+        }
+    }
+}
+
+/// Why the direct loop ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopCause {
+    /// The device returned zero bytes or ENODEV.
+    DeviceEnd,
+    /// The device returned another receive error.
+    ReceiveError,
+    /// The device sent DESTROY.
+    Destroy,
+    /// Negotiation was refused.
+    RefusedInit,
+    /// A reply write did not return its whole length.
+    UnacceptedWrite,
+    /// The owner lost policy or admission.
+    OwnerRefusal,
+    /// The driver could not finish a frame or record its result.
+    DriverFailure,
+    /// The in-process stop watch was signalled.
+    Signal,
+    /// The descriptor wait failed.
+    WaitFailure,
+    /// The serving clock failed.
+    ClockFailed,
+    /// The run-wide suspect count was exhausted.
+    CountExhausted,
+    /// The admission period was exhausted.
+    PeriodExhausted,
+    /// The transport needs a new binding.
+    Rebind,
+}
+
+impl StopCause {
+    /// Whether shutdown must discard any owed reply.
+    #[must_use]
+    pub const fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::ClockFailed | Self::CountExhausted | Self::PeriodExhausted | Self::Rebind
+        )
+    }
+
+    /// Selects a cause when a stop may already have been observed.
+    #[must_use]
+    pub fn first(seen: Option<Self>, cause: Self) -> Self {
+        seen.map_or(cause, |seen| seen.prefer(Some(cause)))
+    }
+
+    /// Keeps the first observed cause unless a later one has higher precedence.
+    #[must_use]
+    pub fn prefer(self, later: Option<Self>) -> Self {
+        later
+            .filter(|cause| cause.terminal() && !self.terminal())
+            .unwrap_or(self)
+    }
+}
+
+/// The result of shutting down the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    /// The first cause at the highest observed precedence.
+    pub cause: StopCause,
+    /// Closing finished without a veto or terminal fault.
+    pub closing_clean: bool,
+    /// The error owed to an ordinary request, if there is one.
+    pub error: Option<VfsError>,
+}
+
+/// Negotiation and shutdown results for the idle-service loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectEnded {
+    /// The last INIT offer, if one was received.
+    pub offered: Option<InitRequest>,
+    /// The protocol that was negotiated and accepted by the device.
+    pub negotiated: Option<Negotiated>,
+    /// Cause and outcome of owner shutdown.
+    pub stopped: Stopped,
+    /// Every attempted device write returned its whole length.
+    pub writes_accepted: bool,
+}
+
 /// The core services called by the single-threaded read-only driver.
 pub trait DirectCore {
     /// Returns the mount's root node.
@@ -123,8 +232,9 @@ pub trait DirectCore {
     ///
     /// # Errors
     ///
-    /// A refusal replaces the held reply and discards its reservations.
-    fn check(&mut self, held: Held) -> Result<(), VfsError>;
+    /// A stop precludes a claim. A successful check claims the held reply
+    /// or supplies the error to write in its place.
+    fn check(&mut self, held: Held) -> Result<Option<VfsError>, StopCause>;
 
     /// Records the disposition of one answer from [`Self::answer`].
     fn settle(&mut self, reply: Settled);
@@ -145,37 +255,111 @@ pub trait DirectCore {
     ) -> Result<(), VfsError>;
 
     /// Clears the caller slot after every request, including no-reply requests.
-    /// Returns true to end the loop.
-    fn end(&mut self) -> bool;
+    fn end(&mut self) -> LoopStep;
+
+    /// Runs owner work until one receive is permitted or the loop must stop.
+    fn idle(&mut self, _probe: IdleProbe) -> LoopStep {
+        LoopStep::Stop(StopCause::DriverFailure)
+    }
+
+    /// Runs a bounded owner turn before local work.
+    fn turn(&mut self) -> LoopStep {
+        LoopStep::Continue
+    }
+
+    /// Reads the recorded stop and the stop latch.
+    fn stopped(&self) -> Option<StopCause> {
+        None
+    }
+
+    /// Shuts down the owner and determines any owed error. Repeated calls
+    /// return the same result.
+    fn stop(&mut self, cause: StopCause) -> Stopped;
 }
 
-/// Serves an isolated read-only mount on the caller's thread.
+/// Serves an idle-service mount on the caller's thread.
 ///
-/// Each request is handled to completion before the next receive. The device
-/// observes successful negotiation through [`Device::protocol_settled`].
-/// The caller owns teardown after the loop returns.
+/// Each idle hint permits one nonblocking receive. Each request ends before
+/// another receive. The device is notified before the owner closes.
 ///
 /// # Errors
 ///
-/// Returns a [`DriverError`] for invalid setup, fatal codec or receive errors,
-/// refused negotiation, or a write that did not take the whole reply.
+/// Returns a setup error if the core supplies an invalid root node.
 pub fn serve_direct(
     device: &(impl Device + ?Sized),
     core: &mut (impl DirectCore + ?Sized),
     binding: BindingId,
-) -> Result<Ended, DriverError> {
-    let root = core.root();
-    if root == NodeId(0) {
-        return Err(DriverError::InvalidRoot);
-    }
-    let mut state = DirectState {
-        binding,
-        root,
-        session: Session::new(),
-        handles: Handles::new(),
-        offered: None,
-        negotiated: None,
+) -> Result<DirectEnded, DriverError> {
+    let mut state = DirectState::new(core.root(), binding, true)?;
+    let mut buffer = vec![0; RECEIVE_BUFFER_SIZE];
+    let mut probe = IdleProbe::First;
+    let (cause, owed, in_hand, writes_accepted) = loop {
+        device.waiting();
+        if let LoopStep::Stop(cause) = core.idle(probe) {
+            break (cause, None, false, true);
+        }
+        let frame = match receive_frame(device, &mut buffer) {
+            Ok(Received::Frame(frame)) => frame,
+            Ok(Received::Interrupted) => {
+                probe = IdleProbe::Interrupted;
+                continue;
+            }
+            Err(DriverError::Receive(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                probe = IdleProbe::Empty;
+                continue;
+            }
+            result => {
+                let cause = if matches!(result, Ok(Received::End(_))) {
+                    StopCause::DeviceEnd
+                } else {
+                    StopCause::ReceiveError
+                };
+                let cause = StopCause::first(core.stopped(), cause);
+                break (cause, None, false, true);
+            }
+        };
+        match state.serve_frame(device, core, frame) {
+            Err(FrameEnd::Stop(cause, owed)) => break (cause, owed, true, true),
+            Err(FrameEnd::Driver(error)) => {
+                let cause = match error {
+                    DriverError::Send(_) | DriverError::ShortSend { .. } => {
+                        StopCause::UnacceptedWrite
+                    }
+                    _ => StopCause::DriverFailure,
+                };
+                let ended = StopCause::first(core.stopped(), cause);
+                break (ended, None, true, cause != StopCause::UnacceptedWrite);
+            }
+            Ok(_) => {
+                if let Some(cause) = core.stopped() {
+                    break (cause, None, true, true);
+                }
+                if let LoopStep::Stop(cause) = core.end() {
+                    break (cause, None, false, true);
+                }
+            }
+        }
+        probe = IdleProbe::First;
     };
+    Ok(state.finish_stop(device, core, cause, owed, in_hand, writes_accepted))
+}
+
+/// Serves a direct mount whose owner stays silent between requests.
+///
+/// The caller owns teardown. Receive interruption retries without an owner
+/// step and write and negotiation failures retain their original errors.
+/// A stop before claim discards the answer and leaves teardown to the caller.
+///
+/// # Errors
+///
+/// Returns a driver error for invalid setup, frame or device errors, or
+/// refused negotiation.
+pub fn serve_direct_blocking(
+    device: &(impl Device + ?Sized),
+    core: &mut (impl DirectCore + ?Sized),
+    binding: BindingId,
+) -> Result<Ended, DriverError> {
+    let mut state = DirectState::new(core.root(), binding, false)?;
     let mut buffer = vec![0; RECEIVE_BUFFER_SIZE];
     let reason = loop {
         let frame = match receive_frame(device, &mut buffer)? {
@@ -184,12 +368,18 @@ pub fn serve_direct(
             Received::End(reason) => break reason,
         };
         let result = state.serve_frame(device, core, frame);
-        let stop = core.end();
-        if let Some(reason) = result? {
-            break reason;
+        if matches!(
+            &result,
+            Err(FrameEnd::Stop(_, Some(Owed::Error { answered: true, .. })))
+        ) {
+            core.settle(Settled::NotAccepted);
         }
-        if stop {
-            break EndReason::CoreStopped;
+        let stop = core.end();
+        match result {
+            Ok(Some(reason)) => break reason,
+            Err(FrameEnd::Driver(error)) => return Err(error),
+            Ok(None) if stop == LoopStep::Continue => (),
+            Ok(None) | Err(FrameEnd::Stop(..)) => break EndReason::CoreStopped,
         }
     };
     Ok(Ended {
@@ -197,6 +387,34 @@ pub fn serve_direct(
         negotiated: state.negotiated,
         reason,
     })
+}
+
+#[derive(Debug)]
+enum FrameEnd<'a> {
+    Driver(DriverError),
+    Stop(StopCause, Option<Owed<'a>>),
+}
+
+impl From<DriverError> for FrameEnd<'_> {
+    fn from(error: DriverError) -> Self {
+        Self::Driver(error)
+    }
+}
+
+#[derive(Debug)]
+enum Owed<'a> {
+    Reply(Reply),
+    Error {
+        reply: Reply,
+        answered: bool,
+    },
+    Binding(BindingOp<'a>),
+    Release {
+        fh: u64,
+        kind: HandleKind,
+        node: NodeId,
+        reply: ReplyTo<shape::Empty>,
+    },
 }
 
 /// Entries are in increasing handle number order, even across releases.
@@ -247,6 +465,7 @@ impl Handles {
 }
 
 struct DirectState {
+    idle_service: bool,
     binding: BindingId,
     root: NodeId,
     session: Session,
@@ -256,43 +475,75 @@ struct DirectState {
 }
 
 impl DirectState {
-    fn serve_frame(
+    fn new(root: NodeId, binding: BindingId, idle_service: bool) -> Result<Self, DriverError> {
+        if root == NodeId(0) {
+            return Err(DriverError::InvalidRoot);
+        }
+        Ok(Self {
+            idle_service,
+            binding,
+            root,
+            session: Session::new(),
+            handles: Handles::new(),
+            offered: None,
+            negotiated: None,
+        })
+    }
+
+    fn serve_frame<'frame>(
         &mut self,
         device: &(impl Device + ?Sized),
         core: &mut (impl DirectCore + ?Sized),
-        frame: &[u8],
-    ) -> Result<Option<EndReason>, DriverError> {
+        frame: &'frame [u8],
+    ) -> Result<Option<EndReason>, FrameEnd<'frame>> {
         let (header, request) = match self.session.decode(frame) {
             Ok(decoded) => decoded,
-            Err(DecodeError::Frame(error)) => return Err(DriverError::Frame(error)),
+            Err(DecodeError::Frame(error)) => return Err(DriverError::Frame(error).into()),
             Err(DecodeError::Request(error)) => {
                 let malformed = error.malformed;
                 if malformed == Malformed::Overloaded {
-                    return Err(DriverError::Overloaded);
+                    return Err(DriverError::Overloaded.into());
                 }
                 let init = Opcode::from_u32(error.header.opcode) == Some(Opcode::Init);
-                if let Some(reply) = error.into_reply() {
-                    self.submit(device, reply)?;
+                let reply = error.into_reply();
+                if init && self.idle_service {
+                    return Err(FrameEnd::Stop(
+                        core.stopped().unwrap_or(StopCause::RefusedInit),
+                        reply.map(Owed::Reply),
+                    ));
+                }
+                if let Some(reply) = reply {
+                    self.local_reply(device, core, reply)?;
+                } else if let Some(cause) = self.local_stop(core) {
+                    return Err(FrameEnd::Stop(cause, None));
                 }
                 return if init {
-                    Err(DriverError::MalformedInit(malformed))
+                    Err(DriverError::MalformedInit(malformed).into())
                 } else {
                     Ok(None)
                 };
             }
         };
         match decide_request(self.root, header, request, true) {
-            // A synchronous request has finished before the next receive.
-            Decision::Ignore => {}
-            Decision::Binding(BindingOp::Cancel(_target)) => {}
-            Decision::ReplyNow(reply) => self.submit(device, reply)?,
+            Decision::Ignore => {
+                if let Some(cause) = self.local_stop(core) {
+                    return Err(FrameEnd::Stop(cause, None));
+                }
+            }
+            Decision::ReplyNow(reply) => self.local_reply(device, core, reply)?,
             Decision::Init {
                 offered,
                 reply,
                 answer,
             } => {
                 self.offered = Some(offered);
-                self.submit(device, reply)?;
+                if self.idle_service && matches!(answer, InitAnswer::Refused(_)) {
+                    return Err(FrameEnd::Stop(
+                        core.stopped().unwrap_or(StopCause::RefusedInit),
+                        Some(Owed::Reply(reply)),
+                    ));
+                }
+                self.local_reply(device, core, reply)?;
                 match answer {
                     InitAnswer::Ready(negotiated) => {
                         self.negotiated = Some(negotiated);
@@ -300,62 +551,201 @@ impl DirectState {
                     }
                     InitAnswer::NewInitAwaited => {}
                     InitAnswer::Refused(refused) => {
-                        return Err(DriverError::InitRefused { offered, refused });
+                        return Err(DriverError::InitRefused { offered, refused }.into());
                     }
                 }
             }
             Decision::Destroy(reply) => {
+                if self.idle_service {
+                    return Err(FrameEnd::Stop(
+                        core.stopped().unwrap_or(StopCause::Destroy),
+                        Some(Owed::Reply(reply)),
+                    ));
+                }
                 self.submit(device, reply)?;
                 return Ok(Some(EndReason::Destroy));
             }
             Decision::Caller { op, reply } => self.caller(device, core, header, op, reply)?,
-            Decision::Handle(call) => {
-                let pending = call.reply;
-                let node = NodeId(swap_node_id(self.root, header.nodeid).unwrap_or(header.nodeid));
-                let entry = self
-                    .handles
-                    .position(call.fh)
-                    .and_then(|position| self.handles.entries.get(position));
-                let Some((_, _, handle)) = entry else {
-                    self.submit(device, pending.error(Errno::ESTALE))?;
-                    return Ok(None);
-                };
-                let request = match call.op {
-                    HandleOp::GetInformation => Direct::GetInformation { handle, node },
-                    HandleOp::Read(range) => Direct::Read {
-                        handle,
-                        node,
-                        range,
-                    },
-                    HandleOp::ReadDirectory { cookie, budget } => Direct::ReadDirectory {
-                        handle,
-                        node,
-                        cookie,
-                        budget,
-                    },
-                };
-                match core.arrive(RequestId(header.unique)) {
-                    Ok(ingress) => {
-                        let completion = core.answer(self.envelope(ingress), request);
-                        self.submit_answer(device, core, pending, completion)?;
-                    }
-                    Err(error) => self.submit(device, pending.error(errno::for_error(error)))?,
-                }
-            }
+            Decision::Handle(call) => self.handle(device, core, header, call)?,
             Decision::Release { fh, kind, reply } => {
                 let node = NodeId(swap_node_id(self.root, header.nodeid).unwrap_or(header.nodeid));
-                let reply = match self.handles.release(core, fh, kind, node) {
-                    Ok(()) => reply.ok(),
-                    Err(error) => reply.error(error),
-                };
+                if let Some(cause) = self.local_stop(core) {
+                    let release = Owed::Release {
+                        fh,
+                        kind,
+                        node,
+                        reply,
+                    };
+                    return Err(FrameEnd::Stop(cause, Some(release)));
+                }
+                let reply = self.release(core, fh, kind, node, reply);
+                if self.idle_service
+                    && let Some(cause) = core.stopped()
+                {
+                    return Err(FrameEnd::Stop(cause, Some(Owed::Reply(reply))));
+                }
                 self.submit(device, reply)?;
             }
-            Decision::Binding(BindingOp::Forget { node, count }) => core.forget(node, count),
-            Decision::Binding(BindingOp::BatchForget(batch)) => {
-                batch_forget(self.root, &batch, |node, count| core.forget(node, count));
+            Decision::Binding(operation) => {
+                if let Some(cause) = self.local_stop(core) {
+                    return Err(FrameEnd::Stop(cause, Some(Owed::Binding(operation))));
+                }
+                self.binding_op(core, &operation);
             }
         }
         Ok(None)
+    }
+
+    fn handle<'frame>(
+        &mut self,
+        device: &(impl Device + ?Sized),
+        core: &mut (impl DirectCore + ?Sized),
+        header: Header,
+        call: super::decision::HandleCall,
+    ) -> Result<(), FrameEnd<'frame>> {
+        let pending = call.reply;
+        let node = NodeId(swap_node_id(self.root, header.nodeid).unwrap_or(header.nodeid));
+        let entry = self
+            .handles
+            .position(call.fh)
+            .and_then(|position| self.handles.entries.get(position));
+        let Some((_, _, handle)) = entry else {
+            self.local_reply(device, core, pending.error(Errno::ESTALE))?;
+            return Ok(());
+        };
+        let request = match call.op {
+            HandleOp::GetInformation => Direct::GetInformation { handle, node },
+            HandleOp::Read(range) => Direct::Read {
+                handle,
+                node,
+                range,
+            },
+            HandleOp::ReadDirectory { cookie, budget } => Direct::ReadDirectory {
+                handle,
+                node,
+                cookie,
+                budget,
+            },
+        };
+        match core.arrive(RequestId(header.unique)) {
+            Ok(ingress) => {
+                let completion = core.answer(self.envelope(ingress), request);
+                self.submit_answer(device, core, pending, completion)?;
+            }
+            Err(error) => {
+                self.local_reply(device, core, pending.error(errno::for_error(error)))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn local_stop(&self, core: &mut (impl DirectCore + ?Sized)) -> Option<StopCause> {
+        if !self.idle_service {
+            return None;
+        }
+        let turn = core.turn().cause();
+        let observed = core.stopped();
+        turn.map_or(observed, |cause| Some(cause.prefer(observed)))
+    }
+
+    fn local_reply<'frame>(
+        &mut self,
+        device: &(impl Device + ?Sized),
+        core: &mut (impl DirectCore + ?Sized),
+        reply: Reply,
+    ) -> Result<(), FrameEnd<'frame>> {
+        if let Some(cause) = self.local_stop(core) {
+            return Err(FrameEnd::Stop(
+                cause,
+                Some(Owed::Error {
+                    reply,
+                    answered: false,
+                }),
+            ));
+        }
+        Ok(self.submit(device, reply)?)
+    }
+
+    fn binding_op(&self, core: &mut (impl DirectCore + ?Sized), op: &BindingOp<'_>) {
+        match op {
+            BindingOp::Forget { node, count } => core.forget(*node, *count),
+            BindingOp::BatchForget(batch) => {
+                batch_forget(self.root, batch, |node, count| core.forget(node, count));
+            }
+            // A synchronous request has finished before the next receive.
+            BindingOp::Cancel(_target) => (),
+        }
+    }
+
+    fn release(
+        &mut self,
+        core: &mut (impl DirectCore + ?Sized),
+        fh: u64,
+        kind: HandleKind,
+        node: NodeId,
+        reply: ReplyTo<shape::Empty>,
+    ) -> Reply {
+        match self.handles.release(core, fh, kind, node) {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn finish_stop(
+        &mut self,
+        device: &(impl Device + ?Sized),
+        core: &mut (impl DirectCore + ?Sized),
+        cause: StopCause,
+        owed: Option<Owed<'_>>,
+        in_hand: bool,
+        mut writes_accepted: bool,
+    ) -> DirectEnded {
+        let cause = cause.prefer(core.stopped());
+        device.stopping();
+        let stopped = core.stop(cause);
+        if matches!(&owed, Some(Owed::Error { answered: true, .. })) {
+            core.settle(Settled::NotAccepted);
+        }
+        if !stopped.cause.terminal() {
+            let reply = match owed {
+                Some(Owed::Reply(reply)) => Some(reply),
+                Some(Owed::Error { reply, .. }) => {
+                    let error =
+                        stopped
+                            .error
+                            .unwrap_or(if stopped.cause == StopCause::OwnerRefusal {
+                                VfsError::Stale
+                            } else {
+                                VfsError::Interrupted
+                            });
+                    Some(reply.into_error(errno::for_error(error)))
+                }
+                Some(Owed::Release {
+                    fh,
+                    kind,
+                    node,
+                    reply,
+                }) => Some(self.release(core, fh, kind, node, reply)),
+                Some(Owed::Binding(operation)) => {
+                    self.binding_op(core, &operation);
+                    None
+                }
+                None => None,
+            };
+            if let Some(reply) = reply {
+                writes_accepted &= self.submit(device, reply).is_ok();
+                let _ = core.stopped();
+            }
+        }
+        if in_hand {
+            core.end();
+        }
+        DirectEnded {
+            offered: self.offered,
+            negotiated: self.negotiated,
+            stopped,
+            writes_accepted,
+        }
     }
 
     fn envelope(&self, ingress: Ingress) -> Envelope {
@@ -366,23 +756,30 @@ impl DirectState {
         }
     }
 
-    fn caller(
+    fn caller<'frame>(
         &mut self,
         device: &(impl Device + ?Sized),
         core: &mut (impl DirectCore + ?Sized),
         header: Header,
         op: CallerOp,
         pending: PendingReply,
-    ) -> Result<(), DriverError> {
+    ) -> Result<(), FrameEnd<'frame>> {
         let ingress = match core.arrive(RequestId(header.unique)) {
             Ok(ingress) => ingress,
-            Err(error) => return self.submit(device, pending.error(errno::for_error(error))),
+            Err(error) => {
+                return self.local_reply(device, core, pending.error(errno::for_error(error)));
+            }
         };
         let caller = match core.attest(Attestation::FuseUid { uid: header.uid }) {
             Ok(caller) => caller,
             Err(error) => {
-                let reply = checked(core, pending.error(errno::for_error(error)), Held::Error).0;
-                return self.submit(device, reply);
+                let (reply, _) = self.checked(
+                    core,
+                    pending.error(errno::for_error(error)),
+                    Held::Error,
+                    false,
+                )?;
+                return Ok(self.submit(device, reply)?);
             }
         };
         let request = match op {
@@ -417,13 +814,13 @@ impl DirectState {
         self.submit_answer(device, core, pending, completion)
     }
 
-    fn submit_answer(
+    fn submit_answer<'frame>(
         &mut self,
         device: &(impl Device + ?Sized),
         core: &mut (impl DirectCore + ?Sized),
         pending: PendingReply,
         completion: Completion,
-    ) -> Result<(), DriverError> {
+    ) -> Result<(), FrameEnd<'frame>> {
         let mut open = None;
         let (reply, held) = match encode_answer(
             self.root,
@@ -444,7 +841,7 @@ impl DirectState {
                 None => (token.error(errno::for_error(VfsError::Busy)), Held::Error),
             },
         };
-        let (reply, held) = checked(core, reply, held);
+        let (reply, held) = self.checked(core, reply, held, true)?;
         let entries = reply.directory_entries();
         let result = self.submit(device, reply);
         if result.is_ok() && held == Held::Answer {
@@ -455,7 +852,7 @@ impl DirectState {
         } else {
             core.settle(Settled::NotAccepted);
         }
-        result
+        Ok(result?)
     }
 
     fn submit(&mut self, device: &(impl Device + ?Sized), reply: Reply) -> Result<(), DriverError> {
@@ -465,11 +862,22 @@ impl DirectState {
             .map_err(|unfinished| DriverError::Finish(unfinished.error))?;
         write_reply(device, &bytes)
     }
-}
-
-fn checked(core: &mut (impl DirectCore + ?Sized), reply: Reply, held: Held) -> (Reply, Held) {
-    match core.check(held) {
-        Ok(()) => (reply, held),
-        Err(error) => (reply.into_error(errno::for_error(error)), Held::Error),
+    fn checked<'frame>(
+        &self,
+        core: &mut (impl DirectCore + ?Sized),
+        reply: Reply,
+        held: Held,
+        answered: bool,
+    ) -> Result<(Reply, Held), FrameEnd<'frame>> {
+        if held == Held::Error
+            && let Some(cause) = self.local_stop(core)
+        {
+            return Err(FrameEnd::Stop(cause, Some(Owed::Error { reply, answered })));
+        }
+        match core.check(held) {
+            Ok(None) => Ok((reply, held)),
+            Ok(Some(error)) => Ok((reply.into_error(errno::for_error(error)), Held::Error)),
+            Err(cause) => Err(FrameEnd::Stop(cause, Some(Owed::Error { reply, answered }))),
+        }
     }
 }

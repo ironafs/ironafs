@@ -12,7 +12,7 @@ use std::{
 };
 
 use ironafs_clock::SystemClock;
-use ironafs_fuse::driver::serve_direct;
+use ironafs_fuse::driver::serve_direct_blocking;
 use ironafs_time::{AwakeInstant, BootDeadline, BootInstant, Clock as _};
 
 use crate::mount::linux::{
@@ -327,7 +327,7 @@ fn serving_case() {
                 fixture.wait_for("refuse-start");
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            serve_direct(device, core, BINDING).map_err(io::Error::other)
+            serve_direct_blocking(device, core, BINDING).map_err(io::Error::other)
         },
         |_| fixture.mark("closed"),
     );

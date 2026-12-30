@@ -13,7 +13,7 @@ use ironafs_vfs::{
     Name, NodeId, NodeKind, Open, RequestId, VfsError,
 };
 
-use crate::{Datagram, ListingRequest, Owner, mount_tables::MountTables};
+use crate::{Datagram, IdleStep, ListingRequest, Owner, OwnerStop, mount_tables::MountTables};
 
 mod error;
 mod operations;
@@ -108,6 +108,17 @@ pub struct MountConfig<'a> {
     pub permitted_uid: u32,
 }
 
+/// Shutdown verdict and the error, if any, for the request still in hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MountStopped {
+    /// The first owner cause at the highest observed precedence.
+    pub cause: Option<OwnerStop>,
+    /// The owner shut down with no veto or terminal fault.
+    pub closing_clean: bool,
+    /// The error for an ordinary unfinished request.
+    pub error: Option<VfsError>,
+}
+
 /// Drives one read-only request through prepare, check and settlement.
 pub struct MountRunner<'a, 'owner, D> {
     owner: &'a mut Owner<'owner, D>,
@@ -119,6 +130,8 @@ pub struct MountRunner<'a, 'owner, D> {
     tables: MountTables,
     request: Option<ActiveRequest>,
     stop: bool,
+    settlement_failed: bool,
+    stopped: Option<MountStopped>,
 }
 
 struct ActiveRequest {
@@ -127,11 +140,12 @@ struct ActiveRequest {
     stage: Stage,
     check: Option<ReadFence>,
     page: Option<Vec<FileId>>,
+    stop_deadline: Option<Result<(), VfsError>>,
 }
 
 impl ActiveRequest {
     fn take_kind_prefix(&mut self, count: usize) -> Result<Vec<FileId>, VfsError> {
-        if !matches!(self.stage, Stage::Answered)
+        if !matches!(self.stage, Stage::Answered { .. })
             || count == 0
             || self.page.as_ref().is_none_or(|ids| count > ids.len())
         {
@@ -148,9 +162,10 @@ enum Stage {
     Arrived,
     Attested,
     AttestationFailed,
-    Answered,
+    Answered { local_refusal: bool },
     CheckedAnswer,
     CheckedReplacement,
+    CheckStopped,
     Settled,
 }
 
@@ -158,8 +173,10 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// Verifies the named read/write volume's root and attaches its file id.
     ///
     /// Supply an owner for the same fixed anonymous policy and allowed endpoints,
-    /// and a watch that stays clear for the duration of the mount. After serving,
-    /// drop the runner and close the borrowed owner.
+    /// and a request cancellation watch. With idle service, the owner has a
+    /// separate stop watch. Call [`Self::stop`] before the last owed write in
+    /// that mode. In blocking mode, drop the runner and close the owner after
+    /// serving.
     ///
     /// # Errors
     ///
@@ -231,6 +248,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             tables,
             request: None,
             stop: false,
+            settlement_failed: false,
+            stopped: None,
         })
     }
 
@@ -276,7 +295,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// Returns `TimedOut` when no deadline can be built, `Busy` if a request
     /// still occupies the slot, or `Stale` after the runner has stopped.
     pub fn arrive(&mut self, id: RequestId) -> Result<Ingress, VfsError> {
-        if self.stop {
+        if self.stop || self.settlement_failed || self.stopped.is_some() {
             self.discard_request();
             return Err(VfsError::Stale);
         }
@@ -294,6 +313,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             stage: Stage::Arrived,
             check: None,
             page: None,
+            stop_deadline: None,
         });
         Ok(ingress)
     }
@@ -334,13 +354,13 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             let request = self
                 .config
                 .listing_request(active.deadline, self.cancel.clone());
-            let (outcome, check) = if envelope.binding != self.config.binding
+            let (outcome, check, local) = if envelope.binding != self.config.binding
                 || envelope.ingress.request != active.id
             {
-                (Err(VfsError::Stale), None)
+                (Err(VfsError::Stale), None, true)
             } else if self.owner.mount_refused() {
                 self.stop = true;
-                (Err(VfsError::Stale), None)
+                (Err(VfsError::Stale), None, true)
             } else {
                 let crossing = self
                     .second_volume
@@ -354,16 +374,20 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                     Operations::new(self.owner, &request, &self.mint, self.random, crossing);
                 let outcome = operations.answer(&mut self.tables, &envelope.extensions, operation);
                 self.stop |= operations.stop;
+                let local = operations.check.local();
                 let held = operations.check.hold(outcome, &mut self.tables);
                 if matches!(held.0, Ok(ironafs_vfs::Reply::Listing(_))) {
                     active.page = operations.page;
                 }
-                held
+                (held.0, held.1, local)
             };
             active.check = check;
-            active.stage = Stage::Answered;
+            active.stage = Stage::Answered {
+                local_refusal: local && outcome.is_err(),
+            };
             outcome
         })();
+        self.record_refusal();
         Completion {
             outcome,
             ignored_extensions,
@@ -403,23 +427,25 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         let stage = core::mem::replace(&mut active.stage, Stage::CheckedReplacement);
         let check = active.check.take();
         let result = match (stage, held, check) {
-            (Stage::Answered, HeldReply::Answer, Some(ReadFence::Legacy(check))) => {
+            (Stage::Answered { .. }, HeldReply::Answer, Some(ReadFence::Legacy(check))) => {
                 self.owner.check_read(check).map_err(|error| {
                     self.stop |= lasting_refusal(error.error);
                     listing_error(error.error)
                 })
             }
             (
-                Stage::Answered,
+                Stage::Answered { .. },
                 HeldReply::Answer,
                 Some(ReadFence::Crossing(check, decision, authority, finished)),
             ) => match (self.second_volume, self.config.file_addresses) {
                 (Some(second), [address]) => {
                     let (opening, handle) = authority.context();
-                    self.owner
+                    let mut deadline_checked = false;
+                    let verdict = self
+                        .owner
                         .check_crossing(
                             check,
-                            active.deadline,
+                            (active.deadline, &mut deadline_checked),
                             (self.config.volume, second),
                             *address,
                             &crate::owner::CrossingClaim {
@@ -432,7 +458,11 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                         .map_err(|error| {
                             self.stop |= lasting_refusal(crate::ListingError::Publish(error));
                             error::publish_error(error)
-                        })
+                        });
+                    if deadline_checked {
+                        active.stop_deadline = Some(Ok(()));
+                    }
+                    verdict
                 }
                 _ => self
                     .owner
@@ -440,11 +470,16 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                     .map_err(error::publish_error)
                     .and(Err(VfsError::Stale)),
             },
-            (Stage::Answered, _, _)
+            (Stage::Answered { .. }, _, _)
             | (Stage::Arrived | Stage::Attested | Stage::AttestationFailed, HeldReply::Error, _) => {
-                self.owner
+                let result = self
+                    .owner
                     .claim_deadline(active.deadline)
-                    .map_err(error::publish_error)
+                    .map_err(error::publish_error);
+                if matches!(result, Ok(()) | Err(VfsError::TimedOut)) {
+                    active.stop_deadline = Some(result);
+                }
+                result
             }
             _ => {
                 self.discard_request();
@@ -456,7 +491,40 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         } else {
             let _ = self.tables.settle(None);
         }
+        if result == Err(VfsError::TimedOut) {
+            active.stop_deadline = Some(result);
+        }
+        self.record_refusal();
         result
+    }
+
+    /// Checks a held reply in idle mode, turning once for a core-local refusal.
+    ///
+    /// # Errors
+    ///
+    /// Returns the observed stop if the reply cannot be claimed.
+    pub fn check_idle(&mut self, held: HeldReply) -> Result<Option<VfsError>, OwnerStop> {
+        if held == HeldReply::Answer
+            && self.request.as_ref().is_some_and(|active| {
+                matches!(
+                    active.stage,
+                    Stage::Answered {
+                        local_refusal: true
+                    }
+                )
+            })
+        {
+            self.turn();
+        }
+        let verdict = self.check(held);
+        if let Some(cause) = self.stopped() {
+            let _ = self.tables.settle(None);
+            if let Some(active) = &mut self.request {
+                active.stage = Stage::CheckStopped;
+            }
+            return Err(cause);
+        }
+        Ok(verdict.err())
     }
 
     /// Records only an original answer that passed its check and was accepted.
@@ -466,14 +534,19 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         };
         match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
             (Stage::CheckedAnswer, SettledReply::Accepted { entries }) => {
-                self.stop |= self.tables.settle(Some(entries)).is_err();
+                self.settlement_failed |= self.tables.settle(Some(entries)).is_err();
             }
             // A written replacement also arrives as NotAccepted. The check
             // already dropped its reservation.
-            (Stage::CheckedReplacement, SettledReply::NotAccepted) => {}
+            (Stage::CheckedReplacement | Stage::CheckStopped, SettledReply::NotAccepted) => {}
+            (Stage::Answered { .. } | Stage::CheckedAnswer, SettledReply::NotAccepted)
+                if self.stopped.is_some() =>
+            {
+                let _ = self.tables.settle(None);
+            }
             _ => {
                 self.discard_request();
-                self.stop = true;
+                self.settlement_failed = true;
             }
         }
         self.owner.settle_crossing();
@@ -504,7 +577,94 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     pub fn end(&mut self) -> bool {
         self.discard_request();
         self.stop |= self.owner.mount_refused();
-        self.stop
+        self.record_refusal();
+        self.stop || self.settlement_failed
+    }
+
+    /// Whether the driver tried to record an impossible settlement.
+    #[must_use]
+    pub fn settlement_failed(&self) -> bool {
+        self.settlement_failed
+    }
+
+    /// Observes the owner's highest-ranked stop or a recorded mount refusal.
+    #[must_use]
+    pub fn stopped(&self) -> Option<OwnerStop> {
+        if let Some(stopped) = self.stopped {
+            return stopped.cause;
+        }
+        self.owner
+            .stopped()
+            .or_else(|| self.stop.then_some(OwnerStop::OwnerRefusal))
+    }
+
+    /// Delegates one idle step, preserving the owner's descriptor verdict.
+    #[must_use]
+    pub fn idle_step(&mut self, no_progress: bool) -> IdleStep {
+        self.owner.idle_step(no_progress)
+    }
+
+    /// Runs one non-waiting turn before a local completion.
+    pub fn turn(&mut self) {
+        self.owner.turn();
+        self.stop |= self.owner.mount_refused();
+        self.record_refusal();
+    }
+
+    fn record_refusal(&mut self) {
+        if self.stop && self.stopped.is_none() {
+            self.owner.request_stop(OwnerStop::OwnerRefusal);
+        }
+    }
+
+    /// Shuts down the owner once and closes the transport before selecting
+    /// any owed request error. The caller keeps the runner through the final
+    /// device write, then drops it to release all binding holds.
+    pub fn stop(&mut self, cause: OwnerStop, close_transport: impl FnOnce(&mut D)) -> MountStopped {
+        if let Some(stopped) = self.stopped {
+            return stopped;
+        }
+        let earlier = self.stopped();
+        self.owner.request_stop(cause);
+        self.owner.close_mount_transport(close_transport);
+        let cause = self.owner.stopped().or(earlier).unwrap_or(cause);
+        let error = self.request.as_ref().and_then(|active| {
+            if cause.terminal()
+                || matches!(
+                    active.stage,
+                    Stage::CheckedAnswer | Stage::CheckedReplacement | Stage::Settled
+                )
+            {
+                return None;
+            }
+            let time = active
+                .stop_deadline
+                .filter(|_| cause == OwnerStop::OwnerRefusal)
+                .unwrap_or_else(|| {
+                    self.owner
+                        .check_stopping_deadline(active.deadline)
+                        .map_err(error::not_sent)
+                });
+            Some(time.err().unwrap_or(if cause == OwnerStop::OwnerRefusal {
+                VfsError::Stale
+            } else {
+                VfsError::Interrupted
+            }))
+        });
+        // The deadline sample takes the same terminal fault and cutoff paths
+        // as other serving samples.
+        let cause = self.owner.stopped();
+        let verdict = MountStopped {
+            cause,
+            closing_clean: self.owner.closing_clean(),
+            error: if cause.is_some_and(OwnerStop::terminal) {
+                None
+            } else {
+                error
+            },
+        };
+        self.stopped = Some(verdict);
+        verdict
     }
 
     fn discard_request(&mut self) {

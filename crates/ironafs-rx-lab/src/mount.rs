@@ -7,6 +7,8 @@ use std::{io, time::Duration};
 
 use ironafs_client::{Close, Datagram, Owner};
 use ironafs_fuse::driver::{Device, Ended};
+#[cfg(any(target_os = "linux", test))]
+use ironafs_fuse::driver::{DirectEnded, StopCause};
 
 #[cfg(any(target_os = "linux", test))]
 mod adapter;
@@ -46,26 +48,56 @@ pub fn serve<S>(
     run: impl FnOnce(&mut S, &dyn Device) -> io::Result<Ended>,
     close: impl FnOnce(&mut S),
 ) -> ! {
-    let device = match helper::GuardedDevice::new(device, interval) {
+    let device = match helper::GuardedDevice::new(device, interval, helper::Serving::Blocking) {
         Ok(device) => device,
-        Err(error) => finish(Err(error)),
+        Err(error) => helper::end_process(exit_status(Err(error))),
     };
-    let result = run(state, &device);
+    let result = run(state, &device).map(|_| ());
     device.arm();
     close(state);
-    finish(result)
+    device.finish(exit_status(result))
 }
 
-fn finish(result: io::Result<Ended>) -> ! {
+#[cfg(any(target_os = "linux", test))]
+fn serve_idle(
+    device: impl Device,
+    interval: Duration,
+    run: impl FnOnce(&dyn Device) -> io::Result<DirectEnded>,
+) -> ! {
+    let device = match helper::GuardedDevice::new(device, interval, helper::Serving::Idle) {
+        Ok(device) => device,
+        Err(error) => helper::end_process(exit_status(Err(error))),
+    };
+    let result = run(&device).and_then(idle_exit);
+    device.finish(exit_status(result))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn idle_exit(ended: DirectEnded) -> io::Result<()> {
+    if matches!(
+        ended.stopped.cause,
+        StopCause::DeviceEnd | StopCause::Destroy
+    ) && ended.stopped.closing_clean
+        && ended.writes_accepted
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{:?}, closing clean: {}, writes accepted: {}",
+            ended.stopped.cause, ended.stopped.closing_clean, ended.writes_accepted
+        )))
+    }
+}
+
+fn exit_status(result: io::Result<()>) -> i32 {
     use std::io::Write as _;
 
-    let status = if let Err(error) = result {
+    if let Err(error) = result {
         let _ = writeln!(io::stderr().lock(), "mount service failed: {error}");
         1
     } else {
         0
-    };
-    helper::end_process(status)
+    }
 }
 
 /// Closes the owner's admission and finishes its bounded shutdown.

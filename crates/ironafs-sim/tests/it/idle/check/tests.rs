@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use ironafs_time::{AwakeInstant, BootInstant, Doubt, WallTime};
+use ironafs_time::{AwakeInstant, BootInstant, Doubt, Stamp, Waited, WallTime};
 
-use super::{Observation::*, *};
+use super::{Lost, Violation, check};
 use crate::idle::cases::case;
+use crate::idle::journal::{
+    Observation, Observation::*, REQUEST_TIME, Receive, ResultCode, SECOND,
+};
 
 fn time(nanos: u64) -> Observation {
     stamp(nanos, 0, 0)
@@ -333,4 +336,307 @@ fn oracle_refuses_stale_handoff_even_on_error() {
     let mut trace = vec![time(0), Request(1), Empty, time(1_000_000_000)];
     trace.extend([Handed(1, 0), Claimed, Write(1, ResultCode::TimedOut, true)]);
     assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+}
+
+#[test]
+fn oracle_requires_an_empty_receive_after_the_last_handoff() {
+    case();
+    let fault = Queued(Receive::Packet(super::super::wire::question(4, 1, 213)));
+    for pending in [None, Some(fault)] {
+        let mut trace = drained_request();
+        trace.push(Handed(1, 0));
+        trace.extend(pending);
+        trace.extend([Claimed, Write(1, ResultCode::Value(0), true)]);
+        assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+    }
+}
+
+#[test]
+fn oracle_keeps_the_fence_at_the_first_handoff() {
+    case();
+    let mut trace = drained_request();
+    trace.extend([
+        Route,
+        Handed(1, 0),
+        Empty,
+        Claimed,
+        Write(1, ResultCode::Value(0), true),
+    ]);
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+}
+
+#[test]
+fn oracle_requires_a_live_claim_for_unversioned_server_results() {
+    case();
+    for code in [ResultCode::Unversioned, ResultCode::Error(-2)] {
+        let write = Write(2, code, true);
+        assert_eq!(
+            check(&[time(0), Request(2), write.clone()]),
+            Err(Violation::RequestJournal(2))
+        );
+        assert_eq!(
+            check(&[
+                time(0),
+                Request(2),
+                Stop,
+                time(25_000_000_000),
+                Claimed,
+                write
+            ]),
+            Err(Violation::StaleClaim(2))
+        );
+    }
+}
+
+#[test]
+fn oracle_clock_failure_refuses_an_owed_reply() {
+    case();
+    for failure in [OwnerSampleFailed, Wait(Waited::ClockFailed)] {
+        let mut trace = vec![time(0), Request(1), failure];
+        trace.push(Write(1, ResultCode::TimedOut, true));
+        assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+    }
+}
+
+#[test]
+fn oracle_does_not_resume_after_an_owner_clock_failure() {
+    case();
+    for failure in [OwnerSampleFailed, Wait(Waited::ClockFailed)] {
+        let mut trace = vec![time(0), failure.clone()];
+        trace.extend(drained_request());
+        trace.extend([Claimed, Write(1, ResultCode::Value(0), true)]);
+        assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+
+        let trace = [
+            time(0),
+            Request(1),
+            failure,
+            Claimed,
+            Write(1, ResultCode::TimedOut, true),
+        ];
+        assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+    }
+}
+
+#[test]
+fn oracle_keeps_only_the_write_claimed_before_an_owner_sample_failed() {
+    case();
+    let mut trace = drained_request();
+    trace.extend([
+        Claimed,
+        OwnerSampleFailed,
+        Write(1, ResultCode::Value(0), true),
+    ]);
+    assert_eq!(check(&trace), Ok(vec![]));
+    trace.push(Write(1, ResultCode::Value(0), true));
+    assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+}
+
+#[test]
+fn oracle_distinguishes_world_only_sample_failure_from_stop() {
+    case();
+    let recovered = [
+        WorldSampleFailed,
+        time(0),
+        Request(1),
+        Claimed,
+        Write(1, ResultCode::Local(0), true),
+    ];
+    assert_eq!(check(&recovered), Ok(vec![]));
+
+    let mut trace = drained_request();
+    trace.extend([
+        WorldSampleFailed,
+        time(0),
+        Empty,
+        Claimed,
+        Write(1, ResultCode::Value(0), true),
+    ]);
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+}
+
+#[test]
+fn oracle_local_deadline_does_not_require_socket_evidence() {
+    case();
+    let local = Write(1, ResultCode::Local(-13), true);
+    assert_eq!(
+        check(&[time(0), Request(1), Claimed, local.clone()]),
+        Ok(vec![])
+    );
+    assert_eq!(
+        check(&[time(0), Request(1), local.clone()]),
+        Err(Violation::RequestJournal(1))
+    );
+    assert_eq!(
+        check(&[time(0), Request(1), time(20_000_000_000), Claimed, local]),
+        Err(Violation::StaleClaim(1))
+    );
+}
+
+#[test]
+fn oracle_refuses_datagram_sends_after_stop_without_a_request() {
+    case();
+    assert_eq!(check(&[Sent, Stop, Sent]), Err(Violation::SocketJournal));
+    assert_eq!(
+        check(&[Sent, OwnerSampleFailed, Sent]),
+        Err(Violation::SocketJournal)
+    );
+}
+
+#[test]
+fn oracle_requires_a_server_claim_for_access() {
+    case();
+    let mut trace = drained_request();
+    trace.push(Write(1, ResultCode::Access, true));
+    assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+    trace.insert(5, Claimed);
+    assert_eq!(check(&trace), Ok(vec![]));
+    trace.insert(5, Route);
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+}
+
+#[test]
+fn oracle_allows_a_deadline_only_error_with_a_queued_packet() {
+    case();
+    let mut trace = vec![
+        time(0),
+        Request(1),
+        CoreEntered,
+        Empty,
+        Handed(1, 0),
+        Queued(Receive::Packet(crate::idle::wire::question(4, 1, 213))),
+        Checking,
+        Claimed,
+        Write(1, ResultCode::DeviceError(-5), true),
+    ];
+    assert_eq!(check(&trace), Ok(vec![]));
+
+    // The finite model's server-error label still needs the full proof.
+    *trace.last_mut().unwrap() = Write(1, ResultCode::Error(-5), true);
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+    *trace.last_mut().unwrap() = Write(1, ResultCode::DeviceError(-5), true);
+    trace.insert(
+        trace.len() - 1,
+        Input(Receive::Packet(crate::idle::wire::question(4, 1, 213))),
+    );
+    assert_eq!(check(&trace), Ok(vec![]));
+}
+
+#[test]
+fn oracle_device_error_requires_a_check_or_stop_for_a_core_request() {
+    case();
+    let write = Write(1, ResultCode::DeviceError(-116), true);
+    assert_eq!(check(&[Request(1), write.clone()]), Ok(vec![]));
+    for claim in [None, Some(Claimed), Some(ErrorClaimed)] {
+        let mut trace = vec![Request(1), CoreEntered];
+        trace.extend(claim);
+        trace.push(write.clone());
+        assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+    }
+    for event in [Checking, Stop] {
+        assert_eq!(
+            check(&[Request(1), CoreEntered, event, write.clone()]),
+            Ok(vec![])
+        );
+    }
+}
+
+#[test]
+fn oracle_driver_local_writes_need_one_request_and_no_core_claim() {
+    case();
+    let success = Write(1, ResultCode::DriverSuccess, true);
+    assert_eq!(check(&[Request(1), success.clone()]), Ok(vec![]));
+    assert_eq!(
+        check(&[Request(1), CoreEntered, success]),
+        Err(Violation::RequestJournal(1))
+    );
+
+    let error = Write(1, ResultCode::DeviceError(-95), true);
+    assert_eq!(check(&[Request(1), error.clone()]), Ok(vec![]));
+    assert_eq!(
+        check(std::slice::from_ref(&error)),
+        Err(Violation::RequestJournal(1))
+    );
+    assert_eq!(
+        check(&[Request(1), error.clone(), error.clone()]),
+        Err(Violation::RequestJournal(1))
+    );
+    for claim in [Claimed, ErrorClaimed] {
+        assert_eq!(
+            check(&[Request(1), claim, error.clone()]),
+            Err(Violation::RequestJournal(1))
+        );
+    }
+}
+
+#[test]
+fn oracle_refuses_either_error_claim_after_either_stop() {
+    case();
+    for stop in [Stop, TerminalStop] {
+        for claim in [Claimed, ErrorClaimed] {
+            let trace = [
+                Request(1),
+                CoreEntered,
+                Checking,
+                stop.clone(),
+                claim,
+                Write(1, ResultCode::DeviceError(-4), true),
+            ];
+            assert_eq!(
+                check(&trace),
+                Err(Violation::RequestJournal(1)),
+                "{trace:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn oracle_allows_only_a_preterminal_error_claim_to_write_at_stop() {
+    case();
+    let write = Write(1, ResultCode::DeviceError(-110), true);
+    let mut trace = vec![
+        Request(1),
+        CoreEntered,
+        Checking,
+        ErrorClaimed,
+        TerminalStop,
+        write,
+    ];
+    assert_eq!(check(&trace), Ok(vec![]));
+    trace.remove(3);
+    assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+}
+
+#[test]
+fn oracle_server_success_needs_a_valid_sample_and_deadline() {
+    case();
+    let mut trace = drained_request();
+    trace.extend([
+        WorldSampleFailed,
+        Claimed,
+        Write(1, ResultCode::Value(0), true),
+    ]);
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+
+    let trace = [WorldSampleFailed, Request(1), time(0), Empty, Handed(1, 0)];
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+}
+
+#[test]
+fn oracle_error_claim_does_not_authorise_server_success() {
+    case();
+    for code in [ResultCode::Value(0), ResultCode::Unversioned] {
+        let mut trace = drained_request();
+        trace.insert(2, CoreEntered);
+        trace.push(Checking);
+        for (claim, expected) in [
+            (Claimed, Ok(vec![])),
+            (ErrorClaimed, Err(Violation::RequestJournal(1))),
+        ] {
+            let mut claimed = trace.clone();
+            claimed.extend([claim, Write(1, code, true)]);
+            assert_eq!(check(&claimed), expected);
+        }
+    }
 }

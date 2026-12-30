@@ -3,7 +3,10 @@
 
 //! Owner state that cannot be reached economically through a wire script.
 
-use std::net::Ipv4Addr;
+use std::{
+    net::Ipv4Addr,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use ironafs_config::{CellName, Protocol};
 use ironafs_rx::{
@@ -65,6 +68,41 @@ pub(super) fn reply_to(request: &[u8], body: &[u8]) -> Vec<u8> {
     )
     .unwrap();
     packet[..len].to_vec()
+}
+
+/// Lets one stop probe pass after arming, then reports a sticky stop.
+#[derive(Default)]
+pub(crate) struct StopOnRepeat(AtomicUsize, Flag);
+
+impl StopOnRepeat {
+    pub(crate) fn arm(&self) {
+        self.1.fire();
+        self.0.store(1, Ordering::Relaxed);
+    }
+}
+
+impl ironafs_time::Watch for StopOnRepeat {
+    fn is_set(&self) -> bool {
+        match self.0.load(Ordering::Relaxed) {
+            0 => false,
+            1 => {
+                self.0.store(2, Ordering::Relaxed);
+                false
+            }
+            _ => self.1.is_set(),
+        }
+    }
+
+    fn register(
+        &self,
+        waker: std::sync::Arc<dyn ironafs_time::Waker>,
+    ) -> Result<ironafs_time::Registration, ironafs_time::WatchFull> {
+        self.1.register(waker)
+    }
+
+    fn deregister(&self, registration: ironafs_time::Registration) {
+        self.1.deregister(registration);
+    }
 }
 
 pub(crate) struct Site {
@@ -531,7 +569,7 @@ fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
         .begin(script::call(fs, time.deadline(), None))
         .unwrap();
     owner.turn();
-    for bytes in [script::feedback(1).0, script::callback(1)] {
+    for bytes in [script::feedback(10).0, script::callback(1)] {
         socket.read(bytes);
         assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
     }
@@ -543,6 +581,12 @@ fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
     owner.close(Close::Shutdown);
     owner.finish_close();
     assert!(owner.acceptor.ready().is_none());
+    assert!(
+        owner
+            .machine
+            .next_send(&mut [0; ironafs_rx::packet::PACKET_MAX], &mut |_| ())
+            .is_none()
+    );
     assert!(owner.closing_clean());
     assert!(owner.links.is_empty());
     assert_eq!(owner.count, 2);

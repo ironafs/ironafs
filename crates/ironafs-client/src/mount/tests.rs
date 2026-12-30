@@ -92,6 +92,8 @@ fn policy_or_veto_ends_mount() {
             tables,
             request: None,
             stop: false,
+            settlement_failed: false,
+            stopped: None,
         };
         let ingress = mount.arrive(RequestId(1)).unwrap();
         let caller = mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap();
@@ -214,9 +216,12 @@ fn f85_kind_prefix_requires_one_valid_call_on_a_held_page() {
             REQUEST_TIME,
         )
         .unwrap(),
-        stage: Stage::Answered,
+        stage: Stage::Answered {
+            local_refusal: false,
+        },
         check: None,
         page: None,
+        stop_deadline: None,
     };
     let file = |vnode, uniquifier| FileId {
         volume: VolumeId(8),
@@ -232,4 +237,58 @@ fn f85_kind_prefix_requires_one_valid_call_on_a_held_page() {
         Ok(vec![file(4, 1), file(4, 1), file(4, 2)])
     );
     assert_eq!(active.take_kind_prefix(1), Err(VfsError::Protocol));
+}
+
+#[test]
+fn f97d_stop_after_passed_check_discards_the_reservation_without_end() {
+    use crate::owner::StopOnRepeat;
+
+    let site = Site::new();
+    let watch = Arc::new(StopOnRepeat::default());
+    let mut owner = site.owner().with_idle_service(watch.clone()).unwrap();
+    let random = SeededRng::new(48);
+    let config = MountConfig {
+        volume: b"vol.test",
+        location: Ipv4Addr::LOCALHOST,
+        location_loopback_only: true,
+        file_addresses: &[Ipv4Addr::LOCALHOST],
+        binding: BindingId(5),
+        context: ContextId(6),
+        generation: CredentialGeneration(7),
+        permitted_uid: 1000,
+    };
+    let fid = FileId {
+        volume: VolumeId(4),
+        vnode: Vnode(1),
+        uniquifier: Uniquifier(1),
+    };
+    let mut mount = MountRunner {
+        owner: &mut owner,
+        config,
+        second_volume: None,
+        mint: Mint::new(),
+        random: &random,
+        cancel: Arc::new(Flag::default()),
+        tables: MountTables::attach(
+            BindingId(5),
+            ContextId(6),
+            CredentialGeneration(7),
+            fid,
+            1000,
+        ),
+        request: None,
+        stop: false,
+        settlement_failed: false,
+        stopped: None,
+    };
+    mount.arrive(RequestId(1)).unwrap();
+    mount.request.as_mut().unwrap().stage = Stage::Answered {
+        local_refusal: false,
+    };
+    mount.tables.prepare_lookup(fid).unwrap();
+    watch.arm();
+    assert_eq!(mount.check_idle(HeldReply::Answer), Err(OwnerStop::Signal));
+    assert_eq!(mount.request.as_ref().unwrap().stop_deadline, Some(Ok(())));
+    mount.settle(SettledReply::NotAccepted);
+    assert!(mount.tables.prepare_lookup(fid).is_ok());
 }

@@ -136,7 +136,7 @@ fn send_result(result: Result<bool, Udp4Error>) -> Io<()> {
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct MountLink<'a> {
-    link: Link,
+    link: Option<Link>,
     device: BorrowedFd<'a>,
     stop: &'a StopReader,
 }
@@ -163,7 +163,11 @@ impl<'a> MountLink<'a> {
         {
             require_nonblocking_device(crate::mount::linux::fd_has_nonblocking(device))?;
         }
-        Ok(Self { link, device, stop })
+        Ok(Self {
+            link: Some(link),
+            device,
+            stop,
+        })
     }
 
     /// The bound UDP port.
@@ -172,7 +176,10 @@ impl<'a> MountLink<'a> {
     ///
     /// Returns the system's error.
     pub fn port(&self) -> Result<u16, Udp4Error> {
-        self.link.port()
+        self.link
+            .as_ref()
+            .ok_or_else(|| Udp4Error::System(ErrorKind::NotConnected.into()))?
+            .port()
     }
 
     /// Reports whether optional fourth-descriptor network-change observation
@@ -183,9 +190,14 @@ impl<'a> MountLink<'a> {
         false
     }
 
-    /// Releases the borrows and returns the underlying [`Link`].
+    /// Closes the socket after the owner revokes and purges its work.
+    pub fn close(&mut self) {
+        self.link = None;
+    }
+
+    /// Releases the borrows and returns the underlying [`Link`], if open.
     #[must_use]
-    pub fn into_link(self) -> Link {
+    pub fn into_link(self) -> Option<Link> {
         self.link
     }
 }
@@ -193,11 +205,19 @@ impl<'a> MountLink<'a> {
 #[cfg(unix)]
 impl Datagram for MountLink<'_> {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
-        self.link.receive(bytes)
+        self.link
+            .as_mut()
+            .map_or(Io::Error(ErrorKind::NotConnected), |link| {
+                link.receive(bytes)
+            })
     }
 
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
-        self.link.send(local, peer, bytes)
+        self.link
+            .as_mut()
+            .map_or(Io::Error(ErrorKind::NotConnected), |link| {
+                link.send(local, peer, bytes)
+            })
     }
 
     fn send_checked(
@@ -208,23 +228,30 @@ impl Datagram for MountLink<'_> {
         endpoints: [Peer; 2],
         time: &mut dyn FnMut() -> Result<(), SendCutoff>,
     ) -> CheckedSend<Io<()>> {
-        self.link.send_checked(local, peer, bytes, endpoints, time)
+        self.link
+            .as_mut()
+            .map_or(CheckedSend::Refused(SendRefusal::Destination), |link| {
+                link.send_checked(local, peer, bytes, endpoints, time)
+            })
     }
 
     fn can_wait_read(&self) -> bool {
-        self.link.can_wait_read()
+        self.link.as_ref().is_some_and(Link::can_wait_read)
     }
 
     fn wait_read(&mut self) -> Result<WaitRead, ErrorKind> {
-        self.link.wait_read()
+        self.link
+            .as_mut()
+            .ok_or(ErrorKind::NotConnected)?
+            .wait_read()
     }
 
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, ErrorKind> {
+        let link = self.link.as_mut().ok_or(ErrorKind::NotConnected)?;
         #[cfg(target_os = "linux")]
         {
             map_mount_wait(
-                self.link
-                    .socket
+                link.socket
                     .wait_mount(self.device, self.stop.as_fd(), timeout_ms),
                 || self.stop.try_read_byte(),
             )
@@ -232,7 +259,7 @@ impl Datagram for MountLink<'_> {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (self.device, self.stop);
-            self.link.wait_mount(timeout_ms)
+            link.wait_mount(timeout_ms)
         }
     }
 }

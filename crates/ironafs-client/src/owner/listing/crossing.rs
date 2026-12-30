@@ -614,15 +614,17 @@ impl<D: Datagram> Owner<'_, D> {
     pub(crate) fn check_crossing(
         &mut self,
         check: CrossingCheck,
-        deadline: Deadline,
+        deadline: (Deadline, &mut bool),
         names: (&[u8], &[u8]),
         address: Ipv4Addr,
         claim: &CrossingClaim,
         admission: impl FnOnce() -> Result<(), PublishError>,
     ) -> Result<(), PublishError> {
+        let (deadline, deadline_checked) = deadline;
         let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
         let current = self.pending_read == Some(check.sequence);
         let now = self.claim_sample(deadline)?;
+        *deadline_checked = true;
         drained?;
         self.claim_evidence(&check.tickets, now)?;
         if !current || !Arc::ptr_eq(&check.owner, &self.identity) || check.deadline != deadline {

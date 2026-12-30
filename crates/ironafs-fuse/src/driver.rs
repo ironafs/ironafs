@@ -16,7 +16,10 @@ mod encoding;
 #[cfg(test)]
 mod reader;
 
-pub use direct::{Direct, DirectCore, Held, Settled, serve_direct};
+pub use direct::{
+    Direct, DirectCore, DirectEnded, Held, IdleProbe, LoopStep, Settled, StopCause, Stopped,
+    serve_direct, serve_direct_blocking,
+};
 
 #[cfg(test)]
 mod channel_tests;
@@ -115,8 +118,8 @@ pub trait Device: Send + Sync {
     /// # Errors
     ///
     /// Returns an I/O error when reading the device fails. `EINTR` is
-    /// retried; `ENODEV` ends the connection cleanly; every other error is
-    /// fatal.
+    /// retried. `ENODEV` is the end of the device. In the idle-service
+    /// loop `WouldBlock` returns to the owner. Other errors end the loop.
     fn receive(&self, buffer: &mut [u8]) -> io::Result<usize>;
 
     /// Sends one encoded reply frame, returning the byte count written.
@@ -126,6 +129,12 @@ pub trait Device: Send + Sync {
     /// Returns an I/O error when writing to the device fails.
     /// [`serve_direct`] requires the entire reply to be written in one call.
     fn send(&self, reply: &[u8]) -> io::Result<usize>;
+
+    /// Observes entry to the wait for the next request in the idle loop.
+    fn waiting(&self) {}
+
+    /// Arms any shutdown watchdog before the owner closes.
+    fn stopping(&self) {}
 
     /// Observes successful direct negotiation after the device takes its reply.
     fn protocol_settled(&self, _negotiated: Negotiated) {}

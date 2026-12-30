@@ -1,0 +1,433 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The checker verifies the proof for server answers and the order of checks,
+//! stops and writes. Named scenarios verify the exact device error status
+//! and the conditions that should produce it.
+
+use std::{
+    collections::{BTreeSet, VecDeque},
+    ops::Bound::{Excluded, Unbounded},
+};
+
+use ironafs_time::{BootInstant, Stamp, Waited};
+
+use super::{Observation, REQUEST_TIME, Receive, ResultCode, SECOND};
+
+#[derive(Debug, PartialEq, Eq)]
+/// A claim or ordering failure identified in the journal.
+pub enum Violation {
+    /// A hand-off or claim lacked valid evidence for this request.
+    StaleClaim(u64),
+    /// The request or its write was missing, repeated or out of order.
+    RequestJournal(u64),
+    /// There was no current request to claim.
+    UnboundClaim,
+    /// The receive order differed from the socket queue.
+    SocketJournal,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+/// The request and the unreported versions it missed.
+pub struct Lost(pub u64, pub BTreeSet<u8>);
+
+/// Independent reading of the packet table from the delivered bytes.
+fn fences(bytes: &[u8], cut: bool) -> bool {
+    match bytes.get(20) {
+        Some(2 | 4) => false,
+        Some(1) if bytes.get(21).is_some_and(|flags| flags & 0xf1 == 0) => false,
+        Some(1) if !cut && bytes.len() == 32 => {
+            let Some(number) = bytes.get(8..).and_then(<[_]>::first_chunk::<4>) else {
+                return true;
+            };
+            let number = u32::from_be_bytes(*number);
+            !(bytes
+                .get(7)
+                .is_some_and(|channel| channel.is_multiple_of(4))
+                && (1..=i32::MAX.cast_unsigned()).contains(&number)
+                && bytes.get(12..16) == Some(&[0, 0, 0, 1])
+                && matches!(bytes.get(21), Some(5 | 7))
+                && bytes.get(22..) == Some(&[0, 0, 0, 0, 0, 1, 0, 1, 0, 2]))
+        }
+        _ => true,
+    }
+}
+
+fn fresh(empty: Option<(usize, Stamp)>, now: Option<Stamp>) -> Option<usize> {
+    let ((at, empty), now) = empty.zip(now)?;
+    (empty.doubt.boot == now.doubt.boot
+        && now
+            .boot
+            .checked_duration_since(empty.boot)
+            .is_some_and(|age| age < SECOND))
+    .then_some(at)
+}
+
+fn received(input: &Receive) -> (bool, Option<u8>, Option<u8>) {
+    match input {
+        Receive::Packet(p) => (fences(&p.bytes, p.cut), p.change, p.report),
+        Receive::Error(report) => (true, None, *report),
+        Receive::Interrupted => (false, None, None),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StopKind {
+    Ordinary,
+    Terminal,
+}
+
+#[derive(Default)]
+struct Requests {
+    seen: BTreeSet<u64>,
+    open: Option<(u64, Option<(BootInstant, u64)>)>,
+    entered: bool,
+    checked: bool,
+}
+
+impl Requests {
+    fn start(&mut self, id: u64, now: Option<Stamp>) -> Result<(), Violation> {
+        if !self.seen.insert(id) {
+            return Err(Violation::RequestJournal(id));
+        }
+        let deadline =
+            now.and_then(|now| Some((now.boot.checked_add(REQUEST_TIME)?, now.doubt.boot)));
+        self.open = Some((id, deadline));
+        self.entered = false;
+        self.checked = false;
+        Ok(())
+    }
+
+    fn finish(&mut self, id: u64, now: Option<Stamp>) -> Result<bool, Violation> {
+        let on_time = self.on_time(id, now)?;
+        self.open = None;
+        Ok(on_time)
+    }
+
+    fn on_time(&self, id: u64, now: Option<Stamp>) -> Result<bool, Violation> {
+        let (_, deadline) = self
+            .open
+            .filter(|(open, _)| *open == id)
+            .ok_or(Violation::RequestJournal(id))?;
+        Ok(deadline
+            .zip(now)
+            .is_some_and(|((due, doubt), now)| now.boot < due && now.doubt.boot == doubt))
+    }
+
+    fn id(&self) -> Result<u64, Violation> {
+        self.open.map(|(id, _)| id).ok_or(Violation::UnboundClaim)
+    }
+
+    fn enter(&mut self) -> Result<(), Violation> {
+        let id = self.id()?;
+        if std::mem::replace(&mut self.entered, true) {
+            return Err(Violation::RequestJournal(id));
+        }
+        Ok(())
+    }
+
+    fn ask(&mut self) -> Result<(), Violation> {
+        let id = self.id()?;
+        if !self.entered || std::mem::replace(&mut self.checked, true) {
+            return Err(Violation::RequestJournal(id));
+        }
+        Ok(())
+    }
+
+    fn unclaimed_write(
+        &mut self,
+        id: u64,
+        code: ResultCode,
+        stopped: bool,
+    ) -> Result<(), Violation> {
+        match code {
+            ResultCode::Value(_)
+            | ResultCode::Absent(_)
+            | ResultCode::Unversioned
+            | ResultCode::Access
+            | ResultCode::Error(_)
+            | ResultCode::Local(_) => Err(Violation::RequestJournal(id)),
+            ResultCode::DriverSuccess if self.entered => Err(Violation::RequestJournal(id)),
+            ResultCode::DeviceError(status)
+                if status == 0 || self.entered && !self.checked && !stopped =>
+            {
+                Err(Violation::RequestJournal(id))
+            }
+            _ => self.finish(id, None).map(|_| ()),
+        }
+    }
+}
+
+fn record_loss(lost: &mut Vec<Lost>, unreported: &BTreeSet<u8>, id: u64, version: u8) {
+    let missed: BTreeSet<_> = unreported
+        .range((Excluded(&version), Unbounded))
+        .copied()
+        .collect();
+    if !missed.is_empty() {
+        lost.push(Lost(id, missed));
+    }
+}
+
+fn claimed_write(tail: &[Observation], id: u64) -> Result<ResultCode, Violation> {
+    use Observation::{
+        Checking, Claimed, CoreEntered, Drop, ErrorClaimed, OwnerSampleFailed, Queued, Request,
+        Sample, Stop, TerminalStop, WorldSampleFailed, Write,
+    };
+
+    let mut serial = true;
+    for event in tail {
+        match *event {
+            Write(written, code, _)
+                if written == id && (serial || matches!(code, ResultCode::DeviceError(_))) =>
+            {
+                return Ok(code);
+            }
+            Request(_) | CoreEntered | Checking | Claimed | ErrorClaimed | Write(..) => break,
+            Sample(_) | OwnerSampleFailed | WorldSampleFailed | Stop | TerminalStop | Queued(_)
+            | Drop(_) => {}
+            _ => serial = false,
+        }
+    }
+    Err(Violation::RequestJournal(id))
+}
+
+#[derive(Clone, Copy)]
+struct Handoff {
+    id: u64,
+    minimum: u8,
+    first: usize,
+    last: usize,
+}
+
+impl Handoff {
+    fn record(handed: &mut Option<Self>, id: u64, version: u8, at: usize) {
+        if let Some(previous) = handed.as_mut().filter(|previous| previous.id == id) {
+            previous.minimum = previous.minimum.max(version);
+            previous.last = at;
+        } else {
+            *handed = Some(Self {
+                id,
+                minimum: version,
+                first: at,
+                last: at,
+            });
+        }
+    }
+
+    fn matches(self, id: u64, version: Option<u8>, fence: usize, empty: Option<usize>) -> bool {
+        self.id == id
+            && version.is_none_or(|version| version >= self.minimum)
+            && self.first >= fence
+            && empty.is_some_and(|read| self.last < read)
+    }
+}
+
+#[derive(Default)]
+struct Evidence {
+    file: Option<Handoff>,
+    fence: usize,
+    last_input: usize,
+    empty: Option<(usize, Stamp)>,
+}
+
+impl Evidence {
+    fn drained(&self, now: Option<Stamp>) -> Option<usize> {
+        fresh(self.empty, now).filter(|read| self.last_input <= *read)
+    }
+
+    fn claim(
+        &self,
+        id: u64,
+        code: ResultCode,
+        live: bool,
+        now: Option<Stamp>,
+        required: u8,
+    ) -> Result<Option<u8>, Violation> {
+        use ResultCode::{Absent, Access, Error, Local, Unversioned, Value};
+
+        let version = match code {
+            Value(version) | Absent(version) => Some(version),
+            _ => None,
+        };
+        let server = matches!(code, Value(_) | Absent(_) | Access | Unversioned | Error(_));
+        if (server || matches!(code, Local(_))) && !live
+            || server
+                && !self
+                    .file
+                    .is_some_and(|h| h.matches(id, version, self.fence, self.drained(now)))
+            || version.is_some_and(|version| version < required)
+        {
+            Err(Violation::StaleClaim(id))
+        } else {
+            Ok(version)
+        }
+    }
+}
+
+fn sample_crosses(
+    previous: Option<Stamp>,
+    now: Stamp,
+    reference: &mut Option<BootInstant>,
+    empty: &mut Option<(usize, Stamp)>,
+) -> bool {
+    let since = reference.get_or_insert(now.boot);
+    let boot_doubt = previous.is_some_and(|before| now.doubt.boot > before.doubt.boot);
+    if boot_doubt {
+        *since = now.boot;
+        *empty = None;
+    }
+    let base = empty.map_or(*since, |(_, stamp)| stamp.boot.max(*since));
+    let gap = now
+        .boot
+        .checked_duration_since(base)
+        .is_some_and(|age| age >= SECOND);
+    if gap {
+        *since = now.boot;
+    }
+    boot_doubt || gap || previous.is_some_and(|before| now.episodes > before.episodes)
+}
+
+#[derive(Default)]
+struct Submission {
+    requests: Requests,
+    stop: Option<StopKind>,
+    authorised: bool,
+    failed_write: bool,
+}
+
+impl Submission {
+    fn grant(
+        &mut self,
+        error_only: bool,
+        tail: &[Observation],
+        evidence: &Evidence,
+        now: Option<Stamp>,
+        required: u8,
+    ) -> Result<Option<(u64, u8)>, Violation> {
+        let id = self.requests.id()?;
+        if self.stop == Some(StopKind::Terminal) {
+            return Err(Violation::RequestJournal(id));
+        }
+        let code = claimed_write(tail, id)?;
+        let device_error = matches!(code, ResultCode::DeviceError(_));
+        if error_only && !device_error
+            || matches!(code, ResultCode::DeviceError(0) | ResultCode::DriverSuccess)
+            || (self.requests.entered || device_error) && !self.requests.checked
+            || device_error && self.stop.is_some()
+        {
+            return Err(Violation::RequestJournal(id));
+        }
+        let live = self.requests.finish(id, now)? && self.stop.is_none();
+        let version = evidence.claim(id, code, live, now, required)?;
+        self.authorised = true;
+        Ok(version.map(|version| (id, version)))
+    }
+
+    fn write(&mut self, id: u64, code: ResultCode, accepted: bool) -> Result<(), Violation> {
+        if self.failed_write || self.stop == Some(StopKind::Terminal) && !self.authorised {
+            return Err(Violation::RequestJournal(id));
+        }
+        if !std::mem::take(&mut self.authorised) {
+            self.requests
+                .unclaimed_write(id, code, self.stop.is_some())?;
+        }
+        if !accepted {
+            self.failed_write = true;
+            self.stop.get_or_insert(StopKind::Ordinary);
+        }
+        Ok(())
+    }
+}
+
+/// Checks the socket and request journal, returning unreported losses.
+///
+/// # Errors
+///
+/// Returns the first inconsistent observation or unsafe device claim.
+pub fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
+    let mut lost = Vec::new();
+    let mut unreported = BTreeSet::new();
+    let mut required = 0;
+    let mut evidence = Evidence::default();
+    let mut now = None;
+    let mut socket = VecDeque::new();
+    let mut submission = Submission::default();
+    let mut reference = None;
+    for (at, observation) in trace.iter().enumerate() {
+        match observation {
+            Observation::Sample(sample) => {
+                if sample_crosses(now, *sample, &mut reference, &mut evidence.empty) {
+                    evidence.fence = at;
+                }
+                now = Some(*sample);
+            }
+            Observation::Empty if !socket.is_empty() => return Err(Violation::SocketJournal),
+            Observation::Empty => evidence.empty = now.map(|stamp| (at, stamp)),
+            Observation::Queued(input) => socket.push_back(input),
+            Observation::Stop => {
+                submission.stop.get_or_insert(StopKind::Ordinary);
+            }
+            Observation::WorldSampleFailed => {
+                now = None;
+                evidence.empty = None;
+                evidence.fence = at;
+            }
+            Observation::OwnerSampleFailed
+            | Observation::TerminalStop
+            | Observation::Wait(Waited::ClockFailed) => submission.stop = Some(StopKind::Terminal),
+            Observation::Request(id) if submission.stop == Some(StopKind::Terminal) => {
+                return Err(Violation::RequestJournal(*id));
+            }
+            Observation::Request(id) => submission.requests.start(*id, now)?,
+            Observation::Sent if submission.stop.is_some() => return Err(Violation::SocketJournal),
+            Observation::Route => {
+                evidence.fence = at;
+            }
+            Observation::Location(Some(old), Some(new)) if old != new => {
+                evidence.fence = at;
+            }
+            Observation::Input(input) => {
+                if socket.pop_front() != Some(input) {
+                    return Err(Violation::SocketJournal);
+                }
+                evidence.last_input = at;
+                let (crosses, change, report) = received(input);
+                if crosses || report.is_some() {
+                    evidence.fence = at;
+                }
+                required = required.max(change.unwrap_or(0)).max(report.unwrap_or(0));
+                if let Some(version) = report {
+                    unreported.remove(&version);
+                }
+            }
+            Observation::Drop(version) => {
+                unreported.insert(*version);
+            }
+            Observation::Handed(id, version) => {
+                if !submission.requests.on_time(*id, now)?
+                    || submission.stop.is_some()
+                    || fresh(evidence.empty, now).is_none()
+                {
+                    return Err(Violation::StaleClaim(*id));
+                }
+                Handoff::record(&mut evidence.file, *id, *version, at);
+            }
+            Observation::CoreEntered => submission.requests.enter()?,
+            Observation::Checking => submission.requests.ask()?,
+            Observation::Claimed | Observation::ErrorClaimed => {
+                let error_only = matches!(observation, Observation::ErrorClaimed);
+                let tail = trace.get(at + 1..).unwrap_or_default();
+                if let Some((id, version)) =
+                    submission.grant(error_only, tail, &evidence, now, required)?
+                {
+                    record_loss(&mut lost, &unreported, id, version);
+                }
+            }
+            Observation::Write(id, code, accepted) => {
+                submission.write(*id, *code, *accepted)?;
+            }
+            Observation::Sent | Observation::Wait(_) | Observation::Location(..) => {}
+        }
+    }
+    Ok(lost)
+}

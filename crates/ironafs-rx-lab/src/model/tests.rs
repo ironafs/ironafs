@@ -8,6 +8,29 @@ use ironafs_rx::packet::{HEADER_SIZE, encode_request};
 
 use super::*;
 
+impl ModelLink {
+    /// Queued packets in receive order, for an independent test journal.
+    pub(crate) fn queued_packets(&self) -> impl ExactSizeIterator<Item = &(Peer, Vec<u8>)> {
+        self.replies.iter()
+    }
+
+    pub(crate) fn queue_input(&mut self, peer: Peer, bytes: Vec<u8>) {
+        self.queued += bytes.len();
+        self.replies.push_back((peer, bytes));
+    }
+}
+
+impl Models {
+    pub(crate) fn put_version_in_file(&mut self, vnode: u32) {
+        let version = u8::try_from(self.data_version(VOLUME_ID, vnode).unwrap() + 1).unwrap();
+        self.replace_file(vnode, vec![version]).unwrap();
+    }
+
+    pub(crate) fn data_version(&self, volume: VolumeId, vnode: u32) -> Option<u32> {
+        self.object(volume, vnode).map(|object| object.version)
+    }
+}
+
 #[test]
 fn transport_guards_destination() {
     let mut link = ModelLink::new(Models::new().unwrap());

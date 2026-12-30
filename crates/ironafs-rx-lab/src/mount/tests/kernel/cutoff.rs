@@ -25,7 +25,7 @@ fn late_or_doubtful_detach_finishes_cleanup_and_fails_the_run() {
     use ironafs_test_support::SeededClock;
     use ironafs_time::{BootDeadline, ClockKind};
 
-    use crate::mount::linux::{timed_detach, with_mount};
+    use crate::mount::linux::{open_fuse_blocking, timed_detach, with_mount};
 
     let fixture = Fixture::new();
     for fault in ["late", "doubtful", "failed"] {
@@ -43,6 +43,7 @@ fn late_or_doubtful_detach_finishes_cleanup_and_fails_the_run() {
             &fixture.mount,
             &fixture.outside,
             IDS,
+            open_fuse_blocking,
             || Ok(()),
             |target, id, device| {
                 drop(device);

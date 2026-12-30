@@ -64,6 +64,10 @@ impl AnswerCheck {
         }
     }
 
+    pub(super) const fn local(&self) -> bool {
+        !self.from_read && !self.crossing
+    }
+
     /// Refuse to publish an object answer without the authority to check it.
     pub(super) fn hold(
         self,

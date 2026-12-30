@@ -735,7 +735,7 @@ fn mount_link_new_rejects_blocking_device_and_accepts_nonblocking_alias() {
     let alias = blocking.as_fd().try_clone_to_owned().unwrap();
     let link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
     let mount = MountLink::new(link, alias.as_fd(), &stop_reader).unwrap();
-    let link = mount.into_link();
+    let link = mount.into_link().unwrap();
     let _mount = MountLink::new(link, blocking.as_fd(), &stop_reader).unwrap();
 }
 
@@ -926,7 +926,7 @@ fn mount_link_forwards_send_checked_can_wait_read_and_wait_read() {
     #[cfg(target_os = "linux")]
     assert_ready_wait_read(&mut receiver, "MountLink");
 
-    let mut receiver_link = receiver.into_link();
+    let mut receiver_link = receiver.into_link().unwrap();
     let mut bytes = [0; PACKET_MAX + 1];
     let read = next(&mut receiver_link, &mut bytes);
     assert_eq!(

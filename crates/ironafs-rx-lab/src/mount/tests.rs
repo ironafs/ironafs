@@ -23,7 +23,9 @@ use ironafs_vfs::{
 };
 
 use super::{adapter::BINDING, serve};
-use ironafs_fuse::driver::serve_direct;
+use ironafs_fuse::driver::{
+    IdleProbe, LoopStep, StopCause, Stopped, serve_direct, serve_direct_blocking,
+};
 
 // The kernel cases pass a descriptor, which ironafs-os offers with glibc only.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -46,6 +48,7 @@ struct Core {
     answered: bool,
     overreported: bool,
     before_answer: Box<dyn FnMut()>,
+    hold_close: Option<Duration>,
 }
 
 impl Core {
@@ -56,6 +59,7 @@ impl Core {
             answered: false,
             overreported: false,
             before_answer: Box::new(|| {}),
+            hold_close: None,
         }
     }
 }
@@ -109,8 +113,8 @@ impl DirectCore for Core {
         }
     }
 
-    fn check(&mut self, _held: Held) -> Result<(), VfsError> {
-        Ok(())
+    fn check(&mut self, _held: Held) -> Result<Option<VfsError>, StopCause> {
+        Ok(None)
     }
 
     fn settle(&mut self, reply: Settled) {
@@ -130,8 +134,33 @@ impl DirectCore for Core {
         Ok(())
     }
 
-    fn end(&mut self) -> bool {
-        self.overreported || (self.end_after_answer && self.answered)
+    fn end(&mut self) -> LoopStep {
+        if self.overreported || (self.end_after_answer && self.answered) {
+            LoopStep::Stop(StopCause::OwnerRefusal)
+        } else {
+            LoopStep::Continue
+        }
+    }
+
+    fn idle(&mut self, probe: IdleProbe) -> LoopStep {
+        if self.hold_close.is_some() && probe == IdleProbe::Empty {
+            thread::sleep(2 * INTERVAL);
+            LoopStep::Stop(StopCause::Signal)
+        } else {
+            LoopStep::Continue
+        }
+    }
+
+    fn stop(&mut self, cause: StopCause) -> Stopped {
+        if let Some(hold) = self.hold_close {
+            writeln!(io::stdout().lock(), "entered idle closing").unwrap();
+            thread::sleep(hold);
+        }
+        Stopped {
+            cause,
+            closing_clean: true,
+            error: None,
+        }
     }
 }
 
@@ -263,6 +292,10 @@ fn process_case() {
             device.send_delay = Duration::from_secs(3);
         }
         "close-hangs" => closing = Duration::from_secs(3),
+        "idle-closing" => {
+            core.hold_close = Some(Duration::from_secs(3));
+            frames.push_back(Err(io::ErrorKind::WouldBlock.into()));
+        }
         "no-init" => {
             frames.clear();
             expected.clear();
@@ -309,6 +342,11 @@ fn run_script(
     expected: &[(u64, i32)],
 ) -> ! {
     let writes = device.writes.clone();
+    if case == "idle-closing" {
+        super::serve_idle(device, interval, |device| {
+            serve_direct(device, core, BINDING).map_err(io::Error::other)
+        });
+    }
     serve(
         device,
         interval,
@@ -320,7 +358,7 @@ fn run_script(
             if case == "start-hangs" {
                 thread::sleep(Duration::from_secs(3));
             }
-            serve_direct(device, core, BINDING).map_err(io::Error::other)
+            serve_direct_blocking(device, core, BINDING).map_err(io::Error::other)
         },
         |_| {
             thread::sleep(closing);
@@ -398,6 +436,54 @@ fn helper_ends_what_hangs() {
         assert_process(case, 124, false);
     }
     assert_process("fresh-close", 0, true);
+}
+
+#[test]
+fn f97f_child_success_requires_a_clean_device_end_and_accepted_writes() {
+    use ironafs_fuse::driver::DirectEnded;
+
+    for (cause, may_succeed) in [
+        (StopCause::DeviceEnd, true),
+        (StopCause::Destroy, true),
+        (StopCause::ReceiveError, false),
+        (StopCause::RefusedInit, false),
+        (StopCause::UnacceptedWrite, false),
+        (StopCause::OwnerRefusal, false),
+        (StopCause::DriverFailure, false),
+        (StopCause::Signal, false),
+        (StopCause::WaitFailure, false),
+        (StopCause::ClockFailed, false),
+        (StopCause::CountExhausted, false),
+        (StopCause::PeriodExhausted, false),
+        (StopCause::Rebind, false),
+    ] {
+        for closing_clean in [false, true] {
+            for writes_accepted in [false, true] {
+                let ended = DirectEnded {
+                    offered: None,
+                    negotiated: None,
+                    stopped: Stopped {
+                        cause,
+                        closing_clean,
+                        error: None,
+                    },
+                    writes_accepted,
+                };
+                assert_eq!(
+                    super::idle_exit(ended).is_ok(),
+                    may_succeed && closing_clean && writes_accepted,
+                    "{cause:?}, clean {closing_clean}, accepted {writes_accepted}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn f97b_helper_rests_then_bounds_held_idle_closing() {
+    let output = run("idle-closing");
+    assert_eq!(output.status.code(), Some(124));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("entered idle closing\n"));
 }
 
 #[test]
