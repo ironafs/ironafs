@@ -5,6 +5,7 @@
 
 use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket},
+    ops::Range,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -12,13 +13,14 @@ use std::{
     thread::JoinHandle,
 };
 
-use ironafs_rx::{
-    ServiceId,
-    packet::{HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack},
-};
+use ironafs_rx::packet::{HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack};
 use ironafs_test_support::{lock, wire::fixture};
 use ironafs_time::BootInstant;
 
+use super::super::callback_trace::{
+    FIRST_CONTACT, IDENTITY_BYTES, IDLE_QUESTION, RESET_QUESTION, UNANSWERED_QUESTION,
+    identity_allowance_ready, is_answer, matches_callbacks,
+};
 use super::{cutoff::process_ended, *};
 use crate::{
     CALLBACK_PORT, IDENTITY_QUESTION,
@@ -31,18 +33,6 @@ const CLIENT: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, CALLBACK_PORT);
 const MARK_FENCE: &[u8] = b"before mark";
 const EXIT_FENCE: &[u8] = b"after exit";
 const QUIET_FENCE: &[u8] = b"after quiet window";
-const FIRST_CONTACT: SendHeader = SendHeader {
-    epoch: 0x8000_02bc,
-    connection: 4,
-    call: 1,
-    serial: 1,
-    service: ServiceId(1),
-};
-const IDLE_QUESTION: SendHeader = SendHeader {
-    connection: 8,
-    ..FIRST_CONTACT
-};
-
 fn opening_ping(request: &[u8]) -> Vec<u8> {
     let sr3 = include_str!("../../../../../ironafs-rx/tests/fixtures/packet/rx-sr03.txt");
     let hex = sr3
@@ -66,18 +56,15 @@ enum FirstContact {
 impl FirstContact {
     fn answer_call(header: Header, len: usize) -> Option<u32> {
         let payload = match header.call {
-            1 => 440,
+            1 => IDENTITY_BYTES,
             2 => 0,
             _ => return None,
         };
-        (header.epoch == FIRST_CONTACT.epoch
-            && header.connection == FIRST_CONTACT.connection
-            && header.service == FIRST_CONTACT.service
-            && header.packet_type == 1
-            && header.sequence == 1
-            && header.flags == 4
-            && len == HEADER_SIZE + payload)
-            .then_some(header.call)
+        let question = SendHeader {
+            call: header.call,
+            ..FIRST_CONTACT
+        };
+        is_answer(header, len, question, payload).then_some(header.call)
     }
 
     fn exchange(
@@ -122,12 +109,7 @@ impl FirstContact {
                 if *call == 1 {
                     let mut reset = [0; 48];
                     reset[..4].copy_from_slice(&213_u32.to_be_bytes());
-                    let reset_call = SendHeader {
-                        call: 2,
-                        serial: 3,
-                        ..FIRST_CONTACT
-                    };
-                    replies.push(packet(reset_call, 1, 1, 5, &reset));
+                    replies.push(packet(RESET_QUESTION, 1, 1, 5, &reset));
                     *call = 2;
                 } else {
                     replies.append(root_reply);
@@ -146,17 +128,9 @@ struct Packet {
     awake_received_by: AwakeInstant,
     header: Header,
     len: usize,
+    identity_payload: Box<[u8]>,
     port: u16,
     second_entry: bool,
-}
-
-impl Packet {
-    fn first_contact_answer(&self, file_port: u16) -> Option<u32> {
-        if self.port != file_port {
-            return None;
-        }
-        FirstContact::answer_call(self.header, self.len)
-    }
 }
 
 #[derive(Default)]
@@ -169,29 +143,12 @@ struct Trace {
 
 impl Trace {
     fn identity_allowance_ready(&self, file_port: u16) -> BootDeadline {
-        let identity_received_by = self
-            .packets
-            .iter()
-            .find(|packet| packet.first_contact_answer(file_port) == Some(1))
-            .expect("missing first-contact identity answer")
-            .received_by;
-        // The address-wide allowance ages out one boot-clock second after sending.
-        BootDeadline::after(identity_received_by, Duration::from_millis(1010)).unwrap()
-    }
-
-    fn assert_no_callback_answers(&self, file_port: u16) {
-        let answers: Vec<_> = self
-            .packets
-            .iter()
-            .filter(|packet| !packet.header.from_initiator())
-            .collect();
-        assert!(
-            answers
+        identity_allowance_ready(
+            self.packets
                 .iter()
-                .map(|packet| packet.first_contact_answer(file_port))
-                .eq([Some(1), Some(2)]),
-            "expected exactly the two first-contact answers, received {answers:?}"
-        );
+                .map(|p| (p.port, p.header, p.len, p.received_by)),
+            file_port,
+        )
     }
 }
 
@@ -337,8 +294,10 @@ impl Peers {
         panic!("expected request did not reach the silent peer, client output: {output:?}");
     }
 
-    pub(super) fn queue_idle(&self) {
-        let file_port = self.sockets[1].local_addr().unwrap().port();
+    /// Sends the idle probes and returns the trace range witnessed before the read.
+    pub(super) fn witness_idle_callback_answer(&self) -> Range<usize> {
+        let file = &self.sockets[1];
+        let file_port = file.local_addr().unwrap().port();
         let ready = lock(&self.trace).identity_allowance_ready(file_port);
         let clock = SystemClock::polling();
         loop {
@@ -349,16 +308,44 @@ impl Peers {
             thread::sleep(left.min(Duration::from_millis(100)));
         }
 
-        let bytes = packet(IDLE_QUESTION, 1, 1, 5, &IDENTITY_QUESTION);
-        assert_eq!(
-            self.sockets[1].send_to(&bytes, CLIENT).unwrap(),
-            bytes.len()
+        let start = lock(&self.trace).packets.len();
+        // callbacks.md §5.1.1 discards procedure 205 silently.
+        for (question, body) in [
+            (UNANSWERED_QUESTION, &205_u32.to_be_bytes()[..]),
+            (IDLE_QUESTION, &IDENTITY_QUESTION[..]),
+        ] {
+            let bytes = packet(question, 1, 1, 5, body);
+            assert_eq!(file.send_to(&bytes, CLIENT).unwrap(), bytes.len());
+        }
+        assert!(
+            poll_awake(WITNESS_WAIT, || {
+                lock(&self.trace).packets.iter().skip(start).any(|p| {
+                    p.port == file_port && is_answer(p.header, p.len, IDLE_QUESTION, IDENTITY_BYTES)
+                })
+            }),
+            "missing fileserver identity answer while the mount was idle: {:?}",
+            lock(&self.trace).packets,
         );
+        start..lock(&self.trace).packets.len()
     }
 
-    pub(super) fn assert_no_callback_answers(&self) {
+    pub(super) fn assert_callback_exchange(&self, idle: Range<usize>) {
         let file_port = self.sockets[1].local_addr().unwrap().port();
-        lock(&self.trace).assert_no_callback_answers(file_port);
+        let trace = lock(&self.trace);
+        assert!(
+            matches_callbacks(
+                trace.packets.iter().map(|p| (
+                    p.port,
+                    p.header,
+                    p.len,
+                    p.identity_payload.as_ref()
+                )),
+                file_port,
+                idle.clone()
+            ),
+            "wrong callback exchange in idle packet range {idle:?}: {:?}",
+            trace.packets,
+        );
     }
 
     pub(super) fn fence_before_mark(&mut self, mark: BootInstant) {
@@ -506,11 +493,17 @@ fn record(
                 body.starts_with(&527_u32.to_be_bytes())
                     && body.get(8..17) == Some(SECOND_VOLUME.as_bytes())
             });
+        let identity_payload = if !header.from_initiator() && len == HEADER_SIZE + IDENTITY_BYTES {
+            Box::from(&bytes[HEADER_SIZE..len])
+        } else {
+            Box::default()
+        };
         lock(trace).packets.push(Packet {
             received_by,
             awake_received_by,
             header,
             len,
+            identity_payload,
             port,
             second_entry,
         });

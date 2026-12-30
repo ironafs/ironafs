@@ -557,6 +557,25 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.admission = Admission::Closed;
     }
 
+    /// Closes admission and purges queued work before the binding drops its
+    /// transport. The binding still owns the final device write.
+    pub(crate) fn close_mount_transport(&mut self, close_transport: impl FnOnce(&mut D)) {
+        self.close(Close::Shutdown);
+        self.finish_close();
+        close_transport(&mut self.io);
+    }
+
+    /// Checks only time for an owed stop error. The ordinary claim rejects
+    /// closed admission, so shutdown uses the closing sample.
+    pub(crate) fn check_stopping_deadline(
+        &mut self,
+        deadline: Option<ironafs_time::Deadline>,
+    ) -> Result<(), NotSentCause> {
+        let now = self.closing_sample().ok_or(NotSentCause::ClockFailed)?;
+        let deadline = deadline.ok_or(NotSentCause::Deadline)?;
+        calls::check_time(deadline, now, Duration::ZERO)
+    }
+
     /// Whether shutdown finished without a lasting veto or terminal stop.
     /// The binding must also drop the owner to release the transport.
     #[must_use]
@@ -578,12 +597,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: ironafs_vfs::RequestId,
         cancel: ironafs_time::WatchRef,
         length: Duration,
-    ) -> Result<(ironafs_vfs::Ingress, ironafs_time::Deadline), NotSentCause> {
+    ) -> Result<(ironafs_vfs::Ingress, Option<ironafs_time::Deadline>), NotSentCause> {
         let ingress = ironafs_vfs::Ingress {
             request,
-            arrival: self.sample()?,
+            arrival: self.sample_running_clock()?,
             cancel,
         };
+        self.finish_ingress_sample(ingress.arrival)?;
         let length = self.send_limit.as_ref().map_or(length, |limit| {
             length.min(
                 limit
@@ -592,15 +612,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     .unwrap_or_default(),
             )
         });
-        let (Some(deadline), _) =
-            self.deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)?
-        else {
-            if self.send_limit.is_some() {
-                self.stop(crate::SendCutoff::Clock);
-            }
-            return Err(NotSentCause::ClockFailed);
-        };
+        let (deadline, stamp) =
+            self.sample_deadline(ironafs_time::ClockKind::Boot, ingress.arrival, length)?;
+        self.finish_ingress_sample(stamp)?;
         Ok((ingress, deadline))
+    }
+
+    /// Latches an ordinary stop without losing the sample or the owed deadline.
+    fn finish_ingress_sample(&mut self, stamp: Stamp) -> Result<(), NotSentCause> {
+        match self.finish_deadline_sample(stamp) {
+            Err(cause) if self.terminal() => Err(cause),
+            _ => Ok(()),
+        }
     }
 
     fn sample(&mut self) -> Result<Stamp, NotSentCause> {
@@ -611,17 +634,23 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Samples before a caller's stamped Rx step, which applies doubt itself.
     fn sample_for_tick(&mut self) -> Result<Stamp, NotSentCause> {
-        if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
-            return Err(NotSentCause::Closed);
-        }
-        let now = self.sample_clock_for_bracket().map_err(|_| {
-            self.fault_at(None);
-            NotSentCause::ClockFailed
-        })?;
+        let now = self.sample_running_clock()?;
         if self.stop_work() {
             return Err(NotSentCause::Closed);
         }
         Ok(now)
+    }
+
+    /// An already latched stop prevents sampling for another arrival.
+    /// Callers decide separately whether a new sample permits more work.
+    fn sample_running_clock(&mut self) -> Result<Stamp, NotSentCause> {
+        if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
+            return Err(NotSentCause::Closed);
+        }
+        self.sample_clock_for_bracket().map_err(|_| {
+            self.fault_at(None);
+            NotSentCause::ClockFailed
+        })
     }
 
     /// Accounts the sample without ticking either role. Outgoing send
@@ -804,4 +833,4 @@ impl<D> fmt::Debug for Owner<'_, D> {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{Site, Socket, exhaust_suspect_count};
+pub(crate) use tests::{Site, Socket, StopOnRepeat, exhaust_suspect_count};

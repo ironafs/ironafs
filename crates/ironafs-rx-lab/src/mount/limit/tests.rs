@@ -244,6 +244,8 @@ fn serving_thread_cuts_off_before_writing_at_mark_or_on_clock_fault() {
             times: RunTimes::from_nanos(100, 101, 102),
             #[cfg(target_os = "linux")]
             handoff: clock.sample().unwrap(),
+            #[cfg(target_os = "linux")]
+            mode: RunMode::Models,
             clock,
             cutoff: || resume_unwind(Box::new("cut off")),
         };
@@ -282,6 +284,8 @@ fn serving_thread_checks_before_receive_and_after_device_io() {
             times: RunTimes::from_nanos(100, 101, 102),
             #[cfg(target_os = "linux")]
             handoff: clock.sample().unwrap(),
+            #[cfg(target_os = "linux")]
+            mode: RunMode::Models,
             clock,
             cutoff: || resume_unwind(Box::new("cut off")),
         };

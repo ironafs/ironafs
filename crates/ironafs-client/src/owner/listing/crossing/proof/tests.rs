@@ -231,7 +231,7 @@ fn range_claim_binds_each_exact_span_to_its_plan_call_count_ticket_and_volume() 
             let deadline = check.deadline;
             let result = owner.check_crossing(
                 check,
-                deadline,
+                (deadline, &mut false),
                 (b"vol.only1", b"vol.only2"),
                 fixture::FILE,
                 &CrossingClaim {
@@ -274,7 +274,7 @@ fn continuation_claim_checks_the_fresh_directory_version_and_count() {
                 let deadline = check.deadline;
                 let result = owner.check_crossing(
                     check,
-                    deadline,
+                    (deadline, &mut false),
                     (b"vol.only1", b"vol.only2"),
                     fixture::FILE,
                     &CrossingClaim {
@@ -428,7 +428,7 @@ fn attribute_status_claim_refuses_no_execute_link_and_bad_mtime() {
         let actual = outcome.answer.map(|_| ());
         let claim = owner.check_crossing(
             outcome.check.unwrap(),
-            request.deadline,
+            (request.deadline, &mut false),
             (b"vol.only1", b"vol.only2"),
             fixture::FILE,
             &CrossingClaim {
@@ -511,7 +511,7 @@ fn each_location_relation_and_grant_binding_is_rechecked_at_claim() {
                     assert_eq!(
                         owner.check_crossing(
                             check,
-                            deadline,
+                            (deadline, &mut false),
                             (b"vol.only1", b"vol.only2"),
                             fixture::FILE,
                             &CrossingClaim {
@@ -572,7 +572,7 @@ fn claim_status(
     let deadline = check.deadline;
     owner.check_crossing(
         check,
-        deadline,
+        (deadline, &mut false),
         (b"vol.only1", b"vol.only2"),
         fixture::FILE,
         &CrossingClaim {
@@ -814,6 +814,93 @@ fn queue_crossing_selection(
 }
 
 #[test]
+fn f97c_a_crossing_refusal_reuses_the_successful_deadline_check() {
+    let frames = Frames::new(0);
+    let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536)
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let cap_draw = SeededRng::new(42);
+    let [binding, _] = crossing_entries(&frames);
+    let (_, holder) = fixture::crossing::full_holder(&frames);
+    let mut mount = start_mount(
+        &mut owner,
+        &frames,
+        &holder,
+        &cap_draw,
+        Arc::new(Flag::default()),
+    );
+    io.would_block();
+    queue_location(&io, &frames, &binding, 5);
+    queue_body(&io, 3, endpoint(2), &holder);
+    let (env, caller) = arrival(&mut mount, 1);
+    let node = mount.root();
+    assert!(
+        mount
+            .answer(
+                &env,
+                MountRequest::GetAttributes {
+                    caller: &caller,
+                    node
+                }
+            )
+            .outcome
+            .is_ok()
+    );
+    let file = mount.test_owner().file_connection.unwrap().0;
+    mount.test_owner().close(Close::Connection(file));
+    assert_eq!(
+        mount.check_idle(HeldReply::Answer),
+        Err(crate::OwnerStop::OwnerRefusal)
+    );
+    assert_eq!(mount.stopped(), Some(crate::OwnerStop::OwnerRefusal));
+    let stopped = mount.stop(crate::OwnerStop::OwnerRefusal, |_| {
+        time.advance(std::time::Duration::from_secs(20));
+    });
+    assert_eq!(stopped.error, Some(VfsError::Stale));
+}
+
+#[test]
+fn f97c_runner_preserves_the_first_ordinary_cause_and_its_error() {
+    use crate::OwnerStop;
+    let causes = [
+        OwnerStop::Signal,
+        OwnerStop::OwnerRefusal,
+        OwnerStop::WaitFailure,
+        OwnerStop::Shutdown,
+    ];
+    for first in causes {
+        for later in causes {
+            let frames = Frames::new(0);
+            let (time, random, cell_name, io) =
+                (Time::new(), Draw::new(), cell(), fixture::driver());
+            let mut owner = owner_with_budget(&time, &random, &cell_name, io, 65_536)
+                .with_idle_service(Arc::new(Flag::default()))
+                .unwrap();
+            let cap_draw = SeededRng::new(42);
+            let (_, holder) = fixture::crossing::full_holder(&frames);
+            let mut mount = start_mount(
+                &mut owner,
+                &frames,
+                &holder,
+                &cap_draw,
+                Arc::new(Flag::default()),
+            );
+            mount.arrive(RequestId(1)).unwrap();
+            mount.test_owner().request_stop(first);
+            let stopped = mount.stop(later, |_| ());
+            assert_eq!(stopped.cause, Some(first), "{first:?} then {later:?}");
+            let error = if first == OwnerStop::OwnerRefusal {
+                VfsError::Stale
+            } else {
+                VfsError::Interrupted
+            };
+            assert_eq!(stopped.error, Some(error), "{first:?} then {later:?}");
+        }
+    }
+}
+
+#[test]
 fn veto_while_replaying_a_crossed_node_ends_the_mount() {
     let frames = Frames::new(0);
     let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
@@ -1022,7 +1109,7 @@ fn claim_with(
     let file = super::super::volume_root(VolumeId(VOLUME));
     owner.check_crossing(
         check,
-        deadline,
+        (deadline, &mut false),
         (b"vol.only1", b"vol.only2"),
         fixture::FILE,
         &CrossingClaim {
@@ -1530,7 +1617,7 @@ fn idle_crossing_check_and_claim_reject_stale_empty_or_receive_loss() {
                             replay: vec![],
                             binding_root,
                         },
-                        deadline,
+                        (deadline, &mut false),
                         (request.volume, SECOND),
                         fixture::FILE,
                         &CrossingClaim {

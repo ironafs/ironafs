@@ -203,6 +203,8 @@ pub struct ProcessLimit<C> {
     pub(super) clock: C,
     #[cfg(target_os = "linux")]
     pub(super) handoff: Stamp,
+    #[cfg(target_os = "linux")]
+    pub(super) mode: RunMode,
     pub(super) cutoff: fn() -> !,
 }
 
@@ -260,6 +262,16 @@ impl<D: Device, C: Clock> Device for TimedDevice<'_, D, C> {
         let sent = self.device.send(reply);
         self.limit.check();
         sent
+    }
+
+    fn waiting(&self) {
+        self.limit.check();
+        self.device.waiting();
+    }
+
+    fn stopping(&self) {
+        self.limit.check();
+        self.device.stopping();
     }
 
     fn protocol_settled(&self, negotiated: Negotiated) {

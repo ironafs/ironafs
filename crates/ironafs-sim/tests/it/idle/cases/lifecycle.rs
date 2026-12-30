@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::idle::{
-    End, MountWake, Site, WaitFailure, check::Violation, owner::Inject, wire::question,
+    End, MountWake, REQUEST_TIME, Site, WaitFailure, check::Violation, owner::Inject,
+    wire::question,
 };
 
 #[test]
@@ -331,6 +332,119 @@ fn f97c_stop_after_claim_keeps_the_single_write() {
     let before = owner.events.len();
     owner.begin(Work::Read, false);
     assert_eq!(owner.events.len(), before);
+    assert_eq!(owner.wire.verdict(), Ok(vec![]));
+}
+
+#[test]
+fn f59_f98a_cutoff_at_write_preempts_even_a_claimed_reply() {
+    case();
+    for end in [End::Cutoff, End::Signal] {
+        let mut owner = staged();
+        owner.wire.action = Some((Site::Write, Inject::Stop(end)));
+        owner.claim();
+        assert_eq!(owner.stop, Some(end));
+        assert_eq!(owner.exit, Some(false));
+        assert_eq!(
+            owner.wire.write_outcomes().count(),
+            usize::from(end == End::Signal)
+        );
+        assert_eq!(owner.wire.verdict(), Ok(vec![]));
+    }
+}
+
+#[test]
+fn f59_f98a_cutoff_can_abandon_a_timeout_replacement() {
+    case();
+    let mut owner = staged();
+    assert_eq!(owner.staged(), Some(ResultCode::Value(0)));
+    owner.wire.advance(REQUEST_TIME);
+    owner.wire.action = Some((Site::Write, Inject::Stop(End::Cutoff)));
+    owner.claim();
+    assert_eq!(owner.stop, Some(End::Cutoff));
+    assert_eq!(owner.exit, Some(false));
+    assert_eq!(owner.wire.write_outcomes().count(), 0);
+    assert!(
+        owner
+            .wire
+            .observations()
+            .iter()
+            .any(|event| matches!(event, wire::Observation::TimeoutClaimed))
+    );
+    assert_eq!(owner.wire.verdict(), Ok(vec![]));
+}
+
+#[test]
+fn f97c_world_signal_does_not_reject_a_forget_already_in_hand() {
+    use wire::Observation;
+
+    case();
+    let mut owner = eligible();
+    let from = owner.wire.observations().len();
+    owner.wire.inject(Inject::Stop(End::Signal));
+    owner.begin(Work::Forget, false);
+    owner.shutdown(End::Signal);
+    assert!(matches!(
+        owner.wire.observations().get(from..),
+        Some([
+            Observation::WorldStop,
+            Observation::NoReply(2),
+            Observation::Stop
+        ])
+    ));
+    assert!(owner.events.contains(&Event::Forgotten));
+    assert_eq!(owner.wire.verdict(), Ok(vec![]));
+}
+
+#[test]
+fn f96a_model_journals_accepted_sends_and_escalated_stop() {
+    use wire::Observation;
+
+    case();
+    let mut owner = eligible();
+    owner.wire.advance(MS * 1000);
+    owner.wire.push(wire::question(4, 1, 65538));
+    owner.turn();
+    assert!(
+        owner
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::ReplyAttempt(_, true)))
+    );
+    assert!(owner.events.contains(&Event::Ack));
+    let sends = owner
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Handed(_) | Event::Ack | Event::ReplyAttempt(_, true)
+            )
+        })
+        .count();
+    let observed = owner
+        .wire
+        .observations()
+        .iter()
+        .filter(|event| matches!(event, Observation::Sent))
+        .count();
+    assert_eq!(observed, sends);
+
+    owner.closing_held = true;
+    owner.shutdown(End::Signal);
+    owner.shutdown(End::Rebind);
+    let stops: Vec<_> = owner
+        .wire
+        .observations()
+        .iter()
+        .filter(|event| matches!(event, Observation::Stop | Observation::TerminalStop))
+        .collect();
+    assert!(
+        matches!(
+            stops.as_slice(),
+            [Observation::Stop, Observation::TerminalStop]
+        ),
+        "{stops:?}"
+    );
     assert_eq!(owner.wire.verdict(), Ok(vec![]));
 }
 
@@ -899,9 +1013,10 @@ fn world_judges_a_claim_taken_without_a_last_sample() {
         let mut owner = staged();
         let id = owner.request_id();
         let label = format!("{action:?}");
+        owner.wire.record(wire::Observation::Checking);
         assert_eq!(owner.receive(), Some(true));
         owner.wire.inject(action);
-        owner.wire.claim();
+        owner.wire.claim(ResultCode::Value(0));
         owner.wire.write(id, ResultCode::Value(0), false);
         let expected = if stale {
             Err(Violation::StaleClaim(id))
@@ -956,7 +1071,7 @@ fn wire_edges_refuse_missed_scripted_sites() {
         (Site::Write, Site::Claim),
     ] {
         let mut wire = wire::Wire::new(SEED);
-        wire.request(1, true);
+        wire.request(1, Work::Read);
         wire.action = Some((site, Inject::Advance(MS)));
         let failure = catch_unwind(AssertUnwindSafe(|| match edge {
             Site::Receive => {

@@ -71,6 +71,7 @@ mod capture;
 mod clock;
 mod flag;
 mod locking;
+pub mod mount_journal;
 mod property;
 mod rng;
 mod scripted;

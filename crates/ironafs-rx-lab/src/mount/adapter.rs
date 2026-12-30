@@ -6,12 +6,13 @@
 use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use ironafs_client::{
-    Context, Datagram, HandleKind as RunnerHandleKind, HeldReply, MountConfig, MountRequest,
-    MountRunner, Owner, Policy, SettledReply,
+    Context, Datagram, HandleKind as RunnerHandleKind, HeldReply, IdleStep, MountConfig,
+    MountRequest, MountRunner, Owner, OwnerStop, Policy, SettledReply,
 };
 use ironafs_config::{CellName, Protocol};
 use ironafs_fuse::driver::{
-    Device, Direct, DirectCore, DriverError, Ended, HandleKind, Held, Settled, serve_direct,
+    Device, Direct, DirectCore, DirectEnded, DriverError, Ended, HandleKind, Held, IdleProbe,
+    LoopStep, Settled, StopCause, Stopped, serve_direct, serve_direct_blocking,
 };
 use ironafs_proto::fs::REPLY_MAX;
 use ironafs_time::{Clock, Rng};
@@ -109,7 +110,13 @@ pub(super) fn start<'a, 'owner, D: Datagram>(
         Some(second) => MountRunner::start_two_volumes(owner, config, second, mint, random, cancel),
         None => MountRunner::start(owner, config, mint, random, cancel),
     }
-    .map(Runner)
+    .map(|mount| Runner {
+        mount,
+        close_transport: None,
+        stopped: None,
+        #[cfg(test)]
+        observe: SubmissionObserver::default(),
+    })
 }
 
 pub(super) const BINDING: BindingId = BindingId(1);
@@ -118,23 +125,96 @@ pub(super) fn run(
     device: &dyn Device,
     runner: &mut Runner<'_, '_, impl Datagram>,
 ) -> Result<Ended, DriverError> {
-    serve_direct(device, runner, BINDING)
+    serve_direct_blocking(device, runner, BINDING)
+}
+
+pub(super) fn run_idle<D: Datagram>(
+    device: &dyn Device,
+    mut runner: Runner<'_, '_, D>,
+    close_transport: fn(&mut D),
+) -> Result<DirectEnded, DriverError> {
+    runner.close_transport = Some(close_transport);
+    serve_direct(device, &mut runner, BINDING)
 }
 
 /// Exposes a successfully started runner as a direct core.
-pub(super) struct Runner<'a, 'owner, D>(MountRunner<'a, 'owner, D>);
+pub(super) struct Runner<'a, 'owner, D> {
+    mount: MountRunner<'a, 'owner, D>,
+    close_transport: Option<fn(&mut D)>,
+    stopped: Option<Stopped>,
+    #[cfg(test)]
+    observe: SubmissionObserver<'a>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum Submission {
+    CoreEntered,
+    Checking,
+    Claim,
+    ErrorClaim,
+    TimeoutClaim,
+    Stopped(StopCause),
+    RunnerDropped,
+}
+
+/// Its field follows the runner so the observation comes after table drop.
+#[cfg(test)]
+#[derive(Default)]
+struct SubmissionObserver<'a>(Option<&'a dyn Fn(Submission)>);
+
+#[cfg(test)]
+impl Drop for SubmissionObserver<'_> {
+    fn drop(&mut self) {
+        if let Some(observe) = self.0 {
+            observe(Submission::RunnerDropped);
+        }
+    }
+}
+
+fn stop_cause(cause: OwnerStop) -> StopCause {
+    match cause {
+        OwnerStop::ClockFailed => StopCause::ClockFailed,
+        OwnerStop::CountExhausted => StopCause::CountExhausted,
+        OwnerStop::PeriodExhausted => StopCause::PeriodExhausted,
+        OwnerStop::Rebind => StopCause::Rebind,
+        OwnerStop::Signal => StopCause::Signal,
+        OwnerStop::WaitFailure => StopCause::WaitFailure,
+        OwnerStop::OwnerRefusal | OwnerStop::Shutdown => StopCause::OwnerRefusal,
+    }
+}
+
+fn owner_cause(cause: StopCause) -> OwnerStop {
+    match cause {
+        StopCause::ClockFailed => OwnerStop::ClockFailed,
+        StopCause::CountExhausted => OwnerStop::CountExhausted,
+        StopCause::PeriodExhausted => OwnerStop::PeriodExhausted,
+        StopCause::Rebind => OwnerStop::Rebind,
+        StopCause::Signal => OwnerStop::Signal,
+        StopCause::WaitFailure => OwnerStop::WaitFailure,
+        StopCause::OwnerRefusal => OwnerStop::OwnerRefusal,
+        _ => OwnerStop::Shutdown,
+    }
+}
 
 impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
     fn root(&self) -> NodeId {
-        self.0.root()
+        self.mount.root()
     }
 
     fn arrive(&mut self, id: RequestId) -> Result<Ingress, VfsError> {
-        self.0.arrive(id)
+        let arrival = self.mount.arrive(id);
+        #[cfg(test)]
+        if arrival.is_ok()
+            && let Some(observe) = self.observe.0
+        {
+            observe(Submission::CoreEntered);
+        }
+        arrival
     }
 
     fn attest(&mut self, who: Attestation) -> Result<CallerCap, VfsError> {
-        self.0.attest(who)
+        self.mount.attest(who)
     }
 
     fn answer(&mut self, envelope: Envelope, request: Direct<'_>) -> Completion {
@@ -177,32 +257,63 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
                 budget,
             },
         };
-        self.0.answer(&envelope, request)
+        let answer = self.mount.answer(&envelope, request);
+        #[cfg(test)]
+        if self.observe.0.is_some() {
+            let _ = self.stopped();
+        }
+        answer
     }
 
     fn directory_kinds(
         &mut self,
         count: usize,
     ) -> Result<Vec<Option<ironafs_vfs::NodeKind>>, VfsError> {
-        self.0.directory_kinds(count)
+        self.mount.directory_kinds(count)
     }
 
-    fn check(&mut self, held: Held) -> Result<(), VfsError> {
-        self.0.check(match held {
+    fn check(&mut self, held: Held) -> Result<Option<VfsError>, StopCause> {
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(Submission::Checking);
+        }
+        let held = match held {
             Held::Answer => HeldReply::Answer,
             Held::Error => HeldReply::Error,
-        })
+        };
+        let verdict = if self.close_transport.is_some() {
+            self.mount.check_idle(held).map_err(|cause| {
+                let cause = stop_cause(cause);
+                #[cfg(test)]
+                if let Some(observe) = self.observe.0 {
+                    observe(Submission::Stopped(cause));
+                }
+                cause
+            })?
+        } else {
+            self.mount.check(held).err()
+        };
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(match verdict {
+                Some(VfsError::TimedOut) => Submission::TimeoutClaim,
+                Some(_) => Submission::ErrorClaim,
+                None if held == HeldReply::Error => Submission::ErrorClaim,
+                None => Submission::Claim,
+            });
+        }
+        Ok(verdict)
     }
 
     fn settle(&mut self, reply: Settled) {
-        self.0.settle(match reply {
+        self.mount.settle(match reply {
             Settled::Accepted { entries } => SettledReply::Accepted { entries },
             Settled::NotAccepted => SettledReply::NotAccepted,
         });
     }
 
     fn forget(&mut self, node: NodeId, count: u64) {
-        self.0.forget(node, count);
+        self.mount.forget(node, count);
     }
 
     fn release(
@@ -215,10 +326,86 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
             HandleKind::File => RunnerHandleKind::File,
             HandleKind::Directory => RunnerHandleKind::Directory,
         };
-        self.0.release(kind, node, handle)
+        self.mount.release(kind, node, handle)
     }
 
-    fn end(&mut self) -> bool {
-        self.0.end()
+    fn end(&mut self) -> LoopStep {
+        let stopped = self.mount.end();
+        if let Some(cause) = self.stopped() {
+            LoopStep::Stop(cause)
+        } else if self.mount.settlement_failed() {
+            LoopStep::Stop(StopCause::DriverFailure)
+        } else if stopped {
+            LoopStep::Stop(StopCause::OwnerRefusal)
+        } else {
+            LoopStep::Continue
+        }
+    }
+
+    fn idle(&mut self, probe: IdleProbe) -> LoopStep {
+        let mut no_progress = matches!(probe, IdleProbe::Empty | IdleProbe::Interrupted);
+        loop {
+            match self.mount.idle_step(core::mem::take(&mut no_progress)) {
+                IdleStep::ReadDevice => return LoopStep::Continue,
+                IdleStep::TurnAgain => (),
+                IdleStep::Stopped(cause) => {
+                    let cause = stop_cause(cause);
+                    #[cfg(test)]
+                    if let Some(observe) = self.observe.0 {
+                        observe(Submission::Stopped(cause));
+                    }
+                    return LoopStep::Stop(cause);
+                }
+                IdleStep::Failed(_) => {
+                    return LoopStep::Stop(self.stopped().unwrap_or(StopCause::WaitFailure));
+                }
+                IdleStep::WrongState => return LoopStep::Stop(StopCause::DriverFailure),
+            }
+        }
+    }
+
+    fn turn(&mut self) -> LoopStep {
+        self.mount.turn();
+        self.stopped().map_or(LoopStep::Continue, LoopStep::Stop)
+    }
+
+    fn stopped(&self) -> Option<StopCause> {
+        if let Some(stopped) = self.stopped {
+            return Some(stopped.cause);
+        }
+        self.close_transport?;
+        let cause = self.mount.stopped().map(stop_cause);
+        #[cfg(test)]
+        if let (Some(observe), Some(cause)) = (self.observe.0, cause) {
+            observe(Submission::Stopped(cause));
+        }
+        cause
+    }
+
+    fn stop(&mut self, cause: StopCause) -> Stopped {
+        if let Some(stopped) = self.stopped {
+            return stopped;
+        }
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(Submission::Stopped(cause));
+        }
+        let transport = self.close_transport.take();
+        let result = self.mount.stop(owner_cause(cause), |link| {
+            if let Some(close) = transport {
+                close(link);
+            }
+        });
+        let stopped = Stopped {
+            cause: cause.prefer(result.cause.map(stop_cause)),
+            closing_clean: result.closing_clean,
+            error: result.error,
+        };
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(Submission::Stopped(stopped.cause));
+        }
+        self.stopped = Some(stopped);
+        stopped
     }
 }

@@ -139,6 +139,18 @@ impl<D: crate::Datagram> Owner<'_, D> {
         arrival: Stamp,
         duration: Duration,
     ) -> Result<(Option<Deadline>, Stamp), NotSentCause> {
+        let (deadline, stamp) = self.sample_deadline(kind, arrival, duration)?;
+        self.finish_deadline_sample(stamp)?;
+        Ok((deadline, stamp))
+    }
+
+    /// Builds the deadline and accounts for time before checking admission.
+    pub(super) fn sample_deadline(
+        &mut self,
+        kind: ClockKind,
+        arrival: Stamp,
+        duration: Duration,
+    ) -> Result<(Option<Deadline>, Stamp), NotSentCause> {
         struct Start {
             arrival: Stamp,
         }
@@ -161,11 +173,15 @@ impl<D: crate::Datagram> Owner<'_, D> {
                 return Err(NotSentCause::ClockFailed);
             }
         };
+        Ok((deadline, stamp))
+    }
+
+    pub(super) fn finish_deadline_sample(&mut self, stamp: Stamp) -> Result<(), NotSentCause> {
         if self.stop_work() {
             return Err(self.deadline_stop().unwrap_or(NotSentCause::Closed));
         }
         let _ = self.acceptor.tick_doubt(stamp);
-        Ok((deadline, stamp))
+        Ok(())
     }
 }
 

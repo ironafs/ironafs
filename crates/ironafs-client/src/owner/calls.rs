@@ -403,7 +403,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(call.failure(*failure, *sent));
         }
         self.check(call.link.kind, Some(call.link.wire), false)
-            .map_err(|cause| rpc(cause, handed))?;
+            .map_err(|cause| match &call.refusal {
+                // A completion ACK can fault the clock after the reply was staged.
+                Some(error @ CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed)))
+                    if self.deadline_stop() == Some(NotSentCause::ClockFailed) =>
+                {
+                    error.clone()
+                }
+                _ => rpc(cause, handed),
+            })?;
         let checks_tickets = stale || matches!(outcome, Outcome::Completed(_));
         if checks_tickets && let Some(plan) = &call.planning {
             self.check_ticket_link(plan, false)

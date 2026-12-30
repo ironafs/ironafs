@@ -15,8 +15,7 @@ mod wire;
 
 use std::time::Duration;
 
-const REQUEST_TIME: Duration = Duration::from_secs(20);
-const SECOND: Duration = Duration::from_secs(1);
+use ironafs_test_support::mount_journal::{self as journal, REQUEST_TIME, ResultCode, SECOND};
 const MS: Duration = Duration::from_millis(1);
 
 use ironafs_time::{ClockKind, Waited};
@@ -93,18 +92,6 @@ impl End {
     fn terminal(self) -> bool {
         self.rank() > 0
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResultCode {
-    Value(u8),
-    Absent(u8),
-    Access,
-    Stale,
-    SocketGap,
-    TimedOut,
-    Interrupted,
-    Released,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

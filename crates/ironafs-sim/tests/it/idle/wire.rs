@@ -15,6 +15,7 @@ use ironafs_time::{
     AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Stamp, Waited, Watch,
 };
 
+pub(super) use super::journal::{Datagram, Observation, Receive};
 use super::{End, MS, MountWake, ResultCode, Site, check, owner::Inject};
 
 pub(super) const SERVER: SocketAddr = peer(1, 7000);
@@ -26,31 +27,12 @@ pub(super) const fn peer(host: u8, port: u16) -> SocketAddr {
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, host), port))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Datagram {
-    pub peer: SocketAddr,
-    pub bytes: Vec<u8>,
-    pub cut: bool,
-    pub change: Option<u8>,
-    pub report: Option<u8>,
+pub(super) trait DatagramFrame {
+    fn frame(&self) -> Option<Frame<'_>>;
 }
 
-impl Datagram {
-    pub(super) fn new(peer: SocketAddr, bytes: Vec<u8>) -> Self {
-        Self {
-            peer,
-            bytes,
-            cut: false,
-            change: None,
-            report: None,
-        }
-    }
-
-    pub(super) fn is_from_server(&self) -> bool {
-        self.peer == SERVER
-    }
-
-    pub(super) fn frame(&self) -> Option<Frame<'_>> {
+impl DatagramFrame for Datagram {
+    fn frame(&self) -> Option<Frame<'_>> {
         if self.cut || !(HEADER..=PACKET_MAX).contains(&self.bytes.len()) {
             return None;
         }
@@ -89,13 +71,6 @@ impl Frame<'_> {
             && self.key[1].is_multiple_of(4)
             && (1..=0x7fff_ffff).contains(&self.key[2])
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Receive {
-    Packet(Datagram),
-    Error(Option<u8>),
-    Interrupted,
 }
 
 /// Apply callbacks.md 5.1.1's packet table to the datagram as received.
@@ -205,9 +180,20 @@ impl Wire {
     }
 
     pub(super) fn sample(&mut self) -> Result<Stamp, ClockError> {
+        self.sample_as(Observation::WorldSample, Observation::WorldSampleFailed)
+    }
+
+    pub(super) fn owner_sample(&mut self) -> Result<Stamp, ClockError> {
+        self.sample_as(Observation::Sample, Observation::OwnerSampleFailed)
+    }
+
+    fn sample_as(
+        &mut self,
+        read: impl FnOnce(Stamp) -> Observation,
+        failure: Observation,
+    ) -> Result<Stamp, ClockError> {
         let now = self.clock.sample();
-        self.journal
-            .push(now.map_or(Observation::Stop, Observation::Sample));
+        self.journal.push(now.map_or(failure, read));
         now
     }
 
@@ -222,7 +208,7 @@ impl Wire {
     pub(super) fn awake(&mut self) -> Result<AwakeInstant, ClockError> {
         let result = self.clock.awake();
         if result.is_err() {
-            self.journal.push(Observation::Stop);
+            self.journal.push(Observation::WorldSampleFailed);
         }
         result
     }
@@ -252,11 +238,16 @@ impl Wire {
         self.permitted
     }
 
-    pub(super) fn request(&mut self, id: u64, reads_server: bool) {
-        if reads_server {
+    pub(super) fn request(&mut self, id: u64, work: super::owner::Work) {
+        use super::owner::Work;
+        if matches!(work, Work::Read) {
             let _ = self.sample();
         }
-        self.journal.push(Observation::Request(id));
+        self.journal.push(if matches!(work, Work::Forget) {
+            Observation::NoReply(id)
+        } else {
+            Observation::Request(id)
+        });
     }
 
     pub(super) fn change(&mut self, mut packet: Datagram) -> Datagram {
@@ -295,6 +286,7 @@ impl Wire {
         }
         let _ = self.sample();
         self.journal.push(Observation::Handed(id, self.version));
+        self.journal.push(Observation::Sent);
         self.answer = Some(Answer {
             key,
             version: self.version,
@@ -338,7 +330,11 @@ impl Wire {
     pub(super) fn inject(&mut self, action: Inject) {
         match action {
             Inject::Stop(end) => {
-                self.journal.push(Observation::Stop);
+                if end == End::Cutoff {
+                    self.journal.push(Observation::Cutoff);
+                } else {
+                    self.journal.push(Observation::WorldStop);
+                }
                 if self.stop.is_none_or(|prior| end.rank() > prior.rank()) {
                     self.stop = Some(end);
                 }
@@ -353,7 +349,7 @@ impl Wire {
                 self.action = Some((Site::AfterWait, Inject::ClockFault(kind)));
             }
             Inject::PermitLoss => {
-                self.journal.push(Observation::Stop);
+                self.journal.push(Observation::WorldStop);
                 self.permitted = false;
             }
             Inject::DeviceEnd(end) => {
@@ -389,11 +385,19 @@ impl Wire {
         self.journal.push(event);
     }
 
+    pub(super) fn observations(&self) -> &[Observation] {
+        &self.journal
+    }
+
     /// The last state a reply is judged by, whether or not the owner looked.
-    pub(super) fn claim(&mut self) {
+    pub(super) fn claim(&mut self, result: ResultCode) {
         self.require_sites(&[Site::Settle, Site::Received, Site::Claim]);
         let _ = self.sample();
-        self.journal.push(Observation::Claimed);
+        self.journal.push(if result == ResultCode::TimedOut {
+            Observation::TimeoutClaimed
+        } else {
+            Observation::Claimed
+        });
     }
 
     pub(super) fn write(&mut self, id: u64, code: ResultCode, short: bool) -> bool {
@@ -419,23 +423,6 @@ impl Wire {
         let reply = self.answer.take().unwrap().reply();
         self.push(reply);
     }
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum Observation {
-    Sample(Stamp),
-    Empty,
-    Queued(Receive),
-    Input(Receive),
-    Stop,
-    Wait(Waited),
-    Request(u64),
-    Route,
-    Location(Option<u64>, Option<u64>),
-    Drop(u8),
-    Handed(u64, u8),
-    Claimed,
-    Write(u64, ResultCode, bool),
 }
 
 impl Drop for Wire {

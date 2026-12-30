@@ -13,7 +13,7 @@ use ironafs_time::{
 use super::{
     End, Event, MS, MountWake, REQUEST_TIME, ResultCode, SECOND, Site,
     rx::{self, Incoming, Outgoing},
-    wire::{self, Datagram, Receive, Send, Wire},
+    wire::{self, Datagram, DatagramFrame as _, Receive, Send, Wire},
 };
 
 const IDLE_SLICE: Duration = Duration::from_millis(250);
@@ -112,7 +112,7 @@ impl Owner {
     }
 
     pub(super) fn startup(mut wire: Wire) -> Result<Self, End> {
-        let last = wire.sample().map_err(|_| End::Clock)?;
+        let last = wire.owner_sample().map_err(|_| End::Clock)?;
         if wire.wake == MountWake::Unsupported {
             return Err(End::UnsupportedWait);
         }
@@ -275,7 +275,7 @@ impl Owner {
         if self.wire.stop == Some(End::Cutoff) {
             return Err(End::Cutoff);
         }
-        let now = self.wire.sample().map_err(|_| End::Clock)?;
+        let now = self.wire.owner_sample().map_err(|_| End::Clock)?;
         let doubt = now.doubt.boot > self.last.doubt.boot;
         if doubt {
             self.evidence = None;
@@ -332,8 +332,7 @@ impl Owner {
             return;
         }
         assert!(self.pending.is_none());
-        self.wire
-            .request(self.next_id + 1, matches!(work, Work::Read));
+        self.wire.request(self.next_id + 1, work);
         let deadline = if matches!(work, Work::Read) {
             let Some(now) = self.sample_input(Site::Device) else {
                 return;
@@ -341,6 +340,7 @@ impl Owner {
             if !self.connection_live && self.wire.stop.is_none() && self.wire.permits() {
                 self.open();
             }
+            self.wire.record(wire::Observation::CoreEntered);
             Some(Deadline::boot_after(&now, &now, REQUEST_TIME).unwrap())
         } else {
             None
@@ -443,7 +443,7 @@ impl Owner {
     fn route(&mut self, now: Stamp, datagram: &Datagram) {
         self.expire_outgoing(now);
         self.events.push(Event::Routed);
-        let handled = datagram.is_from_server()
+        let handled = datagram.peer == wire::SERVER
             && datagram.frame().is_some_and(|frame| {
                 if frame.flags & 1 != 0 {
                     self.incoming.read(frame, now, self.eligible())
@@ -486,6 +486,7 @@ impl Owner {
                 break;
             }
             self.events.push(Event::Ack);
+            self.wire.record(wire::Observation::Sent);
             self.acks -= 1;
         }
         if !ready {
@@ -570,6 +571,9 @@ impl Owner {
                 self.wire.blocked = None;
             }
             self.events.push(Event::ReplyAttempt(len, accepted));
+            if accepted {
+                self.wire.record(wire::Observation::Sent);
+            }
             self.sample(Site::Received);
         }
         true
@@ -657,6 +661,7 @@ impl Owner {
         let Some(now) = self.sample(Site::Settle) else {
             return;
         };
+        self.wire.record(wire::Observation::Checking);
         let mut result = self.deadline_result(now).or(self.staged()).unwrap();
         if matches!(result, ResultCode::Value(_) | ResultCode::Absent(_)) {
             result = self.request_drain(Some(result)).unwrap();
@@ -671,8 +676,12 @@ impl Owner {
             } else {
                 result
             };
-            self.wire.claim();
+            self.wire.claim(result);
             self.scripted(Site::Write);
+            if self.wire.stop == Some(End::Cutoff) {
+                self.shutdown(End::Cutoff);
+                return;
+            }
             let accepted = self.write(read.id, result);
             if let Some(end) = self.wire.stop.take() {
                 self.shutdown(end);
@@ -743,6 +752,7 @@ impl Owner {
         read.crossed = false;
         read.staged = None;
         read.handed = None;
+        self.wire.record(wire::Observation::DiscardFileAttempt);
         self.turn();
     }
 
@@ -867,7 +877,7 @@ impl Owner {
             self.shutdown(End::Cutoff);
             return;
         }
-        let Ok(now) = self.wire.sample() else {
+        let Ok(now) = self.wire.owner_sample() else {
             self.fault();
             return;
         };
@@ -912,6 +922,7 @@ impl Owner {
         }
         if end == End::Cutoff {
             self.stop = Some(end);
+            self.wire.record(wire::Observation::Cutoff);
             self.events.push(Event::Stop(end));
             self.abort();
             return;
@@ -919,6 +930,7 @@ impl Owner {
         if let Some(prior) = self.stop {
             if end.rank() > prior.rank() {
                 self.stop = Some(end);
+                self.wire.record(wire::Observation::TerminalStop);
             }
             return;
         }
@@ -930,6 +942,11 @@ impl Owner {
             end
         };
         self.stop = Some(end);
+        self.wire.record(if end.terminal() {
+            wire::Observation::TerminalStop
+        } else {
+            wire::Observation::Stop
+        });
         self.events.push(Event::Stop(end));
         self.advance_count();
         self.arm_helper();

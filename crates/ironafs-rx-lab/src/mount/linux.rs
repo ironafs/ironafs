@@ -83,6 +83,10 @@ pub fn open_fuse_nonblocking() -> io::Result<File> {
     open_nonblocking_rw(Path::new("/dev/fuse"))
 }
 
+pub(super) fn open_fuse_blocking() -> io::Result<File> {
+    OpenOptions::new().read(true).write(true).open("/dev/fuse")
+}
+
 /// Reports whether [`O_NONBLOCK`] is set in `/proc/self/fdinfo/<fd>`.
 ///
 /// # Errors
@@ -306,6 +310,7 @@ pub(super) fn mount_and_wait(
         target,
         outside,
         ids,
+        open_fuse_blocking,
         || Ok(()),
         |target, mount_id, device| {
             command.stdin(Stdio::from(device));
@@ -323,6 +328,7 @@ pub(super) fn with_mount<T>(
     target: &Path,
     outside: &OsStr,
     ids: ChildIds,
+    open_device: impl FnOnce() -> io::Result<File>,
     before_mount: impl FnOnce() -> io::Result<()>,
     run: impl FnOnce(&Path, u64, File) -> io::Result<T>,
 ) -> io::Result<T> {
@@ -335,10 +341,7 @@ pub(super) fn with_mount<T>(
             "mountpoint is already mounted",
         ));
     }
-    let device = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/fuse")?;
+    let device = open_device()?;
     before_mount()?;
     writeln!(
         io::stderr().lock(),
