@@ -238,5 +238,55 @@
       "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
     ],
     "expect": "traffic during quiet window"
+  },
+  {
+    "name": "quiet-silent-receive",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/idle.rs",
+    "old": "            fixture.wait_for_server(&mut server, name, bound);",
+    "new": "            fixture.wait_for_server(&mut server, name, bound);\n            if name == \"quiet-started\" { peers.send_silent_idle_probe(); }",
+    "cases": [
+      "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
+    ],
+    "expect": "quiet transport traffic:"
+  },
+  {
+    "name": "quiet-clock-pair",
+    "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/idle.rs",
+    "old": "    fn sample(&self) -> Result<Stamp, ClockError> {\n        self.clock.sample()\n    }",
+    "new": "    fn sample(&self) -> Result<Stamp, ClockError> {\n        let mut stamp = self.clock.sample()?;\n        if self.signals.join(\"quiet-started\").exists() {\n            stamp.awake = stamp.awake.checked_add(Duration::from_millis(300)).unwrap();\n        }\n        Ok(stamp)\n    }",
+    "cases": [
+      "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
+    ],
+    "expect": "suspend:"
+  },
+  {
+    "name": "receive-without-poll",
+    "file": "crates/ironafs-fuse/src/driver/direct.rs",
+    "old": "        if let LoopStep::Stop(cause) = core.idle(probe) {",
+    "new": "        if let LoopStep::Stop(cause) = if probe == IdleProbe::First { LoopStep::Continue } else { core.idle(probe) } {",
+    "cases": [
+      "mount::tests::kernel::withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request"
+    ],
+    "expect": "post-INIT receive without device readability from poll"
+  },
+  {
+    "name": "watcher-detach-wait-failed",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "        self.child.try_wait().map(|status| {",
+    "new": "        let status = self.child.try_wait()?;\n        if self.label == \"umount\" && status.is_some() {\n            return Err(io::ErrorKind::Other.into());\n        }\n        Ok(status).map(|status| {",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "umount wait failed:"
+  },
+  {
+    "name": "failed-start-serves-marker",
+    "file": "crates/ironafs-rx-lab/tests/fixtures/mount/socket_child.rs",
+    "old": "        let (device, limit) = startup?;",
+    "new": "        let (device, limit) = match startup {\n            Ok(started) => started,\n            Err(error) => {\n                eprintln!(\"socket fixture child failed: {error}\");\n                fs::write(Path::new(signals).join(\"child-pid\"), std::process::id().to_string())?;\n                let device = ironafs_rx_lab::mount::linux::serving_device(ids)?;\n                let models = ironafs_rx_lab::model::Models::new()?;\n                return ironafs_rx_lab::mount::linux::serve_models(device, ids, ironafs_rx_lab::model::ModelLink::new(models))\n                    .map(|never| match never {});\n            }\n        };",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "lab-parent-limit-one: startup returned"
   }
 ]
