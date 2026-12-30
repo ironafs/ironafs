@@ -47,6 +47,9 @@ struct Scope {
     block_parent: Option<ScopeId>,
     block: Vec<usize>,
     cfg: Vec<String>,
+    mod_cfg: Vec<String>,
+    in_cfg_test_module: bool,
+    globs: Vec<Vec<String>>,
     bindings: BTreeMap<String, Vec<Binding>>,
     uncertain_imports: BTreeSet<String>,
 }
@@ -70,6 +73,7 @@ enum Binding {
     Trait(Option<usize>),
     Module(ScopeId),
     Import(Vec<String>),
+    ConditionalImport(Vec<String>),
     Other,
     Unresolved,
 }
@@ -89,9 +93,50 @@ impl Site {
 struct Implementation {
     scope: ScopeId,
     path: Vec<String>,
+    self_type: Vec<String>,
     header: String,
     site: Site,
     cfg: Vec<String>,
+}
+
+/// How the census resolved the trait of a written `impl Trait for Type`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TraitResolution {
+    Seam(&'static str),
+    NonSeam,
+    Unresolved,
+}
+
+/// One written trait implementation observed by the census.
+pub(super) struct ObservedImpl {
+    pub(super) krate: String,
+    pub(super) library: bool,
+    pub(super) target_kinds: Vec<String>,
+    pub(super) module: Vec<String>,
+    pub(super) in_block: bool,
+    pub(super) in_cfg_test_module: bool,
+    pub(super) self_type: Vec<String>,
+    pub(super) header: String,
+    pub(super) file: PathBuf,
+    pub(super) line: usize,
+    pub(super) resolution: TraitResolution,
+}
+
+/// The completed census report together with every observed trait impl and
+/// every source file reached by a non-test Cargo target outside `cfg(test)`
+/// modules.
+pub(super) struct Inventory {
+    report: Report,
+    pub(super) impls: Vec<ObservedImpl>,
+    pub(super) non_test_files: BTreeMap<PathBuf, PathBuf>,
+}
+
+impl Inventory {
+    pub(super) fn write(&self, output: &mut impl Write) -> Result<(), Error> {
+        self.report
+            .write(output)
+            .map_err(Error::io("report seam census"))
+    }
 }
 
 pub(super) struct Source {
@@ -162,16 +207,16 @@ struct Census<'a> {
     candidates: Vec<Implementation>,
     report: Report,
     linked: BTreeSet<PathBuf>,
+    non_test_files: BTreeMap<PathBuf, PathBuf>,
     macros: BTreeMap<(PathBuf, String), (usize, usize)>,
     sources: &'a BTreeMap<PathBuf, Result<Source, String>>,
 }
 
-pub(super) fn report(
+pub(super) fn collect(
     workspace: &Workspace,
     canonical_root: &Path,
     sources: &BTreeMap<PathBuf, Result<Source, String>>,
-    output: &mut impl Write,
-) -> Result<(), Error> {
+) -> Result<Inventory, Error> {
     let mut census = Census {
         workspace,
         canonical_root,
@@ -185,6 +230,7 @@ pub(super) fn report(
         candidates: Vec::new(),
         report: Report::default(),
         linked: BTreeSet::new(),
+        non_test_files: BTreeMap::new(),
         macros: BTreeMap::new(),
         sources,
     };
@@ -223,10 +269,10 @@ pub(super) fn report(
             );
         }
     }
-    census.finish(output)
+    census.finish()
 }
 
-fn display_path(path: &Path) -> String {
+pub(super) fn display_path(path: &Path) -> String {
     path.to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
 }
@@ -285,6 +331,15 @@ impl Census<'_> {
             )));
         }
         self.linked.insert(canonical.clone());
+        let current_scope = self.scope(scope)?;
+        let current_root = self
+            .roots
+            .get(current_scope.root)
+            .ok_or(Error::UnexpectedOutput(CHECK))?;
+        let is_test_target = current_root.target.kinds.iter().all(|kind| kind == "test");
+        if !is_test_target && !current_scope.in_cfg_test_module {
+            self.non_test_files.insert(canonical.clone(), shown.clone());
+        }
         let fallback;
         let source = if let Some(source) = self.sources.get(&canonical) {
             source
@@ -331,7 +386,12 @@ impl Census<'_> {
             self.inspect_attribute(file, tokens, at, end);
             if keyword(tokens, at + 3).is_some_and(is_cfg) {
                 let cfg = one_line(source.spelling(at + 3, end - 1).trim());
-                self.scope_mut(scope)?.cfg.push(cfg);
+                let is_test = is_cfg_test(&cfg);
+                let current = self.scope_mut(scope)?;
+                if is_test && current.block.is_empty() {
+                    current.in_cfg_test_module = true;
+                }
+                current.cfg.push(cfg);
             }
             at = end;
         }
@@ -483,6 +543,7 @@ impl Census<'_> {
             block_parent: Some(scope),
             block,
             cfg,
+            in_cfg_test_module: outer.in_cfg_test_module,
             ..Scope::default()
         }))
     }
@@ -505,12 +566,18 @@ impl Census<'_> {
         let mut module = outer.module.clone();
         module.push(name.to_owned());
         let child_dir = directory.join(name);
+        let own_cfg = cfg_at(&[], tokens, at);
+        let mod_cfg = cfg_at(&outer.cfg, tokens, at);
+        let in_cfg_test_module =
+            outer.in_cfg_test_module || own_cfg.iter().any(|item| is_cfg_test(item));
         let child = self.add_scope(Scope {
             root: outer.root,
             module,
             module_parent: Some(self.enclosing_module(scope)),
             block: outer.block.clone(),
-            cfg: cfg_at(&outer.cfg, tokens, at),
+            cfg: mod_cfg,
+            mod_cfg: own_cfg,
+            in_cfg_test_module,
             ..Scope::default()
         });
         self.bind(scope, tokens, at, Binding::Module(child))?;
@@ -685,6 +752,13 @@ impl Census<'_> {
                     }
                 }
                 if item.glob {
+                    let glob_paths = glob_prefixes(tree);
+                    let current = self.scope_mut(scope)?;
+                    if glob_paths.is_empty() {
+                        current.globs.push(Vec::new());
+                    } else {
+                        current.globs.extend(glob_paths);
+                    }
                     self.note(
                         file,
                         line(tokens, at),
@@ -708,7 +782,7 @@ impl Census<'_> {
                     self.note(file, line(tokens, at), format!("import may shadow {name}!"));
                 }
                 let binding = if conditional {
-                    Binding::Unresolved
+                    Binding::ConditionalImport(path)
                 } else {
                     Binding::Import(path)
                 };
@@ -805,9 +879,11 @@ impl Census<'_> {
             .filter(|&previous| matches!(keyword(tokens, previous), Some("unsafe" | "default")))
             .unwrap_or(at);
         let cfg = cfg_at(&self.scope(scope)?.cfg, tokens, start);
+        let self_type = self_type_tokens(tokens, next + 1, end);
         self.candidates.push(Implementation {
             scope,
             path,
+            self_type,
             header: one_line(source.spelling(start, end).trim()),
             site: Site {
                 file: file.to_path_buf(),
@@ -875,6 +951,107 @@ impl Census<'_> {
         }
     }
 
+    fn resolve_from_globs(
+        &self,
+        mut scope: ScopeId,
+        name: &str,
+        lexical: bool,
+        depth: usize,
+    ) -> Option<Binding> {
+        let mut found: Option<Binding> = None;
+        loop {
+            let current = self.scopes.get(scope)?;
+            for prefix in &current.globs {
+                if prefix.is_empty() {
+                    return Some(Binding::Unresolved);
+                }
+                let Binding::Module(target) =
+                    self.resolve_inner(scope, prefix, true, false, depth + 1)
+                else {
+                    return Some(Binding::Unresolved);
+                };
+                if let Some(binding) = self.resolve_in_module(target, name, depth + 1) {
+                    if matches!(binding, Binding::Unresolved) {
+                        return Some(Binding::Unresolved);
+                    }
+                    if found.is_some() {
+                        return Some(Binding::Unresolved);
+                    }
+                    found = Some(binding);
+                }
+            }
+            if lexical && let Some(parent) = current.block_parent {
+                scope = parent;
+            } else {
+                return found;
+            }
+        }
+    }
+
+    fn resolve_in_module(&self, module: ScopeId, name: &str, depth: usize) -> Option<Binding> {
+        if depth > self.scopes.len() {
+            return Some(Binding::Unresolved);
+        }
+        if self.binding(module, name, false).is_some() {
+            return Some(self.resolve(module, &[name.to_owned()], false, depth + 1));
+        }
+        self.resolve_from_globs(module, name, false, depth + 1)
+    }
+
+    fn is_std_conditional_import(&self, scope: ScopeId, imported: &[String]) -> bool {
+        let Some(first) = imported.first().map(String::as_str) else {
+            return false;
+        };
+        if !matches!(first, "std" | "core" | "alloc") {
+            return false;
+        }
+        let Some(current) = self
+            .scopes
+            .get(scope)
+            .and_then(|scope| self.roots.get(scope.root))
+        else {
+            return false;
+        };
+        !current.member.renamed.iter().any(|name| name == first)
+            && self.binding(scope, first, true).is_none()
+    }
+
+    fn module_value_collision(
+        &self,
+        name: &str,
+        bindings: &[Binding],
+        depth: usize,
+    ) -> Option<ScopeId> {
+        let mut modules = bindings.iter().filter_map(|binding| match binding {
+            Binding::Module(child) => Some(*child),
+            _ => None,
+        });
+        let child = modules.next()?;
+        if modules.next().is_some() {
+            return None;
+        }
+        let all_others_are_values = bindings.iter().all(|binding| match binding {
+            Binding::Module(_) => true,
+            Binding::Import(imported)
+                if imported.len() >= 2 && imported.first().map(String::as_str) == Some(name) =>
+            {
+                let inner = imported.get(1..).unwrap_or_default();
+                matches!(self.resolve(child, inner, false, depth + 1), Binding::Other)
+            }
+            _ => false,
+        });
+        all_others_are_values.then_some(child)
+    }
+
+    fn complementary_modules(&self, bindings: &[Binding]) -> Option<(ScopeId, ScopeId)> {
+        let [Binding::Module(first), Binding::Module(second)] = bindings else {
+            return None;
+        };
+        let first_cfg = &self.scopes.get(*first)?.mod_cfg;
+        let second_cfg = &self.scopes.get(*second)?.mod_cfg;
+        (are_complementary_cfgs(first_cfg, second_cfg)).then_some((*first, *second))
+    }
+
     fn binding(&self, scope: ScopeId, name: &str, lexical: bool) -> Option<(ScopeId, &[Binding])> {
         let current = self.scopes.get(scope)?;
         if current.uncertain_imports.contains(name) {
@@ -890,6 +1067,17 @@ impl Census<'_> {
     }
 
     fn resolve(&self, scope: ScopeId, path: &[String], lexical: bool, depth: usize) -> Binding {
+        self.resolve_inner(scope, path, lexical, true, depth)
+    }
+
+    fn resolve_inner(
+        &self,
+        scope: ScopeId,
+        path: &[String],
+        lexical: bool,
+        allow_globs: bool,
+        depth: usize,
+    ) -> Binding {
         let Some((name, rest)) = path.split_first() else {
             return Binding::Other;
         };
@@ -927,10 +1115,37 @@ impl Census<'_> {
             Some((origin, [Binding::Import(imported)])) => {
                 self.resolve(origin, imported, true, depth + 1)
             }
+            Some((origin, [Binding::ConditionalImport(imported)])) => {
+                if self.is_std_conditional_import(origin, imported) {
+                    Binding::Other
+                } else {
+                    Binding::Unresolved
+                }
+            }
             Some((_, [binding])) => binding.clone(),
-            None if lexical => return self.external(scope, path, depth),
+            Some((_, bindings)) if !rest.is_empty() => {
+                if let Some(child) = self.module_value_collision(name, bindings, depth) {
+                    Binding::Module(child)
+                } else if let Some((first, second)) = self.complementary_modules(bindings) {
+                    let left = self.resolve(first, rest, false, depth + 1);
+                    let right = self.resolve(second, rest, false, depth + 1);
+                    return combine_complementary(left, right);
+                } else {
+                    Binding::Unresolved
+                }
+            }
+            None => {
+                if allow_globs
+                    && let Some(from_glob) = self.resolve_from_globs(scope, name, lexical, depth)
+                {
+                    from_glob
+                } else if lexical {
+                    return self.external(scope, path, depth);
+                } else {
+                    Binding::Other
+                }
+            }
             Some(_) => Binding::Unresolved,
-            None => Binding::Other,
         };
         match (result, rest.is_empty()) {
             (Binding::Module(child), false) => self.resolve(child, rest, false, depth + 1),
@@ -978,7 +1193,7 @@ impl Census<'_> {
         })
     }
 
-    fn finish(mut self, output: &mut impl Write) -> Result<(), Error> {
+    fn finish(mut self) -> Result<Inventory, Error> {
         let macros = std::mem::take(&mut self.macros);
         for ((file, detail), (line, occurrences)) in macros {
             let detail = if occurrences > 1 {
@@ -988,24 +1203,30 @@ impl Census<'_> {
             };
             self.note(&file, line, detail);
         }
+        let mut impls = Vec::with_capacity(self.candidates.len());
         for implementation in &self.candidates {
             let scope = self.scope(implementation.scope)?;
             let root = self
                 .roots
                 .get(scope.root)
                 .ok_or(Error::UnexpectedOutput(CHECK))?;
+            let krate = root.member.name.clone();
+            let library = root.library();
+            let root_label = root.label();
+            let target_kinds = root.target.kinds.clone();
+            let module = scope.module.clone();
+            let scope_label = scope.label();
+            let in_block = !scope.block.is_empty();
+            let in_cfg_test_module = scope.in_cfg_test_module;
             let resolved = self.resolve(implementation.scope, &implementation.path, true, 0);
-            if let Binding::Trait(Some(seam)) = resolved {
+            let resolution = if let Binding::Trait(Some(seam)) = resolved {
                 let cfg = if implementation.cfg.is_empty() {
                     String::new()
                 } else {
                     format!(" | {}", implementation.cfg.join(" && "))
                 };
                 let row = format!(
-                    "{} | {} | {} | {} | {}{cfg}",
-                    root.member.name,
-                    root.label(),
-                    scope.label(),
+                    "{krate} | {root_label} | {scope_label} | {} | {}{cfg}",
                     implementation.header,
                     implementation.site.shown(),
                 );
@@ -1014,6 +1235,7 @@ impl Census<'_> {
                     .entry(seam)
                     .or_default()
                     .insert(row);
+                TraitResolution::Seam(SEAMS.get(seam).map_or("", |(name, _)| *name))
             } else if matches!(resolved, Binding::Unresolved)
                 || matches!(resolved, Binding::Other)
                     && implementation
@@ -1025,7 +1247,23 @@ impl Census<'_> {
                     implementation.site.clone(),
                     format!("cannot bind trait in {}", implementation.header),
                 ));
-            }
+                TraitResolution::Unresolved
+            } else {
+                TraitResolution::NonSeam
+            };
+            impls.push(ObservedImpl {
+                krate,
+                library,
+                target_kinds,
+                module,
+                in_block,
+                in_cfg_test_module,
+                self_type: implementation.self_type.clone(),
+                header: implementation.header.clone(),
+                file: implementation.site.file.clone(),
+                line: implementation.site.line,
+                resolution,
+            });
         }
         for (seam, (name, home)) in SEAMS.iter().enumerate() {
             match self.report.declarations.get(&seam).map(Vec::as_slice) {
@@ -1043,9 +1281,11 @@ impl Census<'_> {
                 }
             }
         }
-        self.report
-            .write(output)
-            .map_err(Error::io("report seam census"))
+        Ok(Inventory {
+            report: self.report,
+            impls,
+            non_test_files: self.non_test_files,
+        })
     }
 }
 
@@ -1085,6 +1325,76 @@ impl Report {
         }
         Ok(())
     }
+}
+
+fn combine_complementary(left: Binding, right: Binding) -> Binding {
+    match (left, right) {
+        (Binding::Trait(Some(seam)), _) | (_, Binding::Trait(Some(seam))) => {
+            Binding::Trait(Some(seam))
+        }
+        (Binding::Trait(None), Binding::Trait(None) | Binding::Other)
+        | (Binding::Other, Binding::Trait(None)) => Binding::Trait(None),
+        (Binding::Other, Binding::Other) => Binding::Other,
+        _ => Binding::Unresolved,
+    }
+}
+
+fn are_complementary_cfgs(first: &[String], second: &[String]) -> bool {
+    let ([a], [b]) = (first, second) else {
+        return false;
+    };
+    let compact =
+        |text: &str| -> String { text.chars().filter(|next| !next.is_whitespace()).collect() };
+    let (a, b) = (compact(a), compact(b));
+    let negates = |inner: &str, outer: &str| -> bool {
+        let Some(predicate) = inner.strip_prefix("cfg(").and_then(|s| s.strip_suffix(')')) else {
+            return false;
+        };
+        outer == format!("cfg(not({predicate}))")
+    };
+    negates(&a, &b) || negates(&b, &a)
+}
+
+fn glob_prefixes(tree: &[Token]) -> Vec<Vec<String>> {
+    let mut prefixes = Vec::new();
+    for item in rust_source::use_items(tree) {
+        for path in item.paths {
+            if let Some((last, rest)) = path.split_last()
+                && last == "*"
+                && !rest.is_empty()
+            {
+                prefixes.push(rest.to_vec());
+            }
+        }
+    }
+    prefixes
+}
+
+fn is_cfg_test(attribute: &str) -> bool {
+    let compact: String = attribute
+        .chars()
+        .filter(|next| !next.is_whitespace())
+        .collect();
+    compact == "cfg(test)"
+}
+
+fn self_type_tokens(tokens: &[Token], start: usize, end: usize) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut at = start;
+    while at < end {
+        if keyword(tokens, at) == Some("where") {
+            break;
+        }
+        match tokens.get(at).map(|token| &token.kind) {
+            Some(TokenKind::Ident(word)) => result.push(word.clone()),
+            Some(TokenKind::PathSep) => result.push("::".to_owned()),
+            Some(TokenKind::Punct(ch)) => result.push(ch.to_string()),
+            Some(TokenKind::Lifetime) => result.push("'_".to_owned()),
+            Some(TokenKind::Str(_) | TokenKind::CStr(_)) | None => {}
+        }
+        at += 1;
+    }
+    result
 }
 
 fn cfg_at(inherited: &[String], tokens: &[Token], at: usize) -> Vec<String> {

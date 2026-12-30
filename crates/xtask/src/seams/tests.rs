@@ -600,7 +600,9 @@ fn workspace_check_reports_exact_written_implementations() {
     result.unwrap();
 }
 
-use super::census::self_test::{census_fixture, census_output, implementation_rows};
+use super::census::self_test::{
+    census_fixture, census_output, census_report_only, implementation_rows,
+};
 
 #[test]
 fn census_resolves_direct_crate_imports() {
@@ -620,9 +622,9 @@ fn census_resolves_direct_crate_imports() {
     assert_eq!(
         implementation_rows(&output),
         [
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::aliased | impl timing::Clock for Aliased | crates/ironafs-test-support/src/lib.rs:4",
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::bare | impl ironafs_time::Clock for Bare | crates/ironafs-test-support/src/lib.rs:9",
             "check-seams: implementation ironafs-time::Clock | ironafs-time | test:double | crate | impl Clock for Double | crates/ironafs-time/tests/double.rs:3",
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::aliased | impl timing::Clock for Aliased | crates/outside-role/src/lib.rs:4",
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::bare | impl ironafs_time::Clock for Bare | crates/outside-role/src/lib.rs:9",
         ],
         "{output}"
     );
@@ -641,7 +643,7 @@ fn census_resolves_bare_crate_import_in_a_block() {
     );
     assert!(
         implementation_rows(&output).contains(
-            &"check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 1} | impl ironafs_time::Clock for Local | crates/outside-role/src/lib.rs:4"
+            &"check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::{line 1} | impl ironafs_time::Clock for Local | crates/ironafs-test-support/src/lib.rs:4"
         ),
         "{output}"
     );
@@ -650,7 +652,7 @@ fn census_resolves_bare_crate_import_in_a_block() {
 
 #[test]
 fn census_resolves_direct_explicit_crate_import() {
-    let output = census_with_library(
+    let output = census_with_library_by(
         "seam-census-explicit-crate-import",
         "pub mod direct {\n\
          mod ironafs_time { pub trait Clock {} }\n\
@@ -678,12 +680,13 @@ fn census_resolves_direct_explicit_crate_import() {
          pub struct Inherited;\n\
          impl Clock for Inherited {}\n\
          }\n",
+        census_report_only,
     );
     assert_eq!(
         implementation_rows(&output),
         [
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::direct | impl Clock for Direct | crates/ironafs-test-support/src/lib.rs:5",
             "check-seams: implementation ironafs-time::Clock | ironafs-time | test:double | crate | impl Clock for Double | crates/ironafs-time/tests/double.rs:3",
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::direct | impl Clock for Direct | crates/outside-role/src/lib.rs:5",
         ],
         "{output}"
     );
@@ -707,7 +710,7 @@ fn census_distinguishes_written_rows_from_unresolved_source() {
     let result = (|| -> Result<_, crate::Error> {
         let mut fixture = census_fixture();
         fixture.file(
-            "outside-role",
+            "ironafs-test-support",
             "src/lib.rs",
             Some(
                 "#[cfg(test)] mod unit;\n\
@@ -735,49 +738,51 @@ fn census_distinguishes_written_rows_from_unresolved_source() {
             ),
         );
         fixture.file(
-            "outside-role",
+            "ironafs-test-support",
             "src/unit.rs",
             Some("use ironafs_time::Clock;\nstruct Unit;\nimpl Clock for Unit {}\n"),
         );
         fixture.file(
-            "outside-role",
+            "ironafs-test-support",
             "src/orphan.rs",
             Some("use ironafs_time::Clock;\nstruct Orphan;\nimpl Clock for Orphan {}\n"),
         );
         fixture.file(
-            "outside-role",
+            "ironafs-test-support",
             "tests/root.rs",
             Some("#[path = \"support/actual.rs\"] mod redirected;\n"),
         );
         fixture.file(
-            "outside-role",
+            "ironafs-test-support",
             "tests/support/actual.rs",
             Some("struct Redirect;\nimpl ironafs_time::Clock for Redirect {}\n"),
         );
         let workspace = fixture.load(&dir, super::CHECK, "written and unresolved source")?;
-        census_output(&workspace)
+        census_report_only(&workspace)
     })();
     crate::fixture::remove_dir(&dir).unwrap();
     let output = result.unwrap();
     assert_eq!(
         implementation_rows(&output),
         [
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::inline | impl<T> ::ironafs_time::Clock for Wrap<T> where T: Copy | crates/ironafs-test-support/src/lib.rs:4 | cfg(test)",
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::unit | impl Clock for Unit | crates/ironafs-test-support/src/unit.rs:3 | cfg(test)",
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | test:root | crate::redirected | impl ironafs_time::Clock for Redirect | crates/ironafs-test-support/tests/support/actual.rs:2",
             "check-seams: implementation ironafs-time::Clock | ironafs-time | test:double | crate | impl Clock for Double | crates/ironafs-time/tests/double.rs:3",
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::inline | impl<T> ::ironafs_time::Clock for Wrap<T> where T: Copy | crates/outside-role/src/lib.rs:4 | cfg(test)",
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::unit | impl Clock for Unit | crates/outside-role/src/unit.rs:3 | cfg(test)",
-            "check-seams: implementation ironafs-time::Clock | outside-role | test:root | crate::redirected | impl ironafs_time::Clock for Redirect | crates/outside-role/tests/support/actual.rs:2",
         ]
     );
     assert!(output.contains("check-seams: written-source census incomplete"));
-    assert!(output.contains("crates/outside-role/src/orphan.rs:1 | unlinked"));
-    assert!(output.contains("crates/outside-role/src/lib.rs:18 | unexpanded item macro make!"));
+    assert!(output.contains("crates/ironafs-test-support/src/orphan.rs:1 | unlinked"));
+    assert!(
+        output.contains("crates/ironafs-test-support/src/lib.rs:18 | unexpanded item macro make!")
+    );
     assert!(output.contains(
-        "crates/outside-role/src/lib.rs:19 | cannot bind trait in impl Timing for Renamed"
+        "crates/ironafs-test-support/src/lib.rs:19 | cannot bind trait in impl Timing for Renamed"
     ));
     assert!(!output.contains("if!"));
-    assert!(
-        output.contains("crates/outside-role/src/lib.rs:22 | unexpanded macro in a block assert!")
-    );
+    assert!(output.contains(
+        "crates/ironafs-test-support/src/lib.rs:22 | unexpanded macro in a block assert!"
+    ));
 }
 
 #[test]
@@ -803,16 +808,18 @@ fn census_keeps_cfg_on_qualified_functions() {
     assert_eq!(
         implementation_rows(&output)
             .into_iter()
-            .filter(|row| row.contains(" | outside-role | "))
+            .filter(|row| row.contains(" | ironafs-test-support | "))
             .collect::<Vec<_>>(),
         [
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 12} | impl ironafs_time::Clock for Implicit | crates/outside-role/src/lib.rs:14 | cfg(all())",
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 2} | impl ironafs_time::Clock for Combined | crates/outside-role/src/lib.rs:4 | cfg(all())",
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 7} | impl ironafs_time::Clock for Async | crates/outside-role/src/lib.rs:9 | cfg_attr(test,allow(dead_code))",
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::{line 12} | impl ironafs_time::Clock for Implicit | crates/ironafs-test-support/src/lib.rs:14 | cfg(all())",
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::{line 2} | impl ironafs_time::Clock for Combined | crates/ironafs-test-support/src/lib.rs:4 | cfg(all())",
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::{line 7} | impl ironafs_time::Clock for Async | crates/ironafs-test-support/src/lib.rs:9 | cfg_attr(test,allow(dead_code))",
         ],
         "{output}"
     );
-    assert!(output.contains("crates/outside-role/src/lib.rs:6 | unresolved attribute cfg_attr"));
+    assert!(
+        output.contains("crates/ironafs-test-support/src/lib.rs:6 | unresolved attribute cfg_attr")
+    );
 }
 
 #[test]
@@ -833,19 +840,27 @@ fn census_resolves_super_from_a_module_in_nested_blocks() {
     );
     assert!(
         implementation_rows(&output).contains(
-            &"check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::outer::local::{line 3}::{line 4} | impl super::Clock for Local | crates/outside-role/src/lib.rs:7"
+            &"check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate::outer::local::{line 3}::{line 4} | impl super::Clock for Local | crates/ironafs-test-support/src/lib.rs:7"
         ),
         "{output}"
     );
 }
 
 fn census_with_library(case: &'static str, source: &str) -> String {
+    census_with_library_by(case, source, census_output)
+}
+
+fn census_with_library_by(
+    case: &'static str,
+    source: &str,
+    run: fn(&crate::metadata::Workspace) -> Result<String, crate::Error>,
+) -> String {
     let dir = crate::fixture::test_dir(case).unwrap();
     let mut fixture = census_fixture();
-    fixture.file("outside-role", "src/lib.rs", Some(source));
+    fixture.file("ironafs-test-support", "src/lib.rs", Some(source));
     let result = fixture
         .load(&dir, super::CHECK, case)
-        .and_then(|workspace| census_output(&workspace));
+        .and_then(|workspace| run(&workspace));
     crate::fixture::remove_dir(&dir).unwrap();
     result.unwrap()
 }
@@ -855,10 +870,20 @@ fn census_reports_malformed_needed_source_without_a_partial_inventory() {
     let dir = crate::fixture::test_dir("seam-census-inputs").unwrap();
     let result = (|| -> Result<_, crate::Error> {
         let mut fixture = census_fixture();
-        fixture.file("outside-role", "tests/another.rs", Some("mod sibling;\n"));
-        fixture.file("outside-role", "tests/sibling.rs", Some("struct Good;\n"));
+        fixture.file(
+            "ironafs-test-support",
+            "tests/another.rs",
+            Some("mod sibling;\n"),
+        );
+        fixture.file(
+            "ironafs-test-support",
+            "tests/sibling.rs",
+            Some("struct Good;\n"),
+        );
         let workspace = fixture.load(&dir, super::CHECK, "malformed source")?;
-        let file = workspace.root.join("crates/outside-role/tests/sibling.rs");
+        let file = workspace
+            .root
+            .join("crates/ironafs-test-support/tests/sibling.rs");
         let original = census_output(&workspace)?;
         std::fs::write(&file, [0xff]).unwrap();
         let mut output = Vec::new();
@@ -899,10 +924,10 @@ fn census_keeps_an_impl_with_a_braced_match_in_its_generics() {
     assert_eq!(
         implementation_rows(&output)
             .into_iter()
-            .filter(|row| row.contains(" | outside-role | "))
+            .filter(|row| row.contains(" | ironafs-test-support | "))
             .collect::<Vec<_>>(),
         [
-            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate | impl ironafs_time::Clock for S<{ match 0 { _ => 1 } }, u8> | crates/outside-role/src/lib.rs:2"
+            "check-seams: implementation ironafs-time::Clock | ironafs-test-support | lib:ironafs_test_support | crate | impl ironafs_time::Clock for S<{ match 0 { _ => 1 } }, u8> | crates/ironafs-test-support/src/lib.rs:2"
         ],
         "{output}"
     );

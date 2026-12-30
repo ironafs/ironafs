@@ -1,0 +1,881 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! On-disk controls and planted breaks for the three clock implementation
+//! source rules (Rules A, B and C in docs/specs/seams-and-scheduling.md,
+//! "Clock implementation checks").
+
+use std::io::Write;
+use std::path::Path;
+
+use crate::Error;
+use crate::fixture::{self, Fixture};
+use crate::seams::CHECK;
+use crate::seams::census::self_test::census_output;
+
+struct Plant {
+    id: &'static str,
+    name: &'static str,
+    apply: fn(&mut Fixture),
+    expect: &'static str,
+}
+
+/// A valid workspace containing all allowed `Clock` roles, the `ironafs-os`
+/// binding tests, all six starting-list `clippy::disallowed_methods` entries,
+/// a test target and `cfg(test)` module allowance control, and existing
+/// module/value collision and complementary `cfg` module patterns.
+pub(super) fn clean_clock_workspace() -> Fixture {
+    let mut fixture = Fixture::default();
+    add_seam_homes_and_driver(&mut fixture);
+    add_clock_roles(&mut fixture);
+    add_supporting_crates(&mut fixture);
+    fixture
+}
+
+fn add_seam_homes_and_driver(fixture: &mut Fixture) {
+    for (krate, module, exports, declarations) in [
+        (
+            "ironafs-time",
+            "seam",
+            "{Clock, Rng}",
+            "pub trait Clock {}\npub trait Rng {}\n",
+        ),
+        ("ironafs-rx", "rpc", "Rpc", "pub trait Rpc {}\n"),
+        ("ironafs-cache", "disk", "Disk", "pub trait Disk {}\n"),
+    ] {
+        fixture.add_crate(krate, &[]);
+        fixture.file(
+            krate,
+            "src/lib.rs",
+            Some(&format!("mod {module};\npub use {module}::{exports};\n")),
+        );
+        fixture.file(krate, &format!("src/{module}.rs"), Some(declarations));
+    }
+
+    // `ironafs-os` with raw `read_clock` and binding tests (unit + integration).
+    fixture.add_crate("ironafs-os", &[]);
+    fixture.file(
+        "ironafs-os",
+        "src/lib.rs",
+        Some(
+            "mod linux_clock;\n\
+             pub use linux_clock::read_clock;\n\
+             #[cfg(test)]\n\
+             mod tests {\n\
+                 use crate::read_clock;\n\
+                 #[test]\n\
+                 fn binding_reads_raw_clock() { let _ = read_clock(0); }\n\
+             }\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-os",
+        "src/linux_clock.rs",
+        Some("pub fn read_clock(_clock: u8) -> u64 { 0 }\n"),
+    );
+    fixture.file(
+        "ironafs-os",
+        "tests/binding.rs",
+        Some("#[test]\nfn binding_it_reads_raw_clock() { let _ = ironafs_os::read_clock(0); }\n"),
+    );
+
+    // `ironafs-clock` with exact C37.8 surface and sole wall-read allowance.
+    fixture.add_crate("ironafs-clock", &["ironafs-time", "ironafs-os"]);
+    fixture.file(
+        "ironafs-clock",
+        "src/lib.rs",
+        Some(
+            "mod driver;\n\
+             pub use driver::SystemClock;\n\
+             pub fn pause(_duration: std::time::Duration) {}\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-clock",
+        "src/driver.rs",
+        Some(
+            "use ironafs_time::Clock;\n\
+             trait Source { fn wall(&self) -> u64; }\n\
+             struct OsTime;\n\
+             impl Source for OsTime {\n\
+                 #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
+                 fn wall(&self) -> u64 { 0 }\n\
+             }\n\
+             pub struct SystemClock;\n\
+             impl SystemClock {\n\
+                 pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
+             }\n\
+             impl Clock for SystemClock {}\n",
+        ),
+    );
+}
+
+fn add_clock_roles(fixture: &mut Fixture) {
+    // `ironafs-sim` with allowed `Clock` impl and listed sampling allowance.
+    fixture.add_crate("ironafs-sim", &["ironafs-time"]);
+    fixture.file(
+        "ironafs-sim",
+        "src/lib.rs",
+        Some(
+            "mod scenario;\n\
+             use ironafs_time::Clock;\n\
+             pub struct SimClock;\n\
+             impl Clock for SimClock {}\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-sim",
+        "src/scenario.rs",
+        Some(
+            "#[expect(clippy::disallowed_methods, reason = \"sampling\")]\n\
+             fn scripted_deadline(clock: &dyn Clock, from: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {\n\
+                 let now = clock.sample().map_err(DeadlineError::Clock)?;\n\
+                 Deadline::boot_after(&now, from, d)\n\
+             }\n",
+        ),
+    );
+
+    // `ironafs-test-support` with allowed `Clock` impl and listed property allowance.
+    fixture.add_crate("ironafs-test-support", &["ironafs-time"]);
+    fixture.file("ironafs-test-support", "src/lib.rs", Some("mod property;\nuse ironafs_time::Clock;\npub struct SeededClock;\nimpl Clock for SeededClock {}\n"));
+    fixture.file(
+        "ironafs-test-support",
+        "src/property.rs",
+        Some(
+            "pub struct Property;\n\
+             impl Property {\n\
+                 #[expect(clippy::disallowed_methods, reason = \"shrink timer\")]\n\
+                 pub(crate) fn run_seeded(&self) {}\n\
+             }\n",
+        ),
+    );
+
+    // `ironafs-client` with exact `DeadlineClock` forwarding adapter and listed sampling allowance.
+    fixture.add_crate("ironafs-client", &["ironafs-time"]);
+    fixture.file(
+        "ironafs-client",
+        "src/lib.rs",
+        Some("mod owner;\nmod time;\n"),
+    );
+    fixture.file(
+        "ironafs-client",
+        "src/time.rs",
+        Some(
+            "#[expect(clippy::disallowed_methods, reason = \"sampling\")]\n\
+             pub fn deadline_after(clock: &dyn Clock, from: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {\n\
+                 let now = clock.sample().map_err(DeadlineError::Clock)?;\n\
+                 Deadline::boot_after(&now, from, d)\n\
+             }\n",
+        ),
+    );
+    fixture.file("ironafs-client", "src/owner.rs", Some("mod send_limit;\n"));
+    fixture.file(
+        "ironafs-client",
+        "src/owner/send_limit.rs",
+        Some(
+            "use ironafs_time::Clock;\n\
+             struct DeadlineClock<'a>(&'a dyn Clock);\n\
+             impl Clock for DeadlineClock<'_> {}\n",
+        ),
+    );
+}
+
+fn add_supporting_crates(fixture: &mut Fixture) {
+    // `ironafs-xdr` with both listed statement allowances and module/value collision.
+    fixture.add_crate("ironafs-xdr", &[]);
+    fixture.file(
+        "ironafs-xdr",
+        "src/lib.rs",
+        Some(
+            "mod decode;\n\
+             mod encode;\n\
+             pub use decode::{Decode, decode};\n\
+             pub use encode::{Encode, encode};\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-xdr",
+        "src/decode.rs",
+        Some(
+            "mod ledger;\n\
+             pub trait Decode {}\n\
+             pub fn decode() {}\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-xdr",
+        "src/decode/ledger.rs",
+        Some(
+            "pub(crate) struct Ledger<'h>(&'h ());\n\
+             impl<'h> Ledger<'h> {\n\
+                 pub(crate) fn reserve(&mut self) {\n\
+                     #[expect(clippy::disallowed_methods, reason = \"decoder reservation\")]\n\
+                     let _ = 0;\n\
+                 }\n\
+             }\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-xdr",
+        "src/encode.rs",
+        Some(
+            "pub trait Encode {}\n\
+             pub fn encode() {}\n\
+             fn write() {\n\
+                 #[expect(clippy::disallowed_methods, reason = \"encoder reservation\")]\n\
+                 let _ = 0;\n\
+             }\n",
+        ),
+    );
+
+    // `ironafs-fuse` with complementary `cfg` module declarations for non-seam impl resolution.
+    fixture.add_crate("ironafs-fuse", &[]);
+    fixture.file(
+        "ironafs-fuse",
+        "src/lib.rs",
+        Some(
+            "#[cfg(not(feature = \"direct\"))]\n\
+             pub mod driver {}\n\
+             #[cfg(feature = \"direct\")]\n\
+             pub mod driver;\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-fuse",
+        "src/driver.rs",
+        Some("pub trait Device {}\n"),
+    );
+
+    // `ironafs-rx-lab` with test-target and `cfg(test)` module controls (both Clock impl and allowance),
+    // plus non-seam impls resolving through module/value collision and complementary `cfg` modules.
+    fixture.add_crate(
+        "ironafs-rx-lab",
+        &["ironafs-time", "ironafs-xdr", "ironafs-fuse"],
+    );
+    fixture.file(
+        "ironafs-rx-lab",
+        "src/lib.rs",
+        Some(
+            "use ironafs_fuse::driver::Device;\n\
+             use ironafs_xdr::Decode;\n\
+             pub struct LabDevice;\n\
+             impl Device for LabDevice {}\n\
+             impl Decode for LabDevice {}\n\
+             #[cfg(test)]\n\
+             mod tests {\n\
+                 use ironafs_time::Clock;\n\
+                 struct UnitClock;\n\
+                 impl Clock for UnitClock {}\n\
+                 #[expect(clippy::disallowed_methods, reason = \"cfg(test) module control\")]\n\
+                 fn helper() {}\n\
+             }\n",
+        ),
+    );
+    fixture.file(
+        "ironafs-rx-lab",
+        "tests/it.rs",
+        Some(
+            "use ironafs_time::Clock;\n\
+             struct TestClock;\n\
+             impl Clock for TestClock {}\n\
+             #[expect(clippy::disallowed_methods, reason = \"test target control\")]\n\
+             fn helper() {}\n",
+        ),
+    );
+}
+
+const PLANTS: &[Plant] = &[
+    // Rule A plants.
+    Plant {
+        id: "rule-a-direct",
+        name: "Rule A: misplaced Clock impl (direct)",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some("use ironafs_time::Clock;\nstruct Bad;\nimpl Clock for Bad {}\n"),
+            );
+        },
+        expect: "outside-role implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-crate-alias",
+        name: "Rule A: misplaced Clock impl (crate alias)",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some("use ironafs_time as timing;\nstruct Bad;\nimpl timing::Clock for Bad {}\n"),
+            );
+        },
+        expect: "outside-role implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-trait-rename",
+        name: "Rule A: misplaced Clock impl (trait rename)",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some("use ironafs_time::Clock as Timing;\nstruct Bad;\nimpl Timing for Bad {}\n"),
+            );
+        },
+        expect: "cannot resolve to a non-Clock trait",
+    },
+    Plant {
+        id: "rule-a-glob",
+        name: "Rule A: misplaced Clock impl (glob import)",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some("use ironafs_time::*;\nstruct Bad;\nimpl Clock for Bad {}\n"),
+            );
+        },
+        expect: "outside-role implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-glob-renamed",
+        name: "Rule A: misplaced Clock impl (glob over renamed re-export)",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "mod inner { pub use ironafs_time::Clock as Hidden; }\n\
+                     use inner::*;\n\
+                     struct Bad;\n\
+                     impl Hidden for Bad {}\n",
+                ),
+            );
+        },
+        expect: "cannot resolve to a non-Clock trait",
+    },
+    Plant {
+        id: "rule-a-cfg-import",
+        name: "Rule A: misplaced Clock impl (cfg-gated import)",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "#[cfg(all())]\nuse ironafs_time::Clock;\nstruct Bad;\nimpl Clock for Bad {}\n",
+                ),
+            );
+        },
+        expect: "cannot resolve to a non-Clock trait",
+    },
+    Plant {
+        id: "rule-a-lab-lib",
+        name: "Rule A: second Clock provider in ironafs-rx-lab library",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "use ironafs_time::Clock;\npub struct LabClock;\nimpl Clock for LabClock {}\n",
+                ),
+            );
+        },
+        expect: "ironafs-rx-lab implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-lab-bin",
+        name: "Rule A: Clock provider in ironafs-rx-lab binary",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/bin/tool.rs",
+                Some("use ironafs_time::Clock;\nstruct BinClock;\nimpl Clock for BinClock {}\nfn main() {}\n"),
+            );
+        },
+        expect: "ironafs-rx-lab implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-deadline-clock-second-type",
+        name: "Rule A: second Clock type in ironafs_client::owner::send_limit",
+        apply: |f| {
+            f.file(
+                "ironafs-client",
+                "src/owner/send_limit.rs",
+                Some(
+                    "use ironafs_time::Clock;\n\
+                     struct DeadlineClock<'a>(&'a dyn Clock);\n\
+                     impl Clock for DeadlineClock<'_> {}\n\
+                     struct Second;\n\
+                     impl Clock for Second {}\n",
+                ),
+            );
+        },
+        expect: "ironafs-client implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-deadline-clock-wrong-module",
+        name: "Rule A: DeadlineClock in wrong module of ironafs-client",
+        apply: |f| {
+            f.file(
+                "ironafs-client",
+                "src/lib.rs",
+                Some("mod owner;\nmod time;\nmod other;\n"),
+            );
+            f.file(
+                "ironafs-client",
+                "src/other.rs",
+                Some("use ironafs_time::Clock;\nstruct DeadlineClock;\nimpl Clock for DeadlineClock {}\n"),
+            );
+        },
+        expect: "ironafs-client implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-unresolved-trait",
+        name: "Rule A: impl whose trait cannot be resolved to a non-Clock trait",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some("use std::fmt::Debug as Mystery;\nstruct Bad;\nimpl Mystery for Bad {}\n"),
+            );
+        },
+        expect: "cannot resolve to a non-Clock trait",
+    },
+    Plant {
+        id: "rule-a-complementary-cfg-clock",
+        name: "Rule A: complementary cfg module hiding Clock in one branch",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "#[cfg(feature = \"a\")]\n\
+                     mod choose { pub use ironafs_time::Clock; }\n\
+                     #[cfg(not(feature = \"a\"))]\n\
+                     mod choose { pub trait Clock {} }\n\
+                     struct Bad;\n\
+                     impl choose::Clock for Bad {}\n",
+                ),
+            );
+        },
+        expect: "outside-role implements Clock outside the allowed roles",
+    },
+    // Rule B plants.
+    Plant {
+        id: "rule-b-outside-test",
+        name: "Rule B: raw read_clock in outside test target",
+        apply: |f| {
+            f.depend("ironafs-rx-lab", "ironafs-os");
+            f.file(
+                "ironafs-rx-lab",
+                "tests/raw.rs",
+                Some("#[test]\nfn raw() { let _ = ironafs_os::read_clock(0); }\n"),
+            );
+        },
+        expect: "only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
+    },
+    Plant {
+        id: "rule-b-reexport-outside",
+        name: "Rule B: raw read_clock through outside re-export",
+        apply: |f| {
+            f.add_crate("helper", &["ironafs-os"]);
+            f.file(
+                "helper",
+                "src/lib.rs",
+                Some("pub use ironafs_os::read_clock;\n"),
+            );
+            f.depend("ironafs-rx-lab", "helper");
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some("pub fn read() -> u64 { helper::read_clock(0) }\n"),
+            );
+        },
+        expect: "only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
+    },
+    Plant {
+        id: "rule-b-reexport-driver",
+        name: "Rule B: driver re-export of ironafs_os::read_clock",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/lib.rs",
+                Some(
+                    "mod driver;\n\
+                     pub use driver::SystemClock;\n\
+                     pub use ironafs_os::read_clock;\n\
+                     pub fn pause(_duration: std::time::Duration) {}\n",
+                ),
+            );
+        },
+        expect: "ironafs-clock re-exports from ironafs-os",
+    },
+    Plant {
+        id: "rule-b-wrapper",
+        name: "Rule B: raw read_clock through outside wrapper",
+        apply: |f| {
+            f.add_crate("helper", &["ironafs-os"]);
+            f.file(
+                "helper",
+                "src/lib.rs",
+                Some("pub fn raw_boot() -> u64 { ironafs_os::read_clock(0) }\n"),
+            );
+            f.depend("ironafs-rx-lab", "helper");
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some("pub fn read() -> u64 { helper::raw_boot() }\n"),
+            );
+        },
+        expect: "only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
+    },
+    Plant {
+        id: "rule-b-driver-glob-os",
+        name: "Rule B: pub use ironafs_os::* in ironafs-clock",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/lib.rs",
+                Some(
+                    "mod driver;\n\
+                     pub use driver::SystemClock;\n\
+                     pub use ironafs_os::*;\n\
+                     pub fn pause(_duration: std::time::Duration) {}\n",
+                ),
+            );
+        },
+        expect: "ironafs-clock re-exports from ironafs-os",
+    },
+    Plant {
+        id: "rule-b-extra-public-helper",
+        name: "Rule B: extra public helper in ironafs-clock",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/lib.rs",
+                Some(
+                    "mod driver;\n\
+                     pub use driver::SystemClock;\n\
+                     pub fn pause(_duration: std::time::Duration) {}\n\
+                     pub fn extra_helper() {}\n",
+                ),
+            );
+        },
+        expect: "beyond the C37.8 public surface",
+    },
+    Plant {
+        id: "rule-b-public-raw-read-lab-caller",
+        name: "Rule B: public raw read in ironafs-clock with lab caller",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/lib.rs",
+                Some(
+                    "mod driver;\n\
+                     pub use driver::SystemClock;\n\
+                     pub fn pause(_duration: std::time::Duration) {}\n\
+                     pub fn raw_boot() -> u64 { ironafs_os::read_clock(0) }\n",
+                ),
+            );
+            f.depend("ironafs-rx-lab", "ironafs-clock");
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some("pub fn read() -> u64 { ironafs_clock::raw_boot() }\n"),
+            );
+        },
+        expect: "beyond the C37.8 public surface",
+    },
+    // Rule C plants.
+    Plant {
+        id: "rule-c-new",
+        name: "Rule C: new unlisted disallowed_methods allowance",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "#[expect(clippy::disallowed_methods, reason = \"new\")]\n\
+                     pub fn read_wall() {}\n",
+                ),
+            );
+        },
+        expect: "is not on the exact list",
+    },
+    Plant {
+        id: "rule-c-moved",
+        name: "Rule C: moved disallowed_methods allowance",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/driver.rs",
+                Some(
+                    "use ironafs_time::Clock;\n\
+                     trait Source { fn monotonic(&self) -> u64; fn wall(&self) -> u64; }\n\
+                     struct OsTime;\n\
+                     impl Source for OsTime {\n\
+                         #[expect(clippy::disallowed_methods, reason = \"moved\")]\n\
+                         fn monotonic(&self) -> u64 { 0 }\n\
+                         fn wall(&self) -> u64 { 0 }\n\
+                     }\n\
+                     pub struct SystemClock;\n\
+                     impl SystemClock {\n\
+                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
+                     }\n\
+                     impl Clock for SystemClock {}\n",
+                ),
+            );
+        },
+        expect: "is not on the exact list",
+    },
+    Plant {
+        id: "rule-c-widened-impl",
+        name: "Rule C: allowance widened from method to impl",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/driver.rs",
+                Some(
+                    "use ironafs_time::Clock;\n\
+                     trait Source { fn wall(&self) -> u64; }\n\
+                     struct OsTime;\n\
+                     #[expect(clippy::disallowed_methods, reason = \"widened\")]\n\
+                     impl Source for OsTime {\n\
+                         fn wall(&self) -> u64 { 0 }\n\
+                     }\n\
+                     pub struct SystemClock;\n\
+                     impl SystemClock {\n\
+                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
+                     }\n\
+                     impl Clock for SystemClock {}\n",
+                ),
+            );
+        },
+        expect: "widened scope (on an impl block)",
+    },
+    Plant {
+        id: "rule-c-widened-module",
+        name: "Rule C: allowance widened to module inner attribute",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/driver.rs",
+                Some(
+                    "#![expect(clippy::disallowed_methods, reason = \"module\")]\n\
+                     use ironafs_time::Clock;\n\
+                     trait Source { fn wall(&self) -> u64; }\n\
+                     struct OsTime;\n\
+                     impl Source for OsTime {\n\
+                         fn wall(&self) -> u64 { 0 }\n\
+                     }\n\
+                     pub struct SystemClock;\n\
+                     impl SystemClock {\n\
+                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
+                     }\n\
+                     impl Clock for SystemClock {}\n",
+                ),
+            );
+        },
+        expect: "widened scope (inner attribute covers the whole module or block)",
+    },
+    Plant {
+        id: "rule-c-widened-stmt-to-fn",
+        name: "Rule C: statement allowance widened to whole function",
+        apply: |f| {
+            f.file(
+                "ironafs-xdr",
+                "src/encode.rs",
+                Some(
+                    "pub trait Encode {}\n\
+                     pub fn encode() {}\n\
+                     #[expect(clippy::disallowed_methods, reason = \"widened\")]\n\
+                     fn write() {\n\
+                         let _ = 0;\n\
+                     }\n",
+                ),
+            );
+        },
+        expect: "`fn write` (item) is not on the exact list",
+    },
+    Plant {
+        id: "rule-c-group-style",
+        name: "Rule C: group allowance clippy::style",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some("#[allow(clippy::style)]\npub fn helper() {}\n"),
+            );
+        },
+        expect: "lint group `clippy::style` can lift disallowed_methods",
+    },
+    Plant {
+        id: "rule-c-group-all",
+        name: "Rule C: group allowance clippy::all",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some("#[expect(clippy::all)]\npub fn helper() {}\n"),
+            );
+        },
+        expect: "lint group `clippy::all` can lift disallowed_methods",
+    },
+    Plant {
+        id: "rule-c-group-warnings",
+        name: "Rule C: warnings allowance",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some("#[allow(warnings)]\npub fn helper() {}\n"),
+            );
+        },
+        expect: "lint group `warnings` can lift disallowed_methods",
+    },
+    Plant {
+        id: "rule-c-table-clippy",
+        name: "Rule C: manifest lint table disallowed_methods = allow",
+        apply: |f| {
+            f.lints(
+                "ironafs-rx-lab",
+                "\n[lints.clippy]\ndisallowed_methods = \"allow\"\n",
+            );
+        },
+        expect: "lint table `[lints.clippy]` sets `disallowed_methods = \"allow\"`",
+    },
+    Plant {
+        id: "rule-c-table-rust-warnings",
+        name: "Rule C: manifest lint table warnings = allow",
+        apply: |f| {
+            f.lints("ironafs-rx-lab", "\n[lints.rust]\nwarnings = \"allow\"\n");
+        },
+        expect: "lint table `[lints.rust]` sets `warnings = \"allow\"`",
+    },
+    Plant {
+        id: "rule-c-cfg-attr",
+        name: "Rule C: cfg_attr allowance",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "#[cfg_attr(all(), allow(clippy::disallowed_methods))]\n\
+                     pub fn helper() {}\n",
+                ),
+            );
+        },
+        expect: "allowance inside `cfg_attr` is not on the exact list",
+    },
+    Plant {
+        id: "rule-c-unknown-place-macro",
+        name: "Rule C: unknown-place allowance inside macro",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "macro_rules! wrap { ($($t:tt)*) => { $($t)* }; }\n\
+                     wrap!(#[expect(clippy::disallowed_methods)] pub fn helper() {});\n",
+                ),
+            );
+        },
+        expect: "unknown place (inside a macro invocation)",
+    },
+    Plant {
+        id: "rule-c-unknown-place-const",
+        name: "Rule C: unknown-place allowance on const item",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some("#[expect(clippy::disallowed_methods)]\nconst X: u8 = 0;\n"),
+            );
+        },
+        expect: "unknown place (not on a function or statement in a known place)",
+    },
+    Plant {
+        id: "rule-c-bench",
+        name: "Rule C: allowance in benchmark target",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "benches/timing.rs",
+                Some(
+                    "#[expect(clippy::disallowed_methods, reason = \"bench\")]\n\
+                     fn main() {}\n",
+                ),
+            );
+        },
+        expect: "is not on the exact list",
+    },
+];
+
+/// Runs the passing controls and every planted case for Rules A, B and C.
+///
+/// # Errors
+///
+/// Returns the first control or plant that did not end as expected.
+pub(in crate::seams) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let dir = fixture::fresh_dir(target_dir, "check-seams-clock")?;
+    let result = run_in(&dir, output);
+    let cleanup = fixture::remove_dir(&dir);
+    result?;
+    cleanup
+}
+
+fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let clean = clean_clock_workspace();
+    let control_case = "clock source rules controls (allowed roles, binding tests, starting list, test target, cfg(test) module)";
+    let workspace = clean.load(&dir.join("control"), CHECK, control_case)?;
+    census_output(&workspace)?;
+    writeln!(output, "passed: {control_case}").map_err(Error::io("report clock seam self-test"))?;
+
+    for plant in PLANTS {
+        let mut fixture = clean.clone();
+        (plant.apply)(&mut fixture);
+        let workspace = fixture.load(&dir.join(plant.id), CHECK, plant.name)?;
+        match census_output(&workspace) {
+            Err(error) if error.to_string().contains(plant.expect) => {
+                let first = error
+                    .to_string()
+                    .lines()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                writeln!(output, "caught: {}: {first}", plant.name)
+                    .map_err(Error::io("report clock seam self-test"))?;
+            }
+            Err(error) => {
+                return Err(Error::self_test(
+                    CHECK,
+                    plant.name,
+                    vec![format!("expected `{}`, got `{error}`", plant.expect)],
+                ));
+            }
+            Ok(text) => {
+                return Err(Error::self_test(
+                    CHECK,
+                    plant.name,
+                    vec![format!(
+                        "expected failure `{}` but passed: {text}",
+                        plant.expect
+                    )],
+                ));
+            }
+        }
+    }
+
+    writeln!(
+        output,
+        "check-seams --self-test: clock rules controls passed and {} planted cases failed as planted",
+        PLANTS.len()
+    )
+    .map_err(Error::io("report clock seam self-test"))
+}

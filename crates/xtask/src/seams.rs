@@ -58,6 +58,7 @@
 //! constructors (`check-bans`) is the second net.
 
 mod census;
+mod clock;
 mod fixtures;
 mod self_test;
 
@@ -93,7 +94,7 @@ const SEAMS: &[(&str, &str)] = &[
 /// may appear in a private `use` of the trait from its home crate, not
 /// renamed, and as the trait of an `impl Seam for Type` item.
 const IMPLEMENTERS: &[(&str, &str)] = &[
-    ("Clock", "ironafs-os"),
+    ("Clock", "ironafs-clock"),
     ("Rng", "ironafs-crypto"),
     ("Rpc", "ironafs-client"),
     ("Disk", "ironafs-disk"),
@@ -2119,7 +2120,8 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     if self_test {
         self_test::run(output)?;
         let workspace = metadata::load(None, &[])?;
-        return census::self_test::run(&workspace.target_dir, output);
+        census::self_test::run(&workspace.target_dir, output)?;
+        return clock::self_test::run(&workspace.target_dir, output);
     }
     let workspace = metadata::load(None, &[])?;
     run_workspace(&workspace, output)
@@ -2137,7 +2139,18 @@ fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), E
     if !violations.is_empty() {
         return Err(Error::rules(CHECK, &violations));
     }
-    census::report(workspace, &canonical_root, &sources, output)?;
+    let inventory = census::collect(workspace, &canonical_root, &sources)?;
+    let mut clock_violations = clock::clock_impl_violations(&inventory);
+    clock_violations.extend(clock::surface_violations(
+        workspace,
+        &canonical_root,
+        &sources,
+    ));
+    clock_violations.extend(clock::allowance_violations(workspace, &sources, &inventory));
+    if !clock_violations.is_empty() {
+        return Err(Error::rules(CHECK, &clock_violations));
+    }
+    inventory.write(output)?;
     let pure = files.iter().filter(|file| file.pure).count();
     writeln!(
         output,
