@@ -4659,6 +4659,8 @@ fields and comparisons.
     "Prerequisites", states what the request in progress can then
     return, and until when.
     A new server-backed request fetches its evidence afresh or fails.
+    For a local kept page, see [ADR 0019](../adr/0019-kept-listings-lab-trial.md#consequences)
+    and [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
     TC2 still supplies A14 and ADR 0015, row 5 for trust without a cap.
     Rows 1, 1a, 2, 3, 4 and 7 apply as ADR 0015 states. Row 3 still
     needs total work, packet and byte bounds, including what a forged

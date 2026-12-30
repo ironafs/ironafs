@@ -25,6 +25,9 @@ Amended 2026-12-29 (#632): C5, point 5.
 Amended 2026-12-29 (#633): C4, C7, C11 and C27.
 Amended 2026-12-29 (#498): C4 and C37.
 Amended 2026-12-29 (#240): C37, point 1, and O45, point 3.
+Amended 2026-12-29 (#555): L7, point 3, and L37, point 1.
+Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
+2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
 
 ## Context
 
@@ -625,6 +628,9 @@ invariant.
 
 ## Review
 
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) records its
+exceptions to this architecture in its supersession sweep.
+
 - **Amended 2026-12-29 (#498): C4.3, C4.7 and C37.** A safe
   driver reuses the lab adapter without giving the OS bindings a dependency
   or adding host time to #239's shared primitives. Keeping the adapter in
@@ -652,6 +658,35 @@ invariant.
   its merge. The [review record](../reviews/2026-12-29-498-clock-home.md)
   gives the seats, each round and its dispositions.
 
+- **Amended 2026-12-29 (#555): L7.3 and L37.1, both Working.** L7.3 withdraws
+  “fails every access”. FM26 showed cached reads after abort with a live
+  server. The old mount still stays until replacement is ready. L37.1
+  replaces the hosted kernel flavour with qualified booted builds:
+  #554 and #632 recorded different builds on one label. See
+  [FM22–FM26](../specs/fuse-codec.md#121-observed-behaviour),
+  [#554](../reviews/evidence/554/README.md#the-hosted-runners) and
+  [#632](../reviews/evidence/632/README.md). The
+  [review record](../reviews/2026-12-29-555-binding-end.md) gives the rounds,
+  the departure and the evidence still owed. Owner approval: by merge.
+  - **Sweep.** Search ADR 0004, L7 and L37, and the old phrases about
+    every access, dead mounts and the hosted kernel flavour. Checked
+    README.md, the layer Consequences, VFS Q11, the first mount and
+    specification index, and codec Q11. The per-account criteria record
+    the L7.3 residual beside the original IC8.6 falsifier and qualify
+    venues by booted build (T-L7, IC8.6, IC16.6 and per-row evidence);
+    DF5a and DF5b align the completion wording. Their change trail
+    distinguishes these draft edits from the accepted revision.
+    Earlier review and probe records describe the decision or venue as
+    it stood at their pin. The Linux ABI target list still names the
+    same architectures; it makes no claim about a booted build.
+  - **Maintainer.** Approve the exact Working text and claim only measured
+    builds. Keep the cache residual in site-facing restart claims.
+  - **Contributors and agents.** Qualify a forced detach by mount identity
+    and record what remains readable. Attach booted-build evidence to
+    every kernel claim and repeat the applicable cases on a changed build.
+  - **Bots.** Smoke jobs keep their four labels. Evidence and release gates
+    use the recorded build, never a label as a substitute. Any automation
+    change and kernel qualification evidence are owed with implementation.
 - **Amended 2026-12-29 (#633): C4, C7, C11 and C27.** C4.1 and C4.4 place
   the process account in the pure leaf `ironafs-budget`. C7.1
   specifies the `ironafs-vfs` re-export. FUSE reaches those types through
