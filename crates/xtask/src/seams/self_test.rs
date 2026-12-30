@@ -1177,21 +1177,27 @@ fn reporter(
     move |line| writeln!(output, "{line}").map_err(Error::io(context))
 }
 
+fn check_clean(name: &'static str, fixture: Fixture, sampling: &[Sampling]) -> Result<(), Error> {
+    let files = read(name, fixture)?;
+    if files.is_empty() {
+        return Err(Error::self_test(CHECK, name, Vec::new()));
+    }
+    let found = check(&files, sampling);
+    if !found.is_empty() {
+        return Err(Error::self_test_findings(CHECK, name, &found));
+    }
+    Ok(())
+}
+
 fn check_controls(
     controls: impl IntoIterator<Item = (&'static str, Fixture)>,
     sampling: &[Sampling],
+    label: &str,
     report: &mut impl FnMut(String) -> Result<(), Error>,
 ) -> Result<(), Error> {
     for (name, fixture) in controls {
-        let files = read(name, fixture)?;
-        if files.is_empty() {
-            return Err(Error::self_test(CHECK, name, Vec::new()));
-        }
-        let found = check(&files, sampling);
-        if !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
-        report(format!("passed: {name}"))?;
+        check_clean(name, fixture, sampling)?;
+        report(format!("{label}: {name}"))?;
     }
     Ok(())
 }
@@ -1215,15 +1221,12 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
             ),
         ],
         SAMPLING,
+        "passed",
         &mut report,
     )?;
 
     for (name, form) in LIST_FORMS {
-        let files = read(name, core(&list_form(*form, false)))?;
-        let found = check(&files, SAMPLING);
-        if files.is_empty() || !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
+        check_clean(name, core(&list_form(*form, false)), SAMPLING)?;
         // With `from` moved, its own position must hold the planted local.
         let files = read(name, core(&list_form(*form, true)))?;
         let found = check(&files, SAMPLING);
@@ -1266,14 +1269,12 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     }
     report(format!("caught: {RENAMED}, and only the pure one"))?;
 
-    for (name, source) in LIMITS {
-        let files = read(name, core(&source()))?;
-        let found = check(&files, SAMPLING);
-        if files.is_empty() || !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
-        report(format!("passed, as recorded: {name}"))?;
-    }
+    check_controls(
+        LIMITS.iter().map(|(name, source)| (*name, core(&source()))),
+        SAMPLING,
+        "passed, as recorded",
+        &mut report,
+    )?;
 
     let found = check(&[], SAMPLING);
     if found != [Violation::NothingScanned] {
@@ -1606,6 +1607,7 @@ pub(super) fn mount_pause_keeps_its_deadline(output: &mut impl Write) -> Result<
             ("unrelated `short_pause` in another crate", unrelated),
         ],
         super::SAMPLING,
+        "passed",
         &mut report,
     )?;
     for (name, edit, expected, needle) in MOUNT_PAUSE_PLANTS {

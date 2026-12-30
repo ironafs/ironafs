@@ -932,27 +932,6 @@ fn implements(tokens: &[Token], index: usize) -> bool {
         && keyword(tokens, index + 1) == Some("for")
 }
 
-/// The source text across character offsets `from..to`, if in bounds.
-fn char_slice(chars: &[char], from: usize, to: usize) -> Option<String> {
-    chars.get(from..to).map(|slice| slice.iter().collect())
-}
-
-/// The index of `pub` in any `pub` or `pub(...)` visibility right before `at`.
-fn visibility_start(tokens: &[Token], at: usize) -> Option<usize> {
-    if at > 0 && keyword(tokens, at - 1) == Some("pub") {
-        Some(at - 1)
-    } else if at > 0
-        && is_punct(tokens, at - 1, ')')
-        && let Some(open) = rust_source::opening(tokens, at - 1)
-        && open > 0
-        && keyword(tokens, open - 1) == Some("pub")
-    {
-        Some(open - 1)
-    } else {
-        None
-    }
-}
-
 /// The name and body `{` of the `enum` item whose keyword starts at `at`, if any.
 fn enum_header(tokens: &[Token], at: usize) -> Option<(&str, usize)> {
     if keyword(tokens, at) != Some("enum") {
@@ -1684,6 +1663,7 @@ fn deadline_built_from_a_fresh_sample(
     // whether its parameters could not be read (then its calls are not
     // read either: the check has already failed).
     let mut from_index: Vec<(&Sampling, Option<usize>, bool)> = Vec::new();
+    let mut allowed_defs: Vec<(&SourceFile, Found)> = Vec::new();
     for listed in sampling {
         let in_crate: Vec<&&SourceFile> = files
             .iter()
@@ -1694,6 +1674,7 @@ fn deadline_built_from_a_fresh_sample(
         let mut unreadable = false;
         for file in &in_crate {
             for found in listed.definitions(file) {
+                allowed_defs.push((*file, found));
                 count += 1;
                 let split = split_list(
                     &file.tokens,
@@ -1772,22 +1753,17 @@ fn deadline_built_from_a_fresh_sample(
         from_index.push((listed, from, unreadable));
     }
 
-    let pause_defs = mount_pause::check(&files, violations);
+    allowed_defs.extend(mount_pause::check(&files, violations));
 
     for file in &files {
         if PLANTED_ONLY.iter().any(|name| file.krate == *name) {
             continue;
         }
         let tokens = &file.tokens;
-        let found: Vec<Found> = sampling
+        let found: Vec<Found> = allowed_defs
             .iter()
-            .flat_map(|listed| listed.definitions(file))
-            .chain(
-                pause_defs
-                    .iter()
-                    .filter(|(def_file, _)| std::ptr::eq(*def_file, *file))
-                    .map(|(_, found)| *found),
-            )
+            .filter(|(def_file, _)| std::ptr::eq(*def_file, *file))
+            .map(|(_, found)| *found)
             .collect();
         let bodies: Vec<(usize, usize)> = found.iter().map(|found| found.body).collect();
         let builds = tokens
