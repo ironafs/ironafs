@@ -1,31 +1,35 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The readiness-to-receive race on a nonblocking kernel device.
+//! The direct driver with a stand-in core and the actual nonblocking device opener.
 
 use std::{
     net::UdpSocket,
     os::fd::AsFd as _,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use ironafs_fuse::driver::{IdleProbe, LoopStep, StopCause, serve_direct};
+use ironafs_fuse::init::Negotiated;
 use ironafs_os::{PollMount, poll_mount};
 
 use crate::mount::linux::{open_fuse_nonblocking, with_mount};
+use crate::mount::stop;
 
 use super::*;
 
 struct ReceiveGate {
     file: File,
     fixture: Fixture,
-    receives: AtomicUsize,
+    init_accepted: AtomicBool,
+    withdrawn: AtomicBool,
 }
 
 impl Device for ReceiveGate {
     fn receive(&self, out: &mut [u8]) -> io::Result<usize> {
-        let attempt = self.receives.fetch_add(1, Ordering::Relaxed) + 1;
-        if attempt != 2 {
+        if !self.init_accepted.load(Ordering::Relaxed)
+            || self.withdrawn.swap(true, Ordering::Relaxed)
+        {
             return self.file.receive(out);
         }
         self.fixture.mark("ready-before-read");
@@ -42,12 +46,12 @@ impl Device for ReceiveGate {
     }
 
     fn send(&self, reply: &[u8]) -> io::Result<usize> {
-        let result = self.file.send(reply);
-        if self.receives.load(Ordering::Relaxed) == 1 {
-            assert_eq!(result.as_ref().ok(), Some(&reply.len()), "INIT: {result:?}");
-            self.fixture.mark("init-accepted");
-        }
-        result
+        self.file.send(reply)
+    }
+
+    fn protocol_settled(&self, _: Negotiated) {
+        self.init_accepted.store(true, Ordering::Relaxed);
+        self.fixture.mark("init-accepted");
     }
 }
 
@@ -66,7 +70,7 @@ fn withdrawal_server() {
         |_, _, file| {
             let poll_device = file.try_clone()?;
             let udp = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-            let (stop, _writer) = io::pipe()?;
+            let (stop, _writer) = stop::channel()?;
             let signals = Fixture::paths();
             let mut core = Core::new();
             core.idle_wait = Some(Box::new(move |probe| {
@@ -80,8 +84,8 @@ fn withdrawal_server() {
                         {
                             PollMount::Ready(roles) => {
                                 roles.device.readable
-                                    || roles.device.errors.hup
-                                    || roles.device.errors.err
+                                    || signals.signals.join("would-block").exists()
+                                        && (roles.device.errors.hup || roles.device.errors.err)
                             }
                             PollMount::TimedOut { .. } | PollMount::Interrupted => false,
                         }
@@ -96,7 +100,8 @@ fn withdrawal_server() {
                 &ReceiveGate {
                     file,
                     fixture: Fixture::paths(),
-                    receives: AtomicUsize::new(0),
+                    init_accepted: AtomicBool::new(false),
+                    withdrawn: AtomicBool::new(false),
                 },
                 &mut core,
                 BINDING,
@@ -118,26 +123,67 @@ fn withdrawal_server() {
 
 #[test]
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
-fn withdrawn_ready_request_returns_to_owner_before_next_request() {
+fn withdrawn_ready_request_returns_driver_to_idle_before_next_request() {
     let fixture = Fixture::new();
     let mut command = test_command("mount::tests::kernel::withdrawal::withdrawal_server");
     command.env(ACTION, "withdrawal").stdin(Stdio::null());
-    let server = fixture.spawn(&mut command, true, true);
-    fixture.wait_for("init-accepted");
-    let first = fixture.stat();
-    fixture.wait_for("ready-before-read");
-    let signal = send_signal(&fixture, first.child.id(), "-KILL", true);
-    assert!(signal.status.success(), "{signal:?}");
-    let first = output_for(first, WITNESS_WAIT);
-    assert_eq!(first.status.signal(), Some(9), "{first:?}");
-    fixture.mark("request-reaped");
-    fixture.wait_for("would-block");
-    fixture.wait_for("returned-to-idle");
-    assert!(!fixture.signals.join("answered-next").exists());
-    let next = output_for(fixture.stat(), WITNESS_WAIT);
-    assert_client_failed(&next);
-    fixture.wait_for("answered-next");
-    fixture.outside_unmount();
-    let server = output_for(server, WITNESS_WAIT);
-    assert!(server.status.success(), "{server:?}");
+    let mut server = Some(fixture.spawn(&mut command, true, true));
+    let mut first = None;
+    let mut next = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.wait_for("init-accepted");
+        first = Some(fixture.stat());
+        fixture.wait_for("ready-before-read");
+        let signal = send_signal(&fixture, first.as_ref().unwrap().child.id(), "-KILL", true);
+        assert!(signal.status.success(), "{signal:?}");
+        assert!(poll_awake(WITNESS_WAIT, || first
+            .as_mut()
+            .unwrap()
+            .child
+            .try_wait()
+            .unwrap()
+            .is_some()));
+        let output = output_for(first.take().unwrap(), WITNESS_WAIT);
+        assert_eq!(output.status.signal(), Some(9), "{output:?}");
+        fixture.mark("request-reaped");
+        fixture.wait_for("would-block");
+        fixture.wait_for("returned-to-idle");
+        assert!(!fixture.signals.join("answered-next").exists());
+        next = Some(fixture.stat());
+        assert!(poll_awake(WITNESS_WAIT, || next
+            .as_mut()
+            .unwrap()
+            .child
+            .try_wait()
+            .unwrap()
+            .is_some()));
+        assert_client_failed(&output_for(next.take().unwrap(), WITNESS_WAIT));
+        fixture.wait_for("answered-next");
+        fixture.outside_unmount();
+        assert!(poll_awake(WITNESS_WAIT, || server
+            .as_mut()
+            .unwrap()
+            .child
+            .try_wait()
+            .unwrap()
+            .is_some()));
+        let output = output_for(server.take().unwrap(), WITNESS_WAIT);
+        assert!(output.status.success(), "{output:?}");
+    }));
+    for child in server
+        .iter_mut()
+        .chain(first.iter_mut())
+        .chain(next.iter_mut())
+    {
+        let _ = child.child.kill();
+    }
+    for mut child in server.into_iter().chain(first).chain(next) {
+        let _ = child.child.wait();
+    }
+    if is_mounted(&fixture.mount).unwrap() {
+        fixture.outside_unmount();
+    }
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
 }

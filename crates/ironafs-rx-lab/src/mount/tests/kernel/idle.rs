@@ -25,6 +25,7 @@ use super::{peers::Peers, *};
 
 struct Sample {
     start: Option<(AwakeInstant, BootInstant, (u64, u64, u64))>,
+    last_empty: Option<AwakeInstant>,
     returns: usize,
     done: bool,
 }
@@ -37,13 +38,33 @@ struct Meter {
 }
 
 impl Meter {
-    fn returned(&self) {
+    fn empty_received(&self, before: AwakeInstant) {
+        let now = self.clock.awake().unwrap();
+        let mut state = lock(&self.state);
+        if !state.done
+            && let Some((start, _, _)) = state.start
+        {
+            let gap = now
+                .checked_duration_since(state.last_empty.unwrap_or(start))
+                .unwrap();
+            assert!(
+                gap <= Duration::from_secs(1),
+                "UDP empty receive gap: {gap:?}"
+            );
+            state.last_empty = Some(before);
+        }
+    }
+
+    fn returned(&self, full_slice: bool) {
         let mut state = lock(&self.state);
         if state.done {
             return;
         }
         let now = self.clock.awake().unwrap();
         if state.start.is_none() {
+            if !full_slice {
+                return;
+            }
             let mut armed = lock(&self.armed);
             if armed.is_none() && self.signals.join("quiet-armed").exists() {
                 *armed = Some(now);
@@ -67,6 +88,13 @@ impl Meter {
         if elapsed < Duration::from_secs(60) {
             return;
         }
+        let gap = now
+            .checked_duration_since(state.last_empty.unwrap_or(start))
+            .unwrap();
+        assert!(
+            gap <= Duration::from_secs(1),
+            "UDP empty receive to window end: {gap:?}"
+        );
         let end = usage();
         let boot_elapsed = self
             .clock
@@ -102,7 +130,7 @@ impl Meter {
 /// Only the calling owner thread, including short pauses, locks and faults.
 fn usage() -> (u64, u64, u64) {
     let sched = fs::read_to_string("/proc/thread-self/schedstat").unwrap();
-    let status = fs::read_to_string("/proc/thread-self/status").unwrap();
+    let status = read_proc_status("thread-self").unwrap();
     let switches = |label| {
         status
             .lines()
@@ -134,7 +162,7 @@ impl Clock for Meter {
     }
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
         let result = self.clock.wait(signal, deadline, cancel);
-        self.returned();
+        self.returned(false);
         result
     }
 }
@@ -146,7 +174,12 @@ struct MeasuredLink<'a> {
 
 impl Datagram for MeasuredLink<'_> {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
-        self.link.receive(bytes)
+        let before = self.meter.clock.awake().unwrap();
+        let result = self.link.receive(bytes);
+        if matches!(result, Io::WouldBlock) {
+            self.meter.empty_received(before);
+        }
+        result
     }
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
         self.link.send(local, peer, bytes)
@@ -166,12 +199,13 @@ impl Datagram for MeasuredLink<'_> {
     }
     fn wait_read(&mut self) -> Result<WaitRead, io::ErrorKind> {
         let result = self.link.wait_read();
-        self.meter.returned();
+        self.meter.returned(false);
         result
     }
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {
         let result = self.link.wait_mount(timeout_ms);
-        self.meter.returned();
+        self.meter
+            .returned(result == Ok(WaitMount::TimedOut) && timeout_ms >= 249);
         result
     }
 }
@@ -186,6 +220,7 @@ fn measured_server() {
     let (location, file) = endpoints.split_once('\n').unwrap();
     let location: std::net::SocketAddrV4 = location.parse().unwrap();
     let file: std::net::SocketAddrV4 = file.parse().unwrap();
+    // This test-only composition runs as root without the two watcher threads.
     let result: io::Result<()> = with_mount(
         &fixture.mount,
         &fixture.outside,
@@ -195,12 +230,14 @@ fn measured_server() {
         |_, _, device| {
             let account = Account::new(PROCESS_BYTES);
             let watchdog = WatchdogStorage::new(&account).unwrap();
+            let _stop_charge = stop::reserve_watch(&account).unwrap();
             let poll_device = device.try_clone()?;
             let (reader, _writer) = stop::channel()?;
             let meter = Meter {
                 clock: SystemClock::polling(),
                 state: Mutex::new(Sample {
                     start: None,
+                    last_empty: None,
                     returns: 0,
                     done: false,
                 }),
@@ -211,11 +248,12 @@ fn measured_server() {
             let handoff = meter.sample().unwrap();
             let limit = crate::mount::limit::ProcessLimit {
                 times,
-                clock: SystemClock::polling(),
+                clock: meter,
                 handoff,
                 mode: crate::mount::RunMode::Lab,
                 cutoff: std::process::abort,
             };
+            limit.check();
             let guarded = crate::mount::limit::TimedDevice {
                 device,
                 limit: &limit,
@@ -226,7 +264,7 @@ fn measured_server() {
                     poll_device.as_fd(),
                     &reader,
                 )?,
-                meter: &meter,
+                meter: &limit.clock,
             };
             let cell = ironafs_config::CellName::new(b"test.invalid").unwrap();
             serve_idle(
@@ -234,7 +272,7 @@ fn measured_server() {
                 crate::mount::HELPER_INTERVAL,
                 &watchdog,
                 |device| {
-                    adapter::with_owner(link, &cell, &meter, &SystemRandom, |owner| {
+                    adapter::with_owner(link, &cell, &limit.clock, &SystemRandom, |owner| {
                         let send_limit = ironafs_client::SendLimit::new(
                             location,
                             file,
@@ -254,12 +292,14 @@ fn measured_server() {
                             adapter::config(UID, VOLUME.as_bytes(), *location.ip(), &files, true);
                         let runner =
                             adapter::start(&mut owner, config, None, &SystemRandom).unwrap();
-                        Ok(adapter::run_idle_prepared(
+                        let ended = adapter::run_idle_prepared(
                             device,
                             runner,
                             |link| link.link.close(),
                             storage,
-                        ))
+                        );
+                        limit.check();
+                        Ok(ended)
                     })
                     .unwrap()
                     .map_err(Into::into)
@@ -279,19 +319,49 @@ fn mount_lab_quiet_minute_stays_within_idle_budget() {
     fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
     let mut command = test_command("mount::tests::kernel::idle::measured_server");
     command.env(ACTION, "quiet-server").stdin(Stdio::null());
-    let server = fixture.spawn(&mut command, true, true);
-    fixture.wait_until_mounted();
-    let output = request_output(fixture.stat());
-    assert!(output.status.success(), "{output:?}");
-    fixture.mark("quiet-armed");
-    fixture.wait_for("quiet-started");
-    let packets = peers.packet_count();
-    fixture.wait_for_signal("quiet-measured", Duration::from_secs(90));
-    assert_eq!(packets, peers.packet_count(), "traffic during quiet window");
-    let output = request_output(fixture.stat());
-    assert!(output.status.success(), "{output:?}");
-    fixture.unmount(&[]);
-    let output = output_for(server, WITNESS_WAIT);
-    println!("{}", String::from_utf8_lossy(&output.stdout));
-    assert!(output.status.success(), "{output:?}");
+    let mut server = Some(fixture.spawn(&mut command, true, true));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.wait_until_mounted();
+        let output = request_output(fixture.stat());
+        assert!(output.status.success(), "{output:?}");
+        let packets = peers.packet_count();
+        fixture.mark("quiet-armed");
+        for (name, bound) in [
+            ("quiet-started", WITNESS_WAIT),
+            ("quiet-measured", Duration::from_secs(90)),
+        ] {
+            assert!(
+                poll_awake(bound, || {
+                    if server.as_mut().unwrap().child.try_wait().unwrap().is_some() {
+                        let output = output_for(server.take().unwrap(), WITNESS_WAIT);
+                        panic!(
+                            "quiet server ended before {name}: {}\nstdout:\n{}\nstderr:\n{}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        );
+                    }
+                    fixture.signals.join(name).exists()
+                }),
+                "missing fixture signal {name}"
+            );
+        }
+        assert_eq!(packets, peers.packet_count(), "traffic during quiet window");
+        let output = request_output(fixture.stat());
+        assert!(output.status.success(), "{output:?}");
+        fixture.unmount(&[]);
+        let output = output_for(server.take().unwrap(), WITNESS_WAIT);
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(output.status.success(), "{output:?}");
+    }));
+    if let Some(mut server) = server {
+        let _ = server.child.kill();
+        let _ = server.child.wait();
+    }
+    if is_mounted(&fixture.mount).unwrap() {
+        fixture.outside_unmount();
+    }
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
 }
