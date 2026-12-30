@@ -8,10 +8,10 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use ironafs_test_support::{Flag, ScriptedCore, SeededClock, lock};
-use ironafs_time::Clock;
+use ironafs_time::{Clock, WallTime};
 use ironafs_vfs::{
-    DirectoryEntry, EntryName, IgnoredExtensions, Listing, Name, NodeKind, ReadData,
-    Reply as VfsReply,
+    Attributes, DirectoryEntry, EntryName, IgnoredExtensions, Listing, Mode, Name, NodeKind,
+    ReadData, Reply as VfsReply,
 };
 
 use super::*;
@@ -1258,4 +1258,105 @@ fn f73_f85_f91_direct_fits_then_applies_exact_kinds_before_encoding() {
                 Event::Settle(settled),
             ]));
     }
+}
+
+#[test]
+fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
+    use Event::*;
+
+    let mut neg_dir = make_attrs(NodeId(10), NodeKind::Directory, 0o755);
+    neg_dir.accessed = None;
+    neg_dir.modified = WallTime::from_unix(-1, 0).unwrap();
+    neg_dir.changed = None;
+    let neg_file = Attributes {
+        node: NodeId(FILE),
+        kind: NodeKind::File,
+        links: 1,
+        mode: Mode::new(0o644).unwrap(),
+        ..neg_dir.clone()
+    };
+
+    let (device, mut core) = pair([
+        default_init_frame(),
+        lookup_frame(2, 1, UID, b"old"),
+        getattr_frame(3, FILE, UID, None),
+        lookup_frame(4, 1, UID, b"good"),
+        opendir_frame(5, DIR, UID, 0),
+        readdir_frame(6, DIR, 0, 1, 0, 280),
+    ]);
+    core.outcomes.insert(2, Ok(VfsReply::Entry(neg_dir)));
+    core.outcomes.insert(3, Ok(VfsReply::Attributes(neg_file)));
+
+    assert_eq!(
+        serve_pair(&device, &mut core).unwrap().reason,
+        EndReason::Eof
+    );
+
+    assert_eq!(
+        headers(&device),
+        [
+            (80, 0, 1),
+            (16, -Errno::EIO.get(), 2),
+            (16, -Errno::EIO.get(), 3),
+            (144, 0, 4),
+            (32, 0, 5),
+            (48, 0, 6),
+        ]
+    );
+    let replies = lock(&device.replies);
+    assert_eq!(replies[3][16..24], FILE.to_le_bytes());
+    assert_eq!(parse_dirents(&replies[5]), [(1, 1, 0, b"b".to_vec())]);
+
+    let events = lock(&device.events);
+    assert_eq!(
+        *events,
+        [
+            Receive,
+            Write(1),
+            Ready(46),
+            End,
+            Receive,
+            Arrive(2),
+            Attest(UID),
+            Answer(2),
+            Check(Held::Error),
+            Write(2),
+            Settle(Settled::NotAccepted),
+            End,
+            Receive,
+            Arrive(3),
+            Attest(UID),
+            Answer(3),
+            Check(Held::Error),
+            Write(3),
+            Settle(Settled::NotAccepted),
+            End,
+            Receive,
+            Arrive(4),
+            Attest(UID),
+            Answer(4),
+            Check(Held::Answer),
+            Write(4),
+            Settle(Settled::Accepted { entries: 0 }),
+            End,
+            Receive,
+            Arrive(5),
+            Attest(UID),
+            Answer(5),
+            Check(Held::Answer),
+            Write(5),
+            Settle(Settled::Accepted { entries: 0 }),
+            End,
+            Receive,
+            Arrive(6),
+            Answer(6),
+            Handle(NodeId(DIR)),
+            Budget(280),
+            Check(Held::Answer),
+            Write(6),
+            Settle(Settled::Accepted { entries: 1 }),
+            End,
+            Receive,
+        ]
+    );
 }
