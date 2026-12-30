@@ -51,11 +51,21 @@ same. The one note it adds to rx.md concerns the personal mount and changes no
 rule used here. The whole reads and the consistency pass carry forward on that
 basis, checked by the maintainer's session.
 
+`main` then advanced to `4c368c8f6ec4202eda4f7f33846614788f73b6c7` (#654, the
+test model of the idle service). The join at
+`d9eb089beddc30c83766b21430d655807ce86d9e`, tree
+`6cead81a36e9f37e9f9672fe89ba4e16777206e0`, had no conflict and no file in
+common, and leaves this change's added and removed lines the same. #654 adds
+simulator tests, their record and one clarified row on how the callbacks page
+counts clock doubt; no code or rule used here changes. The whole reads and the
+consistency pass carry forward on that basis too.
+
 ## Evidence
 
 - **EXECUTED** at `b50a2ce4`, macOS Arm64, from the maintainer's run. All 746 Rx, Rx lab and client tests passed, along with Clippy, formatting, check-length, check-seams and reuse lint.
 - **EXECUTED** in the implementer's sandbox at the final edit. Both boundary tests passed. Four lab loopback tests failed with `PermissionDenied` during socket setup. The maintainer's run supplied the finished suite evidence above.
 - **EXECUTED** at the join `d9474352`, macOS Arm64: `cargo xtask check` exited 0, 3,964 tests passed, 3 skipped.
+- **EXECUTED** at the join `d9eb089b`, macOS Arm64: `cargo xtask check` exited 0, 4,056 tests passed, 3 skipped.
 - **PENDING CI** on the landing candidate.
 - **NOT TESTED** in this piece: owner-loop integration, load and socket-loss qualification and the ADR 0015 lab gates. The owner must build `EmptyReceive` from an actual empty receive, raise `SocketGap` only before a first hand-off, retire replaced links, and exercise the optional-kind `begin_call` refusal once reachable. The guarded turn also owes stop and cutoff ordering, the pre-discard fence and the post-attempt sample.
 
