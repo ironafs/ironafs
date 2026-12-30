@@ -24,7 +24,8 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 use super::{
-    Found, Sampling, SourceFile, Violation, definitions, depth, inherent_impl_spans, keyword,
+    Found, Sampling, SourceFile, Violation, char_slice, definitions, depth, enum_header,
+    inherent_impl_spans, keyword, visibility_start,
 };
 use crate::rust_source::{self, Token, closing, ident, is_punct, line, punct};
 
@@ -131,15 +132,19 @@ pub(crate) enum Reason {
     ExtraUse,
 }
 
-/// Checks the recorded pieces and surrounding structural rules across `files`.
-pub(super) fn check(files: &[&SourceFile], violations: &mut Vec<Violation>) {
+/// Checks the recorded pieces and surrounding structural rules across `files`,
+/// returning the `FUNCTION` definitions discovered in the listed module file.
+pub(super) fn check<'a>(
+    files: &[&'a SourceFile],
+    violations: &mut Vec<Violation>,
+) -> Vec<(&'a SourceFile, Found)> {
     let client_files: Vec<&SourceFile> = files
         .iter()
         .copied()
         .filter(|file| file.krate == FUNCTION.krate)
         .collect();
     if client_files.is_empty() {
-        return;
+        return Vec::new();
     }
     let module_files: Vec<&SourceFile> = client_files
         .iter()
@@ -204,6 +209,7 @@ pub(super) fn check(files: &[&SourceFile], violations: &mut Vec<Violation>) {
             }
         }
     }
+    defs
 }
 
 fn push(violations: &mut Vec<Violation>, file: &Path, at_line: usize, reason: Reason) {
@@ -283,8 +289,7 @@ fn check_call<'a>(
 fn spelled_slice(file: &SourceFile, start: usize, end: usize) -> Option<(Vec<Token>, Vec<String>)> {
     let from = file.tokens.get(start)?.start;
     let to = file.tokens.get(end)?.start.checked_add(1)?;
-    let text: String = file.chars.get(from..to)?.iter().collect();
-    rust_source::spelled_tokens(&text).ok()
+    rust_source::spelled_tokens(&char_slice(&file.chars, from, to)?).ok()
 }
 
 fn compare_recorded(
@@ -328,29 +333,16 @@ fn item_start(tokens: &[Token], mut start: usize) -> usize {
     {
         start -= 1;
     }
-    if start > 0 && is_punct(tokens, start - 1, ')') {
-        if let Some(open) = rust_source::opening(tokens, start - 1)
-            && open > 0
-            && keyword(tokens, open - 1) == Some("pub")
-        {
-            return open - 1;
-        }
-    } else if start > 0 && keyword(tokens, start - 1) == Some("pub") {
-        return start - 1;
-    }
-    start
+    visibility_start(tokens, start).unwrap_or(start)
 }
 
 fn top_level_enums(tokens: &[Token], name: &str) -> Vec<(usize, usize)> {
     (0..tokens.len())
         .filter_map(|at| {
-            let matches = keyword(tokens, at) == Some("enum")
-                && ident(tokens.get(at + 1)) == Some(name)
-                && depth(tokens, at) == 0;
-            let open = matches
-                .then(|| rust_source::type_stop(tokens, at + 2, tokens.len(), &['{']))
-                .flatten()?;
-            Some((item_start(tokens, at), closing(tokens, open)?))
+            let (found, open) = enum_header(tokens, at)?;
+            (found == name && depth(tokens, at) == 0)
+                .then(|| Some((item_start(tokens, at), closing(tokens, open)?)))
+                .flatten()
         })
         .collect()
 }

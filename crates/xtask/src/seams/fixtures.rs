@@ -33,3 +33,14 @@ pub(super) fn time_error_enum() -> Result<SourceFile, Violation> {
         "pub enum DeadlineError { Clock(u8), Overflow }\n",
     )
 }
+
+/// The client crate's sampling and mount-pause modules as a fixture pair.
+pub(super) fn client_pause(
+    time: &str,
+    idle_wait: Result<String, Violation>,
+) -> [Result<SourceFile, Violation>; 2] {
+    [
+        core_at("ironafs-client", "src/time.rs", time),
+        idle_wait.and_then(|source| core_at("ironafs-client", "src/owner/idle_wait.rs", &source)),
+    ]
+}

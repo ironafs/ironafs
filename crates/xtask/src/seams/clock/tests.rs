@@ -129,18 +129,7 @@ fn rule_a_edge_cases() {
 
 #[test]
 fn rule_b_refuses_extra_trait_impls_aliases_and_cfg_derive_on_system_clock() {
-    let base = "use ironafs_time::Clock;\n\
-        trait Source { fn wall(&self) -> u64; }\n\
-        struct OsTime;\n\
-        impl Source for OsTime {\n\
-            #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
-            fn wall(&self) -> u64 { 0 }\n\
-        }\n\
-        pub struct SystemClock;\n\
-        impl SystemClock {\n\
-            pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-        }\n\
-        impl Clock for SystemClock {}\n";
+    let base = super::self_test::DRIVER_BASE;
 
     for (case, addition, expected) in [
         (
@@ -439,28 +428,18 @@ fn passing_controls_for_ordinary_code() {
         fixture.file(
             "ironafs-clock",
             "src/driver.rs",
-            Some(
+            Some(&format!(
                 "use std::fmt;\n\
-                 use ironafs_time::Clock;\n\
-                 trait Source { fn wall(&self) -> u64; }\n\
-                 struct OsTime;\n\
-                 impl Source for OsTime {\n\
-                     #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
-                     fn wall(&self) -> u64 { 0 }\n\
-                 }\n\
-                 pub struct SystemClock;\n\
-                 impl SystemClock {\n\
-                     pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-                 }\n\
-                 impl Clock for SystemClock {}\n\
-                 impl fmt::Debug for self::SystemClock {\n\
-                     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n\
+                 {}\
+                 impl fmt::Debug for self::SystemClock {{\n\
+                     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{\n\
                          f.debug_struct(\"SystemClock\").finish_non_exhaustive()\n\
-                     }\n\
-                 }\n\
+                     }}\n\
+                 }}\n\
                  type SharedClock = std::sync::Arc<SystemClock>;\n\
-                 struct Holder { _clock: SharedClock }\n",
-            ),
+                 struct Holder {{ _clock: SharedClock }}\n",
+                super::self_test::DRIVER_BASE
+            )),
         );
         run_fixture(case, &fixture).unwrap();
     }

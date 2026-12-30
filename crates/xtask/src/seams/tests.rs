@@ -2028,10 +2028,7 @@ fn mount_pause_ignores_comments_and_layout() {
         )
         .replace("Turn,", "/* variant */ Turn,")
         .replace("self.stop_work();", "// done\n    self.stop_work();");
-    let files = [
-        fixtures::core_at("ironafs-client", "src/time.rs", CONTROL).unwrap(),
-        fixtures::core_at("ironafs-client", "src/owner/idle_wait.rs", &source).unwrap(),
-    ];
+    let files = fixtures::client_pause(CONTROL, Ok(source)).map(Result::unwrap);
     assert_eq!(check(&files, super::SAMPLING), []);
 }
 
@@ -2043,10 +2040,8 @@ fn mount_pause_refuses_edge_cases() {
 
     let base = super::mount_pause::control_source();
     let check_wait = |idle_wait: String, extra: Option<(&str, &str)>| {
-        let mut files = vec![
-            fixtures::core_at("ironafs-client", "src/time.rs", CONTROL).unwrap(),
-            fixtures::core_at("ironafs-client", "src/owner/idle_wait.rs", &idle_wait).unwrap(),
-        ];
+        let mut files =
+            Vec::from(fixtures::client_pause(CONTROL, Ok(idle_wait)).map(Result::unwrap));
         if let Some((path, text)) = extra {
             files.push(fixtures::core_at("ironafs-client", path, text).unwrap());
         }

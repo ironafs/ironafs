@@ -932,19 +932,44 @@ fn implements(tokens: &[Token], index: usize) -> bool {
         && keyword(tokens, index + 1) == Some("for")
 }
 
+/// The source text across character offsets `from..to`, if in bounds.
+fn char_slice(chars: &[char], from: usize, to: usize) -> Option<String> {
+    chars.get(from..to).map(|slice| slice.iter().collect())
+}
+
+/// The index of `pub` in any `pub` or `pub(...)` visibility right before `at`.
+fn visibility_start(tokens: &[Token], at: usize) -> Option<usize> {
+    if at > 0 && keyword(tokens, at - 1) == Some("pub") {
+        Some(at - 1)
+    } else if at > 0
+        && is_punct(tokens, at - 1, ')')
+        && let Some(open) = rust_source::opening(tokens, at - 1)
+        && open > 0
+        && keyword(tokens, open - 1) == Some("pub")
+    {
+        Some(open - 1)
+    } else {
+        None
+    }
+}
+
+/// The name and body `{` of the `enum` item whose keyword starts at `at`, if any.
+fn enum_header(tokens: &[Token], at: usize) -> Option<(&str, usize)> {
+    if keyword(tokens, at) != Some("enum") {
+        return None;
+    }
+    let name = ident(tokens.get(at + 1))?;
+    let open = rust_source::type_stop(tokens, at + 2, tokens.len(), &['{'])?;
+    Some((name, open))
+}
+
 /// The variants declared directly in each `enum` body, as `(enum,
 /// variant, index of the variant's name)`: the first identifier of the
 /// body and each after a comma at the body's own depth.
 fn declared_variants(tokens: &[Token]) -> Vec<(String, String, usize)> {
     let mut declared = Vec::new();
     for index in 0..tokens.len() {
-        if !is_ident(tokens, index, "enum") {
-            continue;
-        }
-        let Some(enumeration) = ident(tokens.get(index + 1)) else {
-            continue;
-        };
-        let Some(open) = (index..tokens.len()).find(|at| is_punct(tokens, *at, '{')) else {
+        let Some((enumeration, open)) = enum_header(tokens, index) else {
             continue;
         };
         let close = closing(tokens, open).unwrap_or(tokens.len());
@@ -1004,6 +1029,7 @@ fn check_trait_body(
 }
 
 /// A sampling function found in a file.
+#[derive(Clone, Copy)]
 struct Found {
     /// Its `fn`.
     at: usize,
@@ -1746,7 +1772,7 @@ fn deadline_built_from_a_fresh_sample(
         from_index.push((listed, from, unreadable));
     }
 
-    mount_pause::check(&files, violations);
+    let pause_defs = mount_pause::check(&files, violations);
 
     for file in &files {
         if PLANTED_ONLY.iter().any(|name| file.krate == *name) {
@@ -1755,8 +1781,13 @@ fn deadline_built_from_a_fresh_sample(
         let tokens = &file.tokens;
         let found: Vec<Found> = sampling
             .iter()
-            .chain(core::iter::once(&mount_pause::FUNCTION))
             .flat_map(|listed| listed.definitions(file))
+            .chain(
+                pause_defs
+                    .iter()
+                    .filter(|(def_file, _)| std::ptr::eq(*def_file, *file))
+                    .map(|(_, found)| *found),
+            )
             .collect();
         let bodies: Vec<(usize, usize)> = found.iter().map(|found| found.body).collect();
         let builds = tokens
