@@ -140,8 +140,9 @@ impl TempDir {
         // Non-recursive create refuses a pre-existing path; mode 0700 keeps
         // the scratch directory private to its owner.
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        Self(path)
+        let dir = Self(path);
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+        dir
     }
 }
 
