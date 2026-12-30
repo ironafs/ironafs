@@ -796,10 +796,10 @@ pub(crate) fn use_items(tokens: &[Token]) -> Vec<UseItem> {
     items
 }
 
-/// The attributes of the item whose keyword is at `at`, after any
-/// visibility (`pub`, `pub(...)`), each written out without its `#[` and
-/// `]`, in order.
-pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
+/// The token ranges `(start, end)` of the outer attribute bodies before the
+/// item whose keyword is at `at`, after any visibility (`pub`, `pub(...)`),
+/// in source order.
+pub(crate) fn attribute_ranges_before(tokens: &[Token], at: usize) -> Vec<(usize, usize)> {
     let mut start = at;
     // A visibility: `pub`, or `pub(...)`, its parenthesis matched with
     // nesting counted.
@@ -823,24 +823,36 @@ pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
         if open == 0 || punct(tokens.get(open - 1)) != Some('#') {
             break;
         }
-        let text: Vec<String> = tokens
-            .get(open + 1..start - 1)
-            .unwrap_or_default()
-            .iter()
-            .map(|token| match &token.kind {
-                TokenKind::Ident(word) => word.clone(),
-                TokenKind::PathSep => "::".to_owned(),
-                TokenKind::Punct(next) => next.to_string(),
-                TokenKind::Str(text) => format!("{text:?}"),
-                TokenKind::CStr(text) => format!("c{text:?}"),
-                TokenKind::Lifetime => "'_".to_owned(),
-            })
-            .collect();
-        found.push(text.concat());
+        found.push((open + 1, start - 1));
         start = open - 1;
     }
     found.reverse();
     found
+}
+
+/// The attributes of the item whose keyword is at `at`, after any
+/// visibility (`pub`, `pub(...)`), each written out without its `#[` and
+/// `]`, in order.
+pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
+    attribute_ranges_before(tokens, at)
+        .into_iter()
+        .map(|(from, to)| {
+            tokens
+                .get(from..to)
+                .unwrap_or_default()
+                .iter()
+                .map(|token| match &token.kind {
+                    TokenKind::Ident(word) => word.clone(),
+                    TokenKind::PathSep => "::".to_owned(),
+                    TokenKind::Punct(next) => next.to_string(),
+                    TokenKind::Str(text) => format!("{text:?}"),
+                    TokenKind::CStr(text) => format!("c{text:?}"),
+                    TokenKind::Lifetime => "'_".to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .concat()
+        })
+        .collect()
 }
 
 /// Every path of `use` and `extern crate` items, and every expression path

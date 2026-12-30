@@ -642,12 +642,10 @@ impl Census<'_> {
         if is_punct(tokens, at + 2, '{')
             && let Some(end) = closing(tokens, at + 2)
         {
-            if rust_source::attributes_before(tokens, at)
-                .iter()
-                .any(|attr| {
-                    attr.starts_with("path=")
-                        || attr.starts_with("cfg_attr(") && attr.contains("path")
-                })
+            if has_conditional_path_attr(tokens, at)
+                || rust_source::attributes_before(tokens, at)
+                    .iter()
+                    .any(|attr| attr.starts_with("path="))
             {
                 self.note(
                     file,
@@ -696,10 +694,7 @@ impl Census<'_> {
         let tokens = &source.tokens;
         let [flat, nested] = rust_source::module_candidates(directory, name);
         let attributes = rust_source::attributes_before(tokens, at);
-        if attributes
-            .iter()
-            .any(|attribute| attribute.starts_with("cfg_attr(") && attribute.contains("path"))
-        {
+        if has_conditional_path_attr(tokens, at) {
             return Err(rule(format!(
                 "{}:{}: conditional or unsupported redirection of module `{name}`",
                 display_path(file),
@@ -1778,6 +1773,22 @@ fn cfg_at(inherited: &[String], tokens: &[Token], at: usize) -> Vec<String> {
             }),
     );
     cfg
+}
+
+/// Whether any outer attribute on the item at `at` is a `cfg_attr` whose
+/// payload (directly or through nested `cfg_attr`) holds `path = ...`.
+fn has_conditional_path_attr(tokens: &[Token], at: usize) -> bool {
+    let mut values = Vec::new();
+    for (start, end) in rust_source::attribute_ranges_before(tokens, at) {
+        values.clear();
+        crate::os::grammar::attribute_values(tokens, start, end, &mut values);
+        if values.iter().any(|(_, body, nested)| {
+            *nested && ident(body.first()) == Some("path") && is_punct(body, 1, '=')
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 fn rule(detail: String) -> Error {

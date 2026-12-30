@@ -2031,6 +2031,38 @@ pub(crate) fn split(tokens: &[Token], from: usize, to: usize) -> Vec<(usize, usi
     parts
 }
 
+/// Unwraps any nested `cfg_attr(predicate, attr, ...)` around the attribute
+/// body in `tokens[start..end]`, skipping each predicate before the first
+/// top-level comma. Each entry in `values` is `(offset, slice, nested)`,
+/// where `nested` is `true` iff the entry came from inside a `cfg_attr`.
+pub(crate) fn attribute_values<'a>(
+    tokens: &'a [Token],
+    start: usize,
+    end: usize,
+    values: &mut Vec<(usize, &'a [Token], bool)>,
+) {
+    let mut pending = vec![(start, end, false)];
+    while let Some((start, end, nested)) = pending.pop() {
+        let Some(body) = tokens.get(start..end) else {
+            continue;
+        };
+        if ident(body.first()) == Some("cfg_attr")
+            && punct(body.get(1)) == Some('(')
+            && closing(body, 1) == end.checked_sub(start + 1)
+        {
+            let args = split(tokens, start + 2, end - 1);
+            pending.extend(
+                args.into_iter()
+                    .skip(1)
+                    .rev()
+                    .map(|(from, to)| (from, to, true)),
+            );
+        } else {
+            values.push((start, body, nested));
+        }
+    }
+}
+
 /// Whether `attr` is exactly `#[cfg_attr(not(miri), expect(dead_code,
 /// reason = "..."))]`.
 fn lint_only(tokens: &[Token], attr: Attr) -> bool {

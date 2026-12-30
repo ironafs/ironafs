@@ -924,6 +924,25 @@ const PLANTS: &[Plant] = &[
         expect: "examples/clock_diagnostics.rs:2: conditional or unsupported redirection of module `platform`",
     },
     Plant {
+        id: "rule-c-nested-cfg-attr-redirect",
+        name: "Rule C: nested cfg_attr module redirection",
+        apply: |f| {
+            f.manifest_tail(
+                "ironafs-rx-lab",
+                "\n[[example]]\nname = \"clock_diagnostics\"\npath = \"../../examples/clock_diagnostics.rs\"\n",
+            );
+            f.root_file(
+                "examples/clock_diagnostics.rs",
+                "#[cfg_attr(target_os = \"linux\", cfg_attr(all(), path = \"clock_linux.rs\"))]\n\
+                 mod platform;\n\
+                 fn main() {}\n",
+            );
+            f.root_file("examples/platform.rs", "pub fn wall() {}\n");
+            f.root_file("examples/clock_linux.rs", "pub fn wall() {}\n");
+        },
+        expect: "examples/clock_diagnostics.rs:2: conditional or unsupported redirection of module `platform`",
+    },
+    Plant {
         id: "rule-c-cfg-attr",
         name: "Rule C: cfg_attr allowance",
         apply: |f| {

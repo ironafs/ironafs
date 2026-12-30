@@ -28,7 +28,7 @@ fn clock_self_test_catches_every_planted_case() {
     result.unwrap();
     let report = String::from_utf8(output).unwrap();
     assert!(
-        report.contains("clock rules controls passed and 44 planted cases failed as planted"),
+        report.contains("clock rules controls passed and 45 planted cases failed as planted"),
         "{report}"
     );
 }
@@ -428,5 +428,89 @@ fn passing_controls_for_ordinary_code() {
             Some("const EXAMPLE: &str = stringify!(mod platform;);\n"),
         );
         run_fixture("seams-clock-control-stringify-mod", &fixture).unwrap();
+    }
+}
+
+#[test]
+fn cfg_attr_controls_without_path_payload_pass() {
+    // `cfg_attr` whose payload is not `path = ...` does not redirect the module.
+    for (case, attr) in [
+        (
+            "seams-clock-control-cfg-attr-doc-paths",
+            "#[cfg_attr(target_os = \"linux\", doc = \"Uses fixture paths\")]",
+        ),
+        (
+            "seams-clock-control-cfg-attr-doc-path-eq",
+            "#[cfg_attr(target_os = \"linux\", doc = \"path = \\\"x.rs\\\"\")]",
+        ),
+        (
+            "seams-clock-control-cfg-attr-longer-ident",
+            "#[cfg_attr(target_os = \"linux\", my_path = \"x.rs\")]",
+        ),
+        (
+            "seams-clock-control-cfg-attr-nested-doc",
+            "#[cfg_attr(target_os = \"linux\", cfg_attr(all(), doc = \"Uses fixture paths\"))]",
+        ),
+    ] {
+        let mut fixture = clean_clock_workspace();
+        fixture.file(
+            "ironafs-rx-lab",
+            "src/lib.rs",
+            Some(&format!("{attr}\nmod platform;\n")),
+        );
+        fixture.file(
+            "ironafs-rx-lab",
+            "src/platform.rs",
+            Some("pub fn ok() {}\n"),
+        );
+        run_fixture(case, &fixture).unwrap();
+    }
+    // `path = ...` in the `cfg_attr` predicate (before the first top-level comma)
+    // is not a payload attribute and does not trigger `external_module` redirection.
+    {
+        let mut fixture = clean_clock_workspace();
+        fixture.manifest_tail(
+            "ironafs-rx-lab",
+            "\n[[example]]\nname = \"clock_diagnostics\"\npath = \"../../examples/clock_diagnostics.rs\"\n",
+        );
+        fixture.root_file(
+            "examples/clock_diagnostics.rs",
+            "#[cfg_attr(path = \"x\", doc = \"ok\")]\nmod platform;\nfn main() {}\n",
+        );
+        fixture.root_file("examples/platform.rs", "pub fn ok() {}\n");
+        run_fixture("seams-clock-control-cfg-attr-pred-path", &fixture).unwrap();
+    }
+}
+
+#[test]
+fn conditional_module_redirection_refuses_compact_and_multi_payload_path() {
+    for (case, attr) in [
+        (
+            "seams-clock-cfg-attr-path-no-spaces",
+            "#[cfg_attr(target_os = \"linux\", path=\"clock_linux.rs\")]",
+        ),
+        (
+            "seams-clock-cfg-attr-path-second-payload",
+            "#[cfg_attr(target_os = \"linux\", doc = \"ok\", path = \"clock_linux.rs\")]",
+        ),
+    ] {
+        let mut fixture = clean_clock_workspace();
+        fixture.manifest_tail(
+            "ironafs-rx-lab",
+            "\n[[example]]\nname = \"clock_diagnostics\"\npath = \"../../examples/clock_diagnostics.rs\"\n",
+        );
+        fixture.root_file(
+            "examples/clock_diagnostics.rs",
+            &format!("{attr}\nmod platform;\nfn main() {{}}\n"),
+        );
+        fixture.root_file("examples/platform.rs", "pub fn ok() {}\n");
+        fixture.root_file("examples/clock_linux.rs", "pub fn ok() {}\n");
+        let error = run_fixture(case, &fixture).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "examples/clock_diagnostics.rs:2: conditional or unsupported redirection of module `platform`"
+            ),
+            "{case}: {error}"
+        );
     }
 }
