@@ -1231,3 +1231,60 @@ fn f98c_suspend_not_charged_while_awake_works_then_boot_bounds_after_awake_fails
     );
     assert_single_ordinary_clock_error(&detach);
 }
+
+#[test]
+fn f98c_late_boot_mark_adopts_larger_elapsed_measured_by_awake() {
+    let clock = new_clock();
+    let end = BootDeadline::after(clock.boot().unwrap(), Duration::from_secs(30)).unwrap();
+    // 0 ms: awake only (boot failing);
+    // 5,000 ms: boot only (first boot reading after launch);
+    // 5,010 ms: both clocks (awake measures the whole 5,010 ms gap);
+    // 10,000 ms: boot only (4,990 ms after 5,010 ms -> reaches 10 s limit).
+    clock.set_failing(ClockKind::Boot, true);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3612);
+    ordinary.advance_on_try_wait = Some((4, Duration::from_millis(4_980)));
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+    ops.on_sleep(|count, step, clock, _, _| match count {
+        1 => {
+            clock.advance(Duration::from_millis(5_000)).unwrap();
+            clock.set_failing(ClockKind::Awake, true);
+            clock.set_failing(ClockKind::Boot, false);
+        }
+        2 => {
+            clock.advance(step).unwrap();
+            clock.set_failing(ClockKind::Awake, false);
+        }
+        3 => {
+            clock.advance(step).unwrap();
+            clock.set_failing(ClockKind::Awake, true);
+        }
+        _ => clock.advance(step).unwrap(),
+    });
+
+    let detach = run_ordinary_detach(
+        Path::new(TARGET),
+        MOUNT_ID,
+        end,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut ops,
+    );
+
+    assert_eq!(detach.status, DetachStatus::Confirmed);
+    assert!(detach.timed_out);
+    assert!(!detach.timely);
+    assert_eq!(
+        sleeps_since_spawn(&log, DetachKind::Ordinary, true),
+        [
+            Duration::from_millis(10),
+            Duration::from_millis(10),
+            Duration::from_millis(10),
+        ],
+        "boot mark at 5,010 ms must adopt the larger elapsed measured by awake so 10,000 ms ends the wait"
+    );
+    assert_single_ordinary_clock_error(&detach);
+}

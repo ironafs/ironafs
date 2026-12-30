@@ -432,9 +432,17 @@ impl<C: MonotonicClock> ClockMark<C> {
         Some(mark.elapsed.saturating_add(delta))
     }
 
-    fn advance(slot: &mut Option<Self>, now: Option<MonotonicInstant<C>>, elapsed: Duration) {
+    fn advance(
+        slot: &mut Option<Self>,
+        now: Option<MonotonicInstant<C>>,
+        candidate: Option<Duration>,
+        elapsed: Duration,
+    ) {
         if let Some(reading) = now {
-            *slot = Some(Self { reading, elapsed });
+            *slot = Some(Self {
+                reading,
+                elapsed: candidate.unwrap_or(elapsed).max(elapsed),
+            });
         }
     }
 }
@@ -446,17 +454,17 @@ impl<C: MonotonicClock> ClockMark<C> {
 /// Each observation computes each marked clock's candidate
 /// `mark.elapsed + (now - mark.reading)` when it moved forward, raises
 /// `elapsed` to at least the awake candidate if present else the boot
-/// candidate, and updates each read clock's mark to `(now, its own candidate)`
-/// or `(now, elapsed)` if it had no candidate. An unread clock keeps its mark.
-/// A sleep adds its step and `elapsed` never falls. Boot's own figure may
-/// include a suspend, so falling back to it can only end an attempt earlier.
+/// candidate, and updates each read clock's mark to
+/// `(now, max(elapsed, its own candidate))`, or `(now, elapsed)` if it had no
+/// candidate. An unread clock keeps its mark. A sleep adds its step and
+/// `elapsed` never falls. Boot's own figure may include a suspend, so falling
+/// back to it can only end an attempt earlier.
 ///
 /// Three limits remain. Time between two readings that no single clock spans
 /// is not measured, so only sleeps count. A clock that supplies the
 /// measurement, goes back and has already passed its old reading again hides
-/// the time it lost. A clock that recovers takes over the shared figure, so
-/// the time between the readings of one sample (at most the clock driver's
-/// accepted skew) can be counted twice or not at all at that turn.
+/// the time it lost. At the turn where a clock recovers, the time between the
+/// readings of that one sample can be counted twice or not at all.
 #[derive(Clone, Copy, Debug)]
 struct WaitBudget {
     limit: Duration,
@@ -481,8 +489,8 @@ impl WaitBudget {
         if let Some(candidate) = awake.or(boot) {
             self.elapsed = self.elapsed.max(candidate);
         }
-        ClockMark::advance(&mut self.awake, now.awake, awake.unwrap_or(self.elapsed));
-        ClockMark::advance(&mut self.boot, now.boot, boot.unwrap_or(self.elapsed));
+        ClockMark::advance(&mut self.awake, now.awake, awake, self.elapsed);
+        ClockMark::advance(&mut self.boot, now.boot, boot, self.elapsed);
     }
 
     fn left(self) -> Duration {
