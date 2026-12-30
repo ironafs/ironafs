@@ -127,38 +127,46 @@ impl<S: Source> Driver<S> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn read_boot(&self, state: &mut State) -> Result<BootInstant, ClockError> {
+    fn read_monotonic(
+        &self,
+        state: &mut State,
+        kind: ClockKind,
+        floor: fn(&State) -> Option<u64>,
+        set_floor: fn(&mut State, u64),
+    ) -> Result<u64, ClockError> {
         if state.overflowed {
-            return Err(ClockError::new(ClockKind::Boot));
+            return Err(ClockError::new(kind));
         }
-        let Some(nanos) = self.source.monotonic(ClockKind::Boot) else {
-            return Err(state.fail(ClockKind::Boot));
+        let Some(nanos) = self.source.monotonic(kind) else {
+            return Err(state.fail(kind));
         };
-        let now = BootInstant::from_nanos(nanos);
-        if state.boot.is_some_and(|floor| now < floor) {
+        if floor(state).is_some_and(|floor| nanos < floor) {
             if !state.regressed() {
-                return Err(ClockError::new(ClockKind::Boot));
+                return Err(ClockError::new(kind));
             }
-            state.boot = Some(now);
+            set_floor(state, nanos);
         }
-        Ok(now)
+        Ok(nanos)
+    }
+
+    fn read_boot(&self, state: &mut State) -> Result<BootInstant, ClockError> {
+        self.read_monotonic(
+            state,
+            ClockKind::Boot,
+            |state| state.boot.map(BootInstant::as_nanos),
+            |state, nanos| state.boot = Some(BootInstant::from_nanos(nanos)),
+        )
+        .map(BootInstant::from_nanos)
     }
 
     fn read_awake(&self, state: &mut State) -> Result<AwakeInstant, ClockError> {
-        if state.overflowed {
-            return Err(ClockError::new(ClockKind::Awake));
-        }
-        let Some(nanos) = self.source.monotonic(ClockKind::Awake) else {
-            return Err(state.fail(ClockKind::Awake));
-        };
-        let now = AwakeInstant::from_nanos(nanos);
-        if state.awake.is_some_and(|floor| now < floor) {
-            if !state.regressed() {
-                return Err(ClockError::new(ClockKind::Awake));
-            }
-            state.awake = Some(now);
-        }
-        Ok(now)
+        self.read_monotonic(
+            state,
+            ClockKind::Awake,
+            |state| state.awake.map(AwakeInstant::as_nanos),
+            |state, nanos| state.awake = Some(AwakeInstant::from_nanos(nanos)),
+        )
+        .map(AwakeInstant::from_nanos)
     }
 
     fn read_wall(&self, state: &mut State) -> Result<WallTime, ClockError> {

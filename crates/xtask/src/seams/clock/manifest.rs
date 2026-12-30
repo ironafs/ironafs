@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::Violation;
+use super::{Violation, push_allowance};
 use crate::metadata::Workspace;
 
 const HINT: &str = "use plain `[lints]` (`workspace = true`) or `[workspace.lints.<tool>]` / \
@@ -43,7 +43,7 @@ pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Vio
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) => {
-            push(
+            push_allowance(
                 &shown,
                 1,
                 format!("cannot read manifest: {error}"),
@@ -67,7 +67,7 @@ pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Vio
                     current_table = header;
                 }
                 Err(reason) => {
-                    push(
+                    push_allowance(
                         &shown,
                         entry_line,
                         format!("unreadable header ({reason}); {HINT}"),
@@ -81,7 +81,7 @@ pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Vio
         let key_path = match scanner.read_key_path() {
             Ok(path) => path,
             Err(reason) => {
-                push(
+                push_allowance(
                     &shown,
                     entry_line,
                     format!("unreadable key ({reason}); {HINT}"),
@@ -92,7 +92,7 @@ pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Vio
         };
         scanner.rest = scanner.rest.trim_start_matches([' ', '\t']);
         if !scanner.consume_prefix("=") {
-            push(
+            push_allowance(
                 &shown,
                 entry_line,
                 format!("expected `=`; {HINT}"),
@@ -104,7 +104,7 @@ pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Vio
         let value = match scanner.read_value() {
             Ok(value) => value,
             Err(reason) => {
-                push(
+                push_allowance(
                     &shown,
                     entry_line,
                     format!("unreadable value ({reason}); {HINT}"),
@@ -145,7 +145,7 @@ fn check_table_header(
                 | ["workspace", "lints", "rust" | "clippy"]
         );
     if !standard {
-        push(
+        push_allowance(
             file,
             line_no,
             format!("unsupported lint table `[{}]`; {HINT}", render_path(header)),
@@ -176,7 +176,7 @@ fn check_entry(
     }
     let (is_workspace, rest) = match full_path {
         [first, ..] if first.escaped => {
-            push(
+            push_allowance(
                 file,
                 line_no,
                 format!("escaped top-level key; {HINT}"),
@@ -185,7 +185,7 @@ fn check_entry(
             return;
         }
         [first, second, ..] if first.norm == "workspace" && second.escaped => {
-            push(
+            push_allowance(
                 file,
                 line_no,
                 format!("escaped key under `[workspace]`; {HINT}"),
@@ -199,7 +199,7 @@ fn check_entry(
         [first, rest @ ..] if first.norm == "lints" => (false, rest),
         other => {
             if other.iter().any(|part| part.norm == "lints") {
-                push(
+                push_allowance(
                     file,
                     line_no,
                     format!("unsupported lint key `{}`; {HINT}", render_path(other)),
@@ -227,7 +227,7 @@ fn check_lint_rest(
     violations: &mut Vec<Violation>,
 ) {
     if rest.iter().any(|part| part.escaped) {
-        push(
+        push_allowance(
             file,
             line_no,
             format!(
@@ -253,7 +253,7 @@ fn check_lint_rest(
             if !is_workspace && workspace_true {
                 return;
             }
-            push(
+            push_allowance(
                 file,
                 line_no,
                 format!("unsupported inline `{prefix}`; {HINT}"),
@@ -262,7 +262,7 @@ fn check_lint_rest(
         }
         [only] if !is_workspace && only.norm == "workspace" => {
             if !matches!(value, TomlValue::Bare(text) if text == "true") {
-                push(
+                push_allowance(
                     file,
                     line_no,
                     format!("unsupported `[lints]` workspace setting; {HINT}"),
@@ -271,7 +271,7 @@ fn check_lint_rest(
             }
         }
         [tool] => {
-            push(
+            push_allowance(
                 file,
                 line_no,
                 format!(
@@ -284,14 +284,14 @@ fn check_lint_rest(
         [tool, lint_key] => {
             let table = format!("{prefix}.{}", tool.norm);
             if !matches!(tool.norm.as_str(), "clippy" | "rust") {
-                push(
+                push_allowance(
                     file,
                     line_no,
                     format!("unsupported lint tool `[{table}]`; {HINT}"),
                     violations,
                 );
             } else if is_lifting_lint(&tool.norm, &lint_key.norm) && !is_non_lifting_value(value) {
-                push(
+                push_allowance(
                     file,
                     line_no,
                     format!(
@@ -303,7 +303,7 @@ fn check_lint_rest(
             }
         }
         [tool, ..] => {
-            push(
+            push_allowance(
                 file,
                 line_no,
                 format!(
@@ -369,14 +369,6 @@ fn render_path(parts: &[KeyPart]) -> String {
         .map(|part| part.raw.as_str())
         .collect::<Vec<_>>()
         .join(".")
-}
-
-fn push(file: &Path, line: usize, detail: String, violations: &mut Vec<Violation>) {
-    violations.push(Violation::DisallowedMethodsAllowance {
-        file: file.to_path_buf(),
-        line,
-        detail,
-    });
 }
 
 struct Scanner<'a> {
@@ -462,7 +454,7 @@ impl<'a> Scanner<'a> {
                 if self.rest.starts_with("\"\"\"") {
                     return Err("multi-line key");
                 }
-                let (text, escaped) = self.read_basic_string()?;
+                let (text, escaped) = self.read_single_line_string('"', true)?;
                 Ok(KeyPart {
                     norm: text.replace('-', "_"),
                     raw: format!("\"{text}\""),
@@ -473,11 +465,11 @@ impl<'a> Scanner<'a> {
                 if self.rest.starts_with("'''") {
                     return Err("multi-line key");
                 }
-                let text = self.read_literal_string()?;
+                let (text, escaped) = self.read_single_line_string('\'', false)?;
                 Ok(KeyPart {
                     norm: text.replace('-', "_"),
                     raw: format!("'{text}'"),
-                    escaped: false,
+                    escaped,
                 })
             }
             Some(ch) if is_bare(ch) => {
@@ -496,41 +488,31 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn read_basic_string(&mut self) -> Result<(String, bool), &'static str> {
-        if !self.consume_prefix("\"") {
-            return Err("missing `\"`");
+    fn read_single_line_string(
+        &mut self,
+        quote: char,
+        allow_escape: bool,
+    ) -> Result<(String, bool), &'static str> {
+        let mut delimiter = [0_u8; 4];
+        if !self.consume_prefix(quote.encode_utf8(&mut delimiter)) {
+            return Err("missing opening quote");
         }
         let mut text = String::new();
         let mut escaped = false;
         while let Some(ch) = self.next_char() {
             match ch {
-                '\\' => {
+                '\\' if allow_escape => {
                     escaped = true;
                     let next = self.next_char().ok_or("unterminated escape")?;
                     text.push('\\');
                     text.push(next);
                 }
-                '"' => return Ok((text, escaped)),
+                ch if ch == quote => return Ok((text, escaped)),
                 '\n' => return Err("newline in string"),
                 other => text.push(other),
             }
         }
         Err("unterminated string")
-    }
-
-    fn read_literal_string(&mut self) -> Result<String, &'static str> {
-        if !self.consume_prefix("'") {
-            return Err("missing `'`");
-        }
-        let mut text = String::new();
-        while let Some(ch) = self.next_char() {
-            match ch {
-                '\'' => return Ok(text),
-                '\n' => return Err("newline in literal string"),
-                other => text.push(other),
-            }
-        }
-        Err("unterminated literal string")
     }
 
     fn skip_multiline_string(
@@ -563,17 +545,17 @@ impl<'a> Scanner<'a> {
                 Ok(TomlValue::Other)
             }
             Some('"') => {
-                let (text, escaped) = self.read_basic_string()?;
+                let (text, escaped) = self.read_single_line_string('"', true)?;
                 Ok(TomlValue::Str { text, escaped })
             }
             Some('\'') if self.rest.starts_with("'''") => {
                 self.skip_multiline_string("'''", '\'', false)?;
                 Ok(TomlValue::Other)
             }
-            Some('\'') => Ok(TomlValue::Str {
-                text: self.read_literal_string()?,
-                escaped: false,
-            }),
+            Some('\'') => {
+                let (text, escaped) = self.read_single_line_string('\'', false)?;
+                Ok(TomlValue::Str { text, escaped })
+            }
             Some('{') => self.read_inline_table(),
             Some('[') => {
                 self.skip_array()?;

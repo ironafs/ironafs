@@ -12,13 +12,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{Violation, manifest};
+use super::{Violation, manifest, push_allowance};
 use crate::metadata::Workspace;
-use crate::rust_source::{self, Token, TokenKind, angle_closing, closing, ident, is_punct, line};
+use crate::os::{grammar, scan};
+use crate::rust_source::{Token, TokenKind, angle_closing, closing, ident, is_punct, line};
 use crate::seams::census::{Inventory, display_path};
 use crate::seams::{
-    WorkspaceSources, at_file_level, attribute_end, attribute_target, inside_macro, item_end,
-    keyword, starts_item, workspace_tokens,
+    WorkspaceSources, attribute_end, attribute_target, inside_macro, keyword, starts_item,
+    without_cfg_test_items, workspace_tokens,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,51 +108,12 @@ pub(super) fn violations(
             });
             continue;
         };
-        let tokens = strip_cfg_test_modules(workspace_tokens(source));
+        let tokens = without_cfg_test_items(workspace_tokens(source), |tokens, at| {
+            attribute_target(tokens, at).0 == Some("mod")
+        });
         check_source(shown, &tokens, &mut seen_allowed, &mut violations);
     }
     violations
-}
-
-/// Removes file-level `#![cfg(test)]` files and outer `#[cfg(test)] mod ...`
-/// items only, failing closed if an item's end cannot be established.
-fn strip_cfg_test_modules(tokens: Vec<Token>) -> Vec<Token> {
-    let mut removed = vec![false; tokens.len()];
-    let mut index = 0;
-    while index < tokens.len() {
-        let Some(gate) = rust_source::cfg_test_attribute(&tokens, index) else {
-            index += 1;
-            continue;
-        };
-        if gate.inner {
-            if at_file_level(&tokens, index) {
-                return Vec::new();
-            }
-            index += 1;
-            continue;
-        }
-        let (target, _) = attribute_target(&tokens, gate.end);
-        if target != Some("mod") {
-            index = gate.end;
-            continue;
-        }
-        let mut start = gate.end;
-        while let Some(next) = attribute_end(&tokens, start) {
-            start = next;
-        }
-        let Some(end) = item_end(&tokens, start) else {
-            break;
-        };
-        for flag in removed.iter_mut().take(end).skip(index) {
-            *flag = true;
-        }
-        index = end;
-    }
-    tokens
-        .into_iter()
-        .zip(removed)
-        .filter_map(|(token, removed)| (!removed).then_some(token))
-        .collect()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -178,21 +140,17 @@ fn check_source(
 ) {
     let shown = display_path(file);
     for at in 0..tokens.len() {
-        let Some(end) = attribute_end(tokens, at) else {
+        let Some(attr) = grammar::attribute(tokens, at) else {
             continue;
         };
-        let inner = is_punct(tokens, at + 1, '!');
-        let open = if inner { at + 2 } else { at + 1 };
-        let body = tokens
-            .get(open + 1..end.saturating_sub(1))
-            .unwrap_or_default();
+        let body = tokens.get(attr.open + 1..attr.close).unwrap_or_default();
         let mut lifts = Vec::new();
         inspect_meta(body, false, &mut lifts);
         if lifts.is_empty() {
             continue;
         }
         let at_line = line(tokens, at);
-        let place = classify_place(tokens, at, end, inner);
+        let place = classify_place(tokens, at, attr.close + 1, attr.inner);
         for lift in lifts {
             record_lift(
                 file,
@@ -216,19 +174,14 @@ fn record_lift(
     seen_allowed: &mut BTreeSet<usize>,
     violations: &mut Vec<Violation>,
 ) {
-    let push = |violations: &mut Vec<Violation>, detail: String| {
-        violations.push(Violation::DisallowedMethodsAllowance {
-            file: file.to_path_buf(),
-            line: at_line,
-            detail,
-        });
-    };
     match lift {
         Lift::Group { name, via_cfg_attr } => {
             let prefix = if via_cfg_attr { "via cfg_attr, " } else { "" };
-            push(
-                violations,
+            push_allowance(
+                file,
+                at_line,
                 format!("{prefix}lint group `{name}` can lift disallowed_methods"),
+                violations,
             );
         }
         Lift::UnknownForm {
@@ -236,23 +189,27 @@ fn record_lift(
             via_cfg_attr,
         } => {
             let prefix = if via_cfg_attr { "via cfg_attr, " } else { "" };
-            push(violations, format!("{prefix}{detail}"));
+            push_allowance(file, at_line, format!("{prefix}{detail}"), violations);
         }
         Lift::Exact {
             via_cfg_attr: true, ..
         } => {
-            push(
+            push_allowance(
+                file,
+                at_line,
+                "allowance inside `cfg_attr` is not on the exact list",
                 violations,
-                "allowance inside `cfg_attr` is not on the exact list".to_owned(),
             );
         }
         Lift::Exact {
             expect: false,
             via_cfg_attr: false,
         } => {
-            push(
+            push_allowance(
+                file,
+                at_line,
+                "`allow` form is not on the exact list (listed entries use `expect`)",
                 violations,
-                "`allow` form is not on the exact list (listed entries use `expect`)".to_owned(),
             );
         }
         Lift::Exact {
@@ -265,18 +222,36 @@ fn record_lift(
                 });
                 match matched {
                     Some(index) if seen_allowed.insert(index) => {}
-                    Some(_) => push(
-                        violations,
+                    Some(_) => push_allowance(
+                        file,
+                        at_line,
                         format!("duplicate allowance at `{name}` ({})", scope.label()),
-                    ),
-                    None => push(
                         violations,
+                    ),
+                    None => push_allowance(
+                        file,
+                        at_line,
                         format!("`{name}` ({}) is not on the exact list", scope.label()),
+                        violations,
                     ),
                 }
             }
-            Place::Widened(reason) => push(violations, format!("widened scope ({reason})")),
-            Place::Unknown(reason) => push(violations, format!("unknown place ({reason})")),
+            Place::Widened(reason) => {
+                push_allowance(
+                    file,
+                    at_line,
+                    format!("widened scope ({reason})"),
+                    violations,
+                );
+            }
+            Place::Unknown(reason) => {
+                push_allowance(
+                    file,
+                    at_line,
+                    format!("unknown place ({reason})"),
+                    violations,
+                );
+            }
         },
     }
 }
@@ -315,7 +290,7 @@ fn inspect_meta(tokens: &[Token], via_cfg_attr: bool, out: &mut Vec<Lift>) {
     let inner = tokens.get(open + 1..close).unwrap_or_default();
     match head {
         Some("cfg_attr") => {
-            let args = split_top_level_commas(inner);
+            let args = grammar::split(tokens, open + 1, close);
             if args.len() < 2 {
                 if mentions_lifting_word(inner) {
                     out.push(Lift::UnknownForm {
@@ -325,17 +300,14 @@ fn inspect_meta(tokens: &[Token], via_cfg_attr: bool, out: &mut Vec<Lift>) {
                 }
                 return;
             }
-            for arg in args.into_iter().skip(1) {
-                inspect_meta(arg, true, out);
+            for (from, to) in args.into_iter().skip(1) {
+                inspect_meta(tokens.get(from..to).unwrap_or_default(), true, out);
             }
         }
         Some(attr @ ("allow" | "expect")) => {
             let is_expect = attr == "expect";
-            let args = split_top_level_commas(inner);
-            for arg in args {
-                if arg.is_empty() {
-                    continue;
-                }
+            for (from, to) in grammar::split(tokens, open + 1, close) {
+                let arg = tokens.get(from..to).unwrap_or_default();
                 if arg
                     .iter()
                     .any(|token| matches!(token.kind, TokenKind::Punct('=')))
@@ -373,32 +345,7 @@ fn inspect_meta(tokens: &[Token], via_cfg_attr: bool, out: &mut Vec<Lift>) {
 }
 
 fn classify_lint_arg(arg: &[Token], is_expect: bool, via_cfg_attr: bool, out: &mut Vec<Lift>) {
-    let mut segments = Vec::new();
-    let mut cursor = 0;
-    if matches!(arg.first().map(|t| &t.kind), Some(TokenKind::PathSep)) {
-        cursor = 1;
-    }
-    let mut valid_path = cursor < arg.len();
-    while cursor < arg.len() {
-        let Some(word) = ident(arg.get(cursor)) else {
-            valid_path = false;
-            break;
-        };
-        segments.push(word);
-        cursor += 1;
-        if cursor < arg.len() {
-            if matches!(arg.get(cursor).map(|t| &t.kind), Some(TokenKind::PathSep)) {
-                cursor += 1;
-                if cursor >= arg.len() {
-                    valid_path = false;
-                }
-            } else {
-                valid_path = false;
-                break;
-            }
-        }
-    }
-    if !valid_path {
+    let Some((path, _)) = scan::plain_path(arg, 0).filter(|(_, end)| *end == arg.len()) else {
         if mentions_lifting_word(arg) {
             out.push(Lift::UnknownForm {
                 detail: "unreadable lint path inside allow/expect",
@@ -406,7 +353,12 @@ fn classify_lint_arg(arg: &[Token], is_expect: bool, via_cfg_attr: bool, out: &m
             });
         }
         return;
-    }
+    };
+    let segments: Vec<&str> = path
+        .strip_prefix("::")
+        .unwrap_or(&path)
+        .split("::")
+        .collect();
     match segments.as_slice() {
         ["clippy", "disallowed_methods"] => out.push(Lift::Exact {
             expect: is_expect,
@@ -436,29 +388,6 @@ fn classify_lint_arg(arg: &[Token], is_expect: bool, via_cfg_attr: bool, out: &m
         }
         _ => {}
     }
-}
-
-fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut at = 0;
-    while at < tokens.len() {
-        match tokens.get(at).map(|token| &token.kind) {
-            Some(TokenKind::Punct('(' | '[' | '{')) => {
-                at = closing(tokens, at).map_or(tokens.len(), |close| close + 1);
-            }
-            Some(TokenKind::Punct(',')) => {
-                parts.push(tokens.get(start..at).unwrap_or_default());
-                start = at + 1;
-                at += 1;
-            }
-            _ => at += 1,
-        }
-    }
-    if start < tokens.len() {
-        parts.push(tokens.get(start..).unwrap_or_default());
-    }
-    parts
 }
 
 enum Place {
@@ -590,23 +519,7 @@ fn classify_brace_owner(tokens: &[Token], open: usize) -> Frame {
         }
         start = prev;
     }
-    let mut cursor = start;
-    while let Some(end) = attribute_end(tokens, cursor) {
-        cursor = end;
-    }
-    if keyword(tokens, cursor) == Some("pub") {
-        cursor += 1;
-        if is_punct(tokens, cursor, '(')
-            && let Some(close) = closing(tokens, cursor)
-        {
-            cursor = close + 1;
-        }
-    }
-    while keyword(tokens, cursor)
-        .is_some_and(|word| matches!(word, "const" | "async" | "unsafe" | "extern" | "default"))
-    {
-        cursor += 1;
-    }
+    let (_, cursor) = attribute_target(tokens, start);
     match keyword(tokens, cursor) {
         Some("mod") => {
             ident(tokens.get(cursor + 1)).map_or(Frame::Other, |name| Frame::Mod(name.to_owned()))
@@ -636,31 +549,11 @@ fn parse_impl_header(tokens: &[Token], mut cursor: usize, open: usize) -> Option
 }
 
 fn read_base_type_path(tokens: &[Token], cursor: &mut usize, limit: usize) -> Option<String> {
-    let mut path = String::new();
-    if matches!(
-        tokens.get(*cursor).map(|t| &t.kind),
-        Some(TokenKind::PathSep)
-    ) {
-        *cursor += 1;
+    let slice = tokens.get(*cursor..limit)?;
+    let (path, consumed) = scan::plain_path(slice, 0)?;
+    *cursor += consumed;
+    if is_punct(tokens, *cursor, '<') {
+        *cursor = angle_closing(tokens, *cursor)? + 1;
     }
-    while *cursor < limit {
-        let word = ident(tokens.get(*cursor))?;
-        if !path.is_empty() {
-            path.push_str("::");
-        }
-        path.push_str(word);
-        *cursor += 1;
-        if matches!(
-            tokens.get(*cursor).map(|t| &t.kind),
-            Some(TokenKind::PathSep)
-        ) {
-            *cursor += 1;
-            continue;
-        }
-        if is_punct(tokens, *cursor, '<') {
-            *cursor = angle_closing(tokens, *cursor)? + 1;
-        }
-        break;
-    }
-    (!path.is_empty()).then_some(path)
+    Some(path.strip_prefix("::").unwrap_or(&path).to_owned())
 }

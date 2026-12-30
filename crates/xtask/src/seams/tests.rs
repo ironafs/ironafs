@@ -855,14 +855,9 @@ fn census_with_library_by(
     source: &str,
     run: fn(&crate::metadata::Workspace) -> Result<String, crate::Error>,
 ) -> String {
-    let dir = crate::fixture::test_dir(case).unwrap();
     let mut fixture = census_fixture();
     fixture.file("ironafs-test-support", "src/lib.rs", Some(source));
-    let result = fixture
-        .load(&dir, super::CHECK, case)
-        .and_then(|workspace| run(&workspace));
-    crate::fixture::remove_dir(&dir).unwrap();
-    result.unwrap()
+    super::run_fixture_by(case, &fixture, run).unwrap()
 }
 
 #[test]

@@ -69,6 +69,20 @@ pub(super) enum Violation {
     },
 }
 
+/// Records a `clippy::disallowed_methods` allowance violation at `file`:`line`.
+pub(super) fn push_allowance(
+    file: &Path,
+    line: usize,
+    detail: impl Into<String>,
+    violations: &mut Vec<Violation>,
+) {
+    violations.push(Violation::DisallowedMethodsAllowance {
+        file: file.to_path_buf(),
+        line,
+        detail: detail.into(),
+    });
+}
+
 impl fmt::Display for Violation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

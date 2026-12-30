@@ -15,6 +15,16 @@ use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Stamp, Waited, WallTi
 use super::{Driver, Source, State};
 
 const SECOND: u64 = 1_000_000_000;
+const SAMPLE_LIMIT: u64 = 10_000_000;
+const SLOW: u64 = SAMPLE_LIMIT + 1;
+
+fn queue_slow_sample(script: &Script, mut at: u64, tries: &[u64]) {
+    for &took in tries {
+        script.boots.lock().unwrap().extend([at, at + took]);
+        at += took;
+        script.pass(took);
+    }
+}
 
 /// The three clocks in nanoseconds, moved by the test and by `sleep`.
 #[derive(Clone, Copy)]
@@ -282,21 +292,15 @@ fn a_suspend_inside_a_sample_is_counted_and_hides_no_later_one() {
 
 #[test]
 fn a_sample_that_stays_slow_is_an_episode() {
-    const LIMIT: u64 = 10_000_000;
-    const SLOW: u64 = LIMIT + 1;
     for (tries, episodes) in [
-        (&[LIMIT][..], 0),
-        (&[SLOW, SLOW, LIMIT], 0),
+        (&[SAMPLE_LIMIT][..], 0),
+        (&[SLOW, SLOW, SAMPLE_LIMIT], 0),
         (&[SLOW, SLOW, SLOW], 1),
         (&[5 * SECOND; 3], 1),
     ] {
         let (script, clock) = Script::start();
-        let mut at = clock.sample().unwrap().boot.as_nanos();
-        for took in tries {
-            script.boots.lock().unwrap().extend([at, at + took]);
-            at += took;
-            script.pass(*took);
-        }
+        let at = clock.sample().unwrap().boot.as_nanos();
+        queue_slow_sample(script, at, tries);
         let case = format!("{tries:?}");
         assert_eq!(counts(clock.sample().unwrap()), (0, 0, episodes), "{case}");
         assert!(script.boots.lock().unwrap().is_empty(), "{case}");
@@ -516,7 +520,6 @@ fn overflow_on_regression_fails_permanently_without_changing_counts_or_history()
 
 #[test]
 fn overflow_on_slow_sample_fails_permanently_without_changing_counts_or_history() {
-    const SLOW: u64 = 10_000_001;
     let (script, clock) = Script::start();
     let start = clock.sample().unwrap();
     let deadline = after(&start, ClockKind::Boot, Duration::from_secs(60));
@@ -525,12 +528,7 @@ fn overflow_on_slow_sample_fails_permanently_without_changing_counts_or_history(
         state.episodes = u64::MAX;
         snapshot(&state)
     };
-    let mut at = start.boot.as_nanos();
-    for _ in 0..3 {
-        script.boots.lock().unwrap().extend([at, at + SLOW]);
-        at += SLOW;
-        script.pass(SLOW);
-    }
+    queue_slow_sample(script, start.boot.as_nanos(), &[SLOW; 3]);
     assert_eq!(clock.sample(), Err(ClockError::new(ClockKind::Boot)));
     assert_stayed_failed_after_overflow(script, &clock, &deadline, &before);
 }

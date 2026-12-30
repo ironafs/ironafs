@@ -6,7 +6,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::super::{CHECK, run_workspace};
+use super::super::{CHECK, run_in_fresh_dir, run_workspace};
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
 use crate::{Command, Error};
@@ -25,11 +25,7 @@ const DECLARATIONS: &[&str] = &[
 ];
 
 pub(in crate::seams) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, "check-seams-census")?;
-    let result = plants(&dir);
-    let cleanup = fixture::remove_dir(&dir);
-    result?;
-    cleanup?;
+    run_in_fresh_dir(target_dir, "check-seams-census", plants)?;
     writeln!(output, "check-seams --self-test: verified exact source identities, addition, same-count substitution, and a missing seam home")
         .map_err(Error::io("report seam census self-test"))
 }

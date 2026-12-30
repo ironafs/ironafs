@@ -612,6 +612,29 @@ fn keyword(tokens: &[Token], index: usize) -> Option<&str> {
         .and_then(|token| ident(Some(token)))
 }
 
+/// Advances past item qualifiers (`const`, `async`, `unsafe`, `extern`,
+/// `default`), stopping at a `const` item (`const NAME`), an `extern crate`
+/// item, or an `extern { ... }` block.
+fn skip_item_qualifiers(tokens: &[Token], mut index: usize) -> usize {
+    while keyword(tokens, index)
+        .is_some_and(|word| ["const", "async", "unsafe", "extern", "default"].contains(&word))
+    {
+        if keyword(tokens, index) == Some("const")
+            && !keyword(tokens, index + 1)
+                .is_some_and(|word| ["fn", "async", "unsafe", "extern"].contains(&word))
+        {
+            break;
+        }
+        if keyword(tokens, index) == Some("extern")
+            && (keyword(tokens, index + 1) == Some("crate") || is_punct(tokens, index + 1, '{'))
+        {
+            break;
+        }
+        index += 1;
+    }
+    index
+}
+
 /// Whether the tokens from `start`, after an outer attribute, are an item
 /// (after its other attributes, a visibility and the qualifiers `const`,
 /// `async`, `unsafe`, `extern` and `default`): not a field, a variant, a
@@ -628,30 +651,18 @@ fn starts_item(tokens: &[Token], start: usize) -> bool {
             index = closing(tokens, index).map_or(index, |close| close + 1);
         }
     }
+    index = skip_item_qualifiers(tokens, index);
     let named = |at: usize| ident(tokens.get(at + 1)).is_some();
-    // `const NAME`: an item; `const fn` and the like: a qualifier.
-    if keyword(tokens, index) == Some("const")
-        && !keyword(tokens, index + 1)
-            .is_some_and(|word| ["fn", "async", "unsafe", "extern"].contains(&word))
-    {
-        return named(index);
-    }
-    while keyword(tokens, index)
-        .is_some_and(|word| ["const", "async", "unsafe", "extern", "default"].contains(&word))
-    {
-        index += 1;
-    }
-    // An `extern` block (the ABI string is not a token).
-    if is_punct(tokens, index, '{') {
-        return index > start && keyword(tokens, index - 1) == Some("extern");
-    }
     match keyword(tokens, index) {
         // `fn(...)` with no name is a function pointer type.
-        Some("fn" | "mod" | "struct" | "enum" | "union" | "trait" | "type" | "static") => {
-            named(index)
-        }
+        Some(
+            "fn" | "mod" | "struct" | "enum" | "union" | "trait" | "type" | "static" | "const",
+        ) => named(index),
         Some("use" | "impl") => true,
-        Some("crate") => index > start && keyword(tokens, index - 1) == Some("extern"),
+        // An `extern` block (the ABI string is not a token) or `extern crate`.
+        Some("extern") => {
+            is_punct(tokens, index + 1, '{') || keyword(tokens, index + 1) == Some("crate")
+        }
         Some("macro_rules") => is_punct(tokens, index + 1, '!'),
         _ => false,
     }
@@ -673,12 +684,14 @@ fn at_file_level(tokens: &[Token], index: usize) -> bool {
     at == index
 }
 
-/// The tokens with every `#[cfg(test)]` item removed; none at all under a
-/// file-level `#![cfg(test)]`. It fails closed: a `#![cfg(test)]` inside a
-/// module, and a `#[cfg(test)]` on anything but an item (a field, a
-/// variant, an arm, a parameter, a statement), remove nothing, so the
-/// tokens they gate are read as non-test code.
-fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
+/// The tokens with every `#[cfg(test)]` item satisfying `removable` removed;
+/// none at all under a file-level `#![cfg(test)]`. It fails closed: a
+/// `#![cfg(test)]` inside a module, and a `#[cfg(test)]` on an item
+/// `removable` rejects or whose end cannot be established, remove nothing.
+fn without_cfg_test_items(
+    tokens: Vec<Token>,
+    removable: fn(&[Token], usize) -> bool,
+) -> Vec<Token> {
     let mut removed = vec![false; tokens.len()];
     let mut index = 0;
     while index < tokens.len() {
@@ -691,7 +704,7 @@ fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
                 continue;
             }
             let mut end = gate.end;
-            if !starts_item(&tokens, end) {
+            if !removable(&tokens, end) {
                 index = end;
                 continue;
             }
@@ -717,6 +730,15 @@ fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
         .zip(removed)
         .filter_map(|(token, removed)| (!removed).then_some(token))
         .collect()
+}
+
+/// The tokens with every `#[cfg(test)]` item removed; none at all under a
+/// file-level `#![cfg(test)]`. It fails closed: a `#![cfg(test)]` inside a
+/// module, and a `#[cfg(test)]` on anything but an item (a field, a
+/// variant, an arm, a parameter, a statement), remove nothing, so the
+/// tokens they gate are read as non-test code.
+fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
+    without_cfg_test_items(tokens, starts_item)
 }
 
 /// The seam a token names, if any.
@@ -2112,6 +2134,36 @@ impl WorkspaceFiles {
             }
         }
     }
+}
+
+/// Runs `work` in a fresh temporary directory under `target_dir` and removes
+/// the directory afterwards, returning any failure from `work` ahead of cleanup.
+fn run_in_fresh_dir(
+    target_dir: &Path,
+    name: &str,
+    work: impl FnOnce(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let dir = crate::fixture::fresh_dir(target_dir, name)?;
+    let result = work(&dir);
+    let cleanup = crate::fixture::remove_dir(&dir);
+    result?;
+    cleanup
+}
+
+/// Loads `fixture` in a temporary directory for `case`, runs `run` on it, and
+/// removes the directory afterwards.
+#[cfg(test)]
+fn run_fixture_by(
+    case: &'static str,
+    fixture: &crate::fixture::Fixture,
+    run: fn(&Workspace) -> Result<String, Error>,
+) -> Result<String, Error> {
+    let dir = crate::fixture::test_dir(case).unwrap();
+    let result = fixture
+        .load(&dir, CHECK, case)
+        .and_then(|workspace| run(&workspace));
+    crate::fixture::remove_dir(&dir).unwrap();
+    result
 }
 
 /// Checks this repository's workspace, or with `self_test` proves on

@@ -12,15 +12,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::Violation;
+use crate::deps::CLOCK_DRIVER;
 use crate::metadata::{self, Member, Workspace};
+use crate::os;
 use crate::rust_source::{self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line};
 use crate::seams::census::{Inventory, TraitResolution};
 use crate::seams::{
-    WorkspaceSources, attribute_end, depth, item_end, keyword, without_test_items, workspace_tokens,
+    WorkspaceSources, attribute_end, depth, item_end, keyword, skip_item_qualifiers,
+    without_test_items, workspace_tokens,
 };
-
-const OS_CRATE: &str = "ironafs-os";
-const CLOCK_CRATE: &str = "ironafs-clock";
 
 pub(super) fn violations(
     workspace: &Workspace,
@@ -49,7 +49,7 @@ pub(super) fn violations(
             continue;
         };
         let all_tokens = workspace_tokens(source);
-        if target_file.krate != OS_CRATE && target_file.krate != CLOCK_CRATE {
+        if target_file.krate != os::CRATE && target_file.krate != CLOCK_DRIVER {
             if scanned_read_clock.insert((target_file.krate.clone(), target_file.canonical.clone()))
             {
                 check_outside_read_clock(
@@ -61,11 +61,11 @@ pub(super) fn violations(
             }
             continue;
         }
-        if target_file.krate == CLOCK_CRATE
+        if target_file.krate == CLOCK_DRIVER
             && !target_file.is_test_target
             && !target_file.in_cfg_test_module
             && scanned_clock_surface.insert((target_file.canonical.clone(), target_file.lib_root))
-            && let Some(member) = members_by_name.get(CLOCK_CRATE)
+            && let Some(member) = members_by_name.get(CLOCK_DRIVER)
         {
             let non_test = without_test_items(all_tokens);
             let os_names = os_crate_names(workspace, member, &non_test);
@@ -127,11 +127,11 @@ fn scan_unlinked_member_files(
             .unwrap_or(path)
             .to_path_buf();
         let all_tokens = workspace_tokens(source);
-        if member.name != OS_CRATE && member.name != CLOCK_CRATE {
+        if member.name != os::CRATE && member.name != CLOCK_DRIVER {
             check_outside_read_clock(&member.name, &shown, &all_tokens, violations);
             continue;
         }
-        if member.name == CLOCK_CRATE {
+        if member.name == CLOCK_DRIVER {
             let relative = path.strip_prefix(canonical_dir).unwrap_or(path);
             if relative.starts_with("tests") || relative.starts_with("benches") {
                 continue;
@@ -168,7 +168,7 @@ fn check_outside_read_clock(
 fn os_crate_names(workspace: &Workspace, member: &Member, tokens: &[Token]) -> BTreeSet<String> {
     let mut names = BTreeSet::from(["ironafs_os".to_owned()]);
     for declared in metadata::declarations(workspace, member) {
-        if declared.package == OS_CRATE {
+        if declared.package == os::CRATE {
             names.insert(declared.name.replace('-', "_"));
         }
     }
@@ -206,7 +206,7 @@ fn system_clock_impl_spans(tokens: &[Token]) -> Vec<(usize, usize)> {
         }
         let mut cursor = at + 1;
         if is_punct(tokens, cursor, '<') {
-            let Some(close) = crate::rust_source::angle_closing(tokens, cursor) else {
+            let Some(close) = rust_source::angle_closing(tokens, cursor) else {
                 continue;
             };
             cursor = close + 1;
@@ -214,16 +214,10 @@ fn system_clock_impl_spans(tokens: &[Token]) -> Vec<(usize, usize)> {
         if ident(tokens.get(cursor)) != Some("SystemClock") {
             continue;
         }
-        let mut open = cursor + 1;
-        let mut is_trait_impl = false;
-        while open < tokens.len() && !is_punct(tokens, open, '{') {
-            if keyword(tokens, open) == Some("for") {
-                is_trait_impl = true;
-                break;
-            }
-            open += 1;
-        }
-        if is_trait_impl {
+        let Some(open) = rust_source::type_stop(tokens, cursor + 1, tokens.len(), &['{']) else {
+            continue;
+        };
+        if (cursor + 1..open).any(|idx| keyword(tokens, idx) == Some("for")) {
             continue;
         }
         if let Some(close) = closing(tokens, open) {
@@ -321,25 +315,6 @@ fn check_clock_surface(
     }
 }
 
-fn skip_pub_qualifiers(tokens: &[Token], mut cursor: usize) -> usize {
-    while keyword(tokens, cursor)
-        .is_some_and(|word| matches!(word, "const" | "async" | "unsafe" | "extern" | "default"))
-    {
-        if keyword(tokens, cursor) == Some("const")
-            && !keyword(tokens, cursor + 1)
-                .is_some_and(|word| matches!(word, "fn" | "async" | "unsafe" | "extern"))
-        {
-            break;
-        }
-        if keyword(tokens, cursor) == Some("extern") && keyword(tokens, cursor + 1) == Some("crate")
-        {
-            break;
-        }
-        cursor += 1;
-    }
-    cursor
-}
-
 fn check_pub_item(
     file: &Path,
     lib_root: bool,
@@ -349,11 +324,13 @@ fn check_pub_item(
     impl_spans: &[(usize, usize)],
     violations: &mut Vec<Violation>,
 ) {
-    let cursor = skip_pub_qualifiers(tokens, at + 1);
+    let cursor = skip_item_qualifiers(tokens, at + 1);
     let item_depth = depth(tokens, at);
     let at_line = line(tokens, at);
     match keyword(tokens, cursor) {
-        Some("use") => {
+        Some(kind @ ("use" | "extern"))
+            if kind == "use" || keyword(tokens, cursor + 1) == Some("crate") =>
+        {
             let end = item_end(tokens, at).unwrap_or(tokens.len());
             let mentions_os = (cursor..end)
                 .any(|idx| ident(tokens.get(idx)).is_some_and(|word| os_names.contains(word)));
@@ -362,31 +339,18 @@ fn check_pub_item(
                     file: file.to_path_buf(),
                     line: at_line,
                 });
-            } else if !(lib_root
-                && item_depth == 0
-                && is_allowed_clock_reexport(tokens, cursor, end))
+            } else if kind == "extern"
+                || !(lib_root && item_depth == 0 && is_allowed_clock_reexport(tokens, cursor, end))
             {
+                let detail = if kind == "use" {
+                    "pub use"
+                } else {
+                    "pub extern crate"
+                };
                 violations.push(Violation::ExtraPublicItem {
                     file: file.to_path_buf(),
                     line: at_line,
-                    detail: "pub use".to_owned(),
-                });
-            }
-        }
-        Some("extern") if keyword(tokens, cursor + 1) == Some("crate") => {
-            let end = item_end(tokens, at).unwrap_or(tokens.len());
-            let mentions_os = (cursor..end)
-                .any(|idx| ident(tokens.get(idx)).is_some_and(|word| os_names.contains(word)));
-            if mentions_os {
-                violations.push(Violation::DriverOsReexport {
-                    file: file.to_path_buf(),
-                    line: at_line,
-                });
-            } else {
-                violations.push(Violation::ExtraPublicItem {
-                    file: file.to_path_buf(),
-                    line: at_line,
-                    detail: "pub extern crate".to_owned(),
+                    detail: detail.to_owned(),
                 });
             }
         }
@@ -451,7 +415,7 @@ fn check_pub_item(
 
 fn check_clock_trait_impls(inventory: &Inventory, violations: &mut Vec<Violation>) {
     for observed in &inventory.impls {
-        if observed.krate != CLOCK_CRATE
+        if observed.krate != CLOCK_DRIVER
             || observed.in_cfg_test_module
             || observed.target_kinds.iter().all(|kind| kind == "test")
         {
@@ -483,25 +447,9 @@ fn check_clock_trait_impls(inventory: &Inventory, violations: &mut Vec<Violation
 }
 
 fn is_path_to_system_clock(tokens: &[Token]) -> bool {
-    let mut cursor = usize::from(is_path_sep(tokens, 0));
-    if cursor >= tokens.len() {
-        return false;
-    }
-    let mut last = None;
-    while cursor < tokens.len() {
-        let Some(name) = ident(tokens.get(cursor)) else {
-            return false;
-        };
-        last = Some(name);
-        cursor += 1;
-        if cursor < tokens.len() {
-            if !is_path_sep(tokens, cursor) || cursor + 1 >= tokens.len() {
-                return false;
-            }
-            cursor += 1;
-        }
-    }
-    last == Some("SystemClock")
+    crate::os::scan::plain_path(tokens, 0).is_some_and(|(path, end)| {
+        end == tokens.len() && path.rsplit("::").next() == Some("SystemClock")
+    })
 }
 
 fn is_exact_system_clock_self(self_type: &[String]) -> bool {

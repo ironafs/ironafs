@@ -15,7 +15,7 @@ use crate::pure::TARGET_KINDS;
 mod tests;
 
 /// The production clock driver crate.
-const CLOCK_DRIVER: &str = "ironafs-clock";
+pub(crate) const CLOCK_DRIVER: &str = "ironafs-clock";
 
 /// Target predicates allowed on `ironafs-clock`'s normal dependency on
 /// `ironafs-os`: only targets that supply a raw monotonic clock pair.

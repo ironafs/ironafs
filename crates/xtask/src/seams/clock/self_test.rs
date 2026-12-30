@@ -9,9 +9,9 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::Error;
-use crate::fixture::{self, Fixture};
-use crate::seams::CHECK;
+use crate::fixture::Fixture;
 use crate::seams::census::self_test::census_output;
+use crate::seams::{CHECK, run_in_fresh_dir};
 
 struct Plant {
     id: &'static str,
@@ -538,6 +538,86 @@ const PLANTS: &[Plant] = &[
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:4: ironafs-rx-lab implements Clock outside the allowed roles",
     },
+    Plant {
+        id: "rule-a-cfg-import-time-crate",
+        name: "Rule A: misplaced Clock impl (cfg-gated import of ironafs_time)",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "#[cfg(target_os = \"linux\")]\n\
+                     use ironafs_time;\n\
+                     struct Bad;\n\
+                     impl ironafs_time::Clock for Bad {}\n",
+                ),
+            );
+        },
+        expect: "crates/outside-role/src/lib.rs:4: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
+    },
+    Plant {
+        id: "rule-a-cfg-import-clock-module",
+        name: "Rule A: misplaced Clock impl through cfg-gated module import",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "mod bridge { pub use ironafs_time::Clock; }\n\
+                     mod inner {\n\
+                         #[cfg(target_os = \"linux\")]\n\
+                         use crate::bridge;\n\
+                         struct Bad;\n\
+                         impl bridge::Clock for Bad {}\n\
+                     }\n",
+                ),
+            );
+        },
+        expect: "crates/outside-role/src/lib.rs:6: outside-role implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-super-glob-clock",
+        name: "Rule A: misplaced Clock impl via super::* glob",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "use ironafs_time::Clock;\n\
+                     mod inner {\n\
+                         use super::*;\n\
+                         struct Bad;\n\
+                         impl Clock for Bad {}\n\
+                     }\n",
+                ),
+            );
+        },
+        expect: "crates/outside-role/src/lib.rs:5: outside-role implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-two-cfg-imports-one-clock",
+        name: "Rule A: two cfg-gated imports of one name where one is Clock",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "mod fake { pub trait Clock {} }\n\
+                     #[cfg(target_os = \"linux\")]\n\
+                     use ironafs_time::Clock;\n\
+                     #[cfg(not(target_os = \"linux\"))]\n\
+                     use fake::Clock;\n\
+                     struct Bad;\n\
+                     impl Clock for Bad {}\n",
+                ),
+            );
+        },
+        expect: "crates/outside-role/src/lib.rs:7: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
+    },
     // Rule B plants.
     Plant {
         id: "rule-b-outside-test",
@@ -1007,11 +1087,7 @@ const PLANTS: &[Plant] = &[
 ///
 /// Returns the first control or plant that did not end as expected.
 pub(in crate::seams) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, "check-seams-clock")?;
-    let result = run_in(&dir, output);
-    let cleanup = fixture::remove_dir(&dir);
-    result?;
-    cleanup
+    run_in_fresh_dir(target_dir, "check-seams-clock", |dir| run_in(dir, output))
 }
 
 fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {

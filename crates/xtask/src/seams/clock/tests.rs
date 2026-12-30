@@ -11,12 +11,7 @@ fn run_fixture(
     case: &'static str,
     fixture: &crate::fixture::Fixture,
 ) -> Result<String, crate::Error> {
-    let dir = crate::fixture::test_dir(case).unwrap();
-    let result = fixture
-        .load(&dir, CHECK, case)
-        .and_then(|workspace| census_output(&workspace));
-    crate::fixture::remove_dir(&dir).unwrap();
-    result
+    crate::seams::run_fixture_by(case, fixture, census_output)
 }
 
 #[test]
@@ -28,7 +23,7 @@ fn clock_self_test_catches_every_planted_case() {
     result.unwrap();
     let report = String::from_utf8(output).unwrap();
     assert!(
-        report.contains("clock rules controls passed and 45 planted cases failed as planted"),
+        report.contains("clock rules controls passed and 49 planted cases failed as planted"),
         "{report}"
     );
 }
@@ -513,4 +508,44 @@ fn conditional_module_redirection_refuses_compact_and_multi_payload_path() {
             "{case}: {error}"
         );
     }
+}
+
+#[test]
+fn cfg_import_and_super_glob_controls_pass() {
+    let mut failures = Vec::new();
+    for (case, source) in [
+        (
+            "seams-clock-control-cfg-import-device",
+            "#[cfg(target_os = \"linux\")]\n\
+             use ironafs_fuse::driver::Device;\n\
+             pub struct D;\n\
+             #[cfg(target_os = \"linux\")]\n\
+             impl Device for D {}\n",
+        ),
+        (
+            "seams-clock-control-cfg-import-crate-hook",
+            "mod hook { pub trait Hook {} }\n\
+             #[cfg(unix)]\n\
+             use crate::hook::Hook;\n\
+             pub struct Local;\n\
+             #[cfg(unix)]\n\
+             impl Hook for Local {}\n",
+        ),
+        (
+            "seams-clock-control-super-glob-drop",
+            "pub struct S;\n\
+             mod inner {\n\
+                 use super::*;\n\
+                 pub struct D(S);\n\
+                 impl Drop for D { fn drop(&mut self) {} }\n\
+             }\n",
+        ),
+    ] {
+        let mut fixture = clean_clock_workspace();
+        fixture.file("ironafs-rx-lab", "src/lib.rs", Some(source));
+        if let Err(error) = run_fixture(case, &fixture) {
+            failures.push(format!("{case}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

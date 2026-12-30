@@ -9,6 +9,7 @@
 //! reader follows.
 
 mod clock;
+pub(crate) use clock::CLOCK_DRIVER;
 mod fault;
 pub(crate) mod pure_source;
 mod purpose;
