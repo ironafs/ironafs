@@ -347,7 +347,7 @@
     "cases": [
       "mount::tests::kernel::lab::mount_lab_answers_a_fileserver_call_while_idle"
     ],
-    "expect": "peers.rs"
+    "expect": "user_status: 1"
   },
   {
     "name": "S02-notice-before-pipe",
