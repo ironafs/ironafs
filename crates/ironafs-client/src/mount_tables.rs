@@ -13,7 +13,6 @@ pub(crate) mod chains;
 pub(crate) mod handles;
 mod listing;
 mod nodes;
-mod sorted_map;
 
 #[cfg(test)]
 mod tests;

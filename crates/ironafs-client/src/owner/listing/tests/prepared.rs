@@ -23,6 +23,42 @@ pub(in crate::owner) mod script;
 use fixture::{Frames, STATUS_START, VOLUME, driver, endpoint, inputs, patch, queue_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
 
+#[test]
+fn last_identity_opens_and_the_next_open_reports_exhaustion() {
+    use crate::Close;
+    use ironafs_rx::machine::IDENTITIES;
+
+    // One live link may fit while the next reservation is refused.
+    for link_limit in [IDENTITIES, 1] {
+        let (time, draw, cell, socket) = (Time::new(), Draw::new(), cell(), driver());
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone());
+        for _ in 1..IDENTITIES {
+            let connection = script::open(&mut owner, Server::Location);
+            owner.close(Close::Connection(connection));
+        }
+        owner.link_limit = link_limit;
+        let frames = Frames::new(0);
+        for (step, call) in [1, 2].into_iter().enumerate() {
+            let (peer, service, _) = endpoint(step);
+            frames.queue_from(&socket, step, call, (peer, service, 16_384));
+        }
+        assert_eq!(
+            owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
+            Err(ListingError::IdentityExhausted(Procedure::FetchStatus)),
+            "link limit {link_limit}"
+        );
+        let requests = fixture::requests_on_wire(&socket);
+        assert_eq!(requests.len(), 2);
+        for ((bytes, peer), call) in requests.iter().zip([1, 2]) {
+            assert_eq!(*peer, endpoint(0).0);
+            assert_eq!(u32::from_be_bytes(bytes[4..8].try_into().unwrap()), 16_384);
+            assert_eq!(u32::from_be_bytes(bytes[8..12].try_into().unwrap()), call);
+        }
+        assert_eq!(draw.calls(), u32::try_from(IDENTITIES).unwrap());
+        assert_eq!(owner.outgoing_counts().bound, 1);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum DirectoryRead {
     Child,
@@ -211,7 +247,11 @@ fn f78_deferred_kind_retirement_keeps_every_last_check() {
         "reset",
     ] {
         with_prepared_directory_time(DirectoryRead::List, |time, owner, mut check| {
-            let link = owner.links[&check.tickets.last().unwrap().connection()];
+            let link = owner
+                .links
+                .get(&check.tickets.last().unwrap().connection())
+                .copied()
+                .unwrap();
             let connection = link.wire.handle;
             owner.defer_kind_failure(link, KindFailure::Silence, Some(time.sample().unwrap()));
             assert!(owner.machine.is_open(connection));
@@ -260,7 +300,11 @@ fn f78_deferred_kind_retirement_does_not_bypass_process_cutoff() {
     };
     for clock in [false, true] {
         with_prepared_directory_time(DirectoryRead::List, |time, owner, check| {
-            let link = owner.links[&check.tickets.last().unwrap().connection()];
+            let link = owner
+                .links
+                .get(&check.tickets.last().unwrap().connection())
+                .copied()
+                .unwrap();
             let now = time.sample().unwrap();
             owner.defer_kind_failure(link, KindFailure::Silence, Some(now));
             owner.send_limit = Some(

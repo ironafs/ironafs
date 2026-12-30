@@ -227,7 +227,7 @@ impl Accounting {
 }
 
 struct Run {
-    machine: Machine,
+    machine: Machine<'static>,
     sites: [Site; 2],
     queued: VecDeque<Datagram>,
     pending: Option<(Datagram, Send)>,

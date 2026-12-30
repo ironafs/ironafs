@@ -41,8 +41,9 @@ Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
    a failed admission, and 5 for the scope of the sizing evidence.
 3. **Home** [ADR 0004 C4.1, C4.4, C7.1: Working; L1: Firm]. The account
    lives in `ironafs-budget`, a `no_std` pure leaf. `ironafs-vfs`
-   re-exports `Account`, `Reservation`, `ReserveError` and `PROCESS_BYTES`
-   for in-process setup. Rx, the cache and composition will use the leaf
+   re-exports `Account`, `Allocation`, `Reservation`, `ReserveError`,
+   `SortedMap` and `PROCESS_BYTES` for in-process setup. Rx, the cache and
+   composition will use the leaf
    directly. Composition will supply the same account to core and driver.
 
 | User | Normal dependency path under C4 | L1 consequence |
@@ -50,6 +51,7 @@ Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
 | Rx | `ironafs-rx → ironafs-budget` | The leaf carries only byte accounting. |
 | Cache and core | `ironafs-cache → ironafs-budget`; `ironafs-client → ironafs-budget` | No layer path reaches the cache or core. |
 | FUSE | `ironafs-fuse → ironafs-vfs → ironafs-budget` | The direct edge is to the named contract crate. The leaf reaches neither the cache nor protocol clients. |
+| Lab mount composition | `ironafs-rx-lab → ironafs-budget` | Composition creates the process account before preparing either owner. |
 
 [OWN] Using `ironafs-time` would fit the current Rx, client and VFS edges
 and put byte ownership in the home of clocks, randomness and time.
@@ -197,7 +199,7 @@ allocations fitting together.
 |---|---|
 | A1 | Dependency and pure checks, including a planted path from FUSE through the leaf to cache. |
 | A2 | Seeded buffer and map run with overlapping reservations, both copies, allocation failure, injected capacity excess and refusal, leaked and repeated return cases, and zero after normal teardown. Observe allocations independently: requested bytes ≤ charge ≤ ceiling at every allocation, and usable capacity ≤ charge everywhere but in the one step of 3.4, where the injected excess is recorded and undone. Read the fault count. Verify rejected growth leaves the old buffer and charge. |
-| A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement, and cleanup takes no allocation. |
+| A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement. Ordinary tests check replies, receipts and fixed storage. Checking that cleanup takes no allocation requires a separate measurement. |
 | A4 | Encode, refuse, cancel and close an in-process completion. Check disposal before settlement or core end, with the workspace charged until settlement or teardown. Exercise settlement before disposal only for a transfer whose receipt stays with the buffer. Measure anonymous memory on a named Linux system at rest and peak. |
 
 ## 6. Sources and revisiting

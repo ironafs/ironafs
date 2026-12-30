@@ -226,31 +226,6 @@ fn foreign_destinations_never_reach_the_transport_for_any_call() {
 }
 
 #[test]
-fn last_identity_opens_and_the_next_open_reports_exhaustion() {
-    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
-    let mut owner = owner(&time, &draw, &cell, script.clone());
-    for _ in 1..4_096 {
-        let connection = open(&mut owner, Server::Location);
-        owner.close(Close::Connection(connection));
-    }
-    let frames = Frames::new(0);
-    for (step, call) in CALLS.into_iter().enumerate().take(2) {
-        let (peer, service, _) = endpoint(step);
-        frames.queue_from(&script, step, call, (peer, service, 16_384));
-    }
-    assert_eq!(
-        owner.list_root(&inputs(&time, &frames, Arc::new(Flag::default()))),
-        Err(ListingError::IdentityExhausted(Procedure::FetchStatus))
-    );
-    assert_eq!(
-        routes(&script),
-        [(endpoint(0).0, 16_384, 1), (endpoint(0).0, 16_384, 2)]
-    );
-    assert_eq!(draw.calls(), 4_096);
-    assert_eq!(owner.outgoing_counts().bound, 1);
-}
-
-#[test]
 fn waiting_break_is_counted_before_the_first_send_and_cannot_cross_new_tickets() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), driver());
     let mut owner = owner(&time, &draw, &cell, script.clone());

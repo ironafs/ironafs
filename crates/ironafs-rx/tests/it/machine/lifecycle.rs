@@ -417,3 +417,23 @@ fn boot_doubt_only_ends_boot_deadlines_and_pre_is_first_sent() {
     assert_eq!(reply.first_sent, Some(stamp(3)));
     assert_eq!(reply.via.received, Some(read));
 }
+
+#[test]
+fn full_live_tables_refuse_an_open_and_keep_every_connection() {
+    let mut script = Script::default();
+    for id in 1..=4096 {
+        let handle = ConnId(u64::from(id));
+        script.at(0, Input::Open(open(handle), &mut draw_pair(1, id)));
+        assert_eq!(script.notices.pop(), Some(Notice::Opened(handle, Ok(()))));
+    }
+    let refused = ConnId(4097);
+    script.at(0, Input::Open(open(refused), &mut |_| panic!("bound drew")));
+    assert_eq!(
+        script.notices.pop(),
+        Some(Notice::Opened(refused, Err(OpenError::Bound)))
+    );
+    assert!(!script.machine.is_open(refused));
+    for id in 1..=4096 {
+        assert!(script.machine.is_open(ConnId(id)));
+    }
+}

@@ -19,13 +19,15 @@ use std::{
     time::Duration,
 };
 
+use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Cutoff, SendLimit};
 use ironafs_clock::{SystemClock, pause};
 use ironafs_fuse::driver::Device;
 use ironafs_time::{AwakeDeadline, BootDeadline, Clock};
 
 use crate::mount::{
-    HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, adapter, close_owner,
+    HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, ServeError, WatchdogStorage, adapter,
+    close_owner,
     limit::{
         self, ChildEnd, STEP, SampleFault, TimedDevice, clean_sample, detach_step, watch_mark,
         watch_parent, with_dumps_disabled,
@@ -155,11 +157,13 @@ pub fn serve_lab(
         &files,
         location.ip().is_loopback(),
     );
+    let account = Account::new(PROCESS_BYTES);
     if matches!(limit.mode, RunMode::Models) {
         return adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
             run_mount(
                 TimedDevice { device, limit },
-                &mut owner.with_send_limit(send_limit),
+                owner.with_send_limit(send_limit),
+                &account,
                 config,
                 lab.second_volume(),
                 || limit.check(),
@@ -167,34 +171,42 @@ pub fn serve_lab(
         });
     }
 
+    let watchdog = WatchdogStorage::new(&account).map_err(io::Error::other)?;
+    // All stop-watch holders stay in the serving process until teardown.
+    let _stop_charge = stop::reserve_watch(&account).map_err(io::Error::other)?;
+    let account = &account;
     let poll_device = device.try_clone()?;
     let (reader, writer) = stop::channel()?;
     let guarded = TimedDevice { device, limit };
-    serve_idle(guarded, HELPER_INTERVAL, move |device| {
+    serve_idle(guarded, HELPER_INTERVAL, &watchdog, move |device| {
         // Keep the wake writer alive through Closing. Only the owner receives
         // the watch used by the serving loop.
         let _writer = writer;
         let link = MountLink::new(link, poll_device.as_fd(), &reader)?;
         adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
-            let mut owner = owner
-                .with_send_limit(send_limit)
-                .with_idle_service(reader.watch())
-                .map_err(|reason| {
-                    io::Error::other(format!("idle service startup refused: {reason:?}"))
-                })?;
-            let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
-                .map(|runner| adapter::run_idle(device, runner, MountLink::close));
-            let result = match served {
-                Ok(ended) => ended.map_err(io::Error::other),
-                Err(error) => {
-                    device.stopping();
-                    close_owner(&mut owner);
-                    Err(io::Error::other(error))
-                }
-            };
-            limit.check();
-            result
-        })
+            Ok((|| {
+                let owner = owner
+                    .with_send_limit(send_limit)
+                    .with_idle_service(reader.watch())
+                    .map_err(ServeError::IdleSetup)?;
+                let (mut owner, storage) =
+                    adapter::prepare(owner, account).map_err(ServeError::Setup)?;
+                let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
+                    .map(|runner| {
+                        adapter::run_idle_prepared(device, runner, MountLink::close, storage)
+                    });
+                let result = match served {
+                    Ok(ended) => ended.map_err(ServeError::from),
+                    Err(error) => {
+                        device.stopping();
+                        close_owner(&mut owner);
+                        Err(ServeError::Setup(error))
+                    }
+                };
+                limit.check();
+                result
+            })())
+        })?
     })
 }
 

@@ -20,6 +20,26 @@ use crate::{
 
 pub(in crate::owner) mod prepared;
 
+#[test]
+fn link_reservation_refusal_is_listing_allocation_with_identities_left() {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    owner.link_limit = 0;
+    let procedure = Procedure::FetchStatus;
+    assert_eq!(
+        owner.listing_connection(procedure, Ipv4Addr::LOCALHOST, None),
+        Err(ListingError::Allocation)
+    );
+    assert_eq!(owner.outgoing_counts().bound, 0);
+    assert!(owner.links.is_empty());
+    owner.link_limit = ironafs_rx::machine::IDENTITIES;
+    assert!(
+        owner
+            .listing_connection(procedure, Ipv4Addr::LOCALHOST, None)
+            .is_ok()
+    );
+}
+
 fn accepted_ticket(owner: &mut Owner<'_, Socket>, call: Call<'_>) -> Ticket {
     owner.begin(call).unwrap();
     owner.turn();
@@ -72,7 +92,7 @@ fn with_grant_check(
     call.planning = Some(&entry);
     let mut address = accepted_ticket(&mut owner, call);
     let fs = open(&mut owner, Server::File);
-    address.resolved = Some(owner.links[&fs].wire.peer);
+    address.resolved = Some(owner.links.get(&fs).copied().unwrap().wire.peer);
     let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
     let mut call = site.read(fs, Server::File, length);
     call.planning = Some(&plan);
@@ -88,7 +108,7 @@ fn with_grant_check(
     for ticket in &mut tickets[2..] {
         ticket.volume = Some(volume);
     }
-    let link = owner.links[&fs];
+    let link = owner.links.get(&fs).copied().unwrap();
     let location = Location {
         root: FileId {
             volume,

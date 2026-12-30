@@ -15,6 +15,27 @@ use ironafs_time::{Waker, Watch, WatchFull};
 
 use super::*;
 
+#[test]
+fn stop_watch_charge_includes_counts_and_padding() {
+    use ironafs_budget::Account;
+
+    // Derive the header, payload and padding with C layout.
+    // A separate measurement observes the shared allocation itself.
+    #[repr(C)]
+    struct WatchLayout {
+        _strong: AtomicUsize,
+        _weak: AtomicUsize,
+        _value: StopWatch,
+    }
+    let bytes = size_of::<WatchLayout>();
+    let account = Account::new(bytes);
+    let charge = reserve_watch(&account).unwrap();
+    assert_eq!(charge.bytes(), bytes);
+    assert_eq!(account.reserved(), bytes);
+    drop(charge);
+    assert_eq!(account.reserved(), 0);
+}
+
 struct CountingWaker {
     wakes: AtomicUsize,
     on_wake: Option<Box<dyn Fn() + Send + Sync>>,

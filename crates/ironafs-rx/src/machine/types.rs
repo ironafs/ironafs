@@ -111,6 +111,8 @@ pub enum OpenError {
     Redraws,
     /// The live and reserved identity bound was reached.
     Bound,
+    /// Storage for the new connection could not be reserved.
+    Allocation,
     /// A draw failed.
     RandomFailed,
 }

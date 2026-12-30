@@ -28,6 +28,7 @@ version = "0.0.0"
 name = "ironafs-client"
 version = "0.0.0"
 dependencies = [
+ "ironafs-budget",
  "ironafs-config",
  "ironafs-proto",
  "ironafs-rx",
@@ -104,6 +105,7 @@ dependencies = [
 name = "ironafs-rx"
 version = "0.0.0"
 dependencies = [
+ "ironafs-budget",
  "ironafs-test-support",
  "ironafs-time",
 ]
@@ -112,6 +114,7 @@ dependencies = [
 name = "ironafs-rx-lab"
 version = "0.0.0"
 dependencies = [
+ "ironafs-budget",
  "ironafs-client",
  "ironafs-clock",
  "ironafs-config",

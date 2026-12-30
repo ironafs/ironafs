@@ -61,7 +61,7 @@ fn read_reply(
     first: u8,
     flags: &[u8],
 ) {
-    let wire = owner.links[&connection].wire;
+    let wire = owner.links.get(&connection).copied().unwrap().wire;
     let now = owner.clock.sample().unwrap();
     let mut reply = request[..29].to_vec();
     for (index, &flag) in flags.iter().enumerate() {
@@ -149,7 +149,11 @@ fn take_refuses_queued_pace_acks_on_cancel_deadline_or_clock_doubt() {
                 "{end:?}, flags {completion_flags}"
             );
             for (bytes, (reason, first, previous, echo)) in acks.iter().zip(expected) {
-                let frame = Frame::decode(bytes, owner.links[&connection].wire.peer).unwrap();
+                let frame = Frame::decode(
+                    bytes,
+                    owner.links.get(&connection).copied().unwrap().wire.peer,
+                )
+                .unwrap();
                 let Body::Ack(ack) = frame.decode_body(ironafs_rx::NullClass).unwrap() else {
                     panic!("expected an ACK");
                 };
@@ -181,7 +185,7 @@ fn refused_ack_cancels_with_its_stamp_and_preserves_other_live_work() {
 
         let mut fragment = owner.io.0[0].clone();
         fragment[21] = 2;
-        let wire = owner.links[&fs].wire;
+        let wire = owner.links.get(&fs).copied().unwrap().wire;
         let now = owner.clock.sample().unwrap();
         owner.step(
             Input::Read {
@@ -270,7 +274,7 @@ fn handoff_checks_generation_and_closing_on_prepared_action() {
                         trigger[35] = 1;
                         trigger[44] = 6;
                     }
-                    let wire = owner.links[&connection].wire;
+                    let wire = owner.links.get(&connection).copied().unwrap().wire;
                     let now = owner.clock.sample().unwrap();
                     owner.step(
                         Input::Read {
@@ -333,7 +337,7 @@ fn staged_reply_and_publication_check_current_generation() {
     owner.turn();
     let mut reply = owner.io.0[0].clone();
     reply[21] = 4;
-    let wire = owner.links[&connection].wire;
+    let wire = owner.links.get(&connection).copied().unwrap().wire;
     let now = owner.clock.sample().unwrap();
     owner.step(
         Input::Read {
@@ -383,7 +387,7 @@ fn closing_counts_cut_prefixes_until_admission_is_closed() {
     let site = Site::new();
     let mut owner = site.owner();
     let fs = open(&mut owner, Server::File);
-    let wire = owner.links[&fs].wire;
+    let wire = owner.links.get(&fs).copied().unwrap().wire;
     let now = owner.clock.sample().unwrap();
     // Isolate the closing purge from the notice path that ends a sponsor.
     let sponsor = Sponsor {
@@ -450,7 +454,7 @@ fn exhausting_the_suspect_count_drops_the_read_and_latches_the_fence() {
     let site = Site::new();
     let mut owner = site.owner();
     let fs = open(&mut owner, Server::File);
-    let wire = owner.links[&fs].wire;
+    let wire = owner.links.get(&fs).copied().unwrap().wire;
     owner.count = u64::MAX;
     let mut bytes = [0; PACKET_MAX];
     let len = ironafs_rx::packet::encode_request(
@@ -517,25 +521,26 @@ fn failed_closing_entry_after_an_exhausted_count_faults_the_acceptor() {
     let site = Site::new();
     let mut owner = site.owner();
     let fs = open(&mut owner, Server::File);
-    let wire = owner.links[&fs].wire;
+    let wire = owner.links.get(&fs).copied().unwrap().wire;
     // With no connection left, only the closing entry can report the fault.
     owner.close(Close::Connection(fs));
     let good = owner.clock;
     let clock = FailsSecond(good, AtomicBool::new(false));
-    owner.clock = &clock;
-    owner.count = u64::MAX;
-    owner.io.1 = Some(Received {
+    let mut sampled_owner = owner;
+    sampled_owner.clock = &clock;
+    sampled_owner.count = u64::MAX;
+    sampled_owner.io.1 = Some(Received {
         len: 20,
         cut: true,
         local: wire.local,
         peer: wire.peer,
     });
-    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
-    assert!(matches!(owner.admission, Admission::Closing(None)));
-    owner.clock = good;
-    let now = owner.observe().unwrap();
+    assert_eq!(sampled_owner.receive(None), Ok(Io::Accepted(())));
+    assert!(matches!(sampled_owner.admission, Admission::Closing(None)));
+    sampled_owner.clock = good;
+    let now = sampled_owner.observe().unwrap();
     assert_eq!(
-        owner.acceptor.due().0,
+        sampled_owner.acceptor.due().0,
         now.boot.checked_add(Duration::from_secs(1))
     );
 }
@@ -550,7 +555,7 @@ fn an_exhausted_count_outranks_the_end_of_a_call_at_the_same_read() {
         let end = Duration::from_secs(1);
         owner.begin(site.read(fs, Server::File, end)).unwrap();
         owner.turn();
-        let wire = owner.links[&fs].wire;
+        let wire = owner.links.get(&fs).copied().unwrap().wire;
         let call = owner.active.as_ref().unwrap();
         let sponsor = Sponsor {
             key: SponsorKey {
@@ -563,22 +568,23 @@ fn an_exhausted_count_outranks_the_end_of_a_call_at_the_same_read() {
         };
         let now = owner.clock.sample().unwrap();
         queue_candidate(&mut owner, now, sponsor);
+        let mut sampled_owner = owner;
         if failed {
-            owner.clock = &broken;
+            sampled_owner.clock = &broken;
         } else {
             site.advance(end);
         }
-        owner.count = u64::MAX;
-        owner.io.1 = Some(Received {
+        sampled_owner.count = u64::MAX;
+        sampled_owner.io.1 = Some(Received {
             len: 20,
             cut: true,
             local: wire.local,
             peer: wire.peer,
         });
-        assert_eq!(owner.receive(None).is_err(), failed);
-        assert_eq!(owner.acceptor_reply_refused(), 1, "failed={failed}");
+        assert_eq!(sampled_owner.receive(None).is_err(), failed);
+        assert_eq!(sampled_owner.acceptor_reply_refused(), 1, "failed={failed}");
         assert_eq!(
-            owner.take().unwrap().unwrap_err(),
+            sampled_owner.take().unwrap().unwrap_err(),
             CallError::Rpc(RpcError::NoReply(NoReplyCause::Closed)),
             "failed={failed}"
         );
@@ -591,7 +597,7 @@ fn a_retired_connection_refuses_only_a_reply_that_is_still_in_time() {
         let site = Site::new();
         let mut owner = site.owner();
         let fs = open(&mut owner, Server::File);
-        let wire = owner.links[&fs].wire;
+        let wire = owner.links.get(&fs).copied().unwrap().wire;
         let now = owner.clock.sample().unwrap();
         let sponsor = Sponsor {
             key: SponsorKey {
@@ -624,13 +630,14 @@ fn a_failed_finish_sample_faults_the_acceptor() {
     owner.close(Close::ServiceLost);
     let good = owner.clock;
     let clock = FailsSecond(good, AtomicBool::new(true));
-    owner.clock = &clock;
-    owner.finish_close();
-    assert!(owner.veto);
-    owner.clock = good;
-    let now = owner.observe().unwrap();
+    let mut sampled_owner = owner;
+    sampled_owner.clock = &clock;
+    sampled_owner.finish_close();
+    assert!(sampled_owner.veto);
+    sampled_owner.clock = good;
+    let now = sampled_owner.observe().unwrap();
     assert_eq!(
-        owner.acceptor.due().0,
+        sampled_owner.acceptor.due().0,
         now.boot.checked_add(Duration::from_secs(1))
     );
 }
@@ -680,24 +687,25 @@ fn count_exhaustion_stops_the_first_drain_at_that_receive() {
         let mut owner = site.owner();
         let fs = open(&mut owner, Server::File);
         let deadline = site.read(fs, Server::File, Duration::from_secs(1)).deadline;
-        let wire = owner.links[&fs].wire;
+        let wire = owner.links.get(&fs).copied().unwrap().wire;
         let clock = FailsSecond(owner.clock, AtomicBool::new(false));
+        let mut sampled_owner = owner;
         if failed {
-            owner.clock = &clock;
+            sampled_owner.clock = &clock;
         }
-        owner.count = u64::MAX;
-        owner.io.1 = Some(Received {
+        sampled_owner.count = u64::MAX;
+        sampled_owner.io.1 = Some(Received {
             len: 20,
             cut: true,
             local: wire.local,
             peer: wire.peer,
         });
         assert_eq!(
-            owner.drain(&[], &ironafs_test_support::Flag::default(), Some(deadline)),
+            sampled_owner.drain(&[], &ironafs_test_support::Flag::default(), Some(deadline)),
             Err(crate::PublishError::Refused(NotSentCause::Closed))
         );
-        assert!(owner.veto);
-        assert_eq!(owner.io.3, 1, "clock failed: {failed}");
+        assert!(sampled_owner.veto);
+        assert_eq!(sampled_owner.io.3, 1, "clock failed: {failed}");
     }
 }
 
@@ -915,7 +923,11 @@ fn a33_queued_reply_rechecks_the_connection_time_and_stop() {
             "retire" => owner.close(Close::Connection(fs)),
             "defer" => {
                 let now = time.sample().unwrap();
-                owner.defer_kind_failure(owner.links[&fs], KindFailure::Silence, Some(now));
+                owner.defer_kind_failure(
+                    owner.links.get(&fs).copied().unwrap(),
+                    KindFailure::Silence,
+                    Some(now),
+                );
                 assert!(owner.idle_connection().is_none());
             }
             "close" => owner.close(Close::Shutdown),
@@ -1199,6 +1211,7 @@ fn received_prefix_exhausts_count_before_doubt_purges_a_queued_answer() {
 #[test]
 fn failed_ack_post_sample_faults_before_the_brackets_due_work() {
     let site = Site::new();
+    let clock = FailsSecond(&site.clock, AtomicBool::new(false));
     let (mut owner, fs) = ready_callback(&site);
 
     // Keep the callback independent of the ACK call's own cancellation.
@@ -1211,7 +1224,6 @@ fn failed_ack_post_sample_faults_before_the_brackets_due_work() {
     let request = owner.io.0[0].clone();
     read_reply(&mut owner, fs, &request, 1, &[2]);
     site.advance(Duration::from_millis(59_999));
-    let clock = FailsSecond(&site.clock, AtomicBool::new(false));
     owner.clock = &clock;
 
     owner.drain_sends(&[]);
@@ -1717,4 +1729,40 @@ fn ack_guard_expiry_settles_before_cancellation_in_the_post_send_tick() {
         CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost))
     );
     assert_eq!(socket.writes(), [script::request(1, 1)]);
+}
+
+#[test]
+fn reset_counts_before_its_acknowledgement_is_sent() {
+    use crate::owner::listing::prepared::script;
+    use std::sync::Arc;
+
+    let (time, draw, cell, socket) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let fs = script::open(&mut owner, Server::File);
+    owner
+        .begin(script::call(fs, time.deadline(), None))
+        .unwrap();
+    owner.turn();
+    let count = owner.suspect_count();
+    socket.read(script::callback(2));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    assert_eq!(owner.suspect_count(), count + 1);
+    assert!(owner.acceptor.ready().is_some());
+    assert_eq!(socket.writes(), [script::request(1, 1)]);
+    assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+    owner.answer();
+    assert_eq!(
+        socket.writes(),
+        [
+            script::request(1, 1),
+            script::packet([81, 12, 2, 1, 1], 1, 4, 1, &[])
+        ]
+    );
 }

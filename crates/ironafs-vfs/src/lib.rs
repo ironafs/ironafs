@@ -73,7 +73,9 @@ pub use invalidation::{
     Ack, Effects, Entries, Event, Invalidation, NodeId, Overflow, PurgeFailed, Revision, Rights,
     Scope,
 };
-pub use ironafs_budget::{Account, PROCESS_BYTES, Reservation, ReserveError};
+pub use ironafs_budget::{
+    Account, Allocation, PROCESS_BYTES, Reservation, ReserveError, SortedMap,
+};
 pub use ironafs_time::WallTime;
 pub use link::{LinkTarget, LinkTargetError, MAX_LINK_TARGET_BYTES};
 pub use listing::{

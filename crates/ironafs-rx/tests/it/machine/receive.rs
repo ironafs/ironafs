@@ -5,14 +5,15 @@
 
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
+use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_rx::SecurityLevel;
-use ironafs_rx::machine::{DrainRequired, Failure};
+use ironafs_rx::machine::{DrainRequired, Failure, IDENTITIES, READ_BATCH};
 use ironafs_rx::packet::{DropReason, Frame};
 
 use super::*;
 
 #[track_caller]
-fn call(cap: usize) -> (Script, Vec<u8>) {
+fn call(cap: usize) -> (Script<'static>, Vec<u8>) {
     let mut script = Script::opened();
     script.at(
         0,
@@ -52,7 +53,7 @@ fn ack_fields(bytes: &[u8], reason: u8, first: u32, previous: u32, echo: u32) {
 }
 
 #[track_caller]
-fn completed(script: &mut Script, expected: &[u8], ms: u64) {
+fn completed(script: &mut Script<'_>, expected: &[u8], ms: u64) {
     let [Notice::Call(CALL, Outcome::Completed(reply))] = script.notices.as_slice() else {
         panic!("expected one completion, got {:?}", script.notices);
     };
@@ -392,6 +393,71 @@ fn full_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
         script.at(6500, read());
         completed(&mut script, &[b'x'; 65], 6500);
     }
+}
+
+#[test]
+fn fills_and_drains_ack_queue_at_account_ceiling() {
+    let account = Account::new(PROCESS_BYTES);
+    let mut script = Script {
+        machine: Machine::new().with_safety(&account).unwrap(),
+        ..Script::default()
+    };
+    let mut first_request = Vec::new();
+    let mut last_wire = [0; 12];
+    for index in 1..=IDENTITIES {
+        let identity = u32::try_from(index).unwrap();
+        let handle = ConnId(u64::from(identity));
+        // Make the last call's delayed ACK due one millisecond later.
+        let ms = u64::from(index == IDENTITIES);
+        script.at(ms, Input::Open(open(handle), &mut draw_pair(1, identity)));
+        assert_eq!(script.notices.pop(), Some(Notice::Opened(handle, Ok(()))));
+        script.at(ms, Input::Start(start(handle, CallId(handle.0))));
+        let request = script.handed(ms, ms);
+        script.read(ms, &data(&request, 1, 0, b"x"));
+        // There is no ready ACK yet. Ending this drain resets the read batch.
+        assert!(script.send().is_none());
+        if index == IDENTITIES {
+            last_wire.copy_from_slice(&request[..12]);
+        }
+        if handle == HANDLE {
+            first_request = request;
+        }
+    }
+    assert!(script.machine.identities_spent());
+    script.at(100, Input::Tick);
+    let last_sequence = u32::try_from(READ_BATCH).unwrap() + 1;
+    for sequence in 2..=last_sequence {
+        script.read(100, &data(&first_request, sequence, 2, b"x"));
+    }
+
+    let ordinary = account
+        .reserve(account.ceiling() - account.reserved())
+        .unwrap();
+    let mut bytes = [0; PACKET_MAX];
+    let mut no_notice = |notice| panic!("unexpected notice: {notice:?}");
+    script.at(101, Input::Tick);
+    for _ in 0..READ_BATCH + IDENTITIES {
+        let send = script
+            .machine
+            .next_send(&mut bytes, &mut no_notice)
+            .unwrap();
+        assert_eq!(send.kind, SendKind::Ack);
+        script.sent(send, SendResult::Ack(AckResult::Accepted));
+    }
+    assert_eq!(&bytes[..12], &last_wire);
+    assert_eq!(bytes[44], 8);
+    assert!(
+        script
+            .machine
+            .next_send(&mut bytes, &mut no_notice)
+            .is_none()
+    );
+    assert_eq!(script.notices, []);
+    assert_eq!(account.reserved(), account.ceiling());
+    drop(script);
+    assert_eq!(account.reserved(), ordinary.bytes());
+    drop(ordinary);
+    assert_eq!(account.reserved(), 0);
 }
 
 #[test]

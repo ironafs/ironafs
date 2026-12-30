@@ -56,12 +56,12 @@ fn start(handle: ConnId, call: CallId) -> Start<'static> {
 }
 
 #[derive(Default)]
-struct Script {
-    machine: Machine,
+struct Script<'a> {
+    machine: Machine<'a>,
     notices: Vec<Notice>,
 }
 
-impl Script {
+impl Script<'_> {
     #[track_caller]
     fn step(&mut self, time: Option<Stamp>, input: Input<'_>) {
         assert_eq!(

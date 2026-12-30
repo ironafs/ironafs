@@ -140,7 +140,7 @@ use crate::wire::{put_i64, put_u16, put_u32, put_u64};
 mod tests;
 
 /// The size of the reply header.
-const HEADER_SIZE: usize = 16;
+pub(crate) const HEADER_SIZE: usize = 16;
 /// The size of the INIT reply's body at every minor from 7.23.
 const INIT_OUT_SIZE: usize = 64;
 /// `FOPEN_DIRECT_IO`.
@@ -326,8 +326,23 @@ pub struct Reply {
     unique: u64,
     /// For a successful INIT reply, what it settled.
     negotiated: Option<Negotiated>,
-    bytes: Vec<u8>,
+    bytes: ReplyBytes,
     directory_entries: usize,
+}
+
+#[derive(PartialEq, Eq)]
+enum ReplyBytes {
+    Terminal([u8; HEADER_SIZE]),
+    Payload(Vec<u8>),
+}
+
+impl ReplyBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Terminal(header) => header,
+            Self::Payload(frame) => frame,
+        }
+    }
 }
 
 /// Shows the reply's id and length, never its bytes: they reach the
@@ -339,7 +354,7 @@ impl fmt::Debug for Reply {
             .field("session", &self.session)
             .field("unique", &self.unique)
             .field("negotiated", &self.negotiated)
-            .field("len", &self.bytes.len())
+            .field("len", &self.bytes.as_slice().len())
             .finish_non_exhaustive()
     }
 }
@@ -371,13 +386,31 @@ impl Reply {
     }
 
     pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        match self.bytes {
+            ReplyBytes::Terminal(header) => header.to_vec(),
+            ReplyBytes::Payload(frame) => frame,
+        }
+    }
+
+    /// Uses the serial driver's workspace to submit terminal replies.
+    #[cfg(any(test, feature = "direct-mount"))]
+    pub(crate) fn with_bytes<T>(
+        &self,
+        workspace: Option<&mut [u8; HEADER_SIZE]>,
+        use_bytes: impl FnOnce(&[u8]) -> T,
+    ) -> T {
+        if let (ReplyBytes::Terminal(header), Some(workspace)) = (&self.bytes, workspace) {
+            *workspace = *header;
+            use_bytes(workspace)
+        } else {
+            use_bytes(self.bytes.as_slice())
+        }
     }
 
     /// The reply's bytes, for the codec's own tests.
     #[cfg(test)]
     pub(crate) fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+        self.bytes.as_slice()
     }
 }
 
@@ -491,7 +524,29 @@ pub struct Refused<S> {
 fn encode_error(session: u64, unique: u64, errno: Errno) -> Reply {
     // An Errno is positive and small, so the fallback is unreachable.
     let negative = errno.get().checked_neg().unwrap_or(-Errno::EIO.get());
-    encode(session, unique, negative, 0, |_| {})
+    terminal(session, unique, negative)
+}
+
+fn header(len: u32, error: i32, unique: u64) -> [u8; HEADER_SIZE] {
+    let mut header = [0; HEADER_SIZE];
+    if let Some((length, rest)) = header.split_first_chunk_mut::<4>()
+        && let Some((code, id)) = rest.split_first_chunk_mut::<4>()
+    {
+        *length = len.to_le_bytes();
+        *code = error.to_le_bytes();
+        id.copy_from_slice(&unique.to_le_bytes());
+    }
+    header
+}
+
+fn terminal(session: u64, unique: u64, error: i32) -> Reply {
+    Reply {
+        session,
+        unique,
+        negotiated: None,
+        bytes: ReplyBytes::Terminal(header(16, error, unique)),
+        directory_entries: 0,
+    }
 }
 
 /// A reply with this error and the payload `write` appends. `len` is
@@ -506,9 +561,7 @@ fn encode(
     write: impl FnOnce(&mut Vec<u8>),
 ) -> Reply {
     let mut out = Vec::with_capacity(HEADER_SIZE.saturating_add(payload_size));
-    put_u32(&mut out, 0);
-    put_u32(&mut out, error.cast_unsigned());
-    put_u64(&mut out, unique);
+    out.extend_from_slice(&header(0, error, unique));
     write(&mut out);
     let len = u32::try_from(out.len()).unwrap_or(0);
     if let Some(field) = out.first_chunk_mut::<4>() {
@@ -518,7 +571,7 @@ fn encode(
         session,
         unique,
         negotiated: None,
-        bytes: out,
+        bytes: ReplyBytes::Payload(out),
         directory_entries: 0,
     }
 }
@@ -878,7 +931,7 @@ impl ReplyTo<shape::Empty> {
     /// A success reply with no payload.
     #[must_use]
     pub fn ok(self) -> Reply {
-        encode(self.session, self.unique, 0, 0, |_| {})
+        terminal(self.session, self.unique, 0)
     }
 }
 

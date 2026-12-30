@@ -6,6 +6,7 @@
 use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
+use ironafs_budget::{Account, Allocation, ReserveError};
 use ironafs_time::{AwakeDeadline, AwakeInstant, BootDeadline, BootInstant, Stamp};
 
 use crate::machine::{CallId, Counts, DrainRequired, IDENTITIES, Local};
@@ -232,6 +233,7 @@ pub struct Acceptor<'a, B = Sponsor> {
     counts: Counts,
     refused: u64,
     aborts: u64,
+    safety: Option<Allocation<'a>>,
 }
 
 impl<'a> Acceptor<'a> {
@@ -261,7 +263,31 @@ impl<'a, B: Copy> Acceptor<'a, B> {
             counts: Counts::default(),
             refused: 0,
             aborts: 0,
+            safety: None,
         })
+    }
+
+    /// Funds and allocates the first-read slot table before the owner starts.
+    /// The acceptor retains the receipt through teardown.
+    ///
+    /// # Errors
+    ///
+    /// Returns Busy if the slots are already allocated or allocation fails.
+    pub fn with_safety<'account>(
+        self,
+        account: &'account Account,
+    ) -> Result<Acceptor<'account, B>, ReserveError>
+    where
+        'a: 'account,
+    {
+        let mut acceptor: Acceptor<'account, B> = self;
+        if acceptor.safety.is_some() || acceptor.slots.capacity() != 0 {
+            return Err(ReserveError::Busy);
+        }
+        let (slots, charge) = account.fixed_vec(IDENTITIES)?;
+        acceptor.slots = slots;
+        acceptor.safety = Some(charge);
+        Ok(acceptor)
     }
 
     /// Bounded packet and expiry counts.

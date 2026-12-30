@@ -322,7 +322,7 @@ fn owner_clock_steps_reach_both_roles_at_the_sample() {
                 owner.retire(fs).unwrap();
             }
             "dropped read" => {
-                let wire = owner.links[&fs].wire;
+                let wire = owner.links.get(&fs).copied().unwrap().wire;
                 owner.io.1 = Some(Received {
                     len: 20,
                     cut: true,
@@ -602,7 +602,11 @@ fn f96a_failed_deferred_record_sample_is_terminal() {
         .unwrap();
     let fs = open(&mut owner, Server::File);
     site.clock.set_failing(ClockKind::Boot, true);
-    owner.defer_kind_failure(owner.links[&fs], kinds::KindFailure::Silence, None);
+    owner.defer_kind_failure(
+        owner.links.get(&fs).copied().unwrap(),
+        kinds::KindFailure::Silence,
+        None,
+    );
     assert_eq!(owner.stopped(), Some(OwnerStop::ClockFailed));
 }
 
@@ -771,4 +775,67 @@ fn idle_selection_refuses_an_owner_that_only_sampled_time() {
             NotSentCause::Closed
         );
     }
+}
+
+#[test]
+fn funded_owner_keeps_charges_when_moved() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let site = Site::new();
+    let mut owner = site.owner().with_safety(&account).unwrap();
+    let before = account.reserved();
+    let moved = core::mem::replace(&mut owner, site.owner());
+    drop(owner);
+    assert!(before > 0);
+    assert_eq!(account.reserved(), before);
+    drop(moved);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn safety_funding_refuses_used_closed_and_stopped_owners() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let site = Site::new();
+    let watch = Arc::new(Flag::default());
+    let idle = site.owner().with_idle_service(watch.clone()).unwrap();
+    assert!(idle.with_safety(&account).is_ok());
+
+    for (state, close) in [
+        ("sampled", None),
+        ("closed", Some(Close::Shutdown)),
+        ("lost", Some(Close::ServiceLost)),
+    ] {
+        let mut owner = site.owner();
+        if let Some(close) = close {
+            owner.close(close);
+        } else {
+            owner.sample().unwrap();
+        }
+        assert_eq!(
+            owner.with_safety(&account).unwrap_err(),
+            ironafs_budget::ReserveError::Busy,
+            "{state}"
+        );
+        assert_eq!(account.reserved(), 0);
+    }
+    let stopped = site.owner().with_idle_service(watch.clone()).unwrap();
+    watch.fire();
+    assert_eq!(
+        stopped.with_safety(&account).unwrap_err(),
+        ironafs_budget::ReserveError::Busy
+    );
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn funded_owner_refuses_to_replace_its_callback_storage() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let site = Site::new();
+    let owner = site.owner().with_safety(&account).unwrap();
+    assert_eq!(
+        owner
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap_err(),
+        NotSentCause::Admission
+    );
+    assert_eq!(account.reserved(), 0);
 }
