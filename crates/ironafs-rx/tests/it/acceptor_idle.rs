@@ -3,9 +3,12 @@
 
 //! First-read callback transport after an outgoing call has ended.
 
-use ironafs_rx::acceptor::{Acceptor, IdleConnection, IdleConnectionKey, Procedure, Request};
+use ironafs_rx::acceptor::{
+    Acceptor, EmptyReceive, IdleConnection, IdleConnectionKey, Procedure, Request,
+};
+use ironafs_rx::machine::DrainRequired;
 use ironafs_rx::packet::{DropReason, Frame};
-use ironafs_rx::{ConnId, EndpointGeneration, ServiceId};
+use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, ServiceId};
 use ironafs_time::Stamp;
 
 use super::acceptor_script::{Site, ack, clock, wire};
@@ -80,7 +83,13 @@ fn attempt(rx: &mut Idle, now: Stamp, link: IdleConnection, accepted: bool) -> V
     assert_eq!(ready.connection, link.key);
     let mut out = vec![0; 468];
     let len = rx
-        .prepare(ready.id, now, Some(link), Some(now), &mut out)
+        .prepare(
+            ready.id,
+            now,
+            Some(link),
+            Some(EmptyReceive::from_would_block(link.key.local, now)),
+            &mut out,
+        )
         .unwrap()
         .unwrap();
     out.truncate(len);
@@ -190,7 +199,16 @@ fn idle_reply_outlives_outgoing_call_and_matches_current_connection() {
         read(&mut rx, site, now, Some(link), &q);
         let id = rx.ready().unwrap().id;
         let mut out = [0x55; 468];
-        assert_eq!(rx.prepare(id, now, current, Some(now), &mut out), Ok(None));
+        assert_eq!(
+            rx.prepare(
+                id,
+                now,
+                current,
+                Some(EmptyReceive::from_would_block(link.key.local, now)),
+                &mut out
+            ),
+            Ok(None)
+        );
         assert_eq!(out, [0x55; 468]);
         assert_eq!(rx.ready(), None);
     }
@@ -252,7 +270,13 @@ fn idle_retirement_period_and_generation_purge_queued_and_committed_state() {
         }
         assert_eq!(rx.ready(), None, "lifetime case {end:?}");
         assert_eq!(
-            rx.prepare(old.id, now, Some(link), Some(now), &mut [0; 468]),
+            rx.prepare(
+                old.id,
+                now,
+                Some(link),
+                Some(EmptyReceive::from_would_block(link.key.local, now)),
+                &mut [0; 468]
+            ),
             Ok(None)
         );
 
@@ -277,6 +301,30 @@ fn idle_retirement_period_and_generation_purge_queued_and_committed_state() {
 }
 
 #[test]
+fn idle_retirement_requires_an_unresolved_send_to_be_drained() {
+    let site = Site::new(1, 1);
+    let link = connection(site);
+    let now = clock(0);
+    let mut rx = idle();
+    read(&mut rx, site, now, Some(link), &request(1, false));
+    let id = rx.ready().unwrap().id;
+    assert_eq!(
+        rx.prepare(
+            id,
+            now,
+            Some(link),
+            Some(EmptyReceive::from_would_block(link.key.local, now)),
+            &mut [0; 468]
+        ),
+        Ok(Some(28))
+    );
+    assert_eq!(rx.connection_retired(site.connection), Err(DrainRequired));
+    assert!(rx.sent(id, true));
+    assert_eq!(rx.connection_retired(site.connection), Ok(()));
+    assert_eq!(rx.due(), (None, None));
+}
+
+#[test]
 fn idle_guard_rejects_missing_stale_future_and_other_era_evidence() {
     let site = Site::new(1, 1);
     let link = connection(site);
@@ -290,7 +338,13 @@ fn idle_guard_rejects_missing_stale_future_and_other_era_evidence() {
         read(&mut rx, site, prepared_at, Some(link), &q);
         let id = rx.ready().unwrap().id;
         assert_eq!(
-            rx.prepare(id, guard, Some(link), evidence, &mut [0; 468]),
+            rx.prepare(
+                id,
+                guard,
+                Some(link),
+                evidence.map(|stamp| EmptyReceive::from_would_block(site.local, stamp)),
+                &mut [0; 468]
+            ),
             Ok(None),
             "evidence {evidence:?}"
         );
@@ -299,11 +353,54 @@ fn idle_guard_rejects_missing_stale_future_and_other_era_evidence() {
         read(&mut rx, site, guard, Some(link), &q);
         let id = rx.ready().unwrap().id;
         assert_eq!(
-            rx.prepare(id, guard, Some(link), Some(clock(1)), &mut [0; 468]),
+            rx.prepare(
+                id,
+                guard,
+                Some(link),
+                Some(EmptyReceive::from_would_block(site.local, clock(1))),
+                &mut [0; 468]
+            ),
             Ok(Some(468))
         );
         assert!(rx.sent(id, true));
     }
+}
+
+#[test]
+fn idle_guard_rejects_evidence_from_another_local_endpoint() {
+    let mut site = Site::new(1, 1);
+    site.local.1 = EndpointGeneration(2);
+    let link = connection(site);
+    let receipt = clock(1);
+    let guard = clock(2);
+    let question = request(1, true);
+    let mut rx = idle();
+
+    for other_local in [
+        (site.local.0, EndpointGeneration(1)),
+        (AddrFamily::V6, site.local.1),
+    ] {
+        read(&mut rx, site, guard, Some(link), &question);
+        let id = rx.ready().unwrap().id;
+        let empty_receive = EmptyReceive::from_would_block(other_local, receipt);
+        let mut out = [0x55; 468];
+        assert_eq!(
+            rx.prepare(id, guard, Some(link), Some(empty_receive), &mut out),
+            Ok(None)
+        );
+        assert_eq!(rx.ready(), None);
+        assert_eq!(out, [0x55; 468]);
+    }
+    assert_eq!(rx.acceptor_reply_refused(), 2);
+
+    read(&mut rx, site, guard, Some(link), &question);
+    let id = rx.ready().unwrap().id;
+    let empty_receive = EmptyReceive::from_would_block(site.local, receipt);
+    assert_eq!(
+        rx.prepare(id, guard, Some(link), Some(empty_receive), &mut [0; 468]),
+        Ok(Some(468))
+    );
+    assert!(rx.sent(id, true));
 }
 
 #[test]
@@ -313,11 +410,27 @@ fn idle_guard_expires_at_boot_deadline_across_suspend() {
     let mut rx = idle();
     let q = request(1, false);
     read(&mut rx, site, clock(0), Some(link), &q);
-    let id = rx.ready().unwrap().id;
-    let guard = stamp_at(60_000, 1);
+    let ready = rx.ready().unwrap();
+    let before = Stamp {
+        episodes: 1,
+        ..stamp_at(59_999, 1)
+    };
+    let guard = Stamp {
+        episodes: before.episodes,
+        ..stamp_at(60_000, 1)
+    };
     assert_eq!(rx.due(), (Some(guard.boot), None));
+    assert_eq!(rx.tick(Some(before)), Ok(()));
+    assert_eq!(rx.ready(), Some(ready));
+    assert_eq!(rx.counts().dropped(DropReason::ReplyExpired), 0);
     assert_eq!(
-        rx.prepare(id, guard, Some(link), Some(guard), &mut [0; 468]),
+        rx.prepare(
+            ready.id,
+            guard,
+            Some(link),
+            Some(EmptyReceive::from_would_block(link.key.local, guard)),
+            &mut [0; 468]
+        ),
         Ok(None)
     );
     assert_eq!(rx.counts().dropped(DropReason::ReplyExpired), 1);
@@ -346,7 +459,13 @@ fn idle_guard_clock_doubt_and_fault_purge_without_spending() {
             assert_eq!(rx.tick(Some(guard)), Ok(()));
         } else {
             assert_eq!(
-                rx.prepare(old.id, guard, Some(link), Some(guard), &mut [0; 468]),
+                rx.prepare(
+                    old.id,
+                    guard,
+                    Some(link),
+                    Some(EmptyReceive::from_would_block(link.key.local, guard)),
+                    &mut [0; 468]
+                ),
                 Ok(None)
             );
         }
@@ -543,7 +662,13 @@ fn idle_quota_refusal_preserves_a_committed_slot_and_frees_a_new_slot() {
             assert_eq!(attempt(&mut rx, now, other_link, true).len(), 28);
             let waiting = rx.ready().unwrap();
             assert_eq!(
-                rx.prepare(waiting.id, now, Some(link), Some(now), &mut [0; 468]),
+                rx.prepare(
+                    waiting.id,
+                    now,
+                    Some(link),
+                    Some(EmptyReceive::from_would_block(link.key.local, now)),
+                    &mut [0; 468]
+                ),
                 Ok(None)
             );
             assert_eq!(rx.ready(), None);

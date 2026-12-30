@@ -94,6 +94,27 @@ fn accepted_request_for(
     expected == received && accepted.is_some_and(|at| at <= now.awake)
 }
 
+/// Evidence of an empty receive on one local endpoint generation.
+#[derive(Clone, Copy, Debug)]
+pub struct EmptyReceive {
+    local: Local,
+    before_receive: Stamp,
+}
+
+impl EmptyReceive {
+    /// Records a receive that returned `WouldBlock` on `local`.
+    ///
+    /// Supply the full sample taken immediately before that receive, as
+    /// required for the socket-gap check in rx.md, 5.10, point 11.
+    #[must_use]
+    pub const fn from_would_block(local: Local, before_receive: Stamp) -> Self {
+        Self {
+            local,
+            before_receive,
+        }
+    }
+}
+
 /// An idle reply awaiting arbitration by the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IdleReady {
@@ -817,12 +838,23 @@ impl<'a> Acceptor<'a, IdleConnectionKey> {
 
     /// Writes a reply for one immediate socket attempt under the owner's guard.
     ///
-    /// Use the full guard sample and the pre-receive sample from the last
-    /// empty receive on this generation. Supply the current permitted
-    /// connection after cancellation and retirement checks. `None` means
-    /// this candidate has ended or was refused. For an encoded reply use
+    /// Use the full guard sample and the latest [`EmptyReceive`] for this
+    /// local endpoint. Supply the current permitted connection after
+    /// cancellation and retirement checks. `Ok(None)` means this candidate
+    /// has ended or was refused. For an encoded reply use
     /// [`Self::sent`] for any socket attempt (including a full socket or error)
     /// or [`Self::refuse_prepared`] for a transport refusal before an attempt.
+    ///
+    /// A guard sample alone cannot supply empty-receive evidence.
+    ///
+    /// ```compile_fail,E0308
+    /// use ironafs_rx::acceptor::{Acceptor, IdleConnectionKey, ReplyId};
+    /// use ironafs_time::Stamp;
+    ///
+    /// fn prepare(rx: &mut Acceptor<'_, IdleConnectionKey>, id: ReplyId, guard: Stamp) {
+    ///     let _ = rx.prepare(id, guard, None, Some(guard), &mut []);
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -832,7 +864,7 @@ impl<'a> Acceptor<'a, IdleConnectionKey> {
         id: ReplyId,
         now: Stamp,
         connection: Option<IdleConnection>,
-        empty_receive: Option<Stamp>,
+        empty_receive: Option<EmptyReceive>,
         out: &mut [u8],
     ) -> Result<Option<usize>, DrainRequired> {
         self.tick(Some(now))?;
@@ -843,10 +875,11 @@ impl<'a> Acceptor<'a, IdleConnectionKey> {
                 connection.is_some_and(|link| {
                     link.key == binding && link.eligible(binding.local, binding.peer, now)
                 }) && empty_receive.is_some_and(|evidence| {
-                    evidence.doubt.boot == now.doubt.boot
+                    evidence.local == binding.local
+                        && evidence.before_receive.doubt.boot == now.doubt.boot
                         && now
                             .boot
-                            .checked_duration_since(evidence.boot)
+                            .checked_duration_since(evidence.before_receive.boot)
                             .is_some_and(|age| age < SECOND)
                 })
             },
