@@ -68,7 +68,7 @@ fn lab_notice_follows_validation() {
     assert_eq!(output_for(parent, WITNESS_WAIT).status.code(), Some(1));
     assert!(!is_mounted(&fixture.mount).unwrap());
 
-    with_mount_refuses_a_failed_device_open_before_notice(&fixture);
+    lab_device_open_failure_precedes_the_notices(&fixture, &peers);
     lab_lifetime_pipe_failure_precedes_the_notices(&fixture, &peers);
 }
 
@@ -84,33 +84,37 @@ fn lab_lifetime_pipe_failure_precedes_the_notices(fixture: &Fixture, peers: &Pee
         .args(lab.get_args())
         .stdin(Stdio::null());
     let output = output_for(fixture.spawn(&mut command, true, true), WITNESS_WAIT);
+    assert_lab_failed_before_notices(fixture, peers, &output, 24);
+}
+
+#[track_caller]
+fn lab_device_open_failure_precedes_the_notices(fixture: &Fixture, peers: &Peers) {
+    let socket = fixture.root().join("fuse.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let _bind = FixtureBind::attach(fixture, &socket, Path::new("/dev/fuse"));
+    let mut parent = Some(fixture.spawn(&mut lab_command(fixture, peers, IDS, None), true, true));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let output = retained_output(&mut parent, WITNESS_WAIT);
+        assert_lab_failed_before_notices(fixture, peers, &output, 6);
+    }));
+    if let Err(failure) = result {
+        fixture.cleanup([parent]);
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[track_caller]
+fn assert_lab_failed_before_notices(fixture: &Fixture, peers: &Peers, output: &Output, errno: i32) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("mount failed:") && stderr.contains("(os error 24)"),
+        stderr.contains("mount failed:") && stderr.contains(&format!("(os error {errno})")),
         "{stderr}"
     );
     assert!(!stderr.contains("using real servers"), "{stderr}");
     assert!(!stderr.contains("not authenticated"), "{stderr}");
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_eq!(peers.packet_count(), 0);
-}
-
-#[track_caller]
-fn with_mount_refuses_a_failed_device_open_before_notice(fixture: &Fixture) {
-    use crate::mount::linux::with_mount;
-
-    let error = with_mount(
-        &fixture.mount,
-        &fixture.outside,
-        IDS,
-        || Err(io::Error::from_raw_os_error(13)),
-        || panic!("mount notice ran after the opener failed"),
-        |_, _, _| -> io::Result<()> { panic!("mounted after the opener failed") },
-    )
-    .unwrap_err();
-    assert_eq!(error.raw_os_error(), Some(13), "{error}");
-    assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
 pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> CapturedChild {

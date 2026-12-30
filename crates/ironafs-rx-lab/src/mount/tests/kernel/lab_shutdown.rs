@@ -55,11 +55,7 @@ fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
         ("lab-parent-limit-two", 1),
         ("lab-parent-limit-three", 2),
     ] {
-        for name in ["watcher-tasks", "watcher-status"] {
-            if let Err(error) = fs::remove_file(fixture.signals.join(name)) {
-                assert_eq!(error.kind(), io::ErrorKind::NotFound, "{action}");
-            }
-        }
+        clear_watcher_witnesses(fixture);
         // No request is launched, and serve_lab (which starts the helper) is
         // never entered. The two successful watchers remain on their waits.
         let mut parent = Some(launch_socket(fixture, peers, action));
@@ -96,14 +92,9 @@ fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
                         == vec![UID.to_string(); 4])),
                 "{action}: watcher-status: {status}; stderr:\n{diagnostic}"
             );
-            let pid: u32 = status
-                .lines()
-                .find_map(|line| line.strip_prefix("Pid:"))
-                .and_then(|pid| pid.trim().parse().ok())
-                .filter(|pid| *pid != 0)
-                .unwrap_or_else(|| {
-                    panic!("{action}: malformed watcher PID: {status}; stderr:\n{diagnostic}")
-                });
+            let pid = watcher_pid(&status).unwrap_or_else(|| {
+                panic!("{action}: malformed watcher PID: {status}; stderr:\n{diagnostic}")
+            });
             assert!(
                 read_proc_status(pid).is_none(),
                 "{action}: watcher parent returned with child {pid} present; stderr:\n{diagnostic}"
@@ -152,12 +143,27 @@ fn assert_watcher_failures(fixture: &Fixture, peers: &Peers) {
     }
 }
 
+#[track_caller]
+fn clear_watcher_witnesses(fixture: &Fixture) {
+    for name in ["watcher-tasks", "watcher-status"] {
+        if let Err(error) = fs::remove_file(fixture.signals.join(name)) {
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{name}: {error}");
+        }
+    }
+}
+
+fn watcher_pid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Pid:"))
+        .and_then(|pid| pid.trim().parse().ok())
+        .filter(|pid| *pid != 0)
+}
+
 fn mount_lab_start_failures_serve_nothing(fixture: &Fixture) {
     use std::net::{Ipv4Addr, UdpSocket};
 
     fs::write(fixture.root().join("file-target"), b"regular file").unwrap();
-    let clock = SystemClock::polling();
-    let deadline = awake_until(&clock, PARENT_WAIT);
     for (action, target, status, diagnostic, child, notice) in [
         (
             "lab-missing-target",
@@ -210,104 +216,153 @@ fn mount_lab_start_failures_serve_nothing(fixture: &Fixture) {
             peers.refuse_start();
         }
 
-        let target = fixture.root().join(target);
-        let case_end = deadline.min(awake_until(&clock, EXIT_WAIT));
-        let (output, request) = observe_failed_start(fixture, &target, &peers, action, case_end);
-        assert_failed_start(&target, &peers, &output, &request, status, peer_refuses);
-        drop(occupied);
-
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(diagnostic), "{action}: {stderr}");
+        let row = Fixture {
+            mount: fixture.root().join(target),
+            signals: fixture.signals.clone(),
+            outside: fixture.outside.clone(),
+        };
         if action == "lab-helper-limit" {
-            assert!(stderr.contains("(os error 11)"), "{action}: {stderr}");
-            let tasks = fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap();
-            assert_eq!(tasks.lines().count(), 3, "{tasks}");
-            assert!(tasks.lines().any(|name| name == "mount-parent"), "{tasks}");
-            assert!(tasks.lines().any(|name| name == "mount-mark"), "{tasks}");
+            clear_watcher_witnesses(&row);
         }
-        assert_eq!(
-            stderr.contains("using real servers"),
-            notice,
-            "{action}: {stderr}"
-        );
-        assert_eq!(
-            stderr.contains("not authenticated"),
-            action != "lab-missing-target",
-            "{action}: {stderr}"
-        );
-        let witnessed = fixture.signals.join("child-pid");
-        assert_eq!(witnessed.exists(), child, "{action}: {stderr}");
-        if child {
-            let pid = witnessed_pid(fixture, "child-pid");
-            assert!(
-                read_proc_status(pid).is_none(),
-                "{action}: child {pid} is still present"
+        observe_failed_start(&row, &peers, action, |output| {
+            assert_failed_start(&row.mount, &peers, output, status, peer_refuses);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(diagnostic), "{action}: {stderr}");
+            assert_eq!(
+                stderr.contains("using real servers"),
+                notice,
+                "{action}: {stderr}"
             );
-            observe_detached_before_end(fixture).unwrap();
-            for name in ["child-pid", "mark", "end"] {
-                fs::remove_file(fixture.signals.join(name)).unwrap();
+            assert_eq!(
+                stderr.contains("not authenticated"),
+                action != "lab-missing-target",
+                "{action}: {stderr}"
+            );
+            let witnessed = row.signals.join("child-pid");
+            assert_eq!(witnessed.exists(), child, "{action}: {stderr}");
+            if child {
+                let pid = witnessed_pid(&row, "child-pid");
+                assert!(
+                    read_proc_status(pid).is_none(),
+                    "{action}: child {pid} is still present"
+                );
+                observe_detached_before_end(&row).unwrap();
+                if action == "lab-helper-limit" {
+                    assert_helper_failed(&row, pid, &stderr);
+                }
+                for name in ["child-pid", "mark", "end"] {
+                    fs::remove_file(row.signals.join(name)).unwrap();
+                }
             }
-        }
+        });
+        drop(occupied);
     }
+}
+
+#[track_caller]
+fn assert_helper_failed(fixture: &Fixture, pid: u32, stderr: &str) {
+    assert!(stderr.contains("(os error 11)"), "{stderr}");
+    let tasks = fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap();
+    let status = fs::read_to_string(fixture.signals.join("watcher-status")).unwrap();
+    assert_eq!(watcher_pid(&status), Some(pid), "{status}");
+    assert_eq!(tasks.lines().count(), 3, "{tasks}");
+    assert!(tasks.lines().any(|name| name == "mount-parent"), "{tasks}");
+    assert!(tasks.lines().any(|name| name == "mount-mark"), "{tasks}");
 }
 
 #[track_caller]
 fn observe_failed_start(
     fixture: &Fixture,
-    target: &Path,
     peers: &Peers,
     action: &str,
-    deadline: AwakeInstant,
-) -> (Output, Output) {
-    let clock = SystemClock::polling();
+    assert_parent: impl FnOnce(&Output),
+) {
     let missing_launcher = action == "lab-spawn-error";
-    if missing_launcher {
-        // A missing payload fails inside setpriv. A missing interpreter on
-        // setpriv itself makes the timed parent's Command::spawn fail.
-        let launcher = fixture.root().join("missing-interpreter-script");
-        let missing = fixture.root().join("missing-interpreter");
-        fs::write(&launcher, format!("#!{}\n", missing.display())).unwrap();
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut bind = Command::new("/usr/bin/mount");
-        bind.args(["--internal-only", "--bind"])
-            .arg(&launcher)
-            .arg("/usr/bin/setpriv");
-        let output = output_until(fixture.spawn(&mut bind, true, true), &clock, deadline);
-        assert!(output.status.success(), "{output:?}");
-    }
+    let mut launcher_bind = None;
+    let (mut parent, mut request) = (None, None);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if missing_launcher {
+            // A missing payload fails inside setpriv. A missing interpreter on
+            // setpriv itself makes the timed parent's Command::spawn fail.
+            let launcher = fixture.root().join("missing-interpreter-script");
+            let missing = fixture.root().join("missing-interpreter");
+            fs::write(&launcher, format!("#!{}\n", missing.display())).unwrap();
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+            launcher_bind = Some(FixtureBind::attach(
+                fixture,
+                &launcher,
+                Path::new("/usr/bin/setpriv"),
+            ));
+        }
 
-    let mut parent = launch_socket(
-        fixture,
-        peers,
-        match action {
-            "lab-port-taken" | "lab-peer-refused" => "lab-parent",
-            _ => action,
-        },
-    );
-    // Watch both outcomes so a refusal before mount needs no mount timeout.
-    assert!(
-        poll_until(
-            &clock,
-            deadline.min(awake_until(&clock, WITNESS_WAIT)),
-            Duration::from_millis(5),
-            || { is_mounted(target).unwrap() || parent.child.try_wait().unwrap().is_some() }
-        ),
-        "{action}: neither mounted nor exited"
-    );
-    let probe = || {
-        let one = target.join("one");
-        super::acceptance::launch(fixture, UID, GID, "/usr/bin/cat", &[one.as_os_str()])
-    };
-    let request = (!missing_launcher).then(probe);
-    let output = output_until(parent, &clock, deadline);
-    if missing_launcher {
-        let mut unbind = Command::new("/usr/bin/umount");
-        unbind.args(["--internal-only", "/usr/bin/setpriv"]);
-        let unbound = output_until(fixture.spawn(&mut unbind, true, true), &clock, deadline);
-        assert!(unbound.status.success(), "{unbound:?}");
+        let parent_wait = if matches!(action, "lab-missing-target" | "lab-file-target") {
+            WITNESS_WAIT
+        } else {
+            EXIT_WAIT
+        };
+        let clock = SystemClock::polling();
+        let deadline = awake_until(&clock, parent_wait);
+        parent = Some(launch_socket(
+            fixture,
+            peers,
+            match action {
+                "lab-port-taken" | "lab-peer-refused" => "lab-parent",
+                _ => action,
+            },
+        ));
+        let launch_probe = || {
+            let one = fixture.mount.join("one");
+            super::acceptance::launch(fixture, UID, GID, "/usr/bin/cat", &[one.as_os_str()])
+        };
+        // child-pid precedes helper creation, so defer the same-UID probe until
+        // parent exit to leave the three RLIMIT_NPROC slots to the child and watchers.
+        if !missing_launcher && action != "lab-helper-limit" {
+            assert!(
+                poll_until(
+                    &clock,
+                    deadline.min(awake_until(&clock, WITNESS_WAIT)),
+                    Duration::from_millis(5),
+                    || is_mounted(&fixture.mount).unwrap()
+                        || parent.as_mut().unwrap().child.try_wait().unwrap().is_some()
+                ),
+                "{action}: neither mounted nor exited"
+            );
+            request = Some(launch_probe());
+        }
+        let remaining = deadline
+            .checked_duration_since(clock.awake().unwrap())
+            .unwrap_or_default();
+        let output = retained_output(&mut parent, remaining);
+        if let Some(bind) = &launcher_bind {
+            bind.unbind();
+            launcher_bind = None;
+        }
+        if request.is_none() {
+            request = Some(launch_probe());
+        }
+
+        // The client's exit can be observed while the peer fence is running.
+        let request_deadline = awake_until(&clock, WITNESS_WAIT);
+        assert_parent(&output);
+        let mut ended = || {
+            request
+                .as_mut()
+                .unwrap()
+                .child
+                .try_wait()
+                .unwrap()
+                .is_some()
+        };
+        assert!(
+            ended() || poll_until(&clock, request_deadline, Duration::from_millis(5), ended),
+            "{action}: request did not end; parent: {output:?}"
+        );
+        assert_client_failed(&output_for(request.take().unwrap(), WITNESS_WAIT));
+    }));
+    if let Err(failure) = result {
+        fixture.cleanup([parent, request]);
+        std::panic::resume_unwind(failure);
     }
-    let request = output_until(request.unwrap_or_else(probe), &clock, deadline);
-    (output, request)
 }
 
 #[track_caller]
@@ -315,11 +370,9 @@ fn assert_failed_start(
     target: &Path,
     peers: &Peers,
     output: &Output,
-    request: &Output,
     status: i32,
     peer_refuses: bool,
 ) {
-    assert_client_failed(request);
     assert_eq!(output.status.code(), Some(status), "{target:?}: {output:?}");
     assert!(!is_mounted(target).unwrap(), "{target:?}: {output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);

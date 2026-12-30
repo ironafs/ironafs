@@ -457,7 +457,10 @@ fn lab_blocked_first_data_uses_a_fresh_checked_attempt() {
 fn check_lab_blocked_first_data_uses_a_fresh_checked_attempt(idle: bool) {
     for late in [None, Some(false), Some(true)] {
         let site = Site::new();
-        let clock = OnSample::at(&site, 3);
+        // With fresh evidence the third sample is the send's owner guard,
+        // after start_batch and pre_send and before the socket's own guard.
+        let owner_guard_sample = 3;
+        let clock = OnSample::at(&site, owner_guard_sample);
         let mut owner = checked_owner(&site, idle);
         begin(&mut owner, Server::File, FILE);
         owner.io.outcomes.push_back(Attempt {
@@ -468,6 +471,10 @@ fn check_lab_blocked_first_data_uses_a_fresh_checked_attempt(idle: bool) {
         owner.turn();
         assert!(!owner.active.as_ref().unwrap().handed);
         site.advance(Duration::from_secs(1));
+        if idle {
+            assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+            assert!(owner.ready_at(site.clock.sample().unwrap()));
+        }
         if let Some(socket_late) = late {
             if socket_late {
                 owner.io.before_socket = Change::Advance(MARK.as_nanos() - 1_000_000_000);
@@ -480,7 +487,14 @@ fn check_lab_blocked_first_data_uses_a_fresh_checked_attempt(idle: bool) {
                 },
                 SendCutoff::Mark,
             );
-            assert_eq!(owner.io.refused, usize::from(socket_late));
+            if !socket_late {
+                assert_eq!(clock.samples.load(Ordering::Relaxed), owner_guard_sample);
+            }
+            assert_eq!(
+                owner.io.refused,
+                usize::from(socket_late),
+                "the owner's retry guard must stop before the socket is called"
+            );
             assert_eq!(owner.io.attempted.len(), 1);
         } else {
             owner.turn();
