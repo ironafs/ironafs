@@ -55,14 +55,14 @@ impl Meter {
         }
     }
 
-    fn returned(&self, full_slice: bool) {
+    fn returned(&self, mount_timed_out: bool) {
         let mut state = lock(&self.state);
         if state.done {
             return;
         }
         let now = self.clock.awake().unwrap();
         if state.start.is_none() {
-            if !full_slice {
+            if !mount_timed_out {
                 return;
             }
             let mut armed = lock(&self.armed);
@@ -206,8 +206,7 @@ impl Datagram for MeasuredLink<'_> {
     }
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {
         let result = self.link.wait_mount(timeout_ms);
-        self.meter
-            .returned(result == Ok(WaitMount::TimedOut) && timeout_ms >= 249);
+        self.meter.returned(result == Ok(WaitMount::TimedOut));
         result
     }
 }
