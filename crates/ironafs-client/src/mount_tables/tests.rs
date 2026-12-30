@@ -21,6 +21,18 @@ mod model;
 mod reservations;
 
 impl MountTables {
+    /// Live handles and accepted lookup references, including any root references.
+    pub(crate) fn test_holds(&self) -> (usize, u64) {
+        (
+            self.handles.records.len(),
+            self.nodes
+                .records
+                .iter()
+                .map(|(_, node)| node.references)
+                .sum(),
+        )
+    }
+
     pub(crate) fn test_last_ids(&self) -> (u64, u64, u64) {
         (
             self.nodes.last_node,

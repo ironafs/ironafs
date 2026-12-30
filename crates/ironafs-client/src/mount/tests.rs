@@ -264,3 +264,41 @@ fn f97d_stop_after_passed_check_discards_the_reservation_without_end() {
     mount.settle(SettledReply::NotAccepted);
     assert!(mount.tables.prepare_lookup(ROOT).is_ok());
 }
+
+#[test]
+fn f97d_runner_has_no_holds_after_owed_release_and_forget() {
+    use crate::LocationEvidence;
+
+    let site = Site::new();
+    let mut owner = site.owner();
+    let random = SeededRng::new(48);
+    let mut mount = runner(&mut owner, &random);
+    let file = FileId {
+        vnode: Vnode(2),
+        ..ROOT
+    };
+    let node = mount.tables.prepare_lookup(file).unwrap();
+    mount.tables.settle(Some(0)).unwrap();
+    let location = LocationEvidence {
+        read_write_id: Some(file.volume),
+        read_only_id: Some(VolumeId(8)),
+        server: Some(ironafs_proto::ServerUuid([3; 16])),
+    };
+    let cap = mount
+        .tables
+        .prepare_handle(&mount.mint, node, HandleKind::File, location, 1)
+        .unwrap();
+    mount.tables.settle(Some(0)).unwrap();
+    assert_eq!(mount.tables.test_holds(), (1, 1));
+
+    let mut closes = 0;
+    let stopped = mount.stop(OwnerStop::Signal, |_| closes += 1);
+    assert!(stopped.closing_clean, "{stopped:?}");
+    assert_eq!(mount.tables.test_holds(), (1, 1));
+    mount.release(HandleKind::File, node, &cap).unwrap();
+    mount.forget(node, 1);
+    assert_eq!(mount.stop(OwnerStop::Shutdown, |_| closes += 1), stopped);
+    assert_eq!(closes, 1);
+    assert_eq!(mount.tables.test_holds(), (0, 0));
+    drop(mount);
+}

@@ -211,6 +211,10 @@ impl Peers {
             .map(|socket| socket.local_addr().unwrap().to_string())
     }
 
+    pub(super) fn packet_count(&self) -> usize {
+        lock(&self.trace).packets.len()
+    }
+
     /// Answers the newest held call and lets later file calls proceed.
     pub(super) fn resume_file(&self) {
         let mut trace = lock(&self.trace);

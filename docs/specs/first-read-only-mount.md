@@ -1951,7 +1951,7 @@ for wake, interval and dispatch cases. Run each plant separately.
 | F97e model | Return a short write for the final device reply. Observe one write attempt and a failed exit | retry the uncertain write |
 | F97f model | With clean Closing and accepted writes, 0 or `ENODEV` succeeds. Also require one receive after each device error or hangup hint. Another receive error fails. Exercise each wait failure of seams 5.7a, point 6. The first failure ends the wait. A set stop latch wins and the child fails | skip the receive on a device hint, treat 0 or `ENODEV` as an error, treat another receive error as EOF, treat device invalidity as readiness, ignore or retry a wait failure, report one as success, or let a device end or wait failure override a latched stop |
 | F97g kernel mount | An outside unmount with clean Closing and accepted writes succeeds. DESTROY succeeds on a kernel that sends it if Closing is clean and its write is accepted. A stop signal, refused INIT, terminal stop, failed Closing or uncertain write fails. Check detach and F59 | report a stop signal as success, or ignore a Closing veto after a clean device end |
-| F97h local sockets | Stage an ACK and receive DESTROY. Close the socket before replying to DESTROY | answer DESTROY before closing the owner |
+| F97h local sockets | Stage a callback reply and receive DESTROY. Drop the queued callback reply and close the socket before replying to DESTROY | answer DESTROY before closing the owner |
 
 F98 checks 5.4, point 6. Run each plant separately. The kernel cases
 use an outside probe in the isolated fixture, as in #554. They do not

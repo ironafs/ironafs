@@ -608,6 +608,10 @@ jobs:
             lab_shutdown::mount_lab_mark_ends_child_after_idle_answer_and_detaches
             lab_shutdown::mount_lab_parent_death_ends_idle_child_and_releases_namespace
             lab_shutdown::mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace
+            withdrawal::withdrawn_ready_request_returns_to_owner_before_next_request
+            idle::mount_lab_quiet_minute_stays_within_idle_budget
+            lab_shutdown::mount_lab_watcher_failure_serves_nothing
+            lab_shutdown::mount_lab_clean_unmount_reaps_child_and_detaches
             crossing::crossed_model_lists_reads_and_keeps_links
             crossing::crossed_entrances_keep_linux_parents
             crossing::both_locations_precede_roots_and_replacements_are_requalified
@@ -680,7 +684,13 @@ jobs:
             fi
             cleanup_lab_mount_fixture
           }
-          for case in "${cases[@]}"; do run_lab_mount_test "$case"; done
+          for case in "${cases[@]}"; do
+            if [ "$case" = idle::mount_lab_quiet_minute_stays_within_idle_budget ] &&
+              { [ "$TARGET" != x86_64-unknown-linux-gnu ] || [ "${{ matrix.runner }}" != ubuntu-24.04 ]; }; then
+              continue
+            fi
+            run_lab_mount_test "$case"
+          done
           if [ "${#failed[@]}" -ne 0 ]; then
             printf 'failed mount case: %s\n' "${failed[@]}"
             exit 1

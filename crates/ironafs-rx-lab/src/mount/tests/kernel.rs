@@ -28,9 +28,11 @@ use super::{
 mod acceptance;
 mod crossing;
 mod cutoff;
+mod idle;
 mod lab;
 mod lab_shutdown;
 mod peers;
+mod withdrawal;
 
 const IDS: ChildIds = ChildIds { uid: UID, gid: GID };
 const DIR: &str = "IRONAFS_MOUNT_TEST_DIR";

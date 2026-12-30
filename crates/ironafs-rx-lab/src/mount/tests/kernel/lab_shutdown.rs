@@ -9,8 +9,8 @@ use super::{
         process_ended, witnessed_pid,
     },
     lab::{
-        assert_failed_socket_run, observe_socket_parent_loss, prove_socket_parent_loss,
-        start_socket,
+        assert_failed_socket_run, launch_socket, observe_socket_parent_loss,
+        prove_socket_parent_loss, start_socket,
     },
     peers::Peers,
     *,
@@ -20,6 +20,88 @@ const EXIT_WAIT: Duration = Duration::from_secs(30);
 // Allow 1.010 s for the identity allowance and 10 s for the witness before the fence.
 const IDLE_PROBE_WINDOW: Duration = Duration::from_secs(13);
 const PARENT_LOSS: &str = "mount::tests::kernel::lab_shutdown::parent_loss_inside_namespace";
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn mount_lab_clean_unmount_reaps_child_and_detaches() {
+    let fixture = Fixture::new();
+    let peers = Peers::start();
+    let parent = start_socket(&fixture, &peers, "lab-parent");
+    let pid = witnessed_pid(&fixture, "child-pid");
+    fixture.unmount(&[]);
+    let output = output_for(parent, EXIT_WAIT);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    observe_detached_before_end(&fixture).unwrap();
+    assert!(
+        process_ended(pid),
+        "clean parent returned with child {pid} present"
+    );
+    peers.assert_quiet(None);
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn mount_lab_watcher_failure_serves_nothing() {
+    let fixture = Fixture::new();
+    let peers = Peers::start();
+    for (action, watchers) in [
+        ("lab-parent-limit-one", 0),
+        ("lab-parent-limit-two", 1),
+        ("lab-parent-limit-three", 2),
+    ] {
+        // No request is launched, and serve_lab (which starts the helper) is
+        // never entered. The two successful watchers remain on their waits.
+        let parent = launch_socket(&fixture, &peers, action);
+        let output = output_for(parent, WITNESS_WAIT);
+        assert_eq!(output.status.code(), Some(2), "{action}: {output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        let tasks = fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap();
+        assert_eq!(tasks.lines().count(), watchers + 1, "{action}: {tasks}");
+        assert_eq!(
+            tasks.lines().any(|s| s == "mount-parent"),
+            watchers >= 1,
+            "{action}: {tasks}"
+        );
+        assert_eq!(
+            tasks.lines().any(|s| s == "mount-mark"),
+            watchers == 2,
+            "{action}: {tasks}"
+        );
+        let status = fs::read_to_string(fixture.signals.join("watcher-status")).unwrap();
+        assert!(
+            status.lines().any(|line| line
+                .strip_prefix("Uid:")
+                .is_some_and(|ids| ids.split_whitespace().all(|id| id == UID.to_string()))),
+            "{status}"
+        );
+        println!("{action}: {tasks}{status}");
+        if watchers < 2 {
+            assert!(
+                diagnostic.contains("watcher startup refused:")
+                    && diagnostic.contains("(os error 11)"),
+                "{action}: {diagnostic}"
+            );
+        } else {
+            assert!(
+                diagnostic.contains("watcher control: both started"),
+                "{diagnostic}"
+            );
+        }
+        assert!(
+            !fixture.signals.join("child-pid").exists(),
+            "{action}: startup returned"
+        );
+        assert_eq!(
+            peers.packet_count(),
+            0,
+            "{action}: peer traffic during refused startup"
+        );
+        assert!(
+            !is_mounted(&fixture.mount).unwrap(),
+            "{action}: mount still present after failed startup"
+        );
+    }
+}
 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
