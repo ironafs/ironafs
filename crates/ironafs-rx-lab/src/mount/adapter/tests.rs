@@ -1401,6 +1401,45 @@ fn f97e_failed_original_write_is_not_an_owner_refusal() {
 }
 
 #[test]
+fn f97c_an_already_latched_stop_takes_no_further_request() {
+    let clock = SeededClock::from_seed(4);
+    let closed = AtomicUsize::new(0);
+    let link = IdleLink {
+        models: Some(ModelLink::new(Models::new().unwrap())),
+        clock: &clock,
+        waits: VecDeque::from([(
+            Duration::ZERO,
+            WaitMount::Ready {
+                device: DEVICE_HINT,
+                udp: MountEvents::default(),
+                stop_byte: true,
+            },
+        )]),
+        closed: &closed,
+        advance_on_close: Duration::from_secs(21),
+        late_read: None,
+        claim_input: None,
+    };
+    let device = Script::new([frame(1, 2, 1, b"one\0")]);
+    with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
+        let mut runner = start(owner, model_config(UID), None, random).unwrap();
+        assert_eq!(
+            runner.idle(IdleProbe::First),
+            LoopStep::Stop(StopCause::Signal)
+        );
+        // Exercise the defensive arrival refusal as well as the normal loop,
+        // which never asks for another frame once it observes that stop.
+        assert_eq!(runner.arrive(RequestId(2)).unwrap_err(), VfsError::Stale);
+        let ended = run_idle(&device, runner, IdleLink::close).unwrap();
+        assert_eq!(ended.stopped.cause, StopCause::Signal);
+        assert_eq!(ended.stopped.error, None);
+    });
+    assert_eq!(closed.load(Ordering::Relaxed), 1);
+    assert_eq!(lock(&device.frames).len(), 2);
+    assert_eq!(lock(&device.writes).len(), 0);
+}
+
+#[test]
 fn f97c_adapter_keeps_the_cause_selected_before_the_stop_hook() {
     for before in [false, true] {
         let clock = SeededClock::from_seed(4);

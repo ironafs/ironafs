@@ -73,7 +73,7 @@ fn received(input: &Receive) -> (bool, Option<u8>, Option<u8>) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StopKind {
-    World,
+    World { receive_allowed: bool },
     Ordinary,
     Terminal,
     Cutoff,
@@ -182,8 +182,8 @@ fn claimed_write(tail: &[Observation], id: u64) -> Result<Option<ResultCode>, Vi
             {
                 return Ok(Some(code));
             }
-            Cutoff => return Ok(None),
-            Request(_) | NoReply(_) | CoreEntered | Checking | Claimed | ErrorClaimed
+            Cutoff if serial => return Ok(None),
+            Cutoff | Request(_) | NoReply(_) | CoreEntered | Checking | Claimed | ErrorClaimed
             | Write(..) => break,
             Sample(_) | WorldSample(_) | OwnerSampleFailed | WorldSampleFailed | Stop
             | TerminalStop | WorldStop | Queued(_) | Drop(_) => {}
@@ -311,7 +311,18 @@ impl Submission {
         if self.stop_observed() || self.requests.open.is_some() || self.authorised {
             return Err(Violation::RequestJournal(id));
         }
+        if let Some(StopKind::World { receive_allowed }) = &mut self.stop
+            && !std::mem::take(receive_allowed)
+        {
+            return Err(Violation::RequestJournal(id));
+        }
         Ok(())
+    }
+
+    fn world_stop(&mut self) {
+        self.stop.get_or_insert(StopKind::World {
+            receive_allowed: !self.authorised && self.requests.open.is_none(),
+        });
     }
 
     fn discard_opening(&mut self, evidence: &mut Evidence) -> Result<(), Violation> {
@@ -340,22 +351,29 @@ impl Submission {
         required: u8,
     ) -> Result<Option<(u64, u8)>, Violation> {
         let id = self.requests.id()?;
-        if matches!(self.stop, Some(StopKind::Terminal | StopKind::Cutoff)) {
+        if self.stop_observed() {
             return Err(Violation::RequestJournal(id));
         }
-        let Some(code) = claimed_write(tail, id)? else {
-            return Ok(None);
-        };
-        let device_error = matches!(code, ResultCode::DeviceError(_));
-        if error_only && !device_error
-            || matches!(code, ResultCode::DeviceError(0) | ResultCode::DriverSuccess)
-            || (self.requests.entered || device_error) && self.requests.checked.is_none()
-            || device_error && self.stop.is_some()
+        let code = claimed_write(tail, id)?;
+        let abandoned = code.is_none();
+        let device_error = matches!(code, Some(ResultCode::DeviceError(_)));
+        if error_only && !abandoned && !device_error
+            || matches!(
+                code,
+                Some(ResultCode::DeviceError(0) | ResultCode::DriverSuccess)
+            )
+            || (self.requests.entered || device_error || abandoned)
+                && self.requests.checked.is_none()
+            || (device_error || abandoned) && self.stop.is_some()
         {
             return Err(Violation::RequestJournal(id));
         }
         let live = self.requests.finish(id, now)? && self.stop.is_none();
-        let version = evidence.claim(id, code, live, now, required, self.requests.checked)?;
+        let version = match code {
+            Some(code) => evidence.claim(id, code, live, now, required, self.requests.checked)?,
+            None if live => None,
+            None => return Err(Violation::StaleClaim(id)),
+        };
         self.authorised = true;
         Ok(version.map(|version| (id, version)))
     }
@@ -413,9 +431,7 @@ pub fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
             Observation::Empty if !socket.is_empty() => return Err(Violation::SocketJournal),
             Observation::Empty => evidence.empty = now.map(|stamp| (at, stamp)),
             Observation::Queued(input) => socket.push_back(input),
-            Observation::WorldStop => {
-                submission.stop.get_or_insert(StopKind::World);
-            }
+            Observation::WorldStop => submission.world_stop(),
             Observation::Stop => submission.ordinary_stop(),
             Observation::Cutoff => submission.stop = Some(StopKind::Cutoff),
             Observation::WorldSampleFailed => {

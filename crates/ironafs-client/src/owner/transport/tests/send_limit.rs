@@ -827,7 +827,7 @@ fn lab_mount_deadline_and_outgoing_poll_use_the_earlier_bound() {
             .mount_ingress(ironafs_vfs::RequestId(1), flag.clone(), duration)
             .unwrap();
         assert_eq!(
-            deadline.boot_at().unwrap().instant(),
+            deadline.unwrap().boot_at().unwrap().instant(),
             BootInstant::from_nanos(expected)
         );
     }

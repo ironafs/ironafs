@@ -27,13 +27,37 @@ enum Scenario {
     Clean,
     Results,
     ArrivalOverflow,
-    ArrivalStop(bool),
+    Arrival { handle: bool, action: ArrivalAction },
     Deadline,
     Gap,
     Doubt,
     ClockFailure,
     Break,
     Signal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArrivalAction {
+    Stop {
+        sample: u8,
+        expired: bool,
+    },
+    Overflow {
+        stop_sample: Option<u8>,
+        fault_on_close: bool,
+    },
+    Fault {
+        sample: u8,
+    },
+}
+
+impl Scenario {
+    fn arrival_target(self) -> Option<u64> {
+        match self {
+            Self::Arrival { handle, .. } => Some(if handle { READ } else { 2 }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -130,7 +154,7 @@ impl JournalClock<'_> {
             Scenario::Clean
             | Scenario::Results
             | Scenario::ArrivalOverflow
-            | Scenario::ArrivalStop(_)
+            | Scenario::Arrival { .. }
             | Scenario::Break
             | Scenario::Signal => (),
         }
@@ -152,20 +176,27 @@ impl Clock for JournalClock<'_> {
 
     fn sample(&self) -> Result<Stamp, ClockError> {
         let mut journal = lock(self.journal);
-        if let Scenario::ArrivalStop(expired) = self.scenario {
-            match journal.arrival_samples.take() {
-                Some(0) => {
-                    if expired {
+        let mut sample = self.clock.sample();
+        match journal.arrival_samples.take() {
+            Some(0) => match self.scenario {
+                Scenario::Arrival {
+                    action: ArrivalAction::Fault { .. },
+                    ..
+                } => {
+                    sample = Err(ClockError::new(ClockKind::Boot));
+                }
+                Scenario::Arrival { action, .. } => {
+                    if matches!(action, ArrivalAction::Stop { expired: true, .. }) {
                         self.clock.suspend(Duration::from_secs(21)).unwrap();
                     }
                     self.stop.fire();
                     journal.trace.push(Observation::WorldStop);
                 }
-                Some(left) => journal.arrival_samples = Some(left - 1),
-                None => {}
-            }
+                _ => {}
+            },
+            Some(left) => journal.arrival_samples = Some(left - 1),
+            None => {}
         }
-        let sample = self.clock.sample();
         if sample.is_err() && self.scenario == Scenario::ClockFailure {
             self.clock.set_failing(ClockKind::Boot, false);
         }
@@ -315,8 +346,23 @@ impl Device for JournalDevice<'_> {
         }
         let bytes = &bytes[..size];
         let id = word64(bytes, 8);
-        if matches!(self.clock.scenario, Scenario::ArrivalStop(_)) && id == 2 {
-            journal.arrival_samples = Some(1);
+        if let Scenario::Arrival { action, .. } = self.clock.scenario
+            && self.clock.scenario.arrival_target() == Some(id)
+        {
+            journal.arrival_samples = match action {
+                ArrivalAction::Stop { sample, .. } | ArrivalAction::Fault { sample } => {
+                    Some(sample)
+                }
+                ArrivalAction::Overflow { stop_sample, .. } => {
+                    let boot = self.clock.clock.boot().unwrap();
+                    let near_end = BootInstant::from_nanos(u64::MAX - 10_000_000_000);
+                    self.clock
+                        .clock
+                        .suspend(near_end.checked_duration_since(boot).unwrap())
+                        .unwrap();
+                    stop_sample
+                }
+            };
         }
         if self.clock.scenario == Scenario::ArrivalOverflow && id == 2 {
             let boot = self.clock.clock.boot().unwrap();
@@ -388,9 +434,11 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
         ]);
     } else if matches!(
         scenario,
-        Scenario::ArrivalOverflow | Scenario::ArrivalStop(_)
+        Scenario::ArrivalOverflow | Scenario::Arrival { handle: false, .. }
     ) {
         frames.truncate(1);
+    } else if matches!(scenario, Scenario::Arrival { handle: true, .. }) {
+        frames.push(frame(15, READ, 2, &read_body(1, 0, 1)));
     } else {
         frames.extend([
             frame(15, READ, 2, &read_body(1, 0, 1)),
@@ -435,7 +483,22 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
         if scenario == Scenario::ArrivalOverflow {
             run(&device, &mut runner).unwrap();
         } else {
-            run_idle(&device, runner, |link| link.models = None).unwrap();
+            run_idle(&device, runner, |link| {
+                link.models = None;
+                if matches!(
+                    link.clock.scenario,
+                    Scenario::Arrival {
+                        action: ArrivalAction::Overflow {
+                            fault_on_close: true,
+                            ..
+                        },
+                        ..
+                    }
+                ) {
+                    link.clock.clock.set_failing(ClockKind::Boot, true);
+                }
+            })
+            .unwrap();
         }
         Ok(())
     })
@@ -529,7 +592,24 @@ fn check_target(scenario: Scenario) -> Journal {
         Scenario::Clean => &[0, 0, 0, 0, 0],
         Scenario::Results => &[0, 0, 0, 0, 0, -2, -30, -95, 0, -116, 0, -13],
         Scenario::ArrivalOverflow => &[0, -110],
-        Scenario::ArrivalStop(expired) => &[0, if expired { -110 } else { -4 }],
+        Scenario::Arrival { handle, action } => {
+            let mut expected = vec![0; if handle { 3 } else { 1 }];
+            match action {
+                ArrivalAction::Stop { expired: false, .. } => expected.push(-4),
+                ArrivalAction::Stop { expired: true, .. }
+                | ArrivalAction::Overflow {
+                    fault_on_close: false,
+                    ..
+                } => expected.push(-110),
+                ArrivalAction::Fault { .. }
+                | ArrivalAction::Overflow {
+                    fault_on_close: true,
+                    ..
+                } => {}
+            }
+            assert_eq!(statuses, expected, "{scenario:?}");
+            return journal;
+        }
         Scenario::Gap | Scenario::Break => &[0, 0, 0, -116, 0],
         Scenario::Deadline | Scenario::Doubt => &[0, 0, 0, -110, 0],
         Scenario::ClockFailure => &[0, 0, 0],
@@ -540,12 +620,69 @@ fn check_target(scenario: Scenario) -> Journal {
 }
 
 #[test]
+fn f97c_stop_during_arrival_sample_keeps_the_arrival_deadline() {
+    for expired in [false, true] {
+        check_arrival(
+            ArrivalAction::Stop { sample: 0, expired },
+            StopCause::Signal,
+        );
+    }
+}
+
+#[test]
 fn f97c_stop_during_deadline_construction_keeps_the_arrival_deadline() {
     for expired in [false, true] {
-        let journal = check_target(Scenario::ArrivalStop(expired));
-        assert_eq!(journal.stopped, Some(StopCause::Signal));
-        assert_eq!(journal.calls[&2], []);
-        assert!(journal.checks.is_empty());
+        check_arrival(
+            ArrivalAction::Stop { sample: 1, expired },
+            StopCause::Signal,
+        );
+    }
+}
+
+#[test]
+fn f97c_arrival_overflow_survives_an_ordinary_stop() {
+    for stop_sample in [None, Some(0), Some(1), Some(2)] {
+        let cause = if stop_sample.is_some() {
+            StopCause::Signal
+        } else {
+            StopCause::DeviceEnd
+        };
+        check_arrival(
+            ArrivalAction::Overflow {
+                stop_sample,
+                fault_on_close: false,
+            },
+            cause,
+        );
+    }
+}
+
+#[test]
+fn f96a_failed_ingress_samples_suppress_the_owed_reply() {
+    for sample in [0, 1] {
+        check_arrival(ArrivalAction::Fault { sample }, StopCause::ClockFailed);
+    }
+}
+
+#[test]
+fn f96a_overflow_still_checks_the_clock_after_closing() {
+    check_arrival(
+        ArrivalAction::Overflow {
+            stop_sample: Some(1),
+            fault_on_close: true,
+        },
+        StopCause::ClockFailed,
+    );
+}
+
+fn check_arrival(action: ArrivalAction, cause: StopCause) {
+    for handle in [false, true] {
+        let scenario = Scenario::Arrival { handle, action };
+        let journal = check_target(scenario);
+        let id = scenario.arrival_target().unwrap();
+        assert_eq!(journal.stopped, Some(cause));
+        assert_eq!(journal.calls[&id], []);
+        assert!(!journal.checks.contains_key(&id));
     }
 }
 

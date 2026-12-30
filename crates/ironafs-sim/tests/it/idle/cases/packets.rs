@@ -60,6 +60,7 @@ fn f92_clean_opening_repeat_discards_only_the_crossed_ticket() {
     owner.wire.push(changed);
     stage(&mut owner);
     assert_eq!(owner.staged(), Some(ResultCode::Stale));
+    owner.wire.advance(Duration::from_secs(19));
     owner.repeat_opening();
     assert_eq!(owner.boot_deadline(), deadline);
     stage(&mut owner);

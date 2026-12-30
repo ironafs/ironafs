@@ -139,16 +139,17 @@ impl<D: crate::Datagram> Owner<'_, D> {
         arrival: Stamp,
         duration: Duration,
     ) -> Result<(Option<Deadline>, Stamp), NotSentCause> {
-        self.sample_deadline(kind, arrival, duration, false)
+        let (deadline, stamp) = self.sample_deadline(kind, arrival, duration)?;
+        self.finish_deadline_sample(stamp)?;
+        Ok((deadline, stamp))
     }
 
-    /// Mount ingress keeps a constructed deadline only to settle an owed reply.
+    /// Builds the deadline and accounts for time before checking admission.
     pub(super) fn sample_deadline(
         &mut self,
         kind: ClockKind,
         arrival: Stamp,
         duration: Duration,
-        keep_on_ordinary_stop: bool,
     ) -> Result<(Option<Deadline>, Stamp), NotSentCause> {
         struct Start {
             arrival: Stamp,
@@ -172,14 +173,15 @@ impl<D: crate::Datagram> Owner<'_, D> {
                 return Err(NotSentCause::ClockFailed);
             }
         };
-        if self.stop_work() {
-            if !keep_on_ordinary_stop || self.terminal() {
-                return Err(self.deadline_stop().unwrap_or(NotSentCause::Closed));
-            }
-        } else {
-            let _ = self.acceptor.tick_doubt(stamp);
-        }
         Ok((deadline, stamp))
+    }
+
+    pub(super) fn finish_deadline_sample(&mut self, stamp: Stamp) -> Result<(), NotSentCause> {
+        if self.stop_work() {
+            return Err(self.deadline_stop().unwrap_or(NotSentCause::Closed));
+        }
+        let _ = self.acceptor.tick_doubt(stamp);
+        Ok(())
     }
 }
 

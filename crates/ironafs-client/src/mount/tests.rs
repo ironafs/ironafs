@@ -209,13 +209,10 @@ fn f85_kind_prefix_requires_one_valid_call_on_a_held_page() {
     let now = clock.sample().unwrap();
     let mut active = ActiveRequest {
         id: RequestId(5),
-        deadline: crate::time::deadline_after(
-            &clock,
-            ironafs_time::ClockKind::Boot,
-            &now,
-            REQUEST_TIME,
-        )
-        .unwrap(),
+        deadline: Some(
+            crate::time::deadline_after(&clock, ironafs_time::ClockKind::Boot, &now, REQUEST_TIME)
+                .unwrap(),
+        ),
         stage: Stage::Answered {
             local_refusal: false,
         },

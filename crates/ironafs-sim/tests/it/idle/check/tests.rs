@@ -87,6 +87,8 @@ fn oracle_claim_boundaries() {
             trace.push(Write(1, code, written));
             let expected = if accepted {
                 Ok(vec![])
+            } else if bad("stop") {
+                Err(Violation::RequestJournal(1))
             } else {
                 Err(Violation::StaleClaim(1))
             };
@@ -363,6 +365,11 @@ fn oracle_uses_the_claim_boundary_for_stop_and_deadline() {
     case();
     let due = REQUEST_TIME.as_nanos().try_into().unwrap();
     for after_claim in [Stop, time(due)] {
+        let failure = if matches!(after_claim, Stop) {
+            Violation::RequestJournal(1)
+        } else {
+            Violation::StaleClaim(1)
+        };
         let mut trace = [
             time(0),
             Request(1),
@@ -380,7 +387,7 @@ fn oracle_uses_the_claim_boundary_for_stop_and_deadline() {
         assert_eq!(check(&trace), Ok(vec![]));
         let at = trace.len() - 3;
         trace.swap(at, at + 1);
-        assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
+        assert_eq!(check(&trace), Err(failure));
     }
 }
 
@@ -406,6 +413,59 @@ fn oracle_claim_is_one_step() {
 }
 
 #[test]
+fn oracle_world_stop_allows_only_one_receive_already_in_hand() {
+    case();
+    assert_eq!(check(&[WorldStop, NoReply(1), Stop]), Ok(vec![]));
+    let local = Write(1, ResultCode::DriverSuccess, true);
+    for trace in [
+        vec![WorldStop, NoReply(1), WorldStop, NoReply(2)],
+        vec![WorldStop, Request(1), local.clone(), Request(2)],
+        vec![Request(1), WorldStop, local, NoReply(2)],
+    ] {
+        assert_eq!(
+            check(&trace),
+            Err(Violation::RequestJournal(2)),
+            "{trace:?}"
+        );
+    }
+    let mut claimed = drained_request();
+    claimed.extend([Claimed, WorldStop, Write(1, ResultCode::Value(0), true)]);
+    assert_eq!(check(&claimed), Ok(vec![]));
+    claimed.push(NoReply(2));
+    assert_eq!(check(&claimed), Err(Violation::RequestJournal(2)));
+}
+
+#[test]
+fn oracle_no_result_can_be_newly_claimed_after_observed_stop() {
+    case();
+    for kind in [
+        ResultCode::Interrupted,
+        ResultCode::TimedOut,
+        ResultCode::Stale,
+        ResultCode::Released,
+        ResultCode::SocketGap,
+        ResultCode::Value(0),
+        ResultCode::Absent(0),
+        ResultCode::Unversioned,
+        ResultCode::Access,
+        ResultCode::Local(-5),
+        ResultCode::Error(-5),
+        ResultCode::DeviceError(-4),
+    ] {
+        let mut trace = drained_request();
+        trace.extend([Stop, Claimed, Write(1, kind, true)]);
+        assert_eq!(check(&trace), Err(Violation::RequestJournal(1)), "{kind:?}");
+    }
+    for kind in [ResultCode::Interrupted, ResultCode::DeviceError(-4)] {
+        let write = Write(1, kind, true);
+        let mut trace = drained_request();
+        trace.extend([Claimed, Stop, write.clone()]);
+        assert_eq!(check(&trace), Ok(vec![]));
+        assert_eq!(check(&[Request(1), CoreEntered, Stop, write]), Ok(vec![]));
+    }
+}
+
+#[test]
 fn oracle_cutoff_ends_an_outstanding_claim_without_a_write() {
     case();
     let mut trace = drained_request();
@@ -413,6 +473,34 @@ fn oracle_cutoff_ends_an_outstanding_claim_without_a_write() {
     assert_eq!(check(&trace), Ok(vec![]));
     trace.push(Write(1, ResultCode::Value(0), true));
     assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+}
+
+#[test]
+fn oracle_cutoff_can_abandon_only_an_ordered_live_claim() {
+    case();
+    for claim in [Claimed, ErrorClaimed] {
+        let mut trace = drained_request();
+        trace.extend([claim.clone(), Cutoff]);
+        assert_eq!(check(&trace), Ok(vec![]));
+
+        let mut unchecked = trace.clone();
+        unchecked.retain(|event| !matches!(event, Checking));
+        assert_eq!(check(&unchecked), Err(Violation::RequestJournal(1)));
+
+        for stop in [Stop, WorldStop] {
+            let mut stopped = drained_request();
+            stopped.extend([stop, claim.clone(), Cutoff]);
+            assert_eq!(check(&stopped), Err(Violation::RequestJournal(1)));
+        }
+
+        let mut late = drained_request();
+        late.extend([time(20_000_000_000), claim.clone(), Cutoff]);
+        assert_eq!(check(&late), Err(Violation::StaleClaim(1)));
+
+        let mut sent = drained_request();
+        sent.extend([claim, Sent, Cutoff]);
+        assert_eq!(check(&sent), Err(Violation::RequestJournal(1)));
+    }
 }
 
 #[test]
@@ -501,31 +589,30 @@ fn oracle_discards_one_crossed_opening_without_refreshing_the_deadline() {
     clean.push(DiscardFileAttempt);
     assert_eq!(check(&clean), Err(Violation::RequestJournal(1)));
 
+    let due = REQUEST_TIME.as_nanos().try_into().unwrap();
     let mut repeat = start.to_vec();
-    repeat.extend([Route, DiscardFileAttempt, Empty, Handed(1, 1)]);
+    repeat.extend([
+        Route,
+        time(due - 250_000_000),
+        DiscardFileAttempt,
+        Empty,
+        Handed(1, 1),
+    ]);
     let mut twice = repeat.clone();
     twice.extend([Route, DiscardFileAttempt]);
     assert_eq!(check(&twice), Err(Violation::RequestJournal(1)));
 
-    let mut late = repeat.clone();
-    late.extend([
-        Checking,
-        time(20_000_000_000),
-        Empty,
-        time(20_000_000_000),
-        Claimed,
-        Write(1, ResultCode::Value(1), true),
-    ]);
-    assert_eq!(check(&late), Err(Violation::StaleClaim(1)));
-
-    repeat.extend([
-        Checking,
-        Empty,
-        time(0),
-        Claimed,
-        Write(1, ResultCode::Value(1), true),
-    ]);
-    assert_eq!(check(&repeat), Ok(vec![]));
+    for (claim_time, expected) in [(due - 1, Ok(vec![])), (due, Err(Violation::StaleClaim(1)))] {
+        let mut trace = repeat.clone();
+        trace.extend([
+            Checking,
+            Empty,
+            time(claim_time),
+            Claimed,
+            Write(1, ResultCode::Value(1), true),
+        ]);
+        assert_eq!(check(&trace), expected, "claim at {claim_time}");
+    }
 }
 
 #[test]
@@ -538,14 +625,7 @@ fn oracle_requires_a_live_claim_for_unversioned_server_results() {
             Err(Violation::RequestJournal(2))
         );
         assert_eq!(
-            check(&[
-                time(0),
-                Request(2),
-                Stop,
-                time(25_000_000_000),
-                Claimed,
-                write
-            ]),
+            check(&[time(0), Request(2), time(25_000_000_000), Claimed, write]),
             Err(Violation::StaleClaim(2))
         );
     }

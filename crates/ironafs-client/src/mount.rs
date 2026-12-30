@@ -136,7 +136,8 @@ pub struct MountRunner<'a, 'owner, D> {
 
 struct ActiveRequest {
     id: RequestId,
-    deadline: Deadline,
+    // Overflow still owes TimedOut, including through Closing.
+    deadline: Option<Deadline>,
     stage: Stage,
     check: Option<ReadFence>,
     page: Option<Vec<FileId>>,
@@ -223,6 +224,10 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         let (ingress, deadline) = owner
             .mount_ingress(RequestId(0), cancel.clone(), REQUEST_TIME)
             .map_err(error::not_sent)?;
+        if owner.stopped().is_some() {
+            return Err(VfsError::Stale);
+        }
+        let deadline = deadline.ok_or(VfsError::TimedOut)?;
         let request = config.listing_request(deadline, ingress.cancel);
         let root = if let Some(second) = second_volume {
             owner
@@ -294,8 +299,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     ///
     /// Returns `TimedOut` when no deadline can be built, `Busy` if a request
     /// still occupies the slot, or `Stale` after the runner has stopped.
-    /// A stop during deadline construction refuses work and retains the
-    /// request for shutdown to settle.
+    /// After a successful arrival sample, an ordinary stop or overflow
+    /// refuses work and leaves the request available for settlement.
     pub fn arrive(&mut self, id: RequestId) -> Result<Ingress, VfsError> {
         if self.stop || self.settlement_failed || self.stopped.is_some() {
             self.discard_request();
@@ -313,7 +318,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         self.request = Some(ActiveRequest {
             id,
             deadline,
-            stage: if stopped {
+            stage: if stopped || deadline.is_none() {
                 Stage::CheckStopped
             } else {
                 Stage::Arrived
@@ -322,10 +327,11 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             page: None,
             stop_deadline: None,
         });
-        if stopped {
-            return Err(VfsError::Interrupted);
+        match deadline {
+            None => Err(VfsError::TimedOut),
+            Some(_) if stopped => Err(VfsError::Interrupted),
+            Some(_) => Ok(ingress),
         }
-        Ok(ingress)
     }
 
     /// Attests the current request's caller.
@@ -361,9 +367,10 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 self.discard_request();
                 return Err(VfsError::Stale);
             }
-            let request = self
-                .config
-                .listing_request(active.deadline, self.cancel.clone());
+            let request = self.config.listing_request(
+                active.deadline.ok_or(VfsError::TimedOut)?,
+                self.cancel.clone(),
+            );
             let (outcome, check, local) = if envelope.binding != self.config.binding
                 || envelope.ingress.request != active.id
             {
@@ -412,14 +419,13 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// Returns a local kind-call refusal for the driver to hold as an error.
     pub fn directory_kinds(&mut self, count: usize) -> Result<Vec<Option<NodeKind>>, VfsError> {
         let active = self.request.as_mut().ok_or(VfsError::Protocol)?;
+        let deadline = active.deadline.ok_or(VfsError::Protocol)?;
         let ids = active.take_kind_prefix(count)?;
         let tickets = match active.check.as_ref().ok_or(VfsError::Protocol)? {
             ReadFence::Legacy(check) => check.kind_tickets(),
             ReadFence::Crossing(check, ..) => check.kind_tickets(),
         };
-        let (kinds, refusal) = self
-            .owner
-            .page_kinds(&ids, tickets, active.deadline, &self.cancel);
+        let (kinds, refusal) = self.owner.page_kinds(&ids, tickets, deadline, &self.cancel);
         if let Some(cause) = refusal {
             return Err(error::not_sent(cause));
         }
@@ -456,6 +462,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
 
     fn validate_held(&mut self, held: HeldReply) -> Result<(), VfsError> {
         let active = self.request.as_mut().ok_or(VfsError::TimedOut)?;
+        let deadline = active.deadline.ok_or(VfsError::TimedOut)?;
         let stage = core::mem::replace(&mut active.stage, Stage::CheckedReplacement);
         let check = active.check.take();
         let mut deadline_checked = false;
@@ -476,7 +483,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                     self.owner
                         .check_crossing(
                             check,
-                            (active.deadline, &mut deadline_checked),
+                            (deadline, &mut deadline_checked),
                             (self.config.volume, second),
                             *address,
                             &crate::owner::CrossingClaim {
@@ -493,7 +500,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                 }
                 _ => self
                     .owner
-                    .claim_deadline(active.deadline)
+                    .claim_deadline(deadline)
                     .map_err(error::publish_error)
                     .and(Err(VfsError::Stale)),
             },
@@ -501,7 +508,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             | (Stage::Arrived | Stage::Attested | Stage::AttestationFailed, HeldReply::Error, _) => {
                 let result = self
                     .owner
-                    .claim_deadline(active.deadline)
+                    .claim_deadline(deadline)
                     .map_err(error::publish_error);
                 deadline_checked = result.is_ok();
                 result
