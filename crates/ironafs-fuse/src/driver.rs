@@ -17,8 +17,9 @@ mod encoding;
 mod reader;
 
 pub use direct::{
-    Direct, DirectCore, DirectEnded, Held, IdleProbe, LoopStep, Settled, StopCause, Stopped,
-    serve_direct, serve_direct_blocking,
+    Direct, DirectCore, DirectEnded, DirectStorage, Held, IdleProbe, LoopStep, Settled, StopCause,
+    Stopped, serve_direct, serve_direct_blocking, serve_direct_blocking_prepared,
+    serve_direct_prepared,
 };
 
 #[cfg(test)]
@@ -182,6 +183,8 @@ pub struct Ended {
 pub enum DriverError {
     /// The core returned a root node id of zero, which FUSE reserves.
     InvalidRoot,
+    /// Fixed startup storage could not be funded or allocated.
+    Storage(ironafs_vfs::VfsError),
     /// Reading a request frame from the device failed.
     Receive(io::Error),
     /// Writing a reply frame to the device failed.
@@ -220,6 +223,7 @@ impl fmt::Display for DriverError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidRoot => formatter.write_str("attachment root node id must not be zero"),
+            Self::Storage(error) => write!(formatter, "fuse startup storage refused: {error}"),
             Self::Receive(error) => write!(formatter, "fuse device receive failed: {error}"),
             Self::Send(error) => write!(formatter, "fuse device send failed: {error}"),
             Self::ShortSend { expected, written } => {
@@ -251,6 +255,7 @@ impl Error for DriverError {
         match self {
             Self::Receive(error) | Self::Send(error) => Some(error),
             Self::Frame(error) => Some(error),
+            Self::Storage(error) => Some(error),
             Self::InitRefused { refused, .. } => Some(refused),
             Self::Finish(error) => Some(error),
             Self::InvalidRoot

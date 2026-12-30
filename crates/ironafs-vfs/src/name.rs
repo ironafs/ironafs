@@ -43,6 +43,16 @@ impl Name {
     /// [`NameError::TooLong`], [`NameError::Dot`], [`NameError::DotDot`],
     /// [`NameError::Slash`], [`NameError::Nul`].
     pub fn new(bytes: &[u8]) -> Result<Self, NameError> {
+        Self::check(bytes)?;
+        Ok(Self(bytes.to_vec()))
+    }
+
+    /// Checks raw component bytes without allocating a name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`].
+    pub fn check(bytes: &[u8]) -> Result<(), NameError> {
         if bytes.is_empty() {
             return Err(NameError::Empty);
         }
@@ -61,7 +71,7 @@ impl Name {
         if bytes.contains(&0) {
             return Err(NameError::Nul);
         }
-        Ok(Self(bytes.to_vec()))
+        Ok(())
     }
 
     /// The name's bytes.

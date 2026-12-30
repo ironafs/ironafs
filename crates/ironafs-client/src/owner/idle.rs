@@ -220,8 +220,11 @@ impl<D: Datagram> Owner<'_, D> {
     ///
     /// # Errors
     ///
-    /// Refuses a used owner, invalid service or failed initial sample.
+    /// Refuses a used or funded owner, invalid service or failed initial sample.
     pub fn with_idle_service(mut self, watch: WatchRef) -> Result<Self, NotSentCause> {
+        if self.kind_charge.is_some() {
+            return Err(NotSentCause::Admission);
+        }
         let Callbacks::Sponsored(_, procedures) = self.acceptor else {
             return Err(NotSentCause::Admission);
         };

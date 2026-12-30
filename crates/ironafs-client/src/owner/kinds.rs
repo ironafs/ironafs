@@ -6,6 +6,7 @@
 use core::time::Duration;
 use std::collections::VecDeque;
 
+use ironafs_budget::{Account, Allocation, ReserveError};
 use ironafs_proto::{FileId, ObjectKind, fs::InlineBulkStatus};
 use ironafs_rx::{
     NoReplyCause, NotSentCause, Peer, RpcError,
@@ -91,6 +92,11 @@ struct Record<'a> {
 pub(super) struct KindRecords<'a>(VecDeque<Record<'a>>);
 
 impl<'a> KindRecords<'a> {
+    pub(super) fn fixed(account: &Account) -> Result<(Self, Allocation<'_>), ReserveError> {
+        let (records, charge) = account.fixed_queue(RECORD_LIMIT)?;
+        Ok((Self(records), charge))
+    }
+
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }

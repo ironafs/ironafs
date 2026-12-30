@@ -211,7 +211,11 @@ fn f78_deferred_kind_retirement_keeps_every_last_check() {
         "reset",
     ] {
         with_prepared_directory_time(DirectoryRead::List, |time, owner, mut check| {
-            let link = owner.links[&check.tickets.last().unwrap().connection()];
+            let link = owner
+                .links
+                .get(&check.tickets.last().unwrap().connection())
+                .copied()
+                .unwrap();
             let connection = link.wire.handle;
             owner.defer_kind_failure(link, KindFailure::Silence, Some(time.sample().unwrap()));
             assert!(owner.machine.is_open(connection));
@@ -260,7 +264,11 @@ fn f78_deferred_kind_retirement_does_not_bypass_process_cutoff() {
     };
     for clock in [false, true] {
         with_prepared_directory_time(DirectoryRead::List, |time, owner, check| {
-            let link = owner.links[&check.tickets.last().unwrap().connection()];
+            let link = owner
+                .links
+                .get(&check.tickets.last().unwrap().connection())
+                .copied()
+                .unwrap();
             let now = time.sample().unwrap();
             owner.defer_kind_failure(link, KindFailure::Silence, Some(now));
             owner.send_limit = Some(

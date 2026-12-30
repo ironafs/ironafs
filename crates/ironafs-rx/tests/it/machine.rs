@@ -57,7 +57,7 @@ fn start(handle: ConnId, call: CallId) -> Start<'static> {
 
 #[derive(Default)]
 struct Script {
-    machine: Machine,
+    machine: Machine<'static>,
     notices: Vec<Notice>,
 }
 

@@ -322,7 +322,7 @@ fn owner_clock_steps_reach_both_roles_at_the_sample() {
                 owner.retire(fs).unwrap();
             }
             "dropped read" => {
-                let wire = owner.links[&fs].wire;
+                let wire = owner.links.get(&fs).copied().unwrap().wire;
                 owner.io.1 = Some(Received {
                     len: 20,
                     cut: true,
@@ -602,7 +602,11 @@ fn f96a_failed_deferred_record_sample_is_terminal() {
         .unwrap();
     let fs = open(&mut owner, Server::File);
     site.clock.set_failing(ClockKind::Boot, true);
-    owner.defer_kind_failure(owner.links[&fs], kinds::KindFailure::Silence, None);
+    owner.defer_kind_failure(
+        owner.links.get(&fs).copied().unwrap(),
+        kinds::KindFailure::Silence,
+        None,
+    );
     assert_eq!(owner.stopped(), Some(OwnerStop::ClockFailed));
 }
 
@@ -771,4 +775,32 @@ fn idle_selection_refuses_an_owner_that_only_sampled_time() {
             NotSentCause::Closed
         );
     }
+}
+
+#[test]
+fn funded_owner_keeps_charges_when_moved() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let site = Site::new();
+    let mut owner = site.owner().with_safety(&account).unwrap();
+    let before = account.reserved();
+    let moved = core::mem::replace(&mut owner, site.owner());
+    drop(owner);
+    assert!(before > 0);
+    assert_eq!(account.reserved(), before);
+    drop(moved);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn funded_owner_refuses_to_replace_its_callback_storage() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let site = Site::new();
+    let owner = site.owner().with_safety(&account).unwrap();
+    assert_eq!(
+        owner
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap_err(),
+        NotSentCause::Admission
+    );
+    assert_eq!(account.reserved(), 0);
 }

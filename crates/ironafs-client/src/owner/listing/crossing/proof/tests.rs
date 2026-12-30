@@ -160,10 +160,11 @@ fn prepared_operation(
     } else if !matches!(operation, CrossingOperation::ReadDirectory(Some(_))) {
         outcome.answer.unwrap();
     }
+    let mut sampled_owner = owner;
     if cancel_after_samples != 0 {
-        owner.clock = &clock;
+        sampled_owner.clock = &clock;
     }
-    verify(&mut owner, outcome.check.unwrap(), outcome.answer);
+    verify(&mut sampled_owner, outcome.check.unwrap(), outcome.answer);
 }
 
 fn queue_operation(
@@ -732,7 +733,7 @@ fn f78_crossing_claim_after_kind_retirement_still_checks_page_tickets() {
         prepared(|owner, mut check| {
             let connection = check.tickets.last().unwrap().connection();
             owner.defer_kind_failure(
-                owner.links[&connection],
+                owner.links.get(&connection).copied().unwrap(),
                 crate::owner::kinds::KindFailure::Silence,
                 Some(owner.clock.sample().unwrap()),
             );

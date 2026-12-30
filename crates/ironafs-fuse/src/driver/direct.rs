@@ -4,9 +4,9 @@
 //! Submission on one thread, with resources recorded after a whole device write.
 
 use ironafs_vfs::{
-    AccessMask, Attestation, BindingId, ByteRange, CallerCap, Completion, Cookie, Envelope,
-    Extensions, HandleCap, Ingress, ListingBudget, Name, NodeId, NodeKind, Open, RequestId,
-    VfsError,
+    AccessMask, Account, Allocation, Attestation, BindingId, ByteRange, CallerCap, Completion,
+    Cookie, Envelope, Extensions, HandleCap, Ingress, ListingBudget, Name, NodeId, NodeKind, Open,
+    PROCESS_BYTES, RequestId, ReserveError, VfsError,
 };
 
 use super::decision::{BindingOp, CallerOp, Decision, HandleOp, batch_forget, decide_request};
@@ -18,7 +18,7 @@ use super::{
 use crate::init::{InitRequest, Negotiated};
 use crate::reply::{InitAnswer, Reply, ReplyTo, shape};
 use crate::request::{DecodeError, Header, Malformed};
-use crate::session::Session;
+use crate::session::DirectSession;
 use crate::{Errno, Opcode, errno};
 
 #[cfg(test)]
@@ -278,6 +278,47 @@ pub trait DirectCore {
     fn stop(&mut self, cause: StopCause) -> Stopped;
 }
 
+/// The fixed storage for one serial direct mount.
+pub struct DirectStorage<'a> {
+    buffer: Vec<u8>,
+    session: DirectSession<'a>,
+    handles: Handles,
+    // Field drop order returns the charges after the storage.
+    _charges: [Allocation<'a>; 2],
+}
+
+impl core::fmt::Debug for DirectStorage<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("DirectStorage")
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> DirectStorage<'a> {
+    /// Allocates the receive buffer, pending tokens, terminal workspace and
+    /// driver handles before the core starts.
+    ///
+    /// # Errors
+    ///
+    /// Refuses startup on any layout, funding or allocation failure.
+    pub fn new(account: &'a Account) -> Result<Self, ReserveError> {
+        let mut receive = account.fixed_vec(RECEIVE_BUFFER_SIZE)?;
+        let session = DirectSession::new(account)?;
+        let handles = account.fixed_vec(MAX_HANDLES)?;
+        receive.0.resize(RECEIVE_BUFFER_SIZE, 0);
+        Ok(Self {
+            buffer: receive.0,
+            session,
+            handles: Handles {
+                entries: handles.0,
+                next: Some(1),
+            },
+            _charges: [receive.1, handles.1],
+        })
+    }
+}
+
 /// Serves an idle-service mount on the caller's thread.
 ///
 /// Each idle hint permits one nonblocking receive. Each request ends before
@@ -291,8 +332,31 @@ pub fn serve_direct(
     core: &mut (impl DirectCore + ?Sized),
     binding: BindingId,
 ) -> Result<DirectEnded, DriverError> {
-    let mut state = DirectState::new(core.root(), binding, true)?;
-    let mut buffer = vec![0; RECEIVE_BUFFER_SIZE];
+    let account = Account::new(PROCESS_BYTES);
+    let storage =
+        DirectStorage::new(&account).map_err(|error| DriverError::Storage(error.into()))?;
+    serve_direct_prepared(device, core, binding, storage)
+}
+
+/// Serves the idle loop with storage funded during composition.
+///
+/// # Errors
+///
+/// Returns a setup error if the core supplies an invalid root node.
+pub fn serve_direct_prepared(
+    device: &(impl Device + ?Sized),
+    core: &mut (impl DirectCore + ?Sized),
+    binding: BindingId,
+    storage: DirectStorage<'_>,
+) -> Result<DirectEnded, DriverError> {
+    // Bind receipts first so they are dropped after the storage.
+    let DirectStorage {
+        _charges,
+        mut buffer,
+        session,
+        handles,
+    } = storage;
+    let mut state = DirectState::new(core.root(), binding, true, session, handles)?;
     let mut probe = IdleProbe::First;
     let (cause, owed, in_hand, writes_accepted) = loop {
         device.waiting();
@@ -360,8 +424,31 @@ pub fn serve_direct_blocking(
     core: &mut (impl DirectCore + ?Sized),
     binding: BindingId,
 ) -> Result<Ended, DriverError> {
-    let mut state = DirectState::new(core.root(), binding, false)?;
-    let mut buffer = vec![0; RECEIVE_BUFFER_SIZE];
+    let account = Account::new(PROCESS_BYTES);
+    let storage =
+        DirectStorage::new(&account).map_err(|error| DriverError::Storage(error.into()))?;
+    serve_direct_blocking_prepared(device, core, binding, storage)
+}
+
+/// Serves the blocking loop with storage funded during composition.
+///
+/// # Errors
+///
+/// Returns a driver error for invalid setup, frame or device errors, or
+/// refused negotiation.
+pub fn serve_direct_blocking_prepared(
+    device: &(impl Device + ?Sized),
+    core: &mut (impl DirectCore + ?Sized),
+    binding: BindingId,
+    storage: DirectStorage<'_>,
+) -> Result<Ended, DriverError> {
+    let DirectStorage {
+        _charges,
+        mut buffer,
+        session,
+        handles,
+    } = storage;
+    let mut state = DirectState::new(core.root(), binding, false, session, handles)?;
     let reason = loop {
         let frame = match receive_frame(device, &mut buffer)? {
             Received::Frame(frame) => frame,
@@ -425,13 +512,6 @@ struct Handles {
 }
 
 impl Handles {
-    fn new() -> Self {
-        Self {
-            entries: Vec::with_capacity(MAX_HANDLES),
-            next: Some(1),
-        }
-    }
-
     fn reserve(&mut self) -> Option<u64> {
         if self.entries.len() == MAX_HANDLES {
             return None;
@@ -465,18 +545,24 @@ impl Handles {
     }
 }
 
-struct DirectState {
+struct DirectState<'a> {
     idle_service: bool,
     binding: BindingId,
     root: NodeId,
-    session: Session,
+    session: DirectSession<'a>,
     handles: Handles,
     offered: Option<crate::init::InitRequest>,
     negotiated: Option<Negotiated>,
 }
 
-impl DirectState {
-    fn new(root: NodeId, binding: BindingId, idle_service: bool) -> Result<Self, DriverError> {
+impl<'a> DirectState<'a> {
+    fn new(
+        root: NodeId,
+        binding: BindingId,
+        idle_service: bool,
+        session: DirectSession<'a>,
+        handles: Handles,
+    ) -> Result<Self, DriverError> {
         if root == NodeId(0) {
             return Err(DriverError::InvalidRoot);
         }
@@ -484,8 +570,8 @@ impl DirectState {
             idle_service,
             binding,
             root,
-            session: Session::new(),
-            handles: Handles::new(),
+            session,
+            handles,
             offered: None,
             negotiated: None,
         })
@@ -863,11 +949,9 @@ impl DirectState {
     }
 
     fn submit(&mut self, device: &(impl Device + ?Sized), reply: Reply) -> Result<(), DriverError> {
-        let bytes = self
-            .session
-            .finish(reply)
-            .map_err(|unfinished| DriverError::Finish(unfinished.error))?;
-        write_reply(device, &bytes)
+        self.session
+            .finish_with(reply, |bytes| write_reply(device, bytes))
+            .map_err(|unfinished| DriverError::Finish(unfinished.error))?
     }
     fn checked<'frame>(
         &self,

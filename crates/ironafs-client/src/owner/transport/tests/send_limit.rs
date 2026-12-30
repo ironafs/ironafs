@@ -5,17 +5,20 @@
 
 use core::net::{Ipv4Addr, SocketAddrV4};
 use std::{
+    cell::Cell,
     collections::VecDeque,
     io::ErrorKind,
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
+use ironafs_budget::Account;
 use ironafs_rx::{
     ConnId, NullClass,
     acceptor::{Acceptor, Procedure, Request},
     machine::Local,
     packet::{SendHeader, encode_request},
 };
+use ironafs_test_support::allocations::AllocationProbe;
 
 use super::*;
 use crate::{SendCutoff, SendLimit, owner::tests::Stop};
@@ -101,6 +104,7 @@ struct Script<'a> {
     refuse_at: Option<usize>,
     refused: usize,
     attempted: Vec<Vec<u8>>,
+    repeat_probe: Option<&'a Cell<Option<usize>>>,
 }
 
 impl Datagram for Script<'_> {
@@ -152,6 +156,19 @@ impl Datagram for Script<'_> {
         } else {
             after_sample.apply(self.site);
         }
+        if let Some(probe) = self.repeat_probe
+            && matches!(
+                out,
+                CheckedSend::Attempted {
+                    result: Io::Error(_),
+                    ..
+                }
+            )
+        {
+            // The fixture has recorded the first attempt. Observe the owner
+            // from here through refusal of the repeat and delivery of the result.
+            probe.set(Some(AllocationProbe::count()));
+        }
         out
     }
 }
@@ -165,6 +182,7 @@ fn owner(site: &Site, mark: BootInstant) -> Owner<'_, Script<'_>> {
         refuse_at: None,
         refused: 0,
         attempted: Vec::new(),
+        repeat_probe: None,
     })
     .with_send_limit(
         SendLimit::new(
@@ -441,7 +459,7 @@ fn lab_final_ack_checks_the_owner_and_socket_clock() {
         owner.turn();
         let mut reply = owner.io.attempted[0].clone();
         reply[21] = 4;
-        let wire = owner.links[&id].wire;
+        let wire = owner.links.get(&id).copied().unwrap().wire;
         let now = owner.clock.sample().unwrap();
         owner.step(
             Input::Read {
@@ -481,7 +499,7 @@ fn pace_ack_drops_on_would_block_and_retries_once_on_os_error() {
 
         let acks = &owner.io.attempted[1..];
         assert_eq!(acks.len(), attempts, "{result:?}");
-        let peer = owner.links[&id].wire.peer;
+        let peer = owner.links.get(&id).copied().unwrap().wire.peer;
         let check_ack = |bytes: &[u8], first, previous| {
             let frame = Frame::decode(bytes, peer).unwrap();
             let Body::Ack(ack) = frame.decode_body(NullClass).unwrap() else {
@@ -557,7 +575,7 @@ fn lab_refused_final_ack_ends_a_crossed_read_without_retrying() {
     owner.turn();
     let mut reply = owner.io.attempted[0].clone();
     reply[21] = 4;
-    let wire = owner.links[&id].wire;
+    let wire = owner.links.get(&id).copied().unwrap().wire;
     owner.io.input.push_back(queued_call(owner.local));
     owner.turn();
     let ticket = owner.active.as_ref().unwrap().ticket.as_ref().unwrap();
@@ -614,6 +632,7 @@ fn lab_attempted_answer_is_accounted_before_cutoff() {
     for idle in [true, false] {
         for result in [Io::Accepted(()), Io::Error(ErrorKind::Interrupted)] {
             let site = Site::new();
+            let clock = OnSample::at(&site, usize::MAX);
             let mut owner = owner(&site, MARK);
             owner.acceptor = Callbacks::Sponsored(Acceptor::new(ServiceId(1), PLAN).unwrap(), PLAN);
             if idle {
@@ -634,7 +653,6 @@ fn lab_attempted_answer_is_accounted_before_cutoff() {
             assert!(owner.acceptor.ready().is_some());
             // The latter two samples belong to the checked socket.
             let allowed = if idle { 3 } else { 5 };
-            let clock = OnSample::at(&site, usize::MAX);
             owner.clock = &clock;
             owner.io.outcomes.push_back(Attempt {
                 result,
@@ -951,18 +969,19 @@ fn lab_deadline_construction_checks_its_own_sample_before_returning_or_waiting()
             (Ok(doubtful), SendCutoff::Clock),
             (Err(ClockError::new(ClockKind::Boot)), SendCutoff::Clock),
         ] {
-            let mut owner = owner(&site, MARK);
+            let owner = owner(&site, MARK);
             let clock = OnSample {
                 sample_override: Some(sample),
                 ..OnSample::at(&site, 2)
             };
-            owner.clock = &clock;
+            let mut sampled_owner = owner;
+            sampled_owner.clock = &clock;
             stopped(
                 || {
                     if poll {
-                        let _ = owner.poll(flag.as_ref());
+                        let _ = sampled_owner.poll(flag.as_ref());
                     } else {
-                        let _ = owner.mount_ingress(
+                        let _ = sampled_owner.mount_ingress(
                             ironafs_vfs::RequestId(1),
                             flag.clone(),
                             Duration::from_secs(20),
@@ -1059,29 +1078,36 @@ fn lab_destination_refusal_is_terminal_without_counting_a_socket_error() {
 
 #[test]
 fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
+    AllocationProbe::verify();
     for idle in [false, true] {
+        let account = Account::new(ironafs_budget::PROCESS_BYTES);
         let site = Site::new();
+        let probe = Cell::new(None);
         let mut owner = owner(&site, MARK);
         if idle {
             owner = owner
                 .with_idle_service(std::sync::Arc::new(Flag::default()))
                 .unwrap();
         }
+        let mut owner = owner.with_safety(&account).unwrap();
         begin(&mut owner, Server::File, FILE);
         owner.io.refuse_at = Some(1);
+        owner.io.repeat_probe = Some(&probe);
         owner.io.outcomes.push_back(Attempt {
             result: Io::Error(ErrorKind::Interrupted),
             after: Change::None,
             after_sample: Change::None,
         });
+        let _ordinary = account
+            .reserve(account.ceiling() - account.reserved())
+            .unwrap();
         owner.turn();
+        let result = owner.take().unwrap();
+        AllocationProbe::unchanged(probe.get().unwrap());
         assert_eq!(owner.io.attempted.len(), 1);
         assert_eq!(owner.io.refused, 1);
         assert_eq!(owner.hints, 1);
-        assert_eq!(
-            owner.take().unwrap().unwrap_err(),
-            rpc(NotSentCause::Admission, true)
-        );
+        assert_eq!(result.unwrap_err(), rpc(NotSentCause::Admission, true));
     }
 }
 
@@ -1270,10 +1296,11 @@ fn check_idle_answer_boundary(guard: u64, socket: u64, sends: bool) {
         advance_at_trip: Some(Duration::from_millis(socket - guard)),
         ..OnSample::at(&site, 2)
     };
-    owner.clock = &clock;
-    owner.answer();
+    let mut sampled_owner = owner;
+    sampled_owner.clock = &clock;
+    sampled_owner.answer();
     assert_eq!(
-        owner.io.attempted.len(),
+        sampled_owner.io.attempted.len(),
         previous_attempts + usize::from(sends),
         "{guard} to {socket}"
     );
@@ -1281,7 +1308,7 @@ fn check_idle_answer_boundary(guard: u64, socket: u64, sends: bool) {
         clock.samples.load(Ordering::Relaxed),
         if sends { 4 } else { 2 }
     );
-    assert!(owner.acceptor.ready().is_none());
+    assert!(sampled_owner.acceptor.ready().is_none());
 }
 
 #[test]

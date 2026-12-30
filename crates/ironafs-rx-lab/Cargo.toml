@@ -14,6 +14,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ironafs-budget.workspace = true
 ironafs-client.workspace = true
 ironafs-config.workspace = true
 ironafs-fuse = { workspace = true, features = ["direct-mount"] }

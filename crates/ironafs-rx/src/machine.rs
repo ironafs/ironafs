@@ -4,9 +4,10 @@
 //! The outgoing call machine (rx.md, 5.6–5.7 and Q1). One owner
 //! supplies time, applies permits and resolves each prepared send.
 
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::VecDeque;
 use core::{mem, time::Duration};
 
+use ironafs_budget::{Account, Allocation, ReserveError, SortedMap};
 use ironafs_time::{AwakeInstant, BootInstant, MonotonicDeadline, Stamp};
 
 use crate::packet::{
@@ -121,23 +122,47 @@ struct QueuedAck {
 
 /// Bounded, deterministic state for one owner and one lab run.
 #[derive(Default)]
-pub struct Machine {
-    live: BTreeMap<u32, Connection>,
-    handles: BTreeMap<ConnId, u32>,
+pub struct Machine<'a> {
+    live: SortedMap<u32, Connection>,
+    handles: SortedMap<ConnId, u32>,
     // Includes the live pairs so retirement needs no allocation.
-    pairs: BTreeSet<(u32, u32)>,
+    pairs: SortedMap<(u32, u32), ()>,
     acks: VecDeque<QueuedAck>,
     action: Option<Send>,
     serial: u64,
     reads: usize,
     counts: Counts,
+    safety: Option<Allocation<'a>>,
 }
 
-impl Machine {
+impl<'a> Machine<'a> {
     /// Starts with no connections, reservations or work.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Funds and allocates the ACK queue before the owner starts.
+    /// The machine retains the receipt through teardown.
+    ///
+    /// # Errors
+    ///
+    /// Returns Busy if the queue is already allocated or the allocation is refused.
+    pub fn with_safety<'account>(
+        self,
+        account: &'account Account,
+    ) -> Result<Machine<'account>, ReserveError>
+    where
+        'a: 'account,
+    {
+        let mut machine: Machine<'account> = self;
+        if machine.safety.is_some() || machine.acks.capacity() != 0 {
+            return Err(ReserveError::Busy);
+        }
+        let (queue, charge) = account.fixed_queue(READ_BATCH + IDENTITIES)?;
+        machine.acks = queue;
+        machine.safety = Some(charge);
+        Ok(machine)
     }
 
     /// Returns the run's counters.
@@ -283,8 +308,16 @@ impl Machine {
             if epoch != 0
                 && id != 0
                 && !self.live.contains_key(&id)
-                && self.pairs.insert((epoch, id))
+                && !self.pairs.contains_key(&(epoch, id))
             {
+                if self.live.reserve_bounded(IDENTITIES).is_err()
+                    || self.handles.reserve_bounded(IDENTITIES).is_err()
+                    || self.pairs.reserve_bounded(IDENTITIES).is_err()
+                {
+                    self.counts.bound = self.counts.bound.saturating_add(1);
+                    return Err(OpenError::Bound);
+                }
+                self.pairs.insert((epoch, id), ());
                 self.handles.insert(open.handle, id);
                 self.live.insert(
                     id,
@@ -380,11 +413,11 @@ impl Machine {
         }
     }
 
-    fn lookup<'a>(
-        live: &'a mut BTreeMap<u32, Connection>,
+    fn lookup<'live>(
+        live: &'live mut SortedMap<u32, Connection>,
         local: Local,
         frame: Frame<'_>,
-    ) -> Result<&'a mut Connection, DropReason> {
+    ) -> Result<&'live mut Connection, DropReason> {
         let head = frame.header();
         live.get_mut(&head.connection)
             .filter(|conn| {
@@ -536,7 +569,7 @@ impl Machine {
     /// #![deny(unused_must_use)]
     /// use ironafs_rx::machine::{Machine, SendId, SendResult};
     ///
-    /// fn ignore_resolution(machine: &mut Machine, id: SendId, result: SendResult) {
+    /// fn ignore_resolution(machine: &mut Machine<'_>, id: SendId, result: SendResult) {
     ///     machine.sent(id, result, &mut |_| {});
     /// }
     /// ```
@@ -618,7 +651,7 @@ impl Machine {
     }
 }
 
-impl core::fmt::Debug for Machine {
+impl core::fmt::Debug for Machine<'_> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.debug_struct("Machine").finish_non_exhaustive()
     }

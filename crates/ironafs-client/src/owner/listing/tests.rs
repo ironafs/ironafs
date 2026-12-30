@@ -72,7 +72,7 @@ fn with_grant_check(
     call.planning = Some(&entry);
     let mut address = accepted_ticket(&mut owner, call);
     let fs = open(&mut owner, Server::File);
-    address.resolved = Some(owner.links[&fs].wire.peer);
+    address.resolved = Some(owner.links.get(&fs).copied().unwrap().wire.peer);
     let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
     let mut call = site.read(fs, Server::File, length);
     call.planning = Some(&plan);
@@ -88,7 +88,7 @@ fn with_grant_check(
     for ticket in &mut tickets[2..] {
         ticket.volume = Some(volume);
     }
-    let link = owner.links[&fs];
+    let link = owner.links.get(&fs).copied().unwrap();
     let location = Location {
         root: FileId {
             volume,

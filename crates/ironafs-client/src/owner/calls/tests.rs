@@ -40,7 +40,7 @@ fn publication_checks_every_ticket_including_the_middle() {
     ]
     .map(|(call, planned_from)| Ticket {
         owner: owner.identity.clone(),
-        wire: owner.links[&connection].wire,
+        wire: owner.links.get(&connection).copied().unwrap().wire,
         server: Server::File,
         volume: None,
         resolved: None,
@@ -94,7 +94,7 @@ fn publication_checks_every_ticket_including_the_middle() {
     let mut wrong_call = tickets[..4].to_vec();
     wrong_call[3].planned_from = Some(tickets[0].call);
     let mut wrong_connection = tickets[..2].to_vec();
-    wrong_connection[1].wire = owner.links[&other].wire;
+    wrong_connection[1].wire = owner.links.get(&other).copied().unwrap().wire;
     for (proofs, case) in [
         (&tickets[1..2], "leading data"),
         (&wrong_call, "data planned by an earlier status"),
@@ -121,9 +121,10 @@ fn publication_checks_every_ticket_including_the_middle() {
         cancel: &cancel,
         remaining: &remaining,
     };
-    owner.clock = &clock;
+    let mut sampled_owner = owner;
+    sampled_owner.clock = &clock;
     assert!(matches!(
-        owner.publication(&tickets, &cancel, PublicationEnd::Data, None),
+        sampled_owner.publication(&tickets, &cancel, PublicationEnd::Data, None),
         Err(PublishError::Refused(NotSentCause::Cancelled)),
     ));
 }
@@ -173,13 +174,13 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
     let mut owner = site.owner();
     let vl = open(&mut owner, Server::Location);
     let other_vl = open(&mut owner, Server::Location);
-    let other_wire = owner.links[&other_vl].wire;
+    let other_wire = owner.links.get(&other_vl).copied().unwrap().wire;
     let fs = open(&mut owner, Server::File);
     let volume = VolumeId(900);
     let length = Duration::from_secs(120);
     let deadline = site.read(vl, Server::Location, length).deadline;
-    let location = owner.links[&vl].wire;
-    let file = owner.links[&fs].wire;
+    let location = owner.links.get(&vl).copied().unwrap().wire;
+    let file = owner.links.get(&fs).copied().unwrap().wire;
     let endpoint = Some(file.peer);
     let tickets = [
         (location, Server::Location, 1, None, Some(volume), None),

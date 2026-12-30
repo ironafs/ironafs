@@ -5,14 +5,17 @@
 
 use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
 
+use ironafs_budget::Account;
 use ironafs_client::{
     Context, Datagram, HandleKind as RunnerHandleKind, HeldReply, IdleStep, MountConfig,
     MountRequest, MountRunner, Owner, OwnerStop, Policy, SettledReply,
 };
 use ironafs_config::{CellName, Protocol};
+#[cfg(target_os = "linux")]
+use ironafs_fuse::driver::serve_direct_blocking_prepared;
 use ironafs_fuse::driver::{
-    Device, Direct, DirectCore, DirectEnded, DriverError, Ended, HandleKind, Held, IdleProbe,
-    LoopStep, Settled, StopCause, Stopped, serve_direct, serve_direct_blocking,
+    Device, Direct, DirectCore, DirectEnded, DirectStorage, DriverError, Ended, HandleKind, Held,
+    IdleProbe, LoopStep, Settled, StopCause, Stopped, serve_direct_prepared,
 };
 use ironafs_proto::fs::REPLY_MAX;
 use ironafs_time::{Clock, Rng};
@@ -35,11 +38,11 @@ pub(super) fn with_model_owner<T>(
     link: ModelLink,
     clock: &dyn Clock,
     random: &dyn Rng,
-    run: impl FnOnce(&mut Owner<'_, ModelLink>) -> io::Result<T>,
+    run: impl FnOnce(Owner<'_, ModelLink>) -> io::Result<T>,
 ) -> io::Result<T> {
     let cell = CellName::new(b"model.invalid").map_err(io::Error::other)?;
     with_owner(link, &cell, clock, random, |owner| {
-        run(&mut owner.with_allowed_endpoints(&ENDPOINTS))
+        run(owner.with_allowed_endpoints(&ENDPOINTS))
     })
 }
 
@@ -97,6 +100,18 @@ pub(super) fn config<'a>(
     }
 }
 
+/// Prepares both owners against one account before starting the runner.
+pub(super) fn prepare<'a, 'account, D: Datagram>(
+    owner: Owner<'a, D>,
+    account: &'account Account,
+) -> Result<(Owner<'account, D>, DirectStorage<'account>), VfsError>
+where
+    'a: 'account,
+{
+    let storage = DirectStorage::new(account)?;
+    Ok((owner.with_safety(account)?, storage))
+}
+
 /// Starts the runner before it can be exposed as a direct core.
 pub(super) fn start<'a, 'owner, D: Datagram>(
     owner: &'a mut Owner<'owner, D>,
@@ -104,8 +119,17 @@ pub(super) fn start<'a, 'owner, D: Datagram>(
     second: Option<&'a [u8]>,
     random: &'a dyn Rng,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
+    start_with_cancel(owner, config, second, random, Arc::new(Never))
+}
+
+fn start_with_cancel<'a, 'owner, D: Datagram>(
+    owner: &'a mut Owner<'owner, D>,
+    config: MountConfig<'a>,
+    second: Option<&'a [u8]>,
+    random: &'a dyn Rng,
+    cancel: ironafs_time::WatchRef,
+) -> Result<Runner<'a, 'owner, D>, VfsError> {
     let mint = Mint::new();
-    let cancel = Arc::new(Never);
     match second {
         Some(second) => MountRunner::start_two_volumes(owner, config, second, mint, random, cancel),
         None => MountRunner::start(owner, config, mint, random, cancel),
@@ -121,20 +145,41 @@ pub(super) fn start<'a, 'owner, D: Datagram>(
 
 pub(super) const BINDING: BindingId = BindingId(1);
 
+#[cfg(test)]
 pub(super) fn run(
     device: &dyn Device,
     runner: &mut Runner<'_, '_, impl Datagram>,
 ) -> Result<Ended, DriverError> {
-    serve_direct_blocking(device, runner, BINDING)
+    ironafs_fuse::driver::serve_direct_blocking(device, runner, BINDING)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn run_prepared(
+    device: &dyn Device,
+    runner: &mut Runner<'_, '_, impl Datagram>,
+    storage: DirectStorage<'_>,
+) -> Result<Ended, DriverError> {
+    serve_direct_blocking_prepared(device, runner, BINDING, storage)
+}
+
+#[cfg(test)]
 pub(super) fn run_idle<D: Datagram>(
     device: &dyn Device,
     mut runner: Runner<'_, '_, D>,
     close_transport: fn(&mut D),
 ) -> Result<DirectEnded, DriverError> {
     runner.close_transport = Some(close_transport);
-    serve_direct(device, &mut runner, BINDING)
+    ironafs_fuse::driver::serve_direct(device, &mut runner, BINDING)
+}
+
+pub(super) fn run_idle_prepared<D: Datagram>(
+    device: &dyn Device,
+    mut runner: Runner<'_, '_, D>,
+    close_transport: fn(&mut D),
+    storage: DirectStorage<'_>,
+) -> Result<DirectEnded, DriverError> {
+    runner.close_transport = Some(close_transport);
+    serve_direct_prepared(device, &mut runner, BINDING, storage)
 }
 
 /// Exposes a successfully started runner as a direct core.

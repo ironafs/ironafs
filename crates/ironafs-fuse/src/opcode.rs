@@ -18,6 +18,18 @@ pub(crate) fn takes_reply(number: u32) -> bool {
     Opcode::from_u32(number).is_none_or(Opcode::needs_reply)
 }
 
+/// The serial driver answers these opcodes locally with only a reply header.
+pub(crate) fn serial_terminal(number: u32) -> bool {
+    Opcode::from_u32(number).is_none_or(|opcode| {
+        matches!(
+            opcode,
+            Opcode::Release | Opcode::Releasedir | Opcode::Destroy | Opcode::Flush | Opcode::Statfs
+        ) || NotDecodedOpcode::ALL
+            .iter()
+            .any(|&item| item as u32 == number)
+    })
+}
+
 /// A FUSE request's operation. Each variant's value is its number on the
 /// wire. `CUSE_INIT` and the byte-swapped INIT opcodes are not FUSE
 /// requests and have no variant.

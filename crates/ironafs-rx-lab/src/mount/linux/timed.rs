@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Cutoff, SendLimit};
 use ironafs_clock::{SystemClock, pause};
 use ironafs_fuse::driver::Device;
@@ -155,11 +156,13 @@ pub fn serve_lab(
         &files,
         location.ip().is_loopback(),
     );
+    let account = Account::new(PROCESS_BYTES);
     if matches!(limit.mode, RunMode::Models) {
         return adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
             run_mount(
                 TimedDevice { device, limit },
-                &mut owner.with_send_limit(send_limit),
+                owner.with_send_limit(send_limit),
+                &account,
                 config,
                 lab.second_volume(),
                 || limit.check(),
@@ -176,14 +179,18 @@ pub fn serve_lab(
         let _writer = writer;
         let link = MountLink::new(link, poll_device.as_fd(), &reader)?;
         adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
-            let mut owner = owner
+            let owner = owner
                 .with_send_limit(send_limit)
                 .with_idle_service(reader.watch())
                 .map_err(|reason| {
                     io::Error::other(format!("idle service startup refused: {reason:?}"))
                 })?;
+            let (mut owner, storage) =
+                adapter::prepare(owner, &account).map_err(io::Error::other)?;
             let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
-                .map(|runner| adapter::run_idle(device, runner, MountLink::close));
+                .map(|runner| {
+                    adapter::run_idle_prepared(device, runner, MountLink::close, storage)
+                });
             let result = match served {
                 Ok(ended) => ended.map_err(io::Error::other),
                 Err(error) => {

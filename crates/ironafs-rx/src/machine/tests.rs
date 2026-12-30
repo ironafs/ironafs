@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Transmit cursor boundaries that would take billions of public steps.
+//! Allocation evidence uses the observed run in `ironafs_test_support::allocations`.
 
 use alloc::vec::Vec;
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -25,7 +26,7 @@ const NOW: Stamp = Stamp {
     clippy::disallowed_methods,
     reason = "rule 7: the test supplies its clock"
 )]
-fn open_and_args() -> (Machine, Start<'static>) {
+fn open_and_args() -> (Machine<'static>, Start<'static>) {
     let mut machine = Machine::new();
     let open = Open {
         handle: HANDLE,
@@ -56,7 +57,7 @@ fn open_and_args() -> (Machine, Start<'static>) {
 }
 
 /// Hands off the request and returns a one-octet DATA reply to it.
-fn hand_off(machine: &mut Machine) -> Vec<u8> {
+fn hand_off(machine: &mut Machine<'_>) -> Vec<u8> {
     let mut bytes = [0; PACKET_MAX];
     let send = machine
         .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
@@ -106,7 +107,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
     );
     assert!(machine.live.is_empty());
     assert!(!machine.handles.contains_key(&HANDLE));
-    assert!(machine.pairs.contains(&(1, 4)));
+    assert!(machine.pairs.contains_key(&(1, 4)));
 }
 
 #[test]
@@ -279,7 +280,7 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
     let (mut machine, args) = open_and_args();
     let other = Open {
         handle: ConnId(2),
-        ..machine.live[&4].open
+        ..machine.live.get(&4).unwrap().open
     };
     assert_eq!(
         machine.open(other, &mut |out| {
@@ -342,4 +343,93 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         machine.due().1,
         Some(AwakeInstant::from_nanos(10_000_000_000))
     );
+}
+
+#[test]
+fn creating_and_draining_ack_at_queue_limit_allocates_nothing() {
+    use ironafs_test_support::allocations::AllocationProbe;
+
+    AllocationProbe::verify();
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (machine, args) = open_and_args();
+    let mut machine = machine.with_safety(&account).unwrap();
+    machine
+        .start(Some(NOW), args, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let _request = hand_off(&mut machine);
+    let conn = machine.live.get(&4).unwrap();
+    let open = conn.open;
+    let header = SendHeader {
+        epoch: conn.epoch,
+        connection: conn.id,
+        call: conn.number,
+        serial: 22,
+        service: open.service,
+    };
+    let mut ping = [0; PLAIN_ACK_SIZE];
+    packet::encode_ack(header, OutgoingAck::PingResponse { serial: 2 }, &mut ping).unwrap();
+    ping[21] = 2;
+    ping[44] = 6;
+    let limit = READ_BATCH + IDENTITIES;
+    machine.acks.extend((1..limit).map(|_| QueuedAck {
+        open,
+        call: CallId(2),
+        bytes: [0; PLAIN_ACK_SIZE],
+        completion: false,
+    }));
+    let _ordinary = account
+        .reserve(account.ceiling() - account.reserved())
+        .unwrap();
+    let before = AllocationProbe::count();
+    machine
+        .step(
+            Some(NOW),
+            Input::Read {
+                local: open.local,
+                peer: open.peer,
+                bytes: &ping,
+            },
+            &mut |_| panic!("unexpected notice"),
+        )
+        .unwrap();
+    assert_eq!(machine.acks.len(), limit);
+    let mut bytes = [0; PACKET_MAX];
+    for _ in 0..limit {
+        let send = machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        assert_eq!(send.kind, SendKind::Ack);
+        assert!(machine.sent(
+            send.id,
+            SendResult::Ack(AckResult::Accepted),
+            &mut |_| panic!("unexpected notice"),
+        ));
+    }
+    AllocationProbe::unchanged(before);
+    assert_eq!(bytes[44], 7);
+    assert!(machine.acks.is_empty());
+}
+
+#[test]
+fn moved_machine_keeps_its_safety_charge() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let mut machine = Machine::new().with_safety(&account).unwrap();
+    let bytes = account.reserved();
+    assert!(bytes > 0);
+    let moved = mem::take(&mut machine);
+    drop(machine);
+    assert_eq!(account.reserved(), bytes);
+    drop(moved);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn machine_refuses_second_safety_installation() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let machine = Machine::new().with_safety(&account).unwrap();
+    assert_eq!(
+        machine.with_safety(&account).unwrap_err(),
+        ReserveError::Busy
+    );
+    assert_eq!(account.reserved(), 0);
 }

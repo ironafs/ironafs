@@ -947,3 +947,33 @@ fn global_reply_quota_starts_at_the_attempt() {
     read(&mut rx, site, clock(1900), &q);
     assert_eq!(send(&mut rx, clock(1900), true).len(), 28);
 }
+
+#[test]
+fn moved_acceptor_keeps_its_safety_charge() {
+    let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
+    let mut acceptor = Acceptor::new(ServiceId(1), &[])
+        .unwrap()
+        .with_safety(&account)
+        .unwrap();
+    let bytes = account.reserved();
+    assert!(bytes > 0);
+    let moved = core::mem::replace(&mut acceptor, Acceptor::new(ServiceId(1), &[]).unwrap());
+    drop(acceptor);
+    assert_eq!(account.reserved(), bytes);
+    drop(moved);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn acceptor_refuses_second_safety_installation() {
+    let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
+    let acceptor = Acceptor::new(ServiceId(1), &[])
+        .unwrap()
+        .with_safety(&account)
+        .unwrap();
+    assert_eq!(
+        acceptor.with_safety(&account).unwrap_err(),
+        ironafs_budget::ReserveError::Busy
+    );
+    assert_eq!(account.reserved(), 0);
+}

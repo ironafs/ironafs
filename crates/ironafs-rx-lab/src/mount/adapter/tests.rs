@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod journal;
+mod safety;
 
 #[cfg(unix)]
 mod sockets;
@@ -710,6 +711,15 @@ fn child_start_does_not_drop_an_unavailable_second_name() {
         },
     )
     .unwrap();
+}
+
+fn with_model_owner<T>(
+    link: ModelLink,
+    clock: &dyn Clock,
+    random: &dyn Rng,
+    run: impl FnOnce(&mut Owner<'_, ModelLink>) -> io::Result<T>,
+) -> io::Result<T> {
+    super::with_model_owner(link, clock, random, |mut owner| run(&mut owner))
 }
 
 const DEVICE_HINT: MountEvents = MountEvents {
@@ -2170,4 +2180,97 @@ fn f73_f75_f81_crossed_model_page_uses_target_objects_without_crossing_names() {
             calls.iter().map(|call| call.opcode).collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn funded_idle_loop_replies_and_closes_at_the_account_ceiling() {
+    let clock = SeededClock::from_seed(4);
+    let closed = AtomicUsize::new(0);
+    let random = SeededRng::new(9);
+    let cell = CellName::new(b"model.invalid").unwrap();
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let waits = (0..7)
+        .map(|_| (Duration::ZERO, device_hint(DEVICE_HINT)))
+        .collect();
+    let link = IdleLink {
+        models: Some(ModelLink::new(Models::new().unwrap())),
+        clock: &clock,
+        waits,
+        closed: &closed,
+        advance_on_close: Duration::ZERO,
+        late_read: None,
+        claim_input: None,
+    };
+    with_owner(link, &cell, &clock, &random, |owner| {
+        let owner = owner
+            .with_allowed_endpoints(&ENDPOINTS)
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let (mut owner, storage) = prepare(owner, &account).unwrap();
+        let reserved = account.reserved();
+        let runner = start(&mut owner, model_config(UID), None, &random).unwrap();
+        let device = Script::new([
+            frame(18, 8, 1, &release_body(19)),
+            frame(29, 9, 1, &release_body(20)),
+            frame(2, 10, 1, &1_u64.to_le_bytes()),
+            frame(36, 11, 1, &10_u64.to_le_bytes()),
+            frame(4095, 12, 1, &[]),
+            frame(38, 13, 1, &[]),
+        ]);
+        let ordinary = account.reserve(account.ceiling() - reserved).unwrap();
+        let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+        assert_eq!(ended.stopped.cause, StopCause::Destroy);
+        assert!(ended.stopped.closing_clean);
+        assert!(ended.writes_accepted);
+        let writes = lock(&device.writes);
+        assert_reply(&writes, 8, 0, &[]);
+        assert_reply(&writes, 9, 0, &[]);
+        assert_reply(&writes, 12, -95, &[]);
+        assert_reply(&writes, 13, 0, &[]);
+        assert!(
+            !writes
+                .iter()
+                .any(|reply| matches!(word64(reply, 8), 10 | 11))
+        );
+        drop(owner);
+        assert_eq!(account.reserved(), ordinary.bytes());
+        drop(ordinary);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(closed.load(Ordering::Relaxed), 1);
+    assert_eq!(account.reserved(), 0);
+    assert_eq!(account.faults(), 0);
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn startup_refuses_each_network_reservation_and_returns_driver_charges() {
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    // Usable layout for the one-reader sponsored mount on 64-bit targets.
+    let driver = 1_052_672 + 32_768 + 16 + 49_152;
+    let mut required = driver;
+    for bytes in [632_320, 5_120, 1_081_344] {
+        required += bytes;
+        let account = Account::new(required - 1);
+        let link = ModelLink::new(Models::new().unwrap());
+        super::with_model_owner(link, &clock, &random, |owner| {
+            assert!(matches!(prepare(owner, &account), Err(VfsError::Busy)));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(account.reserved(), 0);
+        assert_eq!(account.faults(), 0);
+    }
+    let account = Account::new(required);
+    let link = ModelLink::new(Models::new().unwrap());
+    super::with_model_owner(link, &clock, &random, |owner| {
+        let prepared = prepare(owner, &account).unwrap();
+        assert_eq!(account.reserved(), required);
+        drop(prepared);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(account.reserved(), 0);
 }

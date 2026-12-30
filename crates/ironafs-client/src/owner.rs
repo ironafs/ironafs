@@ -4,13 +4,17 @@
 //! The connection owner and the order of its state transitions.
 
 use core::{fmt, time::Duration};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
+
+use ironafs_budget::{Account, Allocation, ReserveError, SortedMap};
 
 use ironafs_proto::ServerUuid;
 use ironafs_rx::{
     AddrFamily, ConnId, NotSentCause, Peer, RpcError, SecurityFailure, SecurityObject, ServiceId,
     acceptor::{Acceptor, BadService, Procedure},
-    machine::{CallId, Failure, Input, Local, Machine, Notice, Open, OpenError, Outcome},
+    machine::{
+        CallId, Failure, IDENTITIES, Input, Local, Machine, Notice, Open, OpenError, Outcome,
+    },
 };
 use ironafs_time::{Clock, Rng, Stamp};
 
@@ -112,10 +116,10 @@ pub struct Owner<'a, D> {
     clock: &'a dyn Clock,
     random: &'a dyn Rng,
     local: Local,
-    machine: Machine,
+    machine: Machine<'a>,
     acceptor: Callbacks<'a>,
     idle: Option<Idle>,
-    links: BTreeMap<ConnId, Connection<'a>>,
+    links: SortedMap<ConnId, Connection<'a>>,
     policy: Option<Policy<'a>>,
     allowed_endpoints: Option<&'a [Peer]>,
     send_limit: Option<SendLimit<'a>>,
@@ -139,6 +143,8 @@ pub struct Owner<'a, D> {
     active: Option<Active<'a>>,
     hints: u64,
     read_wait: ReadWait,
+    // Returned after the kind records are freed.
+    kind_charge: Option<Allocation<'a>>,
 }
 
 impl<'a, D: Datagram> Owner<'a, D> {
@@ -168,7 +174,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             machine: Machine::new(),
             acceptor: Callbacks::Sponsored(Acceptor::new(ServiceId(1), procedures)?, procedures),
             idle: None,
-            links: BTreeMap::new(),
+            links: SortedMap::new(),
             allowed_endpoints: None,
             send_limit: None,
             location_connection: None,
@@ -189,7 +195,50 @@ impl<'a, D: Datagram> Owner<'a, D> {
             active: None,
             hints: 0,
             read_wait: ReadWait::default(),
+            kind_charge: None,
         })
+    }
+
+    /// Funds all network-owner safety storage before the first open or call.
+    /// Choose the callback binding before preparing storage.
+    ///
+    /// A funded owner cannot outlive its account.
+    ///
+    /// ```compile_fail,E0515
+    /// use ironafs_budget::Account;
+    /// use ironafs_client::{Datagram, Owner};
+    ///
+    /// fn escape<'a, D: Datagram>(owner: Owner<'a, D>) -> Owner<'a, D> {
+    ///     let account = Account::new(2_000_000);
+    ///     owner.with_safety(&account).unwrap()
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Refuses an already used owner or one whose safety storage cannot be funded.
+    pub fn with_safety<'account>(
+        self,
+        account: &'account Account,
+    ) -> Result<Owner<'account, D>, ReserveError>
+    where
+        'a: 'account,
+    {
+        let mut owner: Owner<'account, D> = self;
+        if owner.sequence != 0 || owner.kind_charge.is_some() {
+            return Err(ReserveError::Busy);
+        }
+        owner.machine = owner.machine.with_safety(account)?;
+        let records = kinds::KindRecords::fixed(account)?;
+        owner.acceptor = match owner.acceptor {
+            Callbacks::Sponsored(rx, procedures) => {
+                Callbacks::Sponsored(rx.with_safety(account)?, procedures)
+            }
+            Callbacks::Idle(rx) => Callbacks::Idle(rx.with_safety(account)?),
+        };
+        owner.kind_records = records.0;
+        owner.kind_charge = Some(records.1);
+        Ok(owner)
     }
 
     /// Whether an active call has been handed to the transport and has not
@@ -313,6 +362,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
             service,
             permit: handle.0,
         };
+        // A full live table implies that Rx has already used every identity.
+        // Let Rx record the bound refusal in its original place.
+        if self.links.len() < IDENTITIES {
+            self.links
+                .reserve_bounded(IDENTITIES)
+                .map_err(|_| OpenRefusal::IdentityExhausted)?;
+        }
         let mut opened = None;
         let mut outcome = None;
         let random = self.random;

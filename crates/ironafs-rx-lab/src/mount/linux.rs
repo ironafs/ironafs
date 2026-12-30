@@ -16,6 +16,7 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
+use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Datagram, MountConfig, Owner};
 use ironafs_clock::SystemClock;
 use ironafs_fuse::driver::Device;
@@ -192,28 +193,38 @@ fn run_models(
     clock: &SystemClock,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
+    let account = Account::new(PROCESS_BYTES);
     let second = link.second_volume()?;
     adapter::with_model_owner(link, clock, &SystemRandom, |owner| {
-        run_mount(device, owner, adapter::model_config(ids.uid), second, check)
+        run_mount(
+            device,
+            owner,
+            &account,
+            adapter::model_config(ids.uid),
+            second,
+            check,
+        )
     })
 }
 
 fn run_mount(
     device: impl Device,
-    owner: &mut Owner<'_, impl Datagram>,
+    owner: Owner<'_, impl Datagram>,
+    account: &Account,
     config: MountConfig<'_>,
     second: Option<&[u8]>,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
+    let (mut owner, storage) = adapter::prepare(owner, account).map_err(io::Error::other)?;
     serve(
         device,
         HELPER_INTERVAL,
-        owner,
+        &mut owner,
         |owner, device| {
             check();
             let mut runner =
                 adapter::start(owner, config, second, &SystemRandom).map_err(io::Error::other)?;
-            adapter::run(device, &mut runner).map_err(io::Error::other)
+            adapter::run_prepared(device, &mut runner, storage).map_err(io::Error::other)
         },
         |owner| {
             check();

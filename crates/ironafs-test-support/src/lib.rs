@@ -67,6 +67,7 @@
 //!
 //! This crate is a dev-dependency only: no shipped crate depends on it.
 
+pub mod allocations;
 mod capture;
 mod clock;
 mod flag;
