@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Claim oracle over the world's journal and device writes.
+
+use std::{
+    collections::{BTreeSet, VecDeque},
+    ops::Bound::{Excluded, Unbounded},
+};
+
+use ironafs_time::{BootInstant, Stamp, Waited};
+
+use super::{
+    REQUEST_TIME, ResultCode, SECOND,
+    wire::{Observation, Receive},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Violation {
+    StaleClaim(u64),
+    RequestJournal(u64),
+    SocketJournal,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Lost(pub u64, pub BTreeSet<u8>);
+
+/// Independent reading of the packet table from the delivered bytes.
+fn fences(bytes: &[u8], cut: bool) -> bool {
+    match bytes.get(20) {
+        Some(2 | 4) => false,
+        Some(1) if bytes.get(21).is_some_and(|flags| flags & 0xf1 == 0) => false,
+        Some(1) if !cut && bytes.len() == 32 => {
+            let number = u32::from_be_bytes(bytes[8..12].try_into().unwrap());
+            !(bytes[7].is_multiple_of(4)
+                && (1..=i32::MAX.cast_unsigned()).contains(&number)
+                && bytes[12..16] == [0, 0, 0, 1]
+                && matches!(bytes[21], 5 | 7)
+                && bytes[22..] == [0, 0, 0, 0, 0, 1, 0, 1, 0, 2])
+        }
+        _ => true,
+    }
+}
+
+fn fresh(empty: Option<(usize, Stamp)>, now: Option<Stamp>) -> Option<usize> {
+    let ((at, empty), now) = empty.zip(now)?;
+    (empty.doubt.boot == now.doubt.boot
+        && now
+            .boot
+            .checked_duration_since(empty.boot)
+            .is_some_and(|age| age < SECOND))
+    .then_some(at)
+}
+
+fn received(input: &Receive) -> (bool, Option<u8>, Option<u8>) {
+    match input {
+        Receive::Packet(p) => (fences(&p.bytes, p.cut), p.change, p.report),
+        Receive::Error(report) => (true, None, *report),
+        Receive::Interrupted => (false, None, None),
+    }
+}
+
+#[derive(Default)]
+struct Requests {
+    seen: BTreeSet<u64>,
+    open: Option<(u64, Option<(BootInstant, u64)>)>,
+}
+
+impl Requests {
+    fn start(&mut self, id: u64, now: Option<Stamp>) -> Result<(), Violation> {
+        if !self.seen.insert(id) {
+            return Err(Violation::RequestJournal(id));
+        }
+        let deadline =
+            now.and_then(|now| Some((now.boot.checked_add(REQUEST_TIME)?, now.doubt.boot)));
+        self.open = Some((id, deadline));
+        Ok(())
+    }
+
+    fn finish(&mut self, id: u64, now: Option<Stamp>) -> Result<bool, Violation> {
+        let (_, deadline) = self
+            .open
+            .take()
+            .filter(|(open, _)| *open == id)
+            .ok_or(Violation::RequestJournal(id))?;
+        Ok(deadline
+            .zip(now)
+            .is_some_and(|((due, doubt), now)| now.boot < due && now.doubt.boot == doubt))
+    }
+}
+
+pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
+    let mut lost = Vec::new();
+    let mut unreported = BTreeSet::new();
+    let mut required = 0;
+    let (mut fence, mut last_input) = (0, 0);
+    let mut previous_sample: Option<Stamp> = None;
+    let mut empty: Option<(usize, Stamp)> = None;
+    let mut socket = VecDeque::new();
+    let mut stopped = false;
+    let mut requests = Requests::default();
+    let mut reference = None;
+    let mut handed = None;
+    for (at, observation) in trace.iter().enumerate() {
+        match observation {
+            Observation::Sample(now) => {
+                let since = reference.get_or_insert(now.boot);
+                if let Some(previous) = previous_sample {
+                    if now.doubt.boot > previous.doubt.boot {
+                        *since = now.boot;
+                        empty = None;
+                    }
+                    if now.doubt.boot > previous.doubt.boot || now.episodes > previous.episodes {
+                        fence = at;
+                    }
+                }
+                let base = empty.map_or(*since, |(_, stamp)| stamp.boot.max(*since));
+                if now
+                    .boot
+                    .checked_duration_since(base)
+                    .is_some_and(|age| age >= SECOND)
+                {
+                    *since = now.boot;
+                    fence = at;
+                }
+                previous_sample = Some(*now);
+            }
+            Observation::Empty => {
+                if !socket.is_empty() {
+                    return Err(Violation::SocketJournal);
+                }
+                empty = previous_sample.map(|stamp| (at, stamp));
+            }
+            Observation::Queued(input) => socket.push_back(input),
+            Observation::Stop | Observation::Wait(Waited::ClockFailed) => stopped = true,
+            Observation::Request(id) => requests.start(*id, previous_sample)?,
+            Observation::Route => fence = at,
+            Observation::Location(Some(old), Some(new)) if old != new => fence = at,
+            Observation::Input(input) => {
+                if socket.pop_front() != Some(input) {
+                    return Err(Violation::SocketJournal);
+                }
+                last_input = at;
+                let (crosses, change, report) = received(input);
+                if crosses || report.is_some() {
+                    fence = at;
+                }
+                required = required.max(change.unwrap_or(0)).max(report.unwrap_or(0));
+                if let Some(version) = report {
+                    unreported.remove(&version);
+                }
+            }
+            Observation::Drop(version) => {
+                unreported.insert(*version);
+            }
+            Observation::Handed(id, _) if stopped => return Err(Violation::StaleClaim(*id)),
+            Observation::Handed(id, version) => {
+                let opening = fresh(empty, previous_sample).is_some();
+                handed = Some((*id, *version, at, opening));
+            }
+            Observation::Write(id, code, _) => {
+                let on_time = requests.finish(*id, previous_sample)?;
+                let (ResultCode::Value(version) | ResultCode::Absent(version)) = code else {
+                    continue;
+                };
+                // Unread arrivals after the final empty receive take effect on receipt.
+                if stopped
+                    || *version < required
+                    || !on_time
+                    || !handed.is_some_and(|(sent, minimum, when, opening)| {
+                        sent == *id
+                            && *version >= minimum
+                            && when >= fence
+                            && opening
+                            && fresh(empty, previous_sample)
+                                .is_some_and(|read| when < read && last_input <= read)
+                    })
+                {
+                    return Err(Violation::StaleClaim(*id));
+                }
+                let missed: BTreeSet<_> = unreported
+                    .range((Excluded(version), Unbounded))
+                    .copied()
+                    .collect();
+                if !missed.is_empty() {
+                    lost.push(Lost(*id, missed));
+                }
+            }
+            Observation::Wait(_) | Observation::Location(..) => {}
+        }
+    }
+    Ok(lost)
+}
+
+#[cfg(test)]
+mod tests;

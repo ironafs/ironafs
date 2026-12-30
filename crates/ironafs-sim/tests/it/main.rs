@@ -8,6 +8,7 @@
 
 mod callbacks;
 mod golden;
+mod idle;
 mod models;
 mod replay;
 mod support;
