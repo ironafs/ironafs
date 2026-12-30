@@ -12,10 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::Violation;
-use crate::deps;
 use crate::metadata::{self, Member, Workspace};
 use crate::rust_source::{self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line};
-use crate::seams::census::{Inventory, ObservedImpl, TraitResolution};
+use crate::seams::census::{Inventory, TraitResolution};
 use crate::seams::{
     WorkspaceSources, attribute_end, depth, item_end, keyword, without_test_items, workspace_tokens,
 };
@@ -38,7 +37,6 @@ pub(super) fn violations(
     let mut scanned_read_clock: BTreeSet<(String, PathBuf)> = BTreeSet::new();
     let mut scanned_clock_surface: BTreeSet<(PathBuf, bool)> = BTreeSet::new();
     let mut reached_paths: BTreeSet<&Path> = BTreeSet::new();
-    let mut clock_non_test_tokens: Vec<Vec<Token>> = Vec::new();
 
     for target_file in &inventory.target_files {
         reached_paths.insert(&target_file.canonical);
@@ -78,7 +76,6 @@ pub(super) fn violations(
                 &os_names,
                 &mut violations,
             );
-            clock_non_test_tokens.push(non_test);
         }
     }
 
@@ -87,12 +84,10 @@ pub(super) fn violations(
         canonical_root,
         sources,
         &reached_paths,
-        &mut clock_non_test_tokens,
         &mut violations,
     );
 
-    let public_type_names = system_clock_type_names(&clock_non_test_tokens);
-    check_clock_trait_impls(inventory, &public_type_names, &mut violations);
+    check_clock_trait_impls(inventory, &mut violations);
     violations
 }
 
@@ -101,7 +96,6 @@ fn scan_unlinked_member_files(
     canonical_root: &Path,
     sources: &WorkspaceSources,
     reached_paths: &BTreeSet<&Path>,
-    clock_non_test_tokens: &mut Vec<Vec<Token>>,
     violations: &mut Vec<Violation>,
 ) {
     let members: Vec<(&Member, PathBuf)> = workspace
@@ -138,7 +132,8 @@ fn scan_unlinked_member_files(
             continue;
         }
         if member.name == CLOCK_CRATE {
-            if is_test_only_file(member, canonical_dir, path, sources) {
+            let relative = path.strip_prefix(canonical_dir).unwrap_or(path);
+            if relative.starts_with("tests") || relative.starts_with("benches") {
                 continue;
             }
             let lib_root = member
@@ -149,7 +144,6 @@ fn scan_unlinked_member_files(
             let non_test = without_test_items(all_tokens);
             let os_names = os_crate_names(workspace, member, &non_test);
             check_clock_surface(&shown, lib_root, &non_test, &os_names, violations);
-            clock_non_test_tokens.push(non_test);
         }
     }
 }
@@ -169,43 +163,6 @@ fn check_outside_read_clock(
             });
         }
     }
-}
-
-fn is_test_only_file(
-    member: &Member,
-    canonical_dir: &Path,
-    canonical_path: &Path,
-    sources: &WorkspaceSources,
-) -> bool {
-    let relative = canonical_path
-        .strip_prefix(canonical_dir)
-        .unwrap_or(canonical_path);
-    if relative.starts_with("tests") || relative.starts_with("benches") {
-        return true;
-    }
-    let (Some(lib_dir), Some(lib_root)) = (member.lib_dir(), member.lib_root.as_deref()) else {
-        return false;
-    };
-    let member_path = member.dir.join(relative);
-    if member_path == lib_root {
-        return false;
-    }
-    member_path
-        .ancestors()
-        .take_while(|ancestor| ancestor.starts_with(&member.dir))
-        .filter_map(|ancestor| deps::pure_source::test_module_parent(ancestor, lib_dir, lib_root))
-        .any(|parent| {
-            let Ok(rel_parent) = parent.strip_prefix(&member.dir) else {
-                return false;
-            };
-            sources
-                .get(&canonical_dir.join(rel_parent))
-                .is_some_and(|read| {
-                    read.as_ref().is_ok_and(|source| {
-                        deps::pure_source::gates_every_test_module(&source.tokens)
-                    })
-                })
-        })
 }
 
 fn os_crate_names(workspace: &Workspace, member: &Member, tokens: &[Token]) -> BTreeSet<String> {
@@ -308,14 +265,35 @@ fn check_clock_surface(
 ) {
     for at in 0..tokens.len() {
         if let Some(end) = attribute_end(tokens, at) {
-            for attr_name in ["macro_export", "no_mangle", "export_name"] {
-                if (at..end).any(|idx| ident(tokens.get(idx)) == Some(attr_name)) {
-                    violations.push(Violation::ExtraPublicItem {
-                        file: file.to_path_buf(),
-                        line: line(tokens, at),
-                        detail: format!("#[{attr_name}]"),
-                    });
-                }
+            if (at..end).any(|idx| ident(tokens.get(idx)) == Some("macro_export")) {
+                violations.push(Violation::ExtraPublicItem {
+                    file: file.to_path_buf(),
+                    line: line(tokens, at),
+                    detail: "#[macro_export]".to_owned(),
+                });
+            }
+        } else if keyword(tokens, at) == Some("type") {
+            let end = item_end(tokens, at).unwrap_or(tokens.len());
+            if (at + 1..end).any(|idx| ident(tokens.get(idx)) == Some("SystemClock")) {
+                violations.push(Violation::ExtraPublicItem {
+                    file: file.to_path_buf(),
+                    line: line(tokens, at),
+                    detail: "type alias of SystemClock".to_owned(),
+                });
+            }
+        } else if keyword(tokens, at) == Some("use") {
+            let end = item_end(tokens, at).unwrap_or(tokens.len());
+            let mentions = (at + 1..end).any(|idx| ident(tokens.get(idx)) == Some("SystemClock"));
+            let renamed = (at + 1..end).any(|idx| {
+                keyword(tokens, idx) == Some("as")
+                    && ident(tokens.get(idx + 1)).is_some_and(|alias| alias != "_")
+            });
+            if mentions && renamed {
+                violations.push(Violation::ExtraPublicItem {
+                    file: file.to_path_buf(),
+                    line: line(tokens, at),
+                    detail: "renamed import of SystemClock".to_owned(),
+                });
             }
         }
     }
@@ -464,50 +442,7 @@ fn check_pub_item(
     }
 }
 
-fn system_clock_type_names(files: &[Vec<Token>]) -> BTreeSet<String> {
-    let mut names = BTreeSet::from(["SystemClock".to_owned()]);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for tokens in files {
-            for at in 0..tokens.len() {
-                if keyword(tokens, at) == Some("type")
-                    && let Some(alias) = ident(tokens.get(at + 1))
-                {
-                    let end = item_end(tokens, at).unwrap_or(tokens.len());
-                    let mentions = (at + 2..end)
-                        .any(|idx| ident(tokens.get(idx)).is_some_and(|word| names.contains(word)));
-                    if mentions && names.insert(alias.to_owned()) {
-                        changed = true;
-                    }
-                } else if keyword(tokens, at) == Some("use") {
-                    let end = item_end(tokens, at).unwrap_or(tokens.len());
-                    let mentions = (at + 1..end)
-                        .any(|idx| ident(tokens.get(idx)).is_some_and(|word| names.contains(word)));
-                    if !mentions {
-                        continue;
-                    }
-                    for idx in at + 1..end {
-                        if keyword(tokens, idx) == Some("as")
-                            && let Some(alias) = ident(tokens.get(idx + 1))
-                            && alias != "_"
-                            && names.insert(alias.to_owned())
-                        {
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    names
-}
-
-fn check_clock_trait_impls(
-    inventory: &Inventory,
-    public_type_names: &BTreeSet<String>,
-    violations: &mut Vec<Violation>,
-) {
+fn check_clock_trait_impls(inventory: &Inventory, violations: &mut Vec<Violation>) {
     for observed in &inventory.impls {
         if observed.krate != CLOCK_CRATE
             || observed.in_cfg_test_module
@@ -515,7 +450,12 @@ fn check_clock_trait_impls(
         {
             continue;
         }
-        if !impl_touches_public_type(observed, public_type_names) {
+        let touches_system_clock = observed.self_type.iter().any(|t| t == "SystemClock")
+            || observed
+                .header
+                .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .any(|word| word == "SystemClock");
+        if !touches_system_clock {
             continue;
         }
         let allowed_self = is_exact_system_clock_self(&observed.self_type);
@@ -535,23 +475,12 @@ fn check_clock_trait_impls(
     }
 }
 
-fn impl_touches_public_type(observed: &ObservedImpl, names: &BTreeSet<String>) -> bool {
-    observed
-        .self_type
-        .iter()
-        .any(|token| names.contains(token.as_str()))
-        || observed
-            .header
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-            .any(|word| names.contains(word))
-}
-
 fn is_exact_system_clock_self(self_type: &[String]) -> bool {
     let parts: Vec<&str> = self_type.iter().map(String::as_str).collect();
     matches!(
         parts.as_slice(),
         ["SystemClock"]
-            | ["driver", "::", "SystemClock"]
+            | ["self" | "driver", "::", "SystemClock"]
             | ["self" | "crate", "::", "driver", "::", "SystemClock"]
     )
 }

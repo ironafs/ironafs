@@ -20,6 +20,19 @@ struct Plant {
     expect: &'static str,
 }
 
+const DRIVER_BASE: &str = "use ironafs_time::Clock;\n\
+    trait Source { fn wall(&self) -> u64; }\n\
+    struct OsTime;\n\
+    impl Source for OsTime {\n\
+        #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
+        fn wall(&self) -> u64 { 0 }\n\
+    }\n\
+    pub struct SystemClock;\n\
+    impl SystemClock {\n\
+        pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
+    }\n\
+    impl Clock for SystemClock {}\n";
+
 /// A valid workspace containing all allowed `Clock` roles, the `ironafs-os`
 /// binding tests, all six starting-list `clippy::disallowed_methods` entries,
 /// a test target and `cfg(test)` module allowance control, and existing
@@ -90,24 +103,7 @@ fn add_seam_homes_and_driver(fixture: &mut Fixture) {
              pub fn pause(_duration: std::time::Duration) {}\n",
         ),
     );
-    fixture.file(
-        "ironafs-clock",
-        "src/driver.rs",
-        Some(
-            "use ironafs_time::Clock;\n\
-             trait Source { fn wall(&self) -> u64; }\n\
-             struct OsTime;\n\
-             impl Source for OsTime {\n\
-                 #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
-                 fn wall(&self) -> u64 { 0 }\n\
-             }\n\
-             pub struct SystemClock;\n\
-             impl SystemClock {\n\
-                 pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-             }\n\
-             impl Clock for SystemClock {}\n",
-        ),
-    );
+    fixture.file("ironafs-clock", "src/driver.rs", Some(DRIVER_BASE));
 }
 
 fn add_clock_roles(fixture: &mut Fixture) {
@@ -688,26 +684,11 @@ const PLANTS: &[Plant] = &[
         id: "rule-b-system-clock-default",
         name: "Rule B: extra Default trait impl on SystemClock",
         apply: |f| {
-            f.file(
-                "ironafs-clock",
-                "src/driver.rs",
-                Some(
-                    "use ironafs_time::Clock;\n\
-                     trait Source { fn wall(&self) -> u64; }\n\
-                     struct OsTime;\n\
-                     impl Source for OsTime {\n\
-                         #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
-                         fn wall(&self) -> u64 { 0 }\n\
-                     }\n\
-                     pub struct SystemClock;\n\
-                     impl SystemClock {\n\
-                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-                     }\n\
-                     impl Clock for SystemClock {}\n\
-                     #[cfg(target_os = \"linux\")]\n\
-                     impl Default for SystemClock { fn default() -> Self { Self::polling() } }\n",
-                ),
+            let source = format!(
+                "{DRIVER_BASE}#[cfg(target_os = \"linux\")]\n\
+                 impl Default for SystemClock {{ fn default() -> Self {{ Self::polling() }} }}\n"
             );
+            f.file("ironafs-clock", "src/driver.rs", Some(&source));
         },
         expect: "crates/ironafs-clock/src/driver.rs:14: ironafs-clock exposes `trait impl `impl Default for SystemClock`",
     },
@@ -715,25 +696,11 @@ const PLANTS: &[Plant] = &[
         id: "rule-b-system-clock-derive",
         name: "Rule B: derive attribute on SystemClock",
         apply: |f| {
-            f.file(
-                "ironafs-clock",
-                "src/driver.rs",
-                Some(
-                    "use ironafs_time::Clock;\n\
-                     trait Source { fn wall(&self) -> u64; }\n\
-                     struct OsTime;\n\
-                     impl Source for OsTime {\n\
-                         #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
-                         fn wall(&self) -> u64 { 0 }\n\
-                     }\n\
-                     #[derive(Default)]\n\
-                     pub struct SystemClock;\n\
-                     impl SystemClock {\n\
-                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-                     }\n\
-                     impl Clock for SystemClock {}\n",
-                ),
+            let source = DRIVER_BASE.replace(
+                "pub struct SystemClock;\n",
+                "#[derive(Default)]\npub struct SystemClock;\n",
             );
+            f.file("ironafs-clock", "src/driver.rs", Some(&source));
         },
         expect: "crates/ironafs-clock/src/driver.rs:9: ironafs-clock exposes `derive attribute `#[derive(Default)]` on SystemClock`",
     },
@@ -783,24 +750,16 @@ const PLANTS: &[Plant] = &[
         id: "rule-c-widened-impl",
         name: "Rule C: allowance widened from method to impl",
         apply: |f| {
-            f.file(
-                "ironafs-clock",
-                "src/driver.rs",
-                Some(
-                    "use ironafs_time::Clock;\n\
-                     trait Source { fn wall(&self) -> u64; }\n\
-                     struct OsTime;\n\
-                     #[expect(clippy::disallowed_methods, reason = \"widened\")]\n\
-                     impl Source for OsTime {\n\
-                         fn wall(&self) -> u64 { 0 }\n\
-                     }\n\
-                     pub struct SystemClock;\n\
-                     impl SystemClock {\n\
-                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-                     }\n\
-                     impl Clock for SystemClock {}\n",
-                ),
-            );
+            let source = DRIVER_BASE
+                .replace(
+                    "    #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n",
+                    "",
+                )
+                .replace(
+                    "impl Source for OsTime {\n",
+                    "#[expect(clippy::disallowed_methods, reason = \"widened\")]\nimpl Source for OsTime {\n",
+                );
+            f.file("ironafs-clock", "src/driver.rs", Some(&source));
         },
         expect: "crates/ironafs-clock/src/driver.rs:4: unlisted or forbidden clippy::disallowed_methods allowance: widened scope (on an impl block)",
     },
@@ -808,24 +767,14 @@ const PLANTS: &[Plant] = &[
         id: "rule-c-widened-module",
         name: "Rule C: allowance widened to module inner attribute",
         apply: |f| {
-            f.file(
-                "ironafs-clock",
-                "src/driver.rs",
-                Some(
-                    "#![expect(clippy::disallowed_methods, reason = \"module\")]\n\
-                     use ironafs_time::Clock;\n\
-                     trait Source { fn wall(&self) -> u64; }\n\
-                     struct OsTime;\n\
-                     impl Source for OsTime {\n\
-                         fn wall(&self) -> u64 { 0 }\n\
-                     }\n\
-                     pub struct SystemClock;\n\
-                     impl SystemClock {\n\
-                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-                     }\n\
-                     impl Clock for SystemClock {}\n",
-                ),
+            let source = format!(
+                "#![expect(clippy::disallowed_methods, reason = \"module\")]\n{}",
+                DRIVER_BASE.replace(
+                    "    #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n",
+                    "",
+                )
             );
+            f.file("ironafs-clock", "src/driver.rs", Some(&source));
         },
         expect: "crates/ironafs-clock/src/driver.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: widened scope (inner attribute covers the whole module or block)",
     },
@@ -926,6 +875,29 @@ const PLANTS: &[Plant] = &[
             );
         },
         expect: "examples/clock_diagnostics.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn main` (item) is not on the exact list",
+    },
+    Plant {
+        id: "rule-c-outside-dir-cond-redirect",
+        name: "Rule C: conditional module redirection in out-of-member example target",
+        apply: |f| {
+            f.manifest_tail(
+                "ironafs-rx-lab",
+                "\n[[example]]\nname = \"clock_diagnostics\"\npath = \"../../examples/clock_diagnostics.rs\"\n",
+            );
+            f.root_file(
+                "examples/clock_diagnostics.rs",
+                "#[cfg_attr(target_os = \"linux\", path = \"clock_linux.rs\")]\n\
+                 mod platform;\n\
+                 fn main() {}\n",
+            );
+            f.root_file("examples/platform.rs", "pub fn wall() {}\n");
+            f.root_file(
+                "examples/clock_linux.rs",
+                "#[expect(clippy::disallowed_methods, reason = \"hidden\")]\n\
+                 pub fn wall() { let _ = std::time::SystemTime::now(); }\n",
+            );
+        },
+        expect: "examples/clock_diagnostics.rs:2: conditional redirection of module `platform` is refused in non-test source",
     },
     Plant {
         id: "rule-c-cfg-attr",

@@ -5,24 +5,21 @@
 //! lint-table suppression checks across workspace and member `Cargo.toml`
 //! files).
 //!
-//! Recognizes the plain lint-table forms used in this workspace (`[lints]` with
-//! `workspace = true`, `[lints.rust]`, `[lints.clippy]`, `[workspace.lints]`,
-//! `[workspace.lints.rust]`, `[workspace.lints.clippy]`, and single-level
-//! simple keys). Any other TOML spelling that enters `lints` (table headers at
-//! other depths, dotted keys, inline tables, quoted or escaped keys, or
-//! unreadable TOML) fails closed with a message naming the plain form to write
-//! instead.
+//! Accepts the plain forms used in this workspace (`[lints]` with
+//! `workspace = true`, `[lints.rust|clippy]`, `[workspace.lints]`,
+//! `[workspace.lints.rust|clippy]`, and single-level keys). Other TOML
+//! spellings under `lints` (other header depths, dotted keys, inline tool
+//! tables, escaped keys, or unreadable TOML) fail closed. Non-lifting lint
+//! values are left to Cargo; lifting lints check `level` only.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use super::Violation;
 use crate::metadata::Workspace;
 
-const PLAIN_FORM_HINT: &str = "write only plain `[lints]` (`workspace = true`) or \
-                               `[lints.<tool>]` / `[workspace.lints.<tool>]` tables with simple \
-                               keys";
+const HINT: &str = "use plain `[lints]` (`workspace = true`) or `[workspace.lints.<tool>]` / \
+                    `[lints.<tool>]` with simple keys";
 
 #[derive(Clone, Debug)]
 struct KeyPart {
@@ -39,18 +36,19 @@ enum TomlValue {
     Other,
 }
 
-/// Scans one manifest (`Cargo.toml`) for any lint setting or unrecognized lint
-/// form that could lift `clippy::disallowed_methods`.
+/// Scans one `Cargo.toml` for any lint setting or unsupported lint form that
+/// could lift `clippy::disallowed_methods`.
 pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Violation>) {
     let shown = workspace.shown(path);
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) => {
-            violations.push(Violation::DisallowedMethodsAllowance {
-                file: shown,
-                line: 1,
-                detail: format!("cannot read manifest for lint check: {error}"),
-            });
+            push(
+                &shown,
+                1,
+                format!("cannot read manifest: {error}"),
+                violations,
+            );
             return;
         }
     };
@@ -69,13 +67,12 @@ pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Vio
                     current_table = header;
                 }
                 Err(reason) => {
-                    violations.push(Violation::DisallowedMethodsAllowance {
-                        file: shown,
-                        line: entry_line,
-                        detail: format!(
-                            "unreadable manifest table header ({reason}); {PLAIN_FORM_HINT}"
-                        ),
-                    });
+                    push(
+                        &shown,
+                        entry_line,
+                        format!("unreadable header ({reason}); {HINT}"),
+                        violations,
+                    );
                     return;
                 }
             }
@@ -84,32 +81,35 @@ pub(super) fn check(path: &Path, workspace: &Workspace, violations: &mut Vec<Vio
         let key_path = match scanner.read_key_path() {
             Ok(path) => path,
             Err(reason) => {
-                violations.push(Violation::DisallowedMethodsAllowance {
-                    file: shown,
-                    line: entry_line,
-                    detail: format!("unreadable manifest key ({reason}); {PLAIN_FORM_HINT}"),
-                });
+                push(
+                    &shown,
+                    entry_line,
+                    format!("unreadable key ({reason}); {HINT}"),
+                    violations,
+                );
                 return;
             }
         };
         scanner.rest = scanner.rest.trim_start_matches([' ', '\t']);
         if !scanner.consume_prefix("=") {
-            violations.push(Violation::DisallowedMethodsAllowance {
-                file: shown,
-                line: entry_line,
-                detail: format!("expected `=` after manifest key; {PLAIN_FORM_HINT}"),
-            });
+            push(
+                &shown,
+                entry_line,
+                format!("expected `=`; {HINT}"),
+                violations,
+            );
             return;
         }
         scanner.rest = scanner.rest.trim_start_matches([' ', '\t']);
         let value = match scanner.read_value() {
             Ok(value) => value,
             Err(reason) => {
-                violations.push(Violation::DisallowedMethodsAllowance {
-                    file: shown,
-                    line: entry_line,
-                    detail: format!("unreadable manifest value ({reason}); {PLAIN_FORM_HINT}"),
-                });
+                push(
+                    &shown,
+                    entry_line,
+                    format!("unreadable value ({reason}); {HINT}"),
+                    violations,
+                );
                 return;
             }
         };
@@ -145,12 +145,12 @@ fn check_table_header(
                 | ["workspace", "lints", "rust" | "clippy"]
         );
     if !standard {
-        let rendered = render_path(header);
-        violations.push(Violation::DisallowedMethodsAllowance {
-            file: file.to_path_buf(),
-            line: line_no,
-            detail: format!("unsupported lint table `[{rendered}]`; {PLAIN_FORM_HINT}"),
-        });
+        push(
+            file,
+            line_no,
+            format!("unsupported lint table `[{}]`; {HINT}", render_path(header)),
+            violations,
+        );
     }
 }
 
@@ -161,8 +161,6 @@ fn check_entry(
     value: &TomlValue,
     violations: &mut Vec<Violation>,
 ) {
-    // Expand inline tables under `[workspace]` (e.g. `workspace = { lints = ... }`)
-    // so every nested lint path is checked uniformly.
     if full_path.len() == 1
         && full_path
             .first()
@@ -178,19 +176,19 @@ fn check_entry(
     }
     let (is_workspace, rest) = match full_path {
         [first, ..] if first.escaped => {
-            push_manifest(
+            push(
                 file,
                 line_no,
-                format!("escaped top-level key could name a lint table; {PLAIN_FORM_HINT}"),
+                format!("escaped top-level key; {HINT}"),
                 violations,
             );
             return;
         }
         [first, second, ..] if first.norm == "workspace" && second.escaped => {
-            push_manifest(
+            push(
                 file,
                 line_no,
-                format!("escaped key under `[workspace]` could name `lints`; {PLAIN_FORM_HINT}"),
+                format!("escaped key under `[workspace]`; {HINT}"),
                 violations,
             );
             return;
@@ -201,20 +199,16 @@ fn check_entry(
         [first, rest @ ..] if first.norm == "lints" => (false, rest),
         other => {
             if other.iter().any(|part| part.norm == "lints") {
-                push_manifest(
+                push(
                     file,
                     line_no,
-                    format!(
-                        "unsupported lint key path `{}`; {PLAIN_FORM_HINT}",
-                        render_path(other)
-                    ),
+                    format!("unsupported lint key `{}`; {HINT}", render_path(other)),
                     violations,
                 );
             }
             return;
         }
     };
-
     let prefix = if is_workspace {
         "workspace.lints"
     } else {
@@ -233,117 +227,93 @@ fn check_lint_rest(
     violations: &mut Vec<Violation>,
 ) {
     if rest.iter().any(|part| part.escaped) {
-        push_manifest(
+        push(
             file,
             line_no,
             format!(
-                "escaped key under `[{prefix}]` (`{}`); {PLAIN_FORM_HINT}",
+                "escaped key `{}` under `[{prefix}]`; {HINT}",
                 render_path(rest)
             ),
             violations,
         );
         return;
     }
-
     match rest {
         [] => {
-            if !is_workspace && is_workspace_true_inline_table(value) {
+            let workspace_true = matches!(
+                value,
+                TomlValue::InlineTable(entries)
+                    if matches!(
+                        entries.as_slice(),
+                        [(_, key, TomlValue::Bare(val))]
+                            if val == "true"
+                                && matches!(key.as_slice(), [part] if !part.escaped && part.norm == "workspace")
+                    )
+            );
+            if !is_workspace && workspace_true {
                 return;
             }
-            push_manifest(
+            push(
                 file,
                 line_no,
-                format!("unsupported inline lint configuration at `{prefix}`; {PLAIN_FORM_HINT}"),
+                format!("unsupported inline `{prefix}`; {HINT}"),
                 violations,
             );
         }
         [only] if !is_workspace && only.norm == "workspace" => {
-            if matches!(value, TomlValue::Bare(text) if text == "true") {
-                return;
+            if !matches!(value, TomlValue::Bare(text) if text == "true") {
+                push(
+                    file,
+                    line_no,
+                    format!("unsupported `[lints]` workspace setting; {HINT}"),
+                    violations,
+                );
             }
-            push_manifest(
-                file,
-                line_no,
-                format!("unsupported `[lints]` workspace setting; {PLAIN_FORM_HINT}"),
-                violations,
-            );
         }
         [tool] => {
-            push_manifest(
+            push(
                 file,
                 line_no,
                 format!(
-                    "unsupported inline or scalar tool lint entry `{prefix}.{}`; {PLAIN_FORM_HINT}",
+                    "unsupported inline tool lint `{prefix}.{}`; {HINT}",
                     tool.raw
                 ),
                 violations,
             );
         }
         [tool, lint_key] => {
-            check_tool_lint_entry(file, line_no, prefix, tool, lint_key, value, violations);
+            let table = format!("{prefix}.{}", tool.norm);
+            if !matches!(tool.norm.as_str(), "clippy" | "rust") {
+                push(
+                    file,
+                    line_no,
+                    format!("unsupported lint tool `[{table}]`; {HINT}"),
+                    violations,
+                );
+            } else if is_lifting_lint(&tool.norm, &lint_key.norm) && !is_non_lifting_value(value) {
+                push(
+                    file,
+                    line_no,
+                    format!(
+                        "lint table `[{table}]` sets `{}` in a lifting or unknown form",
+                        lint_key.raw
+                    ),
+                    violations,
+                );
+            }
         }
         [tool, ..] => {
-            push_manifest(
+            push(
                 file,
                 line_no,
                 format!(
-                    "unsupported dotted or subtable lint key `{}` under `[{prefix}.{}]` \
-                     (could lift `disallowed_methods`); {PLAIN_FORM_HINT}",
+                    "unsupported dotted or subtable lint key `{}` under `[{prefix}.{}]`; {HINT}",
                     render_path(rest.get(1..).unwrap_or_default()),
                     tool.norm
                 ),
                 violations,
             );
         }
-    }
-}
-
-fn check_tool_lint_entry(
-    file: &Path,
-    line_no: usize,
-    prefix: &str,
-    tool: &KeyPart,
-    lint_key: &KeyPart,
-    value: &TomlValue,
-    violations: &mut Vec<Violation>,
-) {
-    let table = format!("{prefix}.{}", tool.norm);
-    if !matches!(tool.norm.as_str(), "clippy" | "rust") {
-        push_manifest(
-            file,
-            line_no,
-            format!("unsupported lint tool table `[{table}]`; {PLAIN_FORM_HINT}"),
-            violations,
-        );
-        return;
-    }
-    if is_lifting_lint(&tool.norm, &lint_key.norm) {
-        if !is_non_lifting_value(value) {
-            push_manifest(
-                file,
-                line_no,
-                format!(
-                    "lint table `[{table}]` sets `{}` in a lifting or unrecognized form; \
-                     set it to `\"warn\"`, `\"deny\"` or `\"forbid\"`, or remove it",
-                    lint_key.raw
-                ),
-                violations,
-            );
-        }
-        return;
-    }
-    if let TomlValue::InlineTable(entries) = value
-        && !is_simple_lint_inline_table(entries)
-    {
-        push_manifest(
-            file,
-            line_no,
-            format!(
-                "unrecognized inline table for `{}` in `[{table}]`; {PLAIN_FORM_HINT}",
-                lint_key.raw
-            ),
-            violations,
-        );
     }
 }
 
@@ -358,19 +328,6 @@ fn is_lifting_lint(tool: &str, norm_key: &str) -> bool {
     }
 }
 
-fn is_workspace_true_inline_table(value: &TomlValue) -> bool {
-    let TomlValue::InlineTable(entries) = value else {
-        return false;
-    };
-    let [(_, key, val)] = entries.as_slice() else {
-        return false;
-    };
-    let [part] = key.as_slice() else {
-        return false;
-    };
-    !part.escaped && part.norm == "workspace" && matches!(val, TomlValue::Bare(t) if t == "true")
-}
-
 fn is_non_lifting_level_str(value: &TomlValue) -> bool {
     matches!(
         value,
@@ -381,32 +338,6 @@ fn is_non_lifting_level_str(value: &TomlValue) -> bool {
     )
 }
 
-fn is_simple_lint_inline_table(entries: &[(usize, Vec<KeyPart>, TomlValue)]) -> bool {
-    let mut seen = BTreeSet::new();
-    for (_, key, val) in entries {
-        let [part] = key.as_slice() else {
-            return false;
-        };
-        if part.escaped || !seen.insert(part.norm.as_str()) {
-            return false;
-        }
-        match part.norm.as_str() {
-            "level" => {
-                if !matches!(val, TomlValue::Str { escaped: false, .. }) {
-                    return false;
-                }
-            }
-            "priority" => {
-                if !matches!(val, TomlValue::Bare(text) if text.parse::<i64>().is_ok()) {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    seen.contains("level")
-}
-
 fn is_non_lifting_value(value: &TomlValue) -> bool {
     if is_non_lifting_level_str(value) {
         return true;
@@ -414,12 +345,22 @@ fn is_non_lifting_value(value: &TomlValue) -> bool {
     let TomlValue::InlineTable(entries) = value else {
         return false;
     };
-    if !is_simple_lint_inline_table(entries) {
+    if entries
+        .iter()
+        .any(|(_, key, _)| key.iter().any(|part| part.escaped))
+    {
         return false;
     }
-    entries.iter().any(|(_, key, val)| {
-        key.first().is_some_and(|part| part.norm == "level") && is_non_lifting_level_str(val)
-    })
+    let mut levels = entries.iter().filter_map(|(_, key, val)| {
+        let [part] = key.as_slice() else {
+            return None;
+        };
+        (part.norm == "level").then_some(val)
+    });
+    matches!(
+        (levels.next(), levels.next()),
+        (Some(val), None) if is_non_lifting_level_str(val)
+    )
 }
 
 fn render_path(parts: &[KeyPart]) -> String {
@@ -430,7 +371,7 @@ fn render_path(parts: &[KeyPart]) -> String {
         .join(".")
 }
 
-fn push_manifest(file: &Path, line: usize, detail: String, violations: &mut Vec<Violation>) {
+fn push(file: &Path, line: usize, detail: String, violations: &mut Vec<Violation>) {
     violations.push(Violation::DisallowedMethodsAllowance {
         file: file.to_path_buf(),
         line,
@@ -496,11 +437,8 @@ impl<'a> Scanner<'a> {
         self.rest = self.rest.trim_start_matches([' ', '\t']);
         let path = self.read_key_path()?;
         self.rest = self.rest.trim_start_matches([' ', '\t']);
-        if !self.consume_prefix("]") {
-            return Err("missing closing `]` in table header");
-        }
-        if is_array && !self.consume_prefix("]") {
-            return Err("missing second closing `]` in array table header");
+        if !self.consume_prefix("]") || (is_array && !self.consume_prefix("]")) {
+            return Err("missing `]`");
         }
         Ok((is_array, path))
     }
@@ -512,10 +450,9 @@ impl<'a> Scanner<'a> {
             parts.push(self.read_key_part()?);
             self.rest = self.rest.trim_start_matches([' ', '\t']);
             if !self.consume_prefix(".") {
-                break;
+                return Ok(parts);
             }
         }
-        Ok(parts)
     }
 
     fn read_key_part(&mut self) -> Result<KeyPart, &'static str> {
@@ -523,25 +460,23 @@ impl<'a> Scanner<'a> {
         match self.rest.chars().next() {
             Some('"') => {
                 if self.rest.starts_with("\"\"\"") {
-                    return Err("multi-line string used as key");
+                    return Err("multi-line key");
                 }
                 let (text, escaped) = self.read_basic_string()?;
-                let norm = text.replace('-', "_");
                 Ok(KeyPart {
+                    norm: text.replace('-', "_"),
                     raw: format!("\"{text}\""),
-                    norm,
                     escaped,
                 })
             }
             Some('\'') => {
                 if self.rest.starts_with("'''") {
-                    return Err("multi-line literal string used as key");
+                    return Err("multi-line key");
                 }
                 let text = self.read_literal_string()?;
-                let norm = text.replace('-', "_");
                 Ok(KeyPart {
+                    norm: text.replace('-', "_"),
                     raw: format!("'{text}'"),
-                    norm,
                     escaped: false,
                 })
             }
@@ -551,10 +486,9 @@ impl<'a> Scanner<'a> {
                     raw.push(next);
                     self.next_char();
                 }
-                let norm = raw.replace('-', "_");
                 Ok(KeyPart {
+                    norm: raw.replace('-', "_"),
                     raw,
-                    norm,
                     escaped: false,
                 })
             }
@@ -564,7 +498,7 @@ impl<'a> Scanner<'a> {
 
     fn read_basic_string(&mut self) -> Result<(String, bool), &'static str> {
         if !self.consume_prefix("\"") {
-            return Err("missing opening `\"`");
+            return Err("missing `\"`");
         }
         let mut text = String::new();
         let mut escaped = false;
@@ -572,15 +506,12 @@ impl<'a> Scanner<'a> {
             match ch {
                 '\\' => {
                     escaped = true;
-                    if let Some(next) = self.next_char() {
-                        text.push('\\');
-                        text.push(next);
-                    } else {
-                        return Err("unterminated escape in string");
-                    }
+                    let next = self.next_char().ok_or("unterminated escape")?;
+                    text.push('\\');
+                    text.push(next);
                 }
                 '"' => return Ok((text, escaped)),
-                '\n' => return Err("newline in single-line string"),
+                '\n' => return Err("newline in string"),
                 other => text.push(other),
             }
         }
@@ -589,13 +520,13 @@ impl<'a> Scanner<'a> {
 
     fn read_literal_string(&mut self) -> Result<String, &'static str> {
         if !self.consume_prefix("'") {
-            return Err("missing opening `'`");
+            return Err("missing `'`");
         }
         let mut text = String::new();
         while let Some(ch) = self.next_char() {
             match ch {
                 '\'' => return Ok(text),
-                '\n' => return Err("newline in single-line literal string"),
+                '\n' => return Err("newline in literal string"),
                 other => text.push(other),
             }
         }
@@ -609,7 +540,7 @@ impl<'a> Scanner<'a> {
         allow_escape: bool,
     ) -> Result<(), &'static str> {
         if !self.consume_prefix(delimiter) {
-            return Err("missing multi-line string delimiter");
+            return Err("missing multi-line delimiter");
         }
         while !self.rest.is_empty() {
             if self.consume_prefix(delimiter) {
@@ -618,12 +549,8 @@ impl<'a> Scanner<'a> {
                 }
                 return Ok(());
             }
-            match self.next_char() {
-                Some('\\') if allow_escape => {
-                    self.next_char().ok_or("unterminated escape")?;
-                }
-                Some(_) => {}
-                None => break,
+            if self.next_char() == Some('\\') && allow_escape {
+                self.next_char().ok_or("unterminated escape")?;
             }
         }
         Err("unterminated multi-line string")
@@ -631,27 +558,22 @@ impl<'a> Scanner<'a> {
 
     fn read_value(&mut self) -> Result<TomlValue, &'static str> {
         match self.rest.chars().next() {
+            Some('"') if self.rest.starts_with("\"\"\"") => {
+                self.skip_multiline_string("\"\"\"", '"', true)?;
+                Ok(TomlValue::Other)
+            }
             Some('"') => {
-                if self.rest.starts_with("\"\"\"") {
-                    self.skip_multiline_string("\"\"\"", '"', true)?;
-                    Ok(TomlValue::Other)
-                } else {
-                    let (text, escaped) = self.read_basic_string()?;
-                    Ok(TomlValue::Str { text, escaped })
-                }
+                let (text, escaped) = self.read_basic_string()?;
+                Ok(TomlValue::Str { text, escaped })
             }
-            Some('\'') => {
-                if self.rest.starts_with("'''") {
-                    self.skip_multiline_string("'''", '\'', false)?;
-                    Ok(TomlValue::Other)
-                } else {
-                    let text = self.read_literal_string()?;
-                    Ok(TomlValue::Str {
-                        text,
-                        escaped: false,
-                    })
-                }
+            Some('\'') if self.rest.starts_with("'''") => {
+                self.skip_multiline_string("'''", '\'', false)?;
+                Ok(TomlValue::Other)
             }
+            Some('\'') => Ok(TomlValue::Str {
+                text: self.read_literal_string()?,
+                escaped: false,
+            }),
             Some('{') => self.read_inline_table(),
             Some('[') => {
                 self.skip_array()?;
@@ -672,7 +594,7 @@ impl<'a> Scanner<'a> {
                     Ok(TomlValue::Bare(text))
                 }
             }
-            None => Err("unexpected end of file in value"),
+            None => Err("unexpected EOF"),
         }
     }
 
@@ -693,8 +615,7 @@ impl<'a> Scanner<'a> {
                 return Err("expected `=` in inline table");
             }
             self.skip_ws_and_comments();
-            let value = self.read_value()?;
-            entries.push((entry_line, key, value));
+            entries.push((entry_line, key, self.read_value()?));
             self.skip_ws_and_comments();
             if self.consume_prefix(",") {
                 continue;
