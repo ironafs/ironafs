@@ -5,13 +5,12 @@
 set -euo pipefail
 
 mkdir -p /tmp/results /mnt/results
-printf 'FAIL: guest script did not finish\n' > /tmp/results/verdict.txt
 : > /tmp/results/results.jsonl
-: > /tmp/results/summary.txt
 
 results_mounted=0
 HELPER_PID=""
 HELPER_CTL=""
+FIXTURE_DIR=""
 
 stop_rtcwake_helper() {
   local ctl="$1" pid="$2"
@@ -33,10 +32,14 @@ stop_rtcwake_helper() {
   HELPER_CTL=""
 }
 
-cleanup() {
+finish_guest() {
   local exit_code=$?
   set +e
   stop_rtcwake_helper "$HELPER_CTL" "$HELPER_PID"
+  if [ -n "$FIXTURE_DIR" ] && [ -d "$FIXTURE_DIR" ]; then
+    rm -rf --one-file-system -- "$FIXTURE_DIR"
+    FIXTURE_DIR=""
+  fi
   if [ "$results_mounted" -eq 1 ]; then
     cp -r --no-preserve=mode,ownership /tmp/results/. /mnt/results/
     sync
@@ -44,11 +47,21 @@ cleanup() {
     results_mounted=0
   fi
   sync
-  printf '\n[guest] exiting with status %s; powering off\n' "$exit_code"
+  printf '\n[guest] exit_code=%s\n' "$exit_code"
+  printf '[guest] END_OF_RUN\n'
   sleep 1
-  poweroff -f
+  # isa-debug-exit at iobase 0xf4 (244): writing 0x15 (21, octal 025) makes QEMU exit with 2*21+1 = 43.
+  printf '\025' | dd of=/dev/port bs=1 count=1 seek=244 conv=notrunc status=none
+  printf '[guest] FATAL: isa-debug-exit write returned unexpectedly\n'
 }
-trap cleanup EXIT
+trap finish_guest EXIT
+
+fail_guest() {
+  local msg="$1"
+  printf 'FATAL: %s\n' "$msg"
+  printf '%s\n' "$msg" > /tmp/results/guest_error.txt
+  exit 1
+}
 
 mount_results_disk() {
   local dev="" i=0
@@ -65,11 +78,30 @@ mount_results_disk() {
     i=$((i + 1))
   done
   if [ -z "$dev" ] || [ ! -b "$dev" ]; then
-    printf 'FATAL: RESULTS disk not found\n'
-    return 1
+    fail_guest "RESULTS disk not found"
   fi
   mount -t vfat "$dev" /mnt/results
   results_mounted=1
+}
+
+read_suspend_success() {
+  if [ ! -r /sys/power/suspend_stats/success ]; then
+    fail_guest "/sys/power/suspend_stats/success is not readable"
+  fi
+  tr -d '[:space:]' < /sys/power/suspend_stats/success
+}
+
+dump_suspend_stats() {
+  local out="$1"
+  : > "$out"
+  if [ -d /sys/power/suspend_stats ]; then
+    local f
+    for f in /sys/power/suspend_stats/*; do
+      if [ -r "$f" ] && [ -f "$f" ]; then
+        printf '%s=%s\n' "$(basename "$f")" "$(tr -d '[:space:]' < "$f")" >> "$out"
+      fi
+    done
+  fi
 }
 
 start_rtcwake_helper() {
@@ -105,6 +137,15 @@ start_rtcwake_helper() {
 
 mount_results_disk
 
+if [ ! -r /mnt/seed/case.tsv ]; then
+  fail_guest "missing /mnt/seed/case.tsv"
+fi
+IFS=$'\t' read -r bin_label case_name expect_mode expect_substr < /mnt/seed/case.tsv || true
+if [ -z "${bin_label:-}" ] || [ -z "${case_name:-}" ] || [ -z "${expect_mode:-}" ]; then
+  fail_guest "malformed /mnt/seed/case.tsv"
+fi
+
+printf '[guest] case: binary=%s name=%s expect=%s\n' "$bin_label" "$case_name" "$expect_mode"
 printf '[guest] kernel: '
 uname -a
 printf '[guest] power state: '
@@ -123,28 +164,28 @@ ip link set lo up
 
 modprobe fuse || true
 if [ ! -c /dev/fuse ]; then
-  printf 'FATAL: /dev/fuse is missing in guest\n'
-  printf 'FAIL: /dev/fuse missing\n' > /tmp/results/verdict.txt
-  exit 1
+  fail_guest "/dev/fuse is missing in guest"
 fi
 if ! grep -qw mem /sys/power/state; then
-  printf 'FATAL: ACPI mem sleep is not listed in /sys/power/state\n'
-  printf 'FAIL: measured nothing (ACPI mem sleep unavailable)\n' > /tmp/results/verdict.txt
-  exit 1
+  fail_guest "measured nothing (ACPI mem sleep unavailable)"
 fi
 if [ -f /sys/power/mem_sleep ] && ! grep -q '\[deep\]' /sys/power/mem_sleep; then
-  printf 'FATAL: ACPI S3 (deep) sleep is not active in /sys/power/mem_sleep\n'
-  printf 'FAIL: measured nothing (ACPI deep sleep unavailable)\n' > /tmp/results/verdict.txt
-  exit 1
+  fail_guest "measured nothing (ACPI deep sleep unavailable)"
 fi
 
-for tool in rtcwake setpriv unshare umount timeout stat cat mktemp install readlink; do
+for tool in rtcwake setpriv unshare umount timeout stat cat mktemp install readlink dd; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    printf 'FATAL: required guest tool missing: %s\n' "$tool"
-    printf 'FAIL: missing tool %s\n' "$tool" > /tmp/results/verdict.txt
-    exit 1
+    fail_guest "required guest tool missing: $tool"
   fi
 done
+
+suspend_before=$(read_suspend_success)
+printf '%s\n' "$suspend_before" > /tmp/results/suspend_before.txt
+dump_suspend_stats /tmp/results/suspend_stats_before.txt
+printf '[guest] suspend_stats/success before: %s\n' "$suspend_before"
+if [ "$suspend_before" != "0" ]; then
+  fail_guest "guest already slept before case started (suspend_stats/success=$suspend_before)"
+fi
 
 printf '/tmp/ironafs-core.%%p\n' > /proc/sys/kernel/core_pattern
 ulimit -c unlimited
@@ -153,104 +194,52 @@ rm -rf /tmp/bins
 cp -a /mnt/seed/bins /tmp/bins
 chmod -R a+rx /tmp/bins
 printf '[guest] binary digests:\n'
-(cd /tmp/bins && find . -type f | sort | xargs sha256sum) | tee /tmp/results/guest-digests.txt
+(cd /tmp/bins && find . -type f | sort | xargs sha256sum) | tee /tmp/results/guest_digests.txt
 
 outside=$(readlink /proc/self/ns/mnt)
 printf '[guest] outer mount namespace: %s\n' "$outside"
 
-run_case() {
-  local bin_label="$1"
-  local bin_dir="$2"
-  local case_name="$3"
-  local expect_mode="$4"
-  local expect_substr="${5:-}"
-  local test_name="mount::tests::kernel::suspend::${case_name}"
-  local fixture ctl status=0 log_file
+test_name="mount::tests::kernel::suspend::${case_name}"
+FIXTURE_DIR=$(mktemp -d /tmp/ironafs-suspend.XXXXXXXXXX)
+chmod 0755 "$FIXTURE_DIR"
+ctl="$FIXTURE_DIR/suspend-ctl"
+mkdir -p "$ctl"
+chmod 0700 "$ctl"
 
-  fixture=$(mktemp -d /tmp/ironafs-suspend.XXXXXXXXXX)
-  chmod 0755 "$fixture"
-  ctl="$fixture/suspend-ctl"
-  mkdir -p "$ctl"
-  chmod 0700 "$ctl"
+install -m 0755 /tmp/bins/lab-tests "$FIXTURE_DIR/lab-tests"
+install -m 0755 /tmp/bins/ironafs-rx-mount "$FIXTURE_DIR/ironafs-rx-mount"
+install -m 0755 /tmp/bins/mount-socket-child "$FIXTURE_DIR/mount-socket-child"
 
-  install -m 0755 /tmp/bins/lab-tests "$fixture/lab-tests"
-  install -m 0755 "$bin_dir/ironafs-rx-mount" "$fixture/ironafs-rx-mount"
-  install -m 0755 "$bin_dir/mount-socket-child" "$fixture/mount-socket-child"
+start_rtcwake_helper "$ctl"
+log_file="/tmp/results/test.log"
+printf '\n=== [%s] %s (expect=%s) ===\n' "$bin_label" "$test_name" "$expect_mode"
 
-  start_rtcwake_helper "$ctl"
-  log_file="/tmp/results/${bin_label}-${case_name}.log"
-  printf '\n=== [%s] %s (expect=%s) ===\n' "$bin_label" "$test_name" "$expect_mode"
+status=0
+timeout --signal=KILL 240s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
+  setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill \
+  --no-new-privs --inh-caps=-all --ambient-caps=-all -- \
+  env -u IRONAFS_MOUNT_TEST_ACTION -u IRONAFS_MOUNT_TEST_IO -u IRONAFS_MOUNT_PROCESS_CASE \
+  "IRONAFS_MOUNT_TEST_OUTSIDE=$outside" \
+  "IRONAFS_MOUNT_TEST_DIR=$FIXTURE_DIR" \
+  "IRONAFS_SUSPEND_CTL=$ctl" \
+  "IRONAFS_SUSPEND_BINARY=$bin_label" \
+  "$FIXTURE_DIR/lab-tests" --ignored --exact "$test_name" --nocapture --color never \
+  </dev/null >"$log_file" 2>&1 || status=$?
 
-  timeout --signal=KILL 300s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
-    setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill \
-    --no-new-privs --inh-caps=-all --ambient-caps=-all -- \
-    env -u IRONAFS_MOUNT_TEST_ACTION -u IRONAFS_MOUNT_TEST_IO -u IRONAFS_MOUNT_PROCESS_CASE \
-    "IRONAFS_MOUNT_TEST_OUTSIDE=$outside" \
-    "IRONAFS_MOUNT_TEST_DIR=$fixture" \
-    "IRONAFS_SUSPEND_CTL=$ctl" \
-    "IRONAFS_SUSPEND_BINARY=$bin_label" \
-    "$fixture/lab-tests" --ignored --exact "$test_name" --nocapture --color never \
-    </dev/null >"$log_file" 2>&1 || status=$?
+stop_rtcwake_helper "$ctl" "$HELPER_PID"
+printf '%s\n' "$status" > /tmp/results/test_exit.txt
+cat "$log_file"
+grep -E '^\{"case":"' "$log_file" > /tmp/results/results.jsonl || true
 
-  stop_rtcwake_helper "$ctl" "$HELPER_PID"
-  cat "$log_file"
-  grep -E '^\{"case":"' "$log_file" >> /tmp/results/results.jsonl || true
-  rm -rf --one-file-system -- "$fixture"
+suspend_after=$(read_suspend_success)
+printf '%s\n' "$suspend_after" > /tmp/results/suspend_after.txt
+dump_suspend_stats /tmp/results/suspend_stats_after.txt
+printf '[guest] suspend_stats/success after: %s\n' "$suspend_after"
 
-  if [ "$expect_mode" = "pass" ]; then
-    if [ "$status" -eq 0 ] \
-      && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log_file"; then
-      printf 'PASS  [%s] %s\n' "$bin_label" "$case_name" | tee -a /tmp/results/summary.txt
-      return 0
-    fi
-    printf 'FAIL  [%s] %s (exit %s)\n' "$bin_label" "$case_name" "$status" | tee -a /tmp/results/summary.txt
-    return 1
-  fi
-
-  if [ "$status" -ne 0 ] \
-    && grep -q '^test result: FAILED\. 0 passed; 1 failed; 0 ignored;' "$log_file" \
-    && { [ -z "$expect_substr" ] || grep -Fq "$expect_substr" "$log_file"; }; then
-    printf 'CAUGHT [%s] %s (exit %s)\n' "$bin_label" "$case_name" "$status" | tee -a /tmp/results/summary.txt
-    return 0
-  fi
-  printf 'MISSED [%s] %s (exit %s; expected substring: %s)\n' \
-    "$bin_label" "$case_name" "$status" "$expect_substr" | tee -a /tmp/results/summary.txt
-  return 1
-}
-
-# 1. Clock control: must show CLOCK_BOOTTIME - CLOCK_MONOTONIC growing across S3.
-if ! run_case "untouched" "/tmp/bins/untouched" "clock_control" "pass"; then
-  printf 'FAIL: measured nothing (clock control failed)\n' | tee /tmp/results/verdict.txt
-  exit 1
+if [ "$suspend_after" != "1" ]; then
+  printf '[guest] kernel PM/freezer dmesg lines:\n'
+  dmesg | grep -E 'PM:|Freezing|refusing to freeze|ACPI|rtc|fuse' | tail -n 60 | tee /tmp/results/dmesg_pm.txt || true
 fi
 
-failures=0
-
-# 2. Serving mount and mark-watcher cases on the untouched musl release binary.
-for case_name in \
-  short \
-  past_mark_idle \
-  past_mark_busy \
-  past_end_busy \
-  watch_mark_uses_boot_clock; do
-  if ! run_case "untouched" "/tmp/bins/untouched" "$case_name" "pass"; then
-    failures=$((failures + 1))
-  fi
-done
-
-# 3. Planted fault controls: each must fail at its intended assertion.
-while IFS=$'\t' read -r -u 3 plant_id plant_case expect_substr; do
-  if [ -z "$plant_id" ]; then
-    continue
-  fi
-  if ! run_case "$plant_id" "/tmp/bins/$plant_id" "$plant_case" "fail" "$expect_substr"; then
-    failures=$((failures + 1))
-  fi
-done 3< /mnt/seed/controls.tsv
-
-if [ "$failures" -ne 0 ]; then
-  printf 'FAIL: %s check(s) failed\n' "$failures" | tee /tmp/results/verdict.txt
-  exit 1
-fi
-
-printf 'PASS\n' | tee /tmp/results/verdict.txt
+rm -rf --one-file-system -- "$FIXTURE_DIR"
+FIXTURE_DIR=""
