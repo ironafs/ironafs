@@ -111,7 +111,10 @@ fn assert_lab_failed_before_notices(fixture: &Fixture, peers: &Peers, output: &O
         stderr.contains("mount failed:") && stderr.contains(&format!("(os error {errno})")),
         "{stderr}"
     );
-    assert!(!stderr.contains("using real servers"), "{stderr}");
+    assert!(
+        !stderr.contains("using real servers"),
+        "{errno}: unexpected lab startup notice: {stderr}"
+    );
     assert!(!stderr.contains("not authenticated"), "{stderr}");
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_eq!(peers.packet_count(), 0);
@@ -145,6 +148,9 @@ fn short_parent() {
             (RunMode::Lab, Some(OsStr::new("--lab")), None)
         }
         Ok("lab-helper-limit") => (RunMode::Lab, Some(OsStr::new("--lab-limit-helper")), None),
+        Ok("lab-device-dup-limit" | "lab-stop-channel-limit") => {
+            (RunMode::Lab, Some(OsStr::new("--lab-check-fd-limit")), None)
+        }
         Ok("lab-parent") => (RunMode::Lab, Some(OsStr::new("--lab")), None),
         Ok("lab-parent-limit-one") => (RunMode::Lab, Some(OsStr::new("--lab-limit-one")), None),
         Ok("lab-parent-limit-three") => (RunMode::Lab, Some(OsStr::new("--lab-limit-three")), None),
@@ -185,6 +191,19 @@ fn short_parent() {
             SOCKET_CHILD
         },
     );
+    let launcher = if let Some(limit) = match action.as_str() {
+        "lab-device-dup-limit" => Some("--nofile=6:6"),
+        "lab-stop-channel-limit" => Some("--nofile=7:7"),
+        _ => None,
+    } {
+        arguments.splice(
+            0..0,
+            [OsStr::new(limit), OsStr::new("--"), executable.as_os_str()],
+        );
+        Path::new("/usr/bin/prlimit")
+    } else {
+        executable.as_path()
+    };
     let words = [CELL, VOLUME, location, file];
     let lab = matches!(
         action.as_str(),
@@ -195,7 +214,7 @@ fn short_parent() {
         &target,
         &fixture.outside,
         IDS,
-        &executable,
+        launcher,
         &arguments,
         mode,
         lab.as_ref(),

@@ -28,6 +28,7 @@ enum Scenario {
     Arrival { handle: bool, action: ArrivalAction },
     Deadline,
     Gap,
+    LegacyRefusal { expires: bool },
     Doubt,
     ClockFailure,
     Break,
@@ -69,6 +70,7 @@ struct Journal {
     arrival_samples: Option<u8>,
     after_empty: Option<u8>,
     clock_action: bool,
+    legacy_deadline: Option<BootInstant>,
     break_queued: bool,
     stopped: Option<StopCause>,
     handles: usize,
@@ -124,6 +126,24 @@ struct JournalClock<'a> {
 }
 
 impl JournalClock<'_> {
+    fn approach_legacy_deadline(&self, journal: &Journal, event: Submission) {
+        if matches!(self.scenario, Scenario::LegacyRefusal { .. }) && journal.active == Some(READ) {
+            let remaining = match event {
+                Submission::CoreEntered => Duration::from_millis(500),
+                Submission::Checking => Duration::from_nanos(2),
+                _ => return,
+            };
+            let boot = self.clock.boot().unwrap();
+            let deadline = journal.legacy_deadline.unwrap();
+            let near = deadline
+                .checked_duration_since(boot)
+                .unwrap()
+                .checked_sub(remaining)
+                .unwrap();
+            self.clock.advance(near).unwrap();
+        }
+    }
+
     fn world(&self, journal: &mut Journal) {
         journal.trace.push(
             self.clock
@@ -144,6 +164,10 @@ impl JournalClock<'_> {
         journal.clock_action = true;
         match self.scenario {
             Scenario::Deadline => self.clock.advance(Duration::from_secs(20)).unwrap(),
+            Scenario::LegacyRefusal { expires } => self
+                .clock
+                .advance(Duration::from_nanos(if expires { 2 } else { 1 }))
+                .unwrap(),
             Scenario::Gap => self.clock.advance(Duration::from_secs(1)).unwrap(),
             Scenario::Doubt => self
                 .clock
@@ -242,7 +266,11 @@ impl Datagram for JournalLink<'_> {
             && !journal.clock_action
             && matches!(
                 self.clock.scenario,
-                Scenario::Deadline | Scenario::Gap | Scenario::Doubt | Scenario::ClockFailure
+                Scenario::Deadline
+                    | Scenario::Gap
+                    | Scenario::Doubt
+                    | Scenario::ClockFailure
+                    | Scenario::LegacyRefusal { .. }
             )
         {
             // Let the receive bracket and the drain's last sample complete.
@@ -336,6 +364,10 @@ impl Device for JournalDevice<'_> {
         }
         let bytes = &bytes[..size];
         let id = word64(bytes, 8);
+        if matches!(self.clock.scenario, Scenario::LegacyRefusal { .. }) && id == READ {
+            let arrived = self.clock.clock.boot().unwrap();
+            journal.legacy_deadline = arrived.checked_add(Duration::from_secs(20));
+        }
         if let Scenario::Arrival { action, .. } = self.clock.scenario
             && self.clock.scenario.arrival_target() == Some(id)
         {
@@ -400,15 +432,7 @@ impl Device for JournalDevice<'_> {
     }
 }
 
-fn observe_real_loop(scenario: Scenario) -> Journal {
-    let journal = Mutex::new(Journal::default());
-    let stop = Arc::new(Flag::default());
-    let clock = JournalClock {
-        clock: SeededClock::from_seed(4),
-        journal: &journal,
-        scenario,
-        stop: &stop,
-    };
+fn scenario_frames(scenario: Scenario) -> Vec<Vec<u8>> {
     let mut frames = vec![frame(1, 2, 1, b"one\0"), frame(14, 3, 2, &[0; 8])];
     if scenario == Scenario::Results {
         frames.extend([
@@ -429,14 +453,28 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
         frames.truncate(1);
     } else if matches!(scenario, Scenario::Arrival { handle: true, .. }) {
         frames.push(frame(15, READ, 2, &read_body(1, 0, 1)));
+    } else if matches!(scenario, Scenario::LegacyRefusal { .. }) {
+        frames.push(frame(1, READ, 1, b"absent\0"));
     } else {
         frames.extend([
             frame(15, READ, 2, &read_body(1, 0, 1)),
             frame(15, 5, 2, &read_body(1, 0, 1)),
         ]);
     }
+    frames
+}
+
+fn observe_real_loop(scenario: Scenario) -> Journal {
+    let journal = Mutex::new(Journal::default());
+    let stop = Arc::new(Flag::default());
+    let clock = JournalClock {
+        clock: SeededClock::from_seed(4),
+        journal: &journal,
+        scenario,
+        stop: &stop,
+    };
     let device = JournalDevice {
-        script: Script::new(frames),
+        script: Script::new(scenario_frames(scenario)),
         clock: &clock,
     };
     let mut models = Models::new().unwrap();
@@ -449,6 +487,7 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
     let random = SeededRng::new(9);
     let observe = |event| {
         let mut journal = lock(&journal);
+        clock.approach_legacy_deadline(&journal, event);
         if matches!(
             event,
             Submission::Claim | Submission::ErrorClaim | Submission::TimeoutClaim
@@ -497,6 +536,20 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
     })
     .unwrap();
 
+    if let Scenario::LegacyRefusal { expires } = scenario {
+        let journal = lock(&journal);
+        assert!(
+            journal.clock_action,
+            "{:?}",
+            &journal.trace[journal.trace.len().saturating_sub(20)..]
+        );
+        assert_reply(
+            &lock(&device.script.writes),
+            READ,
+            if expires { -110 } else { -2 },
+            &[],
+        );
+    }
     journal.into_inner().unwrap()
 }
 
@@ -604,6 +657,8 @@ fn check_target(scenario: Scenario) -> Journal {
             return journal;
         }
         Scenario::Gap | Scenario::Break => &[0, 0, 0, -116, 0],
+        Scenario::LegacyRefusal { expires: false } => &[0, 0, 0, -2],
+        Scenario::LegacyRefusal { expires: true } => &[0, 0, 0, -110],
         Scenario::Deadline | Scenario::Doubt => &[0, 0, 0, -110, 0],
         Scenario::ClockFailure => &[0, 0, 0],
         Scenario::Signal => &[0, 0, 0, -4],
@@ -727,6 +782,42 @@ fn f95_claim_samples_after_the_request_deadline() {
             .any(|event| matches!(event, Observation::TimeoutClaimed))
     );
     assert_eq!(journal.read_results(), [ResultCode::DeviceError(-110)]);
+}
+
+#[test]
+fn one_volume_lookup_refusal_is_replaced_at_its_deadline() {
+    for expires in [false, true] {
+        let journal = check_target(Scenario::LegacyRefusal { expires });
+        assert_eq!(journal.checks[&READ], 1);
+        assert!(
+            !journal.calls[&READ].is_empty(),
+            "lookup must reach the peers"
+        );
+        let trace = &journal.trace;
+        let request = trace
+            .iter()
+            .position(|event| matches!(event, Observation::Request(READ)))
+            .unwrap();
+        let at = trace[request..]
+            .windows(3)
+            .find_map(|events| match events {
+                [
+                    Observation::Sample(at),
+                    Observation::WorldSample(_),
+                    Observation::Claimed | Observation::TimeoutClaimed,
+                ] => Some(at.boot),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            journal
+                .legacy_deadline
+                .unwrap()
+                .checked_duration_since(at)
+                .unwrap(),
+            Duration::from_nanos(u64::from(!expires))
+        );
+    }
 }
 
 #[test]

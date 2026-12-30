@@ -618,6 +618,70 @@ fn pace_ack_drops_on_would_block_and_retries_once_on_os_error() {
     check_pace_ack_drops_on_would_block_and_retries_once_on_os_error(false);
 }
 
+#[test]
+fn idle_ack_drain_bounds_socket_attempts_and_octets() {
+    for reads in [64, 65, 63] {
+        for os_error in [false, true] {
+            let site = Site::new();
+            let mut owner = checked_owner(&site, true);
+            let id = open_idle_ack_call(&site, &mut owner);
+            let request = owner.io.attempted.pop().unwrap();
+            read_reply(&mut owner, id, &request, 1, &[0]);
+            let due = owner.machine.due().1.unwrap();
+            owner.drain_sends(&[]);
+            assert!(
+                owner.io.attempted.is_empty(),
+                "delay ACK must still be pending"
+            );
+
+            // Stage the timer ACK and a full first-read batch in one drain.
+            let now = site.clock.sample().unwrap();
+            site.advance(due.checked_duration_since(now.awake).unwrap());
+            owner.tick(site.clock.sample().unwrap());
+            read_reply(&mut owner, id, &request, 2, &vec![2; reads]);
+            if os_error {
+                owner.io.outcomes.extend((0..200).map(|_| Attempt {
+                    result: Io::Error(ErrorKind::Other),
+                    after: Change::None,
+                    after_sample: Change::None,
+                }));
+            }
+            owner.drain_sends(&[]);
+            let attempts = &owner.io.attempted;
+            let expected = if reads == 63 { 64 } else { 65 };
+            let repeats = if os_error { 2 } else { 1 };
+            assert_eq!(
+                (attempts.len(), attempts.iter().map(Vec::len).sum::<usize>()),
+                (expected * repeats, expected * repeats * 65),
+                "idle ACK drain, {reads} reads, OS errors {os_error}"
+            );
+            let peer = Peer(FILE.into());
+            for (index, copies) in attempts.chunks_exact(repeats).enumerate() {
+                assert!(copies.iter().all(|copy| copy == &copies[0]));
+                let frame = Frame::decode(&copies[0], peer).unwrap();
+                let Body::Ack(ack) = frame.decode_body(NullClass).unwrap() else {
+                    panic!("expected an ACK at the socket");
+                };
+                assert_eq!(ack.reason, if index == 0 { 8 } else { 1 });
+                assert_eq!(ack.first_packet, u32::try_from(index).unwrap() + 2);
+            }
+            assert!(owner.active.as_ref().unwrap().outcome.is_none());
+        }
+    }
+}
+
+fn open_idle_ack_call(site: &Site, owner: &mut Owner<'_, Script<'_>>) -> ConnId {
+    let id = owner
+        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+        .unwrap();
+    let mut call = site.read(id, Server::File, Duration::from_secs(20));
+    call.reply_cap = 128;
+    owner.begin(call).unwrap();
+    owner.turn();
+    assert_eq!(owner.io.attempted.len(), 1);
+    id
+}
+
 fn check_pace_ack_drops_on_would_block_and_retries_once_on_os_error(idle: bool) {
     for (result, attempts, repeat_late) in [
         (Io::WouldBlock, 1, false),

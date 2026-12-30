@@ -28,6 +28,11 @@ fn crossed_first_contact_retries_once_then_publishes_current_tickets() {
     script.read(reply(1, b"crossed"));
     owner.turn();
     owner.turn();
+    assert_eq!(
+        script.writes(),
+        [request(1, 1), answer(1)],
+        "first fileserver hand-off must already admit the identity callback"
+    );
     assert_eq!(script.unread(), 2);
     for _ in 0..3 {
         owner.turn();
