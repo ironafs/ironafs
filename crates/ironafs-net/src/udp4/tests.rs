@@ -132,3 +132,11 @@ fn udp_wait_read_reexport_and_variants_are_accessible() {
     ];
     assert_eq!(variants.len(), 4);
 }
+
+#[test]
+fn wait_mount_forwards_three_roles_in_order_without_network_change() {
+    let seen = wait_mount_with(10_u8, 20_u8, 30_u8, 125, |device, udp, stop, net, ms| {
+        (device, udp, stop, net, ms)
+    });
+    assert_eq!(seen, (10, 20, 30, None, 125));
+}

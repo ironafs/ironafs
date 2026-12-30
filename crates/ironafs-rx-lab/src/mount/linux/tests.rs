@@ -121,3 +121,109 @@ fn detach_requires_the_recorded_id_type_and_source() {
         );
     }
 }
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "ironafs-rx-lab-{label}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn c11_check_o_nonblock(dir: &Path, name: &str, expected: i32) -> std::process::Output {
+    let source = super::super::nonblocking::c11_o_nonblock_source(expected);
+    let file = dir.join(name);
+    fs::write(&file, source).unwrap();
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    Command::new(compiler)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"])
+        .arg(&file)
+        .output()
+        .expect("run target C compiler to prove O_NONBLOCK against <fcntl.h>")
+}
+
+#[test]
+fn o_nonblock_matches_target_fcntl_header() {
+    let dir = TempDir::new("o-nonblock-abi");
+    let positive = c11_check_o_nonblock(&dir.0, "positive.c", O_NONBLOCK);
+    assert!(
+        positive.status.success(),
+        "O_NONBLOCK ({O_NONBLOCK}) disagreed with <fcntl.h>: {}",
+        String::from_utf8_lossy(&positive.stderr)
+    );
+
+    // Off-by-one negative control proves the compiler evaluated the header macro.
+    let negative = c11_check_o_nonblock(&dir.0, "negative.c", O_NONBLOCK + 1);
+    assert!(
+        !negative.status.success(),
+        "negative control unexpectedly passed for O_NONBLOCK + 1"
+    );
+}
+
+#[test]
+fn nonblocking_opener_sets_flag_returns_would_block_and_keeps_mode_across_aliases() {
+    use std::io::Read as _;
+
+    let dir = TempDir::new("nonblock-fifo");
+    let fifo = dir.0.join("device.fifo");
+    let status = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("create FIFO with mkfifo");
+    assert!(status.success(), "mkfifo failed: {status}");
+
+    let mut opened = open_nonblocking_rw(&fifo).unwrap();
+    assert!(fd_has_nonblocking(opened.as_fd()).unwrap());
+
+    let mut buf = [0_u8; 1];
+    assert_eq!(
+        opened.read(&mut buf).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+
+    // Same alias mechanism used by serving_device (try_clone_to_owned) and try_clone.
+    let mut dup_owned = File::from(opened.as_fd().try_clone_to_owned().unwrap());
+    let mut dup_file = opened.try_clone().unwrap();
+    assert!(fd_has_nonblocking(dup_owned.as_fd()).unwrap());
+    assert!(fd_has_nonblocking(dup_file.as_fd()).unwrap());
+    assert_eq!(
+        dup_owned.read(&mut buf).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        dup_file.read(&mut buf).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+
+    // Data written through one alias arrives through another, then returns to WouldBlock.
+    opened.write_all(b"k").unwrap();
+    assert_eq!(dup_owned.read(&mut buf).unwrap(), 1);
+    assert_eq!(buf, *b"k");
+    assert_eq!(
+        dup_file.read(&mut buf).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+
+    // Blocking control has O_NONBLOCK clear in fdinfo.
+    let blocking = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    assert!(!fd_has_nonblocking(blocking.as_fd()).unwrap());
+}

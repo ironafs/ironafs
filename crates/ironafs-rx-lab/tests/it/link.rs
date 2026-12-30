@@ -681,3 +681,127 @@ fn link_wait_read_returns_timed_out_or_interrupted_when_quiet_and_ready_when_que
     let read = next(&mut receiver, &mut bytes);
     assert_eq!((read.len, &bytes[..read.len]), (4, &b"wake"[..]));
 }
+
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn mount_link_wait_mount_reports_unsupported_off_linux() {
+    use std::os::{fd::AsFd as _, unix::net::UnixStream};
+
+    use ironafs_client::WaitMount;
+    use ironafs_rx_lab::{MountLink, mount::stop};
+
+    let (device, _device_peer) = UnixStream::pair().unwrap();
+    let (stop_reader, _stop_writer) = stop::channel().unwrap();
+    let link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut mount = MountLink::new(link, device.as_fd(), &stop_reader);
+    assert!(!mount.network_change_available());
+    assert_eq!(mount.wait_mount(1), Ok(WaitMount::Unsupported));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mount_link_wait_mount_wakes_for_device_udp_and_stop_and_reports_stop_failures() {
+    use std::{
+        io::{Read as _, Write as _},
+        os::{fd::AsFd as _, unix::net::UnixStream},
+    };
+
+    use ironafs_client::{MountEvents, WaitMount};
+    use ironafs_rx_lab::{MountLink, mount::stop};
+
+    let mut sender = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let receiver = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let target = at(&receiver);
+    let (device, mut device_peer) = UnixStream::pair().unwrap();
+    device.set_nonblocking(true).unwrap();
+    let (stop_reader, mut stop_writer) = stop::channel().unwrap();
+
+    let mut mount = MountLink::new(receiver, device.as_fd(), &stop_reader);
+    assert!(!mount.network_change_available());
+
+    for bad in [0, -1, 251, i64::MAX] {
+        assert_eq!(
+            mount.wait_mount(bad),
+            Err(ErrorKind::InvalidInput),
+            "timeout {bad}"
+        );
+    }
+
+    assert!(matches!(
+        mount.wait_mount(1).unwrap(),
+        WaitMount::TimedOut | WaitMount::Interrupted
+    ));
+
+    // Device readability wakes without consuming the device byte.
+    device_peer.write_all(b"d").unwrap();
+    assert_eq!(
+        mount.wait_mount(25).unwrap(),
+        WaitMount::Ready {
+            device: MountEvents {
+                readable: true,
+                ..MountEvents::default()
+            },
+            udp: MountEvents::default(),
+            stop_byte: false,
+        }
+    );
+    let mut dev_byte = [0];
+    assert_eq!((&device).read(&mut dev_byte).unwrap(), 1);
+    assert_eq!(dev_byte, *b"d");
+
+    // UDP readability wakes without consuming the datagram.
+    assert_eq!(sender.send(LOCAL, target, b"udp"), Io::Accepted(()));
+    let mut udp_ready = false;
+    for _ in 0..2_000 {
+        match mount.wait_mount(25).unwrap() {
+            WaitMount::Ready {
+                device: dev,
+                udp,
+                stop_byte: false,
+            } if dev == MountEvents::default() && udp.readable => {
+                udp_ready = true;
+                break;
+            }
+            WaitMount::TimedOut | WaitMount::Interrupted => {}
+            other => panic!("unexpected UDP wait outcome: {other:?}"),
+        }
+    }
+    assert!(udp_ready, "MountLink::wait_mount did not wake for UDP");
+    let mut buf = [0; PACKET_MAX + 1];
+    let Io::Accepted(read) = mount.receive(&mut buf) else {
+        panic!("MountLink::wait_mount consumed the UDP datagram");
+    };
+    assert_eq!((read.len, &buf[..read.len]), (3, &b"udp"[..]));
+
+    // Stop writer latches, fires watch, writes one wake byte; wait_mount consumes it.
+    assert_eq!(stop_writer.stop(), stop::StopWrite::Wrote);
+    assert_eq!(
+        mount.wait_mount(25).unwrap(),
+        WaitMount::Ready {
+            device: MountEvents::default(),
+            udp: MountEvents::default(),
+            stop_byte: true,
+        }
+    );
+    assert_eq!(stop_reader.try_read_byte().unwrap(), stop::StopRead::Empty);
+
+    // Closing the writer after stopping writes a second wake byte; after it is
+    // read, the closed stop channel reports EOF/hangup as a wait error.
+    assert_eq!(stop_writer.close(), stop::StopWrite::Wrote);
+    assert_eq!(
+        mount.wait_mount(25).unwrap(),
+        WaitMount::Ready {
+            device: MountEvents::default(),
+            udp: MountEvents::default(),
+            stop_byte: true,
+        }
+    );
+    let closed_error = mount.wait_mount(25).unwrap_err();
+    assert!(
+        matches!(
+            closed_error,
+            ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe
+        ),
+        "unexpected closed stop error: {closed_error:?}"
+    );
+}
