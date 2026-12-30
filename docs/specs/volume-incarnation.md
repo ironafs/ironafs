@@ -539,6 +539,7 @@ in this order `[OWN]`:
    `epoch`, is no outcome of this section, and tells no other context anything.
    The first such mount says it in
    [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
+   For the trial's location record use [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -639,7 +640,8 @@ Not applicable: nothing is encoded or sent.
    A differing qualified observation raises its held volume counter
    before use. Equal evidence leaves it unchanged, even when an epoch
    is first set. Compare unauthenticated location values only within
-   their attempt and discard them at its end (5.4, point 1).
+   their attempt and discard them at its end, subject to the trial
+   pointer in 5.4, point 1.
 
    - **Write.** Each outcome that sets, confirms or changes the epoch
      writes the record's `epoch` into that copy, in the same step, under
@@ -721,7 +723,7 @@ Not applicable: nothing is encoded or sent.
       epoch as part of this step, with the fence tuple they were sent
       under, in which only the volume's break counter and the local volume
       epoch take the values steps 1 and 2 gave them, and are not fetched
-      again;
+      again. In the trial use [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is): the finder gives `Stale`;
    4. the incarnation change event names the context, its generation,
       the cell and the volume id, and is queued to the context's
       handles, directory snapshots and Windows identities, and to its
@@ -976,7 +978,7 @@ are fetched again before they are served (5.6, points 6 and 12).
    fails no read: after an incarnation change the read goes on under the
    new epoch. The fetches it causes can fail, as any fetch can (point 3).
    The one refusal is 5.2, points 5 and 6's busy error for a holder on an
-   unrecorded volume.
+   unrecorded volume. The trial uses point 3 of 5.6 for the finder.
 2. **Exhausted epoch counter** (A1): the generic failure, counted and
    reported; nothing is served under an old epoch.
 3. **A failed verify by refetch** (a timeout, an abort, a reply that

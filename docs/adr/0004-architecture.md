@@ -26,6 +26,8 @@ Amended 2026-12-29 (#633): C4, C7, C11 and C27.
 Amended 2026-12-29 (#498): C4 and C37.
 Amended 2026-12-29 (#240): C37, point 1, and O45, point 3.
 Amended 2026-12-29 (#555): L7, point 3, and L37, point 1.
+Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
+2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
 
 ## Context
 
@@ -625,6 +627,9 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) records its
+exceptions to this architecture in its supersession sweep.
 
 - **Amended 2026-12-29 (#498): C4.3, C4.7 and C37.** A safe
   driver reuses the lab adapter without giving the OS bindings a dependency
