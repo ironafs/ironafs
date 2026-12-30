@@ -22,6 +22,8 @@ use crate::{Context, Datagram, Server};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::skips_link;
 
 const MIN_INTERVAL: Duration = Duration::from_millis(500);
 const RECORD_TTL: Duration = Duration::from_secs(3_600);

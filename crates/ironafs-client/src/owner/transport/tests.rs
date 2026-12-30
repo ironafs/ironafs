@@ -403,7 +403,7 @@ fn closing_counts_cut_prefixes_until_admission_is_closed() {
             .unwrap()
             .is_some()
     );
-    assert!(owner.acceptor.sent(ready, true));
+    assert!(owner.acceptor.sent(ready, true, now.boot));
     owner.enter_closing();
     owner.before_drop(Some(&Packet::new(&[0; 20], true)));
     assert_eq!(owner.suspect_count(), 1);

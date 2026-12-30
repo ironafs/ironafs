@@ -13,6 +13,15 @@ use crate::owner::listing::prepared::{
     script,
 };
 
+pub(in crate::owner) fn skips_link(
+    owner: &mut Owner<'_, impl Datagram>,
+    id: ironafs_rx::ConnId,
+) -> bool {
+    let key = owner.links[&id].into();
+    let now = owner.clock.sample().unwrap().boot;
+    owner.kind_records.skips(key, now)
+}
+
 #[test]
 fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
     let site = Site::new();

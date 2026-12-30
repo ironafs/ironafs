@@ -1309,3 +1309,125 @@ fn idle_setup_checks_the_limit_in_either_builder_order() {
         }
     }
 }
+
+#[test]
+fn idle_reply_quotas_start_at_the_socket_attempt() {
+    use ironafs_rx::packet::HEADER_SIZE;
+
+    for identity in [true, false] {
+        let procedure = Procedure {
+            identity,
+            reply: if identity { &[0; 440] } else { &[] },
+            ..PLAN[0]
+        };
+        let procedures = [procedure];
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        owner.acceptor = Callbacks::Sponsored(
+            Acceptor::new(ServiceId(1), &procedures).unwrap(),
+            &procedures,
+        );
+        let mut owner = owner
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = begin(&mut owner, Server::File, FILE);
+        owner.turn();
+        let (mut received, _) = queued_call(owner.local);
+        let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
+        received.len = reply.len();
+        owner.io.input.push_back((received, reply));
+        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+        assert!(owner.take().unwrap().is_ok());
+        assert!(owner.machine.is_open(fs));
+
+        let (received, bytes) = queued_call(owner.local);
+        let question = |owner: &mut Owner<'_, Script<'_>>, number: u32| {
+            let mut bytes = bytes.clone();
+            bytes[8..12].copy_from_slice(&number.to_be_bytes());
+            owner.io.input.push_back((received, bytes));
+            assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+            owner.answer();
+        };
+        // The first reply is prepared at zero and tried at 900 ms.
+        // A socket error spends quota even though nothing was accepted.
+        owner.io.before_socket = Change::Advance(900_000_000);
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::Error(ErrorKind::Interrupted),
+            after: Change::None,
+            after_sample: Change::None,
+        });
+        let before = owner.io.attempted.len();
+        question(&mut owner, 1);
+        assert_eq!(owner.io.attempted.len(), before + 1);
+        assert_eq!(
+            owner.io.attempted.last().unwrap().len(),
+            HEADER_SIZE + procedure.reply.len()
+        );
+        assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+        let limit = if identity { 1 } else { 4 };
+        for number in 2..=limit {
+            owner.io.outcomes.push_back(Attempt {
+                result: Io::Error(ErrorKind::Interrupted),
+                after: Change::None,
+                after_sample: Change::None,
+            });
+            question(&mut owner, number);
+        }
+        site.advance(Duration::from_millis(999));
+        assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+        question(&mut owner, limit + 1);
+        assert_eq!(owner.io.attempted.len(), before + limit as usize);
+        site.advance(Duration::from_millis(1));
+        question(&mut owner, limit + 1);
+        assert_eq!(owner.io.attempted.len(), before + limit as usize + 1);
+    }
+}
+
+#[test]
+fn destination_refusal_after_late_attempt_keeps_the_ticket_and_cause() {
+    for optional_kind in [true, false] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK)
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = owner
+            .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+            .unwrap();
+        owner
+            .begin_call(
+                site.read(fs, Server::File, Duration::from_millis(950)),
+                optional_kind.then_some(crate::owner::kinds::KindHandOff {
+                    half: Duration::from_millis(100),
+                    fence: (owner.count, owner.period),
+                }),
+            )
+            .unwrap();
+        owner.io.refuse_at = Some(1);
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::Error(ErrorKind::Interrupted),
+            after: Change::Advance(950_000_000),
+            after_sample: Change::None,
+        });
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 1);
+        assert_eq!(owner.io.refused, 1);
+        assert_eq!(owner.hints, 1);
+        let call = owner.active.as_ref().unwrap();
+        if optional_kind {
+            assert_eq!(owner.deferred_file_retirement, Some(fs));
+            assert!(owner.machine.is_open(fs));
+        }
+        assert!(call.ticket.is_some());
+        assert_eq!(owner.outgoing_counts().late, 1);
+        let error = rpc(NotSentCause::Admission, true);
+        if optional_kind {
+            let Outcome::Failed(failure, sent) = call.outcome.as_ref().unwrap() else {
+                panic!("expected a failed kind call");
+            };
+            assert_eq!(call.failure(*failure, *sent), error);
+            assert!(crate::owner::kinds::skips_link(&mut owner, fs));
+        } else {
+            assert_eq!(owner.take().unwrap().unwrap_err(), error);
+        }
+    }
+}

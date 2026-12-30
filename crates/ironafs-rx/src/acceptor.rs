@@ -628,17 +628,21 @@ impl<'a, B: Copy> Acceptor<'a, B> {
         true
     }
 
-    /// Commits the attempt. Socket failure still consumes its allowance and
-    /// advances identity state, and ends the live call.
+    /// Commits the attempt at the later of the preparation and charge times.
+    /// Socket failure still consumes its allowance and advances identity
+    /// state, and ends the live call.
     #[must_use = "a wrong id leaves the attempt outstanding"]
-    pub fn sent(&mut self, id: ReplyId, accepted: bool) -> bool {
+    pub fn sent(&mut self, id: ReplyId, accepted: bool, at: BootInstant) -> bool {
         let Some(prepared) = self.action.as_ref().filter(|action| action.id == id) else {
             return false;
         };
         let Some(stamp) = self.rates.vacancy(prepared.attempt) else {
             return false;
         };
-        *stamp = Some(prepared.attempt);
+        *stamp = Some(Attempt {
+            at: at.max(prepared.attempt.at),
+            ..prepared.attempt
+        });
         let header = prepared.header;
         self.action = None;
         if let Some(slot) = self.pending(id) {

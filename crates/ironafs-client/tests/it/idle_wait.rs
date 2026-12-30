@@ -932,3 +932,37 @@ fn f94_interruption_skips_the_pause_when_only_the_reply_timer_is_due() {
     assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
     assert_eq!(script.mount_wait_timeouts(), [100, 150]);
 }
+
+#[test]
+fn boot_doubt_at_wait_return_recovers_before_a_late_next_turn() {
+    use super::script::{answer, callback, open, ticket};
+    use ironafs_client::Server;
+
+    for late in [Duration::ZERO, 100 * MS] {
+        let (time, draw, cell, script) = (
+            Arc::new(Time::new()),
+            Draw::new(),
+            cell(),
+            Script::default(),
+        );
+        let mut mount = owner(&time, &draw, &cell, script.clone())
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let fs = open(&mut mount, Server::File);
+        mount.turn();
+        ticket(&mut mount, &script, fs, 1, time.deadline(), None);
+        script.push_mount_wait(Ok(WaitMount::TimedOut));
+        let clock = time.clone();
+        script.during_next_mount_wait(move |_| {
+            clock.advance(2 * MS);
+            clock.regress(MS);
+        });
+
+        assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
+        assert_eq!(mount.suspect_count(), 1);
+        time.advance(1000 * MS + late);
+        script.read(callback(1));
+        mount.turn();
+        assert_eq!(script.writes().last(), Some(&answer(1)), "{late:?}");
+    }
+}

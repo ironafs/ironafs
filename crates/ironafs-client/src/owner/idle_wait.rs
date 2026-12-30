@@ -17,8 +17,7 @@ use crate::{Datagram, SendCutoff, WaitMount};
 pub(super) const IDLE_SLICE: Duration = Duration::from_millis(250);
 const PAUSE: Duration = Duration::from_millis(1);
 // Allow one recheck after a timer or doubt change crosses the receive guard.
-// Further changes go back through the owner turn before another device hint.
-const ERROR_RECEIVE_BATCHES: usize = 2;
+pub(super) const RECEIVE_RECHECKS: usize = 2;
 
 type Due = (Option<BootInstant>, Option<AwakeInstant>);
 
@@ -169,7 +168,7 @@ impl<D: Datagram> Owner<'_, D> {
     /// Services due work around at most one attempt to consume the socket error.
     /// A device hint can leave the step only after the attempt.
     fn receive_mount_error(&mut self) -> bool {
-        for _ in 0..ERROR_RECEIVE_BATCHES {
+        for _ in 0..RECEIVE_RECHECKS {
             let Some((batch, _)) = self.start_batch(&[]) else {
                 return false;
             };

@@ -723,7 +723,7 @@ refusing, discarding or freeing the affected input. Count repeated events separa
 |---|---|
 | Receive | Apply the packet rule above at Rx 5.12, point 2, from every address. |
 | Loss | On a receive-loss report, and, where supported, before freeing an incomplete call or disabling reads while input can still arrive. These are separate events from the original receive. On resumption drain before sending a new validation or claiming an answer. |
-| Time | Compare every sample with the last checked sample. A rise in `Stamp.episodes` or `Stamp.doubt.boot` since the last checked sample advances the count once at that sample, however far either rose; the socket-gap rule counts separately. These fields include changes detected by helpers. Apply the socket-gap rule below on every sample. |
+| Time | Compare every sample with the last checked sample. A rise in `Stamp.episodes` or `Stamp.doubt.boot` since the last checked sample advances the count once at that sample, however far either rose; the socket-gap rule counts separately. These fields include changes detected by helpers. For the short pause, compare and apply the socket-gap rule at the owner's sample on return (seams 5.7a, point 3). |
 | Change | On observed changes to the client's own addresses or routes, a [checked incarnation difference](first-read-only-mount.md#56-where-the-volume-is), entry to Closing or service stop. |
 
 A receive-loss report is a receive error other than `WouldBlock` or
@@ -736,7 +736,7 @@ build's evidence. Without a network observer local changes go unseen (#97).
 **Socket gap.** Sample before each receive. Only a receive that returns
 `WouldBlock` supplies evidence, dated by that sample. Start the counting
 reference when the endpoint opens. A rise in `Stamp.doubt.boot` clears the evidence and
-resets the reference to that sample. On each sample use the later of
+resets the reference to that sample. On each sample checked by the owner use the later of
 the reference and the last evidence. If at least 1 boot second has
 elapsed, advance the count and make this sample the reference.
 

@@ -46,10 +46,17 @@ impl Callbacks<'_> {
         }
     }
 
-    pub(super) fn sent(&mut self, id: ReplyId, accepted: bool) -> bool {
+    pub(super) fn sent(&mut self, id: ReplyId, accepted: bool, at: BootInstant) -> bool {
         match self {
-            Self::Sponsored(rx, _) => rx.sent(id, accepted),
-            Self::Idle(rx) => rx.sent(id, accepted),
+            Self::Sponsored(rx, _) => rx.sent(id, accepted, at),
+            Self::Idle(rx) => rx.sent(id, accepted, at),
+        }
+    }
+
+    pub(super) fn refuse(&mut self, id: ReplyId) -> Result<(), DrainRequired> {
+        match self {
+            Self::Sponsored(rx, _) => rx.refuse(id),
+            Self::Idle(rx) => rx.refuse(id),
         }
     }
 

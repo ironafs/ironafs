@@ -592,7 +592,9 @@ fn f97_unobserved_signal_beats_an_external_wait_error() {
     owner.request_stop(OwnerStop::Rebind);
     owner.request_stop(OwnerStop::ClockFailed);
     assert_eq!(owner.stopped(), Some(OwnerStop::Rebind));
-    assert_eq!(owner.suspect_count(), 1);
+    assert_eq!(owner.suspect_count(), 2);
+    owner.request_stop(OwnerStop::ClockFailed);
+    assert_eq!(owner.suspect_count(), 2);
 }
 
 #[test]
@@ -716,7 +718,7 @@ fn read_gate_ready_turn_ends_after_one_batch() {
     for _ in 0..65 {
         script.receive_error(ErrorKind::Interrupted);
     }
-    assert!(!owner.turn());
+    assert!(owner.turn());
     assert_eq!(script.unread(), 1);
     assert!(owner.turn());
 }
@@ -769,4 +771,44 @@ fn loss_is_separate_from_failure_of_the_receive_return_sample() {
     assert_eq!(owner.stopped(), Some(OwnerStop::ClockFailed));
     assert_eq!(owner.suspect_count(), 3);
     assert_eq!(script.unread(), 1);
+}
+
+#[test]
+fn read_gate_yields_after_two_restarts_without_a_receive() {
+    use super::script::Sample;
+    use ironafs_time::Clock;
+
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone())
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let initial = time.sample().unwrap();
+    let mut first = initial;
+    first.doubt.boot += 1;
+    let mut second = first;
+    second.doubt.boot += 1;
+    time.scripted([initial, first, first, second, second].map(Sample::Exact));
+
+    owner.turn();
+    assert_eq!(script.reads(), 0);
+    assert_eq!(owner.suspect_count(), 2);
+    owner.turn();
+    assert_eq!(script.reads(), 1);
+}
+
+#[test]
+fn live_call_paces_after_a_batch_of_only_interruptions() {
+    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+    let mut owner = owner(&time, &draw, &cell, script.clone())
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let fs = open(&mut owner, Server::File);
+    owner.turn();
+    for _ in 0..64 {
+        script.receive_error(ErrorKind::Interrupted);
+    }
+    script.read(reply(1, b"done"));
+    let result = owner.fetch(call(fs, time.deadline(), None)).unwrap();
+    assert_eq!(result.reply.bytes, b"done");
+    assert_eq!(time.last_wait_kind(), Some(ironafs_time::ClockKind::Awake));
 }

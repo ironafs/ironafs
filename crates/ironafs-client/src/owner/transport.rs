@@ -18,7 +18,7 @@ use ironafs_time::{AwakeInstant, BootInstant, Stamp};
 use super::{
     Admission, Callbacks, IDENTITY_QUESTION, Owner,
     calls::{CallError, DRAIN_LIMIT, Ticket, check_time, check_times, rpc},
-    idle_wait::IDLE_SLICE,
+    idle_wait::{IDLE_SLICE, RECEIVE_RECHECKS},
 };
 use crate::{CheckedSend, Datagram, Io, Received, SendRefusal, Server};
 
@@ -79,7 +79,9 @@ impl<D: Datagram> Owner<'_, D> {
     /// and the send drain, including an immediate empty receive.
     fn mount_turn(&mut self, earlier: &[Ticket]) -> bool {
         let mut remaining = DRAIN_LIMIT;
+        let mut restarts = 0;
         let mut empty = false;
+        let mut interrupted_only = true;
         let mut started_ready = false;
         loop {
             let Some((now, ready)) = self.start_batch(earlier) else {
@@ -96,10 +98,11 @@ impl<D: Datagram> Owner<'_, D> {
             {
                 return false;
             }
-            if empty || remaining == 0 || started_ready {
-                return empty;
+            if empty || remaining == 0 || started_ready || restarts == RECEIVE_RECHECKS {
+                return empty || remaining < DRAIN_LIMIT && interrupted_only;
             }
             started_ready = ready;
+            let before = remaining;
             for _ in 0..READ_BATCH.min(remaining) {
                 match self.receive_after(now) {
                     Ok(None) => break,
@@ -107,8 +110,13 @@ impl<D: Datagram> Owner<'_, D> {
                         empty = true;
                         break;
                     }
-                    Ok(_) => remaining -= 1,
+                    Ok(Some(Io::Error(std::io::ErrorKind::Interrupted))) => remaining -= 1,
+                    Ok(Some(_)) => {
+                        interrupted_only = false;
+                        remaining -= 1;
+                    }
                     Err(NotSentCause::Deadline) => {
+                        interrupted_only = false;
                         remaining -= 1;
                         break;
                     }
@@ -123,6 +131,7 @@ impl<D: Datagram> Owner<'_, D> {
                     break;
                 }
             }
+            restarts = if remaining == before { restarts + 1 } else { 0 };
         }
     }
 
@@ -191,6 +200,7 @@ impl<D: Datagram> Owner<'_, D> {
     fn send(&mut self, action: Send, bytes: &[u8], earlier: &[Ticket]) {
         let fault;
         let mut refusal = None;
+        let mut repeat_refusal = None;
         let mut pre = None;
         let mut post = None;
         let mut ticket = None;
@@ -205,8 +215,9 @@ impl<D: Datagram> Owner<'_, D> {
                     .map_err(|()| (Some(self.destination_refusal()), false))
             });
         let result = match attempted {
-            Ok(sent) => {
-                post = self.sample_clock().ok();
+            Ok((sent, refused)) => {
+                repeat_refusal = refused;
+                post = self.sample_clock_for_bracket().ok();
                 let bracket = Bracket { pre, post };
                 fault = post.is_none()
                     || self.idle.is_none()
@@ -249,8 +260,16 @@ impl<D: Datagram> Owner<'_, D> {
                 outcome = Some((id, result));
             }
         }) {
+            // The repeat's refusal sets the verdict even if the first
+            // attempt's bracket itself ended the Rx call.
+            if let Some(error) = &repeat_refusal
+                && let Some(call) = &mut self.active
+                && call.id == action.call
+            {
+                call.refusal.get_or_insert_with(|| error.clone());
+            }
             self.stage(outcome, post.or(pre));
-            if let Some(error) = refusal
+            if let Some(error) = repeat_refusal.or(refusal)
                 && let Some(call) = &mut self.active
                 && call.id == action.call
             {
@@ -355,7 +374,7 @@ impl<D: Datagram> Owner<'_, D> {
             }
         }
         let now = self
-            .sample_clock()
+            .sample_clock_for_bracket()
             .map_err(|_| (error(NotSentCause::ClockFailed).0, true))?;
         *pre = Some(now);
         if self.stopped().is_some() {
@@ -407,24 +426,28 @@ impl<D: Datagram> Owner<'_, D> {
         Ok(())
     }
 
-    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
+    /// Keeps the first possible hand-off if a repeat is refused.
+    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Result<(Io<()>, Option<CallError>), ()> {
         let mut result = self.outgoing_attempt(action, bytes)?;
         if let Io::Error(kind) = result {
             self.hint(kind);
             if self.stopped().is_some() {
-                return Ok(result);
+                return Ok((result, None));
             }
-            result = match self.outgoing_attempt(action, bytes) {
-                Err(()) if self.stopped().is_some() => return Ok(result),
-                repeated => repeated?,
-            };
-            match result {
-                Io::Accepted(()) => {}
-                Io::Error(kind) => self.hint(kind),
-                Io::WouldBlock => result = Io::Error(kind),
+            match self.outgoing_attempt(action, bytes) {
+                Ok(Io::Accepted(())) => result = Io::Accepted(()),
+                Ok(Io::Error(kind)) => {
+                    self.hint(kind);
+                    result = Io::Error(kind);
+                }
+                Ok(Io::WouldBlock) => (),
+                Err(()) => {
+                    let refusal = self.stopped().is_none().then(|| self.destination_refusal());
+                    return Ok((result, refusal));
+                }
             }
         }
-        Ok(result)
+        Ok((result, None))
     }
 
     fn outgoing_attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
@@ -608,14 +631,7 @@ impl<D: Datagram> Owner<'_, D> {
             self.check_lab_send(Server::File, peer)
         };
         if let Err(refusal) = venue {
-            match &mut self.acceptor {
-                Callbacks::Sponsored(rx, _) => {
-                    let _ = rx.refuse(id);
-                }
-                Callbacks::Idle(rx) => {
-                    let _ = rx.refuse(id);
-                }
-            }
+            let _ = self.acceptor.refuse(id);
             self.refuse_answer(refusal, now);
             return;
         }
@@ -658,7 +674,7 @@ impl<D: Datagram> Owner<'_, D> {
                 self.refuse_answer(refusal, now);
             }
             CheckedSend::Attempted { result, cutoff } => {
-                self.finish_answer_attempt(id, result, cutoff);
+                self.finish_answer_attempt(id, now.boot, result, cutoff);
             }
         }
     }
@@ -667,29 +683,27 @@ impl<D: Datagram> Owner<'_, D> {
     fn finish_answer_attempt(
         &mut self,
         id: ironafs_rx::acceptor::ReplyId,
+        prepared: BootInstant,
         result: Io<()>,
         cutoff: Option<crate::SendCutoff>,
     ) {
-        if self.idle.is_some()
-            && let Some(reason) = cutoff
-        {
-            self.stop(reason);
-        }
-        let post = self.idle.is_some().then(|| self.sample_clock());
+        let post = self.clock.sample();
         if let Some(idle) = &mut self.idle {
             idle.progress |= result == Io::Accepted(());
         }
         if let Io::Error(kind) = result {
             self.hint(kind);
         }
-        self.veto |= !self.acceptor.sent(id, result == Io::Accepted(()));
+        let at = post.map_or(prepared, |stamp| stamp.boot);
+        self.veto |= !self.acceptor.sent(id, result == Io::Accepted(()), at);
         if let Some(reason) = cutoff {
             self.stop(reason);
         }
+        self.check_clock_sample(post);
         match post {
-            Some(Ok(stamp)) if !self.stop_work() => self.tick(stamp),
-            Some(Err(_)) => self.fault(),
-            Some(Ok(_)) | None => (),
+            Ok(stamp) if self.idle.is_some() && !self.stop_work() => self.tick(stamp),
+            Err(_) => self.fault(),
+            Ok(_) => (),
         }
     }
 

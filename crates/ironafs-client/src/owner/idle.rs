@@ -56,6 +56,7 @@ pub(super) struct Idle {
     pub(super) next_receive: BootInstant,
     pub(super) progress: bool,
     pub(super) cause: Option<OwnerStop>,
+    pub(super) clock_faulted: bool,
 }
 
 fn advance(count: &mut u64) -> Option<()> {
@@ -152,7 +153,16 @@ impl<D> Owner<'_, D> {
 
     /// Count service stop once, independently of entry into Closing.
     pub(super) fn latch(&mut self, cause: OwnerStop) {
-        let Some(idle) = &mut self.idle else { return };
+        if self.record_stop(cause) {
+            self.advance_count();
+        }
+    }
+
+    /// Records the cause and reports whether this is the first stop.
+    fn record_stop(&mut self, cause: OwnerStop) -> bool {
+        let Some(idle) = &mut self.idle else {
+            return false;
+        };
         let previous = idle.cause;
         if previous.is_none() || cause.terminal() && !previous.is_some_and(OwnerStop::terminal) {
             idle.cause = Some(cause);
@@ -163,9 +173,7 @@ impl<D> Owner<'_, D> {
         ) {
             self.veto = true;
         }
-        if previous.is_none() {
-            self.advance_count();
-        }
+        previous.is_none()
     }
 
     pub(super) fn advance_count(&mut self) -> bool {
@@ -173,7 +181,7 @@ impl<D> Owner<'_, D> {
             true
         } else {
             self.veto = true;
-            self.latch(OwnerStop::CountExhausted);
+            self.record_stop(OwnerStop::CountExhausted);
             false
         }
     }
@@ -234,6 +242,7 @@ impl<D: Datagram> Owner<'_, D> {
             next_receive: now.boot,
             progress: false,
             cause: None,
+            clock_faulted: false,
         });
         Ok(self)
     }

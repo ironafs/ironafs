@@ -384,3 +384,28 @@ fn live_poll_rechecks_work_on_episode_before_waiting() {
         assert_eq!(owner.suspect_count(), 1);
     }
 }
+
+#[test]
+fn live_clock_wait_faults_on_awake_regression_during_construction() {
+    let site = Site::new();
+    site.advance(Duration::from_secs(10));
+    let mut owner = site
+        .owner()
+        .with_idle_service(std::sync::Arc::new(Flag::default()))
+        .unwrap();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+        .unwrap();
+    owner.turn();
+    let arrival = site.clock.sample().unwrap();
+    site.clock
+        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
+        .unwrap();
+
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        Err(NotSentCause::ClockFailed)
+    );
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
+}

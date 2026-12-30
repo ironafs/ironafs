@@ -568,23 +568,24 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if let Some(cause) = self.deadline_stop() {
             return Err(cause);
         }
+        let Ok(deadline) = deadline else {
+            self.fault();
+            return Err(NotSentCause::ClockFailed);
+        };
         // A good sample inside the deadline helper can itself reveal a
         // suspend or regression. Re-enter the turn before any wait.
         if self.count != before {
             return Ok(());
         }
-        if deadline
-            .is_ok_and(|deadline| self.clock.wait(cancel, &deadline, cancel) != Waited::ClockFailed)
-        {
-            if self.send_limit.is_some() || self.idle.is_some() {
-                self.sample()?;
-            }
-            self.read_wait.pace_next = false;
-            Ok(())
-        } else {
+        if self.clock.wait(cancel, &deadline, cancel) == Waited::ClockFailed {
             self.fault();
-            Err(NotSentCause::ClockFailed)
+            return Err(NotSentCause::ClockFailed);
         }
+        if self.send_limit.is_some() || self.idle.is_some() {
+            self.sample()?;
+        }
+        self.read_wait.pace_next = false;
+        Ok(())
     }
 
     /// Validate all dependencies of the call at the same guard or return stamp.

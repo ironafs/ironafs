@@ -78,3 +78,69 @@ fn f96b_pause_fault_reaches_both_rx_roles_at_count_capacity() {
     );
     assert_eq!(owner.suspect_count(), u64::MAX);
 }
+
+#[test]
+fn receive_loss_at_count_capacity_still_faults_both_roles_once() {
+    use crate::Server;
+    use crate::owner::{exhaust_suspect_count, listing::prepared::script};
+    use ironafs_test_support::Flag;
+
+    let (time, draw, cell, socket) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let fs = script::open(&mut owner, Server::File);
+    owner
+        .begin(script::call(fs, time.deadline(), None))
+        .unwrap();
+    owner.turn();
+    // Keep live outgoing Rx state apart from the owner's stop cancellation.
+    owner.active.take().unwrap();
+    assert_ne!(owner.machine.due(), (None, None));
+    let before = time.sample().unwrap();
+    exhaust_suspect_count(&mut owner);
+    socket.receive_error(ErrorKind::Other);
+    time.samples([Some(Duration::ZERO), Some(Duration::ZERO), None]);
+
+    owner.turn();
+    assert_eq!(owner.stopped(), Some(OwnerStop::CountExhausted));
+    assert_eq!(owner.machine.due(), (None, None));
+    owner.acceptor.tick(Some(before)).unwrap();
+    let recovery = before.boot.checked_add(Duration::from_secs(1));
+    assert_eq!(owner.acceptor.due().0, recovery);
+    owner.request_stop(OwnerStop::ClockFailed);
+    assert_eq!(owner.acceptor.due().0, recovery);
+    assert_eq!(owner.stopped(), Some(OwnerStop::CountExhausted));
+}
+
+#[test]
+fn boot_doubt_at_the_receive_guard_starts_recovery_before_returning() {
+    use crate::Server;
+    use crate::owner::tests::{Site, open};
+    use ironafs_test_support::Flag;
+
+    let site = Site::new();
+    site.advance(Duration::from_secs(1));
+    let mut owner = site
+        .owner()
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+        .unwrap();
+    owner.turn();
+    let (batch, _) = owner.start_batch(&[]).unwrap();
+    site.clock.regress(ClockKind::Boot, PAUSE).unwrap();
+
+    assert_eq!(owner.receive_after(batch), Ok(None));
+    assert_eq!(
+        owner.acceptor.due().0,
+        Some(BootInstant::from_nanos(1_999_000_000))
+    );
+}

@@ -859,9 +859,19 @@ impl Owner {
     )]
     fn short_pause(&mut self, boot: Option<BootInstant>, awake: Option<AwakeInstant>) {
         let previous = self.last;
-        let Some(now) = self.sample(Site::Pause) else {
+        self.scripted(Site::Pause);
+        if self.wire.stop == Some(End::Cutoff) {
+            self.shutdown(End::Cutoff);
+            return;
+        }
+        let Ok(now) = self.wire.sample() else {
+            self.fault();
             return;
         };
+        if let Some(end) = self.wire.stop.take() {
+            self.shutdown(end);
+            return;
+        }
         let (kind, interval) = interval(now, boot, awake, MS);
         if now.doubt != previous.doubt
             || now.episodes != previous.episodes
@@ -1023,4 +1033,20 @@ fn interval(
     .chain([(ClockKind::Awake, cap)])
     .min_by_key(|&(_, left)| left)
     .unwrap()
+}
+
+#[test]
+fn pause_counts_changes_at_the_owner_return_sample() {
+    for count in [0, u64::MAX - 1] {
+        let mut owner = Owner::new(66);
+        owner.turn();
+        owner.count = count;
+        owner.wire.action = Some((Site::Pause, Inject::WallJump));
+        owner.short_pause(None, None);
+        owner.wire.action = Some((Site::AfterWait, Inject::WallJump));
+
+        assert!(owner.sample(Site::AfterWait).is_some());
+        assert_eq!(owner.count, count + 1);
+        assert_eq!(owner.stop, None);
+    }
 }

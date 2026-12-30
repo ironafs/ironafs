@@ -812,3 +812,41 @@ fn script_wait_mount_reports_unsupported_by_default_and_scripts_checked_outcomes
     assert_eq!(scripted.wait_mount(50), Ok(WaitMount::TimedOut));
     assert_eq!(scripted.mount_wait_timeouts(), [1, 250, 125, 50]);
 }
+
+#[test]
+fn sponsored_reply_quota_uses_its_post_attempt_sample() {
+    use std::sync::Arc;
+
+    let (time, draw, cell, script) = (
+        Arc::new(Time::new()),
+        Draw::new(),
+        cell(),
+        Script::default(),
+    );
+    let mut site = owner(&time, &draw, &cell, script.clone());
+    let fs = open(&mut site, Server::File);
+    site.begin(call(fs, time.deadline(), None)).unwrap();
+    site.turn();
+    script.read(callback(1));
+    site.turn();
+    let clock = time.clone();
+    script.after_next_send(move || clock.advance(Duration::from_millis(900)));
+    site.turn();
+    assert_eq!(script.writes(), [request(1, 1), answer(1)]);
+
+    let mut question = callback(1);
+    question[11] = 2;
+    let mut next = answer(1);
+    next[11] = 2;
+    next[19] = 2;
+    time.advance(Duration::from_millis(999));
+    script.read(question.clone());
+    site.turn();
+    site.turn();
+    assert!(!script.writes().contains(&next));
+    time.advance(Duration::from_millis(1));
+    script.read(question);
+    site.turn();
+    site.turn();
+    assert_eq!(script.writes().last(), Some(&next));
+}

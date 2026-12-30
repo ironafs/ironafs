@@ -161,7 +161,7 @@ pub(super) fn send_for(
         .prepare(ready.id, now, Some(sponsor), &mut out)
         .unwrap()
         .unwrap();
-    assert!(rx.sent(ready.id, accepted));
+    assert!(rx.sent(ready.id, accepted, now.boot));
     out[..len].to_vec()
 }
 
@@ -386,7 +386,7 @@ fn arbitrate(rx: &mut Acceptor<'_>, ledger: &mut Ledger, now: Stamp, mode: u8) {
         );
         assert_eq!(length, Ok(Some(bytes.len())));
         assert_eq!(out.get(..bytes.len()), Some(bytes.as_slice()));
-        assert!(rx.sent(ready.id, accepted));
+        assert!(rx.sent(ready.id, accepted, now.boot));
     } else {
         assert_eq!(length, Ok(None));
         assert_eq!(out, [0x5a; 468]);

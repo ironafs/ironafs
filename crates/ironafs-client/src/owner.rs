@@ -613,17 +613,33 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(now)
     }
 
-    /// Samples without applying the ordinary owner clock-fault machinery.
-    fn sample_clock(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
+    /// Accounts the sample without ticking either role. Outgoing send
+    /// brackets resolve the action before ticking their samples in order.
+    fn sample_clock_for_bracket(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
         let now = self.clock.sample();
+        self.check_clock_sample(now);
+        now
+    }
+
+    /// Samples without reporting a clock fault and applies new boot doubt
+    /// at this boundary. No outgoing bracket or reply is outstanding.
+    fn sample_clock(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
+        let previous = self.idle.as_ref().map(|idle| idle.doubt.boot);
+        let now = self.sample_clock_for_bracket()?;
+        if previous.is_some_and(|doubt| now.doubt.boot > doubt) {
+            let _ = self.acceptor.tick(Some(now));
+        }
+        Ok(now)
+    }
+
+    fn check_clock_sample(&mut self, now: Result<Stamp, ironafs_time::ClockError>) {
         self.check_sample(now);
         if let Ok(stamp) = now {
             self.account_time(stamp.boot, stamp.doubt, stamp.episodes);
         }
-        now
     }
 
-    /// Samples the clock for both roles, the outgoing machine first.
+    /// Samples the clock and then runs due work for both Rx roles.
     fn observe(&mut self) -> Result<Stamp, NotSentCause> {
         let now = self.sample()?;
         self.step(Input::Tick, Some(now));
@@ -634,10 +650,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if self.send_limit.is_some() {
             self.stop(crate::SendCutoff::Clock);
         }
-        if self.terminal() {
-            return;
-        }
-        if self.idle.is_some() {
+        if let Some(idle) = &mut self.idle {
+            if idle.clock_faulted {
+                return;
+            }
+            idle.clock_faulted = true;
             self.latch(OwnerStop::ClockFailed);
             self.advance_count();
         }

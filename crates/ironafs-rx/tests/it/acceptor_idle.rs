@@ -79,7 +79,7 @@ fn attempt(rx: &mut Idle, now: Stamp, link: IdleConnection, accepted: bool) -> V
         .unwrap()
         .unwrap();
     out.truncate(len);
-    assert!(rx.sent(ready.id, accepted));
+    assert!(rx.sent(ready.id, accepted, now.boot));
     out
 }
 
@@ -338,7 +338,7 @@ fn idle_retirement_requires_an_unresolved_send_to_be_drained() {
         Ok(Some(28))
     );
     assert_eq!(rx.connection_retired(site.connection), Err(DrainRequired));
-    assert!(rx.sent(id, true));
+    assert!(rx.sent(id, true, now.boot));
     assert_eq!(rx.connection_retired(site.connection), Ok(()));
     assert_eq!(rx.due(), (None, None));
 }
@@ -381,7 +381,7 @@ fn idle_guard_rejects_missing_stale_future_and_other_era_evidence() {
             ),
             Ok(Some(468))
         );
-        assert!(rx.sent(id, true));
+        assert!(rx.sent(id, true, guard.boot));
     }
 }
 
@@ -419,7 +419,7 @@ fn idle_guard_rejects_evidence_from_another_local_endpoint() {
         rx.prepare(id, guard, Some(link), Some(empty_receive), &mut [0; 468]),
         Ok(Some(468))
     );
-    assert!(rx.sent(id, true));
+    assert!(rx.sent(id, true, guard.boot));
 }
 
 #[test]
