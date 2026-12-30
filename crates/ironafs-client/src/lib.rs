@@ -10,7 +10,9 @@ mod owner;
 mod policy;
 pub mod time;
 
-pub use datagram::{CheckedSend, Datagram, Io, Received, SendCutoff, SendRefusal, WaitRead};
+pub use datagram::{
+    CheckedSend, Datagram, Io, MountEvents, Received, SendCutoff, SendRefusal, WaitMount, WaitRead,
+};
 pub use mount::{HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, SettledReply};
 pub use owner::{
     Call, CallError, Close, Cutoff, IDENTITY_QUESTION, ListingError, ListingRequest, Located,

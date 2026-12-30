@@ -21,7 +21,7 @@ use std::{
 use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error};
 use ironafs_rx::{Peer, packet::PACKET_MAX};
 
-use crate::loopback::{at, next, pair};
+use crate::loopback::{at, local, next, pair};
 
 /// Empty reads, a millisecond apart, that end the reading. It is longer than
 /// a full send buffer needs to drain at the slowed rate.
@@ -99,4 +99,166 @@ fn a_send_without_a_route_is_an_error_and_the_next_one_leaves() {
             assert_eq!(bytes[..4], number.to_be_bytes());
         }
     }
+}
+
+fn quiet_mount_descriptors() -> (
+    Udp4,
+    (
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    ),
+    (
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    ),
+) {
+    use std::os::unix::net::UnixStream;
+
+    (
+        local(),
+        UnixStream::pair().unwrap(),
+        UnixStream::pair().unwrap(),
+    )
+}
+
+#[test]
+fn wait_mount_quiet_times_out_with_no_network_change_and_rejects_bad_timeouts() {
+    use std::os::fd::AsFd as _;
+
+    use ironafs_os::{PollMount, PollMountError};
+
+    let (socket, (device, _device_peer), (stop, _stop_peer)) = quiet_mount_descriptors();
+
+    for bad in [0, -1, 251, i64::MAX] {
+        assert!(
+            matches!(
+                socket.wait_mount(device.as_fd(), stop.as_fd(), bad),
+                Err(PollMountError::InvalidTimeout { timeout_ms }) if timeout_ms == bad
+            ),
+            "timeout {bad}"
+        );
+    }
+
+    let mut saw_timeout = false;
+    for _ in 0..16 {
+        match socket.wait_mount(device.as_fd(), stop.as_fd(), 1).unwrap() {
+            PollMount::TimedOut {
+                network_change: None,
+            } => {
+                saw_timeout = true;
+                break;
+            }
+            PollMount::Interrupted => {}
+            other => panic!("unexpected quiet mount wait outcome: {other:?}"),
+        }
+    }
+    assert!(
+        saw_timeout,
+        "quiet wait_mount did not observe TimedOut within 16 tries"
+    );
+}
+
+#[test]
+fn wait_mount_wakes_for_each_role_and_all_three_without_consuming() {
+    use std::{
+        io::{Read as _, Write as _},
+        os::{fd::AsFd as _, unix::net::UnixStream},
+    };
+
+    use ironafs_os::{PollMount, PollMountFlags};
+
+    let (sender, receiver, at_sender, at_receiver) = pair();
+    let (mut device, mut device_peer) = UnixStream::pair().unwrap();
+    let (mut stop, mut stop_peer) = UnixStream::pair().unwrap();
+    device.set_nonblocking(true).unwrap();
+    stop.set_nonblocking(true).unwrap();
+
+    for [want_device, want_udp, want_stop] in [
+        [true, false, false],
+        [false, true, false],
+        [false, false, true],
+        [true, true, true],
+    ] {
+        if want_device {
+            device_peer.write_all(b"d").unwrap();
+        }
+        if want_udp {
+            assert!(sender.send(at_receiver, b"u").unwrap());
+        }
+        if want_stop {
+            stop_peer.write_all(b"s").unwrap();
+        }
+
+        let mut observed = None;
+        for _ in 0..2_000 {
+            match receiver
+                .wait_mount(device.as_fd(), stop.as_fd(), 25)
+                .unwrap()
+            {
+                PollMount::Ready(roles)
+                    if roles.device.readable == want_device
+                        && roles.udp.readable == want_udp
+                        && roles.stop.readable == want_stop =>
+                {
+                    observed = Some(roles);
+                    break;
+                }
+                PollMount::Ready(_) | PollMount::TimedOut { .. } | PollMount::Interrupted => {}
+            }
+        }
+        let roles = observed.expect("mount wait did not report expected readiness");
+        let expected_flag = |readable| PollMountFlags {
+            readable,
+            errors: ironafs_os::PollFlags::default(),
+        };
+        assert_eq!(roles.device, expected_flag(want_device));
+        assert_eq!(roles.udp, expected_flag(want_udp));
+        assert_eq!(roles.stop, expected_flag(want_stop));
+        assert_eq!(roles.network_change, None);
+
+        if want_device {
+            let mut byte = [0];
+            assert_eq!(device.read(&mut byte).unwrap(), 1);
+            assert_eq!(byte, *b"d");
+        }
+        if want_udp {
+            let mut buf = [0; RECEIVE_SIZE];
+            let read = receiver
+                .receive(&mut buf)
+                .unwrap()
+                .expect("udp payload was consumed");
+            assert_eq!(
+                (read.len, read.peer, &buf[..read.len]),
+                (1, at_sender, &b"u"[..])
+            );
+        }
+        if want_stop {
+            let mut byte = [0];
+            assert_eq!(stop.read(&mut byte).unwrap(), 1);
+            assert_eq!(byte, *b"s");
+        }
+    }
+}
+
+#[test]
+fn wait_mount_reports_stop_hangup_when_peer_closes() {
+    use std::os::fd::AsFd as _;
+
+    use ironafs_os::{PollMount, PollMountFlags};
+
+    let (socket, (device, _device_peer), (stop, stop_peer)) = quiet_mount_descriptors();
+    drop(stop_peer);
+
+    let result = socket
+        .wait_mount(device.as_fd(), stop.as_fd(), 250)
+        .unwrap();
+    let PollMount::Ready(roles) = result else {
+        panic!("expected stop hangup, got {result:?}");
+    };
+    assert!(roles.stop.errors.hup, "{roles:?}");
+    assert!(!roles.stop.errors.err, "{roles:?}");
+    assert!(!roles.stop.errors.nval, "{roles:?}");
+    assert_eq!(roles.device, PollMountFlags::default());
+    assert_eq!(roles.udp, PollMountFlags::default());
+    assert_eq!(roles.network_change, None);
 }

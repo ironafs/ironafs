@@ -27,7 +27,7 @@ use ironafs_time::{
 
 use super::client::{
     Call, CheckedSend, Context, Cutoff, Datagram, Io, Owner, Policy, Received, SendCutoff,
-    SendRefusal, Server, Ticket, time::deadline_after,
+    SendRefusal, Server, Ticket, WaitMount, time::deadline_after,
 };
 
 pub(crate) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
@@ -82,6 +82,8 @@ struct Packets {
     read_effects: BTreeMap<usize, Box<dyn FnOnce()>>,
     send_effect: Option<Box<dyn FnOnce()>>,
     after_send: Option<Box<dyn FnOnce()>>,
+    mount_waits: Option<VecDeque<Result<WaitMount, ErrorKind>>>,
+    mount_wait_timeouts: Vec<i64>,
 }
 
 impl Script {
@@ -161,6 +163,22 @@ impl Script {
     pub(crate) fn destinations(&self) -> Vec<Peer> {
         self.0.borrow().destinations.clone()
     }
+
+    pub(crate) fn enable_mount_wait(&self) {
+        self.0.borrow_mut().mount_waits.get_or_insert_default();
+    }
+
+    pub(crate) fn push_mount_wait(&self, outcome: Result<WaitMount, ErrorKind>) {
+        self.0
+            .borrow_mut()
+            .mount_waits
+            .get_or_insert_default()
+            .push_back(outcome);
+    }
+
+    pub(crate) fn mount_wait_timeouts(&self) -> Vec<i64> {
+        self.0.borrow().mount_wait_timeouts.clone()
+    }
 }
 
 impl Datagram for Script {
@@ -233,6 +251,19 @@ impl Datagram for Script {
             result,
             cutoff: time().err(),
         }
+    }
+
+    fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, ErrorKind> {
+        let mut state = self.0.borrow_mut();
+        let Some(queue) = state.mount_waits.as_mut() else {
+            return Ok(WaitMount::Unsupported);
+        };
+        if !(1..=250).contains(&timeout_ms) {
+            return Err(ErrorKind::InvalidInput);
+        }
+        let outcome = queue.pop_front().unwrap_or(Ok(WaitMount::TimedOut));
+        state.mount_wait_timeouts.push(timeout_ms);
+        outcome
     }
 }
 

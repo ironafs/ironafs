@@ -46,6 +46,7 @@ macro_rules! table {
 table! {
     not_sent {
         Deadline => "not sent: deadline",
+        SocketGap => "not sent: socket gap",
         Cancelled => "not sent: cancelled",
         Admission => "not sent: admission",
         Closed => "not sent: closed",

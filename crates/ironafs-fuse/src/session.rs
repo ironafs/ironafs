@@ -19,7 +19,7 @@ use crate::request::{self, DecodeError, Header, Malformed, Phase, Request, Reque
 use crate::{Opcode, opcode};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The next session's id. Each session takes a distinct one, so a reply
 /// can name the session that issued its token.

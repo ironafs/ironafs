@@ -4,14 +4,17 @@
 //! Tests for the replies: byte vectors written by hand from fuse-codec.md
 //! 5.1, points 3 and 5, and the rules of 5.5, points 5 to 12.
 
-use ironafs_vfs::Name;
+use ironafs_vfs::{Name, WallTime};
 
 use super::{
     Attr, DirEntry, EncodeError, InitAnswer, InitReply, Kind, Listing, Refused, Reply, ReplyTo,
-    StatFs, Timestamp, shape,
+    StatFs, shape,
 };
 use crate::Errno;
+use crate::driver::driver_support::{getattr_frame, lookup_frame};
 use crate::init::{InitConfig, InitFlags, InitRequest};
+use crate::request::Request;
+use crate::session::tests::ready;
 
 fn le(fields: &[&[u8]]) -> Vec<u8> {
     fields.concat()
@@ -35,9 +38,9 @@ fn sample_attr() -> Attr {
         ino: 0x0102,
         size: 5000,
         blocks: 10,
-        atime: Some(Timestamp::new(1_700_000_000, 1).unwrap()),
-        mtime: Timestamp::new(1_700_000_001, 2).unwrap(),
-        ctime: Some(Timestamp::new(1_700_000_002, 999_999_999).unwrap()),
+        atime: Some(WallTime::from_unix(1_700_000_000, 1).unwrap()),
+        mtime: WallTime::from_unix(1_700_000_001, 2).unwrap(),
+        ctime: Some(WallTime::from_unix(1_700_000_002, 999_999_999).unwrap()),
         kind: Kind::File,
         permissions: 0o644,
         nlink: 1,
@@ -105,6 +108,7 @@ fn entry_reply_layout() {
     assert_eq!(
         to::<shape::Entry>()
             .entry(0x55, 3, &sample_attr())
+            .unwrap()
             .as_bytes(),
         expected
     );
@@ -114,16 +118,16 @@ fn entry_reply_layout() {
 fn attr_reply_layout() {
     let expected = le(&[&head(120, 0, 7), &[0; 16], &sample_attr_bytes(0o100_644)]);
     assert_eq!(
-        to::<shape::Attr>().attr(&sample_attr()).as_bytes(),
+        to::<shape::Attr>().attr(&sample_attr()).unwrap().as_bytes(),
         expected
     );
 }
 
 #[test]
 fn entry_and_attr_timeouts_are_zero() {
-    let reply = to::<shape::Entry>().entry(7, 1, &sample_attr());
+    let reply = to::<shape::Entry>().entry(7, 1, &sample_attr()).unwrap();
     assert_eq!(reply.as_bytes()[32..56], [0; 24]);
-    let reply = to::<shape::Attr>().attr(&sample_attr());
+    let reply = to::<shape::Attr>().attr(&sample_attr()).unwrap();
     assert_eq!(reply.as_bytes()[16..32], [0; 16]);
 }
 
@@ -132,7 +136,7 @@ fn attr_clears_set_id_bits() {
     let mut value = sample_attr();
     for permissions in [0o7777, 0xffff] {
         value.permissions = permissions;
-        let reply = to::<shape::Attr>().attr(&value);
+        let reply = to::<shape::Attr>().attr(&value).unwrap();
         assert_eq!(
             mode_of_attr_reply(reply.as_bytes()),
             0o101_777,
@@ -151,7 +155,7 @@ fn kinds_have_their_type_bits() {
         let mut value = sample_attr();
         value.kind = kind;
         value.permissions = 0o755;
-        let reply = to::<shape::Attr>().attr(&value);
+        let reply = to::<shape::Attr>().attr(&value).unwrap();
         assert_eq!(
             mode_of_attr_reply(reply.as_bytes()),
             bits | 0o755,
@@ -160,16 +164,8 @@ fn kinds_have_their_type_bits() {
     }
 }
 
-#[test]
-fn timestamp_refuses_out_of_range() {
-    assert!(Timestamp::new(0, 999_999_999).is_some());
-    assert!(Timestamp::new(0, 1_000_000_000).is_none());
-    assert!(Timestamp::new(u64::try_from(i64::MAX).unwrap(), 0).is_some());
-    assert!(Timestamp::new(u64::try_from(i64::MAX).unwrap() + 1, 0).is_none());
-}
-
-/// `struct fuse_sx_time` (16 bytes): seconds, nanoseconds, reserved.
-fn sx_time(seconds: u64, nanos: u32) -> Vec<u8> {
+/// `struct fuse_sx_time` (16 bytes): signed seconds, nanoseconds, reserved.
+fn sx_time(seconds: i64, nanos: u32) -> Vec<u8> {
     le(&[&seconds.to_le_bytes(), &nanos.to_le_bytes(), &[0; 4]])
 }
 
@@ -213,7 +209,7 @@ fn statx_reply_layout_without_birth_time() {
 
 #[test]
 fn statx_reply_reports_a_birth_time_it_has() {
-    let birth = Timestamp::new(1_600_000_000, 5).unwrap();
+    let birth = WallTime::from_unix(1_600_000_000, 5).unwrap();
     let expected = le(&[
         &head(304, 0, 7),
         &sample_statx_bytes(0xfff, &sx_time(1_600_000_000, 5)),
@@ -238,7 +234,7 @@ fn statx_clears_set_id_bits() {
 #[test]
 fn statx_marks_an_absent_time_and_shows_the_modification_time() {
     let sample = sample_attr();
-    let birth = Timestamp::new(1_600_000_000, 5);
+    let birth = WallTime::from_unix(1_600_000_000, 5);
     for (atime, ctime, birth, mask) in [
         (None, sample.ctime, None, 0x7df_u32),
         (sample.atime, None, None, 0x77f),
@@ -267,6 +263,265 @@ fn statx_marks_an_absent_time_and_shows_the_modification_time() {
         assert_eq!(reply.as_bytes()[112..124] == modified, atime.is_none());
         assert_eq!(reply.as_bytes()[144..156] == modified, ctime.is_none());
     }
+}
+
+#[test]
+fn statx_encodes_negative_timestamps() {
+    let minus_one = WallTime::from_unix(-1, 0).unwrap();
+    let half_before = WallTime::from_unix(-1, 500_000_000).unwrap();
+    let year_1901 = WallTime::from_unix(-2_147_483_648, 999_999_999).unwrap();
+    let min_i64 = WallTime::from_unix(i64::MIN, 0).unwrap();
+
+    let mut value = sample_attr();
+    value.atime = Some(minus_one);
+    value.mtime = year_1901;
+    value.ctime = Some(half_before);
+    let reply = to::<shape::Statx>().statx(&value, Some(min_i64));
+    let bytes = reply.as_bytes();
+    assert_eq!(bytes.len(), 304);
+    assert_eq!(bytes[48..52], 0xfff_u32.to_le_bytes());
+    // atime: (-1, 0)
+    assert_eq!(
+        bytes[112..128],
+        [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    // btime: (i64::MIN, 0)
+    assert_eq!(
+        bytes[128..144],
+        [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+    // ctime: (-1, 500_000_000)
+    assert_eq!(
+        bytes[144..160],
+        [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x65, 0xcd, 0x1d, 0, 0, 0, 0
+        ]
+    );
+    // mtime: (-2_147_483_648, 999_999_999)
+    assert_eq!(
+        bytes[160..176],
+        [
+            0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc9, 0x9a, 0x3b, 0, 0, 0, 0
+        ]
+    );
+
+    // Absent atime and ctime carry a negative mtime with their mask bits clear,
+    // and absent btime writes zero with STATX_BTIME clear.
+    let mut absent = sample_attr();
+    absent.atime = None;
+    absent.mtime = WallTime::from_unix(-2_147_483_648, 0).unwrap();
+    absent.ctime = None;
+    let reply = to::<shape::Statx>().statx(&absent, None);
+    let bytes = reply.as_bytes();
+    let expected_1901_zero = [
+        0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert_eq!(bytes[48..52], 0x75f_u32.to_le_bytes());
+    assert_eq!(bytes[112..128], expected_1901_zero);
+    assert_eq!(bytes[128..144], [0; 16]);
+    assert_eq!(bytes[144..160], expected_1901_zero);
+    assert_eq!(bytes[160..176], expected_1901_zero);
+
+    // Each of atime, mtime and ctime alone negative, with the other two positive and no birth time.
+    let sample = sample_attr();
+    let baseline = to::<shape::Statx>().statx(&sample, None);
+    let base_bytes = baseline.as_bytes();
+    assert_eq!(base_bytes[48..52], 0x7ff_u32.to_le_bytes());
+    assert_eq!(base_bytes[128..144], [0; 16]);
+    for (bad, expected) in [
+        (
+            half_before,
+            [
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x65, 0xcd, 0x1d, 0, 0, 0, 0,
+            ],
+        ),
+        (
+            WallTime::from_unix(-2_147_483_648, 0).unwrap(),
+            expected_1901_zero,
+        ),
+        (min_i64, [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ] {
+        for (attr, slot) in [
+            (
+                Attr {
+                    atime: Some(bad),
+                    ..sample
+                },
+                112..128,
+            ),
+            (
+                Attr {
+                    ctime: Some(bad),
+                    ..sample
+                },
+                144..160,
+            ),
+            (
+                Attr {
+                    mtime: bad,
+                    ..sample
+                },
+                160..176,
+            ),
+        ] {
+            let reply = to::<shape::Statx>().statx(&attr, None);
+            let mut want = base_bytes.to_vec();
+            want[slot].copy_from_slice(&expected);
+            assert_eq!(reply.as_bytes(), want);
+        }
+    }
+}
+
+#[test]
+fn entry_and_attr_refuse_negative_timestamps_and_keep_token() {
+    let eio_reply = [16, 0, 0, 0, 0xfb, 0xff, 0xff, 0xff, 7, 0, 0, 0, 0, 0, 0, 0];
+    let sample = sample_attr();
+    let negatives = [
+        WallTime::from_unix(-1, 0).unwrap(),
+        WallTime::from_unix(-1, 500_000_000).unwrap(),
+        WallTime::from_unix(-2_147_483_648, 0).unwrap(),
+        WallTime::from_unix(i64::MIN, 0).unwrap(),
+    ];
+
+    for bad in negatives {
+        let cases = [
+            Attr {
+                atime: Some(bad),
+                ..sample
+            },
+            Attr {
+                ctime: Some(bad),
+                ..sample
+            },
+            Attr {
+                mtime: bad,
+                ..sample
+            },
+            Attr {
+                atime: None,
+                mtime: bad,
+                ..sample
+            },
+            Attr {
+                ctime: None,
+                mtime: bad,
+                ..sample
+            },
+            Attr {
+                atime: None,
+                mtime: bad,
+                ctime: None,
+                ..sample
+            },
+        ];
+        for attr in cases {
+            let refused_entry = to::<shape::Entry>().entry(0x55, 3, &attr).unwrap_err();
+            assert_eq!(refused_entry.error, EncodeError::NegativeTimestamp);
+            assert_eq!(refused_entry.reply.error(Errno::EIO).as_bytes(), eio_reply);
+
+            let refused_attr = to::<shape::Attr>().attr(&attr).unwrap_err();
+            assert_eq!(refused_attr.error, EncodeError::NegativeTimestamp);
+            assert_eq!(refused_attr.reply.error(Errno::EIO).as_bytes(), eio_reply);
+        }
+    }
+
+    // Session-backed token reuse: finishing the replacement error reply retires the id.
+    let mut session = ready(46);
+
+    let bad_attr = Attr {
+        mtime: WallTime::from_unix(-1, 0).unwrap(),
+        ..sample
+    };
+    let lookup = lookup_frame(7, 1, 0, b"a");
+    let (_, Request::Lookup { reply, .. }) = session.decode(&lookup).unwrap() else {
+        panic!("expected lookup");
+    };
+    let refused = reply.entry(2, 0, &bad_attr).unwrap_err();
+    assert_eq!(refused.error, EncodeError::NegativeTimestamp);
+    let written = session.finish(refused.reply.error(Errno::EIO)).unwrap();
+    assert_eq!(written, eio_reply);
+    assert_eq!(session.pending(), 0);
+
+    let getattr = getattr_frame(7, 1, 0, None);
+    let (_, Request::Getattr { reply, .. }) = session.decode(&getattr).unwrap() else {
+        panic!("expected getattr");
+    };
+    let refused = reply.attr(&bad_attr).unwrap_err();
+    assert_eq!(refused.error, EncodeError::NegativeTimestamp);
+    let written = session.finish(refused.reply.error(Errno::EIO)).unwrap();
+    assert_eq!(written, eio_reply);
+    assert_eq!(session.pending(), 0);
+}
+
+#[test]
+fn entry_attr_and_statx_encode_non_negative_boundaries() {
+    let epoch = WallTime::UNIX_EPOCH;
+    let y2038 = WallTime::from_unix(2_147_483_647, 999_999_999).unwrap();
+    let y2106 = WallTime::from_unix(4_294_967_295, 0).unwrap();
+    let max_i64 = WallTime::from_unix(i64::MAX, 999_999_999).unwrap();
+
+    // Zero, 2038 and 2106 boundaries across entry, attr and statx.
+    let mut bounds = sample_attr();
+    bounds.atime = Some(epoch);
+    bounds.mtime = y2038;
+    bounds.ctime = Some(y2106);
+
+    let expected_attr_secs = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0
+        0xff, 0xff, 0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, // 2_147_483_647
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, // 4_294_967_295
+    ];
+    let expected_attr_nanos = [
+        0x00, 0x00, 0x00, 0x00, // 0
+        0xff, 0xc9, 0x9a, 0x3b, // 999_999_999
+        0x00, 0x00, 0x00, 0x00, // 0
+    ];
+
+    let entry = to::<shape::Entry>().entry(2, 0, &bounds).unwrap();
+    assert_eq!(entry.as_bytes()[80..104], expected_attr_secs);
+    assert_eq!(entry.as_bytes()[104..116], expected_attr_nanos);
+
+    let attr = to::<shape::Attr>().attr(&bounds).unwrap();
+    assert_eq!(attr.as_bytes()[56..80], expected_attr_secs);
+    assert_eq!(attr.as_bytes()[80..92], expected_attr_nanos);
+
+    let statx = to::<shape::Statx>().statx(&bounds, Some(max_i64));
+    assert_eq!(statx.as_bytes()[112..128], [0; 16]);
+    assert_eq!(
+        statx.as_bytes()[128..144],
+        [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xff, 0xc9, 0x9a, 0x3b, 0, 0, 0, 0
+        ]
+    );
+    assert_eq!(
+        statx.as_bytes()[144..160],
+        [
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    assert_eq!(
+        statx.as_bytes()[160..176],
+        [
+            0xff, 0xff, 0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0xff, 0xc9, 0x9a, 0x3b, 0, 0, 0, 0
+        ]
+    );
+
+    // i64::MAX with absent ctime (substituted with mtime) in entry and attr.
+    let mut max_attr = sample_attr();
+    max_attr.atime = Some(epoch);
+    max_attr.mtime = max_i64;
+    max_attr.ctime = None;
+    let max_secs = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, // i64::MAX
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, // i64::MAX (substituted ctime)
+    ];
+    let entry = to::<shape::Entry>().entry(2, 0, &max_attr).unwrap();
+    assert_eq!(entry.as_bytes()[80..104], max_secs);
+    let attr = to::<shape::Attr>().attr(&max_attr).unwrap();
+    assert_eq!(attr.as_bytes()[56..80], max_secs);
 }
 
 #[test]

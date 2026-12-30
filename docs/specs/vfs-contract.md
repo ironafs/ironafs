@@ -304,8 +304,9 @@ named, and nothing else happens.
 Once the account is wired in, a single reader and context without a pool
 will pay for nodes and handles from it. The entry caps still apply.
 `ironafs-vfs` re-exports `Account`, `Reservation`, `ReserveError` and
-`PROCESS_BYTES` for in-process setup.
-See [process-byte-account.md](process-byte-account.md), sections 2 and 3.
+`PROCESS_BYTES` for in-process setup (see
+[process-byte-account.md](process-byte-account.md), sections 2 and 3), and
+re-exports `WallTime` for layers.
 
 1. **Ids from a layer.** A `RequestId` is unique among the binding's open
    entries (5.8, point 1, says when an id is free again). A second request

@@ -10,6 +10,8 @@ pub mod model;
 pub mod mount;
 mod service;
 
+#[cfg(unix)]
+pub use link::MountLink;
 pub use link::{CALLBACK_PORT, LINK_ENDPOINT, Link};
 pub use listing::{BadArgument, Counts, Plan, RunError, run};
 #[cfg(target_os = "linux")]

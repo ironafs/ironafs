@@ -16,5 +16,6 @@ mod machine;
 mod machine_invariants;
 
 mod acceptor;
+mod acceptor_idle;
 mod acceptor_script;
 mod support;

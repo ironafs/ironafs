@@ -128,13 +128,13 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use ironafs_vfs::{LinkTarget, Name};
+use ironafs_vfs::{LinkTarget, Name, WallTime};
 
 use crate::Errno;
 use crate::init::{
     InitConfig, InitOutcome, InitRefused, InitRequest, MAJOR, Negotiated, negotiate,
 };
-use crate::wire::{put_u16, put_u32, put_u64};
+use crate::wire::{put_i64, put_u16, put_u32, put_u64};
 
 #[cfg(test)]
 mod tests;
@@ -209,32 +209,6 @@ impl Kind {
     }
 }
 
-/// A time as the kernel's attributes carry it: seconds since the epoch,
-/// at most `i64::MAX`, and nanoseconds below one second (5.5, point 8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Timestamp {
-    seconds: u64,
-    nanos: u32,
-}
-
-impl Timestamp {
-    /// Zero seconds and nanoseconds for STATX's absent birth time.
-    const EPOCH: Self = Self {
-        seconds: 0,
-        nanos: 0,
-    };
-
-    /// The time, or `None` if `seconds` is over `i64::MAX` or `nanos` is a
-    /// second or more.
-    #[must_use]
-    pub const fn new(seconds: u64, nanos: u32) -> Option<Self> {
-        if seconds > i64::MAX as u64 || nanos >= 1_000_000_000 {
-            return None;
-        }
-        Some(Self { seconds, nanos })
-    }
-}
-
 /// A node's attributes.
 ///
 /// Every reply shows the modification time for an absent access or change
@@ -248,11 +222,11 @@ pub struct Attr {
     /// The size in 512-byte blocks.
     pub blocks: u64,
     /// The last access, if supplied.
-    pub atime: Option<Timestamp>,
+    pub atime: Option<WallTime>,
     /// The last change of data.
-    pub mtime: Timestamp,
+    pub mtime: WallTime,
     /// The last change of status, if supplied.
-    pub ctime: Option<Timestamp>,
+    pub ctime: Option<WallTime>,
     /// The node's type.
     pub kind: Kind,
     /// The permission bits. Only the low nine and the sticky bit are
@@ -326,6 +300,8 @@ pub enum EncodeError {
     /// A listing that has not ended, with no entry that fits the size asked
     /// for.
     DirectoryTooSmall,
+    /// A pre-1970 timestamp that `fuse_attr` cannot carry without measurement.
+    NegativeTimestamp,
 }
 
 impl core::fmt::Display for EncodeError {
@@ -334,6 +310,7 @@ impl core::fmt::Display for EncodeError {
             Self::DataTooLong => "reply data over the read size",
             Self::LinkTarget => "link target empty, over 4,095 bytes or holding a nul",
             Self::DirectoryTooSmall => "the next directory entry does not fit the size asked for",
+            Self::NegativeTimestamp => "negative timestamp cannot be encoded in fuse_attr",
         })
     }
 }
@@ -546,22 +523,30 @@ fn encode(
     }
 }
 
-fn put_time(out: &mut Vec<u8>, time: Timestamp) {
-    put_u64(out, time.seconds);
+/// Checked `(seconds, nanoseconds)` pairs for `atime`, `mtime` and `ctime`
+/// written into `fuse_attr`, substituting `mtime` for an absent `atime` or
+/// `ctime` (fuse-codec.md 5.5, point 8).
+fn attr_times(attr: &Attr) -> Result<[(u64, u32); 3], EncodeError> {
+    let (atime, ctime) = attr.shown_times();
+    let check = |time: WallTime| -> Result<(u64, u32), EncodeError> {
+        let seconds = u64::try_from(time.seconds()).map_err(|_| EncodeError::NegativeTimestamp)?;
+        Ok((seconds, time.subsec_nanos()))
+    };
+    Ok([check(atime)?, check(attr.mtime)?, check(ctime)?])
 }
 
-/// Appends `fuse_attr` (88 bytes).
-fn put_attr(out: &mut Vec<u8>, attr: &Attr) {
-    let (atime, ctime) = attr.shown_times();
+/// Appends `fuse_attr` (88 bytes) with already-checked non-negative times.
+fn put_attr(out: &mut Vec<u8>, attr: &Attr, times: [(u64, u32); 3]) {
+    let [accessed, modified, changed] = times;
     put_u64(out, attr.ino);
     put_u64(out, attr.size);
     put_u64(out, attr.blocks);
-    put_time(out, atime);
-    put_time(out, attr.mtime);
-    put_time(out, ctime);
-    put_u32(out, atime.nanos);
-    put_u32(out, attr.mtime.nanos);
-    put_u32(out, ctime.nanos);
+    put_u64(out, accessed.0);
+    put_u64(out, modified.0);
+    put_u64(out, changed.0);
+    put_u32(out, accessed.1);
+    put_u32(out, modified.1);
+    put_u32(out, changed.1);
     put_u32(out, u32::from(attr.mode()));
     put_u32(out, attr.nlink);
     put_u32(out, attr.uid);
@@ -569,6 +554,31 @@ fn put_attr(out: &mut Vec<u8>, attr: &Attr) {
     put_u32(out, 0); // rdev: never a device
     put_u32(out, attr.blksize);
     put_u32(out, 0); // flags
+}
+
+/// Checks `attr`'s shown times and encodes an ordinary attribute reply,
+/// returning the unused token on refusal (fuse-codec.md 5.5, points 8
+/// and 11; 7, point 4).
+fn attr_reply<S>(
+    reply: ReplyTo<S>,
+    attr: &Attr,
+    payload_size: usize,
+    write_prefix: impl FnOnce(&mut Vec<u8>),
+) -> Result<Reply, Refused<S>> {
+    let times = match attr_times(attr) {
+        Ok(times) => times,
+        Err(error) => return Err(Refused { error, reply }),
+    };
+    Ok(encode(
+        reply.session,
+        reply.unique,
+        0,
+        payload_size,
+        |out| {
+            write_prefix(out);
+            put_attr(out, attr, times);
+        },
+    ))
 }
 
 impl Attr {
@@ -580,7 +590,7 @@ impl Attr {
 
     /// The access and change times written, the modification time in place
     /// of an absent one.
-    fn shown_times(&self) -> (Timestamp, Timestamp) {
+    fn shown_times(&self) -> (WallTime, WallTime) {
         (
             self.atime.unwrap_or(self.mtime),
             self.ctime.unwrap_or(self.mtime),
@@ -591,29 +601,42 @@ impl Attr {
 impl ReplyTo<shape::Entry> {
     /// LOOKUP's reply: the node, its generation and attributes, with both
     /// timeouts zero.
-    #[must_use]
-    pub fn entry(self, node: u64, generation: u64, attr: &Attr) -> Reply {
-        encode(self.session, self.unique, 0, 128, |out| {
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::NegativeTimestamp`] if any written time (`atime`,
+    /// `mtime` or `ctime`, after substituting `mtime` for an absent `atime`
+    /// or `ctime`) is before 1970; the reply token is returned unused.
+    pub fn entry(
+        self,
+        node: u64,
+        generation: u64,
+        attr: &Attr,
+    ) -> Result<Reply, Refused<shape::Entry>> {
+        attr_reply(self, attr, 128, |out| {
             put_u64(out, node);
             put_u64(out, generation);
             put_u64(out, 0); // entry_valid
             put_u64(out, 0); // attr_valid
             put_u32(out, 0); // entry_valid_nsec
             put_u32(out, 0); // attr_valid_nsec
-            put_attr(out, attr);
         })
     }
 }
 
 impl ReplyTo<shape::Attr> {
     /// GETATTR's reply, with the timeout zero.
-    #[must_use]
-    pub fn attr(self, attr: &Attr) -> Reply {
-        encode(self.session, self.unique, 0, 104, |out| {
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::NegativeTimestamp`] if any written time (`atime`,
+    /// `mtime` or `ctime`, after substituting `mtime` for an absent `atime`
+    /// or `ctime`) is before 1970; the reply token is returned unused.
+    pub fn attr(self, attr: &Attr) -> Result<Reply, Refused<shape::Attr>> {
+        attr_reply(self, attr, 104, |out| {
             put_u64(out, 0); // attr_valid
             put_u32(out, 0); // attr_valid_nsec
             put_u32(out, 0); // dummy
-            put_attr(out, attr);
         })
     }
 }
@@ -625,7 +648,7 @@ impl ReplyTo<shape::Statx> {
     /// The mask lacks the bit of an absent access or change time. A kernel
     /// passes that field on all the same (12.1, FM21).
     #[must_use]
-    pub fn statx(self, attr: &Attr, birth: Option<Timestamp>) -> Reply {
+    pub fn statx(self, attr: &Attr, birth: Option<WallTime>) -> Reply {
         let mut mask = STATX_BASIC_STATS;
         if attr.atime.is_none() {
             mask &= !STATX_ATIME;
@@ -655,7 +678,7 @@ impl ReplyTo<shape::Statx> {
             put_u64(out, attr.blocks);
             put_u64(out, 0); // attributes_mask
             put_sx_time(out, atime);
-            put_sx_time(out, birth.unwrap_or(Timestamp::EPOCH));
+            put_sx_time(out, birth.unwrap_or(WallTime::UNIX_EPOCH));
             put_sx_time(out, ctime);
             put_sx_time(out, attr.mtime);
             out.extend_from_slice(&[0; 16]); // rdev and dev: never a device
@@ -664,11 +687,11 @@ impl ReplyTo<shape::Statx> {
     }
 }
 
-/// Appends `struct fuse_sx_time` (16 bytes): seconds as an `i64`, which
-/// a [`Timestamp`]'s seconds always fit, nanoseconds and a reserved word.
-fn put_sx_time(out: &mut Vec<u8>, time: Timestamp) {
-    put_u64(out, time.seconds);
-    put_u32(out, time.nanos);
+/// Appends `struct fuse_sx_time` (16 bytes): signed 64-bit seconds,
+/// nanoseconds and a reserved word.
+fn put_sx_time(out: &mut Vec<u8>, time: WallTime) {
+    put_i64(out, time.seconds());
+    put_u32(out, time.subsec_nanos());
     put_u32(out, 0);
 }
 

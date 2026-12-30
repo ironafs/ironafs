@@ -3,7 +3,7 @@
 
 //! Tests for the little-endian reader and writer.
 
-use super::{Reader, put_u16, put_u32, put_u64};
+use super::{Reader, put_i64, put_u16, put_u32, put_u64};
 
 #[test]
 fn reader_reads_little_endian() {
@@ -35,4 +35,24 @@ fn writer_writes_little_endian() {
     put_u32(&mut out, 0x0605_0403);
     put_u64(&mut out, 0x0e0d_0c0b_0a09_0807);
     assert_eq!(out, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+}
+
+#[test]
+fn writer_writes_signed_i64_little_endian() {
+    let mut out = Vec::new();
+    put_i64(&mut out, -1);
+    put_i64(&mut out, -2_147_483_648);
+    put_i64(&mut out, i64::MIN);
+    put_i64(&mut out, 0);
+    put_i64(&mut out, i64::MAX);
+    assert_eq!(
+        out,
+        [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // -1
+            0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff, 0xff, // -2_147_483_648
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, // i64::MIN
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, // i64::MAX
+        ]
+    );
 }

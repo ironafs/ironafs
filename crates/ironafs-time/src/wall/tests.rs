@@ -14,15 +14,37 @@ fn wall(seconds: i64, nanos: u32) -> WallTime {
 
 #[test]
 fn from_unix_keeps_seconds_and_nanos() {
-    let time = wall(-5, 999_999_999);
-    assert_eq!(time.seconds(), -5);
-    assert_eq!(time.subsec_nanos(), 999_999_999);
+    for (seconds, nanos) in [
+        (i64::MIN, 0),
+        (-2_147_483_648, 0),
+        (-2_147_483_648, 999_999_999),
+        (-5, 999_999_999),
+        (-1, 0),
+        (-1, 500_000_000),
+        (0, 0),
+        (0, 999_999_999),
+        (2_147_483_647, 999_999_999),
+        (4_294_967_295, 0),
+        (i64::MAX, 0),
+        (i64::MAX, 999_999_999),
+    ] {
+        let time = wall(seconds, nanos);
+        assert_eq!(time.seconds(), seconds, "({seconds}, {nanos})");
+        assert_eq!(time.subsec_nanos(), nanos, "({seconds}, {nanos})");
+    }
 }
 
 #[test]
 fn from_unix_rejects_a_whole_second_of_nanos() {
-    assert_eq!(WallTime::from_unix(0, 1_000_000_000), None);
-    assert_eq!(WallTime::from_unix(0, u32::MAX), None);
+    for seconds in [i64::MIN, -2_147_483_648, -1, 0, i64::MAX] {
+        for nanos in [1_000_000_000, u32::MAX] {
+            assert_eq!(
+                WallTime::from_unix(seconds, nanos),
+                None,
+                "({seconds}, {nanos})"
+            );
+        }
+    }
 }
 
 #[test]
