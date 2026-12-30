@@ -47,12 +47,7 @@ fn lab_notice_follows_validation() {
         (IDS, "mountpoint is already mounted"),
     ] {
         let output = output_for(
-            CapturedChild::spawn_in(
-                fixture.root(),
-                &mut lab_command(&fixture, &peers, ids, None),
-                true,
-                true,
-            ),
+            fixture.spawn(&mut lab_command(&fixture, &peers, ids, None), true, true),
             WITNESS_WAIT,
         );
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -67,7 +62,7 @@ fn lab_notice_follows_validation() {
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
     let mut command = lab_command(&fixture, &peers, IDS, None);
     command.stderr(Stdio::from(full));
-    let parent = CapturedChild::spawn_in(fixture.root(), &mut command, true, false);
+    let parent = fixture.spawn(&mut command, true, false);
     assert_eq!(output_for(parent, WITNESS_WAIT).status.code(), Some(1));
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
@@ -81,7 +76,7 @@ fn start_short(fixture: &Fixture, peers: &Peers, second: Option<&str>) -> Captur
     };
     let mut command = test_command(SHORT_PARENT);
     command.env(ACTION, action).stdin(Stdio::null());
-    let mut parent = CapturedChild::spawn_in(fixture.root(), &mut command, true, true);
+    let mut parent = fixture.spawn(&mut command, true, true);
     fixture.wait_until_mounted();
     let output = request_output(fixture.stat());
     assert!(
@@ -139,12 +134,7 @@ fn short_parent() {
 fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let parent = CapturedChild::spawn_in(
-        fixture.root(),
-        &mut lab_command(&fixture, &peers, IDS, None),
-        true,
-        true,
-    );
+    let parent = fixture.spawn(&mut lab_command(&fixture, &peers, IDS, None), true, true);
     fixture.wait_until_mounted();
     let actual = names(&fixture, &fixture.mount);
     assert_eq!(
@@ -316,8 +306,7 @@ fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
 fn mount_lab_crosses_to_the_second_model_over_loopback() {
     let fixture = Fixture::new();
     let peers = Peers::start_crossing();
-    let parent = CapturedChild::spawn_in(
-        fixture.root(),
+    let parent = fixture.spawn(
         &mut lab_command(&fixture, &peers, IDS, Some(SECOND_VOLUME)),
         true,
         true,

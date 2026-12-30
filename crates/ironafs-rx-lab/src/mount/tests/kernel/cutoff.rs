@@ -66,7 +66,7 @@ fn timed_parent(fixture: &Fixture, action: &str) -> CapturedChild {
         .arg(&fixture.signals)
         .arg(action)
         .stdin(Stdio::null());
-    CapturedChild::spawn_in(fixture.root(), &mut command, true, true)
+    fixture.spawn(&mut command, true, true)
 }
 
 fn timed_reader(fixture: &Fixture, action: &str) -> CapturedChild {
@@ -111,15 +111,18 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
     }
 }
 
+fn observe_detached_before_end(fixture: &Fixture) -> Result<(), String> {
+    let end = BootDeadline::at(fixture.run_end().expect("missing fixture run end"));
+    let clock = SystemClock::polling();
+    verify_detached_before_end(|| is_mounted(&fixture.mount), &clock, end)
+}
+
 /// Proves timely detach by the fixture's own observation: observes the mount
 /// absent first, then reads the boot clock afterwards and requires it to still
 /// be clean and before the run's absolute end.
 #[track_caller]
 pub(super) fn assert_detached_before_end(fixture: &Fixture) {
-    let end = BootDeadline::at(fixture.run_end().expect("missing fixture run end"));
-    let clock = SystemClock::polling();
-    verify_detached_before_end(|| is_mounted(&fixture.mount), &clock, end)
-        .unwrap_or_else(|reason| panic!("{reason}"));
+    observe_detached_before_end(fixture).unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 /// Proves timely detach by the fixture's own observation, checks the cut-off
@@ -137,7 +140,12 @@ pub(super) fn assert_detached_before_end(fixture: &Fixture) {
 /// `PPid:\t1`).
 #[track_caller]
 pub(super) fn assert_cut_off(fixture: &Fixture, output: &Output, pid: u32) {
-    assert_detached_before_end(fixture);
+    assert_cut_off_with(observe_detached_before_end(fixture), output, pid);
+}
+
+#[track_caller]
+fn assert_cut_off_with(detached: Result<(), String>, output: &Output, pid: u32) {
+    detached.unwrap_or_else(|reason| panic!("{reason}"));
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     validate_cut_off_diagnostic(&diagnostic).unwrap_or_else(|reason| panic!("{reason}"));
@@ -195,7 +203,7 @@ fn timed_child(
         .args(times)
         .stdin(device)
         .stdout(parent_pipe);
-    CapturedChild::spawn_stderr_in(fixture.root(), &mut command)
+    fixture.spawn(&mut command, false, true)
 }
 
 #[test]
@@ -386,8 +394,9 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
     unmount_cmd
         .args(["--internal-only", "--no-canonicalize", "--"])
         .arg(&fixture.mount);
-    let unmount = CapturedChild::spawn_in(fixture.root(), &mut unmount_cmd, false, false);
+    let unmount = fixture.spawn(&mut unmount_cmd, false, false);
     let output = output_for(parent, TIMED_WAIT);
+    let detached = observe_detached_before_end(&fixture);
     let unmount = output_for(unmount, TIMED_WAIT);
     let last = fs::read_to_string(fixture.signals.join("last-opcode")).unwrap();
     let opcode = last.parse().ok().and_then(Opcode::from_u32);
@@ -395,7 +404,7 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
     println!("outside unmount: last request {last} ({opcode:?}), held reply {held}, {unmount:?}");
     if held {
         assert_eq!(opcode, Some(Opcode::Destroy));
-        assert_cut_off(&fixture, &output, pid);
+        assert_cut_off_with(detached, &output, pid);
     } else {
         assert!(unmount.status.success(), "{unmount:?}");
         assert!(output.status.success(), "{output:?}");
@@ -470,14 +479,9 @@ fn parent_loss_inside_namespace() {
         let mut kill = Command::new("/usr/bin/kill");
         kill.args(["-KILL", &pid.to_string()]);
         assert!(
-            bounded_output(CapturedChild::spawn_in(
-                fixture.root(),
-                &mut kill,
-                false,
-                false
-            ))
-            .status
-            .success()
+            bounded_output(fixture.spawn(&mut kill, false, false))
+                .status
+                .success()
         );
         assert!(poll_awake(WITNESS_WAIT, || process_ended(pid)));
     }
