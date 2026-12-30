@@ -9,6 +9,7 @@ use ironafs_rx::acceptor::{Acceptor, BadService, Procedure, Request};
 use ironafs_rx::machine::{CallId, DrainRequired};
 use ironafs_rx::packet::{Body, DropReason, EncodeRefused, Frame, SendHeader, encode_reply};
 use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, NullClass, Peer, ServiceId};
+use ironafs_time::{AwakeInstant, Stamp};
 
 use super::acceptor_script::{
     IDENTITY, QUESTION, Site, ack, clock, machine, question, read, send, send_for, sponsor_at, wire,
@@ -403,9 +404,14 @@ fn expiry_and_boot_doubt_have_exact_boundaries() {
     let question = question(0, 1, true);
     let mut now = clock(0);
     read(&mut rx, site, now, &question);
-    rx.tick(Some(clock(59_999))).unwrap();
+    let expiry = clock(60_000);
+    let before = Stamp {
+        awake: AwakeInstant::from_nanos(59_999_999_999),
+        ..expiry
+    };
+    rx.tick(Some(before)).unwrap();
     assert!(rx.ready().is_some());
-    rx.tick(Some(clock(60_000))).unwrap();
+    rx.tick(Some(expiry)).unwrap();
     assert_eq!(rx.ready(), None);
     assert_eq!(rx.counts().dropped(DropReason::ReplyExpired), 1);
     let reopened = Site {

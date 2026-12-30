@@ -71,7 +71,7 @@ pub(super) const fn publish_error(error: PublishError) -> VfsError {
 pub(super) const fn not_sent(cause: NotSentCause) -> VfsError {
     match cause {
         NotSentCause::Deadline | NotSentCause::ClockFailed => VfsError::TimedOut,
-        NotSentCause::Closed => VfsError::Stale,
+        NotSentCause::Closed | NotSentCause::SocketGap => VfsError::Stale,
         NotSentCause::Cancelled => VfsError::Interrupted,
         NotSentCause::Admission | NotSentCause::Security(_) | NotSentCause::ProtocolViolation => {
             VfsError::Protocol
@@ -108,3 +108,6 @@ pub(super) const fn needs_read_check(outcome: &Result<Reply, VfsError>) -> bool 
                 | VfsError::NotSupported)
     )
 }
+
+#[cfg(test)]
+mod tests;
