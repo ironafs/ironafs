@@ -364,8 +364,9 @@ a server snapshot.
      `umount`, then `umount -l` on failure or timeout.
      Allow up to 10 awake seconds per attempt. The lab end caps timely
      detach proof. After that end, ordinary cleanup uses its own bounds
-     (5.11). On timeout leave reaping to the fixture. A late observed exit
-     fails the run. Report “cut off” for a child process abort or for
+     (5.11). A timeout fails the run (status 1) even if a later detach
+     succeeds. Name the unreaped command and leave reaping to the fixture.
+     A late observed exit fails the run. Report “cut off” for a child process abort or for
      point 6.
 2. **The child** serves `[OWN]`. First it looks at its own ids, groups and
    capabilities, and ends if any privilege is left. In the lab it validates the
@@ -441,12 +442,17 @@ a server snapshot.
      fixture change mounts there; the fixture changes none between this
      check and `umount --force --lazy` by path. Leave other mounts alone
      (F98d).
-   - Report at detach confirmation or refusal, with a limit of 10 awake
-     seconds from the trigger, capped by the lab end. Stop waiting for a
-     hung command and leave reaping to the fixture. Return status 1,
-     “cut off”, even on successful detach. Name unconfirmed detach or a
-     child still present. Point 1 covers ordinary detach; point 5 and
-     5.11 govern success.
+   - After starting detach, wait for confirmation only while samples
+     succeed and for at most 10 awake seconds from the trigger. Cap the
+     wait by the lab end only with valid boot time before that end.
+     A successful sample with boot doubt drops only that cap.
+   - Report at confirmation, refusal or the bound. If a sample or wait
+     fails, check once without blocking for exit of the detach command
+     and child. If failure triggered cutoff, request kill and start
+     detach before that check. Report at once after the check and name
+     any command left unreaped. Always return status 1, “cut off”.
+     Name any unconfirmed detach or unreaped child. Leave reaping to
+     the fixture.
    - #554 used a direct forced detach with the server alive and unsignalled.
      While its writer was held, a direct reader got `ECONNABORTED`; a
      later read got `ENOTCONN`, both without bytes (FM23–FM25). Whether
@@ -1451,8 +1457,9 @@ this page's `[OWN]` where no other tag stands.
      standard output would hide a mistake.
    - **A run that was cut off has failed.** The end by `abort` carries no
      reason, so the parent reports "cut off" for it or for point 6's
-     forced path. Only a run with successful child exit observed before
-     the mark and detach proved before the end can be good.
+     forced path. Success requires a successful child exit observed
+     before the mark, detach proved before the end and no detach timeout.
+     A later detach cannot clear the timeout or its report (5.4, point 1).
      Whether a packet left late or went elsewhere is judged by a recording made
      outside the test machine, with the time of each packet, and not by what
      the ended process knew.
@@ -1853,8 +1860,8 @@ hold a reply buffer of the client itself. Run the
 |---|---|---|
 | F98a model servers | Hold the claimed reply after `check`, as in F97c. Latch the test stop. Write and settle the reply once, then stop before another request | ask `stopped` again before the claimed write |
 | F98a finite model | A helper cutoff can leave the child present at the mark. No service occurs while the write is held. After effective kill, even a whole late return cannot record, serve or send | service while held; allow late service after kill |
-| F98b parent with stubbed child and umount | Keep the child unreapable at the mark, and repeat with a failed or doubtful boot-clock sample. Record kill request before forced detach and status 1 “cut off”. A hung command reaches the reporting bound, with missing detach or reap proof named | wait for child exit; ignore the clock fault; reverse kill and detach; wait for the hung command |
-| F98c parent with stubs | Observe clean exit before mark and ordinary detach for status 0. An exit first observed at or after the mark takes ordinary detach and fails. A child abort reports “cut off”. Repeat with early helper failure and with failed or timed-out ordinary detach. All failures give status 1, even if later cleanup succeeds | use detach success as the exit status; skip ordinary detach |
+| F98b parent with stubbed child and umount | Keep the child unreapable at the mark. Repeat past the lab end, on a failed sample and on a successful sample with boot doubt. Request kill before force. Doubt drops the lab cap and keeps the awake bound. Fail a sample or wait during detach too. After failure check child and command exit once without blocking. Report status 1 “cut off” and name unconfirmed detach and unreaped processes | wait for child exit; reverse kill and detach; skip force on failed sample; wait on after failure; end the awake wait on boot doubt; apply the lab cap past the end or with boot doubt; wait for the hung command |
+| F98c parent with stubs | A clean exit before the mark succeeds with timely detach, including if ordinary umount fails in time and lazy detach succeeds. If ordinary umount times out, report status 1 and name the unreaped command even after lazy detach succeeds. A late exit fails. A child abort reports “cut off”. Early helper failure and unproved detach fail | use detach success as the exit status; skip ordinary detach; lose the timeout failure or the unreaped command name |
 | F98d parent with stubs | Replace the mount ID before the mark and refuse detach. With the original ID, record only its path as the detach target | ignore mount ID; also detach the sibling |
 | F98e outside kernel probe | Withhold a reply page. Run the actual forced-lazy command and record the call and flags and compare them with #554; time the reader result, detach and reaping; test with a kill request while held and separately with the server already dead. Check a sibling read in each case | omit force; also detach the sibling |
 | F98f outside kernel probe | Repeat FM26 with zero attribute lifetime in buffered mode. Record marker bytes or errors on the old descriptor and mapping after abort with the server alive, then with the server ended | omit cache priming and accept the round as reached |

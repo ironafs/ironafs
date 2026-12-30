@@ -914,11 +914,9 @@ Until that is settled, nothing is built on them but what Q11 excepts.
    run the parent can force detach while the thread is held in the write.
    This mount has no logout, credential revocation or purge protocol.
 10. **Suspend.** If a suspend crosses an open request's boot-clock
-    deadline, claim point 4's deadline error at the first
+    deadline, complete it with point 4's deadline error at the first
     instant the host runs after the suspend [ADR 0004 O45.3: Working;
     the seams specification, 5.6, point 7].
-    In O45.3 a request completes when its entry is claimed with its
-    completion. Delivery to the device follows point 9.
 
 ### 5.9 The fence check at submission
 
@@ -1465,7 +1463,7 @@ report of point 5 [ADR 0004 C17: Working; N47.3: Firm].
 | The same | to hold locks or subscriptions without limit | 5.2, point 9 |
 | The same | to hold nodes gated for ever | 5.10, point 8 |
 | A local user | to read data after a revocation through a reply already in flight | 5.9: the lock set and the fence at submission; 5.9, point 3: registration before the check; 5.9, point 4: the drain before the purge, failing closed |
-| A slow or hostile server | to hold a request past its deadline | 5.8: the completion owner claims independently of the worker. The deadline bounds the completion decision; it gives no device delivery bound. |
+| A slow or hostile server | to hold a request past its deadline | 5.8: the completion owner claims independently of the worker. Device delivery with a stuck writer stays open in Q11. |
 | The same | to send an oversized reply | 5.12, point 7 |
 | A layer's own error mapping | to turn a failure into success | 5.12, points 1 to 3: exhaustive matches, per-operation rows that never reach success, error severity only |
 
@@ -1879,7 +1877,10 @@ What was not observed is in the
 
   **Open for the daemon.** How admission, writer lifetime, connection end
   and result delivery meet 5.8, point 9 and 5.10, point 11, including a
-  writer that never returns. Decide who writes, starts and joins any added
+  writer that never returns. Before building the daemon's stuck-writer
+  mechanism or its simulation, amend ADR 0004 O45, point 3 to separate
+  claiming a completion from delivering it. This amendment is still owed.
+  Decide who writes, starts and joins any added
   threads (C39), what is mapped to simulator tasks, and whether a watchdog
   is needed. Decide how logout and revocation wait and for how long. This
   waits on [seams Q20](seams-and-scheduling.md#13-open-questions), #553's

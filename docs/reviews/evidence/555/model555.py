@@ -3,9 +3,10 @@
 
 """Finite checks for F98's model and parent cases and FUSE closing.
 
-Time is an ordered mark or reporting deadline. Requesting a kill and its
-taking effect are separate events. No kernel timing, bytes, mount command
-ABI, or #553 daemon waiting and empty-wait-set logic is modelled.
+Time is an ordered mark or reporting deadline. Clock failure ends the
+wait without another time read. Kill request and effect are separate.
+The model covers no kernel
+timing, bytes, mount command ABI or #553 daemon waiting.
 """
 
 from collections import deque
@@ -21,8 +22,12 @@ class Mount:
     reaped: bool = False
     cutoff_due: bool = False
     cutoff: bool = False
+    boot_cap: bool = True
+    clock_failed: bool = False
+    force_ended: bool = False
     original: bool = True
     commands: tuple = ()
+    unreaped_commands: tuple = ()
     detach: str = ""
     confirmed: bool = False
     sibling: bool = True
@@ -33,10 +38,17 @@ class Mount:
 
 
 def report(state, fault):
-    success = state.exited == "clean" and not state.cutoff_due and state.confirmed
+    timeout_failed = state.unreaped_commands and fault != "forget timeout failure"
+    success = (
+        state.exited == "clean" and not state.cutoff_due
+        and state.confirmed and not timeout_failed
+    )
     if fault == "detach means success" and state.confirmed:
         success = True
     reason = "cut off" if state.cutoff or state.exited == "aborted" else "failed"
+    named_commands = state.unreaped_commands
+    if state.clock_failed and "force" in state.commands and not state.force_ended:
+        named_commands += ("umount --force --lazy",)
     if fault == "label late exit cutoff" and state.cutoff_due and reason == "failed":
         reason = "cut off"
     return (
@@ -44,13 +56,18 @@ def report(state, fault):
         "" if success else reason,
         not state.confirmed,
         not state.reaped,
+        () if fault == "omit unreaped command" and state.confirmed else named_commands,
     )
 
 
 def force_detach(state, fault):
     kill = ("kill",)
     force = ("force",) if state.original or fault == "unchecked path" else ()
-    if fault == "wait for reap":
+    if (
+        fault == "wait for reap"
+        or (fault == "skip force without boot cap" and not state.boot_cap)
+        or (fault == "skip force on failed sample" and state.clock_failed)
+    ):
         force = ()
     commands = force + kill if fault == "detach before kill" else kill + force
     return replace(
@@ -61,6 +78,16 @@ def force_detach(state, fault):
 
 def mount_steps(state, fault):
     if state.report:
+        return
+    if state.cutoff and not state.exited:
+        yield "kill takes effect", replace(state, exited="killed")
+    if state.clock_failed and state.cutoff:
+        if state.detach == "forced" and not state.force_ended:
+            yield "force command exits", replace(state, force_ended=True)
+        if fault == "wait on after failure":
+            yield "wait after clock failure", state
+        observed = replace(state, reaped=bool(state.exited))
+        yield "check once after clock failure", replace(observed, report=report(observed, fault))
         return
     if not state.exited:
         if state.write == "idle" and not state.stop:
@@ -85,14 +112,12 @@ def mount_steps(state, fault):
     if state.write == "returned" and not state.recorded:
         if not state.exited or (fault == "late service" and state.exited == "killed"):
             yield "record", replace(state, recorded=True)
-    if state.cutoff and not state.exited:
-        yield "kill takes effect", replace(state, exited="killed")
     if state.exited and not state.reaped:
         result = replace(state, reaped=True)
         if not state.cutoff:
             result = replace(result, detach="ordinary", commands=("ordinary",))
             if fault == "skip ordinary detach" and state.exited == "clean":
-                result = replace(result, commands=(), report=(0, "", True, False))
+                result = replace(result, commands=(), report=(0, "", True, False, ()))
             if fault == "skip late ordinary detach" and state.cutoff_due:
                 result = replace(result, commands=(), report=report(result, fault))
         yield "observe child exit", result
@@ -103,17 +128,40 @@ def mount_steps(state, fault):
         mark = "mark with helper and writer held" if state.helper and state.write == "held" else "mark"
         due = replace(state, cutoff_due=True)
         yield mark, due if state.exited else force_detach(due, fault)
-        for problem in ("failed clock sample", "doubtful clock sample"):
-            ignored = fault == "ignore clock fault"
-            yield problem, due if state.exited or ignored else force_detach(due, fault)
-    if state.detach == "ordinary":
-        yield "ordinary attempt fails", replace(
-            state, detach="lazy", commands=(*state.commands, "lazy")
+        without_cap = replace(due, boot_cap=False)
+        yield "lab end already passed", (
+            without_cap if state.exited else force_detach(without_cap, fault)
         )
+        failed = replace(without_cap, clock_failed=True)
+        yield "failed clock sample", (
+            without_cap if state.exited else force_detach(failed, fault)
+        )
+        doubtful = without_cap
+        if not state.exited and fault != "ignore boot doubt":
+            doubtful = force_detach(doubtful, fault)
+            if fault == "end awake wait on boot doubt":
+                doubtful = replace(doubtful, report=report(doubtful, fault))
+        yield "doubtful clock sample", doubtful
+    if state.cutoff and state.detach == "forced":
+        fault_during_wait = replace(state, boot_cap=False, clock_failed=True)
+        yield "sample fails during forced wait", fault_during_wait
+        yield "forced wait fails", fault_during_wait
+        if state.boot_cap:
+            yield "boot doubt during forced wait", replace(state, boot_cap=False)
+    if state.detach == "ordinary":
+        lazy = replace(state, detach="lazy", commands=(*state.commands, "lazy"))
+        yield "ordinary attempt fails in time", lazy
+        yield "ordinary attempt times out", replace(lazy, unreaped_commands=("umount",))
     if state.detach in {"ordinary", "lazy", "forced"}:
         result = replace(state, confirmed=True, detach="done")
         outcome = report(result, fault)
-        if outcome[0] == 0:
+        if state.cutoff and not state.boot_cap:
+            action = "force confirms without boot cap"
+        elif state.detach == "lazy" and state.unreaped_commands:
+            action = "timeout and lazy detach"
+        elif state.detach == "lazy" and outcome[0] == 0:
+            action = "timely failure and lazy detach"
+        elif outcome[0] == 0:
             action = "clean exit and detach"
         elif state.cutoff_due and state.detach in {"ordinary", "lazy"}:
             action = "late exit and ordinary detach"
@@ -122,9 +170,14 @@ def mount_steps(state, fault):
         yield action, replace(result, report=outcome)
     if state.cutoff or (state.cutoff_due and not state.exited) or state.detach == "lazy":
         result = replace(state, expired=True)
+        if state.detach == "lazy":
+            result = replace(result, unreaped_commands=(*state.unreaped_commands, "umount -l"))
         if fault != "unbounded confirmation":
             result = replace(result, report=report(result, fault))
-        yield "reporting deadline", result
+        deadline = "awake deadline without boot cap" if not state.boot_cap else "reporting deadline"
+        yield deadline, result
+        if state.cutoff and (state.boot_cap or fault == "use invalid boot cap"):
+            yield "lab end caps forced wait", result
 
 
 def mount_rule(before, action, after):
@@ -136,6 +189,11 @@ def mount_rule(before, action, after):
     if "force" in after.commands:
         assert after.original, "replacement detached"
         assert after.commands == ("kill", "force"), "forced before kill request"
+    if action == "lab end caps forced wait":
+        assert before.boot_cap, "lab end used without a valid boot cap"
+    assert action != "wait after clock failure", "parent waited after clock failure"
+    if action == "doubtful clock sample":
+        assert not after.report, "boot doubt ended the awake wait"
     if after.expired:
         assert after.report, "no result at reporting deadline"
     if after.report:
@@ -146,9 +204,17 @@ def mount_rule(before, action, after):
             )
         elif after.reaped:
             assert "ordinary" in after.commands, "ordinary detach skipped"
-        status, reason, missing_detach, missing_reap = after.report
+        status, reason, missing_detach, missing_reap, named_commands = after.report
+        assert not after.unreaped_commands or status == 1, "timeout failure lost"
+        if after.clock_failed:
+            assert action == "check once after clock failure", "missing final nonblocking check"
+            assert after.reaped == bool(before.exited), "wrong child exit observation"
+            expected = () if before.force_ended or not after.original else ("umount --force --lazy",)
+        else:
+            expected = after.unreaped_commands
+        assert named_commands == expected, "unreaped command not named"
         clean = after.reaped and after.exited == "clean"
-        proved = after.confirmed and not after.cutoff_due and clean
+        proved = after.confirmed and not after.cutoff_due and clean and not after.unreaped_commands
         assert (status == 0) == proved, "wrong run status"
         assert missing_detach == (not after.confirmed), "wrong detach evidence"
         assert missing_reap == (not after.reaped), "wrong reap evidence"
@@ -215,12 +281,19 @@ def binding_steps(state, fault):
                 state, write="returned",
                 uncertain=state.uncertain and fault != "forget abort overlap",
             )
-    if state.live_state and state.closing and state.write != "held":
+    if state.closing and state.write == "claimed":
+        yield "settle refused claim", replace(state, write="refused")
+    in_flight = state.write in {"claimed", "held"}
+    if state.live_state and state.closing and not in_flight:
         yield "release", replace(state, live_state=False)
-    if state.purge_owed and not (state.aborted or state.purge) and (
-        state.write != "held" or fault == "purge before drain"
-    ):
-        yield "apply purge", replace(state, purge=True)
+    early_purge = (
+        (fault == "purge before drain" and state.write == "held")
+        or (fault == "purge before claim settles" and state.write == "claimed")
+    )
+    # This records an accepted purge. It does not enter the device for a notification.
+    if state.purge_owed and not (state.aborted or state.purge) and (not in_flight or early_purge):
+        action = "apply purge during closing" if state.closing else "apply purge"
+        yield action, replace(state, purge=True)
     # Positive evidence on any other obligations cannot discharge this write.
     if not state.proof:
         yield "other revocation proofs arrive", replace(state, proof=True)
@@ -264,7 +337,9 @@ def binding_rule(before, action, after):
     assert not (action == "enter" and before.closing), "entry after closing"
     assert after.live_state or after.write != "held", "writer lost its live state"
     assert not (action == "abort" and after.purge != before.purge), "abort acked purge"
-    assert not (action == "apply purge" and before.write == "held"), "purge before drain"
+    if action.startswith("apply purge"):
+        assert before.write != "claimed", "purge before claim settles"
+        assert before.write != "held", "purge before drain"
     if action.endswith("reports success"):
         assert not before.crossed_abort, "success despite a write under way at abort"
         assert not before.purge_owed or before.purge or before.earlier_ack, (
@@ -314,9 +389,15 @@ if __name__ == "__main__":
         ("mark", "kill takes effect", "detach confirms", "reporting deadline",
          "helper requests exit", "helper ends child", "process cutoff ends child",
          "observe child exit", "write returns",
-         "ordinary attempt fails", "replace target", "clean exit and detach",
-         "mark with helper and writer held", "write returns after kill",
-         "late exit and ordinary detach", "failed clock sample", "doubtful clock sample"),
+         "ordinary attempt fails in time", "ordinary attempt times out",
+         "timely failure and lazy detach", "timeout and lazy detach",
+         "replace target", "clean exit and detach", "mark with helper and writer held",
+         "write returns after kill", "late exit and ordinary detach",
+         "failed clock sample", "doubtful clock sample", "lab end already passed",
+         "force confirms without boot cap", "awake deadline without boot cap",
+         "lab end caps forced wait", "boot doubt during forced wait",
+         "sample fails during forced wait", "forced wait fails",
+         "force command exits", "check once after clock failure"),
         {
             "service while held": "serving thread ran in a held write",
             "late service": "child recorded after termination took effect",
@@ -327,7 +408,14 @@ if __name__ == "__main__":
             "skip ordinary detach": "ordinary detach skipped",
             "skip late ordinary detach": "ordinary detach skipped",
             "label late exit cutoff": "ordinary failure mislabeled",
-            "ignore clock fault": "parent ignored a due cutoff",
+            "ignore boot doubt": "parent ignored a due cutoff",
+            "skip force on failed sample": "parent reported without attempting force",
+            "wait on after failure": "parent waited after clock failure",
+            "end awake wait on boot doubt": "boot doubt ended the awake wait",
+            "forget timeout failure": "timeout failure lost",
+            "omit unreaped command": "unreaped command not named",
+            "skip force without boot cap": "parent reported without attempting force",
+            "use invalid boot cap": "lab end used without a valid boot cap",
             "unchecked path": "replacement detached",
             "stop both": "sibling changed",
         },
@@ -339,7 +427,8 @@ if __name__ == "__main__":
         binding_steps, binding_rule,
         ("claim", "enter", "abort", "late error", "late whole return", "apply purge",
          "logout reports incomplete", "revocation reports incomplete",
-         "logout reports success", "revocation reports success", "release",
+         "logout reports success", "revocation reports success", "release", "settle refused claim",
+         "apply purge during closing",
          "logout with no purge owed reports success", "revocation with no purge owed reports success",
          "logout with no purge owed reports incomplete", "revocation with no purge owed reports incomplete"),
         {
@@ -348,6 +437,7 @@ if __name__ == "__main__":
             "free at abort": "writer lost its live state",
             "abort acknowledges": "abort acked purge",
             "purge before drain": "purge before drain",
+            "purge before claim settles": "purge before claim settles",
             "forget abort overlap": "success despite a write under way at abort",
             "success without purge": "success without an owed purge acknowledged before abort",
             "require unowed purge": "failure requires a purge that is not owed",
