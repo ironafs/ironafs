@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Hosted suspend measurements for issue 66 (F59)
+
+on:
+  push:
+    branches: [measure-66-suspend]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  suspend:
+    name: real S3 suspend on serving mount (musl release)
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - name: Check KVM and prepare log directory
+        timeout-minutes: 1
+        run: |
+          if [ ! -c /dev/kvm ]; then
+            echo "FATAL: /dev/kvm is not available on this runner" >&2
+            exit 1
+          fi
+          ls -l /dev/kvm
+          mkdir -p "$RUNNER_TEMP/measure-66-suspend"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Install Rust
+        timeout-minutes: 5
+        run: |
+          rustup toolchain install --profile minimal --no-self-update --no-update
+          rustup target add x86_64-unknown-linux-musl
+          uname -sr
+          rustc --version
+          cargo --version
+
+      - name: Fetch locked dependencies
+        timeout-minutes: 5
+        run: cargo fetch --locked --target x86_64-unknown-linux-musl
+
+      - name: Install QEMU and disk tools
+        timeout-minutes: 5
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends \
+            qemu-system-x86 \
+            qemu-utils \
+            dosfstools \
+            mtools \
+            genisoimage
+          qemu-system-x86_64 --version
+
+      - name: Build binaries and run disposable KVM suspend guest
+        timeout-minutes: 25
+        run: bash hosted/suspend/run.sh "$RUNNER_TEMP/measure-66-suspend"
+
+      - name: Print logs on failure
+        if: ${{ failure() }}
+        timeout-minutes: 2
+        run: |
+          log_dir="$RUNNER_TEMP/measure-66-suspend"
+          for file in \
+            "$log_dir/digests.txt" \
+            "$log_dir/cloud-image.txt" \
+            "$log_dir/guest-results/verdict.txt" \
+            "$log_dir/guest-results/summary.txt" \
+            "$log_dir/guest-results/results.jsonl"; do
+            if [ -f "$file" ]; then
+              printf '\n--- %s ---\n' "$file"
+              cat "$file"
+            fi
+          done
+          if [ -d "$log_dir/guest-results" ]; then
+            for log in "$log_dir/guest-results"/*.log; do
+              if [ -f "$log" ]; then
+                printf '\n--- %s (tail) ---\n' "$log"
+                tail -n 120 "$log"
+              fi
+            done
+          fi
+          if [ -f "$log_dir/serial.log" ]; then
+            printf '\n--- serial.log (tail) ---\n'
+            tail -n 200 "$log_dir/serial.log"
+          fi
+
+      - name: Upload suspend measurement logs
+        if: ${{ always() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: measure-66-suspend
+          path: ${{ runner.temp }}/measure-66-suspend/
+          if-no-files-found: warn
+          retention-days: 7

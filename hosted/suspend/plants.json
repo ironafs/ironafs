@@ -1,0 +1,22 @@
+{
+  "plants": [
+    {
+      "id": "watch-mark-awake",
+      "rule": "F59 / first-read-only-mount.md §5.11 point 5: mark watcher must wait on the boot clock, not the awake clock",
+      "file": "crates/ironafs-rx-lab/src/mount/limit.rs",
+      "case": "watch_mark_uses_boot_clock",
+      "expect_failure_substring": "mark watcher did not abort child after suspend",
+      "find": "pub(super) fn watch_mark(clock: &dyn Clock, mark: BootDeadline, sleep: impl Fn(Duration)) {\n    while let Ok(now) = clean_sample(clock) {\n        let left = mark.remaining(now.boot);\n        if left.is_zero() {\n            return;\n        }\n        sleep(left.min(STEP));\n    }\n}",
+      "replace": "pub(super) fn watch_mark(clock: &dyn Clock, mark: BootDeadline, sleep: impl Fn(Duration)) {\n    let Ok(start) = clean_sample(clock) else {\n        return;\n    };\n    let span = mark.remaining(start.boot);\n    let Some(awake_mark) = start.awake.checked_add(span) else {\n        return;\n    };\n    while let Ok(now) = clean_sample(clock) {\n        let Some(left) = awake_mark.checked_duration_since(now.awake) else {\n            return;\n        };\n        if left.is_zero() {\n            return;\n        }\n        sleep(left.min(STEP));\n    }\n}"
+    },
+    {
+      "id": "parent-skip-detach-after-end",
+      "rule": "F59 / first-read-only-mount.md §5.4 points 1 and 6, §5.11 point 5: parent must still detach the mount after a suspend that crosses the run end",
+      "file": "crates/ironafs-rx-lab/src/mount/parent.rs",
+      "case": "past_end_busy",
+      "expect_failure_substring": "mount still present after past-end wake",
+      "find": "    fn authorize_detach(&mut self, outcome: &mut DetachOutcome) -> bool {\n        match self.check_mount() {",
+      "replace": "    fn authorize_detach(&mut self, outcome: &mut DetachOutcome) -> bool {\n        if self\n            .end\n            .is_some_and(|end| self.clock.boot().is_ok_and(|now| end.has_passed(now)))\n        {\n            return false;\n        }\n        match self.check_mount() {"
+    }
+  ]
+}
