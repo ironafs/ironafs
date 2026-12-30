@@ -225,6 +225,11 @@ amends it (5.2.3).
 
 ### 5.1 Layers and sources
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for a personal build that reuses the syntax and accepts
+only the keys and values it names, from one file under the user’s rights.
+The source search, trust rules and DNS default below govern the regular
+daemon. The personal build requires the policy directory itself to be absent.
+
 1. **The layers,** lowest first, are D, F, P and R
    `[ADR 0004 O17.1: Working]`. F holds `ironafs.toml` and every
    `ironafs.d/*.toml` `[ADR 0004 O18.1: Working]`; on Linux, P holds the

@@ -55,6 +55,9 @@ over it is revoked. C18, point 7, Firm, retires a generation when the user's
 session or account ends. Nothing here does either. Neither line is relaxed: the
 mount does not run where they would matter.
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for separate
+personal mapping exceptions and a session gate (D13).
+
 **Nothing here for them to act on:** C13, points 3 and 5; C15, points 3 and 6
 to 8; C16, points 4 to 6; C22, points 1, 4, 5 and 8. They speak of caches,
 purges, writes, other systems or layers in their own process.
@@ -130,6 +133,8 @@ purges, writes, other systems or layers in their own process.
    reply; every open is direct I/O, without the keep-cache or cache-directory
    flag; `max_readahead` is 0; there is no writeback, no `default_permissions`
    and no POSIX ACL `[ADR 0004 L4.1, L4.3: Firm; L5.1 to L5.3: Working]`.
+   The personal profile of
+   [ADR 0020](../adr/0020-personal-read-only-mount.md) omits `allow_other`.
 5. **Trust** `[ADR 0004 C24.7: Firm]`: callback trust stays at none, no
    keepalive is sent, and the promise fields of a status are dropped.
    In the lab trial of ADR 0019 see
@@ -1458,6 +1463,10 @@ The fit and cookie rules apply to both kinds.
 
 ### 5.11 Where it may run
 
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for separate
+conditions for the personal build. This section gives the lab build its
+real-server permission.
+
 1. **ADR 0015's gates** `[ADR 0015, "Prerequisites": Working]`. The lab mount
    meets rows 1, 1a and 2 under its own paragraphs, with reviewed evidence
    on the exact revision and the owner's approval for each run (point 7,
@@ -1645,6 +1654,10 @@ such file" `[ADR 0004 C46.4: Working]`.
 ### 5.13 The wider contract's two open questions
 
 For this mount alone; both stay open for every other `[OWN]`.
+
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for extending
+the narrow answers below to one personal binding. Its lookup omits
+5.7 point 7’s crossing chains. Its mapping gate governs purges.
 
 - **vfs-contract.md, Q11** (how checking, adding and tearing down fit
   together): one thread does all three. It adds nothing before the write (5.2),
@@ -1858,6 +1871,8 @@ F34, F35 and F57 exercise the same send guards past qualification.
 4. **Another local user** reaches the mount because of `allow_other`. The core
    refuses the uid. What a kernel answers by itself is not measured, hence
    5.11, point 2.
+   ADR 0020 separately gates path refusal for the personal mount and
+   tests passed descriptors apart.
 5. **The kernel's requests** are untrusted: node ids, handle numbers, cookies,
    offsets and counts are looked up or checked, never used as an index. The
    process that reads them has no privilege (5.4).
@@ -2099,6 +2114,7 @@ induced failed item.
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | D12 | DECISION | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | 5.2, 5.6 |
+| D13 | DECISION | [ADR 0020](../adr/0020-personal-read-only-mount.md) | Personal scope notes in 1, 5.1, 5.11, 5.13, 8 and 13 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
@@ -2200,6 +2216,9 @@ MISSING: whether a move, a release, a restore or a re-creation of the
 volume always alters those words.
 
 ## 13. Open questions
+
+ADR 0020 applies separate personal-mount gates to Q1–Q3 and Q7.
+The venues and scope below describe this specification’s lab build.
 
 - **Q1. The device write.** Which results, `ENOENT` first, prove that the
   kernel took nothing of a reply? Does a program that is killed while it waits

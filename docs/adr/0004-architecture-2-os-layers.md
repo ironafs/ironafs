@@ -4,6 +4,7 @@
 # 0004, part 2: OS layers and Windows
 
 Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. L1, point 2, is read as ADR 0016, point 2, says (2026-12-26); it is not superseded.
+Amended 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -267,6 +268,9 @@ the module's own locks `[MAC-021]`.
 lapses (the floor may then rise to the oldest remaining target's level), or
 a target kernel lacks a notification this part depends on.
 
+For the personal build, qualification of the uncached mode has its own
+per-kernel gate. See [ADR 0020](0020-personal-read-only-mount.md).
+
 1. The Linux layer speaks the FUSE kernel protocol directly over
    `/dev/fuse`, in IronAFS's own code, and runs inside `ironafsd`.
 2. The wire floor is protocol 7.23. The layer negotiates up to what the
@@ -315,6 +319,9 @@ escalation through `/afs` is a failure even if everything else works.
 
 **Firm.**
 
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for a
+disposable-fixture exception to the private mapping clauses of point 2.
+
 1. The FUSE writeback cache is never enabled.
 2. Shared writable mappings are refused. Shared read-only mappings are
    refused too while direct I/O is set (context, point 5; L5). Private
@@ -340,6 +347,9 @@ check does not express AFS ACLs, and POSIX ACL support turns it on
 **Working.** Revisit if: the acceptance suite shows a relaxed setting keeps
 two-user isolation and callback freshness on every tier 1 kernel; each
 setting is relaxed separately, with its test.
+
+For the personal build, omit `allow_other`, with the same zero timeouts and
+direct I/O. See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. The mount uses `allow_other`. Without `default_permissions`, LOOKUP is
    where traversal is enforced, so entry and attribute timeouts start at
@@ -392,6 +402,10 @@ either completes once or fails explicitly across a daemon restart (then
 `/afs` may survive a restart), or a tier 1 distribution's confinement
 blocks the direct mount. Also revisit if a qualified-build test finds a
 different post-abort cache or request result.
+
+For the personal build, one parent mounts and unmounts at the approved
+target. The worker drops privilege before reading settings or serving.
+See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. A small privileged unit mounts the shared FUSE mount at `/afs` with
    `allow_other,nosuid,nodev`, hands the device descriptor to `ironafsd`, and
@@ -1374,6 +1388,9 @@ Revisit point 8 if: research into how Windows clients and other SMB
 servers handle deletes through server-resolved directory links shows a
 safe narrower rule.
 
+For the personal build, mount-point crossings and the dynamic root are omitted.
+See [ADR 0020](0020-personal-read-only-mount.md).
+
 1. An AFS mount point appears as a directory. The core crosses it.
 2. A symbolic link appears as a symbolic link on Linux and macOS. On SMB,
    the core resolves an AFS symbolic link whose target lies inside
@@ -1504,6 +1521,9 @@ service, from the test cell's observed behaviour.
 
 **Working.** Revisit if: the macOS gate changes L10, or route qualification
 fails for the name `afs` (L41).
+
+For the personal build, Linux exposes one named volume at the approved personal
+target. See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. Linux: `/afs`.
 2. macOS: per-user mounts, with `/afs` as L10 decides.
@@ -1834,6 +1854,9 @@ build says little about another.
 raise was found as of 2026-11-19; `[PLT-005]`, corrected form), RHEL 8
 stops being a candidate (the glibc build goal then moves), or assumption A1
 is settled either way.
+
+For the personal build, qualify the one-user direct mount separately on each
+kernel. See [ADR 0020](0020-personal-read-only-mount.md).
 
 1. **Linux FUSE:** wire floor 7.23 (L2). Required: a successful INIT, the
    shared `allow_other` mount at `/afs`, and two-uid authorisation. The
