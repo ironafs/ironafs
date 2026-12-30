@@ -154,7 +154,7 @@ enum Submission {
     Claim,
     ErrorClaim,
     Stopped(StopCause),
-    Released,
+    RunnerDropped,
 }
 
 /// Its field follows the runner so the observation comes after table drop.
@@ -166,7 +166,7 @@ struct SubmissionObserver<'a>(Option<&'a dyn Fn(Submission)>);
 impl Drop for SubmissionObserver<'_> {
     fn drop(&mut self) {
         if let Some(observe) = self.0 {
-            observe(Submission::Released);
+            observe(Submission::RunnerDropped);
         }
     }
 }
@@ -346,7 +346,14 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
             match self.mount.idle_step(core::mem::take(&mut no_progress)) {
                 IdleStep::ReadDevice => return LoopStep::Continue,
                 IdleStep::TurnAgain => (),
-                IdleStep::Stopped(cause) => return LoopStep::Stop(stop_cause(cause)),
+                IdleStep::Stopped(cause) => {
+                    let cause = stop_cause(cause);
+                    #[cfg(test)]
+                    if let Some(observe) = self.observe.0 {
+                        observe(Submission::Stopped(cause));
+                    }
+                    return LoopStep::Stop(cause);
+                }
                 IdleStep::Failed(_) => {
                     return LoopStep::Stop(self.stopped().unwrap_or(StopCause::WaitFailure));
                 }
@@ -377,7 +384,6 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
         if let Some(stopped) = self.stopped {
             return stopped;
         }
-        let cause = StopCause::first(self.stopped(), cause);
         #[cfg(test)]
         if let Some(observe) = self.observe.0 {
             observe(Submission::Stopped(cause));

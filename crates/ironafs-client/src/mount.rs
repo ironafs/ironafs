@@ -294,6 +294,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     ///
     /// Returns `TimedOut` when no deadline can be built, `Busy` if a request
     /// still occupies the slot, or `Stale` after the runner has stopped.
+    /// A stop during deadline construction refuses work and retains the
+    /// request for shutdown to settle.
     pub fn arrive(&mut self, id: RequestId) -> Result<Ingress, VfsError> {
         if self.stop || self.settlement_failed || self.stopped.is_some() {
             self.discard_request();
@@ -307,14 +309,22 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             .owner
             .mount_ingress(id, self.cancel.clone(), REQUEST_TIME)
             .map_err(error::not_sent)?;
+        let stopped = self.owner.stopped().is_some();
         self.request = Some(ActiveRequest {
             id,
             deadline,
-            stage: Stage::Arrived,
+            stage: if stopped {
+                Stage::CheckStopped
+            } else {
+                Stage::Arrived
+            },
             check: None,
             page: None,
             stop_deadline: None,
         });
+        if stopped {
+            return Err(VfsError::Interrupted);
+        }
         Ok(ingress)
     }
 
@@ -423,9 +433,32 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// A failed check replaces the reply and discards its reservation. Each
     /// successful arrival allows only one check.
     pub fn check(&mut self, held: HeldReply) -> Result<(), VfsError> {
+        self.check_held(held, false).0
+    }
+
+    fn check_held(
+        &mut self,
+        held: HeldReply,
+        idle: bool,
+    ) -> (Result<(), VfsError>, Option<OwnerStop>) {
+        let result = self.validate_held(held);
+        let stopped = if idle { self.stopped() } else { None };
+        if let Some(active) = &mut self.request {
+            if stopped.is_some() || !matches!(active.stage, Stage::CheckedAnswer) {
+                let _ = self.tables.settle(None);
+            }
+            if stopped.is_some() {
+                active.stage = Stage::CheckStopped;
+            }
+        }
+        (result, stopped)
+    }
+
+    fn validate_held(&mut self, held: HeldReply) -> Result<(), VfsError> {
         let active = self.request.as_mut().ok_or(VfsError::TimedOut)?;
         let stage = core::mem::replace(&mut active.stage, Stage::CheckedReplacement);
         let check = active.check.take();
+        let mut deadline_checked = false;
         let result = match (stage, held, check) {
             (Stage::Answered { .. }, HeldReply::Answer, Some(ReadFence::Legacy(check))) => {
                 self.owner.check_read(check).map_err(|error| {
@@ -440,9 +473,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             ) => match (self.second_volume, self.config.file_addresses) {
                 (Some(second), [address]) => {
                     let (opening, handle) = authority.context();
-                    let mut deadline_checked = false;
-                    let verdict = self
-                        .owner
+                    self.owner
                         .check_crossing(
                             check,
                             (active.deadline, &mut deadline_checked),
@@ -458,11 +489,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                         .map_err(|error| {
                             self.stop |= lasting_refusal(crate::ListingError::Publish(error));
                             error::publish_error(error)
-                        });
-                    if deadline_checked {
-                        active.stop_deadline = Some(Ok(()));
-                    }
-                    verdict
+                        })
                 }
                 _ => self
                     .owner
@@ -476,9 +503,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
                     .owner
                     .claim_deadline(active.deadline)
                     .map_err(error::publish_error);
-                if matches!(result, Ok(()) | Err(VfsError::TimedOut)) {
-                    active.stop_deadline = Some(result);
-                }
+                deadline_checked = result.is_ok();
                 result
             }
             _ => {
@@ -488,11 +513,11 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         };
         if result.is_ok() && held == HeldReply::Answer {
             active.stage = Stage::CheckedAnswer;
-        } else {
-            let _ = self.tables.settle(None);
         }
         if result == Err(VfsError::TimedOut) {
             active.stop_deadline = Some(result);
+        } else if deadline_checked {
+            active.stop_deadline = Some(Ok(()));
         }
         self.record_refusal();
         result
@@ -516,15 +541,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         {
             self.turn();
         }
-        let verdict = self.check(held);
-        if let Some(cause) = self.stopped() {
-            let _ = self.tables.settle(None);
-            if let Some(active) = &mut self.request {
-                active.stage = Stage::CheckStopped;
-            }
-            return Err(cause);
-        }
-        Ok(verdict.err())
+        let (verdict, stopped) = self.check_held(held, true);
+        stopped.map_or_else(|| Ok(verdict.err()), Err)
     }
 
     /// Records only an original answer that passed its check and was accepted.
@@ -624,10 +642,9 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         if let Some(stopped) = self.stopped {
             return stopped;
         }
-        let earlier = self.stopped();
-        self.owner.request_stop(cause);
+        self.owner.request_stop_resolved(cause);
         self.owner.close_mount_transport(close_transport);
-        let cause = self.owner.stopped().or(earlier).unwrap_or(cause);
+        let cause = self.owner.stopped().unwrap_or(cause);
         let error = self.request.as_ref().and_then(|active| {
             if cause.terminal()
                 || matches!(

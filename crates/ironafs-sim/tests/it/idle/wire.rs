@@ -180,9 +180,20 @@ impl Wire {
     }
 
     pub(super) fn sample(&mut self) -> Result<Stamp, ClockError> {
+        self.sample_as(Observation::WorldSample, Observation::WorldSampleFailed)
+    }
+
+    pub(super) fn owner_sample(&mut self) -> Result<Stamp, ClockError> {
+        self.sample_as(Observation::Sample, Observation::OwnerSampleFailed)
+    }
+
+    fn sample_as(
+        &mut self,
+        read: impl FnOnce(Stamp) -> Observation,
+        failure: Observation,
+    ) -> Result<Stamp, ClockError> {
         let now = self.clock.sample();
-        self.journal
-            .push(now.map_or(Observation::Stop, Observation::Sample));
+        self.journal.push(now.map_or(failure, read));
         now
     }
 
@@ -197,7 +208,7 @@ impl Wire {
     pub(super) fn awake(&mut self) -> Result<AwakeInstant, ClockError> {
         let result = self.clock.awake();
         if result.is_err() {
-            self.journal.push(Observation::Stop);
+            self.journal.push(Observation::WorldSampleFailed);
         }
         result
     }
@@ -227,11 +238,16 @@ impl Wire {
         self.permitted
     }
 
-    pub(super) fn request(&mut self, id: u64, reads_server: bool) {
-        if reads_server {
+    pub(super) fn request(&mut self, id: u64, work: super::owner::Work) {
+        use super::owner::Work;
+        if matches!(work, Work::Read) {
             let _ = self.sample();
         }
-        self.journal.push(Observation::Request(id));
+        self.journal.push(if matches!(work, Work::Forget) {
+            Observation::NoReply(id)
+        } else {
+            Observation::Request(id)
+        });
     }
 
     pub(super) fn change(&mut self, mut packet: Datagram) -> Datagram {
@@ -270,6 +286,7 @@ impl Wire {
         }
         let _ = self.sample();
         self.journal.push(Observation::Handed(id, self.version));
+        self.journal.push(Observation::Sent);
         self.answer = Some(Answer {
             key,
             version: self.version,
@@ -313,7 +330,11 @@ impl Wire {
     pub(super) fn inject(&mut self, action: Inject) {
         match action {
             Inject::Stop(end) => {
-                self.journal.push(Observation::Stop);
+                if end == End::Cutoff {
+                    self.journal.push(Observation::Cutoff);
+                } else {
+                    self.journal.push(Observation::WorldStop);
+                }
                 if self.stop.is_none_or(|prior| end.rank() > prior.rank()) {
                     self.stop = Some(end);
                 }
@@ -328,7 +349,7 @@ impl Wire {
                 self.action = Some((Site::AfterWait, Inject::ClockFault(kind)));
             }
             Inject::PermitLoss => {
-                self.journal.push(Observation::Stop);
+                self.journal.push(Observation::WorldStop);
                 self.permitted = false;
             }
             Inject::DeviceEnd(end) => {
@@ -362,6 +383,10 @@ impl Wire {
 
     pub(super) fn record(&mut self, event: Observation) {
         self.journal.push(event);
+    }
+
+    pub(super) fn observations(&self) -> &[Observation] {
+        &self.journal
     }
 
     /// The last state a reply is judged by, whether or not the owner looked.

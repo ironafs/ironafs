@@ -88,8 +88,10 @@ pub enum Receive {
 /// One observation in serving order.
 #[derive(Clone, Debug)]
 pub enum Observation {
-    /// A successful full clock sample.
+    /// A successful full clock sample taken by the owner.
     Sample(Stamp),
+    /// A successful fixture sample. It can invalidate proof but cannot claim.
+    WorldSample(Stamp),
     /// The owner's full clock sample failed and caused a terminal stop.
     OwnerSampleFailed,
     /// A fixture-only sample failed. Time and evidence are invalid, but the
@@ -101,14 +103,20 @@ pub enum Observation {
     Queued(Receive),
     /// The input delivered by receive.
     Input(Receive),
-    /// The observed stop boundary.
+    /// A stop became visible to the fixture before the serving loop saw it.
+    WorldStop,
+    /// An ordinary stop observed by the serving loop.
     Stop,
     /// A terminal stop, after which even an owed device reply is forbidden.
     TerminalStop,
+    /// Process cutoff. Even a previously claimed write cannot start.
+    Cutoff,
     /// A clock wait result.
     Wait(Waited),
-    /// A request arrival with its device id.
+    /// The arrival of a frame that requires a reply, with its device id.
     Request(u64),
+    /// The arrival of a frame that requires no reply, with its device id.
+    NoReply(u64),
     /// An observed route change.
     Route,
     /// The old and new observed location incarnations.
@@ -118,6 +126,8 @@ pub enum Observation {
     /// A fileserver hand-off and its version floor. Zero means the call
     /// supplies no comparable version.
     Handed(u64, u8),
+    /// The crossed opening attempt was discarded before its one repeat.
+    DiscardFileAttempt,
     /// A datagram left the owner, including work outside a device request.
     Sent,
     /// The core accepted the arrival and took responsibility for the last check.

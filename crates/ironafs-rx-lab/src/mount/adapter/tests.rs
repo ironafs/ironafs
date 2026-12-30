@@ -39,6 +39,7 @@ struct Script {
     short: Option<u64>,
     on_receive: Option<(u64, Box<dyn Fn() + Send + Sync>)>,
     on_write: Option<(u64, Box<dyn Fn() + Send + Sync>)>,
+    on_stopping: Option<Box<dyn Fn() + Send + Sync>>,
     withdrawn: Option<u64>,
 }
 
@@ -67,6 +68,12 @@ impl Device for Script {
         }
         lock(&self.writes).push(bytes.to_vec());
         Ok(bytes.len() - usize::from(self.short == Some(word64(bytes, 8))))
+    }
+
+    fn stopping(&self) {
+        if let Some(observe) = &self.on_stopping {
+            observe();
+        }
     }
 }
 
@@ -1394,6 +1401,54 @@ fn f97e_failed_original_write_is_not_an_owner_refusal() {
 }
 
 #[test]
+fn f97c_adapter_keeps_the_cause_selected_before_the_stop_hook() {
+    for before in [false, true] {
+        let clock = SeededClock::from_seed(4);
+        let closed = AtomicUsize::new(0);
+        let watch = Arc::new(Flag::default());
+        let link = IdleLink {
+            models: Some(ModelLink::new(Models::new().unwrap())),
+            clock: &clock,
+            waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 2]),
+            closed: &closed,
+            advance_on_close: Duration::ZERO,
+            late_read: None,
+            claim_input: None,
+        };
+        let mut device = Script::new([frame(38, 2, 0, &[])]);
+        let signal = watch.clone();
+        if before {
+            device.on_receive = Some((2, Box::new(move || signal.fire())));
+        } else {
+            device.on_stopping = Some(Box::new(move || signal.fire()));
+        }
+        with_idle_owner(link, watch, |owner, random| {
+            let runner = start(owner, model_config(UID), None, random).unwrap();
+            let end = run_idle(&device, runner, IdleLink::close).unwrap();
+            assert_eq!(
+                end.stopped.cause,
+                if before {
+                    StopCause::Signal
+                } else {
+                    StopCause::Destroy
+                }
+            );
+            assert_eq!(crate::mount::idle_exit(end).is_ok(), !before);
+            assert_eq!(
+                owner.stopped(),
+                Some(if before {
+                    OwnerStop::Signal
+                } else {
+                    OwnerStop::Shutdown
+                })
+            );
+        });
+        assert_eq!(closed.load(Ordering::Relaxed), 1);
+        assert_reply(&lock(&device.writes), 2, 0, &[]);
+    }
+}
+
+#[test]
 fn f97c_first_ordinary_cause_chooses_the_owed_error() {
     for later in [
         StopCause::DeviceEnd,
@@ -1423,7 +1478,7 @@ fn f97c_first_ordinary_cause_chooses_the_owed_error() {
             runner.close_transport = Some(IdleLink::close);
             runner.arrive(RequestId(2)).unwrap();
             watch.fire();
-            let ended = runner.stop(later);
+            let ended = runner.stop(StopCause::first(runner.stopped(), later));
             assert_eq!(ended.cause, StopCause::Signal);
             assert_eq!(ended.error, Some(VfsError::Interrupted));
         });

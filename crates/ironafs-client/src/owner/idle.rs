@@ -266,6 +266,16 @@ impl<D: Datagram> Owner<'_, D> {
         self.stop_work();
     }
 
+    /// Applies the binding's stop decision, made before arming the helper.
+    pub(crate) fn request_stop_resolved(&mut self, cause: OwnerStop) {
+        if cause.terminal() {
+            self.request_stop(cause);
+        } else {
+            self.latch(cause);
+            self.stop_work();
+        }
+    }
+
     /// Ends pending work after resolving any outstanding Rx send.
     pub(super) fn stop_work(&mut self) -> bool {
         let Some(cause) = self.stopped() else {

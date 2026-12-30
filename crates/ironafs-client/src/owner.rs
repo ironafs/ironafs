@@ -611,7 +611,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             )
         });
         let (Some(deadline), _) =
-            self.deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)?
+            self.sample_deadline(ironafs_time::ClockKind::Boot, ingress.arrival, length, true)?
         else {
             if self.send_limit.is_some() {
                 self.stop(crate::SendCutoff::Clock);

@@ -51,6 +51,23 @@ fn two_resets_second_crosses_fresh_validation() {
 }
 
 #[test]
+fn f92_clean_opening_repeat_discards_only_the_crossed_ticket() {
+    case();
+    let mut owner = start(SEED);
+    handed(&mut owner);
+    let deadline = owner.boot_deadline();
+    let changed = owner.wire.change(break_packet(204));
+    owner.wire.push(changed);
+    stage(&mut owner);
+    assert_eq!(owner.staged(), Some(ResultCode::Stale));
+    owner.repeat_opening();
+    assert_eq!(owner.boot_deadline(), deadline);
+    stage(&mut owner);
+    expect_claim(&mut owner, ResultCode::Value(1));
+    assert_eq!(owner.wire.verdict(), Ok(vec![]));
+}
+
+#[test]
 fn in_flight_original_ticket_crosses_on_break_or_clock_change() {
     case();
     for clock in [false, true] {

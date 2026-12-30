@@ -27,6 +27,7 @@ enum Scenario {
     Clean,
     Results,
     ArrivalOverflow,
+    ArrivalStop(bool),
     Deadline,
     Gap,
     Doubt,
@@ -43,13 +44,14 @@ struct Journal {
     checks: BTreeMap<u64, usize>,
     opcodes: BTreeMap<u64, u32>,
     entered: bool,
+    arrival_samples: Option<u8>,
     after_empty: Option<u8>,
     clock_action: bool,
     break_queued: bool,
     stopped: Option<StopCause>,
     handles: usize,
     nodes: usize,
-    released: Option<(usize, usize)>,
+    runner_dropped: Option<(usize, usize, usize)>,
 }
 
 impl Journal {
@@ -82,13 +84,10 @@ impl Journal {
             }
             Submission::Claim => self.trace.push(Observation::Claimed),
             Submission::ErrorClaim => self.trace.push(Observation::ErrorClaimed),
-            Submission::Released => {
+            Submission::RunnerDropped => {
                 assert!(self.stopped.is_some());
-                let holds = (
-                    std::mem::take(&mut self.handles),
-                    std::mem::take(&mut self.nodes),
-                );
-                assert!(self.released.replace(holds).is_none());
+                let counts = (self.trace.len(), self.handles, self.nodes);
+                assert!(self.runner_dropped.replace(counts).is_none());
             }
         }
     }
@@ -98,6 +97,7 @@ struct JournalClock<'a> {
     clock: SeededClock,
     journal: &'a Mutex<Journal>,
     scenario: Scenario,
+    stop: &'a Flag,
 }
 
 impl JournalClock<'_> {
@@ -105,7 +105,7 @@ impl JournalClock<'_> {
         journal.trace.push(
             self.clock
                 .sample()
-                .map_or(Observation::WorldSampleFailed, Observation::Sample),
+                .map_or(Observation::WorldSampleFailed, Observation::WorldSample),
         );
     }
 
@@ -130,6 +130,7 @@ impl JournalClock<'_> {
             Scenario::Clean
             | Scenario::Results
             | Scenario::ArrivalOverflow
+            | Scenario::ArrivalStop(_)
             | Scenario::Break
             | Scenario::Signal => (),
         }
@@ -150,11 +151,24 @@ impl Clock for JournalClock<'_> {
     }
 
     fn sample(&self) -> Result<Stamp, ClockError> {
+        let mut journal = lock(self.journal);
+        if let Scenario::ArrivalStop(expired) = self.scenario {
+            match journal.arrival_samples.take() {
+                Some(0) => {
+                    if expired {
+                        self.clock.suspend(Duration::from_secs(21)).unwrap();
+                    }
+                    self.stop.fire();
+                    journal.trace.push(Observation::WorldStop);
+                }
+                Some(left) => journal.arrival_samples = Some(left - 1),
+                None => {}
+            }
+        }
         let sample = self.clock.sample();
         if sample.is_err() && self.scenario == Scenario::ClockFailure {
             self.clock.set_failing(ClockKind::Boot, false);
         }
-        let mut journal = lock(self.journal);
         journal
             .trace
             .push(sample.map_or(Observation::OwnerSampleFailed, Observation::Sample));
@@ -301,6 +315,9 @@ impl Device for JournalDevice<'_> {
         }
         let bytes = &bytes[..size];
         let id = word64(bytes, 8);
+        if matches!(self.clock.scenario, Scenario::ArrivalStop(_)) && id == 2 {
+            journal.arrival_samples = Some(1);
+        }
         if self.clock.scenario == Scenario::ArrivalOverflow && id == 2 {
             let boot = self.clock.clock.boot().unwrap();
             self.clock
@@ -310,11 +327,17 @@ impl Device for JournalDevice<'_> {
         }
         self.clock.world(&mut journal);
         let opcode = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-        journal.active = Some(id);
+        let needs_reply = Opcode::from_u32(opcode).is_none_or(Opcode::needs_reply);
+        journal.active = needs_reply.then_some(id);
         journal.entered = false;
         journal.opcodes.insert(id, opcode);
         journal.calls.insert(id, Vec::new());
-        journal.trace.push(Observation::Request(id));
+        journal.checks.remove(&id);
+        journal.trace.push(if needs_reply {
+            Observation::Request(id)
+        } else {
+            Observation::NoReply(id)
+        });
         Ok(size)
     }
 
@@ -343,10 +366,12 @@ impl Device for JournalDevice<'_> {
 
 fn observe_real_loop(scenario: Scenario) -> Journal {
     let journal = Mutex::new(Journal::default());
+    let stop = Arc::new(Flag::default());
     let clock = JournalClock {
         clock: SeededClock::from_seed(4),
         journal: &journal,
         scenario,
+        stop: &stop,
     };
     let mut frames = vec![frame(1, 2, 1, b"one\0"), frame(14, 3, 2, &[0; 8])];
     if scenario == Scenario::Results {
@@ -361,7 +386,10 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
             frame(25, 11, 2, &[0; 24]),
             frame_for(1, 12, 1, UID + 1, b"one\0"),
         ]);
-    } else if scenario == Scenario::ArrivalOverflow {
+    } else if matches!(
+        scenario,
+        Scenario::ArrivalOverflow | Scenario::ArrivalStop(_)
+    ) {
         frames.truncate(1);
     } else {
         frames.extend([
@@ -381,7 +409,6 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
     };
     let cell = CellName::new(b"model.invalid").unwrap();
     let random = SeededRng::new(9);
-    let stop = Arc::new(Flag::default());
     let observe = |event| {
         let mut journal = lock(&journal);
         if matches!(event, Submission::Claim | Submission::ErrorClaim) {
@@ -392,7 +419,7 @@ fn observe_real_loop(scenario: Scenario) -> Journal {
             && journal.active == Some(READ)
         {
             stop.fire();
-            journal.boundary(Submission::Stopped(StopCause::Signal));
+            journal.trace.push(Observation::WorldStop);
         }
         journal.boundary(event);
     };
@@ -478,10 +505,12 @@ fn f92_real_loop_runs_the_models_checker_with_separate_request_calls_and_claims(
 }
 
 #[test]
-fn f97d_binding_holds_drop_after_the_final_reply() {
+fn f97d_runner_drop_follows_the_final_reply_without_resetting_wire_counts() {
     let journal = check_target(Scenario::Clean);
-    assert_eq!(journal.released, Some((1, 1)));
-    assert_eq!((journal.handles, journal.nodes), (0, 0));
+    // This witnesses the adapter's field-drop order after the actual writes.
+    // The two counts describe wire replies, not the contents of the core tables.
+    assert_eq!(journal.runner_dropped, Some((journal.trace.len(), 1, 1)));
+    assert_eq!((journal.handles, journal.nodes), (1, 1));
 }
 
 fn check_target(scenario: Scenario) -> Journal {
@@ -500,6 +529,7 @@ fn check_target(scenario: Scenario) -> Journal {
         Scenario::Clean => &[0, 0, 0, 0, 0],
         Scenario::Results => &[0, 0, 0, 0, 0, -2, -30, -95, 0, -116, 0, -13],
         Scenario::ArrivalOverflow => &[0, -110],
+        Scenario::ArrivalStop(expired) => &[0, if expired { -110 } else { -4 }],
         Scenario::Gap | Scenario::Break => &[0, 0, 0, -116, 0],
         Scenario::Deadline | Scenario::Doubt => &[0, 0, 0, -110, 0],
         Scenario::ClockFailure => &[0, 0, 0],
@@ -507,6 +537,16 @@ fn check_target(scenario: Scenario) -> Journal {
     };
     assert_eq!(statuses, expected, "{scenario:?}");
     journal
+}
+
+#[test]
+fn f97c_stop_during_deadline_construction_keeps_the_arrival_deadline() {
+    for expired in [false, true] {
+        let journal = check_target(Scenario::ArrivalStop(expired));
+        assert_eq!(journal.stopped, Some(StopCause::Signal));
+        assert_eq!(journal.calls[&2], []);
+        assert!(journal.checks.is_empty());
+    }
 }
 
 impl Journal {
@@ -623,7 +663,15 @@ fn f97c_real_loop_records_a_signal_before_shutdown() {
         .iter()
         .position(|event| matches!(event, Observation::Stop))
         .unwrap();
-    assert!(matches!(journal.trace[stop + 1], Observation::Checking));
+    let request = journal.trace[..stop]
+        .iter()
+        .rposition(|event| matches!(event, Observation::Request(READ)))
+        .unwrap();
+    assert!(
+        journal.trace[request..stop]
+            .iter()
+            .any(|event| matches!(event, Observation::Checking))
+    );
     assert_eq!(journal.checks[&READ], 1);
     assert!(
         !journal.trace[stop..]
