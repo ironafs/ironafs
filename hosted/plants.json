@@ -353,11 +353,11 @@
     "name": "S02-notice-before-pipe",
     "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
     "old": "    let (reader, writer) = io::pipe()?;",
-    "new": "    eprintln!(\"using real servers\"); let (reader, writer) = io::pipe()?;",
+    "new": "    let (reader, writer) = io::pipe().inspect_err(|_| eprintln!(\"using real servers\"))?;",
     "cases": [
       "mount::tests::kernel::lab::lab_notice_follows_validation"
     ],
-    "expect": "using real servers"
+    "expect": "24: unexpected lab startup notice:"
   },
   {
     "name": "S05-missing-target-made",
@@ -428,5 +428,35 @@
       "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
     ],
     "expect": "unix_wait_status(0)"
+  },
+  {
+    "name": "V-device-dup-failure-as-success",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "    let poll_device = device.try_clone()?;",
+    "new": "    let poll_device = device.try_clone().unwrap_or_else(|_| std::process::exit(0));",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_descriptor_limits_refuse_start_before_service"
+    ],
+    "expect": "lab-device-dup-limit: startup failure must fail the run"
+  },
+  {
+    "name": "V-stop-channel-failure-as-success",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "    let (reader, writer) = stop::channel()?;",
+    "new": "    let (reader, writer) = stop::channel().unwrap_or_else(|_| std::process::exit(0));",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_descriptor_limits_refuse_start_before_service"
+    ],
+    "expect": "lab-stop-channel-limit: startup failure must fail the run"
+  },
+  {
+    "name": "V-root-refusal-as-success",
+    "file": "crates/ironafs-rx-lab/src/mount.rs",
+    "old": "    if let Err(error) = result {",
+    "new": "    if let Err(error) = result && !matches!(&error, ServeError::Setup(_)) {",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_root_refusal_after_location_fails_and_detaches"
+    ],
+    "expect": "root refusal must fail the run"
   }
 ]
