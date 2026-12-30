@@ -10,6 +10,10 @@ fn time(nanos: u64) -> Observation {
     stamp(nanos, 0, 0)
 }
 
+fn drained_request() -> Vec<Observation> {
+    vec![time(0), Request(1), Empty, Handed(1, 0), Empty]
+}
+
 fn stamp(nanos: u64, doubt: u64, episodes: u64) -> Observation {
     Sample(Stamp {
         boot: BootInstant::from_nanos(nanos),
@@ -54,6 +58,7 @@ fn oracle_claim_boundaries() {
         trace.push(Queued(Receive::Interrupted));
         trace.extend(bad("last input").then_some(Input(Receive::Interrupted)));
         trace.push(time(due - u64::from(!bad("deadline"))));
+        trace.push(Claimed);
         let code = if rule == "final empty" {
             ResultCode::Absent(0)
         } else {
@@ -89,6 +94,7 @@ fn checker_keeps_other_losses_after_one_is_reported() {
         Empty,
         Handed(7, 1),
         Empty,
+        Claimed,
         Write(7, ResultCode::Value(1), true),
     ];
     for accepted in [true, false] {
@@ -123,6 +129,7 @@ fn oracle_each_fence_crosses_the_handoff() {
                 Empty,
                 Handed(1, 1),
                 Empty,
+                Claimed,
                 Write(1, ResultCode::Value(1), true),
             ],
         ];
@@ -150,6 +157,7 @@ fn oracle_requires_value_at_least_as_new_as_received_change() {
         Empty,
         Handed(1, 0),
         Empty,
+        Claimed,
     ];
     trace.push(Write(1, ResultCode::Value(0), true));
     assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
@@ -167,6 +175,7 @@ fn oracle_boot_doubt_ends_open_deadline() {
         Empty,
         Handed(1, 0),
         Empty,
+        Claimed,
         Write(1, ResultCode::Value(0), true),
     ];
     assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
@@ -177,16 +186,19 @@ fn oracle_boot_doubt_ends_open_deadline() {
 #[test]
 fn oracle_request_cannot_reopen_or_write_twice() {
     case();
-    let prefix = [time(0), Request(1), Empty, Handed(1, 0), Empty];
-    let mut reopened = prefix.to_vec();
+    let prefix = drained_request();
+    let mut reopened = prefix.clone();
     reopened.push(Request(1));
     assert_eq!(check(&reopened), Err(Violation::RequestJournal(1)));
     for accepted in [true, false] {
-        let mut trace = prefix.to_vec();
-        trace.push(Write(1, ResultCode::Value(0), accepted));
+        let mut trace = prefix.clone();
+        trace.extend([Claimed, Write(1, ResultCode::Value(0), accepted)]);
         assert_eq!(check(&trace), Ok(vec![]));
         trace.push(Write(1, ResultCode::Value(0), accepted));
         assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
+        *trace.last_mut().unwrap() = Claimed;
+        trace.push(Write(1, ResultCode::Value(0), accepted));
+        assert!(check(&trace).is_err());
     }
 }
 
@@ -217,4 +229,73 @@ fn oracle_uses_the_claim_boundary_for_stop_and_deadline() {
         trace.swap(6, 7);
         assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
     }
+}
+
+#[test]
+fn oracle_claim_is_one_step() {
+    case();
+    for inserted in [
+        Input(Receive::Interrupted),
+        Empty,
+        Route,
+        Location(Some(1), Some(2)),
+        Wait(Waited::ClockFailed),
+        Handed(1, 0),
+        Request(2),
+        Claimed,
+    ] {
+        let mut trace = drained_request();
+        trace.extend([Claimed, Queued(Receive::Interrupted), inserted]);
+        trace.push(Write(1, ResultCode::Value(0), true));
+        let expected = Err(Violation::RequestJournal(1));
+        assert_eq!(check(&trace), expected, "{trace:?}");
+    }
+}
+
+#[test]
+fn oracle_requires_a_claim_and_its_write() {
+    case();
+    assert!(check(&[Claimed]).is_err());
+    for tail in [
+        vec![Claimed],
+        vec![Write(1, ResultCode::Value(0), true)],
+        vec![Write(1, ResultCode::Absent(0), true)],
+        vec![Claimed, Write(2, ResultCode::TimedOut, true)],
+    ] {
+        let mut trace = drained_request();
+        trace.extend(tail);
+        assert!(check(&trace).is_err(), "{trace:?}");
+    }
+    let ordinary_stop = [Request(1), Stop, Write(1, ResultCode::Interrupted, true)];
+    assert_eq!(check(&ordinary_stop), Ok(vec![]));
+}
+
+#[test]
+fn oracle_attributes_loss_at_claim() {
+    case();
+    let mut trace = drained_request();
+    trace.extend([Claimed, Drop(1), Write(1, ResultCode::Value(0), true)]);
+    assert_eq!(check(&trace), Ok(vec![]));
+    trace.swap(5, 6);
+    assert_eq!(check(&trace), Ok(vec![Lost(1, [1].into())]));
+}
+
+#[test]
+fn oracle_device_refusal_stops_future_writes_and_handoffs() {
+    case();
+    let mut trace = vec![time(0), Request(1)];
+    trace.extend([Write(1, ResultCode::TimedOut, false), Request(2), Empty]);
+    trace.push(Handed(2, 0));
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(2)));
+    trace.pop();
+    trace.extend([Claimed, Write(2, ResultCode::Interrupted, true)]);
+    assert_eq!(check(&trace), Err(Violation::RequestJournal(2)));
+}
+
+#[test]
+fn oracle_refuses_stale_handoff_even_on_error() {
+    case();
+    let mut trace = vec![time(0), Request(1), Empty, time(1_000_000_000)];
+    trace.extend([Handed(1, 0), Claimed, Write(1, ResultCode::TimedOut, true)]);
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)));
 }

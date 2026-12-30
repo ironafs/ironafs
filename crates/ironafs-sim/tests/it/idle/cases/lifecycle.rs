@@ -91,7 +91,18 @@ fn f96a_clock_fault_beats_stop_and_reaches_both_roles() {
         for site in [Site::Entry, Site::Claim, Site::DuringWait] {
             let mut owner = eligible();
             handed(&mut owner);
-            stage(&mut owner);
+            if site == Site::Claim {
+                stage(&mut owner);
+            } else {
+                owner.wire.push(question(4, 1, 65538));
+                owner
+                    .wire
+                    .push(owner.wire.answer.as_ref().unwrap().part(1, 2, &[0]));
+                owner.receive();
+                owner.receive();
+                assert_eq!(owner.rx_state(), (true, 1, true));
+                owner.closing_held = true;
+            }
             let start = owner.events.len();
             owner.wire.action = Some((site, Inject::StopAndFault(End::Signal, kind)));
             match site {
@@ -100,12 +111,17 @@ fn f96a_clock_fault_beats_stop_and_reaches_both_roles() {
                 _ => owner.wait(true, None),
             }
             let events = &owner.events[start..];
-            assert!(position(events, Event::Counted) < position(events, Event::Purged));
+            assert!(position(events, Event::Counted) < position(events, Event::Closing));
             if site == Site::DuringWait {
                 assert!(events.contains(&Event::PauseEnded(Waited::Cancelled)));
             }
             assert_eq!(owner.stop, Some(End::Clock));
-            assert_eq!(events.last(), Some(&Event::Exit(false)));
+            assert_eq!(owner.rx_state(), (false, 0, false));
+            if owner.closing_held {
+                assert!(!events.contains(&Event::Purged));
+            } else {
+                assert_eq!(events.last(), Some(&Event::Exit(false)));
+            }
             assert!(writes(events).next().is_none());
             let len = owner.events.len();
             owner.wire.set_failing(kind, false);
@@ -200,7 +216,7 @@ fn f97b_idle_stop_arms_helper_for_held_closing() {
     owner.turn();
     owner.wire.inject(Inject::Suspend(Duration::from_secs(60)));
     owner.wire.advance(MS * 20_000);
-    owner.wire.set_failing(ClockKind::Wall, true);
+    owner.wire.set_failing(ClockKind::Awake, true);
     owner.receive();
     assert_eq!(owner.stop, Some(End::Clock));
     assert_eq!(owner.period, 2);
@@ -276,6 +292,8 @@ fn f97c_stop_after_claim_keeps_the_single_write() {
     owner.claim();
     assert_eq!(owner.stop, Some(End::Signal));
     assert_eq!(owner.exit, Some(false));
+    let write = position(&owner.events, Event::Write(1, ResultCode::Value(0)));
+    assert!(position(&owner.events, Event::At(Site::Write)) < write);
     assert!(writes(&owner.events).eq([ResultCode::Value(0)]));
     assert!(
         owner
@@ -283,14 +301,35 @@ fn f97c_stop_after_claim_keeps_the_single_write() {
             .write_outcomes()
             .eq([(ResultCode::Value(0), true)])
     );
-    assert!(
-        position(&owner.events, Event::Write(1, ResultCode::Value(0)))
-            < position(&owner.events, Event::SocketClosed)
-    );
+    assert!(write < position(&owner.events, Event::SocketClosed));
     let before = owner.events.len();
     owner.begin(Work::Read, false);
     assert_eq!(owner.events.len(), before);
     assert_eq!(owner.wire.verdict(), Ok(vec![]));
+}
+
+#[test]
+fn f97e_unaccepted_write_cannot_end_cleanly() {
+    case();
+    for end in [End::Zero, End::NoDevice] {
+        let mut owner = staged();
+        owner.short_write = true;
+        owner.wire.action = Some((Site::Write, Inject::Stop(end)));
+        owner.claim();
+        assert_eq!(owner.stop, Some(end));
+        assert_eq!(owner.exit, Some(false));
+        let writes = owner.wire.write_outcomes();
+        assert!(writes.eq([(ResultCode::Value(0), false)]));
+    }
+}
+
+#[test]
+fn recovered_unread_clock_fault_does_not_stop_a_claim() {
+    case();
+    let mut owner = staged();
+    owner.wire.set_failing(ClockKind::Wall, true);
+    owner.wire.set_failing(ClockKind::Wall, false);
+    expect_claim(&mut owner, ResultCode::Value(0));
 }
 
 #[test]
@@ -744,30 +783,6 @@ fn received_break_counts_before_stop_discards_it() {
 }
 
 #[test]
-fn clock_fault_clears_both_roles_before_closing_purge() {
-    case();
-    let mut owner = eligible();
-    handed(&mut owner);
-    owner.wire.push(question(4, 1, 65538));
-    owner
-        .wire
-        .push(owner.wire.answer.as_ref().unwrap().part(1, 2, &[0]));
-    owner.receive();
-    owner.receive();
-    assert_eq!(owner.rx_state(), (true, 1, true));
-    owner.closing_held = true;
-    owner.wire.action = Some((
-        Site::Entry,
-        Inject::StopAndFault(End::Signal, ClockKind::Wall),
-    ));
-    owner.turn();
-    assert_eq!(owner.stop, Some(End::Clock));
-    assert!(owner.events.contains(&Event::Closing));
-    assert!(!owner.events.contains(&Event::Purged));
-    assert_eq!(owner.rx_state(), (false, 0, false));
-}
-
-#[test]
 fn startup_fails_for_each_clock_without_panic() {
     case();
     for kind in [ClockKind::Boot, ClockKind::Awake, ClockKind::Wall] {
@@ -843,6 +858,7 @@ fn wire_edges_refuse_missed_scripted_sites() {
         (Site::Received, Site::Claim),
         (Site::Settle, Site::Claim),
         (Site::Claim, Site::Claim),
+        (Site::Write, Site::Claim),
     ] {
         let mut wire = wire::Wire::new(SEED);
         wire.request(1, true);

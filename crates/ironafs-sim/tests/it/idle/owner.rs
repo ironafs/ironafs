@@ -83,6 +83,7 @@ pub(super) struct Owner {
     pub deferred: bool,
     pub closing_held: bool,
     pub short_write: bool,
+    writes_accepted: bool,
     pub holds: (usize, usize),
     pub binding_live: bool,
     pub exit: Option<bool>,
@@ -101,7 +102,7 @@ pub(super) struct Owner {
     reference: BootInstant,
     evidence: Option<Stamp>,
     idle_due: BootInstant,
-    helper_due: Option<AwakeInstant>,
+    helper_due: Option<Duration>,
 }
 
 impl Owner {
@@ -122,6 +123,7 @@ impl Owner {
             deferred: false,
             closing_held: false,
             short_write: false,
+            writes_accepted: true,
             holds: (1, 1),
             binding_live: true,
             exit: None,
@@ -365,11 +367,7 @@ impl Owner {
     }
 
     fn arm_helper(&mut self) {
-        self.helper_due = self
-            .wire
-            .awake()
-            .unwrap_or(self.last.awake)
-            .checked_add(HELPER_TIME);
+        self.helper_due = self.wire.helper_awake.checked_add(HELPER_TIME);
     }
 
     pub(super) fn revoke_right(&mut self) {
@@ -677,6 +675,7 @@ impl Owner {
                 result
             };
             self.wire.record(Observation::Claimed);
+            self.scripted(Site::Write);
             let accepted = self.write(read.id, result);
             if let Some(end) = self.wire.stop.take() {
                 self.shutdown(end);
@@ -780,9 +779,7 @@ impl Owner {
             return;
         }
         self.schedule_idle_receive(now.boot);
-        if self.helper_due.is_some_and(|due| now.awake >= due) {
-            self.finish(false);
-        }
+        self.closing_timeout();
     }
 
     pub(super) fn wait(&mut self, no_progress: bool, boot_due: Option<BootInstant>) {
@@ -931,7 +928,6 @@ impl Owner {
         self.events.push(Event::Revoked);
         self.retire();
         self.events.extend([Event::Purged, Event::SocketClosed]);
-        let mut accepted = true;
         if let Some(read) = self.pending.take()
             && !end.terminal()
         {
@@ -945,25 +941,26 @@ impl Owner {
             } else {
                 ResultCode::Interrupted
             };
-            accepted = match read.work {
-                Work::Read => self.write(read.id, error),
+            match read.work {
+                Work::Read => {
+                    self.write(read.id, error);
+                }
                 Work::Release => {
                     self.events.push(Event::Released);
-                    self.write(read.id, ResultCode::Released)
+                    self.write(read.id, ResultCode::Released);
                 }
                 Work::Forget => {
                     self.events.push(Event::Forgotten);
-                    true
                 }
-            };
+            }
         }
-        self.finish(clean && accepted && matches!(end, End::Zero | End::NoDevice));
+        self.finish(clean && matches!(end, End::Zero | End::NoDevice));
     }
 
     pub(super) fn closing_timeout(&mut self) {
         if self
             .helper_due
-            .is_some_and(|due| self.wire.awake().unwrap() >= due)
+            .is_some_and(|due| self.wire.helper_awake >= due)
         {
             self.finish(false);
         }
@@ -971,7 +968,9 @@ impl Owner {
 
     fn write(&mut self, id: u64, result: ResultCode) -> bool {
         self.events.push(Event::Write(id, result));
-        self.wire.write(id, result, self.short_write)
+        let accepted = self.wire.write(id, result, self.short_write);
+        self.writes_accepted &= accepted;
+        accepted
     }
 
     pub(super) fn incoming_live(&self) -> bool {
@@ -983,6 +982,7 @@ impl Owner {
     }
 
     fn finish(&mut self, success: bool) {
+        let success = success && self.writes_accepted;
         self.holds = (0, 0);
         self.events
             .extend([Event::HoldsReleased, Event::Exit(success)]);

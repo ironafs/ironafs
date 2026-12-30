@@ -19,6 +19,7 @@ use super::{
 pub(super) enum Violation {
     StaleClaim(u64),
     RequestJournal(u64),
+    UnboundClaim,
     SocketJournal,
 }
 
@@ -87,6 +88,13 @@ impl Requests {
             .zip(now)
             .is_some_and(|((due, doubt), now)| now.boot < due && now.doubt.boot == doubt))
     }
+
+    fn unclaimed_write(&mut self, id: u64, code: ResultCode) -> Result<(), Violation> {
+        match code {
+            ResultCode::Value(_) | ResultCode::Absent(_) => Err(Violation::RequestJournal(id)),
+            _ => self.finish(id, None).map(|_| ()),
+        }
+    }
 }
 
 fn record_loss(lost: &mut Vec<Lost>, unreported: &BTreeSet<u8>, id: u64, version: u8) {
@@ -99,6 +107,34 @@ fn record_loss(lost: &mut Vec<Lost>, unreported: &BTreeSet<u8>, id: u64, version
     }
 }
 
+fn claimed_write(tail: &[Observation], id: u64) -> Result<ResultCode, Violation> {
+    use Observation::{Drop, Queued, Sample, Stop};
+
+    match tail
+        .iter()
+        .find(|event| !matches!(event, Sample(_) | Stop | Queued(_) | Drop(_)))
+    {
+        Some(Observation::Write(written, code, _)) if *written == id => Ok(*code),
+        _ => Err(Violation::RequestJournal(id)),
+    }
+}
+
+fn handoff_matches(
+    handed: Option<(u64, u8, usize)>,
+    id: u64,
+    version: u8,
+    fence: usize,
+    last_input: usize,
+    empty: Option<usize>,
+) -> bool {
+    handed.is_some_and(|(sent, minimum, when)| {
+        sent == id
+            && version >= minimum
+            && when >= fence
+            && empty.is_some_and(|read| when < read && last_input <= read)
+    })
+}
+
 pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
     let mut lost = Vec::new();
     let mut unreported = BTreeSet::new();
@@ -108,10 +144,11 @@ pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
     let mut empty: Option<(usize, Stamp)> = None;
     let mut socket = VecDeque::new();
     let mut stopped = false;
+    let mut write_refused = false;
     let mut requests = Requests::default();
     let mut reference = None;
     let mut handed = None;
-    let mut claimed = None;
+    let mut claimed = false;
     for (at, observation) in trace.iter().enumerate() {
         match observation {
             Observation::Sample(now) => {
@@ -136,12 +173,8 @@ pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
                 }
                 previous_sample = Some(*now);
             }
-            Observation::Empty => {
-                if !socket.is_empty() {
-                    return Err(Violation::SocketJournal);
-                }
-                empty = previous_sample.map(|stamp| (at, stamp));
-            }
+            Observation::Empty if !socket.is_empty() => return Err(Violation::SocketJournal),
+            Observation::Empty => empty = previous_sample.map(|stamp| (at, stamp)),
             Observation::Queued(input) => socket.push_back(input),
             Observation::Stop | Observation::Wait(Waited::ClockFailed) => stopped = true,
             Observation::Request(id) => requests.start(*id, previous_sample)?,
@@ -164,38 +197,40 @@ pub(super) fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
             Observation::Drop(version) => {
                 unreported.insert(*version);
             }
-            Observation::Handed(id, _) if stopped => return Err(Violation::StaleClaim(*id)),
             Observation::Handed(id, version) => {
-                let opening = fresh(empty, previous_sample).is_some();
-                handed = Some((*id, *version, at, opening));
+                if stopped || fresh(empty, previous_sample).is_none() {
+                    return Err(Violation::StaleClaim(*id));
+                }
+                handed = Some((*id, *version, at));
             }
             Observation::Claimed => {
-                claimed = Some((previous_sample, stopped, fence, last_input, empty));
-            }
-            Observation::Write(id, code, _) => {
-                let (at_claim, stopped_at_claim, fence, last_input, empty) = claimed
-                    .take()
-                    .unwrap_or((previous_sample, stopped, fence, last_input, empty));
-                let on_time = requests.finish(*id, at_claim)?;
+                let (id, _) = requests.open.ok_or(Violation::UnboundClaim)?;
+                // Look ahead only to pair the write. Judge it against the state at claim.
+                let code = claimed_write(&trace[at + 1..], id)?;
+                let on_time = requests.finish(id, previous_sample)?;
+                claimed = true;
                 let (ResultCode::Value(version) | ResultCode::Absent(version)) = code else {
                     continue;
                 };
-                // Unread arrivals after the final empty receive take effect on receipt.
-                if stopped_at_claim
-                    || *version < required
+                let empty_at_claim = fresh(empty, previous_sample);
+                if stopped
+                    || version < required
                     || !on_time
-                    || !handed.is_some_and(|(sent, minimum, when, opening)| {
-                        sent == *id
-                            && *version >= minimum
-                            && when >= fence
-                            && opening
-                            && fresh(empty, at_claim)
-                                .is_some_and(|read| when < read && last_input <= read)
-                    })
+                    || !handoff_matches(handed, id, version, fence, last_input, empty_at_claim)
                 {
-                    return Err(Violation::StaleClaim(*id));
+                    return Err(Violation::StaleClaim(id));
                 }
-                record_loss(&mut lost, &unreported, *id, *version);
+                record_loss(&mut lost, &unreported, id, version);
+            }
+            Observation::Write(id, _, _) if write_refused => {
+                return Err(Violation::RequestJournal(*id));
+            }
+            Observation::Write(id, code, accepted) => {
+                if !std::mem::take(&mut claimed) {
+                    requests.unclaimed_write(*id, *code)?;
+                }
+                write_refused = !accepted;
+                stopped |= write_refused;
             }
             Observation::Wait(_) | Observation::Location(..) => {}
         }

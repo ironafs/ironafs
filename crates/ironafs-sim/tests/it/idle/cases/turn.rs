@@ -569,6 +569,17 @@ fn short_suspend_expires_boot_deadline_without_an_episode() {
 }
 
 #[test]
+fn suspends_accumulate_until_sampled() {
+    case();
+    let mut owner = start(SEED);
+    for _ in 0..2 {
+        owner.wire.inject(Inject::Suspend(MS * 600));
+    }
+    owner.turn();
+    assert_eq!(owner.count, 2); // One episode and one socket gap.
+}
+
+#[test]
 fn incoming_expiry_ends_a_ready_batch() {
     case();
     let mut owner = eligible();

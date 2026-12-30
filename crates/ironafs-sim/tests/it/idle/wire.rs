@@ -6,12 +6,13 @@
 use std::{
     collections::VecDeque,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    ops::ControlFlow::{Break, Continue},
     time::Duration,
 };
 
-use ironafs_test_support::{Flag, SeededClock};
+use ironafs_test_support::{Flag, SeededClock, TimeOverflow};
 use ironafs_time::{
-    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Stamp, Waited,
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Stamp, Waited, Watch,
 };
 
 use super::{End, MS, MountWake, ResultCode, Site, check, owner::Inject};
@@ -165,6 +166,8 @@ pub(super) enum Send {
 #[derive(Debug)]
 pub(super) struct Wire {
     clock: SeededClock,
+    // Elapsed awake time for the independent helper.
+    pub helper_awake: Duration,
     queue: VecDeque<Receive>,
     pub answer: Option<Answer>,
     pub version: u8,
@@ -184,6 +187,7 @@ impl Wire {
     pub(super) fn new(seed: u64) -> Self {
         Self {
             clock: SeededClock::from_seed(seed),
+            helper_awake: Duration::ZERO,
             queue: VecDeque::new(),
             answer: None,
             version: 0,
@@ -213,9 +217,6 @@ impl Wire {
 
     pub(super) fn set_failing(&mut self, kind: ClockKind, failing: bool) {
         self.clock.set_failing(kind, failing);
-        if failing {
-            self.journal.push(Observation::Stop);
-        }
     }
 
     pub(super) fn awake(&mut self) -> Result<AwakeInstant, ClockError> {
@@ -227,7 +228,15 @@ impl Wire {
     }
 
     pub(super) fn wait(&mut self, deadline: &Deadline, cancel: &Flag) -> Waited {
-        let result = self.clock.wait(&Flag::default(), deadline, cancel);
+        let result = match self
+            .clock
+            .evaluate_wait(cancel.is_set(), || false, deadline)
+        {
+            Break(result) => result,
+            Continue(left) => self
+                .advance_awake(left)
+                .map_or(Waited::ClockFailed, |()| Waited::DeadlinePassed),
+        };
         self.journal.push(Observation::Wait(result));
         if result == Waited::ClockFailed {
             if let Some(kind) = self.recover_after_wait.take() {
@@ -320,6 +329,12 @@ impl Wire {
         self.inject(Inject::Advance(duration));
     }
 
+    fn advance_awake(&mut self, duration: Duration) -> Result<(), TimeOverflow> {
+        self.clock.advance(duration)?;
+        self.helper_awake += duration;
+        Ok(())
+    }
+
     pub(super) fn inject(&mut self, action: Inject) {
         match action {
             Inject::Stop(end) => {
@@ -340,8 +355,8 @@ impl Wire {
             Inject::DeviceEnd(end) => {
                 self.device_end = Some(end);
             }
-            Inject::Input(input) => return self.enqueue(input),
-            Inject::Advance(duration) => self.clock.advance(duration).unwrap(),
+            Inject::Input(input) => self.enqueue(input),
+            Inject::Advance(duration) => self.advance_awake(duration).unwrap(),
             Inject::Suspend(duration) => self.clock.suspend(duration).unwrap(),
             Inject::Regress(kind) => self.clock.regress(kind, MS).unwrap(),
             Inject::WallJump => {
@@ -350,7 +365,6 @@ impl Wire {
                     .set_wall(wall.checked_add(2 * super::SECOND).unwrap());
             }
         }
-        let _ = self.sample();
     }
 
     pub(super) fn pop(&mut self) -> Option<Receive> {
@@ -372,8 +386,7 @@ impl Wire {
     }
 
     pub(super) fn write(&mut self, id: u64, code: ResultCode, short: bool) -> bool {
-        self.require_sites(&[Site::Settle, Site::Received, Site::Claim]);
-        self.at(Site::Write);
+        self.require_sites(&[Site::Settle, Site::Received, Site::Claim, Site::Write]);
         let _ = self.sample();
         let accepted = !short && self.device_end.is_none();
         self.journal.push(Observation::Write(id, code, accepted));
