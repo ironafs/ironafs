@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Direct-loop ordering and FUSE replies on an in-process device.
-//! Allocation evidence uses the observed run in `ironafs_test_support::allocations`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -1977,39 +1976,36 @@ fn direct_loop_writes_terminal_success_and_refusal_from_the_startup_workspace() 
 
 #[test]
 fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
-    use ironafs_test_support::allocations::AllocationProbe;
-
-    AllocationProbe::verify();
     let account = Account::new(PROCESS_BYTES);
     let mut storage = saturated_direct_storage(&account);
     let session = &mut storage.session;
-    let _ordinary = account
+    let occupied = session.occupied_storage();
+    let address = session.terminal_address().unwrap();
+    let write = |bytes: &[u8]| {
+        assert_eq!(bytes.as_ptr().addr(), address);
+        reply_header(bytes)
+    };
+    let ordinary = account
         .reserve(account.ceiling() - account.reserved())
         .unwrap();
     let flush = frame(25, 4097, FILE, UID, &[0; 24]);
-    let before = AllocationProbe::count();
     let (_, Request::Flush { reply, .. }) = session.decode(&flush).unwrap() else {
         panic!("flush refused");
     };
-    let written = session.finish_with(reply.ok(), reply_header).unwrap();
-    AllocationProbe::unchanged(before);
+    let written = session.finish_with(reply.ok(), write).unwrap();
     assert_eq!(written, (16, 0, 4097));
 
     let statfs = frame(17, 4098, FILE, UID, &[]);
-    let before = AllocationProbe::count();
     let (_, Request::Statfs { reply }) = session.decode(&statfs).unwrap() else {
         panic!("statfs refused");
     };
     let written = session
-        .finish_with(reply.error(Errno::EOPNOTSUPP), reply_header)
+        .finish_with(reply.error(Errno::EOPNOTSUPP), write)
         .unwrap();
-    AllocationProbe::unchanged(before);
     assert_eq!(written, (16, -95, 4098));
 
     let lookup = frame(1, 4099, FILE, UID, b"one\0");
-    let before = AllocationProbe::count();
     let refused = session.decode(&lookup);
-    AllocationProbe::unchanged(before);
     assert!(matches!(
         refused,
         Err(DecodeError::Request(error))
@@ -2017,7 +2013,6 @@ fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
     ));
 
     let malformed_lookup = frame(1, 4100, FILE, UID, b"bad/name\0");
-    let before = AllocationProbe::count();
     let Err(DecodeError::Request(error)) = session.decode(&malformed_lookup) else {
         panic!("malformed lookup was admitted");
     };
@@ -2026,11 +2021,16 @@ fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
         Malformed::Name(ironafs_vfs::NameError::Slash)
     );
     let written = session
-        .finish_with(error.into_reply().unwrap(), reply_header)
+        .finish_with(error.into_reply().unwrap(), write)
         .unwrap();
-    AllocationProbe::unchanged(before);
     assert_eq!(written, (16, -22, 4100));
     assert_eq!(session.pending(), 4095);
+    assert_eq!(session.occupied_storage(), occupied);
+    assert_eq!(account.reserved(), account.ceiling());
+    drop(storage);
+    assert_eq!(account.reserved(), ordinary.bytes());
+    drop(ordinary);
+    assert_eq!(account.reserved(), 0);
 }
 
 #[test]

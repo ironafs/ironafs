@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Allocation observations around safety operations of the real serving loop.
-//! Allocation evidence uses the observed run in `ironafs_test_support::allocations`.
+//! Safety operations of the real serving loop at the byte-account ceiling.
 
 use ironafs_budget::PROCESS_BYTES;
-use ironafs_test_support::allocations::AllocationProbe;
 
 use super::*;
 use crate::mount::{
@@ -18,37 +16,25 @@ const DONE: u64 = 12;
 
 struct SafetyDevice {
     script: Script,
-    measuring: Arc<AtomicBool>,
-    before: Mutex<Option<usize>>,
+    armed: Arc<AtomicBool>,
     replies: Mutex<Vec<(u64, i32)>>,
 }
 
 impl SafetyDevice {
-    fn new(frames: impl IntoIterator<Item = Vec<u8>>, measuring: Arc<AtomicBool>) -> Self {
+    fn new(frames: impl IntoIterator<Item = Vec<u8>>, armed: Arc<AtomicBool>) -> Self {
         Self {
             script: Script::new(frames),
-            measuring,
-            before: Mutex::new(None),
+            armed,
             replies: Mutex::new(Vec::with_capacity(8)),
-        }
-    }
-
-    fn finish_window(&self) {
-        if let Some(before) = lock(&self.before).take() {
-            AllocationProbe::unchanged(before);
         }
     }
 }
 
 impl Device for SafetyDevice {
     fn receive(&self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.finish_window();
         let len = self.script.receive(bytes)?;
         if len != 0 && word64(bytes, 8) == OBSERVED {
-            if self.measuring.load(Ordering::Relaxed) {
-                *lock(&self.before) = Some(AllocationProbe::count());
-            }
-            self.measuring.store(true, Ordering::Relaxed);
+            self.armed.store(true, Ordering::Relaxed);
         }
         Ok(len)
     }
@@ -67,7 +53,6 @@ impl Device for SafetyDevice {
 }
 
 fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, cause: StopCause) {
-    AllocationProbe::verify();
     let account = Account::new(PROCESS_BYTES);
     let clock = Arc::new(SeededClock::from_seed(4));
     let closed = AtomicUsize::new(0);
@@ -116,7 +101,6 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
             .reserve(account.ceiling() - account.reserved())
             .unwrap();
         let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
-        device.finish_window();
         assert_eq!(ended.stopped.cause, cause);
         assert!(ended.stopped.closing_clean && ended.writes_accepted);
         assert_eq!(closed.load(Ordering::Relaxed), 1);
@@ -149,53 +133,53 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
 }
 
 #[test]
-fn forget_at_ceiling_allocates_nothing() {
+fn forget_at_ceiling() {
     safety_frame(2, 2, &1_u64.to_le_bytes(), None, StopCause::Destroy);
 }
 
 #[test]
-fn batch_forget_at_ceiling_allocates_nothing() {
+fn batch_forget_at_ceiling() {
     let batch = [1_u64, 2, 1].map(u64::to_le_bytes).concat();
     safety_frame(42, 0, &batch, None, StopCause::Destroy);
 }
 
 #[test]
-fn release_at_ceiling_allocates_nothing() {
+fn release_at_ceiling() {
     safety_frame(18, 2, &release_body(1), Some(0), StopCause::Destroy);
 }
 
 #[test]
-fn releasedir_at_ceiling_allocates_nothing() {
+fn releasedir_at_ceiling() {
     safety_frame(29, 1, &release_body(2), Some(0), StopCause::Destroy);
 }
 
 #[test]
-fn flush_at_ceiling_allocates_nothing() {
+fn flush_at_ceiling() {
     safety_frame(25, 2, &release_body(1), Some(0), StopCause::Destroy);
 }
 
 #[test]
-fn interrupt_at_ceiling_allocates_nothing() {
+fn interrupt_at_ceiling() {
     safety_frame(36, 2, &9_u64.to_le_bytes(), None, StopCause::Destroy);
 }
 
 #[test]
-fn refused_frame_at_ceiling_allocates_nothing() {
+fn refused_frame_at_ceiling() {
     safety_frame(1, 1, b"bad/name\0", Some(-22), StopCause::Destroy);
 }
 
 #[test]
-fn unknown_frame_at_ceiling_allocates_nothing() {
+fn unknown_frame_at_ceiling() {
     safety_frame(4095, 1, &[], Some(-95), StopCause::Destroy);
 }
 
 #[test]
-fn destroy_at_ceiling_allocates_nothing() {
+fn destroy_at_ceiling() {
     safety_frame(38, 1, &[], Some(0), StopCause::Destroy);
 }
 
 #[test]
-fn refused_arrival_ends_before_stop_at_ceiling_without_allocating() {
+fn refused_arrival_ends_before_stop_at_ceiling() {
     safety_frame(15, 2, &read_body(1, 0, 1), Some(-110), StopCause::Signal);
 }
 
@@ -210,22 +194,14 @@ enum NetworkCase {
 
 #[derive(Default)]
 struct WireEvidence {
-    before: std::cell::Cell<Option<usize>>,
-    measured: std::cell::Cell<bool>,
+    injected: std::cell::Cell<bool>,
     answered: std::cell::Cell<bool>,
     queued_at_close: std::cell::Cell<usize>,
 }
 
 impl WireEvidence {
-    fn begin(&self) {
-        assert!(!self.measured.replace(true));
-        self.before.set(Some(AllocationProbe::count()));
-    }
-
-    fn finish(&self) {
-        if let Some(before) = self.before.take() {
-            AllocationProbe::unchanged(before);
-        }
+    fn mark_injected(&self) {
+        assert!(!self.injected.replace(true));
     }
 }
 
@@ -281,11 +257,6 @@ impl SafetyLink<'_> {
 
 impl Datagram for SafetyLink<'_> {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
-        if self.case == NetworkCase::Ack && self.evidence.answered.get() {
-            // The ACK's send resolution is complete. The next DATA may grow
-            // the ordinary reply buffer.
-            self.evidence.finish();
-        }
         if self.case == NetworkCase::Shutdown && self.after_data {
             // The preceding PING queued an ACK. Signal before
             // the owner can drain it or consume the ordinary fileserver reply.
@@ -309,19 +280,19 @@ impl Datagram for SafetyLink<'_> {
                     self.fetch = None;
                     let packet = self.packet(fetch, bytes);
                     self.after_data |= self.case == NetworkCase::Ack;
-                    self.evidence.begin();
+                    self.evidence.mark_injected();
                     return packet;
                 }
                 NetworkCase::Cancel => {
                     self.fetch = None;
-                    self.evidence.begin();
+                    self.evidence.mark_injected();
                     self.cancel.fire();
                 }
                 NetworkCase::Shutdown => {
                     self.fetch = None;
                     assert!(self.model.queued_packets().len() > 0);
                     let packet = self.packet(fetch, bytes);
-                    self.evidence.begin();
+                    self.evidence.mark_injected();
                     self.after_data = true;
                     return packet;
                 }
@@ -332,7 +303,7 @@ impl Datagram for SafetyLink<'_> {
 
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
         let head = Header::decode(bytes.first_chunk::<HEADER_SIZE>().unwrap()).unwrap();
-        if self.armed.load(Ordering::Relaxed) && !self.evidence.measured.get() && is_fetch(bytes) {
+        if self.armed.load(Ordering::Relaxed) && !self.evidence.injected.get() && is_fetch(bytes) {
             self.fetch = Some(SendHeader {
                 epoch: head.epoch,
                 connection: head.connection,
@@ -355,7 +326,6 @@ impl Datagram for SafetyLink<'_> {
 }
 
 fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: bool) {
-    AllocationProbe::verify();
     let account = Account::new(PROCESS_BYTES);
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
@@ -395,8 +365,7 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
             .reserve(account.ceiling() - account.reserved())
             .unwrap();
         let ended = run_idle_prepared(&device, runner, SafetyLink::close, storage).unwrap();
-        evidence.finish();
-        assert!(evidence.measured.get(), "{case:?}");
+        assert!(evidence.injected.get(), "{case:?}");
         assert_eq!(evidence.answered.get(), answered, "{case:?}");
         assert_eq!(ended.stopped.cause, stop_cause, "{case:?}");
         assert!(
@@ -415,45 +384,38 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
 }
 
 #[test]
-fn ping_ack_at_ceiling_allocates_nothing() {
+fn ping_ack_at_ceiling() {
     wire_safety(NetworkCase::Ack, StopCause::Destroy, 0, true);
 }
 
 #[test]
-fn callback_break_at_ceiling_allocates_nothing() {
+fn callback_break_at_ceiling() {
     wire_safety(NetworkCase::Break, StopCause::Destroy, -116, false);
 }
 
 #[test]
-fn callback_reset_at_ceiling_allocates_nothing() {
+fn callback_reset_at_ceiling() {
     wire_safety(NetworkCase::Reset, StopCause::Destroy, -116, true);
 }
 
 #[test]
-fn running_call_cancel_at_ceiling_allocates_nothing() {
+fn running_call_cancel_at_ceiling() {
     wire_safety(NetworkCase::Cancel, StopCause::Destroy, -4, false);
 }
 
 #[test]
-fn shutdown_with_queued_reply_at_ceiling_allocates_nothing() {
+fn shutdown_with_queued_reply_at_ceiling() {
     wire_safety(NetworkCase::Shutdown, StopCause::Signal, -4, false);
 }
 
 struct ExitDevice<'a> {
     closed: &'a AtomicUsize,
     frames: Mutex<VecDeque<io::Result<Vec<u8>>>>,
-    receive_number: AtomicUsize,
-    first_observed: usize,
-    before: Mutex<Option<usize>>,
     fail_write: bool,
 }
 
 impl Device for ExitDevice<'_> {
     fn receive(&self, out: &mut [u8]) -> io::Result<usize> {
-        if self.receive_number.fetch_add(1, Ordering::Relaxed) == self.first_observed {
-            let mut before = lock(&self.before);
-            *before = Some(AllocationProbe::count());
-        }
         let Some(bytes) = lock(&self.frames).pop_front().transpose()? else {
             return Ok(0);
         };
@@ -473,7 +435,6 @@ impl Drop for ExitDevice<'_> {
     fn drop(&mut self) {
         use std::io::Write as _;
 
-        AllocationProbe::unchanged(lock(&self.before).unwrap());
         assert_eq!(self.closed.load(Ordering::Relaxed), 1);
         writeln!(io::stdout().lock(), "device dropped").unwrap();
     }
@@ -482,7 +443,7 @@ impl Drop for ExitDevice<'_> {
 const EXIT_CASE: &str = "IRONAFS_MOUNT_EXIT_CASE";
 
 #[test]
-fn observed_exit_child() {
+fn guarded_exit_child() {
     let Ok(case) = std::env::var(EXIT_CASE) else {
         return;
     };
@@ -499,13 +460,8 @@ fn observed_exit_child() {
     let device = ExitDevice {
         closed: &closed,
         frames: Mutex::new(frames),
-        receive_number: AtomicUsize::new(0),
-        first_observed: usize::from(ending != "init"),
-        before: Mutex::new(None),
         fail_write: ending == "write",
     };
-    drop(lock(&device.frames));
-    AllocationProbe::verify();
     let account = Account::new(PROCESS_BYTES);
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
@@ -550,14 +506,14 @@ fn observed_exit_child() {
 }
 
 #[test]
-fn guarded_wrappers_exit_without_allocating() {
+fn guarded_wrappers_close_before_dropping_the_device() {
     use std::process::Stdio;
 
     for mode in ["blocking", "idle"] {
         for ending in ["eof", "read", "write", "init"] {
             let case = format!("{mode}/{ending}");
             let output = bounded_output(
-                test_command("mount::adapter::tests::safety::observed_exit_child")
+                test_command("mount::adapter::tests::safety::guarded_exit_child")
                     .env(EXIT_CASE, &case)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())

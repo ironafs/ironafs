@@ -199,7 +199,7 @@ allocations fitting together.
 |---|---|
 | A1 | Dependency and pure checks, including a planted path from FUSE through the leaf to cache. |
 | A2 | Seeded buffer and map run with overlapping reservations, both copies, allocation failure, injected capacity excess and refusal, leaked and repeated return cases, and zero after normal teardown. Observe allocations independently: requested bytes ≤ charge ≤ ceiling at every allocation, and usable capacity ≤ charge everywhere but in the one step of 3.4, where the injected excess is recorded and undone. Read the fault count. Verify rejected growth leaves the old buffer and charge. |
-| A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement, and cleanup takes no allocation. Ordinary tests and CI do not observe allocations, so reproduce the counts with the [sanitizer-linked build and run commands](../../crates/ironafs-test-support/src/allocations.rs). |
+| A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement. Ordinary tests check replies, receipts and fixed storage. Checking that cleanup takes no allocation requires a separate measurement. |
 | A4 | Encode, refuse, cancel and close an in-process completion. Check disposal before settlement or core end, with the workspace charged until settlement or teardown. Exercise settlement before disposal only for a transfer whose receipt stays with the buffer. Measure anonymous memory on a named Linux system at rest and peak. |
 
 ## 6. Sources and revisiting

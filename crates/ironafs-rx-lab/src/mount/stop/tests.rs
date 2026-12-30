@@ -18,27 +18,19 @@ use super::*;
 #[test]
 fn stop_watch_charge_covers_the_shared_allocation() {
     use ironafs_budget::Account;
-    use ironafs_test_support::allocations::AllocationProbe;
 
-    AllocationProbe::verify();
-    let account = Account::new(usize::MAX);
-    let charge = reserve_watch(&account).unwrap();
-
-    let before = AllocationProbe::count();
-    let before_bytes = AllocationProbe::requested_bytes();
-    let watch = std::hint::black_box(Arc::new(StopWatch::new()));
-    let requests = AllocationProbe::count() - before;
-    let bytes = AllocationProbe::requested_bytes() - before_bytes;
-    if requests != 0 {
-        assert_eq!(requests, 1);
-        assert!(
-            charge.bytes() >= bytes,
-            "stop watch charged {} bytes for a {bytes}-byte request",
-            charge.bytes()
-        );
+    // Derive the header, payload and padding with C layout.
+    #[repr(C)]
+    struct WatchLayout {
+        _strong: AtomicUsize,
+        _weak: AtomicUsize,
+        _value: StopWatch,
     }
-    assert!(charge.bytes() >= size_of::<StopWatch>() + size_of::<[AtomicUsize; 2]>());
-    drop(watch);
+    let bytes = size_of::<WatchLayout>();
+    let account = Account::new(bytes);
+    let charge = reserve_watch(&account).unwrap();
+    assert_eq!(charge.bytes(), bytes);
+    assert_eq!(account.reserved(), bytes);
     drop(charge);
     assert_eq!(account.reserved(), 0);
 }

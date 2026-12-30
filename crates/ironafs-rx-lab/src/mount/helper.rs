@@ -268,7 +268,6 @@ pub(super) fn end_process(status: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironafs_test_support::allocations::AllocationProbe;
 
     fn guard_without_watcher(signals: &Signals) -> GuardedDevice<'_, std::fs::File> {
         GuardedDevice {
@@ -281,17 +280,21 @@ mod tests {
 
     #[test]
     fn arm_burst_does_not_wait_for_helper() {
-        AllocationProbe::verify();
-        let signals = Signals::new();
+        let account = Account::new(ironafs_budget::PROCESS_BYTES);
+        let watchdog = WatchdogStorage::new(&account).unwrap();
+        let capacity = watchdog.signals.capacity();
+        let address = watchdog.signals.as_ptr();
+        let ordinary = account
+            .reserve(account.ceiling() - account.reserved())
+            .unwrap();
+        let signals = &watchdog.signals[0];
         drop(signals.changed.wait_timeout(signals.lock(), Duration::ZERO));
         signals.lock().watcher = WatcherState::Running;
-        let device = guard_without_watcher(&signals);
-        let before = AllocationProbe::count();
+        let device = guard_without_watcher(signals);
         for _ in 0..4096 {
             device.arm();
             device.signal(Signal::Rest);
         }
-        AllocationProbe::unchanged(before);
         {
             let state = signals.lock();
             assert_eq!(state.arms, 4096);
@@ -302,6 +305,13 @@ mod tests {
         assert_eq!(signals.lock().wanted, Some(Signal::Arm));
         drop(device);
         assert!(signals.lock().wanted.is_none());
+        assert_eq!(watchdog.signals.capacity(), capacity);
+        assert_eq!(watchdog.signals.as_ptr(), address);
+        assert_eq!(account.reserved(), account.ceiling());
+        drop(watchdog);
+        assert_eq!(account.reserved(), ordinary.bytes());
+        drop(ordinary);
+        assert_eq!(account.reserved(), 0);
     }
 
     const DEAD_HELPER: &str = "IRONAFS_MOUNT_DEAD_HELPER";

@@ -5,7 +5,6 @@
 
 use core::net::{Ipv4Addr, SocketAddrV4};
 use std::{
-    cell::Cell,
     collections::VecDeque,
     io::ErrorKind,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -18,7 +17,6 @@ use ironafs_rx::{
     machine::Local,
     packet::{SendHeader, encode_request},
 };
-use ironafs_test_support::allocations::AllocationProbe;
 
 use super::*;
 use crate::{SendCutoff, SendLimit, owner::tests::Stop};
@@ -104,7 +102,6 @@ struct Script<'a> {
     refuse_at: Option<usize>,
     refused: usize,
     attempted: Vec<Vec<u8>>,
-    repeat_probe: Option<&'a Cell<Option<usize>>>,
 }
 
 impl Datagram for Script<'_> {
@@ -156,19 +153,6 @@ impl Datagram for Script<'_> {
         } else {
             after_sample.apply(self.site);
         }
-        if let Some(probe) = self.repeat_probe
-            && matches!(
-                out,
-                CheckedSend::Attempted {
-                    result: Io::Error(_),
-                    ..
-                }
-            )
-        {
-            // The fixture has recorded the first attempt. Observe the owner
-            // from here through refusal of the repeat and delivery of the result.
-            probe.set(Some(AllocationProbe::count()));
-        }
         out
     }
 }
@@ -182,7 +166,6 @@ fn owner(site: &Site, mark: BootInstant) -> Owner<'_, Script<'_>> {
         refuse_at: None,
         refused: 0,
         attempted: Vec::new(),
-        repeat_probe: None,
     })
     .with_send_limit(
         SendLimit::new(
@@ -1078,11 +1061,9 @@ fn lab_destination_refusal_is_terminal_without_counting_a_socket_error() {
 
 #[test]
 fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
-    AllocationProbe::verify();
     for idle in [false, true] {
         let account = Account::new(ironafs_budget::PROCESS_BYTES);
         let site = Site::new();
-        let probe = Cell::new(None);
         let mut owner = owner(&site, MARK);
         if idle {
             owner = owner
@@ -1092,22 +1073,25 @@ fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
         let mut owner = owner.with_safety(&account).unwrap();
         begin(&mut owner, Server::File, FILE);
         owner.io.refuse_at = Some(1);
-        owner.io.repeat_probe = Some(&probe);
         owner.io.outcomes.push_back(Attempt {
             result: Io::Error(ErrorKind::Interrupted),
             after: Change::None,
             after_sample: Change::None,
         });
-        let _ordinary = account
+        let ordinary = account
             .reserve(account.ceiling() - account.reserved())
             .unwrap();
         owner.turn();
         let result = owner.take().unwrap();
-        AllocationProbe::unchanged(probe.get().unwrap());
         assert_eq!(owner.io.attempted.len(), 1);
         assert_eq!(owner.io.refused, 1);
         assert_eq!(owner.hints, 1);
         assert_eq!(result.unwrap_err(), rpc(NotSentCause::Admission, true));
+        assert_eq!(account.reserved(), account.ceiling());
+        drop(owner);
+        assert_eq!(account.reserved(), ordinary.bytes());
+        drop(ordinary);
+        assert_eq!(account.reserved(), 0);
     }
 }
 

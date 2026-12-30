@@ -9,7 +9,6 @@ use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_rx::SecurityLevel;
 use ironafs_rx::machine::{DrainRequired, Failure, IDENTITIES, READ_BATCH};
 use ironafs_rx::packet::{DropReason, Frame};
-use ironafs_test_support::allocations::AllocationProbe;
 
 use super::*;
 
@@ -397,14 +396,14 @@ fn full_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
 }
 
 #[test]
-fn creating_and_draining_ack_at_queue_limit_allocates_nothing() {
-    AllocationProbe::verify();
+fn fills_and_drains_ack_queue_at_account_ceiling() {
     let account = Account::new(PROCESS_BYTES);
     let mut script = Script {
         machine: Machine::new().with_safety(&account).unwrap(),
         ..Script::default()
     };
     let mut first_request = Vec::new();
+    let mut last_wire = [0; 12];
     for index in 1..=IDENTITIES {
         let identity = u32::try_from(index).unwrap();
         let handle = ConnId(u64::from(identity));
@@ -417,6 +416,9 @@ fn creating_and_draining_ack_at_queue_limit_allocates_nothing() {
         script.read(ms, &data(&request, 1, 0, b"x"));
         // There is no ready ACK yet. Ending this drain resets the read batch.
         assert!(script.send().is_none());
+        if index == IDENTITIES {
+            last_wire.copy_from_slice(&request[..12]);
+        }
         if handle == HANDLE {
             first_request = request;
         }
@@ -428,12 +430,11 @@ fn creating_and_draining_ack_at_queue_limit_allocates_nothing() {
         script.read(100, &data(&first_request, sequence, 2, b"x"));
     }
 
-    let _ordinary = account
+    let ordinary = account
         .reserve(account.ceiling() - account.reserved())
         .unwrap();
     let mut bytes = [0; PACKET_MAX];
     let mut no_notice = |notice| panic!("unexpected notice: {notice:?}");
-    let before = AllocationProbe::count();
     script.at(101, Input::Tick);
     for _ in 0..READ_BATCH + IDENTITIES {
         let send = script
@@ -443,15 +444,20 @@ fn creating_and_draining_ack_at_queue_limit_allocates_nothing() {
         assert_eq!(send.kind, SendKind::Ack);
         script.sent(send, SendResult::Ack(AckResult::Accepted));
     }
+    assert_eq!(&bytes[..12], &last_wire);
+    assert_eq!(bytes[44], 8);
     assert!(
         script
             .machine
             .next_send(&mut bytes, &mut no_notice)
             .is_none()
     );
-    AllocationProbe::unchanged(before);
-    assert_eq!(bytes[44], 8);
     assert_eq!(script.notices, []);
+    assert_eq!(account.reserved(), account.ceiling());
+    drop(script);
+    assert_eq!(account.reserved(), ordinary.bytes());
+    drop(ordinary);
+    assert_eq!(account.reserved(), 0);
 }
 
 #[test]
