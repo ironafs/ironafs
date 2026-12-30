@@ -325,7 +325,7 @@ test: range::tests::byte_range_refuses_a_length_over_the_cap
 guard: the negotiated write limit cannot exceed the contract data cap
 file: crates/ironafs-fuse/src/lib.rs
 anchor: pub const MAX_DATA: u32 = ironafs_vfs::MAX_DATA_BYTES;
-change: pub const MAX_DATA: u32 = u32::MAX;
+change: pub const MAX_DATA: u32 = ironafs_vfs::MAX_DATA_BYTES + 1;
 package: ironafs-fuse
 test: init::tests::config_refuses_max_write_over_the_data_cap
 

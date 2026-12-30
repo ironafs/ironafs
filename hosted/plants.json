@@ -308,5 +308,125 @@
       "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
     ],
     "expect": "watcher observation failed"
+  },
+  {
+    "name": "401-mounted-target",
+    "file": "crates/ironafs-rx-lab/src/mount/linux.rs",
+    "old": "if is_mounted(&target)? {",
+    "new": "if false && is_mounted(&target)? {",
+    "cases": [
+      "mount::tests::kernel::already_mounted_target_is_refused"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel"
+  },
+  {
+    "name": "402-no-warning",
+    "file": "crates/ironafs-rx-lab/src/mount/linux.rs",
+    "old": "\"warning: the contents shown by this lab mount are not authenticated\"",
+    "new": "\"\"",
+    "cases": [
+      "mount::tests::kernel::mount_warning_is_required"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel"
+  },
+  {
+    "name": "403-handoff-not-a-pipe",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "if !parent_pipe.metadata()?.file_type().is_fifo() {",
+    "new": "if false && !parent_pipe.metadata()?.file_type().is_fifo() {",
+    "cases": [
+      "mount::tests::kernel::cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/cutoff"
+  },
+  {
+    "name": "idle-reset-reply-longer",
+    "file": "crates/ironafs-client/src/owner/transport.rs",
+    "old": "                rx.prepare(id, now, link, evidence, &mut bytes)",
+    "new": "                rx.prepare(id, now, link, evidence, &mut bytes).map(|length| length.map(|len| len + usize::from(len == 28)))",
+    "cases": [
+      "mount::tests::kernel::lab::mount_lab_answers_a_fileserver_call_while_idle"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel"
+  },
+  {
+    "name": "S02-notice-before-pipe",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "    let (reader, writer) = io::pipe()?;",
+    "new": "    eprintln!(\"using real servers\"); let (reader, writer) = io::pipe()?;",
+    "cases": [
+      "mount::tests::kernel::lab::lab_notice_follows_validation"
+    ],
+    "expect": "using real servers"
+  },
+  {
+    "name": "S05-missing-target-made",
+    "file": "crates/ironafs-rx-lab/src/mount/linux.rs",
+    "old": "    let target = target.canonicalize()?;",
+    "new": "    let target = target.canonicalize().or_else(|_| fs::create_dir_all(target).and_then(|()| target.canonicalize()))?;",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+  },
+  {
+    "name": "S08-open-failure-ignored",
+    "file": "crates/ironafs-rx-lab/src/mount/linux.rs",
+    "old": "    let device = open_device()?;",
+    "new": "    let device = open_device().or_else(|_| File::open(\"/dev/null\"))?;",
+    "cases": [
+      "mount::tests::kernel::lab::lab_notice_follows_validation"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab.rs"
+  },
+  {
+    "name": "S10-mount-failure-ignored",
+    "file": "crates/ironafs-rx-lab/src/mount/linux.rs",
+    "old": "    ironafs_os::mount_fuse(&target, device.as_fd(), 0o40755, ids.uid, ids.gid)?;",
+    "new": "    let _ = ironafs_os::mount_fuse(&target, device.as_fd(), 0o40755, ids.uid, ids.gid);",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+  },
+  {
+    "name": "S12-spawn-failure-wrong-detach",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "                let detach = run_ordinary_detach(",
+    "new": "                let target = target.parent().unwrap_or(target); let detach = run_ordinary_detach(",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+  },
+  {
+    "name": "S19-port-taken-other-port",
+    "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+    "old": "    let link = Link::bind(local, CALLBACK_PORT).map_err(io::Error::other)?;",
+    "new": "    let link = Link::bind(local, CALLBACK_PORT).or_else(|_| Link::bind(local, 0)).map_err(io::Error::other)?;",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+  },
+  {
+    "name": "S22-helper-failure-as-success",
+    "file": "crates/ironafs-rx-lab/src/mount.rs",
+    "old": "        Err(error) => helper::end_process(exit_status(Err(error.into()))),",
+    "new": "        Err(_) => helper::end_process(0),",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
+  },
+  {
+    "name": "S25-refused-start-hidden",
+    "file": "crates/ironafs-rx-lab/src/mount.rs",
+    "old": "    if let Err(error) = result {",
+    "new": "    if let Err(error) = result && !matches!(error, ServeError::Setup(_)) {",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "panicked at crates/ironafs-rx-lab/src/mount/tests/kernel/lab_shutdown.rs"
   }
 ]

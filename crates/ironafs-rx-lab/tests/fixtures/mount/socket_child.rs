@@ -25,7 +25,8 @@ mod linux {
             [option, rest @ ..]
                 if option == "--lab-limit-one"
                     || option == "--lab-limit-two"
-                    || option == "--lab-limit-three" =>
+                    || option == "--lab-limit-three"
+                    || option == "--lab-limit-helper" =>
             {
                 return Err(limit_threads(option, rest));
             }
@@ -64,7 +65,7 @@ mod linux {
         };
         let times = RunTimes::parse(start, mark, end)?;
         let startup = start_timed_child(ids, mode, times);
-        if std::env::var_os("IRONAFS_WATCHER_LIMIT").is_some() {
+        if let Some(watcher_limit) = std::env::var_os("IRONAFS_WATCHER_LIMIT") {
             if let Err(error) = record_watchers(Path::new(signals)) {
                 if let Err(startup_error) = &startup {
                     eprintln!("socket fixture child failed: {startup_error}");
@@ -73,7 +74,7 @@ mod linux {
                     "watcher observation failed: {error}"
                 )));
             }
-            if startup.is_ok() {
+            if startup.is_ok() && watcher_limit != "helper" {
                 return Err(io::Error::other("watcher control: both started"));
             }
         }
@@ -143,7 +144,14 @@ mod linux {
             .args([limit, "--"])
             .arg(executable)
             .arg("--lab")
-            .env("IRONAFS_WATCHER_LIMIT", "1")
+            .env(
+                "IRONAFS_WATCHER_LIMIT",
+                if option == "--lab-limit-helper" {
+                    "helper"
+                } else {
+                    "1"
+                },
+            )
             .args(rest)
             .exec()
     }

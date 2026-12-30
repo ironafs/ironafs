@@ -15,13 +15,13 @@ defaults:
 
 jobs:
   plants:
-    name: plants (shard ${{ matrix.shard }}/4)
+    name: plants (shard ${{ matrix.shard }}/6)
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -50,13 +50,13 @@ jobs:
         timeout-minutes: 1
         run: |
           python3 -I hosted/run_plants.py --check
-          python3 -I hosted/run_plants.py --shard "${{ matrix.shard }}/4" --list
+          python3 -I hosted/run_plants.py --shard "${{ matrix.shard }}/6" --list
 
       - name: Run kernel fault plants
         timeout-minutes: 35
         run: |
           python3 -I hosted/run_plants.py \
-            --shard "${{ matrix.shard }}/4" \
+            --shard "${{ matrix.shard }}/6" \
             --target x86_64-unknown-linux-gnu \
             --logs "$RUNNER_TEMP/measure-66-plants-shard-${{ matrix.shard }}"
 
@@ -103,3 +103,172 @@ jobs:
           path: ${{ runner.temp }}/measure-66-f98-${{ matrix.runner }}/
           if-no-files-found: warn
           retention-days: 7
+
+  musl:
+    name: kernel cases, musl release (${{ matrix.runner }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Install Rust
+        timeout-minutes: 5
+        run: |
+          rustup toolchain install --profile minimal --no-self-update --no-update
+          rustup target add x86_64-unknown-linux-musl
+          uname -sr
+          rustc --version
+      - name: Fetch locked dependencies
+        timeout-minutes: 5
+        run: cargo fetch --locked --target x86_64-unknown-linux-musl
+      - name: Run the kernel cases built as the lab program is
+        timeout-minutes: 30
+        run: |
+          binary=$(cargo test --release --offline -j 3 -p ironafs-rx-lab --lib --target "$TARGET" --locked --no-run --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
+                  print(item["executable"])')
+          test -x "$binary"
+          mount_program=$(cargo build --release --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$mount_program"
+          socket_child=$(cargo build --release --offline -j 3 -p ironafs-rx-lab --example mount-socket-child --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "mount-socket-child" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$socket_child"
+          outside=$(readlink /proc/self/ns/mnt)
+          cases=(
+            helper_ends_self_open
+            outside_unmount
+            dead_child_leaves_no_mount
+            isolation_is_checked
+            mount_ends_before_accounts
+            mount_warning_is_required
+            child_spawn_failure_detaches_mount
+            already_mounted_target_is_refused
+            replacement_mount_is_left_alone
+            cutoff::late_or_doubtful_detach_finishes_cleanup_and_fails_the_run
+            cutoff::refuses_invalid_handoffs_before_start_and_aborts_without_a_core
+            cutoff::mark_cuts_off_startup_idle_calls_and_owed_replies
+            cutoff::destroy_reply_is_subject_to_the_mark
+            cutoff::outside_unmount_observes_the_last_request_and_run_verdict
+            cutoff::parent_death_ends_idle_busy_and_blocked_child_with_helper_alive
+            lab::lab_notice_follows_validation
+            lab::mount_lab_answers_a_fileserver_call_while_idle
+            lab::mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches
+            lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount
+            lab::mount_lab_crosses_to_the_second_model_over_loopback
+            lab::sending_mark_ends_a_pending_crossing_and_detaches
+            lab_shutdown::mount_lab_sigterm_is_a_failed_run_and_detaches
+            lab_shutdown::mount_lab_rejected_device_write_fails_after_outside_unmount
+            lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches
+            lab_shutdown::mount_lab_mark_ends_child_after_idle_answer_and_detaches
+            lab_shutdown::mount_lab_parent_death_ends_idle_child_and_releases_namespace
+            lab_shutdown::mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace
+            withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request
+            idle::mount_lab_quiet_minute_stays_within_idle_budget
+            lab_shutdown::mount_lab_watcher_failure_serves_nothing
+            lab_shutdown::mount_lab_clean_unmount_reaps_child_and_detaches
+            crossing::crossed_model_lists_reads_and_keeps_links
+            crossing::crossed_entrances_keep_linux_parents
+            crossing::both_locations_precede_roots_and_replacements_are_requalified
+            crossing::crossing_rights_and_text_refuse_before_the_target
+            crossing::checked_refusals_and_call_failures_settle_their_own_links
+            crossing::full_holders_replay_thirty_two_edges_and_refuse_the_next
+            crossing::crossed_handles_replay_and_release_independently
+            crossing::an_uncertain_crossed_open_write_ends_the_mount
+            crossing::a_reached_incarnation_difference_finishes_only_its_handle
+            acceptance::listings_keep_kernel_order
+            acceptance::f80_nested_kernel_commands_get_kinds_within_call_bounds
+            acceptance::f87_kernel_listing_continues_after_one_lost_kind_request
+            acceptance::file_sizes_match_digests
+            acceptance::small_reads_fetch_each_content_octet_once
+            acceptance::middle_read_crosses_four_mib
+            acceptance::oversized_file_fails_without_bytes
+            acceptance::mutations_are_refused_without_model_calls
+            acceptance::later_read_sees_changed_model_bytes
+            acceptance::follows_a_relative_link
+            acceptance::dangling_link_is_listed_but_cannot_be_opened
+            acceptance::looping_link_gets_the_kernel_error
+            acceptance::readlink_returns_exact_model_octets
+            acceptance::mount_point_is_refused_without_showing_a_link
+            acceptance::set_uid_root_gains_nothing
+            acceptance::passed_descriptor_reads
+            acceptance::silent_reads_and_interrupt_end_within_queue_bound
+            acceptance::outside_unmount_ends_slow_read
+            acceptance::busy_mount_detaches_lazily
+          )
+          listed=$(timeout --signal=KILL 10s "$binary" --list --ignored)
+          actual=$(awk '/^mount::tests::kernel::.*: test$/' <<< "$listed" | sort)
+          expected=$(printf 'mount::tests::kernel::%s: test\n' "${cases[@]}" | sort)
+          diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
+
+          fixture=
+          cleanup_lab_mount_fixture() {
+            if [ -n "$fixture" ]; then
+              sudo -n rm -rf --one-file-system -- "$fixture"
+              fixture=
+            fi
+          }
+          trap cleanup_lab_mount_fixture EXIT
+          failed=()
+          run_lab_mount_test() {
+            local test_name="mount::tests::kernel::$1" status=0 output namespace_cap=
+            case "$1" in
+              cutoff::parent_death_*|lab::killed_socket_parent_*|lab_shutdown::mount_lab_parent_death_*)
+                # Reading an unprivileged child's mount namespace link requires this capability.
+                namespace_cap=,+sys_ptrace ;;
+            esac
+            printf '\n%s\n' "$test_name"
+            fixture=$(mktemp -d /tmp/ironafs-mount.XXXXXXXXXX)
+            chmod 0755 "$fixture"
+            install -m 0755 "$binary" "$fixture/lab-tests"
+            install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
+            install -m 0755 "$socket_child" "$fixture/mount-socket-child"
+            output=$(sudo -n timeout --signal=KILL 600s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
+              setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill"$namespace_cap" \
+              --no-new-privs --inh-caps=-all --ambient-caps=-all -- \
+              env -u IRONAFS_MOUNT_TEST_ACTION -u IRONAFS_MOUNT_TEST_IO -u IRONAFS_MOUNT_PROCESS_CASE \
+              "IRONAFS_MOUNT_TEST_OUTSIDE=$outside" "IRONAFS_MOUNT_TEST_DIR=$fixture" \
+              "$fixture/lab-tests" --ignored --exact "$test_name" --color never 2>&1) || status=$?
+            printf '%s\n' "$output"
+            sudo -n find "$fixture" -xdev -type f -name '*.log' -print -exec tail -n 60 -- {} \;
+            # A subprocess can write into libtest's per-case status line.
+            if [ "$status" -ne 0 ] \
+              || ! grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"; then
+              printf 'mount case failed (exit %s): %s\n' "$status" "$test_name"
+              failed+=("$test_name")
+            fi
+            cleanup_lab_mount_fixture
+          }
+          for case in "${cases[@]}"; do
+            if [ "$case" = idle::mount_lab_quiet_minute_stays_within_idle_budget ] &&
+              { [ "$TARGET" != x86_64-unknown-linux-gnu ] || [ "${{ matrix.runner }}" != ubuntu-24.04 ]; }; then
+              continue
+            fi
+            run_lab_mount_test "$case"
+          done
+          if [ "${#failed[@]}" -ne 0 ]; then
+            printf 'failed mount case: %s\n' "${failed[@]}"
+            exit 1
+          fi
