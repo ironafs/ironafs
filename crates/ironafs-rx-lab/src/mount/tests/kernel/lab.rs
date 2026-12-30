@@ -73,12 +73,16 @@ fn lab_notice_follows_validation() {
 }
 
 fn start_short(fixture: &Fixture, peers: &Peers, second: Option<&str>) -> CapturedChild {
-    fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
     let action = if second.is_some() {
         "socket-parent-crossing"
     } else {
         "socket-parent"
     };
+    start_socket(fixture, peers, action)
+}
+
+pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> CapturedChild {
+    fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
     let mut command = test_command(SHORT_PARENT);
     command.env(ACTION, action).stdin(Stdio::null());
     let mut parent = CapturedChild::spawn_in(fixture.root(), &mut command, true, true);
@@ -95,9 +99,11 @@ fn start_short(fixture: &Fixture, peers: &Peers, second: Option<&str>) -> Captur
 
 #[test]
 fn short_parent() {
-    let second = match env::var(ACTION).as_deref() {
-        Ok("socket-parent") => None,
-        Ok("socket-parent-crossing") => Some(OsStr::new(SECOND_VOLUME)),
+    let (mode, child_option, second) = match env::var(ACTION).as_deref() {
+        Ok("socket-parent") => (RunMode::Models, None, None),
+        Ok("socket-parent-crossing") => (RunMode::Models, None, Some(OsStr::new(SECOND_VOLUME))),
+        Ok("lab-parent") => (RunMode::Lab, Some(OsStr::new("--lab")), None),
+        Ok("lab-parent-short") => (RunMode::Lab, Some(OsStr::new("--lab-early-mark")), None),
         _ => return,
     };
     let fixture = Fixture::paths();
@@ -105,13 +111,14 @@ fn short_parent() {
     let (location, file) = peers.split_once('\n').unwrap();
     let uid = UID.to_string();
     let gid = GID.to_string();
-    let mut arguments = vec![
+    let mut arguments: Vec<_> = child_option.into_iter().collect();
+    arguments.extend([
         fixture.signals.as_os_str(),
         OsStr::new(&uid),
         OsStr::new(&gid),
         OsStr::new(CELL),
         OsStr::new(VOLUME),
-    ];
+    ]);
     arguments.extend(second);
     arguments.extend([OsStr::new(location), OsStr::new(file)]);
     let verdict = run_timed_parent(
@@ -120,7 +127,7 @@ fn short_parent() {
         IDS,
         &fixture.mount.parent().unwrap().join(SOCKET_CHILD),
         &arguments,
-        RunMode::Models,
+        mode,
         None,
     )
     .unwrap();
@@ -287,10 +294,14 @@ fn socket_parent_loss_inside_namespace() {
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
 fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
+    prove_socket_parent_loss("busy socket mount", PARENT_LOSS, "socket-parent-loss");
+}
+
+pub(super) fn prove_socket_parent_loss(label: &str, test: &str, action: &str) {
     let fixture = Fixture::paths();
-    let root = fixture.mount.parent().unwrap();
+    let root = fixture.root();
     let here = fs::read_link("/proc/self/ns/mnt").unwrap();
-    prove_parent_loss("busy socket mount", |attempt| {
+    prove_parent_loss(label, |attempt| {
         let directory = root.join(attempt.to_string());
         fs::create_dir(&directory).unwrap();
         fs::copy(root.join(SOCKET_CHILD), directory.join(SOCKET_CHILD)).unwrap();
@@ -298,10 +309,10 @@ fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
         command
             .args(["--mount", "--propagation", "private", "--"])
             .arg(env::current_exe().unwrap())
-            .args(["--exact", PARENT_LOSS, "--nocapture"])
+            .args(["--exact", test, "--nocapture"])
             .env(OUTSIDE, &here)
             .env(DIR, &directory)
-            .env(ACTION, "socket-parent-loss");
+            .env(ACTION, action);
         let output = output_for(
             CapturedChild::spawn_in(root, &mut command, true, true),
             TIMED_WAIT,

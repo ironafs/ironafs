@@ -615,6 +615,12 @@ jobs:
             lab::killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount
             lab::mount_lab_crosses_to_the_second_model_over_loopback
             lab::sending_mark_ends_a_pending_crossing_and_detaches
+            lab_shutdown::mount_lab_sigterm_is_a_failed_run_and_detaches
+            lab_shutdown::mount_lab_rejected_device_write_is_a_failed_run_and_detaches
+            lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches
+            lab_shutdown::mount_lab_mark_ends_child_after_idle_answer_and_detaches
+            lab_shutdown::mount_lab_parent_death_ends_idle_child_and_releases_namespace
+            lab_shutdown::mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace
             crossing::crossed_model_lists_reads_and_keeps_links
             crossing::crossed_entrances_keep_linux_parents
             crossing::both_locations_precede_roots_and_replacements_are_requalified

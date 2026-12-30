@@ -29,6 +29,7 @@ mod acceptance;
 mod crossing;
 mod cutoff;
 mod lab;
+mod lab_shutdown;
 mod peers;
 
 const IDS: ChildIds = ChildIds { uid: UID, gid: GID };

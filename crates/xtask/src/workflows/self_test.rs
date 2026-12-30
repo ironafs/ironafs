@@ -651,6 +651,19 @@ pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount
 
 pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
 
+const LAB_SHUTDOWN_CASES: &str = "
+            lab_shutdown::mount_lab_sigterm_is_a_failed_run_and_detaches
+            lab_shutdown::mount_lab_rejected_device_write_is_a_failed_run_and_detaches
+            lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches
+            lab_shutdown::mount_lab_mark_ends_child_after_idle_answer_and_detaches
+            lab_shutdown::mount_lab_parent_death_ends_idle_child_and_releases_namespace
+            lab_shutdown::mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace";
+
+/// Removes the Lab shutdown cases to recover their parent workflow.
+pub(super) fn without_lab_shutdown(source: &str) -> Result<String, Error> {
+    replace("lab mount shutdown cases", source, LAB_SHUTDOWN_CASES, "")
+}
+
 pub(super) const IDLE_CALLBACK_CASE: &str =
     "\n            lab::mount_lab_answers_a_fileserver_call_while_idle\n";
 
@@ -712,7 +725,7 @@ fn without_poll_entries(
 
 /// Recovers the pinned workflow preceding the later test list changes.
 pub(super) fn approved_base(source: &str) -> Result<String, Error> {
-    let parent = without_idle_callback_rename(source)?;
+    let parent = without_idle_callback_rename(&without_lab_shutdown(source)?)?;
     without_poll_read(&without_listing_kinds(&without_poll_mount(
         &without_o_nonblock_abi(&parent)?,
     )?)?)

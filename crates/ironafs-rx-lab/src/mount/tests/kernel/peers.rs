@@ -136,6 +136,8 @@ struct Packet {
 #[derive(Default)]
 struct Trace {
     packets: Vec<Packet>,
+    file_silent: bool,
+    held_file_call: Option<Vec<u8>>,
     mark_fences: Vec<(u16, usize)>,
     exit_fences: Vec<(u16, usize)>,
     quiet_fences: usize,
@@ -155,7 +157,6 @@ impl Trace {
 pub(super) struct Peers {
     sockets: [UdpSocket; 2],
     trace: Arc<Mutex<Trace>>,
-    file_silent: Arc<AtomicBool>,
     models: Arc<Mutex<Models>>,
     timely_fences: Vec<u16>,
     stop: Arc<AtomicBool>,
@@ -180,7 +181,6 @@ impl Peers {
             socket
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let file_silent = Arc::new(AtomicBool::new(false));
         let trace = Arc::new(Mutex::new(Trace::default()));
         models.replace_file(4, SOCKET_BYTES.to_vec()).unwrap();
         let models = Arc::new(Mutex::new(models));
@@ -189,21 +189,15 @@ impl Peers {
             .zip(ENDPOINTS)
             .map(|(socket, endpoint)| {
                 let socket = socket.try_clone().unwrap();
-                let (stop, file_silent, trace, models) = (
-                    stop.clone(),
-                    file_silent.clone(),
-                    trace.clone(),
-                    models.clone(),
-                );
+                let (stop, trace, models) = (stop.clone(), trace.clone(), models.clone());
                 thread::spawn(move || {
-                    record(&socket, endpoint, &trace, &models, &stop, &file_silent);
+                    record(&socket, endpoint, &trace, &models, &stop);
                 })
             })
             .collect();
         Self {
             sockets,
             trace,
-            file_silent,
             models,
             timely_fences: Vec::new(),
             stop,
@@ -218,9 +212,26 @@ impl Peers {
     }
 
     pub(super) fn silence_file(&self) -> usize {
-        let trace = lock(&self.trace);
-        self.file_silent.store(true, Ordering::Release);
+        let mut trace = lock(&self.trace);
+        trace.held_file_call = None;
+        trace.file_silent = true;
         trace.packets.len()
+    }
+
+    /// Answers the first held call and lets later file calls proceed.
+    pub(super) fn resume_file(&self) {
+        let mut trace = lock(&self.trace);
+        let call = trace.held_file_call.take().expect("missing held file call");
+        let [_, file] = ENDPOINTS;
+        let replies = lock(&self.models).exchange(file, &call).unwrap();
+        assert!(!replies.is_empty(), "held file call produced no reply");
+        for reply in replies {
+            assert_eq!(
+                self.sockets[1].send_to(&reply, CLIENT).unwrap(),
+                reply.len()
+            );
+        }
+        trace.file_silent = false;
     }
 
     pub(super) fn silence_second_entry(&self) -> usize {
@@ -450,7 +461,6 @@ fn record(
     trace: &Mutex<Trace>,
     models: &Mutex<Models>,
     stop: &AtomicBool,
-    file_silent: &AtomicBool,
 ) {
     let clock = SystemClock::polling();
     let mut bytes = [0; PACKET_MAX + 1];
@@ -498,7 +508,12 @@ fn record(
         } else {
             Box::default()
         };
-        lock(trace).packets.push(Packet {
+        let mut trace = lock(trace);
+        let silent = endpoint == file && trace.file_silent;
+        if silent && header.starts_incoming() && trace.held_file_call.is_none() {
+            trace.held_file_call = Some(bytes[..len].to_vec());
+        }
+        trace.packets.push(Packet {
             received_by,
             awake_received_by,
             header,
@@ -507,10 +522,11 @@ fn record(
             port,
             second_entry,
         });
+        drop(trace);
         // Every fresh lookup needs the location peer before it can call the file peer.
         let replies = if endpoint != file {
             lock(models).exchange(endpoint, &bytes[..len])
-        } else if file_silent.load(Ordering::Acquire) {
+        } else if silent {
             None
         } else {
             first_contact.exchange(&lock(models), endpoint, header, &bytes[..len])
