@@ -881,25 +881,16 @@ const PLANTS: &[Plant] = &[
         id: "rule-c-moved",
         name: "Rule C: moved disallowed_methods allowance",
         apply: |f| {
-            f.file(
-                "ironafs-clock",
-                "src/driver.rs",
-                Some(
-                    "use ironafs_time::Clock;\n\
-                     trait Source { fn monotonic(&self) -> u64; fn wall(&self) -> u64; }\n\
-                     struct OsTime;\n\
-                     impl Source for OsTime {\n\
-                         #[expect(clippy::disallowed_methods, reason = \"moved\")]\n\
-                         fn monotonic(&self) -> u64 { 0 }\n\
-                         fn wall(&self) -> u64 { 0 }\n\
-                     }\n\
-                     pub struct SystemClock;\n\
-                     impl SystemClock {\n\
-                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
-                     }\n\
-                     impl Clock for SystemClock {}\n",
-                ),
-            );
+            let source = DRIVER_BASE
+                .replace(
+                    "fn wall(&self) -> u64; }",
+                    "fn monotonic(&self) -> u64; fn wall(&self) -> u64; }",
+                )
+                .replace(
+                    "reason = \"wall read\")]\nfn wall",
+                    "reason = \"moved\")]\nfn monotonic(&self) -> u64 { 0 }\nfn wall",
+                );
+            f.file("ironafs-clock", "src/driver.rs", Some(&source));
         },
         expect: "crates/ironafs-clock/src/driver.rs:5: unlisted or forbidden clippy::disallowed_methods allowance: `impl Source for OsTime::fn monotonic` (item) is not on the exact list",
     },
