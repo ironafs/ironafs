@@ -53,10 +53,54 @@ pub struct Sponsor {
 
 impl Sponsor {
     fn eligible(self, local: Local, peer: Peer, now: Stamp) -> bool {
-        self.key.local == local
-            && self.key.peer == peer
-            && self.accepted.is_some_and(|at| at <= now.awake)
+        accepted_request_for(
+            (self.key.local, self.key.peer),
+            (local, peer),
+            self.accepted,
+            now,
+        )
     }
+}
+
+/// The outgoing connection and endpoint an idle reply depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleConnectionKey {
+    /// Outgoing connection.
+    pub connection: ConnId,
+    /// Local socket and generation.
+    pub local: Local,
+    /// Exact remote endpoint.
+    pub peer: Peer,
+}
+
+/// The owner's current transport facts for idle service.
+///
+/// Supply these only for the permitted anonymous fileserver connection
+/// in the open period, with no send fence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleConnection {
+    /// Connection identity for eligibility only.
+    pub key: IdleConnectionKey,
+    /// Time of actual socket acceptance of request DATA, if any.
+    pub accepted: Option<AwakeInstant>,
+}
+
+fn accepted_request_for(
+    expected: (Local, Peer),
+    received: (Local, Peer),
+    accepted: Option<AwakeInstant>,
+    now: Stamp,
+) -> bool {
+    expected == received && accepted.is_some_and(|at| at <= now.awake)
+}
+
+/// An idle reply awaiting arbitration by the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleReady {
+    /// Candidate handle.
+    pub id: ReplyId,
+    /// The connection to recheck under the owner's send guard.
+    pub connection: IdleConnectionKey,
 }
 
 /// Handle for a single admitted candidate.
@@ -73,25 +117,25 @@ pub struct Ready {
 }
 
 #[derive(Clone, Copy)]
-struct Live<'a> {
+struct Live<'a, B> {
     id: ReplyId,
-    sponsor: Sponsor,
+    binding: B,
     head: Header,
     answer: Procedure<'a>,
-    expires: AwakeInstant,
+    expires: ReplyExpiry,
     accepted: bool,
 }
 
-impl Live<'_> {
+impl<B: Copy> Live<'_, B> {
     fn matches(self, head: Header) -> bool {
         self.head.epoch == head.epoch
             && self.head.connection == head.connection
             && self.head.call == head.call
     }
 
-    fn attempt(self, at: BootInstant) -> Option<Attempt> {
+    fn attempt(self, peer: Peer, at: BootInstant) -> Option<Attempt> {
         Some(Attempt {
-            ip: self.sponsor.key.peer.0.ip(),
+            ip: peer.0.ip(),
             at,
             identity: self.answer.identity,
             len: HEADER_SIZE.checked_add(self.answer.reply.len())?,
@@ -99,12 +143,27 @@ impl Live<'_> {
     }
 }
 
-struct Slot<'a> {
+struct Slot<'a, B> {
     local: Local,
     peer: Peer,
     connection: ConnId,
     committed: Option<SendHeader>,
-    live: Option<Live<'a>>,
+    live: Option<Live<'a, B>>,
+}
+
+#[derive(Clone, Copy)]
+enum ReplyExpiry {
+    Awake(AwakeInstant),
+    Boot(BootInstant),
+}
+
+impl ReplyExpiry {
+    fn elapsed(self, now: Stamp) -> bool {
+        match self {
+            Self::Awake(at) => now.awake >= at,
+            Self::Boot(at) => now.boot >= at,
+        }
+    }
 }
 
 /// An encoded answer whose rate and slot state are still provisional.
@@ -114,7 +173,7 @@ struct Prepared {
     header: SendHeader,
 }
 
-impl Slot<'_> {
+impl<B: Copy> Slot<'_, B> {
     fn knows(&self, head: Header) -> bool {
         self.committed
             .map(|saved| (saved.epoch, saved.connection))
@@ -145,9 +204,13 @@ enum ClockState {
 }
 
 /// The first-read slot machine for one run and one owner.
-pub struct Acceptor<'a> {
+///
+/// [`Acceptor::new`] binds incoming replies to live outgoing calls.
+/// [`Acceptor::new_idle`] binds them to eligible connections.
+/// The listing program and silent mount use [`Acceptor::new`].
+pub struct Acceptor<'a, B = Sponsor> {
     service: Service<'a>,
-    slots: Vec<Slot<'a>>,
+    slots: Vec<Slot<'a, B>>,
     rates: Rates,
     clock: ClockState,
     serial: u64,
@@ -165,6 +228,12 @@ impl<'a> Acceptor<'a> {
     /// Refuses ambiguous shapes, multiple exception procedures or a service
     /// that exceeds the first-read storage or packet limits.
     pub fn new(service: ServiceId, procedures: &'a [Procedure<'a>]) -> Result<Self, BadService> {
+        Self::register(service, procedures)
+    }
+}
+
+impl<'a, B: Copy> Acceptor<'a, B> {
+    fn register(service: ServiceId, procedures: &'a [Procedure<'a>]) -> Result<Self, BadService> {
         let bytes = TOTAL_BYTES
             .checked_sub(SLOT_BYTES * IDENTITIES + size_of::<Self>())
             .ok_or(BadService)?;
@@ -211,26 +280,28 @@ impl<'a> Acceptor<'a> {
             ClockState::Waiting(_, since) => since.checked_add(SECOND),
             _ => None,
         };
-        (boot, self.lives().map(|live| live.expires).min())
+        let reply_boot = self.lives().filter_map(|live| match live.expires {
+            ReplyExpiry::Boot(at) => Some(at),
+            ReplyExpiry::Awake(_) => None,
+        });
+        let reply_awake = self.lives().filter_map(|live| match live.expires {
+            ReplyExpiry::Boot(_) => None,
+            ReplyExpiry::Awake(at) => Some(at),
+        });
+        (boot.into_iter().chain(reply_boot).min(), reply_awake.min())
     }
 
-    fn lives(&self) -> impl Iterator<Item = Live<'a>> + '_ {
+    fn lives(&self) -> impl Iterator<Item = Live<'a, B>> + '_ {
         self.slots.iter().filter_map(|slot| slot.live)
     }
 
-    /// Earliest queued candidate, if a send can be prepared.
-    #[must_use]
-    pub fn ready(&self) -> Option<Ready> {
+    fn next_live(&self) -> Option<Live<'a, B>> {
         if self.action.is_some() {
             return None;
         }
         self.lives()
             .filter(|live| !live.accepted)
-            .map(|live| Ready {
-                id: live.id,
-                sponsor: live.sponsor.key,
-            })
-            .min_by_key(|ready| ready.id)
+            .min_by_key(|live| live.id)
     }
 
     /// Applies a time step. A missing sample ends live calls and starts the wait.
@@ -273,7 +344,7 @@ impl<'a> Acceptor<'a> {
             }
         };
         for slot in &mut self.slots {
-            if slot.live.is_some_and(|live| now.awake >= live.expires) {
+            if slot.live.is_some_and(|live| live.expires.elapsed(now)) {
                 slot.live = None;
                 self.counts
                     .drop_packet(slot.peer.0.ip(), now.awake, DropReason::ReplyExpired);
@@ -303,18 +374,13 @@ impl<'a> Acceptor<'a> {
         self.release_empty();
     }
 
-    /// Reads a routed frame after the owner's pre-lookup and eligibility checks.
-    /// Supply current sponsors in input order to break acceptance-time ties.
-    ///
-    /// # Errors
-    ///
-    /// A prepared send must be resolved first.
-    pub fn read(
+    fn read_with(
         &mut self,
         local: Local,
         frame: Frame<'_>,
         now: Stamp,
-        sponsors: &[Sponsor],
+        select: impl FnOnce(Option<ConnId>) -> Result<(B, ConnId), DropReason>,
+        expires: impl FnOnce() -> Option<ReplyExpiry>,
     ) -> Result<(), DrainRequired> {
         self.tick(Some(now))?;
         let peer = frame.peer();
@@ -326,7 +392,7 @@ impl<'a> Acceptor<'a> {
         let result = if !head.from_initiator() || peer.0.is_ipv4() != (local.0 == AddrFamily::V4) {
             Err(DropReason::Unmatched)
         } else if head.packet_type == DATA {
-            self.start(local, frame, now, sponsors, index)
+            self.start(local, frame, now, select, expires, index)
         } else {
             self.end_packet(frame, index)
         };
@@ -341,7 +407,8 @@ impl<'a> Acceptor<'a> {
         local: Local,
         frame: Frame<'_>,
         now: Stamp,
-        sponsors: &[Sponsor],
+        select: impl FnOnce(Option<ConnId>) -> Result<(B, ConnId), DropReason>,
+        expires: impl FnOnce() -> Option<ReplyExpiry>,
         index: Option<usize>,
     ) -> Result<(), DropReason> {
         let head = frame.header();
@@ -371,18 +438,10 @@ impl<'a> Acceptor<'a> {
             return Err(DropReason::Unmatched);
         };
         let answer = self.service.answer(bytes)?;
-        if !matches!(self.clock, ClockState::Good(_)) || sponsors.len() > IDENTITIES {
+        if !matches!(self.clock, ClockState::Good(_)) {
             return Err(DropReason::OverloadDropped);
         }
-        let sponsor = sponsors
-            .iter()
-            .copied()
-            .filter(|candidate| {
-                candidate.eligible(local, peer, now)
-                    && existing.is_none_or(|slot| slot.connection == candidate.key.connection)
-            })
-            .min_by_key(|candidate| candidate.accepted)
-            .ok_or(DropReason::Unmatched)?;
+        let (binding, connection) = select(existing.map(|slot| slot.connection))?;
         if existing.is_some_and(|slot| slot.live.is_some_and(|live| !live.accepted)) {
             return Err(DropReason::Unmatched);
         }
@@ -392,16 +451,15 @@ impl<'a> Acceptor<'a> {
             .ok_or(DropReason::OverloadDropped)?;
         let live = Live {
             id: ReplyId(serial),
-            sponsor,
+            binding,
             head,
             answer,
             accepted: false,
-            expires: now
-                .awake
-                .checked_add(REPLY_TIME)
-                .ok_or(DropReason::OverloadDropped)?,
+            expires: expires().ok_or(DropReason::OverloadDropped)?,
         };
-        let attempt = live.attempt(now.boot).ok_or(DropReason::ReplyRefused)?;
+        let attempt = live
+            .attempt(peer, now.boot)
+            .ok_or(DropReason::ReplyRefused)?;
         self.rates
             .vacancy(attempt)
             .ok_or(DropReason::OverloadDropped)?;
@@ -422,7 +480,7 @@ impl<'a> Acceptor<'a> {
             self.slots.push(Slot {
                 local,
                 peer,
-                connection: sponsor.key.connection,
+                connection,
                 committed: None,
                 live: Some(live),
             });
@@ -458,30 +516,6 @@ impl<'a> Acceptor<'a> {
         Ok(())
     }
 
-    /// Ends a sponsor. Report whether its connection still has an eligible call.
-    ///
-    /// # Errors
-    ///
-    /// A prepared send must be resolved first.
-    pub fn sponsor_ended(
-        &mut self,
-        connection: ConnId,
-        call: CallId,
-        connection_eligible: bool,
-    ) -> Result<(), DrainRequired> {
-        self.unprepared()?;
-        self.slots.retain_mut(|slot| {
-            if slot.connection != connection {
-                return true;
-            }
-            if slot.live.is_some_and(|live| live.sponsor.key.call == call) {
-                slot.live = None;
-            }
-            connection_eligible && (slot.live.is_some() || slot.committed.is_some())
-        });
-        Ok(())
-    }
-
     /// Purges one local generation, or all slots with `None`. Quotas are run-wide.
     ///
     /// # Errors
@@ -494,7 +528,7 @@ impl<'a> Acceptor<'a> {
         Ok(())
     }
 
-    fn pending(&mut self, id: ReplyId) -> Option<&mut Slot<'a>> {
+    fn pending(&mut self, id: ReplyId) -> Option<&mut Slot<'a, B>> {
         self.slots.iter_mut().find(|slot| {
             slot.live
                 .is_some_and(|live| !live.accepted && live.id == id)
@@ -516,54 +550,30 @@ impl<'a> Acceptor<'a> {
         Ok(())
     }
 
-    /// Writes the one reply for an immediate socket attempt. Returns its length.
-    /// Supply freshly checked sponsor facts for this arbitration. Report the
-    /// outcome with [`Self::sent`] or [`Self::refuse_prepared`] before handing
-    /// back control to the machine.
-    /// `None` means that there is nothing to send for this handle.
-    ///
-    /// # Errors
-    ///
-    /// An earlier prepared send must be resolved first.
-    pub fn prepare(
-        &mut self,
-        id: ReplyId,
-        now: Stamp,
-        sponsor: Option<Sponsor>,
-        out: &mut [u8],
-    ) -> Result<Option<usize>, DrainRequired> {
-        self.tick(Some(now))?;
-        Ok(self.encode(id, now, sponsor, out))
-    }
-
     fn encode(
         &mut self,
         id: ReplyId,
         now: Stamp,
-        sponsor: Option<Sponsor>,
+        eligible: impl FnOnce(B) -> bool,
         out: &mut [u8],
     ) -> Option<usize> {
-        let live = self.pending(id)?.live?;
-        let SponsorKey { local, peer, .. } = live.sponsor.key;
-        if sponsor != Some(live.sponsor) || !live.sponsor.eligible(local, peer, now) {
+        let slot = self.pending(id)?;
+        let live = slot.live?;
+        if !eligible(live.binding) {
             self.refuse(id).ok()?;
             return None;
         }
-        let attempt = live.attempt(now.boot)?;
+        let attempt = live.attempt(slot.peer, now.boot)?;
+        let head = live.head;
+        let previous = slot
+            .committed
+            .filter(|saved| saved.epoch == head.epoch && saved.connection == head.connection);
         if self.rates.vacancy(attempt).is_none() {
             self.counts
                 .drop_packet(attempt.ip, now.awake, DropReason::OverloadDropped);
             self.end(id);
             return None;
         }
-        let slot = self
-            .slots
-            .iter_mut()
-            .find(|slot| slot.live.is_some_and(|call| call.id == id))?;
-        let head = live.head;
-        let previous = slot
-            .committed
-            .filter(|saved| saved.epoch == head.epoch && saved.connection == head.connection);
         let header = SendHeader {
             epoch: head.epoch,
             connection: head.connection,
@@ -630,11 +640,238 @@ impl<'a> Acceptor<'a> {
     }
 }
 
-impl fmt::Debug for Acceptor<'_> {
+impl Acceptor<'_> {
+    /// Earliest queued candidate, if a send can be prepared.
+    #[must_use]
+    pub fn ready(&self) -> Option<Ready> {
+        let live = self.next_live()?;
+        Some(Ready {
+            id: live.id,
+            sponsor: live.binding.key,
+        })
+    }
+
+    /// Reads a routed frame after the owner's pre-lookup and eligibility checks.
+    /// Supply current sponsors in input order to break acceptance-time ties.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn read(
+        &mut self,
+        local: Local,
+        frame: Frame<'_>,
+        now: Stamp,
+        sponsors: &[Sponsor],
+    ) -> Result<(), DrainRequired> {
+        self.read_with(
+            local,
+            frame,
+            now,
+            |connection| {
+                if sponsors.len() > IDENTITIES {
+                    return Err(DropReason::OverloadDropped);
+                }
+                let sponsor = sponsors
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        candidate.eligible(local, frame.peer(), now)
+                            && connection.is_none_or(|id| id == candidate.key.connection)
+                    })
+                    .min_by_key(|candidate| candidate.accepted)
+                    .ok_or(DropReason::Unmatched)?;
+                Ok((sponsor, sponsor.key.connection))
+            },
+            || now.awake.checked_add(REPLY_TIME).map(ReplyExpiry::Awake),
+        )
+    }
+
+    /// Ends a sponsor. Report whether its connection still has an eligible call.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn sponsor_ended(
+        &mut self,
+        connection: ConnId,
+        call: CallId,
+        connection_eligible: bool,
+    ) -> Result<(), DrainRequired> {
+        self.unprepared()?;
+        self.slots.retain_mut(|slot| {
+            if slot.connection != connection {
+                return true;
+            }
+            if slot.live.is_some_and(|live| live.binding.key.call == call) {
+                slot.live = None;
+            }
+            connection_eligible && (slot.live.is_some() || slot.committed.is_some())
+        });
+        Ok(())
+    }
+
+    /// Writes the one reply for an immediate socket attempt. Returns its length.
+    /// Supply freshly checked sponsor facts for this arbitration. Report the
+    /// outcome with [`Self::sent`] or [`Self::refuse_prepared`] before handing
+    /// back control to the machine.
+    /// `None` means that there is nothing to send for this handle.
+    ///
+    /// # Errors
+    ///
+    /// An earlier prepared send must be resolved first.
+    pub fn prepare(
+        &mut self,
+        id: ReplyId,
+        now: Stamp,
+        sponsor: Option<Sponsor>,
+        out: &mut [u8],
+    ) -> Result<Option<usize>, DrainRequired> {
+        self.tick(Some(now))?;
+        Ok(self.encode(
+            id,
+            now,
+            |binding| {
+                sponsor == Some(binding)
+                    && binding.eligible(binding.key.local, binding.key.peer, now)
+            },
+            out,
+        ))
+    }
+}
+
+impl<'a> Acceptor<'a, IdleConnectionKey> {
+    /// Registers a service with connection-level eligibility and boot-clock expiry.
+    ///
+    /// # Errors
+    ///
+    /// Applies the same service and procedure limits as [`Acceptor::new`].
+    ///
+    /// ```
+    /// use ironafs_rx::{ServiceId, acceptor::{Acceptor, IdleConnectionKey}};
+    ///
+    /// let rx: Acceptor<'_, IdleConnectionKey> = Acceptor::new_idle(ServiceId(1), &[])?;
+    /// assert_eq!(rx.ready(), None);
+    /// # Ok::<(), ironafs_rx::acceptor::BadService>(())
+    /// ```
+    pub fn new_idle(
+        service: ServiceId,
+        procedures: &'a [Procedure<'a>],
+    ) -> Result<Self, BadService> {
+        Self::register(service, procedures)
+    }
+
+    /// Earliest queued candidate, if a send can be prepared.
+    #[must_use]
+    pub fn ready(&self) -> Option<IdleReady> {
+        let live = self.next_live()?;
+        Some(IdleReady {
+            id: live.id,
+            connection: live.binding,
+        })
+    }
+
+    /// Reads a routed frame after the owner's before-discard fence.
+    ///
+    /// Supply the current permitted connection for starts. Ending an
+    /// outgoing call requires no input to this machine.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn read(
+        &mut self,
+        local: Local,
+        frame: Frame<'_>,
+        now: Stamp,
+        connection: Option<IdleConnection>,
+    ) -> Result<(), DrainRequired> {
+        self.read_with(
+            local,
+            frame,
+            now,
+            |existing| {
+                let link = connection
+                    .filter(|link| link.eligible(local, frame.peer(), now))
+                    .filter(|link| existing.is_none_or(|id| id == link.key.connection))
+                    .ok_or(DropReason::Unmatched)?;
+                Ok((link.key, link.key.connection))
+            },
+            || now.boot.checked_add(REPLY_TIME).map(ReplyExpiry::Boot),
+        )
+    }
+
+    /// Drops a retired connection's slots, including queued replies and watermarks.
+    ///
+    /// Use [`Self::purge`] for a generation change or the end of admission.
+    /// Neither operation clears the attempt quotas.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn connection_retired(&mut self, connection: ConnId) -> Result<(), DrainRequired> {
+        self.unprepared()?;
+        self.slots.retain(|slot| slot.connection != connection);
+        Ok(())
+    }
+
+    /// Writes a reply for one immediate socket attempt under the owner's guard.
+    ///
+    /// Use the full guard sample and the pre-receive sample from the last
+    /// empty receive on this generation. Supply the current permitted
+    /// connection after cancellation and retirement checks. `None` means
+    /// this candidate has ended or was refused. For an encoded reply use
+    /// [`Self::sent`] for any socket attempt (including a full socket or error)
+    /// or [`Self::refuse_prepared`] for a transport refusal before an attempt.
+    ///
+    /// # Errors
+    ///
+    /// An earlier prepared send must be resolved first.
+    pub fn prepare(
+        &mut self,
+        id: ReplyId,
+        now: Stamp,
+        connection: Option<IdleConnection>,
+        empty_receive: Option<Stamp>,
+        out: &mut [u8],
+    ) -> Result<Option<usize>, DrainRequired> {
+        self.tick(Some(now))?;
+        Ok(self.encode(
+            id,
+            now,
+            |binding| {
+                connection.is_some_and(|link| {
+                    link.key == binding && link.eligible(binding.local, binding.peer, now)
+                }) && empty_receive.is_some_and(|evidence| {
+                    evidence.doubt.boot == now.doubt.boot
+                        && now
+                            .boot
+                            .checked_duration_since(evidence.boot)
+                            .is_some_and(|age| age < SECOND)
+                })
+            },
+            out,
+        ))
+    }
+}
+
+impl IdleConnection {
+    fn eligible(self, local: Local, peer: Peer, now: Stamp) -> bool {
+        accepted_request_for(
+            (self.key.local, self.key.peer),
+            (local, peer),
+            self.accepted,
+            now,
+        )
+    }
+}
+
+impl<B> fmt::Debug for Acceptor<'_, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Acceptor").finish_non_exhaustive()
     }
 }
 
-const _: () = assert!(size_of::<Slot<'_>>() <= SLOT_BYTES);
+const _: () = assert!(size_of::<Slot<'_, Sponsor>>() <= SLOT_BYTES);
+const _: () = assert!(size_of::<Slot<'_, IdleConnectionKey>>() <= SLOT_BYTES);
 const _: () = assert!(SLOT_LIMIT * SLOT_BYTES <= PEER_BYTES);
