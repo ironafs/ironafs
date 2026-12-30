@@ -464,6 +464,89 @@ fn plan_answer_serves_statx_with_a_missing_time() {
 }
 
 #[test]
+fn plan_answer_refuses_negative_getattr_and_serves_negative_statx() {
+    let root = NodeId(100);
+    let mut neg = make_attrs(NodeId(2), NodeKind::File, 0o644);
+    neg.accessed = None;
+    neg.modified = WallTime::from_unix(-2_147_483_648, 0).unwrap();
+    neg.changed = None;
+    neg.created = Some(WallTime::from_unix(-1, 500_000_000).unwrap());
+
+    // GETATTR refuses negative times with EIO.
+    let AnswerPlan::Reply {
+        reply,
+        immediate_undo: Undo::None,
+        on_fail_undo: Undo::None,
+    } = plan_answer(
+        root,
+        Some(PendingReply::Attr(ReplyTo::<shape::Attr>::new(0, 8, 0))),
+        completion(Ok(VfsReply::Attributes(neg.clone()))),
+    )
+    else {
+        panic!("expected GETATTR error reply");
+    };
+    assert_eq!(reply_header(reply.as_bytes()), (16, -Errno::EIO.get(), 8));
+
+    // STATX encodes signed pre-1970 mtime (also into absent atime/ctime) and btime.
+    let AnswerPlan::Reply {
+        reply,
+        immediate_undo: Undo::None,
+        on_fail_undo: Undo::None,
+    } = plan_answer(
+        root,
+        Some(PendingReply::Statx(ReplyTo::<shape::Statx>::new(0, 9, 0))),
+        completion(Ok(VfsReply::Attributes(neg))),
+    )
+    else {
+        panic!("expected STATX success reply");
+    };
+    let bytes = reply.as_bytes();
+    assert_eq!(reply_header(bytes), (304, 0, 9));
+    assert_eq!(bytes[48..52], 0xf5f_u32.to_le_bytes());
+    let expected_modified = [
+        0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let expected_birth = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x65, 0xcd, 0x1d, 0, 0, 0, 0,
+    ];
+    assert_eq!(bytes[112..128], expected_modified);
+    assert_eq!(bytes[128..144], expected_birth);
+    assert_eq!(bytes[144..160], expected_modified);
+    assert_eq!(bytes[160..176], expected_modified);
+
+    // Negative created alone does not cause LOOKUP or GETATTR to fail.
+    let mut neg_birth_only = make_attrs(NodeId(3), NodeKind::File, 0o644);
+    neg_birth_only.created = Some(WallTime::from_unix(-1, 0).unwrap());
+    let AnswerPlan::Reply {
+        reply,
+        immediate_undo: Undo::None,
+        on_fail_undo: Undo::Forget(NodeId(3)),
+    } = plan_answer(
+        root,
+        Some(PendingReply::Entry(ReplyTo::<shape::Entry>::new(0, 10, 0))),
+        completion(Ok(VfsReply::Entry(neg_birth_only.clone()))),
+    )
+    else {
+        panic!("expected LOOKUP success reply");
+    };
+    assert_eq!(reply_header(reply.as_bytes()), (144, 0, 10));
+
+    let AnswerPlan::Reply {
+        reply,
+        immediate_undo: Undo::None,
+        on_fail_undo: Undo::None,
+    } = plan_answer(
+        root,
+        Some(PendingReply::Attr(ReplyTo::<shape::Attr>::new(0, 11, 0))),
+        completion(Ok(VfsReply::Attributes(neg_birth_only))),
+    )
+    else {
+        panic!("expected GETATTR success reply");
+    };
+    assert_eq!(reply_header(reply.as_bytes()), (120, 0, 11));
+}
+
+#[test]
 fn plan_answer_handles_open_and_opendir() {
     let root = NodeId(100);
 

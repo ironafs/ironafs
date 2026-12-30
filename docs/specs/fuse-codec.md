@@ -68,7 +68,7 @@ ADR 0004, L5 (**Working**), points 1 to 3:
 > 2. Every open uses direct I/O.
 > 3. The layer never sets the keep-cache or cache-directory open flags.
 
-ADR 0004, C38 (**Working**), points 1, 3 and 5:
+ADR 0004, C38 (**Working**), points 1 and 3:
 
 > 1. Inside IronAFS, wall time is one signed 64-bit type (seconds and
 >    nanoseconds since 1970). Boot and awake time are 64-bit nanoseconds. No
@@ -77,9 +77,6 @@ ADR 0004, C38 (**Working**), points 1, 3 and 5:
 >    wire field cannot carry is refused with the "out of range" error
 >    (C46, point 1); for example, a file time the server cannot store is
 >    refused at store, not truncated.
-> 5. Tests cover the 32-bit boundaries of 2038 and 2106 `[DES-019]`, times
->    before 1970 and zero, and simulator runs with the clock set in 2039 and
->    in 2107.
 
 ADR 0004, C46 (**Working**), point 4:
 
@@ -628,12 +625,13 @@ In this order; the first failure is the result.
    **What an application sees** [OWN]: when a node's supplied `atime`,
    `mtime` or `ctime` is before 1970, LOOKUP and GETATTR answer `EIO`
    (`VfsError::Protocol`, 7, point 4; vfs-contract 5.12, point 5), dropping
-   any unused LOOKUP node reference immediately, while `READDIR` still
-   lists the entry's name because `fuse_dirent` carries no timestamps.
-   Because LOOKUP uses `fuse_attr` and entry timeouts are zero (L5,
-   point 1), a file with such a time cannot be opened through a path (nor
-   reached by path-based `stat`, `lstat` or `statx`) until the measurement
-   in Q13 allows more, and today's constructor refuses the same file.
+   any unused LOOKUP node reference immediately. A long listing names the
+   entry from `READDIR` (since `fuse_dirent` carries no timestamps) and then
+   reports `EIO` for it, with no attributes. Because LOOKUP uses `fuse_attr`
+   and entry timeouts are zero (L5, point 1), an entry reached through a
+   LOOKUP with such a time cannot be opened through a path (nor reached by
+   path-based `stat`, `lstat` or `statx`) until the measurement in Q13 allows
+   more, and today's constructor refuses the same entry.
    `STATX` succeeds with the exact signed seconds and nanoseconds whenever
    the kernel reaches `FUSE_STATX` without a failing `LOOKUP` (on the mount
    root, via `AT_EMPTY_PATH` on an already-open descriptor, or when only
@@ -954,7 +952,7 @@ hostile kernel module is outside the threat model: it owns the machine.
 | L3, point 2 | 5.5, point 8 | `reply::tests::attr_clears_set_id_bits`, `statx_clears_set_id_bits`, the `Kind` type |
 | L2, point 4; N47, point 6 | 5.4, point 10 | `request::tests::statx_decodes`, `reply::tests::statx_reply_layout_without_birth_time`, `statx_reply_reports_a_birth_time_it_has` |
 | ADR 0016, point 2: an absent access or change time | 5.5, point 8 | `reply::tests::statx_marks_an_absent_time_and_shows_the_modification_time`, `driver::convert::tests::lookup_and_getattr_substitute_modified_for_each_missing_time` |
-| C38, points 1, 3 and 5; C46, point 4; L1, point 2; ADR 0007: signed `Timestamp`, direct STATX bytes, checked `fuse_attr` refusal with token preservation and no clamping | 5.5, points 8 and 11; 7, point 4 | `reply::tests::statx_encodes_negative_timestamps`, `reply::tests::entry_and_attr_refuse_negative_timestamps_and_keep_token`, `reply::tests::timestamp_boundaries_and_invalid_nanos`, `driver::convert::tests::*`, `driver::tests::plan_answer_handles_lookup_success_and_refusals_with_undo` |
+| C38, points 1 and 3; C46, point 4; L1, point 2; ADR 0007: signed `Timestamp`, direct STATX bytes, checked `fuse_attr` refusal with token preservation and no clamping | 5.5, points 8 and 11; 7, point 4 | `reply::tests::statx_encodes_negative_timestamps`, `reply::tests::entry_and_attr_refuse_negative_timestamps_and_keep_token`, `reply::tests::timestamp_boundaries_and_invalid_nanos`, `reply::tests::entry_attr_and_statx_encode_non_negative_boundaries`, `driver::convert::tests::*`, `driver::tests::plan_answer_handles_lookup_success_and_refusals_with_undo`, `driver::tests::plan_answer_refuses_negative_getattr_and_serves_negative_statx` |
 | L2, point 3 (flags checked against their minor) | 5.3, point 2 | `init::tests::decode_init_refuses_flags_before_their_minor`, `decode_init_refuses_bodies_of_other_sizes`, `decode_init_other_major_reads_only_the_major`, `negotiated_flags_are_defined_at_the_negotiated_minor` |
 | L3, L5 and the allowlist reached only through the encoders | 5.5, point 11 | the compile-fail examples of `reply.rs`; `reply::tests::data_over_the_request_size_refused`; `request::tests::refused_requests_reply_only_when_owed` |
 | One reply per pending request, on its own connection | 5.6, point 3 | `session::tests::a_frame_decoded_twice_is_refused_the_second_time`, `a_duplicate_of_a_refused_request_is_refused_too`, `a_no_reply_request_with_a_pending_id_is_refused`, `a_request_that_is_not_decoded_is_owed_its_refusal`, `requests_without_a_reply_take_no_id`, `a_notify_reply_takes_no_reply_and_no_id`, `finish_refuses_a_reply_of_another_session`, `a_wrong_session_finish_hands_the_reply_back`, `the_phase_moves_only_when_a_settled_init_is_finished`, `a_second_init_while_one_is_pending_is_refused`, `a_malformed_init_owed_a_reply_holds_the_init_guard`, `a_new_init_may_follow_a_finished_major_only_reply`, `decode_refuses_past_the_pending_cap`; `reply::tests::reply_debug_shows_no_bytes` |
@@ -985,7 +983,11 @@ time, and STATX with pre-1970 timestamps: `(-1, 0)` (`ff ff ff ff ff ff ff ff
 `(i64::MIN, 0)` (`00 00 00 00 00 00 00 80 00 00 00 00 00 00 00 00`), zero
 `(0, 0)` and `(i64::MAX, 999_999_999)` (`ff ff ff ff ff ff ff 7f ff c9 9a 3b
 00 00 00 00`), including absent `atime`/`ctime` carrying a negative `mtime`
-and absent `btime` carrying zero.
+and absent `btime` carrying zero; and, carried by both `fuse_attr` and
+`fuse_sx_time`, the 2038 and 2106 boundaries `(2_147_483_647, 999_999_999)`
+(`ff ff ff 7f 00 00 00 00` seconds, `ff c9 9a 3b` nanoseconds) and
+`(4_294_967_295, 0)` (`ff ff ff ff 00 00 00 00` seconds, `00 00 00 00`
+nanoseconds).
 
 `src/session/tests.rs` also holds bytes of the run in 12.1: a
 NOTIFY_REPLY (FM12), and READDIRs with what the kernel accepted: the records

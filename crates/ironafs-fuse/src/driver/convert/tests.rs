@@ -104,7 +104,9 @@ fn attributes_to_attr_maps_all_fields_and_computes_blocks() {
         assert_eq!(attr.blocks, expected_blocks, "{bytes}");
     }
     // Encodes cleanly through the codec's GETATTR encoder.
-    let reply = ReplyTo::<shape::Attr>::new(0, 1, 0).attr(&converted);
+    let reply = ReplyTo::<shape::Attr>::new(0, 1, 0)
+        .attr(&converted)
+        .unwrap();
     assert_eq!(reply.as_bytes().len(), 120);
 }
 
@@ -178,9 +180,19 @@ fn attributes_map_unmapped_owner_and_group_to_reserved_non_root_id() {
 }
 
 #[test]
-fn attributes_refuse_negative_times_and_never_clamp_to_epoch() {
-    let before_epoch = [wall(-1, 500_000_000), wall(i64::MIN, 0)];
-    for bad in before_epoch {
+fn attributes_preserve_negative_times_for_statx_and_refuse_fuse_attr() {
+    let before_epoch = [
+        (
+            wall(-1, 500_000_000),
+            Timestamp::new(-1, 500_000_000).unwrap(),
+        ),
+        (
+            wall(-2_147_483_648, 0),
+            Timestamp::new(-2_147_483_648, 0).unwrap(),
+        ),
+        (wall(i64::MIN, 0), Timestamp::new(i64::MIN, 0).unwrap()),
+    ];
+    for (bad, expected_ts) in before_epoch {
         let sample = sample_attributes();
         let accessed = Attributes {
             accessed: Some(bad),
@@ -195,23 +207,50 @@ fn attributes_refuse_negative_times_and_never_clamp_to_epoch() {
             ..sample
         };
 
-        for attr in [&accessed, &modified, &changed] {
-            assert_eq!(attributes_to_attr(1, attr), Err(Errno::EIO));
-            assert_eq!(attributes_to_entry(1, attr), Err(Errno::EIO));
-            assert_eq!(attributes_to_statx(1, attr), Err(Errno::EIO));
+        let conv_accessed = attributes_to_attr(1, &accessed).unwrap();
+        assert_eq!(conv_accessed.atime, Some(expected_ts));
+        let conv_modified = attributes_to_attr(1, &modified).unwrap();
+        assert_eq!(conv_modified.mtime, expected_ts);
+        let conv_changed = attributes_to_attr(1, &changed).unwrap();
+        assert_eq!(conv_changed.ctime, Some(expected_ts));
+
+        for attrs in [&accessed, &modified, &changed] {
+            let attr = attributes_to_attr(1, attrs).unwrap();
+            let entry = attributes_to_entry(1, attrs).unwrap();
+            let statx = attributes_to_statx(1, attrs).unwrap();
+
+            let refused_attr = ReplyTo::<shape::Attr>::new(0, 1, 0)
+                .attr(&attr)
+                .unwrap_err();
+            assert_eq!(refused_attr.error, EncodeError::NegativeTimestamp);
+            assert_eq!(encode_error_to_errno(refused_attr.error), Errno::EIO);
+
+            let refused_entry = ReplyTo::<shape::Entry>::new(0, 2, 0)
+                .entry(entry.node, entry.generation, &entry.attr)
+                .unwrap_err();
+            assert_eq!(refused_entry.error, EncodeError::NegativeTimestamp);
+
+            let reply = ReplyTo::<shape::Statx>::new(0, 3, 0).statx(&statx.attr, statx.birth);
+            assert_eq!(reply.as_bytes().len(), 304);
         }
     }
 
-    // Boundary timestamps at the epoch and at i64::MAX succeed.
+    // Boundary timestamps at the epoch, 2038, 2106 and i64::MAX succeed.
     let mut bounds = sample_attributes();
     bounds.accessed = Some(WallTime::UNIX_EPOCH);
     bounds.modified = wall(i64::MAX, 999_999_999);
-    bounds.changed = Some(wall(0, 999_999_999));
+    bounds.changed = Some(wall(4_294_967_295, 0));
     let attr = attributes_to_attr(1, &bounds).unwrap();
-    let max_ts = Timestamp::new(i64::MAX.unsigned_abs(), 999_999_999).unwrap();
+    let max_ts = Timestamp::new(i64::MAX, 999_999_999).unwrap();
     assert_eq!(attr.atime, Timestamp::new(0, 0));
     assert_eq!(attr.mtime, max_ts);
-    assert_eq!(attr.ctime, Timestamp::new(0, 999_999_999));
+    assert_eq!(attr.ctime, Timestamp::new(4_294_967_295, 0));
+    assert!(ReplyTo::<shape::Attr>::new(0, 1, 0).attr(&attr).is_ok());
+    assert!(
+        ReplyTo::<shape::Entry>::new(0, 2, 0)
+            .entry(1, 0, &attr)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -227,7 +266,7 @@ fn attributes_to_entry_sets_zero_generation_and_assigned_ino() {
         }
     );
     let to = ReplyTo::<shape::Entry>::new(0, 2, 0);
-    let reply = to.entry(entry.node, entry.generation, &entry.attr);
+    let reply = to.entry(entry.node, entry.generation, &entry.attr).unwrap();
     assert_eq!(reply.as_bytes().len(), 144);
 }
 
@@ -267,9 +306,10 @@ fn lookup_and_getattr_substitute_modified_for_each_missing_time() {
         };
         let attr = attributes_to_attr(1, &attrs).unwrap();
         let entry = attributes_to_entry(1, &attrs).unwrap();
-        let getattr = ReplyTo::<shape::Attr>::new(0, 1, 0).attr(&attr);
-        let lookup =
-            ReplyTo::<shape::Entry>::new(0, 2, 0).entry(entry.node, entry.generation, &entry.attr);
+        let getattr = ReplyTo::<shape::Attr>::new(0, 1, 0).attr(&attr).unwrap();
+        let lookup = ReplyTo::<shape::Entry>::new(0, 2, 0)
+            .entry(entry.node, entry.generation, &entry.attr)
+            .unwrap();
         let expected_seconds = seconds.map(u64::to_le_bytes).concat();
         let expected_nanos = nanos.map(u32::to_le_bytes).concat();
         // The seconds and nanoseconds follow ino, size and blocks in fuse_attr.
@@ -291,8 +331,18 @@ fn lookup_and_getattr_refuse_pre_epoch_modified_with_each_presence_combination()
                 changed,
                 ..sample.clone()
             };
-            assert_eq!(attributes_to_attr(1, &attrs), Err(Errno::EIO));
-            assert_eq!(attributes_to_entry(1, &attrs), Err(Errno::EIO));
+            let attr = attributes_to_attr(1, &attrs).unwrap();
+            let entry = attributes_to_entry(1, &attrs).unwrap();
+            let refused_attr = ReplyTo::<shape::Attr>::new(0, 1, 0)
+                .attr(&attr)
+                .unwrap_err();
+            assert_eq!(refused_attr.error, EncodeError::NegativeTimestamp);
+            assert_eq!(refused_attr.reply.error(Errno::EIO).as_bytes().len(), 16);
+            let refused_entry = ReplyTo::<shape::Entry>::new(0, 2, 0)
+                .entry(entry.node, entry.generation, &entry.attr)
+                .unwrap_err();
+            assert_eq!(refused_entry.error, EncodeError::NegativeTimestamp);
+            assert_eq!(refused_entry.reply.error(Errno::EIO).as_bytes().len(), 16);
         }
     }
 }
@@ -324,15 +374,28 @@ fn attributes_to_statx_preserves_birth_time_absence_and_presence() {
     let mask = u32::from_le_bytes(reply.as_bytes()[48..52].try_into().unwrap());
     assert_eq!(mask, 0xfff);
 
-    // Pre-1970 creation time fails STATX (never dropped to None), while GETATTR ignores created.
+    // Pre-1970 creation time succeeds in STATX directly, while LOOKUP and GETATTR ignore created.
     let mut negative_birth = sample_attributes();
     negative_birth.created = Some(wall(-1, 0));
-    assert_eq!(attributes_to_statx(12, &negative_birth), Err(Errno::EIO));
-    let getattr = attributes_to_attr(12, &negative_birth);
-    assert_eq!(getattr, Ok(base_attr));
+    let statx = attributes_to_statx(12, &negative_birth).unwrap();
+    assert_eq!(statx.birth, Timestamp::new(-1, 0));
+    let reply = ReplyTo::<shape::Statx>::new(0, 5, 0).statx(&statx.attr, statx.birth);
+    assert_eq!(reply.as_bytes()[48..52], 0xfff_u32.to_le_bytes());
     assert_eq!(
-        attributes_to_entry(12, &negative_birth).unwrap().attr,
-        base_attr
+        reply.as_bytes()[128..144],
+        [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    let getattr = attributes_to_attr(12, &negative_birth).unwrap();
+    assert_eq!(getattr, base_attr);
+    assert!(ReplyTo::<shape::Attr>::new(0, 6, 0).attr(&getattr).is_ok());
+    let entry = attributes_to_entry(12, &negative_birth).unwrap();
+    assert_eq!(entry.attr, base_attr);
+    assert!(
+        ReplyTo::<shape::Entry>::new(0, 7, 0)
+            .entry(entry.node, entry.generation, &entry.attr)
+            .is_ok()
     );
 }
 
@@ -625,7 +688,11 @@ fn listing_entries_maps_special_and_unknown_kind_to_none() {
 fn encode_errors_map_to_errno() {
     let too_small = encode_error_to_errno(EncodeError::DirectoryTooSmall);
     assert_eq!(too_small, Errno::EINVAL);
-    for error in [EncodeError::DataTooLong, EncodeError::LinkTarget] {
+    for error in [
+        EncodeError::DataTooLong,
+        EncodeError::LinkTarget,
+        EncodeError::NegativeTimestamp,
+    ] {
         let got = encode_error_to_errno(error);
         assert_eq!(got, Errno::EIO, "{error:?}");
     }

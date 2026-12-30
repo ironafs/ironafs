@@ -92,7 +92,9 @@ pub struct StatxValues {
 pub const fn encode_error_to_errno(error: EncodeError) -> Errno {
     match error {
         EncodeError::DirectoryTooSmall => Errno::EINVAL,
-        EncodeError::DataTooLong | EncodeError::LinkTarget => errno::for_error(VfsError::Protocol),
+        EncodeError::DataTooLong | EncodeError::LinkTarget | EncodeError::NegativeTimestamp => {
+            errno::for_error(VfsError::Protocol)
+        }
     }
 }
 
@@ -132,22 +134,22 @@ pub const fn shown_permissions(mode: Mode) -> u16 {
 }
 
 /// Converts a signed wall time's components into the codec's [`Timestamp`],
-/// refusing pre-1970 or out-of-range values rather than clamping them to
-/// zero (ADR 0004, L1, point 2; vfs-contract.md 5.12, point 5;
+/// preserving pre-1970 seconds without clamping to zero and refusing
+/// out-of-range nanoseconds (ADR 0004, C38, points 1 and 3; L1, point 2;
 /// fuse-codec.md 5.5, point 8).
 fn wall_time_to_timestamp(seconds: i64, nanos: u32) -> Result<Timestamp, Errno> {
-    let seconds = u64::try_from(seconds).map_err(|_| errno::for_error(VfsError::Protocol))?;
     Timestamp::new(seconds, nanos).ok_or_else(|| errno::for_error(VfsError::Protocol))
 }
 
 /// Translates contract [`Attributes`] into the codec's [`Attr`] for
-/// the layer's assigned `ino`, preserving absence for the reply encoder.
+/// the layer's assigned `ino`, preserving absence and pre-1970 timestamps
+/// for the reply encoder.
 ///
 /// # Errors
 ///
 /// [`Errno::EIO`] if [`Attributes::kind`] is [`NodeKind::Special`] (ADR
 /// 0004, L3, point 2), or if a supplied `accessed`, `modified` or `changed`
-/// is outside the codec's timestamp range (fuse-codec.md 5.5, point 8).
+/// has out-of-range nanoseconds (fuse-codec.md 5.5, point 8).
 pub fn attributes_to_attr(ino: u64, attributes: &Attributes) -> Result<Attr, Errno> {
     let kind = node_kind(attributes.kind)?;
     let atime = attributes
@@ -203,7 +205,7 @@ pub fn attributes_to_entry(ino: u64, attributes: &Attributes) -> Result<EntryVal
 /// # Errors
 ///
 /// As [`attributes_to_attr`], and [`Errno::EIO`] if [`Attributes::created`]
-/// is `Some` with a timestamp outside the codec's range.
+/// is `Some` with out-of-range nanoseconds.
 pub fn attributes_to_statx(ino: u64, attributes: &Attributes) -> Result<StatxValues, Errno> {
     let attr = attributes_to_attr(ino, attributes)?;
     let birth = match attributes.created {

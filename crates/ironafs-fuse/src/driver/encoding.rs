@@ -115,7 +115,7 @@ fn plan_success(
                 .ok_or(Errno::EIO)
                 .and_then(|ino| convert::attributes_to_attr(ino, &attributes));
             match converted {
-                Ok(attr) => plain_reply(reply.attr(&attr)),
+                Ok(attr) => encoded(reply.attr(&attr)),
                 Err(errno) => replaced_reply(reply.error(errno)),
             }
         }
@@ -161,7 +161,7 @@ fn plan_entry(root: NodeId, reply: ReplyTo<shape::Entry>, attributes: &Attribute
         .ok_or(Errno::EIO)
         .and_then(|ino| convert::attributes_to_entry(ino, attributes));
     match converted {
-        Ok(entry) => plain_reply(reply.entry(entry.node, entry.generation, &entry.attr)),
+        Ok(entry) => encoded(reply.entry(entry.node, entry.generation, &entry.attr)),
         Err(errno) => replaced_reply(reply.error(errno)),
     }
 }
