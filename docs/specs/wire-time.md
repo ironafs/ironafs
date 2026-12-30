@@ -900,8 +900,8 @@ waits for the measurements in Q1. `[B1 §12.1: OBSERVED]`
   The agreed WT1 range fits the
   [FUSE encoder](fuse-codec.md#55-encoding), 5.5, point 8. If later
   evidence qualifies negative times, STATX encodes them directly, while
-  LOOKUP and GETATTR (`fuse_attr`) still exclude them until
-  `negative_attribute_round_trip` is measured
+  LOOKUP and GETATTR (`fuse_attr`) keep their refusal until Q13's
+  relaxation gate is met
   ([FUSE codec](fuse-codec.md#13-open-questions), section 13, Q13).
 - **Q6. The clocks' names.** 5.5, G5. Recommendation: S1, S3 and S4 name
   the boot or awake clock where they say "monotonic", as 5.5, G5,
