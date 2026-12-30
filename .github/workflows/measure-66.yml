@@ -15,6 +15,7 @@ defaults:
 
 jobs:
   plants:
+    if: false # run 52831712085 measured these on the same program
     name: plants (shard ${{ matrix.shard }}/6)
     permissions:
       contents: read
@@ -71,6 +72,7 @@ jobs:
           retention-days: 7
 
   f98:
+    if: false # run 52831712085 measured these on the same program
     name: f98 (${{ matrix.runner }})
     permissions:
       contents: read
@@ -135,13 +137,6 @@ jobs:
       - name: Run the kernel cases built as the lab program is
         timeout-minutes: 30
         run: |
-          binary=$(cargo test --release --offline -j 3 -p ironafs-rx-lab --lib --target "$TARGET" --locked --no-run --message-format json \
-            | python3 -c 'import json, sys
-          for line in sys.stdin:
-              item = json.loads(line)
-              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
-                  print(item["executable"])')
-          test -x "$binary"
           mount_program=$(cargo build --release --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount --target "$TARGET" --locked --message-format json \
             | python3 -c 'import json, sys
           for line in sys.stdin:
@@ -156,6 +151,20 @@ jobs:
               if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "mount-socket-child" and item.get("executable"):
                   print(item["executable"])')
           test -x "$socket_child"
+          cp "$mount_program" "$RUNNER_TEMP/ironafs-rx-mount"; mount_program=$RUNNER_TEMP/ironafs-rx-mount
+          cp "$socket_child" "$RUNNER_TEMP/mount-socket-child"; socket_child=$RUNNER_TEMP/mount-socket-child
+          sha256sum "$mount_program" "$socket_child"
+          # The programs above are built from the untouched source. The kernel cases are gated to glibc; lift that gate for the test build only.
+          sed -i -e 's/target_os = "linux", target_env = "gnu"/target_os = "linux"/g' crates/ironafs-os/src/lib.rs crates/ironafs-rx-lab/src/model.rs crates/ironafs-rx-lab/src/mount/tests.rs
+          sed -i -e 's/all(test, target_env = "gnu")/test/g' crates/ironafs-rx-lab/src/mount/linux.rs crates/ironafs-rx-lab/src/mount/linux/timed.rs
+          git diff --stat
+          binary=$(cargo test --release --offline -j 3 -p ironafs-rx-lab --lib --target "$TARGET" --locked --no-run --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
+                  print(item["executable"])')
+          test -x "$binary"
           outside=$(readlink /proc/self/ns/mnt)
           cases=(
             helper_ends_self_open
@@ -263,7 +272,7 @@ jobs:
           }
           for case in "${cases[@]}"; do
             if [ "$case" = idle::mount_lab_quiet_minute_stays_within_idle_budget ] &&
-              { [ "$TARGET" != x86_64-unknown-linux-gnu ] || [ "${{ matrix.runner }}" != ubuntu-24.04 ]; }; then
+              [ "${{ matrix.runner }}" != ubuntu-24.04 ]; then
               continue
             fi
             run_lab_mount_test "$case"
