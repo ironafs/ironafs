@@ -114,12 +114,22 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
-        let mount_parent = self_test::without_poll_mount(source).unwrap();
-        let parent_oid = Workflow::new(name.into(), mount_parent.clone())
-            .unwrap()
-            .oid;
-        assert!(reviewed_blob(class, Role::Base, &parent_oid));
-        assert!(!reviewed_blob(class, Role::Candidate, &parent_oid));
+        let o_nonblock_parent = self_test::without_o_nonblock_abi(source).unwrap();
+        let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
+        for (label, parent) in [
+            ("o_nonblock_abi", &o_nonblock_parent),
+            ("poll_mount", &mount_parent),
+        ] {
+            let parent_oid = Workflow::new(name.into(), parent.clone()).unwrap().oid;
+            assert!(
+                reviewed_blob(class, Role::Base, &parent_oid),
+                "{name}: {label} parent must be accepted in Base"
+            );
+            assert!(
+                !reviewed_blob(class, Role::Candidate, &parent_oid),
+                "{name}: {label} parent must be refused in Candidate"
+            );
+        }
         let main = self_test::without_listing_kinds(&mount_parent).unwrap();
         let prior = self_test::without_poll_read(&mount_parent).unwrap();
         assert_eq!(Workflow::new(name.into(), main).unwrap().oid, main_oid);
@@ -193,8 +203,8 @@ fn classify_refuses_changed_mount_test_steps() {
         Workflow,
         self_test::{
             LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST, MOUNT_POLL_MIRI_TESTS,
-            MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, POLL_MIRI_TESTS, POLL_NATIVE_TESTS,
-            POLL_SITE, SMALL_READ_CASE, inventory,
+            MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, O_NONBLOCK_ABI_STEP, POLL_MIRI_TESTS,
+            POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
         },
     };
 
@@ -229,6 +239,7 @@ fn classify_refuses_changed_mount_test_steps() {
             (MOUNT_POLL_NATIVE_TESTS, ""),
             (MOUNT_POLL_MIRI_TESTS, ""),
             (MOUNT_POLL_DEVICE_TEST, ""),
+            (O_NONBLOCK_ABI_STEP, ""),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

@@ -19,6 +19,9 @@ mod limit;
 pub use limit::{RunMode, RunTimes, RunVerdict};
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(any(target_os = "linux", test))]
+mod nonblocking;
+pub mod stop;
 
 #[cfg(test)]
 mod tests;

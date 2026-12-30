@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use ironafs_client::{CallError, Close, Io, Received, Server};
+use ironafs_client::{CallError, Close, Datagram, Io, MountEvents, Received, Server, WaitMount};
 use ironafs_rx::{
     EndpointGeneration, NoReplyCause, NotSentCause, RpcError,
     machine::READ_BATCH,
@@ -730,4 +730,45 @@ fn deadline_seen_after_an_ack_ends_the_call_before_the_next_read() {
         site.take().unwrap().unwrap_err(),
         CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
     );
+}
+
+#[test]
+fn script_wait_mount_reports_unsupported_by_default_and_scripts_checked_outcomes() {
+    use std::io::ErrorKind;
+
+    let mut unconfigured = Script::default();
+    assert_eq!(unconfigured.wait_mount(1), Ok(WaitMount::Unsupported));
+    assert_eq!(unconfigured.mount_wait_timeouts(), [] as [i64; 0]);
+
+    let mut scripted = Script::default();
+    scripted.enable_mount_wait();
+    for bad in [0, -1, 251, i64::MAX] {
+        assert_eq!(
+            scripted.wait_mount(bad),
+            Err(ErrorKind::InvalidInput),
+            "timeout {bad}"
+        );
+    }
+    assert_eq!(scripted.mount_wait_timeouts(), [] as [i64; 0]);
+
+    let ready = WaitMount::Ready {
+        device: MountEvents {
+            readable: true,
+            ..MountEvents::default()
+        },
+        udp: MountEvents {
+            error: true,
+            ..MountEvents::default()
+        },
+        stop_byte: true,
+    };
+    scripted.push_mount_wait(Ok(WaitMount::Interrupted));
+    scripted.push_mount_wait(Ok(ready));
+    scripted.push_mount_wait(Err(ErrorKind::UnexpectedEof));
+
+    assert_eq!(scripted.wait_mount(1), Ok(WaitMount::Interrupted));
+    assert_eq!(scripted.wait_mount(250), Ok(ready));
+    assert_eq!(scripted.wait_mount(125), Err(ErrorKind::UnexpectedEof));
+    assert_eq!(scripted.wait_mount(50), Ok(WaitMount::TimedOut));
+    assert_eq!(scripted.mount_wait_timeouts(), [1, 250, 125, 50]);
 }

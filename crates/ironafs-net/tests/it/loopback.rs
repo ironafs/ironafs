@@ -22,7 +22,7 @@ pub(crate) fn at(port: u16) -> Peer {
     Peer(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
-fn local() -> Udp4 {
+pub(crate) fn local() -> Udp4 {
     Udp4::bind(Ipv4Addr::LOCALHOST, 0).unwrap()
 }
 

@@ -20,6 +20,43 @@ pub enum WaitRead {
     Unsupported,
 }
 
+/// Independent readiness and error hints reported for one mount role.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "seams spec 5.7a, point 1 fixes these four independent poll event flags"
+)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MountEvents {
+    /// The descriptor reported readable (`POLLIN`).
+    pub readable: bool,
+    /// The descriptor reported an error (`POLLERR`).
+    pub error: bool,
+    /// The descriptor reported hangup (`POLLHUP`).
+    pub hangup: bool,
+    /// The descriptor was reported invalid (`POLLNVAL`).
+    pub invalid: bool,
+}
+
+/// Outcome of one bounded multi-role mount wait on the transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitMount {
+    /// The transport does not support the bounded multi-role mount wait.
+    Unsupported,
+    /// The requested interval elapsed with no role reporting events.
+    TimedOut,
+    /// A signal interrupted the wait; not retried internally.
+    Interrupted,
+    /// At least one role reported events.
+    Ready {
+        /// Hints reported for the mount device.
+        device: MountEvents,
+        /// Hints reported for the UDP socket.
+        udp: MountEvents,
+        /// Whether a nonblocking stop-channel read obtained a wake byte.
+        stop_byte: bool,
+    },
+}
+
 /// One transport operation's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Io<T> {
@@ -93,4 +130,21 @@ pub trait Datagram {
     fn wait_read(&mut self) -> Result<WaitRead, ErrorKind> {
         Ok(WaitRead::Unsupported)
     }
+
+    /// Requests one bounded wait of 1 to 250 milliseconds over the mount
+    /// device, UDP socket and stop channel without changing descriptor modes
+    /// or consuming device or UDP payloads. Default: `Ok(WaitMount::Unsupported)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind`] if the interval is out of range, the wait
+    /// fails, or the stop channel reports EOF, hangup, error, invalidity or a
+    /// read error other than `WouldBlock` or `Interrupted`.
+    fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, ErrorKind> {
+        let _ = timeout_ms;
+        Ok(WaitMount::Unsupported)
+    }
 }
+
+#[cfg(test)]
+mod tests;

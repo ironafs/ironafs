@@ -8,7 +8,10 @@ use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::{fd::AsFd as _, unix::ffi::OsStrExt as _},
+    os::{
+        fd::{AsFd as _, AsRawFd as _, BorrowedFd},
+        unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _},
+    },
     path::Path,
     process::{ExitStatus, Stdio},
 };
@@ -18,7 +21,11 @@ use ironafs_fuse::driver::Device;
 
 use crate::{OsTime, SystemClock, SystemRandom, model::ModelLink};
 
-use super::{DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner, number, serve};
+use super::{
+    DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner,
+    nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
+    number, serve,
+};
 
 mod timed;
 
@@ -34,6 +41,57 @@ mod tests;
     reason = "rule 7: mount supervision uses system utilities for privilege drop and bounded detach"
 )]
 type Command = std::process::Command;
+
+/// Nonblocking file status flag from Linux `<fcntl.h>` on `x86_64` and `aarch64`
+/// (`0o4000`, `0x800`, 2048).
+///
+/// Proved against the target's `<fcntl.h>` by
+/// `o_nonblock_matches_target_fcntl_header` (seams and scheduling §5.7a,
+/// point 5).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub const O_NONBLOCK: i32 = LINUX_O_NONBLOCK;
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("O_NONBLOCK value is verified only for x86_64 and aarch64 Linux");
+
+/// Opens `path` read-write with [`O_NONBLOCK`] set on the open file
+/// description.
+///
+/// `O_NONBLOCK` stays set on the shared open file description across
+/// descriptor aliases (`try_clone` and `try_clone_to_owned`).
+///
+/// # Errors
+///
+/// Returns the operating system's error if `path` cannot be opened.
+pub fn open_nonblocking_rw(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+}
+
+/// Opens `/dev/fuse` read-write with [`O_NONBLOCK`] for the idle-service
+/// mount driver (seams and scheduling §5.7a, point 5; first mount §5.5,
+/// point 5).
+///
+/// # Errors
+///
+/// Returns the operating system's error if `/dev/fuse` cannot be opened.
+pub fn open_fuse_nonblocking() -> io::Result<File> {
+    open_nonblocking_rw(Path::new("/dev/fuse"))
+}
+
+/// Reports whether [`O_NONBLOCK`] is set in `/proc/self/fdinfo/<fd>`.
+///
+/// # Errors
+///
+/// Returns an error if `/proc/self/fdinfo/<fd>` cannot be read or does not
+/// contain a valid octal `flags:` field.
+pub fn fd_has_nonblocking(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?;
+    fdinfo_has_nonblocking(&info, O_NONBLOCK)
+}
 
 /// The numeric user and group that the fixture assigned to the serving child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

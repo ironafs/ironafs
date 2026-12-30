@@ -132,3 +132,51 @@ fn udp_wait_read_reexport_and_variants_are_accessible() {
     ];
     assert_eq!(variants.len(), 4);
 }
+
+#[test]
+fn wait_mount_forwards_three_roles_in_order_without_network_change() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Outcome {
+        TimedOut,
+        Interrupted,
+        Ready,
+    }
+
+    for expected in [Outcome::TimedOut, Outcome::Interrupted, Outcome::Ready] {
+        let mut seen = None;
+        let result = wait_mount_with(10_u8, 20_u8, 30_u8, 125, |device, udp, stop, net, ms| {
+            seen = Some((device, udp, stop, net, ms));
+            expected
+        });
+        assert_eq!(seen, Some((10, 20, 30, None, 125)));
+        assert_eq!(result, expected);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(
+            wait_mount_with(1_u8, 2_u8, 3_u8, 1, |_, _, _, _, _| {
+                Ok::<_, PollMountError>(PollMount::TimedOut {
+                    network_change: None,
+                })
+            })
+            .unwrap(),
+            PollMount::TimedOut {
+                network_change: None
+            }
+        );
+        assert_eq!(
+            wait_mount_with(1_u8, 2_u8, 3_u8, 1, |_, _, _, _, _| {
+                Ok::<_, PollMountError>(PollMount::Interrupted)
+            })
+            .unwrap(),
+            PollMount::Interrupted
+        );
+        assert!(matches!(
+            wait_mount_with(1_u8, 2_u8, 3_u8, 0, |_, _, _, _, timeout_ms| {
+                Err::<PollMount, _>(PollMountError::InvalidTimeout { timeout_ms })
+            }),
+            Err(PollMountError::InvalidTimeout { timeout_ms: 0 })
+        ));
+    }
+}

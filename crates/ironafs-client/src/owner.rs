@@ -676,4 +676,4 @@ impl<D> fmt::Debug for Owner<'_, D> {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{Site, exhaust_suspect_count};
+pub(crate) use tests::{Site, Socket, exhaust_suspect_count};
