@@ -654,20 +654,31 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(now)
     }
 
-    /// Delivers a fault after any prepared action has been resolved.
-    /// Only the incoming role uses an observed stamp to start recovery.
     fn fault_at(&mut self, observed: Option<Stamp>) {
+        if self.record_clock_fault() {
+            self.deliver_clock_fault(observed);
+        }
+    }
+
+    /// Stops idle service and accounts the fault before discarding work.
+    fn record_clock_fault(&mut self) -> bool {
         if self.send_limit.is_some() {
             self.stop(crate::SendCutoff::Clock);
         }
         if let Some(idle) = &mut self.idle {
             if idle.clock_faulted {
-                return;
+                return false;
             }
             idle.clock_faulted = true;
             self.latch(OwnerStop::ClockFailed);
             self.advance_count();
         }
+        true
+    }
+
+    /// Delivers a fault after any prepared action has been resolved.
+    /// Only the incoming role uses an observed stamp to start recovery.
+    fn deliver_clock_fault(&mut self, observed: Option<Stamp>) {
         if let Some(call) = &mut self.active
             && matches!(
                 call.outcome,

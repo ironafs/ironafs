@@ -319,7 +319,7 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
     };
     let mut notices = Vec::new();
     machine
-        .expire_deadlines(pre, &mut |notice| notices.push(notice))
+        .expire_calls(pre, &mut |notice| notices.push(notice))
         .unwrap();
     assert_eq!(
         notices,

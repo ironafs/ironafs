@@ -269,12 +269,23 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return;
         }
         // The machine takes its own bounded copy at Start.
-        let now = self.sample_clock_for_bracket().ok();
-        if now.is_some() && self.stop_work() {
+        let Ok(now) = self.sample_clock_for_bracket() else {
+            self.fault_at(None);
+            let failure = if active.cancel.is_set() {
+                Failure::Cancelled
+            } else {
+                Failure::DeadlineExceeded { clock_failed: true }
+            };
+            active.outcome = Some(Outcome::Failed(failure, false));
+            self.active = Some(active);
+            return;
+        };
+        if self.stop_work() {
             active.outcome = Some(Outcome::Failed(Failure::Fenced, false));
             self.active = Some(active);
             return;
         }
+        let now = Some(now);
         let mut notice = None;
         let start = Start {
             handle: active.link.wire.handle,
@@ -294,11 +305,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let handle = active.link.wire.handle;
         self.active = Some(active);
         self.stage(notice, now);
-        if now.is_some() {
-            let _ = self.acceptor.tick(now);
-        } else {
-            self.fault_at(None);
-        }
+        let _ = self.acceptor.tick(now);
         if !self.machine.is_open(handle) {
             self.links.remove(&handle);
             self.refuse_ready(handle, now);

@@ -206,6 +206,11 @@ impl<D: Datagram> Owner<'_, D> {
             .pre_send(action, &mut pre, earlier)
             .map_err(|(error, missing)| (Some(error), missing))
             .and_then(|()| {
+                if action.kind == SendKind::Ack
+                    && pre.is_some_and(|now| self.machine.prepared_call_expired(now))
+                {
+                    return Err((None, false));
+                }
                 if action.kind == SendKind::Request && self.unsent() {
                     ticket = self.active.as_ref().map(|call| self.make_ticket(call));
                 }
@@ -230,9 +235,7 @@ impl<D: Datagram> Owner<'_, D> {
                     })
                 } else {
                     let request = if sent == Io::WouldBlock {
-                        refusal = (fault && post.is_some())
-                            .then(|| self.send_refusal(NotSentCause::ClockFailed))
-                            .or(refused);
+                        refusal = refused;
                         RequestResult::Blocked(post.map(|stamp| stamp.awake))
                     } else {
                         refusal = self.handed(action, ticket, bracket, sent).or(refused);
@@ -254,20 +257,39 @@ impl<D: Datagram> Owner<'_, D> {
                 }
             }
         };
+        self.resolve_send(action, result, refusal, Bracket { pre, post }, fault);
+    }
+
+    fn resolve_send(
+        &mut self,
+        action: Send,
+        result: SendResult,
+        refusal: Option<CallError>,
+        Bracket { pre, post }: Bracket,
+        fault: bool,
+    ) {
         let mut outcome = None;
-        if self.machine.sent(action.id, result, &mut |notice| {
+        let resolved = self.machine.sent(action.id, result, &mut |notice| {
             if let Notice::Call(id, result) = notice
                 && id == action.call
             {
                 outcome = Some((id, result));
             }
-        }) {
+        });
+        let deliver_fault = fault && self.record_clock_fault();
+        if resolved {
             if let Some(pre) = pre {
                 outcome = outcome.or(self.expire_send_guard(pre));
                 if !fault {
                     let _ = self.acceptor.tick_doubt(pre);
                 }
             }
+            let refusal =
+                if fault && matches!(result, SendResult::Request(RequestResult::Blocked(_))) {
+                    self.blocked_clock_refusal(post).or(refusal)
+                } else {
+                    refusal
+                };
             let refused = refusal.is_some();
             if let Some(error) = refusal
                 && let Some(call) = &mut self.active
@@ -291,21 +313,22 @@ impl<D: Datagram> Owner<'_, D> {
             }
         }
         // Resolve the outgoing action and its sponsor before expiring replies.
-        if fault {
-            self.fault_at(post);
-        } else if !self.stop_work()
+        if deliver_fault {
+            self.deliver_clock_fault(post);
+        } else if !fault
+            && !self.stop_work()
             && let Some(now) = post.or(pre)
         {
             self.tick(now);
         }
     }
 
-    /// Preserves deadline expiry at the guard without waking a retry dated
+    /// Preserves call expiry at the guard without waking a retry dated
     /// by the post sample.
     fn expire_send_guard(&mut self, now: Stamp) -> Option<(CallId, ironafs_rx::machine::Outcome)> {
         let active = self.active.as_ref().map(|call| call.id);
         let mut outcome = None;
-        let _ = self.machine.expire_deadlines(now, &mut |notice| {
+        let _ = self.machine.expire_calls(now, &mut |notice| {
             if let Notice::Call(id, result) = notice
                 && Some(id) == active
             {
@@ -578,6 +601,13 @@ impl<D: Datagram> Owner<'_, D> {
             .as_ref()
             .is_some_and(|call| call.handed || call.retried);
         rpc(cause, handed)
+    }
+
+    fn blocked_clock_refusal(&self, post: Option<Stamp>) -> Option<CallError> {
+        self.cancelled()
+            .map(|_| NotSentCause::Cancelled)
+            .or(post.map(|_| NotSentCause::ClockFailed))
+            .map(|cause| self.send_refusal(cause))
     }
 
     pub(super) fn hint(&mut self, _kind: std::io::ErrorKind) {

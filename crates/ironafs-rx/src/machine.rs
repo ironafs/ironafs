@@ -224,7 +224,7 @@ impl Machine {
         if let Some((local, _, Ok(frame), now)) = read {
             self.count_overtaken_abort(local, frame, now);
         }
-        self.expire(|call| call.expired(stamp), sink);
+        self.expire(stamp, sink);
         match input {
             Input::Open(open, draw) => sink(Notice::Opened(open.handle, self.open(open, draw))),
             Input::Start(start) => {
@@ -518,6 +518,18 @@ impl Machine {
         Some(action)
     }
 
+    /// Whether a prepared send still has a call whose expiry is due.
+    #[must_use]
+    pub fn prepared_call_expired(&self, now: Stamp) -> bool {
+        self.action.is_some_and(|action| {
+            self.handles
+                .get(&action.connection)
+                .and_then(|id| self.live.get(id))
+                .and_then(|conn| conn.call.as_ref())
+                .is_some_and(|call| call.id == action.call && call.expired(Some(now)).is_some())
+        })
+    }
+
     /// Resolves a prepared send. A wrong id or result kind consumes nothing.
     ///
     /// ```compile_fail
@@ -579,31 +591,27 @@ impl Machine {
             conn.fail(failure, &mut self.acks, sink);
         }
         if missing {
-            self.expire(|call| call.expired(None), sink);
+            self.expire(None, sink);
         }
     }
 
-    /// Applies deadline expiry observed at a send guard after resolving its
+    /// Applies call expiry observed at a send guard after resolving its
     /// action. This cannot wake a retry or run any other timer.
     ///
     /// # Errors
     ///
     /// A prepared send must be resolved first.
-    pub fn expire_deadlines(
-        &mut self,
-        now: Stamp,
-        sink: &mut Sink<'_>,
-    ) -> Result<(), DrainRequired> {
+    pub fn expire_calls(&mut self, now: Stamp, sink: &mut Sink<'_>) -> Result<(), DrainRequired> {
         if self.action.is_some() {
             return Err(DrainRequired);
         }
-        self.expire(|call| deadline_failure(call.deadline, Some(now)), sink);
+        self.expire(Some(now), sink);
         Ok(())
     }
 
-    fn expire(&mut self, failure: impl Fn(&Call) -> Option<Failure>, sink: &mut Sink<'_>) {
+    fn expire(&mut self, stamp: Option<Stamp>, sink: &mut Sink<'_>) {
         for conn in self.live.values_mut() {
-            if let Some(failure) = conn.call.as_ref().and_then(&failure) {
+            if let Some(failure) = conn.call.as_ref().and_then(|call| call.expired(stamp)) {
                 conn.fail(failure, &mut self.acks, sink);
             }
         }
