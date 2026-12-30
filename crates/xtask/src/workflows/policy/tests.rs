@@ -114,9 +114,11 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
-        let o_nonblock_parent = self_test::without_o_nonblock_abi(source).unwrap();
+        let idle_callback_parent = self_test::without_idle_callback_rename(source).unwrap();
+        let o_nonblock_parent = self_test::without_o_nonblock_abi(&idle_callback_parent).unwrap();
         let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
         for (label, parent) in [
+            ("idle_callback", &idle_callback_parent),
             ("o_nonblock_abi", &o_nonblock_parent),
             ("poll_mount", &mount_parent),
         ] {
@@ -202,7 +204,7 @@ fn classify_refuses_changed_mount_test_steps() {
     use crate::workflows::{
         Workflow,
         self_test::{
-            LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST, MOUNT_POLL_MIRI_TESTS,
+            IDLE_CALLBACK_CASE, LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST, MOUNT_POLL_MIRI_TESTS,
             MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, O_NONBLOCK_ABI_STEP, POLL_MIRI_TESTS,
             POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
         },
@@ -240,6 +242,7 @@ fn classify_refuses_changed_mount_test_steps() {
             (MOUNT_POLL_MIRI_TESTS, ""),
             (MOUNT_POLL_DEVICE_TEST, ""),
             (O_NONBLOCK_ABI_STEP, ""),
+            (IDLE_CALLBACK_CASE, "\n"),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

@@ -18,7 +18,8 @@ use ironafs_test_support::{lock, wire::fixture};
 use ironafs_time::BootInstant;
 
 use super::super::callback_trace::{
-    FIRST_CONTACT, IDENTITY_BYTES, IDLE_QUESTION, UNANSWERED_QUESTION, is_answer, matches_callbacks,
+    FIRST_CONTACT, IDENTITY_BYTES, IDLE_QUESTION, RESET_QUESTION, UNANSWERED_QUESTION,
+    identity_allowance_ready, is_answer, matches_callbacks,
 };
 use super::{cutoff::process_ended, *};
 use crate::{
@@ -108,12 +109,7 @@ impl FirstContact {
                 if *call == 1 {
                     let mut reset = [0; 48];
                     reset[..4].copy_from_slice(&213_u32.to_be_bytes());
-                    let reset_call = SendHeader {
-                        call: 2,
-                        serial: 3,
-                        ..FIRST_CONTACT
-                    };
-                    replies.push(packet(reset_call, 1, 1, 5, &reset));
+                    replies.push(packet(RESET_QUESTION, 1, 1, 5, &reset));
                     *call = 2;
                 } else {
                     replies.append(root_reply);
@@ -132,17 +128,9 @@ struct Packet {
     awake_received_by: AwakeInstant,
     header: Header,
     len: usize,
+    identity_payload: Box<[u8]>,
     port: u16,
     second_entry: bool,
-}
-
-impl Packet {
-    fn first_contact_answer(&self, file_port: u16) -> Option<u32> {
-        if self.port != file_port {
-            return None;
-        }
-        FirstContact::answer_call(self.header, self.len)
-    }
 }
 
 #[derive(Default)]
@@ -155,14 +143,12 @@ struct Trace {
 
 impl Trace {
     fn identity_allowance_ready(&self, file_port: u16) -> BootDeadline {
-        let identity_received_by = self
-            .packets
-            .iter()
-            .find(|packet| packet.first_contact_answer(file_port) == Some(1))
-            .expect("missing first-contact identity answer")
-            .received_by;
-        // The address-wide allowance ages out one boot-clock second after sending.
-        BootDeadline::after(identity_received_by, Duration::from_millis(1010)).unwrap()
+        identity_allowance_ready(
+            self.packets
+                .iter()
+                .map(|p| (p.port, p.header, p.len, p.received_by)),
+            file_port,
+        )
     }
 }
 
@@ -348,7 +334,12 @@ impl Peers {
         let trace = lock(&self.trace);
         assert!(
             matches_callbacks(
-                trace.packets.iter().map(|p| (p.port, p.header, p.len)),
+                trace.packets.iter().map(|p| (
+                    p.port,
+                    p.header,
+                    p.len,
+                    p.identity_payload.as_ref()
+                )),
                 file_port,
                 idle.clone()
             ),
@@ -502,11 +493,17 @@ fn record(
                 body.starts_with(&527_u32.to_be_bytes())
                     && body.get(8..17) == Some(SECOND_VOLUME.as_bytes())
             });
+        let identity_payload = if !header.from_initiator() && len == HEADER_SIZE + IDENTITY_BYTES {
+            Box::from(&bytes[HEADER_SIZE..len])
+        } else {
+            Box::default()
+        };
         lock(trace).packets.push(Packet {
             received_by,
             awake_received_by,
             header,
             len,
+            identity_payload,
             port,
             second_entry,
         });
