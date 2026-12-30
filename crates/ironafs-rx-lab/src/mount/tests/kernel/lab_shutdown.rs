@@ -266,7 +266,14 @@ fn mount_lab_descriptor_limits_refuse_start_before_service() {
         remove_witnesses(&fixture, &["child-pid", "mark", "end", "fd-limit"]);
         let peers = Peers::start();
         observe_failed_start(&fixture, &peers, action, |output| {
-            let layout = fs::read_to_string(fixture.signals.join("fd-limit")).unwrap();
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            let layout =
+                fs::read_to_string(fixture.signals.join("fd-limit")).unwrap_or_else(|error| {
+                    panic!(
+                        "{action}: fd-limit: {error}; status: {}; stderr:\n{diagnostic}",
+                        output.status
+                    )
+                });
             let (limits, descriptors) = layout.split_once('\n').unwrap();
             assert_eq!(
                 limits.split_whitespace().collect::<Vec<_>>(),
@@ -278,7 +285,6 @@ fn mount_lab_descriptor_limits_refuse_start_before_service() {
                 Some(2),
                 "{action}: startup failure must fail the run"
             );
-            let diagnostic = String::from_utf8_lossy(&output.stderr);
             assert!(
                 diagnostic.contains("socket fixture child failed:")
                     && diagnostic.contains("(os error 24)"),
@@ -302,17 +308,18 @@ fn mount_lab_root_refusal_after_location_fails_and_detaches() {
     let peers = Peers::start();
     peers.refuse_start(Server::File);
     observe_failed_start(&fixture, &peers, "lab-parent", |output| {
-        peers.assert_startup_refusal_exchange(Server::File);
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "root refusal must fail the run"
-        );
+        let status = output.status;
         let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            status.code(),
+            Some(2),
+            "root refusal must fail the run\nstatus: {status}; stderr:\n{diagnostic}"
+        );
         assert!(
             diagnostic.contains("mount service failed: the server's reply cannot be carried"),
-            "{diagnostic}"
+            "status: {status}; stderr:\n{diagnostic}"
         );
+        peers.assert_startup_refusal_exchange(Server::File);
         assert_no_detach_complaints(&diagnostic, &[], format_args!("{output:?}"));
         let pid = witnessed_pid(&fixture, "child-pid");
         assert!(read_proc_status(pid).is_none(), "child {pid} still present");
