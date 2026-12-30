@@ -948,3 +948,22 @@ fn f90_each_batch_checks_the_original_page_tickets() {
         });
     }
 }
+
+#[test]
+fn socket_gap_ends_kind_work_without_a_record_or_retirement() {
+    let site = Site::new();
+    let (mut owner, connection) = setup(&site);
+    queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
+    let call = owner.active.as_mut().unwrap();
+    call.refusal = Some(rpc(NotSentCause::SocketGap, false));
+    let id = call.id;
+    owner.step(Input::Cancel(id), Some(site.clock.sample().unwrap()));
+
+    assert!(matches!(
+        take(&mut owner),
+        Batch::Local(NotSentCause::SocketGap)
+    ));
+    assert!(owner.machine.is_open(connection));
+    assert!(owner.kind_records.0.is_empty());
+    assert_eq!(owner.deferred_file_retirement, None);
+}

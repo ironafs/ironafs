@@ -217,6 +217,8 @@ pub enum NotSentCause {
     Security(SecurityFailure),
     /// The local packet encoder refused a send.
     ProtocolViolation,
+    /// No fresh empty-receive evidence at first hand-off.
+    SocketGap,
 }
 
 /// Why a call that may have been sent has no conclusive outcome.
@@ -279,6 +281,7 @@ const fn not_sent(cause: NotSentCause) -> &'static str {
         NotSentCause::ClockFailed => "clock failed",
         NotSentCause::Security(_) => "security",
         NotSentCause::ProtocolViolation => "protocol violation",
+        NotSentCause::SocketGap => "socket gap",
     }
 }
 

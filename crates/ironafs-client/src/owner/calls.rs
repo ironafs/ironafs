@@ -857,6 +857,8 @@ pub(super) fn rpc(cause: NotSentCause, handed: bool) -> CallError {
             NotSentCause::ClockFailed => NoReplyCause::ClockFailed,
             NotSentCause::Cancelled => NoReplyCause::Cancelled,
             NotSentCause::Security(reason) => NoReplyCause::Security(reason),
+            // The first hand-off of a startup repeat has its own socket-gap check.
+            NotSentCause::SocketGap => return CallError::Rpc(RpcError::NotSent(cause)),
             NotSentCause::Admission | NotSentCause::ProtocolViolation => {
                 NoReplyCause::ProtocolViolation
             }
